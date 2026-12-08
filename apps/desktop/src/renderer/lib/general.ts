@@ -1,6 +1,15 @@
 import type { SecretName, Settings } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
-import type { LoginItemState, Microphone, MicrophoneAccess, MicrophonesReply } from "@shared/types"
+import { shortcutLabel, type Pressed } from "@shared/shortcuts"
+import {
+  DEFAULT_SHORTCUTS,
+  type LoginItemState,
+  type Microphone,
+  type MicrophoneAccess,
+  type MicrophonesReply,
+  type ShortcutAction,
+  type Shortcuts
+} from "@shared/types"
 
 /** The label of the switch that asks macOS to leave Kuroko's windows out of screen captures. */
 export const CAPTURE_HIDING_SWITCH = t("Ask macOS to leave Kuroko out of screen captures")
@@ -178,4 +187,59 @@ function listensWithInWords(provider: SttProviderName, endpoints: Settings["stt.
   return endpoints[provider] === undefined
     ? t("A meeting listens with {provider}.", words)
     : t("A meeting's audio goes to the address set for {provider} in Kuroko's settings, not to {provider}'s own.", words)
+}
+
+// What each action does, as its row names it: the compiler asks for a line for each action.
+const SHORTCUT_LABELS: Record<ShortcutAction, string> = {
+  showToolbar: t("Bring back the toolbar"),
+  toggleAll: t("Hide or show Kuroko"),
+  listen: t("Listen, pause or resume"),
+  chat: t("Type a question"),
+  screenshot: t("Ask about the screen"),
+  moveLeft: t("Move the toolbar left"),
+  moveRight: t("Move the toolbar right"),
+  moveUp: t("Move the toolbar up"),
+  moveDown: t("Move the toolbar down")
+}
+
+function isShortcutAction(name: string): name is ShortcutAction {
+  return Object.hasOwn(SHORTCUT_LABELS, name)
+}
+
+/** The rows of the global shortcuts, in the order the settings hold them: each action, by what it does. */
+export const SHORTCUT_ROWS: Array<{ action: ShortcutAction; label: string }> = Object.keys(DEFAULT_SHORTCUTS)
+  .filter(isShortcutAction)
+  .map((action) => ({ action, label: SHORTCUT_LABELS[action] }))
+
+/**
+ * What to know of an action's shortcut: null but for asking about the screen, which sends a picture of it to the model that
+ * answers, at each press of its keys in any app once it has some.
+ */
+export function shortcutNoteInWords(action: ShortcutAction, keys: string): string | null {
+  if (action !== "screenshot") return null
+  return keys === ""
+    ? t("It sends a picture of your screen to the model that answers.")
+    : t("Each press of {keys}, in any app, sends a picture of your screen to the model that answers.", { keys: shortcutLabel(keys) })
+}
+
+/** Why the keys pressed were not taken: the recorder refused them, or another action already has them. */
+export type ShortcutProblem = Extract<Pressed, { refused: string }> | { refused: "taken"; by: ShortcutAction; keys: string }
+
+/** What to say of keys the recorder did not take: what to hold with the key, that the key is not one, or what has them. */
+export function shortcutProblemInWords(problem: ShortcutProblem): string {
+  switch (problem.refused) {
+    case "no_modifier":
+      return t("Hold ⌘, ⌃ or ⌥ with the key.")
+    case "unknown_key":
+      return t("Kuroko can't use that key in a shortcut.")
+    case "taken":
+      return t("{keys} is already the shortcut for {action}.", { keys: shortcutLabel(problem.keys), action: SHORTCUT_LABELS[problem.by] })
+  }
+}
+
+/** The other action whose shortcut these keys already are, or null where none's is. */
+export function takenBy(shortcuts: Shortcuts, action: ShortcutAction, keys: string): ShortcutAction | null {
+  // An action without a shortcut holds "", which is no keys at all.
+  if (keys === "") return null
+  return SHORTCUT_ROWS.find((row) => row.action !== action && shortcuts[row.action] === keys)?.action ?? null
 }

@@ -13,17 +13,3 @@ export const api: RendererApi = window.api
 export function log(level: "debug" | "info" | "warn" | "error", scope: string, message: string, data?: unknown): void {
   void api.invoke("app:log", { level, scope, message, data }).catch(() => {})
 }
-
-/** Human label for an Electron accelerator. */
-export function shortcutLabel(accelerator: string): string {
-  return accelerator
-    .replace("CommandOrControl", "⌘")
-    .replace("Alt", "⌥")
-    .replace("Shift", "⇧")
-    .replace("Enter", "↵")
-    .replace("Left", "←")
-    .replace("Right", "→")
-    .replace("Up", "↑")
-    .replace("Down", "↓")
-    .replace(/\+/g, "")
-}

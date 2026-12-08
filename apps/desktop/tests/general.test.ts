@@ -13,14 +13,25 @@ import {
   microphoneAccessInWords,
   microphoneChoices,
   microphoneListInWords,
+  SHORTCUT_ROWS,
+  shortcutNoteInWords,
+  shortcutProblemInWords,
   STT_CHOICES,
   sttChoiceLabel,
   sttChoiceOf,
   sttNoteInWords,
-  sttSettingOf
+  sttSettingOf,
+  takenBy
 } from "../src/renderer/lib/general"
 import { heldKeys } from "../src/renderer/lib/keys"
-import type { LoginItemState, Microphone, MicrophoneAccess, MicrophonesReply } from "../src/shared/types"
+import {
+  DEFAULT_SHORTCUTS,
+  type LoginItemState,
+  type Microphone,
+  type MicrophoneAccess,
+  type MicrophonesReply,
+  type Shortcuts
+} from "../src/shared/types"
 
 /** Words that promise what macOS does not give: that nobody can see Kuroko, or that it was made sure of. */
 const PROMISES = /invisib|undetect|verif|nobody can|no one can|can't be seen|cannot be seen/i
@@ -335,6 +346,74 @@ describe("what is said of the microphone picked", () => {
   })
 })
 
+describe("the rows of the global shortcuts", () => {
+  it("name each of the nine actions once, in the order the settings hold them, by what it does", () => {
+    expect(SHORTCUT_ROWS.map(({ action }) => action)).toEqual(Object.keys(DEFAULT_SHORTCUTS))
+    expect(SHORTCUT_ROWS.map(({ label }) => label)).toEqual([
+      "Bring back the toolbar",
+      "Hide or show Kuroko",
+      "Listen, pause or resume",
+      "Type a question",
+      "Ask about the screen",
+      "Move the toolbar left",
+      "Move the toolbar right",
+      "Move the toolbar up",
+      "Move the toolbar down"
+    ])
+  })
+})
+
+/** What the row of the shortcut that asks about the screen says while it has no keys. */
+const SCREENSHOT_NOTE = "It sends a picture of your screen to the model that answers."
+
+describe("what is said under a shortcut's row", () => {
+  it("is for asking about the screen that it sends a picture of the screen, and once it has keys, that each press of them does", () => {
+    expect(shortcutNoteInWords("screenshot", "")).toBe(SCREENSHOT_NOTE)
+    expect(shortcutNoteInWords("screenshot", "Control+Alt+S")).toBe(
+      "Each press of ⌃⌥S, in any app, sends a picture of your screen to the model that answers."
+    )
+  })
+
+  it("is nothing for each of the other eight actions, with keys or without", () => {
+    const others = SHORTCUT_ROWS.filter(({ action }) => action !== "screenshot")
+    expect(others).toHaveLength(8)
+    for (const { action } of others) {
+      expect(shortcutNoteInWords(action, "")).toBeNull()
+      expect(shortcutNoteInWords(action, "Control+Alt+S")).toBeNull()
+    }
+  })
+})
+
+/** The shortcuts of a user who set two of them. */
+const TWO_SET: Shortcuts = { ...DEFAULT_SHORTCUTS, toggleAll: "Control+Alt+K", screenshot: "Shift+CommandOrControl+S" }
+
+describe("the action that already has the keys pressed", () => {
+  it("is the other action whose shortcut they are", () => {
+    expect(takenBy(TWO_SET, "listen", "Control+Alt+K")).toBe("toggleAll")
+    expect(takenBy(TWO_SET, "toggleAll", "Shift+CommandOrControl+S")).toBe("screenshot")
+  })
+
+  it("is none for keys no action has, nor for the keys the row's own action has", () => {
+    expect(takenBy(TWO_SET, "listen", "Control+Alt+L")).toBeNull()
+    expect(takenBy(TWO_SET, "toggleAll", "Control+Alt+K")).toBeNull()
+  })
+
+  // Every action without a shortcut holds "", which is no keys at all.
+  it("is none for no keys", () => {
+    expect(takenBy(TWO_SET, "listen", "")).toBeNull()
+  })
+})
+
+describe("what is said of keys the recorder did not take", () => {
+  it("is which modifiers to hold, that the key can't be used, or which action already has the keys", () => {
+    expect(shortcutProblemInWords({ refused: "no_modifier" })).toBe("Hold ⌘, ⌃ or ⌥ with the key.")
+    expect(shortcutProblemInWords({ refused: "unknown_key" })).toBe("Kuroko can't use that key in a shortcut.")
+    expect(shortcutProblemInWords({ refused: "taken", by: "toggleAll", keys: "Control+Alt+K" })).toBe(
+      "⌃⌥K is already the shortcut for Hide or show Kuroko."
+    )
+  })
+})
+
 // scripts/i18n.mjs lists every text passed to t(), so a text in that list is one a translation can replace.
 describe("every one of General's texts", () => {
   it("is in the list the interface keeps for translation", () => {
@@ -352,7 +431,11 @@ describe("every one of General's texts", () => {
       ...[...NOT_WHOLE, whole()].flatMap((reply) => microphoneListInWords(reply) ?? []),
       ...MICROPHONE_ACCESSES.flatMap((access) => microphoneAccessInWords(access) ?? []),
       BLUETOOTH_NOTE,
-      // The others name a provider or a microphone, so the list holds them as they are written.
+      ...SHORTCUT_ROWS.map(({ label }) => label),
+      SCREENSHOT_NOTE,
+      shortcutProblemInWords({ refused: "no_modifier" }),
+      shortcutProblemInWords({ refused: "unknown_key" }),
+      // The others name a provider, a microphone, keys or an action, so the list holds them as they are written.
       "{name} (Bluetooth)",
       "{name} (the Mac's input)",
       "{name} (Bluetooth, the Mac's input)",
@@ -361,6 +444,8 @@ describe("every one of General's texts", () => {
       "No {provider} key is saved, so a meeting can't listen. Add one under Keys, or choose Automatic.",
       "A meeting listens with {provider}.",
       "A meeting's audio goes to the address set for {provider} in Kuroko's settings, not to {provider}'s own.",
+      "Each press of {keys}, in any app, sends a picture of your screen to the model that answers.",
+      "{keys} is already the shortcut for {action}.",
       // Written in the section itself.
       "General",
       "Screen capture",
@@ -371,7 +456,15 @@ describe("every one of General's texts", () => {
       "Microphone",
       "List again",
       "Allow the microphone",
-      "A change during a meeting starts its capture again on the microphone chosen."
+      "A change during a meeting starts its capture again on the microphone chosen.",
+      "Shortcuts",
+      "A shortcut works in every app while Kuroko runs, and takes its keys away from all of them. None is set until you set one.",
+      "None",
+      "Record",
+      "Clear",
+      "Press the keys, or Esc to stop",
+      "Another app already uses these keys, so this shortcut does nothing.",
+      "Kuroko couldn't save that shortcut. Try again."
     ]
 
     for (const text of told) expect(listed).toContain(text)

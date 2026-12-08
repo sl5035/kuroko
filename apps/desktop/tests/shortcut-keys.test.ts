@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { isShortcut } from "../src/shared/shortcuts"
+import { isShortcut, shortcutLabel, shortcutOf, type PressedKeys } from "../src/shared/shortcuts"
 
 describe("a shortcut the settings window may set", () => {
   it("is one to four modifiers in the order macOS shows them, each once, then one key the recorder can write", () => {
@@ -79,5 +79,108 @@ describe("a shortcut the settings window may set", () => {
     for (const keys of ["Control+Alt+K ", " Control+Alt+K", "Control + K", "Control+K+K", "Control+", "Control++", "+K"]) {
       expect(isShortcut(keys), keys).toBe(false)
     }
+  })
+})
+
+/** The flags of the four modifiers, in the order macOS shows them: ⌃⌥⇧⌘. */
+const FLAGS = ["ctrlKey", "altKey", "shiftKey", "metaKey"] as const
+
+/** A press of a key's code with nothing held, or with the modifiers named. */
+function press(code: string, ...held: Array<(typeof FLAGS)[number]>): PressedKeys {
+  return {
+    code,
+    metaKey: held.includes("metaKey"),
+    ctrlKey: held.includes("ctrlKey"),
+    altKey: held.includes("altKey"),
+    shiftKey: held.includes("shiftKey")
+  }
+}
+
+const DIGITS = [..."0123456789"]
+/** Every code the recorder writes a key for, written out here as KeyboardEvent names them. */
+const RECORDED_CODES = [
+  ...[..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map((letter) => `Key${letter}`),
+  ...DIGITS.map((digit) => `Digit${digit}`),
+  ...Array.from({ length: 24 }, (_, index) => `F${index + 1}`),
+  ...["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"],
+  ...["Space", "Enter", "Tab", "Backspace", "Delete", "Home", "End", "PageUp", "PageDown"],
+  ...DIGITS.map((digit) => `Numpad${digit}`),
+  ...["Comma", "Period", "Slash", "Semicolon", "Quote", "BracketLeft", "BracketRight", "Backslash", "Backquote", "Equal", "Minus"]
+]
+
+describe("what a press writes", () => {
+  it("is the modifiers held and the key, in the order macOS shows them", () => {
+    expect(shortcutOf(press("KeyK", "metaKey"))).toEqual({ shortcut: "CommandOrControl+K" })
+    expect(shortcutOf(press("KeyK", "metaKey", "shiftKey", "altKey", "ctrlKey"))).toEqual({
+      shortcut: "Control+Alt+Shift+CommandOrControl+K"
+    })
+    expect(shortcutOf(press("KeyK", "ctrlKey"))).toEqual({ shortcut: "Control+K" })
+    expect(shortcutOf(press("KeyK", "altKey"))).toEqual({ shortcut: "Alt+K" })
+    expect(shortcutOf(press("KeyK", "metaKey", "shiftKey"))).toEqual({ shortcut: "Shift+CommandOrControl+K" })
+  })
+
+  it("names the key as Electron does: an arrow, a mark, a key of the keypad, a function key, a digit, the space bar", () => {
+    const written = ["ArrowUp", "Comma", "Numpad5", "F12", "Digit5", "Space"].map((code) => shortcutOf(press(code, "metaKey")))
+    expect(written).toEqual(["Up", ",", "num5", "F12", "5", "Space"].map((key) => ({ shortcut: `CommandOrControl+${key}` })))
+  })
+
+  it("is nothing yet while only modifiers are pressed, on either side", () => {
+    for (const [code, flag] of [
+      ["ControlLeft", "ctrlKey"],
+      ["ControlRight", "ctrlKey"],
+      ["AltLeft", "altKey"],
+      ["AltRight", "altKey"],
+      ["ShiftLeft", "shiftKey"],
+      ["ShiftRight", "shiftKey"],
+      ["MetaLeft", "metaKey"],
+      ["MetaRight", "metaKey"]
+    ] as const) {
+      expect(shortcutOf(press(code, flag)), code).toEqual({ waiting: true })
+    }
+    expect(shortcutOf(press("ShiftLeft", "metaKey", "shiftKey"))).toEqual({ waiting: true })
+  })
+
+  it("ends the recording for Esc alone, and is a key Kuroko can't use for Esc with a modifier", () => {
+    expect(shortcutOf(press("Escape"))).toEqual({ cancel: true })
+    for (const flag of FLAGS) expect(shortcutOf(press("Escape", flag)), flag).toEqual({ refused: "unknown_key" })
+  })
+
+  // Shift with a key types a capital in every app.
+  it("is refused for want of a modifier for a key alone or with Shift alone", () => {
+    expect(shortcutOf(press("KeyK"))).toEqual({ refused: "no_modifier" })
+    expect(shortcutOf(press("KeyK", "shiftKey"))).toEqual({ refused: "no_modifier" })
+  })
+
+  // Holding a modifier would not make such a key one a shortcut can end in.
+  it("is refused as a key Kuroko can't use for a code outside the table, whatever is held", () => {
+    expect(shortcutOf(press("IntlBackslash", "metaKey"))).toEqual({ refused: "unknown_key" })
+    expect(shortcutOf(press("IntlBackslash"))).toEqual({ refused: "unknown_key" })
+    expect(shortcutOf(press("CapsLock", "ctrlKey"))).toEqual({ refused: "unknown_key" })
+  })
+
+  it("is for every code of the table and each of the 15 sets of modifiers a shortcut the settings window may set, but Shift alone", () => {
+    const sets = Array.from({ length: 15 }, (_, index) => FLAGS.filter((_, place) => ((index + 1) >> place) & 1))
+    for (const code of RECORDED_CODES) {
+      for (const held of sets) {
+        const pressed = shortcutOf(press(code, ...held))
+        if (held.length === 1 && held[0] === "shiftKey") expect(pressed, code).toEqual({ refused: "no_modifier" })
+        else expect("shortcut" in pressed && isShortcut(pressed.shortcut), `${held.join("+")} ${code}`).toBe(true)
+      }
+    }
+  })
+})
+
+describe("a shortcut as macOS shows one", () => {
+  it("writes ⌃ for Control beside ⌘ for CommandOrControl, in the order the recorder writes them", () => {
+    expect(shortcutLabel("Control+Alt+Shift+CommandOrControl+K")).toBe("⌃⌥⇧⌘K")
+    expect(shortcutLabel("Control+Alt+S")).toBe("⌃⌥S")
+  })
+
+  it("writes ⌘, ⌥, ⇧, ↵ and the arrows as before", () => {
+    expect(shortcutLabel("CommandOrControl+Shift+Enter")).toBe("⌘⇧↵")
+    expect(shortcutLabel("Alt+Left")).toBe("⌥←")
+    expect(shortcutLabel("CommandOrControl+Right")).toBe("⌘→")
+    expect(shortcutLabel("Shift+CommandOrControl+Up")).toBe("⇧⌘↑")
+    expect(shortcutLabel("Alt+Down")).toBe("⌥↓")
   })
 })

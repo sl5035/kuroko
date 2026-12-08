@@ -43,3 +43,53 @@ export function isShortcut(text: string): boolean {
   const shiftAlone = modifiers.length === 1 && modifiers[0] === "Shift"
   return modifiers.length > 0 && inOrder && !shiftAlone && RECORDABLE_KEYS.has(key)
 }
+
+/** The keys of a press, as a KeyboardEvent gives them. */
+export interface PressedKeys {
+  code: string
+  metaKey: boolean
+  ctrlKey: boolean
+  altKey: boolean
+  shiftKey: boolean
+}
+
+/** What a press means to the recorder. */
+export type Pressed = { shortcut: string } | { waiting: true } | { cancel: true } | { refused: "no_modifier" | "unknown_key" }
+
+// The flag a press sets for each modifier held: ⌘ is the meta key, which CommandOrControl stands for on a Mac.
+const HELD_BY: Record<(typeof SHORTCUT_MODIFIERS)[number], "ctrlKey" | "altKey" | "shiftKey" | "metaKey"> = {
+  Control: "ctrlKey",
+  Alt: "altKey",
+  Shift: "shiftKey",
+  CommandOrControl: "metaKey"
+}
+
+// The codes of the modifiers themselves, on either side of the keyboard: each is pressed before the key it goes with.
+const MODIFIER_CODES: ReadonlySet<string> = new Set(["Control", "Alt", "Shift", "Meta"].flatMap((name) => [`${name}Left`, `${name}Right`]))
+
+/** What a press writes: a shortcut, nothing yet while only modifiers are held, the end of the recording for Esc alone, or a refusal. */
+export function shortcutOf(keys: PressedKeys): Pressed {
+  if (MODIFIER_CODES.has(keys.code)) return { waiting: true }
+  const modifiers = SHORTCUT_MODIFIERS.filter((modifier) => keys[HELD_BY[modifier]])
+  if (keys.code === "Escape" && modifiers.length === 0) return { cancel: true }
+  const key = KEY_BY_CODE.get(keys.code)
+  if (key === undefined) return { refused: "unknown_key" }
+  // Shift with a key types a capital in every app.
+  if (modifiers.every((modifier) => modifier === "Shift")) return { refused: "no_modifier" }
+  return { shortcut: [...modifiers, key].join("+") }
+}
+
+/** A shortcut as macOS shows one, ⌃⌥⇧⌘ and the key. */
+export function shortcutLabel(accelerator: string): string {
+  return accelerator
+    .replace("CommandOrControl", "⌘")
+    .replace("Control", "⌃")
+    .replace("Alt", "⌥")
+    .replace("Shift", "⇧")
+    .replace("Enter", "↵")
+    .replace("Left", "←")
+    .replace("Right", "→")
+    .replace("Up", "↑")
+    .replace("Down", "↓")
+    .replace(/\+/g, "")
+}
