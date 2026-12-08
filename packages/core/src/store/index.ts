@@ -183,6 +183,7 @@ export {
   insertClaim,
   keyClaims,
   liveObjectsWithoutClaims,
+  objectClaims,
   objectDerivations,
   type ClaimMethod,
   type ClaimOp,

@@ -10,11 +10,12 @@ import {
   enqueueFactsOwed,
   factDerivationHandlers,
   FACTS_JOB,
-  hasFacts
+  hasFacts,
+  rereadItemFacts
 } from "../../src/ingest/facts"
 import { drain, enqueue, runDue, type RunSummary } from "../../src/ingest/jobs"
 import { CLAIMS_VERSION } from "../../src/ledger/claims"
-import { ensureEntity } from "../../src/ledger/facts"
+import { ensureEntity, recomputeKey } from "../../src/ledger/facts"
 import { entityIdOf, identityIdOf, recordDerivationIdOf } from "../../src/ledger/ids"
 import { subjectTimeline } from "../../src/ledger/timeline"
 import {
@@ -1095,5 +1096,195 @@ describe("bringing a subject's facts up to date", () => {
 
     expect(written(bench.db) - before).toBe(0)
     expect(told).toEqual([])
+  })
+})
+
+describe("rereadItemFacts", () => {
+  const OWNER = { subjectId: SUBJECT, predicate: "owner" }
+  /** The issue in three versions: Maya's and to do, handed to Theo, and begun by him. */
+  const THREE_VERSIONS = [version(0), version(5, [handOver(5)]), version(9, [handOver(5), started(9)])]
+
+  /** A bench that holds the issue in its three versions, as its job read them. */
+  async function readInThreeVersions(): Promise<Bench> {
+    const bench = openBench()
+    append(bench, THREE_VERSIONS)
+    await reader(bench).read()
+    return bench
+  }
+
+  /** Every row, each column of it, of what a reading writes: the claims, the versions of facts, and the links between them. */
+  function timelineRows(db: Db): { claims: unknown[]; facts: unknown[]; links: unknown[] } {
+    return {
+      claims: db.all("SELECT * FROM claim ORDER BY id"),
+      facts: db.all("SELECT * FROM fact ORDER BY id"),
+      links: db.all("SELECT * FROM fact_claim ORDER BY fact_id, claim_id, role")
+    }
+  }
+
+  /** That the log holds one line, at warn, of how many claims were stored and how many read, and no word or id of the item. */
+  function loggedDifference(bench: Bench, stored: number, read: number): void {
+    expect(bench.logger.records).toEqual([
+      { level: "warn", scope: "ingest", event: "timeline_claims_differ", fields: { accountId: ACCOUNT, stored, read } }
+    ])
+    bench.logger.assertNoContent(["ENG-142", "signing keys", "Okafor", "Brandt", "Whitlock", ITEM.objectId, SUBJECT])
+  }
+
+  test("finds the claims of an item that its job read as the log gives them, and writes nothing and logs nothing", async () => {
+    const bench = await readInThreeVersions()
+    const before = written(bench.db)
+
+    expect(rereadItemFacts(bench, ITEM)).toEqual({ found: "same" })
+
+    expect(written(bench.db) - before).toBe(0)
+    expect(bench.logger.records).toEqual([])
+  })
+
+  test("replaces claims named as by older rules, which changes no fact, and logs in counts that it did", async () => {
+    const bench = await readInThreeVersions()
+    const { facts } = timelineRows(bench.db)
+    // The table takes an update of a claim: no trigger guards it as one guards the versions of facts.
+    bench.db.run("UPDATE claim SET derivation_id = 'read-under-older-rules'")
+
+    expect(rereadItemFacts(bench, ITEM)).toEqual({ found: "replaced", changed: [] })
+
+    expect(derivations(bench.db)).toEqual([readingOf(THREE_VERSIONS)])
+    expect(timelineRows(bench.db).facts).toEqual(facts)
+    loggedDifference(bench, 4, 4)
+  })
+
+  test("stores again under its id a claim that was deleted, and the links it took with it: every version of a fact keeps its row", async () => {
+    const bench = await readInThreeVersions()
+    const rows = timelineRows(bench.db)
+    // Theo's, as owner since Maya handed the issue over: the links of the versions that rest on it go with it.
+    bench.db.run("DELETE FROM claim WHERE predicate = 'owner' AND value_text = 'Theo Brandt'")
+    expect(count(bench.db, "fact_claim")).toBeLessThan(rows.links.length)
+
+    expect(rereadItemFacts(bench, ITEM)).toEqual({ found: "replaced", changed: [] })
+
+    expect(timelineRows(bench.db)).toEqual(rows)
+    loggedDifference(bench, 3, 4)
+  })
+
+  test("takes away a claim that the item's record does not give, and the version it opened, which is retracted as gone", async () => {
+    const bench = await readInThreeVersions()
+    bench.clock.advance(10 * MINUTE)
+    // Under the issue's own object, a minute after its last change, and folded as a reading folds what it stores.
+    insertClaim(bench.db, said({ value: "sam", text: "Sam Whitlock", at: at(10), key: OWNER, object: ITEM }))
+    recomputeKey(bench.db, OWNER, at(10))
+    expect(held(bench.db, "owner")).toBe("Maya Okafor[09:00,09:05) Theo Brandt[09:05,09:10) Sam Whitlock[09:10,open)")
+
+    expect(rereadItemFacts(bench, ITEM)).toEqual({ found: "replaced", changed: [OWNER] })
+
+    expect(count(bench.db, "claim WHERE value_key = 'sam'")).toBe(0)
+    expect(bench.db.all("SELECT retract_reason AS reason FROM fact WHERE value_key = 'sam'")).toEqual([{ reason: "gone" }])
+    expect(held(bench.db, "owner")).toBe("Maya Okafor[09:00,09:05) Theo Brandt[09:05,open)")
+    loggedDifference(bench, 5, 4)
+  })
+
+  test("takes away a claim written under an item out of sight, whose record gives none, and retracts the version it opened as gone", async () => {
+    const bench = openBench()
+    const { read } = reader(bench)
+    append(bench, [version(5, [handOver(5)])])
+    await read()
+    append(bench, [removal("absent", version(5), at(7))])
+    await read()
+    bench.clock.advance(10 * MINUTE)
+    insertClaim(bench.db, said({ value: "sam", text: "Sam Whitlock", at: at(8), key: OWNER, object: ITEM }))
+    recomputeKey(bench.db, OWNER, at(10))
+    expect(held(bench.db, "owner")).toBe("Sam Whitlock[09:08,open)")
+
+    expect(rereadItemFacts(bench, ITEM)).toEqual({ found: "replaced", changed: [OWNER] })
+
+    expect(count(bench.db, "claim")).toBe(0)
+    expect(bench.db.all("SELECT retract_reason AS reason, count(*) AS n FROM fact GROUP BY 1")).toEqual([{ reason: "gone", n: 4 }])
+    loggedDifference(bench, 1, 0)
+  })
+
+  test("reads nothing of an item of an account on its way out, of a message, or of an object the log holds nothing of", async () => {
+    const bench = await readInThreeVersions()
+    const leaving = { ...ITEM, accountId: OTHER_ACCOUNT }
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [version(0)], { accountId: OTHER_ACCOUNT })
+    await reader(bench).read(leaving)
+    const note = message("m1")
+    append(bench, [note])
+    const noted = { accountId: ACCOUNT, source: note.source, objectId: note.objectId }
+    // Claims that a reading of either would replace: the leaving item's named as by older rules, and one a model read in the message.
+    bench.db.run("UPDATE claim SET derivation_id = 'read-under-older-rules' WHERE account_id = ?", OTHER_ACCOUNT)
+    insertClaim(bench.db, said({ value: "sam", text: "Sam Whitlock", at: at(1), tier: 2, key: OWNER, object: noted }))
+    disconnectAccount(bench, OTHER_ACCOUNT)
+    const before = written(bench.db)
+
+    expect(rereadItemFacts(bench, leaving)).toBeUndefined()
+    expect(rereadItemFacts(bench, noted)).toBeUndefined()
+    expect(rereadItemFacts(bench, { ...ITEM, objectId: "issue-9" })).toBeUndefined()
+
+    expect(written(bench.db) - before).toBe(0)
+    expect(bench.logger.records).toEqual([])
+  })
+
+  test("leaves an item whose reading waits in the queue to it, reading nothing of it, and finds its claims as the log gives them once it has run", async () => {
+    const bench = openBench()
+    const { read } = reader(bench)
+    append(bench, [version(0)])
+    await read()
+    // A newer version asks for a reading: until it runs, the claims stored lag the log, as during a sync.
+    append(bench, [version(5, [handOver(5)])])
+    const before = written(bench.db)
+
+    expect(rereadItemFacts(bench, ITEM)).toEqual({ found: "owed" })
+
+    expect(written(bench.db) - before).toBe(0)
+    expect(bench.logger.records).toEqual([])
+    expect(await read()).toEqual({ done: 1, failed: 0 })
+    expect(rereadItemFacts(bench, ITEM)).toEqual({ found: "same" })
+  })
+
+  test("reads an item whose reading failed for good, which waits in the queue no more, and replaces the claims an earlier reading left", async () => {
+    const bench = openBench()
+    const { read } = reader(bench)
+    append(bench, [version(0)])
+    await read()
+    append(bench, [version(5, [handOver(5)])])
+    bench.db.exec("CREATE TRIGGER refuse_claims BEFORE INSERT ON claim BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
+    expect(await read()).toEqual({ done: 0, failed: 5 })
+    bench.db.exec("DROP TRIGGER refuse_claims")
+    const failures = bench.logger.records.length
+
+    expect(rereadItemFacts(bench, ITEM)).toEqual({ found: "replaced", changed: [OWNER] })
+
+    expect(held(bench.db, "owner")).toBe("Maya Okafor[09:00,09:05) Theo Brandt[09:05,open)")
+    expect(bench.logger.records.slice(failures)).toEqual([
+      { level: "warn", scope: "ingest", event: "timeline_claims_differ", fields: { accountId: ACCOUNT, stored: 2, read: 3 } }
+    ])
+  })
+
+  test("finds the claims of a pull request with two owners, added and taken away, as the log gives them after its job", async () => {
+    const bench = openBench()
+    const joins = (login: string, ref: string, minute: number): Change => {
+      return { field: "assignee", from: null, to: login, at: at(minute), actorRef: null, fromRef: null, toRef: ref }
+    }
+    const left: Change = { field: "assignee", from: "cy", to: null, at: at(2), actorRef: null, fromRef: CY, toRef: null }
+    append(bench, [pullRequest("ana, bo", [ANA, BO], [joins("ana", ANA, 1), joins("cy", CY, 2), left, joins("bo", BO, 3)])])
+    await reader(bench).read(PULL)
+    const before = written(bench.db)
+
+    expect(rereadItemFacts(bench, PULL)).toEqual({ found: "same" })
+
+    expect(written(bench.db) - before).toBe(0)
+  })
+
+  test("replaces through the reading itself, told to read again: an unchanged item's claims are stored again under their ids, and no fact changes", async () => {
+    const bench = await readInThreeVersions()
+    const rows = timelineRows(bench.db)
+    const before = written(bench.db)
+    expect(deriveFacts(bench, ITEM)).toEqual([])
+    expect(written(bench.db) - before).toBe(0)
+
+    expect(deriveFacts(bench, ITEM, { again: true })).toEqual([])
+
+    // Taken out and stored again, with the links that went with them.
+    expect(written(bench.db) - before).toBeGreaterThan(0)
+    expect(timelineRows(bench.db)).toEqual(rows)
   })
 })
