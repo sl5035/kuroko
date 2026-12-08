@@ -1,13 +1,13 @@
 # The tests of the whole app
 
-`pnpm e2e` builds the desktop app and starts it under Playwright: 43 tests in the 13 spec files of `apps/desktop/e2e`. `pnpm check` does not run them. This page says what they prove, what stands in for the real thing, and when a run proves less than it seems to. The rules for every test are in [CLAUDE.md](../CLAUDE.md), under Testing.
+`pnpm e2e` builds the desktop app and starts it under Playwright: 46 tests in the 14 spec files of `apps/desktop/e2e`. `pnpm check` does not run them. This page says what they prove, what stands in for the real thing, and when a run proves less than it seems to. The rules for every test are in [CLAUDE.md](../CLAUDE.md), under Testing.
 
 ## In short
 
 - **Run** `pnpm e2e` at the root. The tests run one after the other, each with 60 seconds, and the app's windows appear on screen.
-- **Nothing real is used:** a temporary data folder for each test, Chromium's stand-in for the Keychain's key, scripted providers on `localhost` with made-up keys, and Chromium's stand-in microphone playing a tone. Neither the screen nor what the Mac plays is captured.
+- **Nothing real is used:** a temporary data folder for each test, Chromium's stand-in for the Keychain's key, scripted providers on `localhost` with made-up keys, a stand-in for Linear on `localhost` that answers from a made-up workspace, and Chromium's stand-in microphone playing a tone. Neither the screen nor what the Mac plays is captured.
 - **A full run skips nothing.** It takes a Mac of your own with the screen unlocked and in use and the lid open. Elsewhere up to three tests skip themselves and five more pass having checked less. The macOS run on CI always skips one, so it is never a full run.
-- **No test covers** a real provider or key, the real Keychain, system audio, the packaged app or a real call.
+- **No test covers** a real provider, source or key, the real Keychain, system audio, the packaged app or a real call.
 
 ## In detail
 
@@ -19,8 +19,8 @@ Paths are from `apps/desktop`.
 - The app is the build `pnpm e2e` has just made in `out/`. It is not packaged, so its core serves the development methods, which is how a test loads the sample workspace.
 - Every launch is given Chromium's `--use-mock-keychain`: the vault seals with a stand-in for the Keychain's key, and no test reads or writes a real keychain.
 - Most tests also connect to the app's core as a client of their own (`connectWhenServed`), to set it up and to check a window against what the core holds.
-- The scripted speech-to-text provider (`e2e/support/sttServer.ts`) plays Deepgram's part and says what a test has it say. The scripted model provider (`e2e/support/modelServer.ts`) plays OpenAI's: it answers who owns the billing migration and who has the card form retry of the made-up Linear workspace, each with a line that cites an excerpt, answers any other question with `NOT_RECORDED`, and refuses a request without the test's made-up key.
-- 24 tests end by reading the app's two logs for what was said, asked or answered in them (`loggedOf`): a line that is there whole, or any of its words of five letters or more, fails the test. Five tests that save a key through the vault also search every file of the data folder for it (`filesHolding` in `e2e/support/scan.ts`).
+- The scripted speech-to-text provider (`e2e/support/sttServer.ts`) plays Deepgram's part and says what a test has it say. The scripted model provider (`e2e/support/modelServer.ts`) plays OpenAI's: it answers who owns the billing migration and who has the card form retry of the made-up Linear workspace, each with a line that cites an excerpt, answers any other question with `NOT_RECORDED`, and refuses a request without the test's made-up key. The stand-in for Linear (`e2e/support/linearServer.ts`) answers the core's requests from that made-up workspace as a first read finds it, with the answers the core's own tests use (`@kuroko/core/linear-stand-in`). It accepts any key, and notes the one each request carried.
+- 25 tests end by reading the app's two logs for what was said, asked or answered in them, or read from a source (`loggedOf`): a line that is there whole, or any of its words of five letters or more, fails the test. Six tests that save a key or a source's credential through the vault also search every file of the data folder for it (`filesHolding` in `e2e/support/scan.ts`).
 - The helpers have unit tests of their own (`tests/e2e-support.test.ts`), which `pnpm check` runs.
 
 ### When a test skips itself or checks less
@@ -56,7 +56,8 @@ A test that starts a meeting of the app's own launches the app with `startedOnSt
 - A real provider or a real key: the scripted providers play OpenAI's and Deepgram's parts and no other.
 - The real Keychain, a real microphone, a real picture of the screen, and the packaged, signed app.
 - What the Mac plays: capturing it takes a permission of macOS that no test may ask for, so what the other side says is always said by a client of the test's own.
-- An account the core runs, in Settings, Sources: its row, its controls, and the forms that add a source, choose what an account reads and replace its credential. Unit tests hold the rules of `lib/` that each follows: what it says, what it sends and what it does with an answer. None draws them, so nothing holds that a row or a form follows those rules, as that `Remove…` asks before it removes.
+- The real Linear and GitHub. A stand-in plays Linear's part with a made-up workspace, and no test of the whole app connects GitHub: the core's own tests read GitHub's connector through a whole core, on responses written from GitHub's reference.
+- A sweep in Settings, Sources: the notice of one that was held back, its control Ask about the missing items, and the sentence of one that was given up. No test of the whole app sweeps, and the made-up workspace is too small to hold a sweep back, which takes more than 20 of a stream's items and more than a fifth of them missing. `tests/sources.test.ts` holds their words, when the control is offered and what it asks, and `tests/held-sweeps.test.ts` the confirmation on a core through the shell's relay.
 
 Kuroko has been run by hand as the installed, signed app with real keys (2026-12-05 and 2026-12-06): OpenAI answers and embeddings, Deepgram speech-to-text, the real Keychain, system audio capture, the question about the screen and deleting meetings all worked. That is no test: the Anthropic adapter and the AssemblyAI client have not been run against their providers, and echo with loudspeakers and a real call have not been tried.
 
@@ -76,9 +77,19 @@ Nine tests of what the sections show against what the core holds, asked by a cli
 
 - The gear opens the one settings window, and Diagnostics follows the core through a kill and a restart in the same page.
 - The window takes the focus when the user opens it: a test of its own, skipped behind a locked screen or a screen saver.
-- A key, a model for a role and the notes are what the core holds once they are saved, and what the shell or the protocol will not take is not saved. Sources lists the sample workspace once it is loaded, and keeps it through a killed core.
+- A key, a model for a role and the notes are what the core holds once they are saved, and what the shell or the protocol will not take is not saved. With nothing connected, Sources says so, and that a source is added below. It lists the sample workspace once it is loaded, and keeps it through a killed core.
 - Usage says that no model was called and no speech-to-text stream opened, and after one question shows a row for the model that answered and one for the model that embeds, each number under its own column. After a meeting that a client of the test's own ran, sending 90 seconds of audio itself, it shows a row for Deepgram under the speech columns, each number under its own column. That row's cost is the core's to say and is held to no price: once the last day the core's price for Deepgram is known to hold has passed, it reads Unknown, and the test passes all the same. Today and the last seven days hold the same rows in a test, so no test tells them apart. Nor does any show a period with no row beside one that has some: that Usage then shows the table, with a line under the period that has nothing, is held by no test.
 - Notes are saved when the window is closed, and when Kuroko quits. Notes and a key typed while no core runs are still there once one does, and Save then sends the notes.
+
+### e2e/sources.spec.ts
+
+Three tests of Settings, Sources against what the core holds. In the first two, a client of the test's own has the core send Linear's requests to the stand-in (`sources.endpoints`). None needs the focus or audio.
+
+- A Linear account added under Add a source with a made-up key is checked by the form's own request, and its row says whom the key acts as. Of the teams the check offered, the private one is marked so. One is chosen and read from the beginning, and the row then shows each stream read through and what the core holds. The key is sealed in `vault.json` with the stand-in for the Keychain's key, and every request the stand-in answered carried it. On the scripted model provider, a question about one of the account's issues is answered as `Cited`, with that issue among its sources. Paused, the row says so, offers Resume and not Read again, and the core refuses to read the account now. Remove… asks first, and the core still lists the account while the question stands.
+- Once the account is removed, nothing of it is left, as the core, the vault and the logs tell: no account, no hit, no vector, no job pending or running, the answer still under its question but without its line or its issue, and no entry of the account's in `vault.json`. Once the app has quit, no file of the data folder holds the key, and neither log holds a name from the workspace. The database's own bytes are not searched: SQLite can keep a copy of a deleted row in a page it rebuilt until the file is written anew, which no removal does yet.
+- With two accounts, and the second's form for a new credential open with something typed in it, removing the first leaves that form and what was typed: a row is its account's. The kept meetings, which the core lists as a source of its own, have a row with nothing to press.
+- On its next start the app removes an account that was never set up and drops a vault entry whose account is gone, and the shell's log names the account by its id alone. Sources then lists no account. Both are staged on the data folder before the launch, since a running shell removes such an account only in a connection's first look and drops such an entry at every look. The command line makes the account with no credential (`pnpm kuroko sources connect linear`, on a core of its own), and the test writes the entry into `vault.json`, sealed with the stand-in for the Keychain's key.
+- Reached by no test: a credential the source refuses, a new credential sent in an account's place, the presses of Check the credential, Resume, Read again, Choose what to read… and Keep it, and a stream whose read failed.
 
 ### e2e/capture.spec.ts
 
