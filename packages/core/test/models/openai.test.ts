@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { CATALOG } from "../../src/models/catalog"
 import { createOpenAiProvider } from "../../src/models/openai"
-import type { Effort, EmbedRequest, LlmEvent, LlmReplay, LlmRequest } from "../../src/models/types"
+import { LONGEST_RETRY_MS } from "../../src/models/run"
+import type { Effort, EmbedRequest, LlmEvent, LlmReplay, LlmRequest, LlmToolRound, RoleRequest } from "../../src/models/types"
 import type { RecordedExchange } from "../../src/testing/index"
 import {
   answered,
@@ -16,8 +17,10 @@ import {
   sse,
   streamed,
   streamedAs,
+  thrownBy,
   type WireEvent
 } from "./recordings"
+import { calls, elapse, openModelBench, reading } from "./support"
 
 const RESPONSES = "https://api.openai.com/v1/responses"
 const EMBEDDINGS = "https://api.openai.com/v1/embeddings"
@@ -100,6 +103,61 @@ const UNREADABLE_ITEMS: [told: string, place: number, item: unknown][] = [
   ["a call with no call_id", 1, without(SEARCH_CALL, "call_id")],
   ["a call whose arguments are not a string", 1, { ...SEARCH_CALL, arguments: { query: "checkout rollout start" } }]
 ]
+/** The two tools of `WITH_TOOLS` as the provider is sent them: each a strict function, in their order. */
+const SENT_TOOLS = [
+  {
+    type: "function",
+    name: "search",
+    description: "Searches what the sources hold.",
+    parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false },
+    strict: true
+  },
+  {
+    type: "function",
+    name: "read",
+    description: "Reads an excerpt whole.",
+    parameters: { type: "object", properties: { excerpt: { type: "string" } }, required: ["excerpt"], additionalProperties: false },
+    strict: true
+  }
+]
+/** The model's reasoning, what it wrote to itself and the one call it asked for on the turn after a round, each as its item is finished. */
+const SEALED_AGAIN = { ...REASONING, id: "rs_d1c6cbb0b1df", encrypted_content: "bWFkZS11cCByZWFzb25pbmcsIHNlY29uZCB0dXJu" }
+const PREAMBLE_AGAIN = {
+  ...PREAMBLE,
+  id: "msg_df5e1d0b08f6",
+  content: [{ type: "output_text", text: "Checking whether the rollout moved.", annotations: [], logprobs: [] }]
+}
+const RECHECK_CALL = {
+  ...SEARCH_CALL,
+  id: "fc_eb5ec2639e5b",
+  arguments: '{"query":"checkout rollout moved"}',
+  call_id: "call_3e5f4973f6e2"
+}
+/** What a search found, as its caller wraps it for the model. */
+const FOUND = "<excerpts>[E1] Release notes, 30 November: the checkout rollout starts on Monday.</excerpts>"
+/** The first round of a run as it goes back: the turn as it ended, a result for each call in the order they were told, and a note. */
+const FIRST_ROUND: LlmToolRound = {
+  replay: { provider: "openai", items: [SEALED, PREAMBLE, SEARCH_CALL, READ_CALL] },
+  results: [
+    { callId: "call_8f41c2e6d0b7", text: FOUND },
+    { callId: "call_1d7b3e9a5c20", text: "Reading E1 failed: its source could not be reached.", failed: true }
+  ],
+  note: "Two rounds are left."
+}
+const SECOND_ROUND: LlmToolRound = {
+  replay: { provider: "openai", items: [SEALED_AGAIN, PREAMBLE_AGAIN, RECHECK_CALL] },
+  results: [{ callId: "call_3e5f4973f6e2", text: "<excerpts></excerpts>" }],
+  note: "One round is left."
+}
+/** A round that Anthropic's turn began, as it would come back to a run whose turns two providers served. */
+const THEIR_ROUND: LlmToolRound = {
+  replay: {
+    provider: "anthropic",
+    items: [{ type: "tool_use", id: "toolu_01Kq7MadeUp", name: "search", input: { query: "checkout rollout" } }]
+  },
+  results: [{ callId: "toolu_01Kq7MadeUp", text: "<excerpts></excerpts>" }],
+  note: "One round is left."
+}
 
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -299,6 +357,16 @@ function without(item: Record<string, unknown>, member: string): Record<string, 
 /** What goes back to the provider from a reply whose last event is `last`, when that is an end that carries it. */
 function replayOf(last: LlmEvent | undefined): LlmReplay | undefined {
   return last?.type === "end" ? last.replay : undefined
+}
+
+/** A message of the user's as it is sent marked for the provider's cache: one part, which ends what the provider is to keep. */
+function marked(text: string | undefined): Record<string, unknown> {
+  return { role: "user", content: [{ type: "input_text", text, prompt_cache_breakpoint: { mode: "explicit" } }] }
+}
+
+/** The outputs of a round's calls as the provider is sent them: one for each result, in their order, with its text alone. */
+function outputsOf({ results }: LlmToolRound): Record<string, unknown>[] {
+  return results.map(({ callId, text }) => ({ type: "function_call_output", call_id: callId, output: text }))
 }
 
 /** An error as the provider answers with one: its message quotes the request, as such messages can. */
@@ -727,6 +795,302 @@ describe("the request OpenAI is sent", () => {
     await eventsOf(provider.stream(ASK))
 
     expect(bench.http.requests.map((request) => request.url)).toEqual([proxied])
+  })
+})
+
+describe("the request OpenAI is sent with tools", () => {
+  test("carries each tool as a strict function in its order, the choice of tool, calls side by side, the sealed reasoning, and every earlier turn's reasoning", async () => {
+    const { http, provider } = setup([streamed(RESPONSES, reply(PIECES, completed(usage(40, 0, 9))))])
+
+    await eventsOf(provider.stream(WITH_TOOLS))
+
+    expect(bodiesOf(http)).toEqual([
+      {
+        model: "gpt-6.2-sol",
+        input: [
+          { role: "developer", content: ASK.system },
+          { role: "user", content: ASK.messages[0]?.text }
+        ],
+        reasoning: { effort: "low", context: "all_turns" },
+        max_output_tokens: 300,
+        tools: SENT_TOOLS,
+        tool_choice: "auto",
+        parallel_tool_calls: true,
+        include: ["reasoning.encrypted_content"],
+        prompt_cache_options: { mode: "explicit" },
+        store: false,
+        stream: true
+      }
+    ])
+  })
+
+  test("asks for no call when the request says none", async () => {
+    const { http, provider } = setup([streamed(RESPONSES, reply(PIECES, completed(usage(40, 0, 9))))])
+
+    await eventsOf(provider.stream({ ...WITH_TOOLS, toolChoice: "none" }))
+
+    expect(bodiesOf(http)).toEqual([expect.objectContaining({ tools: SENT_TOOLS, tool_choice: "none", parallel_tool_calls: true })])
+  })
+
+  test.each<[string, Partial<LlmRequest>]>([
+    ["a choice of no tool", { toolChoice: "none" }],
+    ["a choice of any tool", { toolChoice: "auto" }],
+    ["a mark for caching turns, though it is false", { cacheTurns: false }]
+  ])("sends a request without tools as today, though it carries %s", async (_label, carried) => {
+    const answer = streamed(RESPONSES, reply(PIECES, completed(usage(40, 0, 9))))
+    const { http, provider } = setup([answer, answer])
+
+    await eventsOf(provider.stream(ASK))
+    await eventsOf(provider.stream({ ...ASK, ...carried }))
+
+    const [today, carrying] = http.requests.map((request) => request.body)
+    expect(http.requests).toHaveLength(2)
+    expect(carrying).toBe(today)
+  })
+
+  test("marks the question's end for the provider's cache when asked to cache the turn, with no tools as with them", async () => {
+    const answer = streamed(RESPONSES, reply(PIECES, completed(usage(40, 0, 9))))
+    const { http, provider } = setup([answer, answer, answer, answer])
+
+    await eventsOf(provider.stream({ ...ASK, cacheTurns: true }))
+    await eventsOf(provider.stream({ ...WITH_TOOLS, cacheTurns: true }))
+    await eventsOf(provider.stream({ ...ASK, cacheTurns: false }))
+    await eventsOf(provider.stream(ASK))
+
+    const [withoutTools, withTools, notAsked, unsaid] = bodiesOf(http)
+    const markedQuestion = [{ role: "developer", content: ASK.system }, marked(ASK.messages[0]?.text)]
+    expect(withoutTools).toEqual({
+      model: "gpt-6.2-sol",
+      input: markedQuestion,
+      reasoning: { effort: "low" },
+      max_output_tokens: 300,
+      prompt_cache_options: { mode: "explicit" },
+      store: false,
+      stream: true
+    })
+    expect(withTools).toEqual(expect.objectContaining({ input: markedQuestion }))
+    const plainQuestion = [
+      { role: "developer", content: ASK.system },
+      { role: "user", content: ASK.messages[0]?.text }
+    ]
+    expect([notAsked, unsaid]).toEqual([
+      expect.objectContaining({ input: plainQuestion }),
+      expect.objectContaining({ input: plainQuestion })
+    ])
+  })
+
+  test("marks the last image of a question that has images, and not its text", async () => {
+    const { http, provider } = setup([streamed(RESPONSES, reply(PIECES, completed(usage(1800, 0, 9))))])
+    const wholeScreen = Buffer.from("made-up pixels of a made-up screen").toString("base64")
+    const oneWindow = Buffer.from("made-up pixels of a made-up window").toString("base64")
+    const images = [
+      { mediaType: "image/png" as const, base64: wholeScreen },
+      { mediaType: "image/jpeg" as const, base64: oneWindow }
+    ]
+
+    await eventsOf(
+      provider.stream({ ...WITH_TOOLS, messages: [{ role: "user", text: "What is on the screen?", images }], cacheTurns: true })
+    )
+
+    expect(bodiesOf(http)).toEqual([
+      expect.objectContaining({
+        input: [
+          { role: "developer", content: ASK.system },
+          {
+            role: "user",
+            content: [
+              { type: "input_text", text: "What is on the screen?" },
+              { type: "input_image", image_url: `data:image/png;base64,${wholeScreen}`, detail: "auto" },
+              {
+                type: "input_image",
+                image_url: `data:image/jpeg;base64,${oneWindow}`,
+                detail: "auto",
+                prompt_cache_breakpoint: { mode: "explicit" }
+              }
+            ]
+          }
+        ]
+      })
+    ])
+  })
+
+  test("sends each round after the question: its turn's items as they came, an output for each call in the order of the results, then its note as the user's", async () => {
+    const { http, provider } = setup([streamed(RESPONSES, reply(PIECES, completed(usage(900, 0, 9))))])
+    // The read's item finished first, so its result comes first, though the turn lists the search before it.
+    const round: LlmToolRound = { ...FIRST_ROUND, results: FIRST_ROUND.results.toReversed() }
+
+    await eventsOf(provider.stream({ ...WITH_TOOLS, toolRounds: [round] }))
+
+    expect(bodiesOf(http)).toEqual([
+      expect.objectContaining({
+        input: [
+          { role: "developer", content: ASK.system },
+          marked(ASK.messages[0]?.text),
+          SEALED,
+          PREAMBLE,
+          SEARCH_CALL,
+          READ_CALL,
+          { type: "function_call_output", call_id: "call_1d7b3e9a5c20", output: "Reading E1 failed: its source could not be reached." },
+          { type: "function_call_output", call_id: "call_8f41c2e6d0b7", output: FOUND },
+          { role: "user", content: "Two rounds are left." }
+        ]
+      })
+    ])
+    // Member for member, in the order the provider wrote them: `toEqual` above cannot see the order.
+    for (const item of round.replay.items) expect(http.requests[0]?.body).toContain(JSON.stringify(item))
+  })
+
+  test("sends back every member of an item but `created_by`, which the provider writes on output only, the others in their order", async () => {
+    const { http, provider } = setup([streamed(RESPONSES, reply(PIECES, completed(usage(900, 0, 9))))])
+    const creator = "resp_0b6f2e41c9a7d3550e18"
+    // Written in the middle of the call's members, as the provider may: the members after it keep their place.
+    const search = {
+      id: "fc_3b9e05d1c7a2",
+      type: "function_call",
+      created_by: creator,
+      status: "completed",
+      arguments: '{"query":"checkout rollout start"}',
+      call_id: "call_8f41c2e6d0b7",
+      name: "search"
+    }
+    const round: LlmToolRound = {
+      ...FIRST_ROUND,
+      replay: { provider: "openai", items: [{ ...SEALED, created_by: creator }, PREAMBLE, search, READ_CALL] }
+    }
+    const kept = JSON.stringify(round.replay)
+
+    await eventsOf(provider.stream({ ...WITH_TOOLS, toolRounds: [round] }))
+
+    const sent = http.requests[0]?.body
+    for (const item of [SEALED, PREAMBLE, SEARCH_CALL, READ_CALL]) expect(sent).toContain(JSON.stringify(item))
+    expect(sent).not.toContain("created_by")
+    // Left out on the way out: what the turn kept is what the provider wrote.
+    expect(JSON.stringify(round.replay)).toBe(kept)
+  })
+
+  test("keeps the marks earlier turns placed, the question's end and every round's note but the last, whatever the request says of caching", async () => {
+    const answer = streamed(RESPONSES, reply(PIECES, completed(usage(1400, 0, 9))))
+    const { http, provider } = setup([answer, answer])
+
+    await eventsOf(provider.stream({ ...WITH_TOOLS, toolRounds: [FIRST_ROUND, SECOND_ROUND], cacheTurns: false }))
+    await eventsOf(provider.stream({ ...WITH_TOOLS, toolRounds: [FIRST_ROUND, SECOND_ROUND] }))
+
+    const input = [
+      { role: "developer", content: ASK.system },
+      marked(ASK.messages[0]?.text),
+      ...FIRST_ROUND.replay.items,
+      ...outputsOf(FIRST_ROUND),
+      marked("Two rounds are left."),
+      ...SECOND_ROUND.replay.items,
+      ...outputsOf(SECOND_ROUND),
+      { role: "user", content: "One round is left." }
+    ]
+    expect(bodiesOf(http)).toEqual([expect.objectContaining({ input }), expect.objectContaining({ input })])
+  })
+
+  test("marks the last round's note too when asked to cache the turn", async () => {
+    const { http, provider } = setup([streamed(RESPONSES, reply(PIECES, completed(usage(1400, 0, 9))))])
+
+    await eventsOf(provider.stream({ ...WITH_TOOLS, toolRounds: [FIRST_ROUND, SECOND_ROUND], cacheTurns: true }))
+
+    expect(bodiesOf(http)).toEqual([
+      expect.objectContaining({
+        input: [
+          { role: "developer", content: ASK.system },
+          marked(ASK.messages[0]?.text),
+          ...FIRST_ROUND.replay.items,
+          ...outputsOf(FIRST_ROUND),
+          marked("Two rounds are left."),
+          ...SECOND_ROUND.replay.items,
+          ...outputsOf(SECOND_ROUND),
+          marked("One round is left.")
+        ]
+      })
+    ])
+  })
+
+  test("keeps the cached context's own mark before the question's", async () => {
+    const { http, provider } = setup([streamed(RESPONSES, reply(PIECES, completed(usage(1400, 0, 9))))])
+
+    await eventsOf(provider.stream({ ...WITH_TOOLS, cachedContext: BRIEF, toolRounds: [FIRST_ROUND] }))
+
+    expect(bodiesOf(http)).toEqual([
+      expect.objectContaining({
+        input: [
+          { role: "developer", content: ASK.system },
+          marked(BRIEF),
+          marked(ASK.messages[0]?.text),
+          ...FIRST_ROUND.replay.items,
+          ...outputsOf(FIRST_ROUND),
+          { role: "user", content: "Two rounds are left." }
+        ]
+      })
+    ])
+  })
+
+  test("puts no mark on messages that end with the assistant's turn", async () => {
+    const answer = streamed(RESPONSES, reply(PIECES, completed(usage(60, 0, 9))))
+    const { http, provider } = setup([answer, answer])
+    const messages: LlmRequest["messages"] = [
+      { role: "user", text: "Who owns the billing migration?" },
+      { role: "assistant", text: "Saoirse owns it [E2]." }
+    ]
+
+    await eventsOf(provider.stream({ ...WITH_TOOLS, messages, cacheTurns: true }))
+    await eventsOf(provider.stream({ ...WITH_TOOLS, messages, toolRounds: [FIRST_ROUND] }))
+
+    const conversation = [
+      { role: "developer", content: ASK.system },
+      { role: "user", content: "Who owns the billing migration?" },
+      { role: "assistant", content: "Saoirse owns it [E2]." }
+    ]
+    expect(bodiesOf(http)).toEqual([
+      expect.objectContaining({ input: conversation }),
+      expect.objectContaining({
+        input: [...conversation, ...FIRST_ROUND.replay.items, ...outputsOf(FIRST_ROUND), { role: "user", content: "Two rounds are left." }]
+      })
+    ])
+  })
+
+  test("refuses a round that another provider's turn began, as a bad request, before anything is sent", () => {
+    const { http, provider } = setup([streamed(RESPONSES, reply(PIECES, completed(usage(40, 0, 9))))])
+
+    const refusal = thrownBy(() => provider.stream({ ...WITH_TOOLS, toolRounds: [FIRST_ROUND, THEIR_ROUND] }))
+
+    expectProviderError(refusal, { provider: "openai", failure: "bad_request" })
+    expect(http.requests).toEqual([])
+  })
+
+  test("is metered as a call that reached no provider when it refuses another provider's round", async () => {
+    const { runner, clock, db } = openModelBench({
+      client: (_double, options) => createOpenAiProvider({ fetch: options.fetch, apiKey: options.apiKey })
+    })
+    const deep: RoleRequest = {
+      system: ASK.system,
+      messages: ASK.messages,
+      maxOutputTokens: 300,
+      tools: WITH_TOOLS.tools,
+      toolRounds: [FIRST_ROUND, THEIR_ROUND]
+    }
+
+    const refused = reading(runner.stream("answer.deep", deep))
+    await clock.turn()
+    // Long enough for a second try to have gone out, had the failure been one to try again.
+    await elapse(clock, LONGEST_RETRY_MS)
+
+    expect(await refused.ended).toMatchObject({ provider: "openai", failure: "bad_request" })
+    expect(refused.events).toEqual([])
+    expect(calls(db)).toMatchObject([
+      {
+        role: "answer.deep",
+        provider: "openai",
+        costUsd: 0,
+        firstTokenMs: null,
+        totalMs: 0,
+        outcome: "error",
+        errorCode: "bad_request"
+      }
+    ])
   })
 })
 

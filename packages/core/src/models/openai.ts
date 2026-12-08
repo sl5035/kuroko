@@ -1,5 +1,5 @@
 // Shapes checked on 2026-12-04 against OpenAI's API documentation, and again on 2026-12-06 against the types of the
-// openai SDK, version 7.71.0; those of a turn of calls were written from the same types on 2026-12-08.
+// openai SDK, version 7.71.0; those of tools and of turns of calls were written from the same types on 2026-12-08.
 import { APIError, APIUserAbortError, OpenAI } from "openai"
 import { z } from "zod"
 import type { Fetch } from "../platform/http"
@@ -12,6 +12,7 @@ import {
   type LlmProvider,
   type LlmRequest,
   type LlmToolCall,
+  type LlmToolRound,
   ProviderError,
   type ProviderFailure
 } from "./types"
@@ -25,6 +26,7 @@ export interface OpenAiProviderOptions {
 }
 
 type InputMessage = OpenAI.Responses.EasyInputMessage
+type InputItem = OpenAI.Responses.ResponseInputItem
 type FinalEventType = "response.completed" | "response.incomplete" | "response.failed"
 
 /** An item of a reply's output once it is finished: its place, the item as it came, and the call it is, when it is one. */
@@ -118,7 +120,11 @@ export function createOpenAiProvider({
   })
   return {
     name: NAME,
-    stream: (request) => streamReply(client, request),
+    stream(request) {
+      // A turn another provider began cannot be gone on from here: the request is refused before anything is sent.
+      if (request.toolRounds?.some(({ replay }) => replay.provider !== NAME)) throw new ProviderError(NAME, "bad_request")
+      return streamReply(client, request)
+    },
     embed: (request) => embed(client, request)
   }
 }
@@ -156,20 +162,44 @@ async function* streamReply(client: OpenAI, request: LlmRequest): AsyncGenerator
 
 function responsesBody(request: LlmRequest): OpenAI.Responses.ResponseCreateParamsStreaming {
   const { model, system, cachedContext, messages, effort, maxOutputTokens, jsonSchema } = request
+  const { tools, toolChoice, toolRounds = [], cacheTurns } = request
+  // No effort below `low` is one every model takes, so a model that is not known to take `none` is asked for that.
+  const reasoningEffort = effort === "none" && !TAKES_NONE.has(model) ? "low" : effort
+  // The ends earlier turns of a run marked, the question's and each round's note but the last, are marked again, or the provider
+  // would not look for what it cached there. This request's own end is marked only when the next is to read it.
+  const markedQuestion = toolRounds.length > 0 || cacheTurns === true
+  const last = messages.length - 1
   return {
     model,
     // The instructions lead the input as a message: the newest models read the `instructions` field last, and never from their cache.
     input: [
       { role: "developer", content: system },
       ...(cachedContext === undefined ? [] : [cachedInput(cachedContext)]),
-      ...messages.map(inputMessage)
+      // A mark in the assistant's turn has not been tried with the provider, so only a question of the user's is marked.
+      ...messages.map((message, place) => inputMessage(message, markedQuestion && place === last && message.role === "user")),
+      ...toolRounds.flatMap((round, place) => roundInput(round, place < toolRounds.length - 1 || cacheTurns === true))
     ],
-    // No effort below `low` is one every model takes, so a model that is not known to take `none` is asked for that.
-    reasoning: { effort: effort === "none" && !TAKES_NONE.has(model) ? "low" : effort },
+    // Left to the model, the note after a round may end the turn for reasoning, and every earlier round's would be dropped without a sign.
+    reasoning: tools === undefined ? { effort: reasoningEffort } : { effort: reasoningEffort, context: "all_turns" },
     max_output_tokens: maxOutputTokens,
     ...(jsonSchema === undefined
       ? {}
       : { text: { format: { type: "json_schema", name: jsonSchema.name, schema: jsonSchema.schema, strict: true } } }),
+    ...(tools === undefined
+      ? {}
+      : {
+          tools: tools.map(({ name, description, inputSchema }) => ({
+            type: "function",
+            name,
+            description,
+            parameters: inputSchema,
+            strict: true
+          })),
+          tool_choice: toolChoice ?? "auto",
+          parallel_tool_calls: true,
+          // The provider keeps nothing of a reply, so a turn's reasoning comes back sealed, to go back with the turn.
+          include: ["reasoning.encrypted_content"]
+        }),
     // Only the marked context is cached. Left to itself, the provider writes every whole prompt to its cache at a higher
     // price, and a prompt that ends differently each time is never read back from there.
     prompt_cache_options: { mode: "explicit" },
@@ -187,19 +217,40 @@ function cachedInput(text: string): InputMessage {
   return { role: "user", content: [{ type: "input_text", text, prompt_cache_breakpoint: { mode: "explicit" } }] }
 }
 
-function inputMessage({ role, text, images = [] }: LlmMessage): InputMessage {
-  if (images.length === 0) return { role, content: text }
+/** A message as an input, its last part marked as the end of what the provider is to keep for later calls when `marked`. */
+function inputMessage({ role, text, images = [] }: LlmMessage, marked: boolean): InputMessage {
+  if (images.length === 0 && !marked) return { role, content: text }
+  // A mark ends the prefix it is put on: on the text, it would leave the images out of what is cached.
+  const mark = marked ? { prompt_cache_breakpoint: { mode: "explicit" as const } } : {}
   return {
     role,
     content: [
-      { type: "input_text", text },
-      ...images.map(({ mediaType, base64 }) => ({
+      { type: "input_text", text, ...(images.length === 0 ? mark : {}) },
+      ...images.map(({ mediaType, base64 }, place) => ({
         type: "input_image" as const,
         image_url: `data:${mediaType};base64,${base64}`,
-        detail: "auto" as const
+        detail: "auto" as const,
+        ...(place === images.length - 1 ? mark : {})
       }))
     ]
   }
+}
+
+/** A round of calls as the provider takes it back: its turn's items as they came, an output for each call, then the note. */
+function roundInput({ replay, results, note }: LlmToolRound, marked: boolean): InputItem[] {
+  return [
+    // They are this adapter's own output items, which the provider takes back as input.
+    ...(replay.items.map(withoutCreatedBy) as InputItem[]),
+    ...results.map(({ callId, text }): InputItem => ({ type: "function_call_output", call_id: callId, output: text })),
+    { role: "user", content: marked ? [{ type: "input_text", text: note, prompt_cache_breakpoint: { mode: "explicit" } }] : note }
+  ]
+}
+
+/** An output item as it goes back: as it came, less the `created_by` that the provider writes on output only. */
+function withoutCreatedBy(item: unknown): unknown {
+  if (typeof item !== "object" || item === null || !("created_by" in item)) return item
+  const { created_by: _createdBy, ...rest } = item
+  return rest
 }
 
 /** A finished item of a reply's output, kept as it came at its place, and the call it is when the model asked for one. */
