@@ -1,4 +1,4 @@
-import { type EventName, NO_QUESTION_HEARD } from "@kuroko/protocol"
+import { type EventName, NO_QUESTION_HEARD, SUGGESTION_STATE_SCHEMA } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
 import type { LlmRequest } from "../../src/models/types"
 import { memorySecrets } from "../../src/platform/secrets"
@@ -9,6 +9,8 @@ import { clockAfter, ownTestCore, SMALL_WORKSPACE } from "../server/support"
 const KEY = "made-up-openai-key-0123456789"
 // The sample workspace's own question about the owner, as the other side asks it.
 const QUESTION = "Who owns the billing migration now?"
+// Questions of three topics: each names the project, the last two a person of the workspace beside it.
+const THREE_TOPICS = [QUESTION, "Who works with Theo on the billing migration now?", "Who works with Ines on the billing migration now?"]
 const ASK_OWNER = JSON.stringify({ verdict: "ask", kind: "owner" })
 // What the workspace's kick-off message says of the owner, and the line an answer makes of it, which a check can confirm.
 const KICK_OFF = "Maya is leading it"
@@ -324,5 +326,33 @@ describe("a whole core with chips on and the sample workspace", () => {
     expect(db.all("SELECT id FROM meeting WHERE id = ?", meetingId)).toEqual([])
     expect(meetingChips(db, meetingId)).toEqual([])
     expect(chips.heard).toEqual([])
+  })
+
+  test("lets go of the end of a pause as the core stops: three chips of three topics dismissed in a row, and nothing runs 600,000 ms after the stop", async () => {
+    const chips = await chipsCore()
+    const { client, platform, providers } = chips
+    // A line that names nothing and cites the first excerpt, which the check confirms whatever the search brought.
+    replying(chips, () => ["it is written there [E1]\n"])
+    providers.openai.checkReplyAlways(confirming)
+    const startedAt = platform.clock.monotonic()
+
+    await client.call("session.start", { source: "transcript" })
+    for (const [n, question] of THREE_TOPICS.entries()) {
+      // A chip comes no sooner than 30,000 ms after the one before.
+      await reach(chips, startedAt + n * 30_000)
+      const endMs = n * 30_000 + 1_900
+      await client.call("session.transcriptEvent", { kind: "final", channel: "system", text: question, startMs: endMs - 1_800, endMs })
+      await client.call("session.transcriptEvent", { kind: "turnEnd", channel: "system", text: "", startMs: endMs, endMs })
+      await until(chips, () => chipsHeard(chips).length === 2 * n + 1)
+      const { chip } = SUGGESTION_STATE_SCHEMA.parse(chipsHeard(chips).at(-1)?.params)
+      if (chip !== null) await client.call("suggestion.dismiss", { answerId: chip.answerId })
+    }
+    const paused = chipsHeard(chips).map(({ params }) => SUGGESTION_STATE_SCHEMA.parse(params).paused)
+    await chips.stop()
+
+    expect(paused).toEqual([false, false, false, false, false, true])
+    // Were the pause's end still set, it would read the settings of a store that is closed now.
+    expect(() => platform.clock.advance(600_000)).not.toThrow()
+    platform.logger.assertNoContent(THREE_TOPICS)
   })
 })
