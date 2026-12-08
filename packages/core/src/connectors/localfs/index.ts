@@ -166,12 +166,12 @@ async function* scanFolder(
   // A window that ends before the newest version yielded is a clock set back: a version dated in it would come before that one.
   if (stored !== null && stored.lastVersionAt !== null && window.end < stored.lastVersionAt) return
   // Another folder at the same place is not the one chosen: it is looked for before the walk, so that it is never walked, and
-  // after it, for one put there while the walk ran.
+  // looked at afresh after it, for one put there while the walk listed the folder, which a first scan's walk can meet too.
   const isAnother = (root: FileEntry): boolean => stored !== null && root.inode !== stored.root
   if (isAnother(await folderItself(files))) throw new StreamGoneError()
   const walk = await walkFolder(files, scope)
-  if (isAnother(walk.root)) throw new StreamGoneError()
   const manifest = stored ?? newManifest(walk.root.inode)
+  if ((await folderItself(files)).inode !== manifest.root) throw new StreamGoneError()
   // Taken once: a removal yielded here moves the cursor's own, and a file first seen would then be dated past the window.
   const scan: Scan = { container: stream, window, lastRemovalAt: manifest.lastRemovalAt }
   const plan = planScan(manifest, walk, scan)

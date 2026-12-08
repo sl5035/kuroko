@@ -44,40 +44,14 @@ const FOLDER = { kind: "directory", size: 0, modifiedAt: 0, createdAt: 0, device
  */
 export class MadeUpFiles implements Files {
   /** Each name by its path from the folder, "." being the folder itself. */
-  private readonly made = new Map<string, Made>([[".", { entry: { ...FOLDER, name: "", inode: 0 }, bytes: undefined, inside: [] }]])
+  private made: Map<string, Made>
+  /** The folder scripted to take the folder's place as its next listing begins. */
+  private replacement: Map<string, Made> | null = null
   /** The codes scripted for a path, each thrown once, in order. */
   private readonly failures = new Map<string, string[]>()
 
   constructor(entries: Iterable<MadeUpEntry>) {
-    const listed: Array<[key: string, made: Made]> = []
-    for (const given of entries) {
-      const key = keyOf(given.path)
-      if (this.made.has(key)) throw new Error(`the made-up folder holds ${given.path} already`)
-      const size = given.size ?? given.bytes?.byteLength ?? 0
-      const entry: FileEntry = {
-        name: path.posix.basename(key),
-        kind: given.kind ?? "file",
-        size,
-        modifiedAt: given.modifiedAt ?? 0,
-        createdAt: given.createdAt ?? 0,
-        inode: given.inode ?? listed.length + 1,
-        device: given.device ?? 1,
-        blocks: given.blocks ?? Math.ceil(size / BLOCK_BYTES)
-      }
-      // Copied, so that what a read answers never shares a buffer with what the test handed in, a pooled Buffer among them.
-      const made: Made = { entry, bytes: given.bytes === undefined ? undefined : new Uint8Array(given.bytes), inside: [] }
-      this.made.set(key, made)
-      listed.push([key, made])
-    }
-    const taken = new Set(listed.map(([, made]) => made.entry.inode))
-    let free = listed.length + 1
-    const nextFree = (): number => {
-      while (taken.has(free)) free += 1
-      taken.add(free)
-      return free
-    }
-    for (const [key, made] of listed) this.folderOf(key, nextFree).inside.push(made)
-    for (const { inside } of this.made.values()) inside.sort(byName)
+    this.made = madeUpFolder(0, entries)
   }
 
   async readText(file: string): Promise<string> {
@@ -93,7 +67,7 @@ export class MadeUpFiles implements Files {
   }
 
   async list(dir: string): Promise<string[]> {
-    return this.folderAt(dir).inside.map(({ entry }) => entry.name)
+    return this.listed(dir).inside.map(({ entry }) => entry.name)
   }
 
   async stat(file: string): Promise<{ size: number; modifiedAt: number; isDirectory: boolean } | null> {
@@ -102,7 +76,7 @@ export class MadeUpFiles implements Files {
   }
 
   async entries(dir: string): Promise<FileEntry[]> {
-    return this.folderAt(dir).inside.map(({ entry }) => ({ ...entry }))
+    return this.listed(dir).inside.map(({ entry }) => ({ ...entry }))
   }
 
   async entry(given: string): Promise<FileEntry | null> {
@@ -122,6 +96,23 @@ export class MadeUpFiles implements Files {
   fail(given: string, code: string): void {
     const key = keyOf(given)
     this.failures.set(key, [...(this.failures.get(key) ?? []), code])
+  }
+
+  /**
+   * Has another folder, of the inode and the names given, take the folder's place as the next listing of the folder itself
+   * begins, as when the folder is moved away while it is read and another put where it was.
+   */
+  replaceAtNextListing(inode: number, entries: Iterable<MadeUpEntry>): void {
+    this.replacement = madeUpFolder(inode, entries)
+  }
+
+  /** The folder a listing is of, once the folder scripted to take the folder's place has taken it. */
+  private listed(given: string): Made {
+    if (this.replacement !== null && keyOf(given) === ".") {
+      this.made = this.replacement
+      this.replacement = null
+    }
+    return this.folderAt(given)
   }
 
   /** The key of a path a member is asked about, or the failure scripted next for that path, thrown. */
@@ -154,21 +145,56 @@ export class MadeUpFiles implements Files {
     if (found === undefined) return this.missing(above)
     return found.entry.kind === "file" || found.entry.kind === "other" ? "ENOTDIR" : "ENOENT"
   }
+}
 
-  /** The folder a listed name lies in, made where the list only implies it, as is each folder above it, the outermost first. */
-  private folderOf(key: string, nextFree: () => number): Made {
-    const above = path.posix.dirname(key)
-    const found = this.made.get(above)
-    if (found !== undefined) {
-      if (found.entry.kind !== "directory") throw new Error(`${above} is of kind ${found.entry.kind}, and cannot hold ${key}`)
-      return found
+/** A made-up folder of the inode given: each name in it by its path from it, "." being the folder itself. */
+function madeUpFolder(inode: number, entries: Iterable<MadeUpEntry>): Map<string, Made> {
+  const made = new Map<string, Made>([[".", { entry: { ...FOLDER, name: "", inode }, bytes: undefined, inside: [] }]])
+  const listed: Array<[key: string, one: Made]> = []
+  for (const given of entries) {
+    const key = keyOf(given.path)
+    if (made.has(key)) throw new Error(`the made-up folder holds ${given.path} already`)
+    const size = given.size ?? given.bytes?.byteLength ?? 0
+    const entry: FileEntry = {
+      name: path.posix.basename(key),
+      kind: given.kind ?? "file",
+      size,
+      modifiedAt: given.modifiedAt ?? 0,
+      createdAt: given.createdAt ?? 0,
+      inode: given.inode ?? listed.length + 1,
+      device: given.device ?? 1,
+      blocks: given.blocks ?? Math.ceil(size / BLOCK_BYTES)
     }
-    const outer = this.folderOf(above, nextFree)
-    const implied: Made = { entry: { ...FOLDER, name: path.posix.basename(above), inode: nextFree() }, bytes: undefined, inside: [] }
-    this.made.set(above, implied)
-    outer.inside.push(implied)
-    return implied
+    // Copied, so that what a read answers never shares a buffer with what the test handed in, a pooled Buffer among them.
+    const one: Made = { entry, bytes: given.bytes === undefined ? undefined : new Uint8Array(given.bytes), inside: [] }
+    made.set(key, one)
+    listed.push([key, one])
   }
+  const taken = new Set([inode, ...listed.map(([, one]) => one.entry.inode)])
+  let free = listed.length + 1
+  const nextFree = (): number => {
+    while (taken.has(free)) free += 1
+    taken.add(free)
+    return free
+  }
+  for (const [key, one] of listed) folderOf(made, key, nextFree).inside.push(one)
+  for (const { inside } of made.values()) inside.sort(byName)
+  return made
+}
+
+/** The folder a listed name lies in, made where the list only implies it, as is each folder above it, the outermost first. */
+function folderOf(made: Map<string, Made>, key: string, nextFree: () => number): Made {
+  const above = path.posix.dirname(key)
+  const found = made.get(above)
+  if (found !== undefined) {
+    if (found.entry.kind !== "directory") throw new Error(`${above} is of kind ${found.entry.kind}, and cannot hold ${key}`)
+    return found
+  }
+  const outer = folderOf(made, above, nextFree)
+  const implied: Made = { entry: { ...FOLDER, name: path.posix.basename(above), inode: nextFree() }, bytes: undefined, inside: [] }
+  made.set(above, implied)
+  outer.inside.push(implied)
+  return implied
 }
 
 /** A path as the made-up folder keys it, "." being the folder itself; one that leads out of it is refused, as the real seam refuses it. */

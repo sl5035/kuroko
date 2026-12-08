@@ -658,6 +658,23 @@ describe("a scan of a folder's text and Markdown files", () => {
     }
   )
 
+  test("stops with nothing yielded when another folder takes the folder's place while the walk lists it, a first scan too", async () => {
+    const stranger: MadeUpEntry[] = [{ path: "stranger.md", bytes: Buffer.from("A stranger's notes.\n"), inode: 6_000 }]
+    const later = new MadeUpFiles(notes(2))
+    const { connector } = connectorOf(MADE_UP_FOLDER, { files: later })
+    const first = await scanned(connector)
+    const atFirst = new MadeUpFiles(notes(2))
+    later.replaceAtNextListing(5_000, stranger)
+    atFirst.replaceAtNextListing(5_000, stranger)
+
+    const replacedLater = await endOf(connector.sync(".", cursorAfter(first), { end: LATER }, NEVER))
+    const replacedAtFirst = await endOf(connectorOf(MADE_UP_FOLDER, { files: atFirst }).connector.sync(".", null, { end: END }, NEVER))
+
+    // Nothing of a stranger's folder is read, and nothing the stream holds is removed for what it lacks.
+    expect(replacedLater).toEqual({ batches: [], thrown: expect.any(StreamGoneError) })
+    expect(replacedAtFirst).toEqual({ batches: [], thrown: expect.any(StreamGoneError) })
+  })
+
   test.skipIf(AS_ROOT)("removes nothing under a folder it could not enter", async () => {
     const folder = folderOf({ "plan.md": "# Plan\n", "locked/minutes.md": "Minutes\n" })
     const locked = path.join(folder, "locked")

@@ -120,6 +120,24 @@ describe("MadeUpFiles", () => {
     await expect(failedRead).rejects.toThrow("notes/plan.md")
   })
 
+  test("puts another folder in the folder's place as the next listing of the folder itself begins", async () => {
+    const files = new MadeUpFiles([{ path: "plan.md", bytes: encoded("the plan") }, { path: "notes/old.md" }])
+    files.replaceAtNextListing(1_000, [{ path: "stranger.md", bytes: encoded("a stranger's notes") }])
+
+    const before = await files.entry(".")
+    // A listing of a folder inside it is not one of the folder itself.
+    const inside = await files.entries("notes")
+    const listed = await files.entries(".")
+    const after = await files.entry(".")
+
+    expect([before?.inode, after?.inode]).toEqual([0, 1_000])
+    expect(inside.map(({ name }) => name)).toEqual(["old.md"])
+    expect(listed.map(({ name }) => name)).toEqual(["stranger.md"])
+    expect(await files.entry("plan.md")).toBeNull()
+    expect(decoded(await files.readBytes("stranger.md", 100))).toBe("a stranger's notes")
+    expect(await files.list(".")).toEqual(["stranger.md"])
+  })
+
   test("answers null for a path where nothing is", async () => {
     const files = new MadeUpFiles([{ path: "note.txt", bytes: encoded("text") }, { path: "notes/plan.md" }])
 
