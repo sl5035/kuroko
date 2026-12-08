@@ -153,9 +153,8 @@ interface FollowUpOptions extends SearchOptions {
 }
 
 /**
- * A deeper search over the bench and a scripted runner, whose searches find the issue for "owner", the design document for
- * "design" and the kick-off message for "kickoff", what `byQuery` adds, and nothing for any other words. It keeps what the
- * run tells and hands on, and `told` holds that and every request to the model, in their order.
+ * A deeper search over the bench and a scripted runner, whose searches find the issue for "owner", the design document for "design",
+ * the kick-off message for "kickoff", what `byQuery` adds, and nothing else. `told` lists in order its requests and all it tells.
  */
 function followUpOver(bench: Bench, options: FollowUpOptions = {}) {
   const told: string[] = []

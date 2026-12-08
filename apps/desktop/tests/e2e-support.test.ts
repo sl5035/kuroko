@@ -836,9 +836,8 @@ describe("the scripted model provider", () => {
   const NO_MORE_TURNS = `Question: ${WHY}\nNo more tool calls are allowed. Answer now from the excerpts you have, or reply NOT_RECORDED.`
 
   /**
-   * A turn of a deeper search as the core's adapter for OpenAI sends one: the instructions, the user's notes if any, the
-   * engine's one message, the rounds so far and the tools. Each text the provider is to keep is marked so, as a list of one
-   * part; the turn that may take no call is the answer, and its last note is not marked, since no turn comes to read it.
+   * A deeper search's turn as the core's adapter for OpenAI sends one: instructions, notes if any, the engine's message, rounds, tools.
+   * Each text the provider keeps is marked so, as a list of one part, save the answer turn's last note: no later turn comes to read it.
    */
   function turning(
     question: string,

@@ -136,9 +136,8 @@ export interface RoundOutcome {
 }
 
 /**
- * Runs one round of calls in the order of their events: of the first eight by place, those that fit a tool and that the run
- * has not run, each once, the words of its searches embedded in one request first, and the event loop given its turn between
- * two calls. `ran` holds the keys of the run's calls so far, and gains this round's. Throws StaleExcerptError, and what the store throws.
+ * Runs once, in event order, each of the first eight calls by place that fits a tool and whose key `ran` lacks, adding its key,
+ * after one request embeds the round's search words, yielding between calls. Throws StaleExcerptError, and what the store throws.
  */
 export async function runRound(
   calls: readonly LlmToolCall[],

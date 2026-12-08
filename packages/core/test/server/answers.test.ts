@@ -38,9 +38,8 @@ interface Told {
 }
 
 /**
- * The answer methods and the settings methods on a socket, over a store that holds a made-up billing migration, with the scripted
- * stand-in as the model that answers when the core holds its key. The connection has asked to hear every answer event. With
- * `followUp`, an answer the fast path could not give follows up with a deeper search, whose model always takes tools here.
+ * The answer and settings methods on a socket, hearing every answer event, over a made-up billing migration, the scripted stand-in
+ * answering while the core holds its key. With `followUp`, an answer the fast path could not give follows up, its model taking tools.
  */
 async function answering(keys: ProviderName[] = ["openai"], { followUp = false }: { followUp?: boolean } = {}) {
   const bench = await seededBench()

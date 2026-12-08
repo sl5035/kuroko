@@ -56,9 +56,8 @@ export interface ScriptedModelServer {
   /** How many requests were refused because they came without the key. */
   refused(): number
   /**
-   * Keeps the reply to every question and every turn of a deeper search back from now on, so that an answer stays in the
-   * making. `arrived` resolves once one has come, and `release` has the replies sent, the ones kept back first. A line
-   * check is never kept back.
+   * Keeps back the reply to every question and every turn of a deeper search from now on, so that an answer stays in the making.
+   * `arrived` resolves once one has come, and `release` sends the replies, the kept ones first. A line check is never kept back.
    */
   holdReplies(): { arrived: Promise<void>; release(): void }
   /**
@@ -81,9 +80,8 @@ const NOT_RECORDED = "NOT_RECORDED"
 /** What it says when the answer takes more than the excerpts it was sent: a deeper search follows. */
 const NEEDS_DEEP = "NEEDS_DEEP"
 /**
- * The questions the provider has a reply for. A reply is one line as the answer engine reads one, and `holds` is what
- * that line takes from a source: the line cites the first excerpt that holds all of it. A `deep` one's line is written
- * by a deeper search alone.
+ * The questions the provider has a reply for, each one line as the answer engine reads one, citing the first excerpt that holds
+ * all of `holds`, what the line takes from a source. A `deep` one's line is written by a deeper search alone.
  */
 const SCRIPTS: ReadonlyArray<{ asks: RegExp; line: string; holds: readonly string[]; deep?: true }> = [
   {
@@ -387,9 +385,8 @@ function refuse(response: ServerResponse, status: number, code: string, message:
 }
 
 /**
- * Plays OpenAI's part on a port of this Mac: it answers a question from its excerpts, a turn of a deeper search with a search
- * and then from what that showed, and a line check from its segments, and makes vectors of words. It serves a request that
- * brings `key` and refuses any other, so no test reaches a real provider.
+ * Plays OpenAI's part on a port of this Mac: answers a question from its excerpts, a deeper search's turn with a search then from what
+ * that showed, a line check from its segments, and makes vectors. It refuses a request without `key`: no test reaches a real provider.
  */
 export async function scriptedModelServer(key: string): Promise<{ models: ScriptedModelServer; close(): Promise<void> }> {
   const served: ServedRequest[] = []
