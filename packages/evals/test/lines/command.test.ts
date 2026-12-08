@@ -380,13 +380,15 @@ describe("recordLineChecks", () => {
 
   test("asks a line again when its call was cut before it left a reply: after 2 such calls the third gives its verdict", async () => {
     const { openai, seams } = standIns(failing("owner-good-2", 2, "cancelled"))
-    const { host, stderr } = fakeHost({ OPENAI_API_KEY: MADE_UP_KEY })
+    const { host, stdout, stderr } = fakeHost({ OPENAI_API_KEY: MADE_UP_KEY })
 
     expect(await recordLineChecks(host, seams)).toBe(0)
 
     expect(MOST_ASKS).toBe(3)
     expect(openai.requests).toHaveLength(122)
     expect(callsIn(filesOf(seams, "openai").recording)).toHaveLength(120)
+    // Cancelled before the limit, neither of the two calls that were cut came late.
+    expect(stdout().split("\n")[4]).toBe("  calls to the checker     122, 0 came late: median 0 ms, slowest 0 ms")
     expect(stderr()).toBe("")
   })
 
@@ -406,11 +408,13 @@ describe("recordLineChecks", () => {
   // Its failure is a line of the recording: asked again, the line would have two, and a replay would answer both with the first.
   test("asks a line 1 time when the provider failed its call: it names the line and the failure, exits with 1 and keeps nothing", async () => {
     const { openai, seams } = standIns(failing("owner-good-2", 1, "bad_request"))
-    const { host, stderr } = fakeHost({ OPENAI_API_KEY: MADE_UP_KEY })
+    const { host, stdout, stderr } = fakeHost({ OPENAI_API_KEY: MADE_UP_KEY })
 
     expect(await recordLineChecks(host, seams)).toBe(1)
 
     expect(openai.requests).toHaveLength(120)
+    // Refused before the limit, the call that failed is one of the 120 and did not come late.
+    expect(stdout().split("\n")[4]).toBe("  calls to the checker     120, 0 came late: median 0 ms, slowest 0 ms")
     expect(stderr()).toBe(`${NOT_KEPT}  left with no verdict: owner-good-2\n  a call that failed: owner-good-2 (bad_request)\n`)
     expect(keptNothing(seams)).toBe(true)
   })
