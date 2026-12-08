@@ -5,6 +5,7 @@ import { pageSchema, type NotionPage } from "../../../src/connectors/notion/sche
 import { sortsAfter } from "../../../src/store/index"
 import type { RecordedExchange, TestPlatform } from "../../../src/testing/index"
 import {
+  asked,
   clientOf,
   dashed,
   errorReply,
@@ -88,11 +89,6 @@ function page(reply: Record<string, unknown>): NotionPage {
 /** A read's context on a platform: the account's `since`, and nobody asked for yet. */
 function contextOn(platform: TestPlatform, since: string | null = null): PageContext {
   return { client: clientOf(platform), since, users: new Map(), signal: NEVER }
-}
-
-/** Each request the seam saw, in order: its method, its path and what follows the path. */
-function asked(platform: TestPlatform): string[] {
-  return platform.http.requests.map(({ method, url }) => `${method} ${new URL(url).pathname}${new URL(url).search}`)
 }
 
 /** What a read stored of the page itself; undefined where it stored no document. */

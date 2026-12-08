@@ -168,8 +168,12 @@ export function dataSourceReply(id: string, database: string, databaseParent: Re
   }
 }
 
-/** A block as Notion answers for it: a toggle under `parent`. */
-export function blockReply(id: string, parent: Record<string, unknown>): Record<string, unknown> {
+/** A block as Notion answers for it: a toggle under `parent`, or a list of columns or a column, which hold nothing of their own. */
+export function blockReply(
+  id: string,
+  parent: Record<string, unknown>,
+  type: "toggle" | "column_list" | "column" = "toggle"
+): Record<string, unknown> {
   return {
     object: "block",
     id: dashed(id),
@@ -180,8 +184,8 @@ export function blockReply(id: string, parent: Record<string, unknown>): Record<
     last_edited_by: { object: "user", id: dashed(MAYA) },
     has_children: true,
     in_trash: false,
-    type: "toggle",
-    toggle: { rich_text: richText("On call"), color: "default" }
+    type,
+    [type]: type === "toggle" ? { rich_text: richText("On call"), color: "default" } : {}
   }
 }
 
@@ -225,6 +229,11 @@ export function platformOn(recordings: RecordedExchange[], endpoint?: string): T
   const allowList = createAllowList()
   allowSource(allowList, { hosts: NOTION_HOSTS, rateProfile: NOTION_RATE_PROFILE }, endpoint)
   return createTestPlatform({ clock: new FakeClock(NOW), allowList, recordings })
+}
+
+/** Each request the seam saw, in order: its method, its path and what follows the path. */
+export function asked(platform: TestPlatform): string[] {
+  return platform.http.requests.map(({ method, url }) => `${method} ${new URL(url).pathname}${new URL(url).search}`)
 }
 
 /** A client on a platform's seams that holds the made-up token, unless `rest` says otherwise. */
