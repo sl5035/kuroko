@@ -45,8 +45,8 @@ export function markRewritten(db: Db, through: number): void {
 }
 
 /**
- * Owes nothing once the file was rewritten after the newest erasure: called when a fresh backup exists, and when the store of a
- * restore has opened. An erasure marked since the rewrite, a migration's included, keeps the debt.
+ * Owes nothing once the file was rewritten after the newest erasure: called when a fresh backup stands alone, and when the store
+ * of a restore has opened. An erasure marked since the rewrite, a migration's included, keeps the debt.
  */
 export function settleOwed(db: Db): void {
   db.run("UPDATE backup_state SET owed_since = NULL WHERE id = 1 AND erasures = rewritten_through")

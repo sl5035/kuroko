@@ -244,13 +244,16 @@ export function keepOnly(dir: string, keep: ReadonlySet<string>, logger: Logger)
 
 /**
  * Deletes, as `keepOnly` does, the backups in `dir` that `keep` does not hold and whose own record, read from the copy, says their
- * store began its backups at `startedAt`: another store's backup, and one with no record or that cannot be read, stay.
+ * store began its backups at `startedAt`: another store's backup, and one with no record or that cannot be read, stay. Returns how
+ * many of the store's own could not be deleted.
  */
-export function keepOnlyOwn(dir: string, keep: ReadonlySet<string>, startedAt: string, logger: Logger): void {
+export function keepOnlyOwn(dir: string, keep: ReadonlySet<string>, startedAt: string, logger: Logger): number {
+  let stayed = 0
   for (const name of fs.readdirSync(dir)) {
     if (backupTakenAt(name) === undefined || keep.has(name)) continue
-    if (startedAtOf(path.join(dir, name)) === startedAt) tidyAway(dir, name, logger)
+    if (startedAtOf(path.join(dir, name)) === startedAt && !tidyAway(dir, name, logger)) stayed += 1
   }
+  return stayed
 }
 
 function backupPath({ dir, clock }: BackupOptions): string {
@@ -352,10 +355,12 @@ function problemLines(copy: DatabaseSync, table: string): number {
 }
 
 // Tidying only: the backup beside it is whole whether or not this file goes, so a failure is logged and the work goes on.
-function tidyAway(dir: string, name: string, logger: Logger): void {
+function tidyAway(dir: string, name: string, logger: Logger): boolean {
   try {
     fs.rmSync(path.join(dir, name))
+    return true
   } catch (err) {
     logger.warn("store", "backup_file_not_removed", { file: name, ...errorFields(err) })
+    return false
   }
 }

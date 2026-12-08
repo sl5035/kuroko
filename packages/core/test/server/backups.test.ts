@@ -22,7 +22,7 @@ import {
 import { FakeClock, MemoryLogger, MemoryTimeMachine, type LogRecord } from "../../src/testing/index"
 import { chunkOf } from "../index/support"
 import { ACCOUNT, openBench, START, type Bench } from "../ingest/support"
-import { CountingClock, fileMode, filesHolding } from "../platform/support"
+import { CountingClock, fileMode, filesHolding, lockFile } from "../platform/support"
 import { tempDir } from "../store/support"
 
 // Every time below is in milliseconds from T, the clock's reading.
@@ -820,6 +820,15 @@ describe("createBackups", () => {
 
 // The folder of Kuroko's own inside the one named, which alone holds the copies there.
 const OWN_FOLDER = "Kuroko backups"
+const NOT_MACOS = process.platform !== "darwin"
+
+/** Puts a backup out of reach of every deletion for a while: its file goes into a folder under its own name, which no removal of a file takes. */
+function undeletable(dir: string, name: string): void {
+  const file = path.join(dir, name)
+  fs.renameSync(file, `${file} kept`)
+  fs.mkdirSync(file)
+  fs.renameSync(`${file} kept`, path.join(file, name))
+}
 
 /** A folder of the test's own to name as the second one, beside the data folder, made unless told otherwise; its name holds #. */
 function namedFolder(made = true): string {
@@ -943,6 +952,57 @@ describe("createBackups with a second folder", () => {
     expect(filesHolding(named, phraseOf("rota-1"))).toEqual([])
     expect(bench.logger.records.filter((record) => record.scope === "store")).toEqual([])
   })
+
+  test("after an erasure, keeps owing while an older backup in the data folder cannot be deleted, and settles at the first run after it went", async () => {
+    const named = namedFolder()
+    const bench = backingUp(openBench(), undefined, undefined, () => named)
+    const first = await erasedTwoHoursAfterABackup(bench)
+    undeletable(bench.paths.backupsDir, first)
+
+    await after(bench, 300_000)
+    const fresh = backupAt(bench.clock.now())
+    expect(backupsFolder(bench)).toEqual([first, fresh])
+    expect(ownFolder(named)).toEqual([first])
+    expect(bench.backups.standing().owed).toBe(true)
+    await after(bench, 3_599_999)
+    expect(backupsFolder(bench)).toEqual([first, fresh])
+    await after(bench, 1)
+    const again = backupAt(bench.clock.now())
+    expect(backupsFolder(bench)).toEqual([first, again])
+    expect(bench.backups.standing().owed).toBe(true)
+    fs.rmSync(path.join(bench.paths.backupsDir, first), { recursive: true })
+    await after(bench, 3_600_000)
+
+    const last = backupAt(bench.clock.now())
+    expect(backupsFolder(bench)).toEqual([last])
+    expect(ownFolder(named)).toEqual([last])
+    expect(bench.backups.standing()).toMatchObject({ owed: false, secondFolder: "current" })
+    expect([...filesHolding(bench.paths.home, phraseOf("rota-1")), ...filesHolding(named, phraseOf("rota-1"))]).toEqual([])
+    expect(events(bench)).toEqual(["backup_taken", "rewritten", "backup_taken", "backup_taken", "backup_taken"])
+  })
+
+  test.skipIf(NOT_MACOS)(
+    "after an erasure, keeps owing while an older backup in Kuroko's folder cannot be deleted, and settles at the first run after it went",
+    async () => {
+      const named = namedFolder()
+      const bench = backingUp(openBench(), undefined, undefined, () => named)
+      const first = await erasedTwoHoursAfterABackup(bench)
+      const unlock = lockFile(path.join(named, OWN_FOLDER, first))
+
+      await after(bench, 300_000)
+      expect(backupsFolder(bench)).toEqual([backupAt(bench.clock.now())])
+      expect(ownFolder(named)).toEqual([first])
+      expect(bench.backups.standing().owed).toBe(true)
+      unlock()
+      await after(bench, 3_600_000)
+
+      const last = backupAt(bench.clock.now())
+      expect(backupsFolder(bench)).toEqual([last])
+      expect(ownFolder(named)).toEqual([last])
+      expect(bench.backups.standing()).toMatchObject({ owed: false, secondFolder: "current" })
+      expect(filesHolding(named, phraseOf("rota-1"))).toEqual([])
+    }
+  )
 
   test("makes nothing while the folder named is not there and says so once, then copies the newest there at the next quiet look once it is back", async () => {
     const named = namedFolder(false)

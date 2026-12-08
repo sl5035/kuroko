@@ -43,7 +43,7 @@ export const SECOND_FOLDER_NAME = "Kuroko backups"
 export interface BackupStanding {
   /** When the newest backup in the data folder named no later than the clock was taken; null while there is none. */
   newestAt: string | null
-  /** Whether an erasure still waits for the file's rewrite, the log emptied after it, and a fresh backup. */
+  /** Whether an erasure still waits for the file's rewrite, the log emptied after it, and a fresh backup the prune left alone. */
   owed: boolean
   /** Whether the latest rewrite or copy failed; the older backups were kept. */
   failed: boolean
@@ -171,8 +171,9 @@ export function createBackups({ db, paths, clock, logger, timeMachine, secondFol
     if (backup === undefined) return LOOK_EVERY_MS
     const ms = clock.monotonic() - started
     failed = false
-    if (owed) settleOwed(db)
     const pruned = prune(backup, owed)
+    // An older backup the prune could not delete may hold what was erased: the debt stays, and the next run prunes again.
+    if (owed && standsAlone(backup)) settleOwed(db)
     logger.info(SCOPE, "backup_taken", { ms, bytes: fs.statSync(backup).size, rewrote: rewriting, pruned })
     if (!(await intoSecondFolder())) return LOOK_EVERY_MS
     return untilDue(stateOf(), clock.now())
@@ -255,6 +256,23 @@ export function createBackups({ db, paths, clock, logger, timeMachine, secondFol
   }
 
   /**
+   * Whether the prune left the backup alone in the data folder and, of this store's backups, in Kuroko's folder in the second one:
+   * a folder out of reach is pruned at the next look that reaches it.
+   */
+  function standsAlone(backup: string): boolean {
+    const names = backupNamesIn(paths.backupsDir)
+    if (names.size !== 1 || !names.has(path.basename(backup))) return false
+    const named = secondFolder()
+    return named === null || outOfReachOf(named, paths.home) !== undefined || pruneOwn(path.join(named, SECOND_FOLDER_NAME)) === 0
+  }
+
+  /** Deletes this store's backups in Kuroko's folder that the data folder no longer holds, and says how many of them stayed. */
+  function pruneOwn(folder: string): number {
+    // Only this store's go: another install's, or another data folder's that names the same folder, are not its to delete.
+    return fs.existsSync(folder) ? keepOnlyOwn(folder, backupNamesIn(paths.backupsDir), stateOf().startedAt, logger) : 0
+  }
+
+  /**
    * Brings Kuroko's folder inside the second folder into step with the backups folder: what was pruned here goes there too, then
    * the newest backup is copied there unless an erasure is owed. False when that copy was given up, which is logged.
    */
@@ -272,9 +290,8 @@ export function createBackups({ db, paths, clock, logger, timeMachine, secondFol
     // In reach again, unless a copy into it failed since: whatever puts it out of reach next is said.
     if (named !== failedInto) outOfReachSaid = undefined
     const folder = path.join(named, SECOND_FOLDER_NAME)
-    // Pruned before the copy, so that a copy given up or failed leaves there no backup the data folder has pruned. Only this
-    // store's go: another install's, or another data folder's that names the same folder, are not its to delete.
-    if (fs.existsSync(folder)) keepOnlyOwn(folder, backupNamesIn(paths.backupsDir), stateOf().startedAt, logger)
+    // Pruned before the copy, so that a copy given up or failed leaves there no backup the data folder has pruned.
+    pruneOwn(folder)
     const newest = newestBackup(paths.backupsDir, clock.now())
     // A backup taken while an erasure is owed can hold what it erased.
     if (newest === undefined || stateOf().owedSince !== null) return true

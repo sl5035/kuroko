@@ -11,6 +11,7 @@ import { assertTemporaryHome, FakeClock, tempHome, type TempHome } from "../../s
 const PACKAGE_ROOT = path.resolve(import.meta.dirname, "../..")
 const HDIUTIL = "/usr/bin/hdiutil"
 const DF = "/bin/df"
+const CHFLAGS = "/usr/bin/chflags"
 const UPGRADE_REQUEST = [
   "GET / HTTP/1.1",
   "Host: localhost",
@@ -68,6 +69,19 @@ export function exfatDisk(): string {
   execFileSync(HDIUTIL, ["create", "-quiet", "-size", "4m", "-fs", "ExFAT", "-volname", "KUROKOTEST", image])
   execFileSync(HDIUTIL, ["attach", "-quiet", "-nobrowse", "-noautoopen", "-mountpoint", disk, image])
   return disk
+}
+
+/**
+ * Locks a file as the Finder does, on macOS, so that nobody can delete it until it is unlocked: by what this returns, or as the test
+ * finishes, so that its folder can go.
+ */
+export function lockFile(file: string): () => void {
+  const unlock = (): void => {
+    if (fs.existsSync(file)) execFileSync(CHFLAGS, ["nouchg", file])
+  }
+  onTestFinished(unlock)
+  execFileSync(CHFLAGS, ["uchg", file])
+  return unlock
 }
 
 /** The bytes the disk that holds a folder has free for this user, as `df` reports them, in whole kibibytes. */
