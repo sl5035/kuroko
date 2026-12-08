@@ -266,6 +266,17 @@ describe("usage.budget", () => {
     expect(await standing()).toEqual(successOf(2, { ...NOTHING_SPENT, unpromptedUsd: 5, paused: "over_cap" }))
   })
 
+  test("answers with the cap the settings hold at each call: lowered below what the work cost it pauses that work, raised past it lets it go", async () => {
+    const { change, standing } = await metered([call("a", { ...EMBEDDING, costUsd: 2 })])
+
+    change({ "cost.dailyCapUsd": 1 })
+    const lowered = await standing()
+    change({ "cost.dailyCapUsd": 10 })
+
+    expect(lowered).toEqual(successOf(2, { ...NOTHING_SPENT, capUsd: 1, unpromptedUsd: 2, paused: "over_cap" }))
+    expect(await standing()).toEqual(successOf(2, { ...NOTHING_SPENT, capUsd: 10, unpromptedUsd: 2 }))
+  })
+
   test("counts an unprompted call whose cost is not known apart, and leaves out one an open breaker turned away", async () => {
     const nothingKnown = { ...EMBEDDING, inputTokens: 0, costUsd: null } as const
     const cutOff = await metered([call("a", { ...nothingKnown, outcome: "timeout", errorCode: "overall" })])

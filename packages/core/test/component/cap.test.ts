@@ -60,6 +60,23 @@ function holds({ platform }: TestCore): object[] {
   return platform.logger.records.filter(({ scope, event }) => scope === "jobs" && (event === "held" || event === "hold_ended"))
 }
 
+/** Runs a kept meeting until the one line the other side said in it is a chunk that waits for its vector, and finishes it. */
+async function oneChunkWaits(core: TestCore): Promise<void> {
+  const { client, platform } = core
+  await client.call("session.start", { title: "Quorum check", keep: true, source: "transcript" })
+  await client.call("session.transcriptEvent", {
+    kind: "final",
+    channel: "system",
+    text: "The okapi ledger moves on Thursday.",
+    startMs: 0,
+    endMs: 2_000
+  })
+  platform.clock.advance(ECHO_HOLD_MS)
+  // The meeting is live: the background work rests after each job that stores or cuts its line.
+  await until(core, async () => (await client.call("health", {})).vectors.waiting === 1, MEETING_REST_MS)
+  await client.call("session.finish", {})
+}
+
 describe("the cap on what Kuroko spends by itself, on a whole core", () => {
   test("holds the embedding of a new chunk once the work it does by itself has cost five dollars, answers a question meanwhile, and embeds the chunk 24 hours after that spending began and not a millisecond sooner", async () => {
     const core = await cappedCore()
@@ -73,18 +90,7 @@ describe("the cap on what Kuroko spends by itself, on a whole core", () => {
     const spent = ownConnection(core).all("SELECT at, budget, cost_usd AS costUsd FROM model_call WHERE role = 'embed'")
     const atTheCap = await client.call("usage.budget", {})
 
-    await client.call("session.start", { title: "Quorum check", keep: true, source: "transcript" })
-    await client.call("session.transcriptEvent", {
-      kind: "final",
-      channel: "system",
-      text: "The okapi ledger moves on Thursday.",
-      startMs: 0,
-      endMs: 2_000
-    })
-    platform.clock.advance(ECHO_HOLD_MS)
-    // The meeting is live: the background work rests after each job that stores or cuts its line.
-    await until(core, async () => (await client.call("health", {})).vectors.waiting === 1, MEETING_REST_MS)
-    await client.call("session.finish", {})
+    await oneChunkWaits(core)
     const held = await client.call("health", {})
 
     providers.openai.reply(statusReply).checkReplyAlways(confirming)
@@ -133,6 +139,28 @@ describe("the cap on what Kuroko spends by itself, on a whole core", () => {
       },
       { level: "info", scope: "jobs", event: "hold_ended", fields: { kinds: "embed" } }
     ])
+  })
+
+  test("holds the embedding to the cap the user sets: raised past what the work cost, the cap is the one it answers, and the held chunk is embedded at once", async () => {
+    const core = await cappedCore()
+    const { client, platform, providers } = core
+    providers.openai.embedReply([{ inputTokens: FIVE_DOLLARS_OF_TOKENS }])
+    await client.call("dev.seed", { path: SMALL_WORKSPACE })
+    await until(core, async () => (await client.call("health", {})).vectors.embedded === CHUNKS)
+    await oneChunkWaits(core)
+    // A rest the background work took after a job of the meeting is one no change cuts short: it ends first.
+    platform.clock.advance(MEETING_REST_MS)
+    const atTheCap = await client.call("usage.budget", {})
+
+    // As `kuroko settings set cost.dailyCapUsd 10` sets it. The clock stands still from here: the change alone ends the hold.
+    await client.call("settings.set", { changes: { "cost.dailyCapUsd": 10 } })
+    const raised = await client.call("usage.budget", {})
+    await until(core, async () => (await client.call("health", {})).vectors.waiting === 0)
+
+    expect(atTheCap).toMatchObject({ capUsd: 5, unpromptedUsd: 5, paused: "over_cap" })
+    // By then the chunk may have its vector, and what that cost counted beside the five dollars.
+    expect(raised).toMatchObject({ capUsd: 10, paused: null })
+    expect((await client.call("health", {})).vectors).toEqual({ embedded: CHUNKS + 1, waiting: 0 })
   })
 
   test("holds the embedding of every chunk while the embedding model in use has no price, and lets it go once Default is chosen", async () => {
