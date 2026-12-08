@@ -16,7 +16,19 @@ describe("factQuestion", () => {
     ["What is the due date of ENG-101?", "due_date", "ENG-101"],
     ["what's the deadline for ENG-101", "due_date", "ENG-101"],
     ["Is ENG-101 due?", "due_date", "ENG-101"],
-    ["Who owns #214?", "owner", "#214"]
+    ["Who owns #214?", "owner", "#214"],
+    ["what's the state of #214", "status", "#214"],
+    // With the rows above, these ask with every word a question is asked with, so none of those words can leave the list unnoticed.
+    ["tell me the deadline for ENG-101 please", "due_date", "ENG-101"],
+    ["Hey, can you tell us who's the assignee on ENG-101?", "owner", "ENG-101"],
+    ["Could you tell me the status of ENG-101?", "status", "ENG-101"],
+    ["Okay, so what's the status of ENG-101 currently?", "status", "ENG-101"],
+    ["Ok, and what about the owner of ENG-101?", "owner", "ENG-101"],
+    ["Does ENG-101 have a due date?", "due_date", "ENG-101"],
+    ["Is there a due date to ENG-101?", "due_date", "ENG-101"],
+    ["When are we due on ENG-101?", "due_date", "ENG-101"],
+    ["ENG-101 has a deadline, what is it?", "due_date", "ENG-101"],
+    ["Whose is ENG-101, who's its owner?", "owner", "ENG-101"]
   ] as const)("takes %j as asking the %s of %s", (question, predicate, key) => {
     expect(factQuestion(question)).toEqual({ key, predicate })
   })
@@ -44,28 +56,38 @@ describe("factQuestion", () => {
 
   test.each([
     // The whole app's tests ask these three, letter for letter, and wait for the line a model writes.
-    ["Who owns ENG-101, the billing migration?", "billing"],
-    ["Who owns ENG-101, the billing migration, now?", "billing"],
-    ["is ENG-101 done", "done"],
-    ["Who owns ENG-101, and why?", "why"],
-    ["Who owned ENG-101?", "owned"],
-    ["Who owned ENG-101 before Theo?", "before"],
-    ["Who was the owner of ENG-101 in October?", "was"],
-    ["Who will own ENG-101?", "will"],
-    ["Does Theo own ENG-101?", "theo"],
-    ["Who assigned ENG-101?", "assigned"],
-    ["When did the status of ENG-101 change?", "did"],
-    ["Why is ENG-101 due so late?", "why"],
-    ["Is the status of ENG-101 wrong?", "wrong"],
-    ["When is the status of ENG-101 known?", "when"]
-  ])("does not take %j, which holds a word it cannot place: %s", (question) => {
+    "Who owns ENG-101, the billing migration?",
+    "Who owns ENG-101, the billing migration, now?",
+    "is ENG-101 done"
+  ])("does not take %j, which the whole app's tests ask", (question) => {
     expect(factQuestion(question)).toBeUndefined()
   })
 
-  test("takes when, by and date as asking words beside a word for the due date, and beside no other", () => {
+  test.each([
+    ["Who owns ENG-101, and why?", "why"],
+    ["Who owned ENG-101?", "owned"],
+    ["Who owned ENG-101 before Theo?", "owned, before or theo"],
+    ["Who was the owner of ENG-101?", "was"],
+    ["Who was the owner of ENG-101 in October?", "was or october"],
+    ["Who will own ENG-101?", "will or own"],
+    ["Does Theo own ENG-101?", "theo or own"],
+    ["Who assigned ENG-101?", "assigned"],
+    ["What status did ENG-101 have?", "did"],
+    ["When did the status of ENG-101 change?", "when, did or change"],
+    ["Why is ENG-101 due so late?", "why or late"],
+    ["Is the status of ENG-101 wrong?", "wrong"],
+    ["When is the status of ENG-101 known?", "when or known"]
+  ])("does not take %j, as it cannot place %s", (question) => {
+    expect(factQuestion(question)).toBeUndefined()
+  })
+
+  test("takes when, by and date as asking words only beside a word for the due date, which none of them is", () => {
     expect(factQuestion("By when is ENG-101 due?")).toEqual({ key: "ENG-101", predicate: "due_date" })
     expect(factQuestion("By when is the owner of ENG-101?")).toBeUndefined()
     expect(factQuestion("What date is the status of ENG-101?")).toBeUndefined()
+    expect(factQuestion("When is the status of ENG-101?")).toBeUndefined()
+    expect(factQuestion("Who owns ENG-101 by now?")).toBeUndefined()
+    expect(factQuestion("When is ENG-101?")).toBeUndefined()
   })
 
   test("takes a key whole, and none that only stands inside a longer word", () => {
