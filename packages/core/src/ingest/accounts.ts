@@ -16,8 +16,14 @@ import { enqueue, type JobRequest } from "./jobs"
 /** The kind of the jobs that read one stream of an account. */
 export const SYNC_JOB = "sync"
 
+/** The kind of the jobs that read items of one stream again by id: those set aside, and those a sweep of the stream handed on. */
+export const REFETCH_JOB = "refetch"
+
+/** The kind of the jobs that compare what the store holds of one stream with everything its source lists. */
+export const SWEEP_JOB = "sweep"
+
 /** The kinds of the jobs that are about one stream of an account: the key of each is the account's id, a colon and the stream. */
-export const STREAM_JOBS: readonly string[] = [SYNC_JOB]
+export const STREAM_JOBS: readonly string[] = [SYNC_JOB, REFETCH_JOB, SWEEP_JOB]
 
 /** What an account's connector is built from, beside the account. */
 export interface ConnectorSeams {
@@ -74,6 +80,16 @@ export function connectorOf(
 /** What asks for one stream of an account to be read. */
 export function syncRequest(accountId: string, stream: string): JobRequest {
   return { kind: SYNC_JOB, key: `${accountId}:${stream}`, payload: { accountId, stream } }
+}
+
+/** What asks for the items of one stream of an account that are due to be read again by id. */
+export function refetchRequest(accountId: string, stream: string): JobRequest {
+  return { kind: REFETCH_JOB, key: `${accountId}:${stream}`, payload: { accountId, stream } }
+}
+
+/** What asks for one stream of an account to be compared with everything its source lists. */
+export function sweepRequest(accountId: string, stream: string): JobRequest {
+  return { kind: SWEEP_JOB, key: `${accountId}:${stream}`, payload: { accountId, stream } }
 }
 
 /** Asks for each of the streams to be read now, behind whatever else is due: a stream already waiting to be read is brought forward. */

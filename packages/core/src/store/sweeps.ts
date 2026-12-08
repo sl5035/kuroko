@@ -333,6 +333,17 @@ export function forgetSweepItems(db: Db, { accountId, stream }: StreamRef, objec
   }
 }
 
+/** The streams of an account that have something to be read again by id: an item set aside with a time, or a sweep's hand-over. */
+export function streamsToReread(db: Db, accountId: string): string[] {
+  return db
+    .all<{ stream: string }>(
+      `SELECT stream FROM sync_failure WHERE account_id = ?1 AND next_at IS NOT NULL
+       UNION SELECT stream FROM sweep WHERE account_id = ?1 AND phase = 'reading' ORDER BY stream`,
+      accountId
+    )
+    .map((row) => row.stream)
+}
+
 function toSweep({ cursorJson, failedAt, failedError, ...sweep }: SweepRow): Sweep {
   // The table's check keeps the two together: a row holds both or neither.
   const failed = failedAt === null || failedError === null ? null : { at: failedAt, error: failedError }

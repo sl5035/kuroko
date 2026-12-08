@@ -15,8 +15,10 @@ import {
   planSweep,
   putOffSweep,
   readSweep,
+  saveFailure,
   setSweepDue,
   storeListedPage,
+  streamsToReread,
   sweepItemsToRead,
   type Db,
   type StreamRef,
@@ -680,5 +682,31 @@ describe("the ids a sweep gathers", () => {
     expect(handOver).toMatch(/SEARCH s USING INDEX sweep_item_to_read \(account_id=\? AND stream=\?\)/)
     // Each takes the ids in the order its index holds them: neither sorts what it found.
     expect(`${comparison} || ${handOver}`).not.toMatch(/TEMP B-TREE/)
+  })
+})
+
+describe("what is to be read again by id", () => {
+  test("the streams with something to read again are those with an item set aside for a time and those whose sweep handed items on", () => {
+    const { db } = openTwoAccounts()
+    const of = (stream: string, accountId = ACCOUNT): StreamRef => ({ accountId, stream })
+    const setAside = (ref: StreamRef, nextAt: string | null): void =>
+      saveFailure(
+        db,
+        { ...ref, source: SOURCE, kind: "issue", objectId: "issue-1" },
+        { reason: "unreadable_item", attempts: 2, at: at(0), nextAt }
+      )
+    setAside(of("set-aside"), at(30))
+    setAside(of("given-up"), null)
+    stage(db, of("reading"), "reading")
+    stage(db, of("held"), "held")
+    stage(db, of("idle"), "idle")
+    setAside(of("both"), at(30))
+    stage(db, of("both"), "reading")
+    // The other account's, under names that ACCOUNT's answer does not hold.
+    setAside(of("elsewhere-set-aside", OTHER_ACCOUNT), at(30))
+    stage(db, of("elsewhere-reading", OTHER_ACCOUNT), "reading")
+
+    expect(streamsToReread(db, ACCOUNT)).toEqual(["both", "reading", "set-aside"])
+    expect(streamsToReread(db, "acct-unknown")).toEqual([])
   })
 })

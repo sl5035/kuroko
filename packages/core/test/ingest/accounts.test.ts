@@ -14,8 +14,12 @@ import {
   candidateSecretName,
   connectorOf,
   queueStreams,
+  REFETCH_JOB,
+  refetchRequest,
   slotsOf,
   STREAM_JOBS,
+  SWEEP_JOB,
+  sweepRequest,
   SYNC_JOB,
   syncRequest,
   type ConnectorSeams
@@ -328,6 +332,13 @@ describe("syncRequest", () => {
   })
 })
 
+describe("refetchRequest and sweepRequest", () => {
+  test("a request to read items again, and one to sweep, are keyed by the account and the stream", () => {
+    expect(refetchRequest("A", "issues")).toEqual({ kind: "refetch", key: "A:issues", payload: { accountId: "A", stream: "issues" } })
+    expect(sweepRequest("A", "issues")).toEqual({ kind: "sweep", key: "A:issues", payload: { accountId: "A", stream: "issues" } })
+  })
+})
+
 describe("queueStreams", () => {
   test("queues one read a stream, due at once, however often it is asked", () => {
     const bench = openBench()
@@ -375,7 +386,7 @@ describe("slotsOf", () => {
 
 describe("STREAM_JOBS", () => {
   test("names the kinds of the jobs about one stream", () => {
-    expect(SYNC_JOB).toBe("sync")
-    expect(STREAM_JOBS).toEqual(["sync"])
+    expect([SYNC_JOB, REFETCH_JOB, SWEEP_JOB]).toEqual(["sync", "refetch", "sweep"])
+    expect(STREAM_JOBS).toEqual(["sync", "refetch", "sweep"])
   })
 })

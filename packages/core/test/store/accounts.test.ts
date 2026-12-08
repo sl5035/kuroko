@@ -3,7 +3,9 @@ import {
   countAccountRows,
   deleteAccount,
   deleteAccountRows,
+  dueFailures,
   finishAnswer,
+  giveUpFailures,
   insertAccount,
   insertAnswer,
   insertManagedAccount,
@@ -14,10 +16,12 @@ import {
   listStreams,
   markStreamError,
   markStreamOk,
+  nextFailureAt,
   OTHER_IDENTITY,
   readAccount,
   readAccountState,
   readAnswer,
+  readFailure,
   readStream,
   restartStream,
   saveAccountConfig,
@@ -28,12 +32,15 @@ import {
   saveLimit,
   setAccountPaused,
   setAccountStatus,
+  setAsideCounts,
   type AccountIdentity,
   type AccountState,
   type AccountTable,
   type CheckAnswer,
   type Db,
-  type SourceAccount
+  type FailedItem,
+  type SourceAccount,
+  type StreamRef
 } from "../../src/store/index"
 import {
   ACCOUNT,
@@ -45,6 +52,7 @@ import {
   deriveQueued,
   document,
   message,
+  MINUTE,
   openBench,
   OTHER_ACCOUNT,
   rows,
@@ -411,6 +419,122 @@ describe("listFailures", () => {
     expect(page(second.at(-1))).toEqual([])
     expect(page(undefined, 50)).toEqual([...first, ...second])
     expect(listFailures(db, { accountId: ACCOUNT, stream: "nowhere" }, { limit: 50 })).toEqual([])
+  })
+})
+
+describe("what is set aside to be read again by id", () => {
+  const ISSUES: StreamRef = { accountId: ACCOUNT, stream: "issues" }
+  // Beside ISSUES: other streams of the same account, and the same stream of the other account.
+  const PULLS: StreamRef = { accountId: ACCOUNT, stream: "pulls" }
+  const DOCS: StreamRef = { accountId: ACCOUNT, stream: "docs" }
+  const ELSEWHERE: StreamRef = { accountId: OTHER_ACCOUNT, stream: "issues" }
+  // What a read by id may ask the tracker for here: its issues and its pull requests.
+  const ASKED = { source: "github", kinds: ["issue", "pull_request"] }
+
+  function item(objectId: string, kind = "issue", source = "github"): FailedItem {
+    return { source, kind, objectId }
+  }
+
+  /** A store with two accounts, in which each item fails in its stream and is set aside until its time, or given up where it has none. */
+  function failing(items: [ref: StreamRef, failed: FailedItem, nextAt: string | null, attempts?: number][]): Db {
+    const { db } = openBench()
+    connect(db, OTHER_ACCOUNT)
+    for (const [ref, failed, nextAt, attempts = 2] of items) {
+      saveFailure(db, { ...ref, ...failed }, { reason: "unreadable_item", attempts, at: at(0), nextAt })
+    }
+    return db
+  }
+
+  test("dueFailures gives the items whose time has come, the longest due first, and no more than it may", () => {
+    const now = at(30)
+    // 2 and 3 are due at one time, and the store's own order puts the issue 3 before the pull request 2: their ids decide.
+    const db = failing([
+      [ISSUES, item("0"), afterMs(30 * MINUTE + 1)],
+      [ISSUES, item("1"), now],
+      [ISSUES, item("3"), at(10)],
+      [ISSUES, item("4"), at(20)],
+      [ISSUES, item("9"), null],
+      [ISSUES, item("2", "pull_request"), at(10)]
+    ])
+    const due = (limit: number): FailedItem[] => dueFailures(db, ISSUES, { ...ASKED, now, limit })
+
+    expect(due(3)).toEqual([item("2", "pull_request"), item("3"), item("4")])
+    expect(due(50)).toEqual([item("2", "pull_request"), item("3"), item("4"), item("1")])
+  })
+
+  test("dueFailures gives what is due of the source and the kinds asked for alone, in the stream it is given", () => {
+    const db = failing([
+      [ISSUES, item("1"), at(10)],
+      [ISSUES, item("2", "issue", "linear"), at(10)],
+      [ISSUES, item("3", "unknown"), at(10)],
+      [ISSUES, item("4", "comment"), at(10)],
+      [PULLS, item("5"), at(10)],
+      [ELSEWHERE, item("6"), at(10)]
+    ])
+    const due = (kinds: readonly string[]): FailedItem[] => dueFailures(db, ISSUES, { ...ASKED, kinds, now: at(30), limit: 50 })
+
+    expect(due(ASKED.kinds)).toEqual([item("1")])
+    expect(due([])).toEqual([])
+  })
+
+  test("nextFailureAt is the earliest time planned in the stream, among what can be asked for", () => {
+    const db = failing([
+      [ISSUES, item("1"), at(40)],
+      [ISSUES, item("2", "pull_request"), at(30)],
+      [ISSUES, item("3"), null],
+      // Each earlier than both, and none an item of ISSUES that can be asked for.
+      [ISSUES, item("4", "issue", "linear"), at(10)],
+      [ISSUES, item("5", "unknown"), at(10)],
+      [PULLS, item("6"), at(10)],
+      [ELSEWHERE, item("7"), at(10)]
+    ])
+
+    expect(nextFailureAt(db, ISSUES, ASKED)).toBe(at(30))
+    expect(nextFailureAt(db, PULLS, ASKED)).toBe(at(10))
+  })
+
+  test("nextFailureAt is undefined where no item that can be asked for has a time, and for no kinds", () => {
+    const db = failing([
+      [DOCS, item("1"), null],
+      [DOCS, item("2", "unknown"), at(10)],
+      [ISSUES, item("3"), at(10)]
+    ])
+
+    expect(nextFailureAt(db, DOCS, ASKED)).toBeUndefined()
+    expect(nextFailureAt(db, ISSUES, { ...ASKED, kinds: [] })).toBeUndefined()
+    expect(nextFailureAt(db, { accountId: ACCOUNT, stream: "nowhere" }, ASKED)).toBeUndefined()
+  })
+
+  test("giveUpFailures plans no further try for what can never be asked for, and says how many there were", () => {
+    const items: [StreamRef, FailedItem, string | null, number][] = [
+      [ISSUES, item("1", "issue", "linear"), at(10), 2],
+      [ISSUES, item("2", "unknown"), at(20), 3],
+      [ISSUES, item("3"), at(30), 2],
+      [ISSUES, item("4", "unknown"), null, 5],
+      [PULLS, item("5", "unknown"), at(10), 2],
+      [ELSEWHERE, item("6", "unknown"), at(10), 2]
+    ]
+    const db = failing(items)
+
+    const given = [giveUpFailures(db, ISSUES, ASKED), giveUpFailures(db, ISSUES, ASKED)]
+
+    expect(given).toEqual([2, 0])
+    expect(items.map(([ref, failed]) => readFailure(db, { ...ref, ...failed }))).toEqual([
+      { attempts: 2, nextAt: null },
+      { attempts: 3, nextAt: null },
+      { attempts: 2, nextAt: at(30) },
+      { attempts: 5, nextAt: null },
+      { attempts: 2, nextAt: at(10) },
+      { attempts: 2, nextAt: at(10) }
+    ])
+    // The two stay among the stream's failures, and are no longer counted as set aside to be read again.
+    expect(listFailures(db, ISSUES, { limit: 50 })).toHaveLength(4)
+    expect(setAsideCounts(db, ACCOUNT)).toEqual(
+      new Map([
+        ["issues", 1],
+        ["pulls", 1]
+      ])
+    )
   })
 })
 
