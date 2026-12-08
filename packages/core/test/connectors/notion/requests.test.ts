@@ -115,6 +115,16 @@ const SEARCHES: ReadonlyArray<{ what: string; built: Record<string, unknown>; as
     what: "the poll's search of the pages in the trash, the newest edit first, on a page after its first",
     built: searchBody({ trash: true, pageSize: 2, startCursor: CURSOR }),
     asked: { objects: "page", inTrash: true, orderBy: "last_edited_time", direction: "descending", pageSize: 2, startCursor: CURSOR }
+  },
+  {
+    what: "the check's search of pages, the newest edit first, a hundred a page, from its start",
+    built: searchBody({ trash: false, pageSize: 100, startCursor: null }),
+    asked: { objects: "page", inTrash: false, orderBy: "last_edited_time", direction: "descending", pageSize: 100, startCursor: null }
+  },
+  {
+    what: "the check's search of pages, the newest edit first, a hundred a page, on a page after its first",
+    built: searchBody({ trash: false, pageSize: 100, startCursor: CURSOR }),
+    asked: { objects: "page", inTrash: false, orderBy: "last_edited_time", direction: "descending", pageSize: 100, startCursor: CURSOR }
   }
 ]
 
