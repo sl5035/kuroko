@@ -5,11 +5,22 @@ import { interfaceSource, type SourceFile } from "./shellSource"
 /** The attributes whose text a user reads or hears: a name, a tip, a field's hint, a picture's words. */
 const READ_ATTRIBUTES = new Set(["aria-label", "title", "placeholder", "label", "alt"])
 const LETTER = /\p{L}/u
+// Each gives one of its two sides as its value.
+const LOGICAL_OPERATORS = new Set([ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken])
 
-/** The text of a string written as it is, when it holds a letter; else null. */
-function lettered(node: ts.Node | undefined): string | null {
-  if (node === undefined || !(ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node))) return null
-  return LETTER.test(node.text) ? node.text : null
+/** The strings with a letter, written as they are, that an expression can give as its value. */
+function lettered(node: ts.Node | undefined): string[] {
+  if (node === undefined) return []
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return LETTER.test(node.text) ? [node.text] : []
+  if (ts.isParenthesizedExpression(node)) return lettered(node.expression)
+  if (ts.isTemplateExpression(node)) {
+    return [node.head, ...node.templateSpans.map(({ literal }) => literal)].flatMap(({ text }) => (LETTER.test(text) ? [text.trim()] : []))
+  }
+  if (ts.isConditionalExpression(node)) return [...lettered(node.whenTrue), ...lettered(node.whenFalse)]
+  if (ts.isBinaryExpression(node) && LOGICAL_OPERATORS.has(node.operatorToken.kind)) {
+    return [...lettered(node.left), ...lettered(node.right)]
+  }
+  return []
 }
 
 /**
@@ -20,14 +31,14 @@ function writtenTexts({ name, text }: SourceFile): string[] {
   const file = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
   const found: string[] = []
   const visit = (node: ts.Node): void => {
-    let written: string | null = null
-    if (ts.isJsxText(node)) written = LETTER.test(node.text) ? node.text.trim() : null
+    let written: string[] = []
+    if (ts.isJsxText(node)) written = LETTER.test(node.text) ? [node.text.trim()] : []
     else if (ts.isJsxAttribute(node) && READ_ATTRIBUTES.has(node.name.getText(file)) && node.initializer) {
       written = lettered(ts.isJsxExpression(node.initializer) ? node.initializer.expression : node.initializer)
     } else if (ts.isJsxExpression(node) && (ts.isJsxElement(node.parent) || ts.isJsxFragment(node.parent))) {
       written = lettered(node.expression)
     }
-    if (written !== null) found.push(`${name}: ${written}`)
+    found.push(...written.map((text) => `${name}: ${text}`))
     ts.forEachChild(node, visit)
   }
   visit(file)
@@ -52,7 +63,12 @@ describe("the text a window shows", () => {
       <i title="Plain" />
       <input placeholder={"Typed"} />
       <b>{"Braced"}</b>
+      <p>{shown ? "Either" : (other && "Or")}</p>
+      <p>{named ?? "Unnamed"}</p>
+      <p>{\`\${count} found\`}</p>{\`\${count}%\`}
+      <i title={open ? "Close" : t("Open")} />
       <p>{t("Fine")}</p>{" "}
+      <p>{asking ? t("Asking") : count > 1 && t("Many")}</p>
     </div>
   )
 }
@@ -62,7 +78,12 @@ describe("the text a window shows", () => {
       "src/renderer/windows/MadeUp.tsx: Hello",
       "src/renderer/windows/MadeUp.tsx: Plain",
       "src/renderer/windows/MadeUp.tsx: Typed",
-      "src/renderer/windows/MadeUp.tsx: Braced"
+      "src/renderer/windows/MadeUp.tsx: Braced",
+      "src/renderer/windows/MadeUp.tsx: Either",
+      "src/renderer/windows/MadeUp.tsx: Or",
+      "src/renderer/windows/MadeUp.tsx: Unnamed",
+      "src/renderer/windows/MadeUp.tsx: found",
+      "src/renderer/windows/MadeUp.tsx: Close"
     ])
   })
 })
