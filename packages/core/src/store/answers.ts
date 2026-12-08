@@ -50,7 +50,7 @@ export interface NewAnswer {
   askedAt: string
   trigger: AnswerTrigger
   question: string
-  /** The version of the instructions it is answered under. */
+  /** The version of the instructions the core had when it was asked, whether or not they were used. */
   promptVersion: string
 }
 
