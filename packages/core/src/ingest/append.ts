@@ -94,7 +94,7 @@ interface Appended {
   kind: string
   /** The keys of the units the event leaves stale. */
   staleKeys: string[]
-  /** Whether content the store held was erased for it. */
+  /** Whether it erased what was held of its object, in the store or in the cursor stored with it, which every deletion does. */
   erased: boolean
   /** The ids of the answers that lost what they said for it. */
   erasedAnswers: string[]
@@ -376,7 +376,7 @@ function appendEvent(
   const kind = objectKind(head, event)
   if (event.op !== "tombstone") return { kind, staleKeys, erased: false, erasedAnswers: [], deleted: false, changedSubjects: [] }
   // Deletion is real: the rows stay as a record that the object existed, and the content from before the deletion goes.
-  const payloads = erasePayloadsBefore(db, ref, event)
+  erasePayloadsBefore(db, ref, event)
   // An answer whose model was sent the object can hold its words: they go too, without waiting for the unit to be cut again.
   const erasedAnswers = eraseAnswersFrom(db, ref)
   // What the timeline holds of the object goes here too, and not when a job next runs: a fact is read without a search.
@@ -386,7 +386,8 @@ function appendEvent(
   return {
     kind,
     staleKeys,
-    erased: payloads + erasedAnswers.length + taken.length + changedSubjects.length > 0,
+    // Also where the store held nothing of the object: the cursor stored with its deletion may drop what the connector kept of it.
+    erased: true,
     erasedAnswers,
     deleted: newest && COMMENTED_KINDS.has(kind),
     changedSubjects

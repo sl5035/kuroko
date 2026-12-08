@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url"
 import type { Client, MethodResult } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
 import { isoTime } from "../../src/ingest/encoding"
+import { TRUNCATE_QUIET_MS } from "../../src/ingest/truncate"
 import { openDatabase, type Db } from "../../src/store/index"
 import { FakeClock, ScriptedFolderWatch, type TestCore } from "../../src/testing/index"
 import { ownTempHome } from "../platform/support"
@@ -78,6 +79,13 @@ async function listed(client: Client, accountId: string): Promise<Listed | undef
   return (await client.call("sources.list", {})).accounts.find((account) => account.accountId === accountId)
 }
 
+/** The files of the database beside its main file, the write-ahead log among them, that hold the text as they are now. */
+function filesHolding(dbFile: string, text: string): string[] {
+  const folder = path.dirname(dbFile)
+  const ofTheDatabase = fs.readdirSync(folder).filter((name) => name.startsWith(path.basename(dbFile)))
+  return ofTheDatabase.filter((name) => fs.readFileSync(path.join(folder, name)).includes(text))
+}
+
 describe("a core that reads a folder on this Mac", () => {
   test("reads a folder once it is connected, checked and set up, and finds its words", async () => {
     const folder = folderOf({
@@ -132,6 +140,28 @@ describe("a core that reads a folder on this Mac", () => {
     expect(denied).toEqual({ events: { events: 1 }, failures: [{ reason: "denied" }] })
     // The read yielded the version the log holds: the log stored nothing of it again, and the file's failure ended.
     expect(stored()).toEqual(read)
+  })
+
+  test("a deleted file that could only fail leaves its name in no file of the database once the log is emptied", async () => {
+    const name = "kelpwort ledger.md"
+    // A zero byte makes it a binary file, which is never read: only the manifest keeps its name.
+    const folder = folderOf({ [name]: "# Ledger\n\0\n", "plain.md": "# Plain\n\nAnother note.\n" })
+    const testCore = await ownTestCore({ clock: new FakeClock(Date.parse(NOW)) })
+    const { core, client, platform } = testCore
+    const own = ownConnection(testCore)
+    const accountId = await connectedFolder(testCore, own, folder)
+    const kept = { failures: own.all("SELECT reason FROM sync_failure"), named: filesHolding(core.paths.dbFile, "kelpwort") }
+
+    fs.unlinkSync(path.join(folder, name))
+    platform.clock.advance(60_000)
+    await client.call("sources.syncNow", { accountId })
+    await caughtUp(testCore, own)
+    platform.clock.advance(TRUNCATE_QUIET_MS)
+    await caughtUp(testCore, own)
+
+    expect(kept).toEqual({ failures: [{ reason: "binary" }], named: expect.arrayContaining(["kuroko.db-wal"]) })
+    expect(own.all("SELECT op FROM source_event ORDER BY seq")).toEqual([{ op: "upsert" }, { op: "tombstone" }])
+    expect(filesHolding(core.paths.dbFile, "kelpwort")).toEqual([])
   })
 
   test("a change in a watched folder leads to a read of it", async () => {
