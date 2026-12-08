@@ -236,7 +236,8 @@ function holdingNothingOf(objectId: string): (reading: Reading) => Reading {
   return (reading) => ({
     ...reading,
     events: reading.events.filter((event) => event.objectId !== objectId),
-    gone: reading.gone.filter((item) => item.objectId !== objectId)
+    gone: reading.gone.filter((item) => item.objectId !== objectId),
+    failures: reading.failures.filter((failure) => failure.objectId !== objectId)
   })
 }
 
