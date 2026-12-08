@@ -39,7 +39,7 @@ export interface SourceAccounts {
    * of ENCRYPTED_DISK_SOURCES is made whatever FileVault's state, and comes with words that say so where FileVault is not known to be on.
    */
   connect(request: { source: SourceName; label?: string; secrets: SourceSecrets }): Promise<SourceConnectReply>
-  /** Offers the core a credential in place of an account's own, and seals it only once the core uses it. */
+  /** Offers the core a credential in place of an account's own, and seals it only once the core uses it. A Google account takes none. */
   replaceCredential(request: { accountId: string; secrets: SourceSecrets }): Promise<SourceCredentialReply>
   /** Has the core remove an account, and drops its credential from the vault. */
   remove(request: { accountId: string }): Promise<SourceRemoveReply>
@@ -358,6 +358,8 @@ export function sourceAccounts({ vault, core, setTimer, logger, fileVaultState }
         if (!listed.ok) return listed
         const account = listed.result.accounts.find((one) => one.accountId === accountId)
         if (account === undefined || !account.managed) return refused("not_found")
+        // A Google credential is a grant only a sign-in makes: while no check has named anybody, the core would take this one as set again.
+        if (account.source === "google") return refused("conflict")
         const slots = listedSlots(account)
         const offered = slots === null ? null : inSlots(secrets, slots)
         if (offered === null) return refused("invalid_params")

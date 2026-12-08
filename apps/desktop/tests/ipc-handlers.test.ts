@@ -833,6 +833,23 @@ describe("a source a window asks to connect", () => {
     expect(sources.connect).toHaveBeenCalledExactlyOnceWith(request)
   })
 
+  // A Google credential is a grant that only the shell's sign-in makes, so that no window holds its token.
+  it("is refused as invalid_params for Google before the shell's accounts are asked, while one of Linear is taken", async () => {
+    const { sources, invoke } = bridge()
+    const google = {
+      source: "google",
+      label: "Made-up calendar",
+      secrets: { clientId: "made-up-client-id", clientSecret: "made-up-client-secret", refreshToken: MADE_UP_TOKEN }
+    }
+    const linear = { source: "linear", secrets: { apiKey: MADE_UP_TOKEN } }
+
+    expect(await invoke("sources:connect", google)).toStrictEqual({ ok: false, error: { code: "invalid_params" } })
+    expect(sources.connect).not.toHaveBeenCalled()
+
+    expect(await invoke("sources:connect", linear)).toStrictEqual({ ok: true, accountId: ACCOUNT })
+    expect(sources.connect).toHaveBeenCalledExactlyOnceWith(linear)
+  })
+
   // What the shell's accounts answer is a value. What they throw is no answer to a window, and goes the way of every channel's.
   it("has a failure of the shell's accounts thrown on with its message, as every channel has", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {})

@@ -12,7 +12,7 @@ const CONNECTED_SCHEMA = METHODS["sources.connect"].params
 const REMOVED_SCHEMA = METHODS["sources.remove"].params
 
 export interface SourceRequests {
-  /** Connects an account of the source a window names, with the credential it sends. */
+  /** Connects an account of the source a window names, with the credential it sends: of any source but Google. */
   connect(input: unknown): Promise<SourceConnectReply>
   /** Hands the credential a window sends to the account it names, in place of that account's own. */
   replaceCredential(input: unknown): Promise<SourceCredentialReply>
@@ -36,7 +36,9 @@ export function sourceRequests(accounts: SourceAccounts): SourceRequests {
   return {
     async connect(input) {
       const request = CONNECTED_SCHEMA.safeParse(input)
-      return request.success ? accounts.connect(request.data) : unusable()
+      if (!request.success) return unusable()
+      // A Google credential is a grant that only the shell's sign-in makes, so that no window holds its token.
+      return request.data.source === "google" ? { ok: false, error: { code: "invalid_params" } } : accounts.connect(request.data)
     },
     async replaceCredential(input) {
       const request = REPLACED_SCHEMA.safeParse(input)
