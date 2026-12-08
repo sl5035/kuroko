@@ -23,8 +23,9 @@ import { connectCore } from "../../src/client/index"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
 import { ECHO_HOLD_MS } from "../../src/live/echo"
 import { MEETING_REST_MS } from "../../src/server/scheduler"
-import { MIGRATIONS, openDatabase } from "../../src/store/index"
+import { backupDatabase, markErased, MIGRATIONS, openDatabase, openStore, writeSetting, type Db } from "../../src/store/index"
 import { lockHome } from "../../src/platform/homeLock"
+import type { HomePaths } from "../../src/platform/paths"
 import { memorySecrets } from "../../src/platform/secrets"
 import {
   confirming,
@@ -38,6 +39,7 @@ import {
 import { standInCore } from "../client/support"
 import { cutOffAtTheDoor, leaveStaleSocket, logRecords, ownTempHome, runProcess, temporary } from "../platform/support"
 import { clockAfter, eventLoopTurn, excerptTitled, ownTestCore, SETTINGS_AS_NEW, SMALL_WORKSPACE } from "../server/support"
+import { tempDir } from "../store/support"
 import { answeringCore, homeFlag, ownHost, runCommand, settled, SOURCES_WHAT } from "./support"
 
 const USAGE = `usage: kuroko <command> [options]
@@ -89,6 +91,9 @@ const USAGE = `usage: kuroko <command> [options]
       print a meeting's lines
   meetings delete <id> [--home <dir>] [--json]
       erase a meeting: its lines, and what the event log and the search hold of them
+  restore [--from <file>] [--force] [--home <dir>]
+      put a backup in place of the database, the data folder's newest when --from is not given; no core may run on the folder,
+      and a backup older than the newest erasure is refused unless --force: it would bring back what was erased after it
 
 --home defaults to KUROKO_HOME, or else to the development data folder.
 `
@@ -383,6 +388,21 @@ describe("parseCommand", () => {
     })
   })
 
+  test("reads restore with the backup it names, if any, and whether it is to be put in place though it is older than an erasure", () => {
+    const restore = { name: "restore", home: "/data/kuroko", force: false }
+
+    expect(parseCommand(["restore", "--home", "/data/kuroko"], io)).toEqual(restore)
+    expect(parseCommand(["restore", "--from", "backups/made-up.db", "--home=/data/kuroko"], io)).toEqual({
+      ...restore,
+      from: "backups/made-up.db"
+    })
+    expect(parseCommand(["restore", "--force", "--home", "/data/kuroko", "--from=/kept/made-up.db"], io)).toEqual({
+      ...restore,
+      from: "/kept/made-up.db",
+      force: true
+    })
+  })
+
   test("reads ask with its question, wherever among the options it stands, and whether JSON was asked for", () => {
     const asked = { name: "ask", home: "/data/kuroko", json: false, question: "Who owns the rollout?" }
 
@@ -560,7 +580,14 @@ describe("parseCommand", () => {
     [["meetings", "show", "wombat-value", "numbat-value"], "unexpected argument"],
     [["meetings", "Delete", "wombat-value"], "unexpected argument"],
     [["meetings", "--keep"], "unknown option"],
-    [["meetings", "--home="], "--home needs a folder"]
+    [["meetings", "--home="], "--home needs a folder"],
+    [["restore", "wombat-value"], "unexpected argument"],
+    [["restore", "--from", "wombat-value", "numbat-value"], "unexpected argument"],
+    [["restore", "--from"], "an option is missing its value, or was given one it does not take"],
+    [["restore", "--from="], "--from needs the file of a backup"],
+    [["restore", "--force=wombat-value"], "an option is missing its value, or was given one it does not take"],
+    [["restore", "--json"], "unknown option"],
+    [["restore", "--home="], "--home needs a folder"]
   ])("%j is a usage error that says what is wrong without repeating what was typed", (argv, reason) => {
     expect(() => parseCommand(argv, io)).toThrow(UsageError)
     expect(() => parseCommand(argv, io)).toThrow(new RegExp(`^${reason}$`))
@@ -2513,6 +2540,120 @@ describe("kuroko meetings", () => {
   })
 })
 
+describe("kuroko restore", () => {
+  const NOON = Date.UTC(2026, 11, 8, 12)
+  const BACKED_UP = "notes as the backup holds them"
+  const SINCE = "notes the store took after the backup"
+  const ERASED_AT = "2026-12-08T09:00:00.000Z"
+  const RESTORED =
+    "the database is as it was when that backup was taken; each source is swept again for what it deleted since, once Kuroko runs"
+
+  /** Leaves in a data folder a store whose notes say `notes`, closed as a core that stopped leaves it. */
+  function storeSaying(paths: HomePaths, notes: string, arrange: (db: Db) => void = () => {}): void {
+    const db = openStore({ paths, clock: new FakeClock(NOON), logger: new MemoryLogger(), vecExtensionPath: null })
+    writeSetting(db, "answer.notes", notes)
+    arrange(db)
+    db.close()
+  }
+
+  /** A backup taken at `ms` into `dir`, a folder of the test's own unless one is named, of a store whose notes say `notes`. */
+  function backupSaying(notes: string, dir = tempDir(), ms = NOON): string {
+    const db = openStore({ paths: ownTempHome().paths, clock: new FakeClock(ms), logger: new MemoryLogger(), vecExtensionPath: null })
+    try {
+      writeSetting(db, "answer.notes", notes)
+      return backupDatabase(db, { dir, clock: new FakeClock(ms), logger: new MemoryLogger() })
+    } finally {
+      db.close()
+    }
+  }
+
+  /** The notes of a data folder's store, as `settings` prints them through a core of its own. */
+  async function notesIn(home: string): Promise<string> {
+    const host = ownHost()
+    await runCommand(["settings", "--json", ...homeFlag(home)], host)
+    return METHODS["settings.get"].result.parse(JSON.parse(host.stdout())).settings["answer.notes"]
+  }
+
+  test("puts in place the backup it is given, through a core that it stops at once, and says which backup that was", async () => {
+    const { home, paths } = ownTempHome()
+    storeSaying(paths, SINCE)
+    const backup = backupSaying(BACKED_UP)
+    const host = ownHost()
+    const platform = createTestPlatform()
+
+    expect(await runCommand(["restore", "--from", backup, ...homeFlag(home)], host, platform)).toBe(0)
+
+    expect(host.stdout()).toBe(`restored ${path.basename(backup)}: ${RESTORED}\n`)
+    expect(host.stderr()).toBe("")
+    expect(fs.existsSync(paths.socket)).toBe(false)
+    expect(platform.logger.records.map((record) => record.event)).toContain("stopped")
+    expect(platform.logger.records).toContainEqual({
+      level: "info",
+      scope: "core",
+      event: "restored",
+      fields: { schemaVersion: MIGRATIONS.length, forced: false }
+    })
+    expect(await notesIn(home)).toBe(BACKED_UP)
+  })
+
+  test("puts in place the newest backup of the data folder when it is given none", async () => {
+    const { home, paths } = ownTempHome()
+    storeSaying(paths, SINCE)
+    backupSaying("notes of the older backup", paths.backupsDir, NOON)
+    const newest = backupSaying(BACKED_UP, paths.backupsDir, NOON + 3_600_000)
+    const host = ownHost()
+
+    expect(await runCommand(["restore", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(`restored ${path.basename(newest)}: ${RESTORED}\n`)
+    expect(await notesIn(home)).toBe(BACKED_UP)
+  })
+
+  test("prints one line to stderr and exits with 1 when it is given no backup and the data folder holds none", async () => {
+    const { home, paths } = ownTempHome()
+    storeSaying(paths, SINCE)
+    const host = ownHost()
+
+    expect(await runCommand(["restore", ...homeFlag(home)], host)).toBe(1)
+
+    expect(host.stderr()).toBe("kuroko: KurokoError: no backup is in this data folder's backups\n")
+    expect(host.stdout()).toBe("")
+    expect(await notesIn(home)).toBe(SINCE)
+  })
+
+  test("prints one line to stderr and exits with 1 while a core serves the data folder, which goes on serving its database", async () => {
+    const { home, client, core } = await ownTestCore()
+    await client.call("settings.set", { changes: { "answer.notes": SINCE } })
+    const host = ownHost()
+
+    expect(await runCommand(["restore", "--from", backupSaying(BACKED_UP), ...homeFlag(home)], host)).toBe(1)
+
+    expect(host.stderr()).toBe("kuroko: KurokoError: a core serves this data folder: quit Kuroko, or stop `kuroko serve`, then restore\n")
+    expect(host.stdout()).toBe("")
+    expect((await client.call("settings.get", {})).settings["answer.notes"]).toBe(SINCE)
+    expect(fs.readdirSync(core.paths.dbDir).sort()).toEqual(["kuroko.db", "kuroko.db-shm", "kuroko.db-wal"])
+  })
+
+  test("prints the refusal of a backup older than the newest erasure and exits with 1, and puts it in place with --force", async () => {
+    const { home, paths } = ownTempHome()
+    storeSaying(paths, SINCE, (db) => markErased(db, ERASED_AT))
+    const backup = backupSaying(BACKED_UP)
+    const [refused, forced] = [ownHost(), ownHost()]
+
+    expect(await runCommand(["restore", "--from", backup, ...homeFlag(home)], refused)).toBe(1)
+    const notesLeft = await notesIn(home)
+    expect(await runCommand(["restore", "--from", backup, "--force", ...homeFlag(home)], forced)).toBe(0)
+
+    expect(refused.stderr()).toBe(
+      `kuroko: RestoreRefusedError: this backup was taken before something was erased on ${ERASED_AT}; restoring it would bring that back until its source deletes it again, and a deleted meeting would stay. Add --force to restore it anyway.\n`
+    )
+    expect(refused.stdout()).toBe("")
+    expect(notesLeft).toBe(SINCE)
+    expect(forced.stdout()).toBe(`restored ${path.basename(backup)}: ${RESTORED}\n`)
+    expect(await notesIn(home)).toBe(BACKED_UP)
+  })
+})
+
 describe("a command that meets a core in the middle of starting or stopping", () => {
   /** A stand-in for a core that hangs up on a call a number of times, as a core that stops then does, and answers after that. */
   async function hangingUp(method: string, times: number) {
@@ -2986,6 +3127,8 @@ describe("a command line that is not understood", () => {
     [["replay"], "replay needs a file"],
     [["meetings", "show"], "meetings show needs the id of a meeting"],
     [["meetings", "wombat-value"], "unexpected argument"],
+    [["restore", "wombat-value"], "unexpected argument"],
+    [["restore", "--from="], "--from needs the file of a backup"],
     [["--help"], "unknown command"]
   ])("%j prints what is wrong and the usage to stderr, and exits with 2", async (argv, reason) => {
     const host = ownHost()

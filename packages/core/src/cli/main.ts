@@ -17,15 +17,17 @@ import {
 } from "@kuroko/protocol"
 import { describeFailure, type EntryHost, runCore } from "../entry"
 import { isoTime } from "../ingest/encoding"
-import { withCore } from "../main"
+import { type Core, startCore, withCore } from "../main"
 import { keyNameOf } from "../models/config"
 import { PROVIDER_NAMES } from "../models/types"
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import { type Files, nodeFiles } from "../platform/files"
+import { HomeInUseError } from "../platform/homeLock"
 import type { Platform } from "../platform/index"
-import { defaultHome } from "../platform/paths"
+import { defaultHome, homePaths } from "../platform/paths"
 import { memorySecrets, SECRET_VARIABLES, secretsFromEnv, sourceSecretFromEnv, sourceSecretVariable } from "../platform/secrets"
+import { newestBackup } from "../store/index"
 import { homeFlag, parseFlags, parseFlagsAndArgument, parseFlagsAndArguments, UNEXPECTED_ARGUMENT, UsageError } from "./flags"
 import {
   counted,
@@ -42,6 +44,7 @@ import {
   describeRebuild,
   describeRejected,
   describeReplay,
+  describeRestored,
   describeSearch,
   describeSecrets,
   describeSeed,
@@ -72,6 +75,7 @@ export type Command =
   | { name: "rebuild"; home: string }
   | { name: "replay"; home: string; file: string; fast: boolean; keep: boolean }
   | { name: "meetings"; home: string; json: boolean; action?: { verb: "show" | "delete"; meetingId: string } }
+  | { name: "restore"; home: string; from?: string; force: boolean }
 
 /** What `kuroko sources <verb>` asks for of an account, or of a source to connect one of. */
 export type SourceAction =
@@ -80,7 +84,7 @@ export type SourceAction =
   | { verb: "configure"; accountId: string; containers: string[]; since: string | null }
 
 /** A command that asks a core something and prints the answer. */
-type Question = Exclude<Command, { name: "serve" }>
+type Question = Exclude<Command, { name: "serve" | "restore" }>
 
 /**
  * What a command has of its own process besides a client: a clock to time by, its environment, files to read, where its
@@ -155,6 +159,9 @@ const USAGE = `usage: kuroko <command> [options]
       print a meeting's lines
   meetings delete <id> [--home <dir>] [--json]
       erase a meeting: its lines, and what the event log and the search hold of them
+  restore [--from <file>] [--force] [--home <dir>]
+      put a backup in place of the database, the data folder's newest when --from is not given; no core may run on the folder,
+      and a backup older than the newest erasure is refused unless --force: it would bring back what was erased after it
 
 --home defaults to KUROKO_HOME, or else to the development data folder.`
 const CLIENT_NAME = "kuroko-cli"
@@ -192,6 +199,8 @@ const NO_LASTING_CORE =
   "no core serves this data folder, and one started for this command forgets the credential as it stops: run `kuroko serve --dev` first"
 const NO_CORE_TO_ERASE =
   "no core serves this data folder, and an account is erased in the background, by a core that goes on running: run `kuroko serve` first"
+const NO_BACKUP = "no backup is in this data folder's backups"
+const RESTORE_WHILE_SERVED = "a core serves this data folder: quit Kuroko, or stop `kuroko serve`, then restore"
 // The flags each verb of `sources` takes: those of the listing, and beside them its own.
 const SOURCE_FLAGS = { home: TEXT, json: SWITCH } as const
 const CONNECT_FLAGS = { ...SOURCE_FLAGS, label: TEXT, options: TEXT } as const
@@ -209,6 +218,10 @@ export async function run(argv: string[], io: CliIo, platform?: Partial<Platform
   try {
     const command = parseCommand(argv, io)
     if (command.name === "serve") return await runCore({ home: command.home, devMethods: command.dev }, io, platform)
+    if (command.name === "restore") {
+      io.stdout.write(await restore(command, platform))
+      return EXIT_OK
+    }
     // Left to itself a signal ends the process at once, and with it a core the command started: whatever that core
     // would have erased or closed as it stopped would be left in the data folder.
     for (const signal of STOP_SIGNALS) {
@@ -308,6 +321,11 @@ export function parseCommand(argv: string[], io: Pick<CliIo, "env" | "homedir">)
       const meetings = { name, home: homeOf(flags.home), json: flags.json ?? false }
       return positionals.length === 0 ? meetings : { ...meetings, action: meetingAction(positionals) }
     }
+    case "restore": {
+      const flags = parseFlags(rest, { home: TEXT, from: TEXT, force: SWITCH })
+      if (flags.from === "") throw new UsageError("--from needs the file of a backup")
+      return { name, home: homeOf(flags.home), from: flags.from, force: flags.force ?? false }
+    }
     default:
       throw new UsageError(name === undefined ? "no command given" : "unknown command")
   }
@@ -400,6 +418,24 @@ function jsonOrText(text: string): unknown {
     // Not JSON, so the text is the value: a note is typed without the quotes and escapes JSON would ask of it.
     return text
   }
+}
+
+/**
+ * Puts a backup in place of the database, the data folder's newest unless one is named, through a core started for that alone
+ * and stopped at once: none may serve the folder meanwhile. Returns what the command prints.
+ */
+async function restore({ home, from, force }: Extract<Command, { name: "restore" }>, platform?: Partial<Platform>): Promise<string> {
+  const backup = from ?? newestBackup(homePaths(path.resolve(home)).backupsDir)?.file
+  if (backup === undefined) throw new KurokoError(NO_BACKUP)
+  let core: Core
+  try {
+    core = await startCore({ home, platform, restore: { from: backup, force } })
+  } catch (err) {
+    if (err instanceof HomeInUseError) throw new KurokoError(RESTORE_WHILE_SERVED, { cause: err })
+    throw err
+  }
+  await core.stop()
+  return describeRestored(path.basename(backup))
 }
 
 /** Asks a core what the command wants to know, and returns what the command prints; `means.stdout` takes what is printed meanwhile. */

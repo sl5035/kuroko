@@ -60,6 +60,9 @@ const NOT_CONFIRMED =
   "not confirmed: the check did not find that a line's sources say it, or could not be made: read each such line with its source"
 // What is said under lines of which one was taken back after it was printed.
 const WITHDRAWN = "withdrawn: the check found against a line printed above: disregard it"
+// What is said after the name of a backup that was put in place of the database.
+const RESTORED =
+  "the database is as it was when that backup was taken; each source is swept again for what it deleted since, once Kuroko runs"
 // What is said after the days of a stretch, of how its first day is known: nothing where the source recorded the change.
 const BEGAN: Readonly<Record<Fact["basis"], string>> = {
   recorded: "",
@@ -277,6 +280,11 @@ export function describeLine({ channel, startMs, text, echo }: Line): string {
 export function describeReplay({ meetingId, lines: stored }: MethodResult<"session.finish">, kept: boolean): string {
   const held = `meeting ${printable(meetingId)}: ${counted(stored, "line")}`
   return `${held} ${kept ? "stored" : "heard, and erased with the meeting: replay with --keep to keep them"}\n`
+}
+
+/** Which backup was put in place of the database, and what becomes of what the sources deleted since it was taken. */
+export function describeRestored(backup: string): string {
+  return `restored ${printable(backup)}: ${RESTORED}\n`
 }
 
 /** "1 event", "2 events". */
