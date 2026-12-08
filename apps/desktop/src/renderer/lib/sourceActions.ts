@@ -15,6 +15,18 @@ export interface AccountAction {
   run(ask: () => Promise<ActionReply>, done?: string): Promise<void>
 }
 
+/**
+ * Asks, and resolves to what the row says once it was answered: what was done, with the words given for it, or why not. It
+ * never rejects: a request that was not carried counts as `internal`.
+ */
+export async function answeredInWords(
+  ask: () => Promise<ActionReply>,
+  done: string | null
+): Promise<Pick<AccountAction, "failure" | "done">> {
+  const reply = await ask().catch((): ActionReply => ({ ok: false, error: { code: "internal" } }))
+  return reply.ok ? { failure: null, done } : { failure: accountFailureInWords(reply.error), done: null }
+}
+
 /** Runs the controls of one account's row one at a time, and keeps what the last one did or was refused with. */
 export function useAccountAction(onDone: () => void): AccountAction {
   const [busy, setBusy] = useState(false)
@@ -24,14 +36,11 @@ export function useAccountAction(onDone: () => void): AccountAction {
     setBusy(true)
     setFailure(null)
     setDone(null)
-    const reply = await ask().catch((): ActionReply => ({ ok: false, error: { code: "internal" } }))
+    const said = await answeredInWords(ask, words)
     setBusy(false)
-    if (reply.ok) {
-      setDone(words)
-      onDone()
-    } else {
-      setFailure(accountFailureInWords(reply.error))
-    }
+    setFailure(said.failure)
+    setDone(said.done)
+    if (said.failure === null) onDone()
   }
   return { busy, failure, done, run }
 }

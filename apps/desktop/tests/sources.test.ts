@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url"
 import { DEVELOPMENT_SOURCE_NAMES, ERROR_CODES, METHODS, SOURCE_NAMES, SOURCE_SECRET_SLOTS, type MethodResult } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import { CoreQuery } from "../src/renderer/lib/coreQuery"
+import { answeredInWords } from "../src/renderer/lib/sourceActions"
 import {
   accountControls,
   accountFailureInWords,
@@ -42,7 +43,7 @@ import {
   type SourceStream
 } from "../src/renderer/lib/sources"
 import { failureInWords, unreadOf } from "../src/renderer/lib/unread"
-import type { CoreCallReply, SourceCredentialReply } from "../src/shared/ipc"
+import type { CoreCallReply, CoreFailure, SourceCredentialReply } from "../src/shared/ipc"
 
 type Listed = MethodResult<"sources.list">
 
@@ -429,6 +430,35 @@ describe("what a row says when the core refused something asked of an account", 
     expect(accountFailureInWords({ code: "unavailable" })).toBe("Kuroko's core is not running right now. Try again in a moment.")
     expect(accountFailureInWords({ code: "internal" })).toBe("Kuroko couldn't do that (internal). Try again in a moment.")
     expect(others.map((code) => accountFailureInWords({ code }))).toEqual(others.map((code) => failureInWords({ code })))
+  })
+})
+
+describe("what a row says once a request of it was answered", () => {
+  it("says what a request that went well did, where it has words for it, and no failure", async () => {
+    expect(await answeredInWords(() => Promise.resolve({ ok: true }), "Asked to read again.")).toEqual({
+      failure: null,
+      done: "Asked to read again."
+    })
+    expect(await answeredInWords(() => Promise.resolve({ ok: true }), null)).toEqual({ failure: null, done: null })
+  })
+
+  it("says why the core refused, and nothing of what was to be done", async () => {
+    const refused = (): Promise<{ ok: false; error: CoreFailure }> => Promise.resolve({ ok: false, error: { code: "conflict" } })
+
+    expect(await answeredInWords(refused, "Saved.")).toEqual({
+      failure: "That does not fit where the account stands right now. Look at its row, then try again.",
+      done: null
+    })
+  })
+
+  // The row's buttons are off while a request is under way: one that rejected would leave them off for good.
+  it("counts a request that was not carried as internal, and never rejects", async () => {
+    const notCarried = (): Promise<{ ok: true }> => Promise.reject(new Error("made-up failure of the bridge"))
+
+    expect(await answeredInWords(notCarried, "Saved.")).toEqual({
+      failure: "Kuroko couldn't do that (internal). Try again in a moment.",
+      done: null
+    })
   })
 })
 
