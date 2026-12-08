@@ -357,6 +357,9 @@ export const METHODS = {
   "sources.pause": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
   "sources.resume": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
   "sources.syncNow": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  // Has every stream of the account compared now with everything its source lists, where that falls due daily. Answers at
+  // once; `conflict` as sources.syncNow does. Kept from windows: the command line asks, to see a deletion arrive.
+  "sources.sweepNow": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
   // Lets the sweep of one stream that sources.list shows as held go on: each missing item is asked for by id, and the source's
   // answer decides what becomes of it. `at` names the sweep as listed; `conflict` when no sweep of that time waits.
   "sources.confirmSweep": {

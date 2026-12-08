@@ -154,6 +154,7 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "sources.pause": () => ({}),
   "sources.resume": () => ({}),
   "sources.syncNow": () => ({}),
+  "sources.sweepNow": () => ({}),
   "sources.confirmSweep": () => ({}),
   "sources.remove": () => ({}),
   "sources.replaceCredential": () => ({ offerId: "offer-stand-in" }),

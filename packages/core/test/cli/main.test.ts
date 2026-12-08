@@ -58,6 +58,9 @@ const USAGE = `usage: kuroko <command> [options]
       choose what the account reads, of what its last check offered, and how far back; --container may be given more than once
   sources pause | resume | sync | remove <account> [--home <dir>] [--json]
       stop reading an account, read it again, read it now, or take it away with everything read through it
+  sources sweep <account> [--home <dir>] [--json]
+      compare now what Kuroko holds of each stream of the account with everything its source lists, as it does once a day:
+      what the source then says was deleted is erased, and what it does not show is hidden
   rebuild index [--home <dir>]
       derive the search index again from the event log, in place
   settings [--home <dir>] [--json]

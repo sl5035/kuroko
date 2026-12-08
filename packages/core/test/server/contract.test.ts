@@ -60,6 +60,7 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   "sources.pause": ({ accountId }) => ({ accountId }),
   "sources.resume": ({ accountId }) => ({ accountId }),
   "sources.syncNow": ({ accountId }) => ({ accountId }),
+  "sources.sweepNow": ({ accountId }) => ({ accountId }),
   "sources.confirmSweep": ({ accountId, sweepHeldAt }) => ({ accountId, stream: "issues", at: sweepHeldAt }),
   "sources.remove": ({ accountId }) => ({ accountId }),
   "sources.replaceCredential": ({ accountId }) => ({ accountId, secrets: { token: "made-up-quoll-token-2" } }),

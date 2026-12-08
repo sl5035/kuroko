@@ -363,4 +363,56 @@ describe("a core that sweeps the streams it reads", () => {
     expect(outOfSight(db)).toEqual(UNLISTED)
     expect(failedJobs(second)).toEqual([])
   })
+
+  test("a sweep asked for finds an item its source deleted, and the next one waits its day", async () => {
+    const tracker = listingTracker()
+    const events = threeIssues()
+    tracker
+      .stream("issues")
+      .yields(events)
+      .lists(page(events.slice(0, 2)))
+      .answers("issue-3", "deleted")
+    const { testCore, client, db, accountId, clock } = await issuesRead(tracker)
+    clock.advance(HOUR)
+    await caughtUp(testCore, db)
+
+    await client.call("sources.sweepNow", { accountId })
+    await caughtUp(testCore, db)
+
+    expect(listedFrom(tracker)).toEqual([null])
+    expect(fetched(tracker)).toEqual([["issue-3"]])
+    expect(readHead(db, { accountId, source: "linear", objectId: "issue-3" })?.op).toBe("tombstone")
+    expect(streamJobs(db).filter(({ kind }) => kind === "sweep")).toEqual([waiting("sweep", `${accountId}:issues`, HOUR + DAY)])
+    expect(failedJobs(testCore)).toEqual([])
+  })
+
+  test("asked for on a core that holds no credential, the sweeps stay due and run when a core holds one", async () => {
+    const tracker = listingTracker()
+    const events = threeIssues()
+    tracker
+      .stream("issues")
+      .yields(events)
+      .lists(page(events.slice(0, 2)))
+      .answers("issue-3", "deleted")
+    const temp = ownTempHome()
+    const first = await issuesRead(tracker, temp)
+    const { db, accountId, clock, ref } = first
+    await stopped(first.testCore)
+    clock.advance(HOUR)
+    const second = await coreOver(tracker, clock, temp)
+
+    await second.client.call("sources.sweepNow", { accountId })
+    await caughtUp(second, db)
+    const unheld = { listed: listedFrom(tracker), sweep: readSweep(db, ref), sweeps: streamJobs(db).filter(({ kind }) => kind === "sweep") }
+    clock.advance(MINUTE)
+    await second.client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+    await caughtUp(second, db)
+
+    // The run found no credential held, wrote nothing and asked for nothing: the sweep's time stays, and the secret asks for it.
+    expect(unheld).toEqual({ listed: [], sweep: expect.objectContaining({ phase: "idle", dueAt: sinceStart(HOUR) }), sweeps: [] })
+    expect(listedFrom(tracker)).toEqual([null])
+    expect(fetched(tracker)).toEqual([["issue-3"]])
+    expect(readHead(db, { accountId, source: "linear", objectId: "issue-3" })?.op).toBe("tombstone")
+    expect(failedJobs(second)).toEqual([])
+  })
 })

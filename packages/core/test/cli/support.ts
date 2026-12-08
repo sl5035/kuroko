@@ -9,7 +9,7 @@ import { eventLoopTurn } from "../server/support"
 type StopSignal = "SIGINT" | "SIGTERM"
 
 /** What a command line is told whose word after `sources` is no verb of it. */
-export const SOURCES_WHAT = "sources takes one of: connect, configure, check, pause, resume, sync, remove"
+export const SOURCES_WHAT = "sources takes one of: connect, configure, check, pause, resume, sync, sweep, remove"
 
 /** A stand-in for the process a command runs in: its output is kept, and its signals arrive when the test sends them. */
 export interface FakeProcess {

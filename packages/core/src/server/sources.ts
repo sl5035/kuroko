@@ -17,7 +17,7 @@ import { isoTime } from "../ingest/encoding"
 import { enqueue } from "../ingest/jobs"
 import { queueRefetches } from "../ingest/refetch"
 import { dropWaitingCheck, queueDailyCheck } from "../ingest/schedule"
-import { queueSweeps, SWEEP_EVERY_MS } from "../ingest/sweep"
+import { queueSweeps, SWEEP_EVERY_MS, sweepNow } from "../ingest/sweep"
 import { newId, type Random } from "../platform/random"
 import {
   countAccountRows,
@@ -67,6 +67,7 @@ type SourcesHandlers = Pick<
   | "sources.pause"
   | "sources.resume"
   | "sources.syncNow"
+  | "sources.sweepNow"
   | "sources.confirmSweep"
   | "sources.remove"
   | "sources.replaceCredential"
@@ -283,6 +284,15 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       if (account.status === "paused") throw new RpcError("conflict", PAUSED)
       // Nothing the listing says of the account changes by this, so nobody is told.
       db.transaction(() => queueStreams(seams, accountId, state.streams))
+      wake()
+      return {}
+    },
+    "sources.sweepNow"({ accountId }) {
+      const { account, state } = own(accountId)
+      if (!state.configured) throw new RpcError("conflict", NOT_SET_UP)
+      if (account.status === "paused") throw new RpcError("conflict", PAUSED)
+      // Nothing the listing says of the account changes by this, so nobody is told.
+      db.transaction(() => sweepNow(seams, accountId, state.streams))
       wake()
       return {}
     },

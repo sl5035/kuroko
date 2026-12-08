@@ -195,6 +195,7 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
   "sources.pause": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
   "sources.resume": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
   "sources.syncNow": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
+  "sources.sweepNow": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
   "sources.confirmSweep": { params: { accountId: "01JE0ACCT00000000000000001", stream: "channel:design", at: LATER }, result: {} },
   "sources.remove": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
   "sources.replaceCredential": {
@@ -330,6 +331,7 @@ describe("the method table", () => {
       "sources.pause",
       "sources.resume",
       "sources.syncNow",
+      "sources.sweepNow",
       "sources.confirmSweep",
       "sources.remove",
       "sources.replaceCredential",
@@ -419,6 +421,11 @@ describe("the method table", () => {
   // The shell alone hears of a wake, and each call has every source read at once: a window has no say in when one is asked.
   it("keeps the method that says the Mac woke from windows", () => {
     expect(METHODS["system.resumed"].window).toBe(false)
+  })
+
+  // The command line asks for a sweep now, to see a deletion arrive; the app waits for each stream's daily one.
+  it("keeps the method that sweeps an account now from windows", () => {
+    expect(METHODS["sources.sweepNow"].window).toBe(false)
   })
 
   it("marks dev.seed as the one development method, which no window may call", () => {
@@ -1027,7 +1034,15 @@ describe("the method table", () => {
   })
 
   // The methods that are asked of one account and take its id alone.
-  describe.each(["sources.check", "sources.pause", "sources.resume", "sources.syncNow", "sources.remove"] as const)("%s", (method) => {
+  const OF_ONE_ACCOUNT = [
+    "sources.check",
+    "sources.pause",
+    "sources.resume",
+    "sources.syncNow",
+    "sources.sweepNow",
+    "sources.remove"
+  ] as const
+  describe.each(OF_ONE_ACCOUNT)("%s", (method) => {
     const { params, result } = METHODS[method]
     const accountId = "01JE0ACCT00000000000000001"
 
@@ -1811,6 +1826,7 @@ describe("the method table", () => {
       | "sources.pause"
       | "sources.resume"
       | "sources.syncNow"
+      | "sources.sweepNow"
       | "sources.confirmSweep"
       | "sources.remove"
       | "sources.replaceCredential"
@@ -1986,12 +2002,14 @@ describe("the method table", () => {
     expectTypeOf<MethodResult<"sources.check">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodParams<"sources.configure">>().toEqualTypeOf<{ accountId: string; containers: string[]; since: string | null }>()
     expectTypeOf<MethodResult<"sources.configure">>().toEqualTypeOf<Record<string, never>>()
-    expectTypeOf<MethodParams<"sources.pause" | "sources.resume" | "sources.syncNow" | "sources.remove">>().toEqualTypeOf<{
+    expectTypeOf<
+      MethodParams<"sources.pause" | "sources.resume" | "sources.syncNow" | "sources.sweepNow" | "sources.remove">
+    >().toEqualTypeOf<{
       accountId: string
     }>()
-    expectTypeOf<MethodResult<"sources.pause" | "sources.resume" | "sources.syncNow" | "sources.remove">>().toEqualTypeOf<
-      Record<string, never>
-    >()
+    expectTypeOf<
+      MethodResult<"sources.pause" | "sources.resume" | "sources.syncNow" | "sources.sweepNow" | "sources.remove">
+    >().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodParams<"sources.confirmSweep">>().toEqualTypeOf<{ accountId: string; stream: string; at: string }>()
     expectTypeOf<MethodResult<"sources.confirmSweep">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodParams<"sources.replaceCredential">>().toEqualTypeOf<{

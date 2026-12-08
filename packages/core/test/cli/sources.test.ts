@@ -204,6 +204,7 @@ describe("parseCommand, of sources", () => {
     [["pause", "A1"], { verb: "pause", accountId: "A1" }],
     [["resume", "A1"], { verb: "resume", accountId: "A1" }],
     [["sync", "A1"], { verb: "sync", accountId: "A1" }],
+    [["sweep", "A1"], { verb: "sweep", accountId: "A1" }],
     [["remove", "A1"], { verb: "remove", accountId: "A1" }]
   ])("reads %j", (argv, action) => {
     expect(parseCommand(["sources", ...argv, "--home", "/data/kuroko"], io)).toEqual({ ...listing, action })
@@ -256,6 +257,8 @@ describe("parseCommand, of sources", () => {
     [["pause", ""], "sources pause needs the id of an account"],
     [["resume", "--json"], "sources resume needs the id of an account"],
     [["sync"], "sources sync needs the id of an account"],
+    [["sweep"], "sources sweep needs the id of an account"],
+    [["sweep", "A1", "A2"], "unexpected argument"],
     [["remove"], "sources remove needs the id of an account"],
     [["configure"], "sources configure needs the id of an account"],
     [["configure", "--container", "a"], "sources configure needs the id of an account"],
@@ -472,7 +475,7 @@ describe("kuroko sources connect", () => {
   })
 })
 
-describe("kuroko sources configure, pause, resume, sync and remove", () => {
+describe("kuroko sources configure, pause, resume, sync, sweep and remove", () => {
   test("sets what an account reads", async () => {
     const { at, client, accountId } = await checkedAccount()
 
@@ -569,6 +572,7 @@ describe("kuroko sources configure, pause, resume, sync and remove", () => {
     [["pause", "A1"], "sources.pause", {}],
     [["resume", "A1"], "sources.resume", {}],
     [["sync", "A1"], "sources.syncNow", {}],
+    [["sweep", "A1"], "sources.sweepNow", {}],
     [["remove", "A1"], "sources.remove", {}]
   ])("%j asks the core for %s once, and --json prints its answer", async (argv, method, asked) => {
     const standIn = await answeringCore({ [method]: {} })
@@ -577,6 +581,33 @@ describe("kuroko sources configure, pause, resume, sync and remove", () => {
 
     expect(answered).toEqual({ exit: 0, stdout: "{}\n", stderr: "" })
     expect(standIn.calls()).toEqual([{ method, params: { accountId: "A1", ...asked } }])
+  })
+
+  test("sweep calls sources.sweepNow with the account's id and prints that a sweep was queued", async () => {
+    const standIn = await answeringCore({ "sources.sweepNow": {} })
+    const at = homeFlag(standIn.home)
+
+    const queued = await ran(["sources", "sweep", "A1", ...at])
+    const asJson = await ran(["sources", "sweep", "A1", "--json", ...at])
+
+    expect([queued, asJson]).toEqual([
+      { exit: 0, stdout: "queued a sweep of account A1\n", stderr: "" },
+      { exit: 0, stdout: "{}\n", stderr: "" }
+    ])
+    expect(standIn.calls()).toEqual([
+      { method: "sources.sweepNow", params: { accountId: "A1" } },
+      { method: "sources.sweepNow", params: { accountId: "A1" } }
+    ])
+  })
+
+  test("sweep with no id is a usage error", async () => {
+    const standIn = await answeringCore({ "sources.sweepNow": {} })
+
+    const refused = await ran(["sources", "sweep", ...homeFlag(standIn.home)])
+
+    expect(refused.exit).toBe(2)
+    expect(refused.stderr.split("\n")[0]).toBe("kuroko: sources sweep needs the id of an account")
+    expect([refused.stdout, standIn.calls()]).toEqual(["", []])
   })
 
   test("prints what the core refuses", async () => {
