@@ -1,0 +1,251 @@
+import { DOCTOR_CHECK_SCHEMA, DOCTOR_CODES, type DoctorCheck } from "@kuroko/protocol"
+import ts from "typescript"
+import { describe, expect, it } from "vitest"
+import { checkInWords, checksFailureInWords, sizeInWords } from "../src/renderer/lib/doctor"
+import { interfaceSource, type SourceFile } from "./shellSource"
+
+const ACCOUNT = "01JE0ACCT00000000000000001"
+const OTHER_ACCOUNT = "01JE0ACCT00000000000000002"
+
+/** A check as the core answers with it, which has to be one the protocol takes. */
+function found(id: string, code: string, fields: DoctorCheck["fields"] = {}): DoctorCheck {
+  return DOCTOR_CHECK_SCHEMA.parse({ id, status: "ok", code, fields })
+}
+
+/** What Diagnostics says of a check, given the accounts' labels by their ids: none, unless the test gives some. */
+function said(check: DoctorCheck, accounts: ReadonlyMap<string, string> = new Map()): { label: string; sentence: string } {
+  return checkInWords(check, accounts)
+}
+
+// Every field that the words of any code name, as the core gives them.
+const FIELDS = {
+  schemaVersion: 14,
+  databaseBytes: 52_428_800,
+  logBytes: 4_194_304,
+  tables: 31,
+  table: "chunk",
+  model: "text-embedding-3-small",
+  embedded: 1_200,
+  waiting: 30,
+  host: "api.github.com",
+  macAheadMs: 61_000,
+  provider: "deepgram",
+  customAddress: false,
+  status: 400,
+  source: "github",
+  missing: 2,
+  until: null,
+  error: "schema_drift"
+}
+
+// A check of each kind, by the id the core gives it: a kind that checks several things names the one it checked after a dot.
+const ID_OF_KIND: Readonly<Record<string, string>> = {
+  store: "store",
+  vectors: "vectors",
+  clock: "clock",
+  key: "key.deepgram",
+  source: `source.${ACCOUNT}`
+} satisfies Record<keyof typeof DOCTOR_CODES, string>
+
+const EVERY_CODE = Object.entries(DOCTOR_CODES).flatMap(([kind, codes]) => codes.map((code): [string, string] => [kind, code]))
+
+describe("what Diagnostics says a check of the core's found", () => {
+  // A check is what a provider or a source answered once, and is never shown as more than that.
+  it.each(EVERY_CODE)("has words for the %s check's code %s, and they never say that anything was verified", (kind, code) => {
+    const { sentence } = said(found(ID_OF_KIND[kind], code, FIELDS))
+
+    expect(sentence).not.toBe(code)
+    expect(sentence).not.toMatch(/verif/i)
+  })
+
+  it("says the database's schema version and its size, and that of its log file", () => {
+    expect(said(found("store", "store_ok", { schemaVersion: 14, databaseBytes: 52_428_800, logBytes: 0 }))).toEqual({
+      label: "Database",
+      sentence: "Schema version 14, 52 MB, with 0 MB in its log file."
+    })
+  })
+
+  it("says by which model the chunks are searched by meaning, how many have vectors and how many wait for one", () => {
+    expect(said(found("vectors", "vectors_ok", { model: "text-embedding-3-small", embedded: 12_345, waiting: 0 }))).toEqual({
+      label: "Search by meaning",
+      sentence: "On, with text-embedding-3-small: 12,345 chunks have vectors, 0 wait for one."
+    })
+  })
+
+  it.each([
+    [61_000, "1:01 ahead of api.github.com's. Set the date and time automatically in System Settings."],
+    [-61_000, "1:01 behind api.github.com's. Set the date and time automatically in System Settings."]
+  ])("says how far this Mac's clock stands from a server's, which way, and what to set: %i ms", (macAheadMs, sentence) => {
+    expect(said(found("clock", "clock_off", { host: "api.github.com", macAheadMs }))).toEqual({ label: "Clock", sentence })
+  })
+
+  it("says of a clock that is far out that the times Kuroko records are wrong until it is set", () => {
+    expect(said(found("clock", "clock_wrong", { host: "api.github.com", macAheadMs: -3_723_000 })).sentence).toBe(
+      "1:02:03 behind api.github.com's. Set the date and time automatically in System Settings. Times Kuroko records are wrong until it is set."
+    )
+  })
+
+  it("names the server a clock within a minute was held to, and says when no server's time could be", () => {
+    expect(said(found("clock", "clock_ok", { host: "localhost", macAheadMs: 59_999 })).sentence).toBe("Within a minute of localhost's.")
+    expect(said(found("clock", "no_server_time")).sentence).toBe(
+      "No service has answered in the last hour, so the clock could not be compared."
+    )
+  })
+
+  it("labels a key by its provider, and says that it took the key, or that the address set in its place took the stream", () => {
+    expect(said(found("key.deepgram", "key_ok", { provider: "deepgram", customAddress: false }))).toEqual({
+      label: "Deepgram",
+      sentence: "Deepgram took the key."
+    })
+    expect(said(found("key.assemblyai", "key_ok", { provider: "assemblyai", customAddress: true }))).toEqual({
+      label: "AssemblyAI",
+      sentence: "The address set in place of AssemblyAI's took the stream: AssemblyAI itself was not asked."
+    })
+  })
+
+  it("says with which status the check of a key failed, and only that it failed when the provider gave none", () => {
+    expect(said(found("key.deepgram", "check_failed", { provider: "deepgram", customAddress: false, status: 400 })).sentence).toBe(
+      "The check of the Deepgram key failed (400)."
+    )
+    expect(said(found("key.deepgram", "check_failed", { provider: "deepgram", customAddress: false })).sentence).toBe(
+      "The check of the Deepgram key failed."
+    )
+  })
+
+  it("labels a key of a provider it has no words for by the name the core gives that provider", () => {
+    expect(said(found("key.whisperline", "key_rejected", { provider: "whisperline", customAddress: false }))).toEqual({
+      label: "whisperline",
+      sentence: "whisperline refused the key. Save it again under Keys."
+    })
+  })
+
+  it("labels the check of an account by the account's label, and without one by the name of its source", () => {
+    const accounts = new Map([[ACCOUNT, "Platform repositories"]])
+
+    expect(said(found(`source.${ACCOUNT}`, "source_ok", { source: "github" }), accounts)).toEqual({
+      label: "Platform repositories",
+      sentence: "Platform repositories took the credential."
+    })
+    expect(said(found(`source.${OTHER_ACCOUNT}`, "key_rejected", { source: "linear" }), accounts)).toEqual({
+      label: "Linear",
+      sentence: "Linear refused the credential. Replace it under Sources."
+    })
+    // A source this build has no connector for is named as the core names it.
+    expect(said(found(`source.${OTHER_ACCOUNT}`, "source_ok", { source: "jira" }), accounts).label).toBe("jira")
+  })
+
+  it("says how many permissions a source names as missing, and nothing of them when it names none", () => {
+    expect(said(found(`source.${ACCOUNT}`, "key_restricted", { source: "github", missing: 0 })).sentence).toBe(
+      "GitHub refuses part of what Kuroko reads with this credential."
+    )
+    expect(said(found(`source.${ACCOUNT}`, "key_restricted", { source: "github", missing: 2 })).sentence).toBe(
+      "GitHub refuses part of what Kuroko reads with this credential. Permissions it names as missing: 2."
+    )
+  })
+
+  it("says with which code the check of an account failed", () => {
+    expect(said(found(`source.${ACCOUNT}`, "check_failed", { source: "linear", error: "schema_drift" })).sentence).toBe(
+      "The check of Linear failed (schema_drift)."
+    )
+  })
+
+  // A newer core's: the protocol takes any id and any code of their forms, so that an older window can show them.
+  it("shows a check it has no words for by its id and its code", () => {
+    expect(said(found("backups.daily", "backup_unread", { missing: 1 }))).toEqual({ label: "backups.daily", sentence: "backup_unread" })
+    expect(said(found("store.daily", "store_ok", FIELDS))).toEqual({ label: "store.daily", sentence: "store_ok" })
+  })
+
+  it("shows a code it has no words for by the code, under the label of its check", () => {
+    expect(said(found("store", "store_locked"))).toEqual({ label: "Database", sentence: "store_locked" })
+    expect(said(found("key.deepgram", "key_expired", { provider: "deepgram" }))).toEqual({ label: "Deepgram", sentence: "key_expired" })
+  })
+
+  it("shows a code by the code itself when the check's fields lack what its words name, or hold it as something else", () => {
+    expect(said(found("store", "store_ok", { schemaVersion: 14 })).sentence).toBe("store_ok")
+    expect(said(found("clock", "clock_off", { host: "api.github.com", macAheadMs: "61000" })).sentence).toBe("clock_off")
+    expect(said(found(`source.${ACCOUNT}`, "check_failed", { source: "linear" })).sentence).toBe("check_failed")
+  })
+})
+
+describe("what Diagnostics says when the core's checks could not run", () => {
+  it("is that the core is not running, when the shell has no core to ask", () => {
+    expect(checksFailureInWords({ code: "unavailable" })).toBe("The core is not running, so its checks could not run.")
+  })
+
+  it("is the code of what went wrong otherwise", () => {
+    expect(checksFailureInWords({ code: "internal" })).toBe("The core's checks could not run (internal).")
+  })
+})
+
+describe("a size in words", () => {
+  it.each([
+    [0, "0 MB"],
+    [999_999, "0 MB"],
+    [1_000_000, "1 MB"],
+    [999_999_999, "999 MB"],
+    [1_000_000_000, "1.0 GB"],
+    [1_999_999_999, "1.9 GB"],
+    [2_500_000_000_000, "2,500.0 GB"]
+  ])("is whole megabytes under a gigabyte and gigabytes to a tenth from there, each rounded down: %i bytes is %s", (bytes, words) => {
+    expect(sizeInWords(bytes)).toBe(words)
+  })
+})
+
+/**
+ * How a file names the method that runs the core's checks as a value: as what `core.call` is asked to call, and in any other
+ * way. A type that names it calls nothing, and a call has to be handed the name as a value.
+ */
+function namings({ name, text }: SourceFile): { called: number; otherwise: string[] } {
+  const kind = name.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+  const file = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true, kind)
+  let called = 0
+  const otherwise: string[] = []
+  const visit = (node: ts.Node): void => {
+    if (ts.isStringLiteralLike(node) && node.text === "doctor.run" && !ts.isLiteralTypeNode(node.parent)) {
+      if (isCalledByCore(node)) called += 1
+      else otherwise.push(`${name}: ${node.parent.getText(file)}`)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(file)
+  return { called, otherwise }
+}
+
+function isCalledByCore(node: ts.StringLiteralLike): boolean {
+  const call = node.parent
+  return ts.isCallExpression(call) && call.arguments[0] === node && call.expression.getText() === "core.call"
+}
+
+describe("what runs the core's checks", () => {
+  // They send the speech-to-text key to its provider and every credential to its source. A hook calls as a section is shown
+  // and again each time the core is ready, so the call is made by a press's handler and by nothing else.
+  it("is a press alone: the interface names the method only as what core.call is asked to call", () => {
+    const namedIn = interfaceSource().map(namings)
+
+    expect(namedIn.flatMap(({ otherwise }) => otherwise)).toEqual([])
+    expect(namedIn.reduce((calls, { called }) => calls + called, 0)).toBeGreaterThan(0)
+  })
+
+  it("would be found named in any other way", () => {
+    const madeUp: SourceFile = {
+      name: "src/renderer/windows/MadeUp.tsx",
+      text: `const METHOD = "doctor.run"
+export function MadeUp() {
+  const [reply, setReply] = useState<CoreCallReply<"doctor.run"> | null>(null)
+  const checks = useCoreCall("doctor.run", {})
+  const query = new CoreQuery(() => api.core.call('doctor.run', {}))
+  return <button onClick={() => void core.call("doctor.run", {}).then(setReply)}>{t("Run the checks")}</button>
+}
+`
+    }
+
+    expect(namings(madeUp)).toEqual({
+      called: 1,
+      otherwise: [
+        `src/renderer/windows/MadeUp.tsx: METHOD = "doctor.run"`,
+        `src/renderer/windows/MadeUp.tsx: useCoreCall("doctor.run", {})`,
+        `src/renderer/windows/MadeUp.tsx: api.core.call('doctor.run', {})`
+      ]
+    })
+  })
+})

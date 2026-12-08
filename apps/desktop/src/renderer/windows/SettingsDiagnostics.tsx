@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useState } from "react"
 import { FolderOpen } from "lucide-react"
+import type { DoctorCheck } from "@kuroko/protocol"
 import type { CaptureStage, CaptureState } from "@shared/capture"
 import { t } from "@shared/i18n"
+import type { CoreCallReply } from "@shared/ipc"
 import type { CoreState, CoreStatus } from "@shared/types"
 import { api, log } from "@/lib/api"
-import { useCoreCall, useCoreStatus } from "@/lib/core"
+import { core, useCoreCall, useCoreStatus } from "@/lib/core"
 import { captureStageInWords, channelCountsInWords, coreStateInWords, uptimeInWords } from "@/lib/diagnostics"
+import { checkInWords, checksFailureInWords } from "@/lib/doctor"
 import { plainError } from "@/lib/errors"
 import { useEvent, useRefreshWhileVisible } from "@/lib/hooks"
+import { cn } from "@/lib/utils"
 import { Dot } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 
@@ -24,9 +28,16 @@ const STATE_DOTS: Record<CoreState, string> = {
   stopped: "bg-white/40"
 }
 
+const CHECK_DOTS: Record<DoctorCheck["status"], string> = {
+  ok: "bg-emerald-400",
+  warn: "bg-amber-400",
+  fail: "bg-rose-400",
+  unknown: "bg-white/40"
+}
+
 /**
- * What the core is doing: its state in words and, while it runs, what it says of itself. Under it, while audio is
- * captured, what the capture has passed on.
+ * What the core is doing: its state in words and, while it runs, what it says of itself. Under it, the core's checks as
+ * a press last ran them and, while audio is captured, what the capture has passed on.
  */
 export function SettingsDiagnostics() {
   const status = useCoreStatus()
@@ -51,6 +62,7 @@ export function SettingsDiagnostics() {
         {/* Mounted only while the core runs, so nothing a core said before it went is shown for the one after it. */}
         {status?.state === "ready" && <Health />}
       </section>
+      <Checks />
       <Capture />
     </div>
   )
@@ -98,6 +110,64 @@ function Health() {
         </dl>
       )}
     </>
+  )
+}
+
+/**
+ * The core's checks, which a press of the button alone runs: they send the speech-to-text key to its provider and each
+ * account's credential to its source, so neither showing the section nor a core that is started again may run them.
+ */
+function Checks() {
+  // For the accounts' labels alone, by which the checks of the accounts are named.
+  const sources = useCoreCall("sources.list", {})
+  const [run, setRun] = useState<CoreCallReply<"doctor.run"> | "checking" | null>(null)
+  const checking = run === "checking"
+  const reply = checking ? null : run
+  const runChecks = async (): Promise<void> => {
+    if (checking) return
+    setRun("checking")
+    setRun(await core.call("doctor.run", {}))
+  }
+  const accounts = new Map(sources.data?.accounts.map(({ accountId, label }): [string, string] => [accountId, label]))
+
+  return (
+    <section aria-labelledby="diagnostics-checks" className="space-y-4">
+      <div className="flex items-center gap-4">
+        <h2 id="diagnostics-checks" className="min-w-0 flex-1 text-ui font-medium text-fg-3">
+          {t("Checks")}
+        </h2>
+        <Button variant="secondary" size="md" className="shrink-0" disabled={checking} onClick={() => void runChecks()}>
+          {t("Run the checks")}
+        </Button>
+      </div>
+      {/* Always there, and without room while empty: what is put into a live region that was there before is what gets announced. */}
+      <p
+        aria-live="polite"
+        className={cn("max-w-prose text-body empty:!mt-0", reply?.ok === false ? "selectable text-amber-200" : "text-fg-3")}
+      >
+        {checking && t("Checking…")}
+        {reply?.ok === false && checksFailureInWords(reply.error)}
+      </p>
+      {reply?.ok && <CheckList checks={reply.result.checks} accounts={accounts} />}
+    </section>
+  )
+}
+
+/** Each check of a run, in the core's order: a dot by its status, what it checked, and what it found. */
+function CheckList({ checks, accounts }: { checks: DoctorCheck[]; accounts: ReadonlyMap<string, string> }) {
+  return (
+    <ul className="space-y-2.5 border-t border-white/[0.06] pt-4 text-body">
+      {checks.map((check) => {
+        const { label, sentence } = checkInWords(check, accounts)
+        return (
+          <li key={check.id} className="flex items-start gap-3">
+            <Dot className={cn("mt-1.5 shrink-0", CHECK_DOTS[check.status])} />
+            <span className="w-36 shrink-0 text-fg-3">{label}</span>
+            <span className="selectable min-w-0 flex-1 text-fg">{sentence}</span>
+          </li>
+        )
+      })}
+    </ul>
   )
 }
 

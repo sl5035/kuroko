@@ -1,0 +1,181 @@
+import type { DoctorCheck, DoctorCodes, Settings } from "@kuroko/protocol"
+import { t } from "@shared/i18n"
+import type { CoreFailure } from "@shared/ipc"
+import { counted } from "./diagnostics"
+import { sourceKind } from "./sources"
+import { durationInDigits } from "./usage"
+
+type Fields = DoctorCheck["fields"]
+
+/** A code's sentence, made of the check's fields and the name of what it checked; null when the fields lack what it names. */
+type Words = (fields: Fields, name: string) => string | null
+
+/** A speech-to-text provider, as the setting names it. */
+type SttProviderName = NonNullable<Settings["stt.provider"]>
+
+const MEGABYTE = 1_000_000
+const GIGABYTE = 1_000_000_000
+
+// A line for each provider whose key the core tries, which the compiler asks for: a window takes no list from the protocol's code.
+const SPEECH_PROVIDER_WORDS: Record<SttProviderName, string> = {
+  assemblyai: t("AssemblyAI"),
+  deepgram: t("Deepgram")
+}
+
+function isSttProviderName(name: string): name is SttProviderName {
+  return Object.hasOwn(SPEECH_PROVIDER_WORDS, name)
+}
+
+// A check's fields are open in the protocol, so each is read as the type its words need, or not at all.
+function textIn(fields: Fields, name: string): string | null {
+  const value = fields[name]
+  return typeof value === "string" ? value : null
+}
+
+function numberIn(fields: Fields, name: string): number | null {
+  const value = fields[name]
+  return typeof value === "number" ? value : null
+}
+
+/** A size on disk in words: whole megabytes under a gigabyte, and gigabytes to a tenth from there, each rounded down. */
+export function sizeInWords(bytes: number): string {
+  if (bytes < GIGABYTE) return t("{count} MB", { count: Math.floor(bytes / MEGABYTE) })
+  const gigabytes = Math.floor(bytes / (GIGABYTE / 10)) / 10
+  return t("{count} GB", { count: gigabytes.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) })
+}
+
+const STORE_WORDS: Record<DoctorCodes["store"], Words> = {
+  store_ok: (fields) => {
+    const version = numberIn(fields, "schemaVersion")
+    const size = numberIn(fields, "databaseBytes")
+    const log = numberIn(fields, "logBytes")
+    if (version === null || size === null || log === null) return null
+    return t("Schema version {version}, {size}, with {log} in its log file.", { version, size: sizeInWords(size), log: sizeInWords(log) })
+  },
+  store_checked: () => t("SQLite's own check found every table sound."),
+  store_damaged: (fields) => {
+    const table = textIn(fields, "table")
+    if (table === null) return null
+    return t("SQLite's own check found damage in the table {table}. Quit Kuroko and keep its data folder as it is.", { table })
+  },
+  meeting_live: () => t("Not checked while a meeting is in session.")
+}
+
+const VECTORS_WORDS: Record<DoctorCodes["vectors"], Words> = {
+  vectors_ok: (fields) => {
+    const model = textIn(fields, "model")
+    const embedded = numberIn(fields, "embedded")
+    const waiting = numberIn(fields, "waiting")
+    if (model === null || embedded === null || waiting === null) return null
+    return t("On, with {model}: {embedded} chunks have vectors, {waiting} wait for one.", {
+      model,
+      embedded: counted(embedded),
+      waiting: counted(waiting)
+    })
+  },
+  vectors_off: () => t("Off: the database's vector extension did not load, so Kuroko searches by keywords alone."),
+  no_embedding_model: () => t("Off: no model that makes vectors has a key, so Kuroko searches by keywords alone.")
+}
+
+/** How far this Mac's clock stands from a server's and which way, then what to do about it; null when the fields do not say. */
+function clockApartInWords(fields: Fields): string | null {
+  const host = textIn(fields, "host")
+  const macAheadMs = numberIn(fields, "macAheadMs")
+  if (host === null || macAheadMs === null) return null
+  const apart = { amount: durationInDigits(Math.abs(macAheadMs)), host }
+  const where = macAheadMs < 0 ? t("{amount} behind {host}'s.", apart) : t("{amount} ahead of {host}'s.", apart)
+  return `${where} ${t("Set the date and time automatically in System Settings.")}`
+}
+
+const CLOCK_WORDS: Record<DoctorCodes["clock"], Words> = {
+  clock_ok: (fields) => {
+    const host = textIn(fields, "host")
+    return host === null ? null : t("Within a minute of {host}'s.", { host })
+  },
+  clock_off: clockApartInWords,
+  clock_wrong: (fields) => {
+    const apart = clockApartInWords(fields)
+    return apart === null ? null : `${apart} ${t("Times Kuroko records are wrong until it is set.")}`
+  },
+  no_server_time: () => t("No service has answered in the last hour, so the clock could not be compared.")
+}
+
+const KEY_WORDS: Record<DoctorCodes["key"], Words> = {
+  key_ok: (fields, provider) =>
+    fields.customAddress === true
+      ? t("The address set in place of {provider}'s took the stream: {provider} itself was not asked.", { provider })
+      : t("{provider} took the key.", { provider }),
+  key_rejected: (_fields, provider) => t("{provider} refused the key. Save it again under Keys.", { provider }),
+  key_restricted: (_fields, provider) => t("{provider} knows the key, which may not do what Kuroko needs.", { provider }),
+  rate_limited: (_fields, provider) => t("{provider} asked Kuroko to wait, so the key could not be checked.", { provider }),
+  no_reply: (_fields, provider) => t("The check of the {provider} key did not end within 10 seconds.", { provider }),
+  unavailable: (_fields, provider) => t("{provider} could not be reached, or answered with an error of its own.", { provider }),
+  // The status is the provider's, or the code it closed the stream with; a refusal that came with neither has none.
+  check_failed: (fields, provider) => {
+    const status = numberIn(fields, "status")
+    return status === null
+      ? t("The check of the {provider} key failed.", { provider })
+      : t("The check of the {provider} key failed ({status}).", { provider, status })
+  },
+  meeting_live: () => t("Not checked while a meeting is in session: the meeting's own stream would say.")
+}
+
+const SOURCE_WORDS: Record<DoctorCodes["source"], Words> = {
+  source_ok: (_fields, label) => t("{label} took the credential.", { label }),
+  key_rejected: (_fields, label) => t("{label} refused the credential. Replace it under Sources.", { label }),
+  key_restricted: (fields, label) => {
+    const refuses = t("{label} refuses part of what Kuroko reads with this credential.", { label })
+    // How many, and never which: their names are the source's own words.
+    const missing = numberIn(fields, "missing") ?? 0
+    return missing > 0 ? `${refuses} ${t("Permissions it names as missing: {missing}.", { missing: counted(missing) })}` : refuses
+  },
+  rate_limited: (_fields, label) => t("{label} asked Kuroko to wait, so the credential could not be checked.", { label }),
+  no_reply: (_fields, label) => t("The check of {label} did not end within 10 seconds.", { label }),
+  unavailable: (_fields, label) => t("{label} could not be reached, or answered with an error of its own.", { label }),
+  no_credential: () => t("Kuroko holds no credential for this account."),
+  other_identity: () => t("The credential now acts as someone else than when the account was connected."),
+  check_failed: (fields, label) => {
+    const error = textIn(fields, "error")
+    return error === null ? null : t("The check of {label} failed ({error}).", { label, error })
+  }
+}
+
+/** The name of the source a check's fields name: as its maker writes it, or as the core names a source this build lacks. */
+function sourceNameIn(fields: Fields): string | null {
+  const source = textIn(fields, "source")
+  return source === null ? null : (sourceKind(source)?.name ?? source)
+}
+
+/** What a check is labelled by and the words of its kind's codes, by the check's id; null for a check this window has none for. */
+function knownCheck(
+  { id, fields }: DoctorCheck,
+  accounts: ReadonlyMap<string, string>
+): { label: string; words: Readonly<Record<string, Words>> } | null {
+  if (id === "store") return { label: t("Database"), words: STORE_WORDS }
+  if (id === "vectors") return { label: t("Search by meaning"), words: VECTORS_WORDS }
+  if (id === "clock") return { label: t("Clock"), words: CLOCK_WORDS }
+  // A kind that checks several things names the one it checked after a dot: a provider, or an account by its id.
+  const keyed = /^([a-z_]+)\.(.+)$/.exec(id)
+  if (keyed === null) return null
+  const [, kind, checked] = keyed
+  if (kind === "key") return { label: isSttProviderName(checked) ? SPEECH_PROVIDER_WORDS[checked] : checked, words: KEY_WORDS }
+  if (kind === "source") return { label: accounts.get(checked) ?? sourceNameIn(fields) ?? id, words: SOURCE_WORDS }
+  return null
+}
+
+/**
+ * A check of the core's as Diagnostics lists it, with an account labelled as `accounts` labels its id. A check this window
+ * has no words for is shown by its id, and a code it has none for, or whose fields lack what they name, by the code.
+ */
+export function checkInWords(check: DoctorCheck, accounts: ReadonlyMap<string, string>): { label: string; sentence: string } {
+  const known = knownCheck(check, accounts)
+  if (known === null) return { label: check.id, sentence: check.code }
+  const words = Object.hasOwn(known.words, check.code) ? known.words[check.code] : undefined
+  return { label: known.label, sentence: words?.(check.fields, known.label) ?? check.code }
+}
+
+/** Why the core's checks could not run, in words. */
+export function checksFailureInWords(error: CoreFailure): string {
+  if (error.code === "unavailable") return t("The core is not running, so its checks could not run.")
+  return t("The core's checks could not run ({code}).", { code: error.code })
+}
