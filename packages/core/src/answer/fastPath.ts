@@ -12,9 +12,9 @@ import { readSettings } from "../store/settings"
 import { checkLine } from "./checkLine"
 import { failedCheck, valuesAppear, type CheckName } from "./checks"
 import { CLAIM_UNAVAILABLE, type ClaimState, type SettledClaim } from "./claimCheck"
-import { recordedLine, type BringUpToDate } from "./entityRoute"
-import { buildEvidencePack, escapeWrapper, type EvidencePack } from "./evidence"
-import type { FactLine } from "./factLine"
+import { itemRecord, recordedLine, type BringUpToDate, type RecordSeams } from "./entityRoute"
+import { buildEvidencePack, escapeWrapper, type EvidencePack, type PackedRecord } from "./evidence"
+import { recordLines, type FactLine } from "./factLine"
 import { factQuestion } from "./factQuestion"
 import { createReplyReader, type ReplyLine, type ReplyPart, type ReplyWord } from "./parse"
 import { FAST_PROMPT, fastMessage, fastNotes } from "./prompts/fast"
@@ -233,10 +233,32 @@ export function recordChunk(
 ): ChunkRow | "behind" | undefined {
   const chunks = ownUnitChunks(db, object)
   if (chunks.length === 0 || !chunks.every((chunk) => cutFromLive(db, chunk))) return "behind"
+  return chunks.findLast((chunk) => chunkSays(chunk, { text, values }))
+}
+
+/** Whether a chunk says every name, number and key of a text, as the checks in code hold a line to an excerpt, and each value. */
+export function chunkSays(chunk: ChunkRow, { text, values }: Pick<FactLine, "text" | "values">): boolean {
   const line: ReplyLine = { kind: "headline", text, excerpts: [1], screen: false }
-  return chunks.findLast(
-    (chunk) => failedCheck(line, buildEvidencePack([chunk]), false) === undefined && valuesAppear(values, [chunk.text])
-  )
+  return failedCheck(line, buildEvidencePack([chunk]), false) === undefined && valuesAppear(values, [chunk.text])
+}
+
+/**
+ * The tracker's record of the one item a key names, cited as the last of its chunks that says every value holding today, with the lines
+ * that chunk says. "behind" while the item has no chunk or one not cut from its live version; undefined where nothing holds or is said.
+ */
+export function packedRecord(seams: RecordSeams, key: string): PackedRecord | "behind" | undefined {
+  const record = itemRecord(seams, key)
+  if (record === undefined) return undefined
+  const lines = recordLines(record.facts)
+  const holding = lines.filter((line) => line.holds)
+  if (holding.length === 0) return undefined
+  const text = holding.map((line) => line.text).join("\n")
+  const chunk = recordChunk(seams.db, record.object, { text, values: holding.flatMap((line) => line.values) })
+  if (chunk === "behind" || chunk === undefined) return chunk
+  return {
+    chunk,
+    lines: lines.filter((line) => line.holds || chunkSays(chunk, line)).map(({ text, at, ownTime }) => ({ text, at, ownTime }))
+  }
 }
 
 /**

@@ -1,11 +1,14 @@
 import { ANSWER_LINE_REASONS, ANSWER_LINE_STATES } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { CLAIM_REASONS, CLAIM_STATES } from "../../src/answer/claimCheck"
-import type { BringUpToDate } from "../../src/answer/entityRoute"
-import type { FactLine } from "../../src/answer/factLine"
+import type { BringUpToDate, RecordSeams } from "../../src/answer/entityRoute"
+import type { DatedLine } from "../../src/answer/evidence"
+import { recordLines, type FactLine } from "../../src/answer/factLine"
 import {
+  chunkSays,
   cutFromLive,
   newProgress,
+  packedRecord,
   recordChunk,
   runFastPath,
   SearchFailedError,
@@ -18,6 +21,7 @@ import type { ReplyLine } from "../../src/answer/parse"
 import { FAST_PROMPT, fastNotes } from "../../src/answer/prompts/fast"
 import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
 import type { Retrieval } from "../../src/index/types"
+import { disconnectAccount } from "../../src/ingest/disconnect"
 import { entityIdOf } from "../../src/ledger/ids"
 import { subjectTimeline } from "../../src/ledger/timeline"
 import { ProviderError, type LlmImage } from "../../src/models/types"
@@ -25,6 +29,7 @@ import { KurokoError } from "../../src/platform/errors"
 import { resolveName } from "../../src/store/aliases"
 import { ownUnitChunks, readChunk, writeChunkSpans } from "../../src/store/chunks"
 import type { ObjectRef } from "../../src/store/events"
+import { factEvidence, subjectFacts } from "../../src/store/facts"
 import { writeSetting } from "../../src/store/settings"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 import {
@@ -1942,5 +1947,223 @@ describe("recordChunk", () => {
     expect(chunks.map((chunk) => cutFromLive(bench.db, chunk))).toEqual([false, true])
     expect(chunks.at(-1)?.text).toContain("2026-12-01: assignee Maya Okafor → Theo Brandt")
     expect(recordChunk(bench.db, TICKET, OWNED)).toBe("behind")
+  })
+})
+
+describe("chunkSays", () => {
+  test("is true only where the chunk holds every name, number, key and value of the line, a value in any letters", async () => {
+    const bench = await trackedBench()
+    const [chunk] = ownUnitChunks(bench.db, TICKET)
+    if (chunk === undefined) throw new Error("the bench holds no chunk of the ticket")
+    const login = "owner: tbrandt, from 2026-12-01, holds today"
+
+    expect(chunkSays(chunk, { text: TRACKED_LINE, values: ["Theo Brandt", "Maya Okafor"] })).toBe(true)
+    // In small letters a value is no name to the check of names: only the values hold it to the chunk.
+    expect(chunkSays(chunk, { text: login, values: [] })).toBe(true)
+    expect(chunkSays(chunk, { text: login, values: ["tbrandt"] })).toBe(false)
+    expect(chunkSays(chunk, { text: "owner: Theo Brandt, from 2026-12-02, holds today", values: ["Theo Brandt"] })).toBe(false)
+  })
+})
+
+describe("packedRecord", () => {
+  const SUBJECT = entityIdOf(TICKET)
+  /** What the ticket's record says once Maya Okafor has handed it to Theo Brandt and it is in review, each line with its day. */
+  const RECORD: readonly DatedLine[] = [
+    { text: "owner: Maya Okafor, from when it was made until 2026-12-01", at: "2026-11-20", ownTime: true },
+    { text: "owner: Theo Brandt, from 2026-12-01, holds today", at: "2026-12-01", ownTime: true },
+    { text: "status: In Progress, from when it was made until 2026-12-03", at: "2026-11-20", ownTime: true },
+    { text: "status: In Review, from 2026-12-03, holds today", at: "2026-12-03", ownTime: true },
+    { text: "due date: 2026-12-18, from when it was made, holds today", at: "2026-11-20", ownTime: true }
+  ]
+
+  /** The seams a core hands a record's reading, over the bench's own log, and the subjects it was asked to bring up to date, in order. */
+  function reading(bench: Bench): { seams: RecordSeams; broughtUpToDate: string[] } {
+    const broughtUpToDate: string[] = []
+    const upToDate = upToDateOn(bench)
+    const bringUpToDate: BringUpToDate = (subjectId) => {
+      broughtUpToDate.push(subjectId)
+      upToDate(subjectId)
+    }
+    return { seams: { db: bench.db, bringUpToDate }, broughtUpToDate }
+  }
+
+  test("gives the item's record, cited as the last of its chunks, read from versions no job has read yet", async () => {
+    const bench = await trackedBench()
+    const { seams, broughtUpToDate } = reading(bench)
+    const unread = subjectFacts(bench.db, SUBJECT)
+
+    const record = packedRecord(seams, "ENG-142")
+
+    expect(unread).toEqual([])
+    expect(record).toEqual({ chunk: ownUnitChunks(bench.db, TICKET).at(-1), lines: RECORD })
+    expect(broughtUpToDate).toEqual([SUBJECT])
+  })
+
+  test("is cited as the last chunk that says each value holding today, a state in small letters included", async () => {
+    const object: ObjectRef = { accountId: ACCOUNT, source: "github", objectId: NUMBER_FOURTEEN }
+    // Renamed thirty times: its history runs past its first chunk, and no line of it says the state, which is in small letters.
+    const renames = Array.from({ length: 30 }, (_, n) => ({
+      field: "title",
+      from: `Move the writes, draft ${n}`,
+      to: `Move the writes, draft ${n + 1}`,
+      at: at(n),
+      actorRef: null
+    }))
+    const bench = await cutBench([numberFourteen("issue", 30, { changes: renames })])
+    const chunks = ownUnitChunks(bench.db, object)
+
+    const record = packedRecord(reading(bench).seams, "#14")
+
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(chunks.at(-1)?.text).not.toContain("open")
+    expect(record).toEqual({
+      chunk: chunks[0],
+      lines: [{ text: "status: open, from when it was made, holds today", at: "2026-10-10", ownTime: true }]
+    })
+  })
+
+  test("says the item's own words whatever the accounts call a person", async () => {
+    const bench = await trackedBench()
+    append(bench, [person("u-theo", { displayName: "theodor brandt", handle: "theo", email: "theo@example.test" })])
+    const { seams } = reading(bench)
+
+    const record = packedRecord(seams, "ENG-142")
+
+    const owner = subjectTimeline(bench.db, SUBJECT)?.keys.find(({ predicate }) => predicate === "owner")
+    // The timeline names the owner as the accounts in use do, and the record as the ticket's own versions do.
+    expect(owner?.current.map(({ text }) => text)).toEqual(["theodor brandt"])
+    expect(record).toEqual({ chunk: ownUnitChunks(bench.db, TICKET).at(-1), lines: RECORD })
+  })
+
+  test("is behind while the item's newest version has no chunk, and while the item has none", async () => {
+    const bench = await trackedBench()
+    append(bench, [trackedTicket(4)])
+    const uncut = openBench(new FakeClock(NOW))
+    append(uncut, [trackedTicket(0), trackedTicket(1)])
+    const newer = reading(bench)
+    const none = reading(uncut)
+
+    expect(packedRecord(newer.seams, "ENG-142")).toBe("behind")
+    expect(ownUnitChunks(uncut.db, TICKET)).toEqual([])
+    expect(packedRecord(none.seams, "ENG-142")).toBe("behind")
+    // Each was brought up to date first: what holds today is known before the chunk it is cited as is looked for.
+    expect([newer.broughtUpToDate, none.broughtUpToDate]).toEqual([[SUBJECT], [SUBJECT]])
+  })
+
+  test.each<[string, string, (bench: Bench) => void, string[]]>([
+    ["names nothing", "ENG-999", () => {}, []],
+    [
+      "two issues have, each in a source of its own",
+      "ENG-142",
+      (bench) => void append(bench, [issue("7001#142", {}, { source: "github" })]),
+      ["issue", "issue"]
+    ],
+    ["is a person's name", "Maya Okafor", (bench) => void append(bench, [person("u-maya")]), ["person"]],
+    // Its chunks are no longer read once the removal is asked for: were the item read, it would be behind.
+    ["names an issue whose account is on its way out", "ENG-142", (bench) => disconnectAccount(bench, ACCOUNT), []]
+  ])("gives nothing, and brings nothing up to date, for a key that %s", async (_what, key, arrange, named) => {
+    const bench = await trackedBench()
+    arrange(bench)
+    const { seams, broughtUpToDate } = reading(bench)
+
+    expect(resolveName(bench.db, key).map((match) => (match.kind === "entity" ? match.type : match.kind))).toEqual(named)
+    expect(packedRecord(seams, key)).toBeUndefined()
+    expect(broughtUpToDate).toEqual([])
+  })
+
+  test("gives nothing for an item no stretch of which holds, whose absence took its one chunk with it", async () => {
+    const bench = await trackedBench()
+    append(bench, [removal("absent", trackedTicket(3), "2026-12-04T13:00:00.000Z")])
+    const { seams, broughtUpToDate } = reading(bench)
+
+    const record = packedRecord(seams, "ENG-142")
+
+    // The absence took the ticket's one chunk with it, in the transaction that stored it: no chunk is left to read.
+    expect(ownUnitChunks(bench.db, TICKET)).toEqual([])
+    expect(record).toBeUndefined()
+    expect(broughtUpToDate).toEqual([SUBJECT])
+    expect(subjectTimeline(bench.db, SUBJECT)?.keys).toEqual([])
+  })
+
+  test("leaves out a line its chunk does not say, and gives nothing where no chunk says what holds today", async () => {
+    const state = "see www.example.test"
+    const ownedByMaya = (status: string, ref: string) => ({
+      fields: { status, assignee: "Maya Okafor", dueDate: "2026-12-18" },
+      refs: { assignee: [personRef("linear", "u-maya")], status: ref }
+    })
+    const review: PayloadOf<"issue">["changes"][number] = {
+      field: "status",
+      from: state,
+      to: "In Review",
+      at: "2026-12-03T09:00:00.000Z",
+      actorRef: null,
+      fromRef: "s-link",
+      toRef: "s-review",
+      fromCategory: "started",
+      toCategory: "started"
+    }
+    // Made in a state named after an address and moved to In Review by a change its tracker recorded; or never moved.
+    const moved = await cutBench([
+      trackedTicket(0, ownedByMaya(state, "s-link")),
+      trackedTicket(3, { ...ownedByMaya("In Review", "s-review"), changes: [review] })
+    ])
+    const stayed = await cutBench([trackedTicket(0, ownedByMaya(state, "s-link"))])
+
+    const record = packedRecord(reading(moved).seams, "ENG-142")
+    const unsaid = packedRecord(reading(stayed).seams, "ENG-142")
+
+    const [chunk] = ownUnitChunks(moved.db, TICKET)
+    const said = recordLines(subjectFacts(moved.db, SUBJECT)).map(({ text }) => text)
+    const holding = recordLines(subjectFacts(stayed.db, SUBJECT)).filter(({ holds }) => holds)
+    // The chunk says each word of the first state: what leaves its line out is the link, which no line may hold.
+    expect(chunk?.text).toContain(`2026-12-03: status ${state} → In Review`)
+    expect(said).toContain(`status: ${state}, from when it was made until 2026-12-03`)
+    expect(record).toEqual({
+      chunk,
+      lines: [
+        { text: "owner: Maya Okafor, from when it was made, holds today", at: "2026-11-20", ownTime: true },
+        { text: "status: In Review, from 2026-12-03, holds today", at: "2026-12-03", ownTime: true },
+        { text: "due date: 2026-12-18, from when it was made, holds today", at: "2026-11-20", ownTime: true }
+      ]
+    })
+    expect(holding.map(({ text }) => text)).toContain(`status: ${state}, holds today`)
+    expect(unsaid).toBeUndefined()
+  })
+
+  test("rests every line on a claim read from the item itself, in whatever role", async () => {
+    const bench = await trackedBench()
+    const { seams } = reading(bench)
+
+    const record = packedRecord(seams, "ENG-142")
+
+    const claims = subjectFacts(bench.db, SUBJECT).flatMap(({ valueText, episodeId }) =>
+      factEvidence(bench.db, episodeId).map(({ role, accountId, source, objectId }) => ({
+        valueText,
+        role,
+        object: { accountId, source, objectId }
+      }))
+    )
+    expect(record).toEqual({ chunk: ownUnitChunks(bench.db, TICKET).at(-1), lines: RECORD })
+    // Each value the record says, by predicate and within one newest first, with every claim its stretch rests on.
+    expect(claims.map(({ valueText, role }) => `${valueText}: ${role}`)).toEqual([
+      "2026-12-18: basis",
+      "Theo Brandt: basis",
+      "Maya Okafor: basis",
+      "Maya Okafor: closes",
+      "In Review: basis",
+      "In Progress: basis",
+      "In Progress: closes"
+    ])
+    expect(claims.map(({ object }) => object)).toEqual(claims.map(() => TICKET))
+  })
+
+  test("lets what bringing up to date throws through", async () => {
+    const bench = await trackedBench()
+    const failure = new KurokoError("the record could not be read")
+    const bringUpToDate: BringUpToDate = () => {
+      throw failure
+    }
+
+    expect(() => packedRecord({ db: bench.db, bringUpToDate }, "ENG-142")).toThrow(failure)
   })
 })
