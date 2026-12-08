@@ -14,6 +14,7 @@ import {
   MERGE_SPACER_WORD,
   readBackupState,
   startBackupState,
+  truncateLog,
   writeChunk,
   type BackupState
 } from "../../src/store/index"
@@ -498,6 +499,37 @@ describe("createBackups", () => {
     expect(bench.backups.standing()).toMatchObject({ owed: false, failed: false })
   })
 
+  test("a copy that fails its check keeps the older backups, counts as failed, and says in how many tables it failed", async () => {
+    const bench = backingUp(openBench())
+    bench.db.exec("CREATE TABLE probe (v TEXT) STRICT; CREATE INDEX probe_v ON probe (v)")
+    bench.db.transaction(() => {
+      for (let row = 0; row < 2_000; row += 1) bench.db.run("INSERT INTO probe (v) VALUES (?)", `value ${row} ${"x".repeat(40)}`)
+    })
+    startOverdue(bench)
+    await after(bench, 60_000)
+    const first = backupAt(bench.clock.now())
+    // Once the log is in the file, the index's root page there is zeroed: the copy takes the page as it is, and only its check finds it.
+    expect(truncateLog(bench.db)).toBe(true)
+    const root = bench.db.get<{ rootpage: number }>("SELECT rootpage FROM sqlite_schema WHERE name = 'probe_v'")?.rootpage
+    const pageSize = bench.db.get<{ page_size: number }>("PRAGMA page_size")?.page_size
+    if (root === undefined || pageSize === undefined) throw new Error("the store has no index probe_v")
+    const handle = fs.openSync(bench.paths.dbFile, "r+")
+    try {
+      fs.writeSync(handle, Buffer.alloc(pageSize), 0, pageSize, (root - 1) * pageSize)
+    } finally {
+      fs.closeSync(handle)
+    }
+
+    await after(bench, 86_400_000)
+
+    expect(events(bench)).toEqual(["backup_taken", "backup_failed"])
+    expect(fieldsOf(bench, "backup_failed")).toEqual([
+      { stage: "check", error: "CopyCheckFailedError", message: "the copy failed its check in 1 of its tables", tables: 1 }
+    ])
+    expect(backupsFolder(bench)).toEqual([first])
+    expect(bench.backups.standing()).toMatchObject({ owed: false, failed: true })
+  })
+
   test("a store the disk has no room to rewrite is left as it is, counts as failed, and is tried again an hour later", async () => {
     const bench = backingUp(openBench())
     const first = await erasedTwoHoursAfterABackup(bench)
@@ -521,6 +553,39 @@ describe("createBackups", () => {
     await after(bench, 1)
 
     expect(events(bench)).toEqual(["backup_taken", "rewrite_skipped", "backup_failed", "rewritten", "backup_taken"])
+    expect(backupsFolder(bench)).toEqual([backupAt(bench.clock.now())])
+    expect(bench.backups.standing()).toMatchObject({ owed: false, failed: false })
+  })
+
+  test("a rewrite that throws keeps the older backups, counts as failed, and is tried again an hour later", async () => {
+    let armed = false
+    let merged = false
+    let inTransaction = false
+    const bench: BackingUp = backingUp(openBench(), () => {
+      if (!armed || inTransaction) return true
+      if (merging(bench)) merged = true
+      if (!merged || merging(bench)) return true
+      // A transaction left open on the main connection as the merge ends: the VACUUM that comes next refuses to run inside it.
+      bench.db.exec("BEGIN")
+      inTransaction = true
+      return true
+    })
+    const first = await erasedTwoHoursAfterABackup(bench)
+    armed = true
+
+    await after(bench, 300_000)
+    bench.db.exec("ROLLBACK")
+    expect(inTransaction).toBe(true)
+    expect(events(bench)).toEqual(["backup_taken", "backup_failed"])
+    expect(fieldsOf(bench, "backup_failed")).toEqual([{ stage: "rewrite", error: "Error", code: "ERR_SQLITE_ERROR" }])
+    expect(readBackupState(bench.db)).toMatchObject({ erasures: 1, rewrittenThrough: 0 })
+    expect(backupsFolder(bench)).toEqual([first])
+    expect(bench.backups.standing()).toMatchObject({ owed: true, failed: true })
+    await after(bench, 3_599_999)
+    expect(events(bench)).toEqual(["backup_taken", "backup_failed"])
+    await after(bench, 1)
+
+    expect(events(bench)).toEqual(["backup_taken", "backup_failed", "rewritten", "backup_taken"])
     expect(backupsFolder(bench)).toEqual([backupAt(bench.clock.now())])
     expect(bench.backups.standing()).toMatchObject({ owed: false, failed: false })
   })
@@ -558,6 +623,39 @@ describe("createBackups", () => {
     expect(bench.backups.standing().owed).toBe(false)
     expect(truncationJobs()).toBe(jobsBefore)
     expect(filesHolding(bench.paths.home, phraseOf("rota-1"))).toEqual([])
+  })
+
+  test("says once for each rewrite, not once in the core's life, that the log the rewrite filled could not be emptied", async () => {
+    const bench = backingUp(openBench())
+    await erasedTwoHoursAfterABackup(bench)
+    const reader = new DatabaseSync(bench.paths.dbFile, { readOnly: true })
+    onTestFinished(() => reader.close())
+    // A read transaction on a connection of the test's own, begun after an erasure: the log cannot be emptied under it.
+    const holdTheLog = (): void => {
+      reader.exec("BEGIN")
+      reader.prepare("SELECT count(*) AS n FROM chunk").get()
+    }
+
+    holdTheLog()
+    await after(bench, 300_000)
+    await after(bench, 300_000)
+    reader.exec("COMMIT")
+    await after(bench, 300_000)
+    erase(bench, "rota-2")
+    holdTheLog()
+    await after(bench, 3_600_000)
+    await after(bench, 300_000)
+    reader.exec("COMMIT")
+
+    expect(events(bench)).toEqual([
+      "backup_taken",
+      "rewritten",
+      "log_not_emptied_after_rewrite",
+      "backup_taken",
+      "rewritten",
+      "log_not_emptied_after_rewrite"
+    ])
+    expect(readBackupState(bench.db)).toMatchObject({ erasures: 2, rewrittenThrough: 2 })
   })
 
   test("a stop during a copy resolves once the copy has ended, and leaves no unfinished copy and no new backup", async () => {
