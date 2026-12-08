@@ -193,7 +193,7 @@ describe("ask", () => {
         reason: null,
         text: null,
         lines: null,
-        promptVersion: "fast-3",
+        promptVersion: "fast-4",
         checkVersion: null,
         timings: null,
         citations: [],
@@ -286,7 +286,7 @@ describe("ask", () => {
         { n: 1, kind: "headline", state: "not_confirmed", reason: "not_stated" },
         { n: 2, kind: "bullet", state: "not_confirmed", reason: "not_stated" }
       ],
-      promptVersion: "fast-3",
+      promptVersion: "fast-4",
       checkVersion: "check-1",
       timings: NO_TIMINGS,
       citations: citations(bench).stored,
@@ -3721,7 +3721,7 @@ describe("an answer that code composed from the record", () => {
       text: `${TRACKED_LINE} [E1]`,
       lines: [{ n: 1, kind: "headline", state: "confirmed", reason: "record" }],
       // Written as the question is asked, before anything knows which path answers it.
-      promptVersion: "fast-3",
+      promptVersion: "fast-4",
       checkVersion: null,
       timings: { retrievalMs: null, firstTextMs: null, firstLineMs: 0, firstConfirmedMs: 0, totalMs: 0 },
       citations: [{ n: 1, chunkId: chunkTitled(bench.db, TRACKED_TITLE), source: "linear", objectId: "issue-142", eventSeq: 3 }],
