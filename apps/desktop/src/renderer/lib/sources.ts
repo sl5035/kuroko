@@ -124,6 +124,22 @@ const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
     credential: t(
       "Make a Desktop app client in a Google Cloud project of your own, as the set-up page shows, and keep its JSON file somewhere private."
     )
+  },
+  notion: {
+    name: t("Notion"),
+    offered: true,
+    signsIn: false,
+    containers: t("pages"),
+    secrets: { token: t("Notion token") },
+    credential: t(
+      "Make a personal access token in Notion or, as a workspace owner, an internal connection with Read content and Read user information without email addresses, shared with the pages Kuroko may read."
+    ),
+    notice: {
+      text: t(
+        "Kuroko copies to this Mac the text of the pages you choose and of every page under them, the names and email addresses of the people they name, and the titles of the pages at the top of what the token can see, so that you can choose. It keeps them until you remove this source. It sends that text to your embedding provider, and excerpts of it to your answer model when you ask. It sends Notion read requests and nothing else: a personal access token could also write, so Kuroko's code allows eight kinds of read and no other request. Notion's developer terms ask Kuroko for your consent before it collects any of this."
+      ),
+      agreement: t("I agree that Kuroko reads, keeps and sends what this notice describes.")
+    }
   }
 }
 

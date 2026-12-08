@@ -201,6 +201,25 @@ describe("a core that connects an account", () => {
     expect(platform.http.requests).toEqual([])
   })
 
+  // Notion is no source for development alone either. Its consent is asked in the window, before a credential leaves it.
+  test("connects an account of Notion on a core that serves no development methods, and asks Notion nothing", async () => {
+    const testCore = await ownTestCore()
+    const { client, platform } = testCore
+    const heard = await hearing(client)
+
+    const { accountId } = await client.call("sources.connect", { source: "notion" })
+
+    expect(accountId).toMatch(ACCOUNT_ID)
+    expect(await client.call("sources.list", {})).toEqual({
+      accounts: [{ ...asConnected(accountId, "notion"), source: "notion", secrets: [{ slot: "token", held: false }] }]
+    })
+    expect(heard).toEqual([[accountId]])
+    expect(accountRecords(testCore)).toEqual([
+      { level: "info", scope: "sources", event: "connected", fields: { accountId, source: "notion" } }
+    ])
+    expect(platform.http.requests).toEqual([])
+  })
+
   test("calls an account by its source's name unless it is given one, and logs neither", async () => {
     const tracker = new ScriptedSource()
     const testCore = await ownTestCore({ devMethods: true, connectors: withScripted(tracker) })

@@ -1313,8 +1313,24 @@ describe("the consent the form that adds a source asks for", () => {
     expect(second.typed).not.toBe(first.typed)
   })
 
-  it("is asked by no source the protocol lists yet", () => {
-    expect(SOURCE_NAMES.filter((name) => sourceKind(name)?.notice !== undefined)).toEqual([])
+  // Notion's developer terms ask for the user's consent before anything of a workspace is collected.
+  it("is asked by Notion alone of the sources the protocol lists", () => {
+    expect(SOURCE_NAMES.filter((name) => sourceKind(name)?.notice !== undefined)).toEqual(["notion"])
+  })
+
+  it("lets the form send for Notion only once its token is typed and the box is ticked", () => {
+    const notion = sourceKind("notion")
+
+    expect(mayAdd(notion, TYPED, false)).toBe(false)
+    expect(mayAdd(notion, TYPED, true)).toBe(true)
+    expect(mayAdd(notion, null, true)).toBe(false)
+  })
+
+  it("says Notion's notice and what the box agrees to, each in sentences of its own", () => {
+    const notice = sourceKind("notion")?.notice
+
+    expect([notice?.text, notice?.agreement].filter((said) => said === undefined || !/^[A-Z].*\.$/.test(said))).toEqual([])
+    expect(notice?.text).not.toBe(notice?.agreement)
   })
 })
 
@@ -1741,6 +1757,8 @@ describe("every one of the panel's texts", () => {
       ...SOURCE_NAMES.map((name) => sourceKind(name)?.containers),
       ...SOURCE_NAMES.flatMap((name) => Object.values(sourceKind(name)?.secrets ?? {})),
       ...SOURCE_NAMES.map((name) => sourceKind(name)?.credential),
+      sourceKind("notion")?.notice?.text,
+      sourceKind("notion")?.notice?.agreement,
       connectingInWords(),
       ...sinceChoices({ configured: false, since: null }, NOW).map(({ label }) => label),
       sinceChoices({ configured: true, since: at(2025, 12, 6) }, NOW)[1].label,
