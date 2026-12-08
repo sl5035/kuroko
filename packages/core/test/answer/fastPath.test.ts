@@ -33,6 +33,7 @@ import { resolveName } from "../../src/store/aliases"
 import { ownUnitChunks, readChunk, writeChunkSpans } from "../../src/store/chunks"
 import type { ObjectRef } from "../../src/store/events"
 import { factEvidence, subjectFacts } from "../../src/store/facts"
+import { BUDGET_CLASSES } from "../../src/store/modelCalls"
 import { writeSetting } from "../../src/store/settings"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 import {
@@ -142,7 +143,12 @@ function planOver(bench: Bench, chunkIds: readonly string[], options: PlanOption
     }
   }
   const start = (request: Partial<FastPathRequest> = {}) =>
-    runFastPath(seams, { answerId: "answer-1", question: QUESTION, signal: controller.signal, ...request }, progress, hooks)
+    runFastPath(
+      seams,
+      { answerId: "answer-1", question: QUESTION, budget: "asked", signal: controller.signal, ...request },
+      progress,
+      hooks
+    )
   return { runner, logger, asked, states, lines, handed, settled, progress, controller, start }
 }
 
@@ -201,7 +207,9 @@ describe("the search of the fast path", () => {
 
     await plan.start({ question: "Who owns the billing migration now?" })
 
-    expect(plan.asked).toEqual([{ query: "Who owns the billing migration now?", limit: 12, signal: plan.controller.signal }])
+    expect(plan.asked).toEqual([
+      { query: "Who owns the billing migration now?", limit: 12, budget: "asked", signal: plan.controller.signal }
+    ])
   })
 
   test("that finds nothing ends the answer as not recorded because nothing was found: no model is asked and nothing is read", async () => {
@@ -447,6 +455,7 @@ describe("the request of the fast path", () => {
       system: FAST_PROMPT.instructions,
       messages: [{ role: "user", text: messageOf(runner) }],
       maxOutputTokens: 1024,
+      budget: "asked",
       signal: controller.signal
     })
     expect(messageOf(runner).split("\n")).toEqual([
@@ -532,6 +541,20 @@ describe("the request of the fast path", () => {
 
     expect(plan.progress).toMatchObject({ retrievalMs: 35, firstTextMs: 480 })
   })
+
+  test.each(BUDGET_CLASSES)(
+    "names whoever the answer is for to its search, its call to the model and each line's check: %s",
+    async (budget) => {
+      const { asked, runner } = await answered([said(`${HEADLINE}\n${BULLET}\n`), ended()], { budget })
+
+      expect(asked.map((search) => search.budget)).toEqual([budget])
+      expect(runner.calls.map((call) => [call.role, call.request.budget])).toEqual([
+        ["answer.fast", budget],
+        ["classify", budget],
+        ["classify", budget]
+      ])
+    }
+  )
 })
 
 describe("the reply of the model", () => {
@@ -1107,7 +1130,9 @@ describe("a question asked in a meeting", () => {
 
     await plan.start({ question: "Who owns it?", query: "Is the billing migration on track? Who owns it?", conversation: CONVERSATION })
 
-    expect(plan.asked).toEqual([{ query: "Is the billing migration on track? Who owns it?", limit: 12, signal: plan.controller.signal }])
+    expect(plan.asked).toEqual([
+      { query: "Is the billing migration on track? Who owns it?", limit: 12, budget: "asked", signal: plan.controller.signal }
+    ])
     expect(messageOf(plan.runner).endsWith("\n\nQuestion: Who owns it?")).toBe(true)
   })
 
@@ -1447,7 +1472,7 @@ describe("a reply read through the checks on its own, as a later reply of an ans
     })
     const checking: Checking = { withdraw: true, byMeaning: new Set([1]) }
     const hooks: FastPathHooks = { state: () => {}, line: (line) => void handed.push(line), settled: () => {} }
-    const request = { answerId: "answer-1", question: QUESTION, signal: controller.signal }
+    const request: FastPathRequest = { answerId: "answer-1", question: QUESTION, budget: "asked", signal: controller.signal }
     const reply = checkedReply(seams, request, buildEvidencePack(chunks), checking, newProgress(), hooks)
     return { runner, controller, handed, reply, reader: createReplyReader() }
   }

@@ -2,6 +2,7 @@ import type { EmbedQueries } from "../index/types"
 import type { LlmEvent, LlmReplay, LlmToolCall, LlmToolRound, LlmUsage, ModelRunner, RoleRequest } from "../models/types"
 import { localDay } from "../platform/clock"
 import type { TrailStep } from "../store/answers"
+import type { BudgetClass } from "../store/modelCalls"
 import { readSettings } from "../store/settings"
 import { CHECK_NAMES } from "./checks"
 import { buildEvidencePack, escapeWrapper } from "./evidence"
@@ -103,6 +104,8 @@ export async function runSlowPath(
   const notes = readSettings(db, logger)["answer.notes"].trim()
   // The user's today, on the Mac's calendar as a search's days are: a day the model works out from it is the one the user means.
   const today = localDay(clock.now(), clock.timeZone())
+  // Every call of a deeper search is Kuroko's own, its lines' checks and its rounds' embedding among them: it starts by itself.
+  const budget: BudgetClass = "unprompted"
   // The same instructions, message and tools on every turn, so that each turn reads from the cache what the turns before it wrote.
   const base: RoleRequest = {
     system: SLOW_PROMPT.instructions,
@@ -112,6 +115,7 @@ export async function runSlowPath(
     tools: FOLLOW_UP_TOOLS.map(({ definition }) => definition),
     // A turn the runner cut is not sent again behind the run's back, past the times the run keeps to.
     once: true,
+    budget,
     signal
   }
   const rounds: LlmToolRound[] = []
@@ -120,8 +124,8 @@ export async function runSlowPath(
     slow.trail.push(step)
     hooks.step(step)
   }
-  const context = { db, clock, retrieve, registry, answerId, meetingId, signal, embedQueries, onStep, bringUpToDate }
-  const asked = { ...request, signal }
+  const context = { db, clock, retrieve, registry, answerId, meetingId, budget, signal, embedQueries, onStep, bringUpToDate }
+  const asked = { ...request, budget, signal }
   // The one reply the run reads through the checks: that of a turn that answered with no call, or that of the answer turn.
   let reading: Reading | undefined
   try {

@@ -7,6 +7,7 @@ import type { ReplyLine } from "../../src/answer/parse"
 import { segmentPack } from "../../src/answer/segments"
 import { ProviderError } from "../../src/models/types"
 import { readChunk } from "../../src/store/chunks"
+import { BUDGET_CLASSES } from "../../src/store/modelCalls"
 import { eventTimes } from "../../src/store/events"
 import {
   chunkTitled,
@@ -42,10 +43,10 @@ describe("checkLine", () => {
     const { runner, input } = await headlineCheck()
     const { signal } = new AbortController()
 
-    await checkLine(runner, input, { withdraw: false, signal, purposeRef: "answer-1" })
+    await checkLine(runner, input, { withdraw: false, signal, purposeRef: "answer-1", budget: "asked" })
 
     expect(runner.calls).toEqual([
-      { role: "classify", request: { ...buildClaimRequest(input, signal), once: true }, purposeRef: "answer-1" }
+      { role: "classify", request: { ...buildClaimRequest(input, signal), once: true, budget: "asked" }, purposeRef: "answer-1" }
     ])
     expect(runner.calls[0]?.request.signal).toBe(signal)
   })
@@ -53,10 +54,20 @@ describe("checkLine", () => {
   test("asks under no signal and for no purpose when it is given neither", async () => {
     const { runner, input } = await headlineCheck()
 
-    await checkLine(runner, input, { withdraw: false })
+    await checkLine(runner, input, { withdraw: false, budget: "asked" })
 
-    expect(runner.calls).toEqual([{ role: "classify", request: { ...buildClaimRequest(input), once: true }, purposeRef: undefined }])
+    expect(runner.calls).toEqual([
+      { role: "classify", request: { ...buildClaimRequest(input), once: true, budget: "asked" }, purposeRef: undefined }
+    ])
     expect(runner.calls[0]?.request.signal).toBeUndefined()
+  })
+
+  test.each(BUDGET_CLASSES)("asks for the check as made for whoever it is given, the answer's own: %s", async (budget) => {
+    const { runner, input } = await headlineCheck()
+
+    await checkLine(runner, input, { withdraw: false, budget })
+
+    expect(runner.calls.map((call) => call.request.budget)).toEqual([budget])
   })
 
   test.each<[string, ReplyStep[]]>([
@@ -66,7 +77,7 @@ describe("checkLine", () => {
     const { runner, input } = await headlineCheck()
     runner.check(...steps)
 
-    expect(await checkLine(runner, input, { withdraw: false })).toEqual({ state: "confirmed", reason: "supported" })
+    expect(await checkLine(runner, input, { withdraw: false, budget: "asked" })).toEqual({ state: "confirmed", reason: "supported" })
   })
 
   test("settles the reply in code, by the line's own words and by what it cites: a verdict alone confirms nothing", async () => {
@@ -75,8 +86,8 @@ describe("checkLine", () => {
     runner.check(said(verdict("SUPPORTED", ["E1.1"])), ended())
     runner.check(said(verdict("SUPPORTED", ["E2.1"])), ended())
 
-    const byTheTitle = await checkLine(runner, input, { withdraw: false })
-    const byTheMessage = await checkLine(runner, input, { withdraw: false })
+    const byTheTitle = await checkLine(runner, input, { withdraw: false, budget: "asked" })
+    const byTheMessage = await checkLine(runner, input, { withdraw: false, budget: "asked" })
 
     expect(byTheTitle).toEqual({ state: "not_confirmed", reason: "pointer_mismatch" })
     expect(byTheMessage).toEqual({ state: "not_confirmed", reason: "bad_pointer" })
@@ -87,8 +98,8 @@ describe("checkLine", () => {
     runner.check(said(verdict("CONTRADICTED", [], ["E1.3"])), ended())
     runner.check(said(verdict("CONTRADICTED", [], ["E1.3"])), ended())
 
-    const told = await checkLine(runner, input, { withdraw: true })
-    const notTold = await checkLine(runner, input, { withdraw: false })
+    const told = await checkLine(runner, input, { withdraw: true, budget: "asked" })
+    const notTold = await checkLine(runner, input, { withdraw: false, budget: "asked" })
 
     expect(told).toEqual({ state: "withdrawn", reason: "contradicted" })
     expect(notTold).toEqual({ state: "not_confirmed", reason: "contradicted" })
@@ -110,7 +121,7 @@ describe("checkLine", () => {
     // What a second ask would be answered.
     runner.check(said(verdict("SUPPORTED", ["E1.3"])), ended())
 
-    expect(await checkLine(runner, input, { withdraw: true })).toEqual({ state: "not_confirmed", reason: "unavailable" })
+    expect(await checkLine(runner, input, { withdraw: true, budget: "asked" })).toEqual({ state: "not_confirmed", reason: "unavailable" })
     expect(runner.calls).toHaveLength(1)
   })
 
@@ -121,6 +132,6 @@ describe("checkLine", () => {
     const { runner, input } = await headlineCheck()
     runner.check(threw(error))
 
-    await expect(checkLine(runner, input, { withdraw: true })).rejects.toBe(error)
+    await expect(checkLine(runner, input, { withdraw: true, budget: "asked" })).rejects.toBe(error)
   })
 })

@@ -643,6 +643,15 @@ describe("dev.checkLine", () => {
     expect(llm.requests).toHaveLength(1)
   })
 
+  test("has its check metered as one a developer asked for", async () => {
+    const { bench, llm, check } = await checking()
+    llm.checkReply([SUPPORTED])
+
+    await check(ASSIGNED)
+
+    expect(bench.db.all("SELECT role, budget FROM model_call")).toEqual([{ role: "classify", budget: "asked" }])
+  })
+
   test("asks the model of the classify role, with the checker's instructions, every excerpt of the pack in segments, the line under its question, and the schema of a reply", async () => {
     const { bench, llm, check } = await checking()
     llm.checkReply([SUPPORTED])

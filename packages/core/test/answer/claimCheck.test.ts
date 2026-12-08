@@ -72,7 +72,7 @@ const INPUT: ClaimInput = {
 const REPLY = '{"support":["E1.1"],"against":[],"verdict":"SUPPORTED"}'
 
 /** The one message of a request, line by line. */
-function messageLines(request: RoleRequest): string[] {
+function messageLines(request: Omit<RoleRequest, "budget">): string[] {
   return request.messages[0]?.text.split("\n") ?? []
 }
 

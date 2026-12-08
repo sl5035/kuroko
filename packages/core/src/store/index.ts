@@ -250,7 +250,17 @@ export {
 } from "./meetings"
 export { migrate, schemaVersion, type MigrateOptions, type Migration } from "./migrate"
 export { MIGRATIONS } from "./migrations"
-export { callTimes, insertModelCall, usageSummary, type CallTime, type ModelCall, type ModelCallOutcome, type UsageRow } from "./modelCalls"
+export {
+  BUDGET_CLASSES,
+  callTimes,
+  insertModelCall,
+  usageSummary,
+  type BudgetClass,
+  type CallTime,
+  type ModelCall,
+  type ModelCallOutcome,
+  type UsageRow
+} from "./modelCalls"
 export {
   accountIdentities,
   deleteIdentity,

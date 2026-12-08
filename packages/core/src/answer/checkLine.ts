@@ -1,4 +1,5 @@
 import { ProviderError, type ModelRunner } from "../models/types"
+import type { BudgetClass } from "../store/modelCalls"
 import { buildClaimRequest, CLAIM_UNAVAILABLE, readClaimReply, settleClaim, type ClaimInput, type SettledClaim } from "./claimCheck"
 
 export interface CheckLineOptions {
@@ -7,6 +8,8 @@ export interface CheckLineOptions {
   signal?: AbortSignal
   /** Names what the call is for in the cost meter. */
   purposeRef?: string
+  /** Who the check is for: that of the answer whose line it checks. */
+  budget: BudgetClass
 }
 
 /**
@@ -16,13 +19,13 @@ export interface CheckLineOptions {
 export async function checkLine(
   runner: Pick<ModelRunner, "stream">,
   input: ClaimInput,
-  { withdraw, signal, purposeRef }: CheckLineOptions
+  { withdraw, signal, purposeRef, budget }: CheckLineOptions
 ): Promise<SettledClaim> {
   let text = ""
   let complete = false
   try {
     // Sent once: a verdict that comes after its time is of no use, and a second try would double a late check.
-    for await (const event of runner.stream("classify", { ...buildClaimRequest(input, signal), once: true }, purposeRef)) {
+    for await (const event of runner.stream("classify", { ...buildClaimRequest(input, signal), once: true, budget }, purposeRef)) {
       if (event.type === "text") text += event.text
       else if (event.type === "end") complete = event.stop === "complete"
     }

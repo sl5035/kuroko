@@ -13,6 +13,7 @@ import type { ProviderClient, ProviderRegistry } from "./registry"
 import {
   ProviderError,
   type EmbeddingProvider,
+  type EmbedOptions,
   type EmbedRequest,
   type LlmEvent,
   type LlmRequest,
@@ -196,9 +197,9 @@ export function createModelRunner(deps: ModelRunnerDeps): ModelRunner {
     measured: Pick<MeteredCall, "usage" | "cost" | "startedAt" | "firstTokenMs" | "totalMs">,
     how: Ending
   ): Ending {
-    const { role, own, purposeRef } = call
+    const { role, own, request, purposeRef } = call
     const { provider, model } = target
-    meter.record({ role, provider, model, ...measured, outcome: how.outcome, errorCode: how.errorCode, purposeRef })
+    meter.record({ role, provider, model, ...measured, outcome: how.outcome, errorCode: how.errorCode, purposeRef, budget: request.budget })
     if (how.outcome === "ok") retryRuns.delete(role)
     if (model === own.model) settleBreaker(role, own, how.verdict, trial)
     return how
@@ -269,10 +270,10 @@ export function createModelRunner(deps: ModelRunnerDeps): ModelRunner {
   }
 
   /** Keeps a call the open breaker turned away, and makes the failure its caller is told of. */
-  function turnedAway({ role, own, purposeRef }: TextCall): ProviderError {
+  function turnedAway({ role, own, request, purposeRef }: TextCall): ProviderError {
     const { provider, model } = own
     const unreached = { ...NOTHING_USED, startedAt: clock.now(), firstTokenMs: null, totalMs: 0 }
-    meter.record({ role, provider, model, ...unreached, outcome: "error", errorCode: TURNED_AWAY, purposeRef })
+    meter.record({ role, provider, model, ...unreached, outcome: "error", errorCode: TURNED_AWAY, purposeRef, budget: request.budget })
     return new ProviderError(provider, "unavailable")
   }
 
@@ -312,14 +313,14 @@ export function createModelRunner(deps: ModelRunnerDeps): ModelRunner {
     send: EmbeddingProvider["embed"],
     provider: ProviderName,
     batch: Omit<EmbedRequest, "signal">,
-    { signal, purposeRef }: { signal?: AbortSignal; purposeRef?: string }
+    { signal, purposeRef, budget }: EmbedOptions
   ): Promise<Float32Array[]> {
     const startedAt = clock.now()
     const began = clock.monotonic()
     const stop = new AbortController()
     const end = ({ outcome, errorCode }: Ending, used: Used): void => {
       const measured = { ...used, startedAt, firstTokenMs: null, totalMs: clock.monotonic() - began }
-      meter.record({ role: "embed", provider, model: batch.model, ...measured, outcome, errorCode, purposeRef })
+      meter.record({ role: "embed", provider, model: batch.model, ...measured, outcome, errorCode, purposeRef, budget })
       if (outcome === "ok") retryRuns.delete("embed")
     }
     const cut = (how: Cut, used: Used): ProviderError => {
@@ -349,11 +350,7 @@ export function createModelRunner(deps: ModelRunnerDeps): ModelRunner {
     return send
   }
 
-  async function embedBatch(
-    provider: ProviderName,
-    batch: Omit<EmbedRequest, "signal">,
-    options: { signal?: AbortSignal; purposeRef?: string; once?: boolean }
-  ): Promise<Float32Array[]> {
+  async function embedBatch(provider: ProviderName, batch: Omit<EmbedRequest, "signal">, options: EmbedOptions): Promise<Float32Array[]> {
     for (let tries = 1; ; tries += 1) {
       // Asked for at every request, as a reply's client is at every try.
       const send = embedderOf(provider)
@@ -370,7 +367,7 @@ export function createModelRunner(deps: ModelRunnerDeps): ModelRunner {
 
   return {
     stream,
-    async embed(texts, purpose, options = {}) {
+    async embed(texts, purpose, options) {
       const model = resolveEmbedding(settings(), secrets, catalog)
       if (model === null) throw new RpcError("not_configured", NO_EMBEDDING_MODEL)
       // The model is the call's own from here on, so that every vector of a call is one model's.
@@ -393,7 +390,11 @@ function nameOf({ provider, model }: RoleModel): string {
 }
 
 /** The request a provider is sent for a role's call. The effort is the caller's when it names one, and the model's own otherwise. */
-function providerRequest({ signal, effort, once: _once, ...request }: RoleRequest, target: RoleModel, stop: AbortSignal): LlmRequest {
+function providerRequest(
+  { signal, effort, once: _once, budget: _budget, ...request }: RoleRequest,
+  target: RoleModel,
+  stop: AbortSignal
+): LlmRequest {
   // A reply may be cancelled while nobody is reading it, so the provider's request ends by the caller's signal as by the runner's.
   const ended = signal === undefined ? stop : AbortSignal.any([signal, stop])
   return { ...request, model: target.model, effort: effort ?? target.effort, signal: ended }

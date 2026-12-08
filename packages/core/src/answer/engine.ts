@@ -18,6 +18,7 @@ import {
 } from "../store/answers"
 import type { ObjectRef } from "../store/events"
 import { readMeeting } from "../store/meetings"
+import type { BudgetClass } from "../store/modelCalls"
 import { CLAIM_UNAVAILABLE } from "./claimCheck"
 import { lineBefore, readConversation, searchQuery } from "./conversation"
 import type { EvidencePack } from "./evidence"
@@ -164,9 +165,16 @@ interface Ending {
 }
 
 /** A request as it is answered: the question it came to, and what its meeting adds to the search and for the model. */
-type Understood = Omit<FastPathRequest, "answerId" | "signal">
+type Understood = Omit<FastPathRequest, "answerId" | "budget" | "signal">
 
 const SCOPE = "answer"
+/** Who an answer's calls are for, by what started it: the user, or Kuroko by itself. A new trigger must be named here. */
+const TRIGGER_BUDGET: Readonly<Record<AnswerTrigger, BudgetClass>> = {
+  typed: "asked",
+  manual: "asked",
+  auto: "unprompted",
+  suggested: "unprompted"
+}
 
 /** Builds the engine of a core. Every answer it starts ends in a stored final state, whatever the search or the model does. */
 export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
@@ -264,7 +272,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         sink({ type: "step", answerId, step })
       }
     }
-    const request: FastPathRequest = { answerId, ...asked, signal: run.controller.signal }
+    const request: FastPathRequest = { answerId, ...asked, budget: TRIGGER_BUDGET[run.trigger], signal: run.controller.signal }
     let ending: Ending
     try {
       const fast = await runFastPath(options, request, run.progress, hooks)

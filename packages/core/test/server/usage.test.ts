@@ -23,6 +23,7 @@ function call(id: string, change: Partial<ModelCall>): ModelCall {
     errorCode: null,
     at: "2026-12-04T09:00:00.000Z",
     purposeRef: null,
+    budget: "asked",
     ...change
   }
 }

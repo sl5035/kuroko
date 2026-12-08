@@ -311,7 +311,7 @@ async function timePass(
   const hybrid: number[] = []
   for (const { text } of questions) {
     const startedAt = clock.monotonic()
-    await retrieve({ query: text, limit: HITS, filters: { sources } })
+    await retrieve({ query: text, limit: HITS, filters: { sources }, budget: "asked" })
     hybrid.push(clock.monotonic() - startedAt)
   }
   const vectorExactScan = questions.map((question) => timed(clock, () => exact.push(searchExactly(db, question.vector, sources))))

@@ -2,6 +2,10 @@ import type { Db } from "./database"
 
 export type ModelCallOutcome = "ok" | "error" | "cancelled" | "timeout" | "stalled"
 
+/** Who a model call is for: the user, who asked for it, or Kuroko, which started it unasked. Only the second counts toward the cap. */
+export const BUDGET_CLASSES = ["asked", "unprompted"] as const
+export type BudgetClass = (typeof BUDGET_CLASSES)[number]
+
 /** The error code of a call an open breaker turned away. It is kept as a row, and was sent to no provider. */
 export const TURNED_AWAY = "breaker_open"
 
@@ -26,6 +30,8 @@ export interface ModelCall {
   at: string
   /** What the call was made for, as its caller names it: an answer's id, a batch's. */
   purposeRef: string | null
+  /** Who the call was for. */
+  budget: BudgetClass
 }
 
 /** What the calls for one role used on one day. */
@@ -47,8 +53,8 @@ export type CallTime = Pick<ModelCall, "totalMs" | "outcome">
 export function insertModelCall(db: Db, call: ModelCall): void {
   db.run(
     `INSERT INTO model_call (id, role, provider, model, input_tokens, cached_tokens, output_tokens, cost_usd, first_token_ms,
-       total_ms, outcome, error_code, at, purpose_ref)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       total_ms, outcome, error_code, at, purpose_ref, budget)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     call.id,
     call.role,
     call.provider,
@@ -62,7 +68,8 @@ export function insertModelCall(db: Db, call: ModelCall): void {
     call.outcome,
     call.errorCode,
     call.at,
-    call.purposeRef
+    call.purposeRef,
+    call.budget
   )
 }
 

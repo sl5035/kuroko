@@ -1246,7 +1246,8 @@ describe("the request OpenAI is sent with tools", () => {
       messages: ASK.messages,
       maxOutputTokens: 300,
       tools: WITH_TOOLS.tools,
-      toolRounds: [FIRST_ROUND, THEIR_ROUND]
+      toolRounds: [FIRST_ROUND, THEIR_ROUND],
+      budget: "asked"
     }
 
     const refused = reading(runner.stream("answer.deep", deep))

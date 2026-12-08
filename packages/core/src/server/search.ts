@@ -13,7 +13,7 @@ const OPENING_WORDS = 32
 export function searchHandlers({ db, retrieve }: { db: Db; retrieve: Retrieve }): Pick<ServiceHandlers, "search.query" | "search.open"> {
   return {
     async "search.query"({ query, limit, sources, since, until, legs }) {
-      const found = await retrieve({ query, limit, filters: { sources, since, until }, legs })
+      const found = await retrieve({ query, limit, filters: { sources, since, until }, legs, budget: "asked" })
       const hits = found.hits.flatMap(({ chunkRowid, chunkId, score, legs: foundBy }) => {
         const chunk = readChunk(db, chunkId)
         // Found and read in one turn, so the chunk is there: only the type cannot say so.

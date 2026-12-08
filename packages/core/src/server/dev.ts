@@ -119,7 +119,7 @@ export function devHandlers({
       // Written before the excerpts leave the Mac, as an answer's are: what was read is on record whatever comes of the request.
       recordReads(db, { at: isoTime(clock.now()), actor: READ_ACTOR, purposeRef: null, chunkIds })
       // What is measured is the checker, so a line it objects to is told as taken away, not as merely unconfirmed.
-      const settled = await checkLine(models, { question, above: [], line, excerpts }, { withdraw: true })
+      const settled = await checkLine(models, { question, above: [], line, excerpts }, { withdraw: true, budget: "asked" })
       return { outcome: "settled", ...settled, chunks: chunkIds }
     }
   }
@@ -139,7 +139,7 @@ async function timedEmbedding(
   const started = clock.monotonic()
   let vectors: Float32Array[]
   try {
-    vectors = await models.embed([text], "query", { once: true })
+    vectors = await models.embed([text], "query", { once: true, budget: "asked" })
   } catch (err) {
     if (err instanceof ProviderError) throw new RpcError(failureCodeOf(err), err.message)
     throw err

@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest"
 import { openDatabase, type Db } from "../../src/store/database"
 import { migrate } from "../../src/store/migrate"
 import { MIGRATIONS } from "../../src/store/migrations"
-import { callTimes, insertModelCall, usageSummary, type ModelCall } from "../../src/store/modelCalls"
+import { BUDGET_CLASSES, callTimes, insertModelCall, usageSummary, type BudgetClass, type ModelCall } from "../../src/store/modelCalls"
 import { MemoryLogger } from "../../src/testing/index"
 import { closing, tempDir } from "./support"
 
@@ -30,6 +30,7 @@ function call(fields: Partial<ModelCall> = {}): ModelCall {
     errorCode: null,
     at: "2026-12-04T09:00:00.000Z",
     purposeRef: "answer-1",
+    budget: "asked",
     ...fields
   }
 }
@@ -40,10 +41,10 @@ function keep(db: Db, ...calls: Partial<ModelCall>[]): void {
 }
 
 describe("insertModelCall", () => {
-  test("keeps a call as one row, each member in its own column", () => {
+  test.each(BUDGET_CLASSES)("keeps a call as one row, each member in its own column, who it was for among them: %s", (budget) => {
     const db = openMigrated()
 
-    insertModelCall(db, call())
+    insertModelCall(db, call({ budget }))
 
     expect(db.all("SELECT * FROM model_call")).toEqual([
       {
@@ -60,9 +61,19 @@ describe("insertModelCall", () => {
         outcome: "ok",
         error_code: null,
         at: "2026-12-04T09:00:00.000Z",
-        purpose_ref: "answer-1"
+        purpose_ref: "answer-1",
+        budget
       }
     ])
+  })
+
+  test("refuses a call made for neither the user nor Kuroko by itself, and keeps nothing of it", () => {
+    const db = openMigrated()
+    const neither = "background" as unknown as BudgetClass
+
+    expect(() => insertModelCall(db, call({ budget: neither }))).toThrow(/CHECK constraint failed/)
+
+    expect(db.all("SELECT id FROM model_call")).toEqual([])
   })
 
   test("keeps a call that brought no text, has no known price and was made for nothing that has a name", () => {

@@ -11,10 +11,11 @@ import { subjectTimeline } from "../../src/ledger/timeline"
 import { ProviderError, type LlmImage, type LlmReplay, type LlmToolCall, type LlmUsage } from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
 import { readAccount } from "../../src/store/accounts"
-import { readAnswer, type LineCheck } from "../../src/store/answers"
+import { readAnswer, type AnswerTrigger, type LineCheck } from "../../src/store/answers"
 import { ownUnitChunks, readChunk } from "../../src/store/chunks"
 import { newestVersion, readHead, type ObjectRef } from "../../src/store/events"
 import { appendMeetingLine, type MeetingChannel } from "../../src/store/meetings"
+import type { BudgetClass } from "../../src/store/modelCalls"
 import { writeSetting } from "../../src/store/settings"
 import { FakeClock, type MemoryLogger } from "../../src/testing/index"
 import {
@@ -426,6 +427,27 @@ describe("ask", () => {
       ["classify", first]
     ])
     expect([readAnswer(bench.db, first)?.state, readAnswer(bench.db, second)?.state]).toEqual(["cited", "not_recorded"])
+  })
+})
+
+describe("the calls an answer makes", () => {
+  test.each<[BudgetClass, AnswerTrigger]>([
+    ["asked", "typed"],
+    ["asked", "manual"],
+    ["unprompted", "auto"]
+  ])("are each made %s when its trigger is %s: its search, its call to the model and each line's check", async (budget, trigger) => {
+    const bench = await seededBench()
+    const { engine, runner, told, asked } = engineOver(bench, ALL_TITLES)
+    runner.reply(said(`${HEADLINE}\n${BULLET}\n`), ended())
+
+    await told.end(engine.ask({ question: QUESTION, trigger }))
+
+    expect(asked.map((search) => search.budget)).toEqual([budget])
+    expect(runner.calls.map((call) => [call.role, call.request.budget])).toEqual([
+      ["answer.fast", budget],
+      ["classify", budget],
+      ["classify", budget]
+    ])
   })
 })
 
@@ -4273,14 +4295,15 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
         verdict: null
       })
       expect(followUpOf(bench, id)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-2" })
-      expect(runner.calls.map((call) => [call.role, call.purposeRef, call.request.toolChoice])).toEqual([
-        ["answer.fast", id, undefined],
-        ["answer.deep", id, undefined],
-        ["answer.deep", id, undefined],
-        ["answer.deep", id, "none"],
-        ["classify", id, undefined]
+      // The fast path's call is the user's; the deeper search, which started by itself, is Kuroko's, its line's check among it.
+      expect(runner.calls.map((call) => [call.role, call.purposeRef, call.request.toolChoice, call.request.budget])).toEqual([
+        ["answer.fast", id, undefined, "asked"],
+        ["answer.deep", id, undefined, "unprompted"],
+        ["answer.deep", id, undefined, "unprompted"],
+        ["answer.deep", id, "none", "unprompted"],
+        ["classify", id, undefined, "unprompted"]
       ])
-      expect(embedded).toEqual([[[ISSUE_WORDS, DESIGN_WORDS], { signal: expect.any(AbortSignal), purposeRef: id }]])
+      expect(embedded).toEqual([[[ISSUE_WORDS, DESIGN_WORDS], { budget: "unprompted", signal: expect.any(AbortSignal), purposeRef: id }]])
       expect(asked.takesTools).toBe(1)
     }
   )

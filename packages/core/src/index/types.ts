@@ -1,3 +1,5 @@
+import type { BudgetClass } from "../store/modelCalls"
+
 export interface RetrievalFilters {
   sources?: string[]
   /** Inclusive bounds on a chunk's time, as UTC strings. */
@@ -42,6 +44,8 @@ export interface RetrieveInput {
    * ends as this says.
    */
   vector?: QueryVector
+  /** Who the search is for: the embedding of its question is metered as this. */
+  budget: BudgetClass
   signal?: AbortSignal
 }
 
@@ -52,4 +56,7 @@ export type Retrieve = (input: RetrieveInput) => Promise<Retrieval>
  * Makes the vectors of several queries in one request to the embedding model, one for each query, in their order. It never
  * fails for the provider: each then says why it has none. It rejects only with the signal's reason, when that aborts.
  */
-export type EmbedQueries = (queries: readonly string[], options: { signal?: AbortSignal; purposeRef?: string }) => Promise<QueryVector[]>
+export type EmbedQueries = (
+  queries: readonly string[],
+  options: { budget: BudgetClass; signal?: AbortSignal; purposeRef?: string }
+) => Promise<QueryVector[]>

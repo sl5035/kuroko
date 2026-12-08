@@ -1,4 +1,5 @@
 import { KurokoError } from "../platform/errors"
+import type { BudgetClass } from "../store/modelCalls"
 
 export const PROVIDER_NAMES = ["openai", "anthropic"] as const
 export type ProviderName = (typeof PROVIDER_NAMES)[number]
@@ -173,6 +174,16 @@ export type RoleRequest = Omit<LlmRequest, "model" | "effort"> & {
   effort?: Effort
   /** Whether the call is sent once: one that failed before it brought anything is then not tried again. */
   once?: boolean
+  /** Who the call is for, which the meter keeps: what Kuroko starts unasked counts toward the cap. It is never sent. */
+  budget: BudgetClass
+}
+
+/** How an embedding call is made: who it is for, what calls it off, and what it is for in the meter. */
+export interface EmbedOptions {
+  budget: BudgetClass
+  signal?: AbortSignal
+  purposeRef?: string
+  once?: boolean
 }
 
 /** What the rest of the core calls to use a model. It applies the limits, the breaker and the meter to every call. */
@@ -180,11 +191,7 @@ export interface ModelRunner {
   /** Streams one reply from the model that serves the role; `purposeRef` names what the call is for in the meter. */
   stream(role: Exclude<ModelRole, "embed">, request: RoleRequest, purposeRef?: string): AsyncIterable<LlmEvent>
   /** One unit-length vector per text, in order, from the embedding model in use; with `once`, no request that failed is sent again. */
-  embed(
-    texts: string[],
-    purpose: "document" | "query",
-    options?: { signal?: AbortSignal; purposeRef?: string; once?: boolean }
-  ): Promise<Float32Array[]>
+  embed(texts: string[], purpose: "document" | "query", options: EmbedOptions): Promise<Float32Array[]>
   /** The embedding model in use, or null when none is configured: then there are no vectors, and search is by keyword. */
   embedding(): { model: string; dimensions: number } | null
 }
