@@ -292,7 +292,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
     const start = followUpStart({
       takesTools: followUp.deepTakesTools(),
       oneRunning: followingUp !== undefined,
-      startedToday: followUpsSince(db, new Date(now - FOLLOW_UP_WINDOW_MS).toISOString())
+      startedInLast24Hours: followUpsSince(db, new Date(now - FOLLOW_UP_WINDOW_MS).toISOString())
     })
     if (start === "unavailable") return { state: "not_recorded", reason: "deep_unavailable" }
     if (start === "not_now") return ending

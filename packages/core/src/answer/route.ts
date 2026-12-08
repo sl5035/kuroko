@@ -23,7 +23,7 @@ export interface FollowUpRoom {
   /** Whether another answer is following up now. */
   oneRunning: boolean
   /** The deeper searches that started by themselves in the last 24 hours. */
-  startedToday: number
+  startedInLast24Hours: number
 }
 
 // The fast path's endings a deeper search follows: its model said it needs one, or no line of its reply held up.
@@ -37,7 +37,7 @@ export function followUpDue({ ending, trigger, linesShown, image }: FollowUpAske
 }
 
 /** Whether a due deeper search starts: `unavailable` where its model cannot be offered tools, `not_now` where it may not start now. */
-export function followUpStart({ takesTools, oneRunning, startedToday }: FollowUpRoom): "start" | "unavailable" | "not_now" {
+export function followUpStart({ takesTools, oneRunning, startedInLast24Hours }: FollowUpRoom): "start" | "unavailable" | "not_now" {
   if (!takesTools) return "unavailable"
-  return oneRunning || startedToday >= MAX_FOLLOW_UPS_A_DAY ? "not_now" : "start"
+  return oneRunning || startedInLast24Hours >= MAX_FOLLOW_UPS_A_DAY ? "not_now" : "start"
 }

@@ -7,7 +7,7 @@ const UNSUPPORTED: FastPathEnding = { state: "not_recorded", reason: "unsupporte
 /** A question the user typed, whose fast path showed no line, with no picture of the screen. */
 const TYPED = { trigger: "typed", linesShown: 0, image: false } as const
 /** Room for a deeper search to start: its model takes tools, none runs, and few started in the last 24 hours. */
-const ROOM = { takesTools: true, oneRunning: false, startedToday: 0 }
+const ROOM = { takesTools: true, oneRunning: false, startedInLast24Hours: 0 }
 
 describe("whether a deeper search is due once the fast path has ended", () => {
   test.each([
@@ -57,12 +57,12 @@ describe("whether a due deeper search starts", () => {
     expect(MAX_FOLLOW_UPS_A_DAY).toBe(20)
     expect(FOLLOW_UP_WINDOW_MS).toBe(86_400_000)
     expect(followUpStart(ROOM)).toBe("start")
-    expect(followUpStart({ ...ROOM, startedToday: 19 })).toBe("start")
+    expect(followUpStart({ ...ROOM, startedInLast24Hours: 19 })).toBe("start")
   })
 
   test("is unavailable when its model cannot be offered tools, also while another runs and the day's searches are used", () => {
     expect(followUpStart({ ...ROOM, takesTools: false })).toBe("unavailable")
-    expect(followUpStart({ takesTools: false, oneRunning: true, startedToday: 20 })).toBe("unavailable")
+    expect(followUpStart({ takesTools: false, oneRunning: true, startedInLast24Hours: 20 })).toBe("unavailable")
   })
 
   test("does not start now while another answer follows up", () => {
@@ -70,8 +70,8 @@ describe("whether a due deeper search starts", () => {
   })
 
   test("does not start now once twenty started in the last 24 hours, and starts at nineteen", () => {
-    expect(followUpStart({ ...ROOM, startedToday: 20 })).toBe("not_now")
-    expect(followUpStart({ ...ROOM, startedToday: 21 })).toBe("not_now")
-    expect(followUpStart({ ...ROOM, startedToday: 19 })).toBe("start")
+    expect(followUpStart({ ...ROOM, startedInLast24Hours: 20 })).toBe("not_now")
+    expect(followUpStart({ ...ROOM, startedInLast24Hours: 21 })).toBe("not_now")
+    expect(followUpStart({ ...ROOM, startedInLast24Hours: 19 })).toBe("start")
   })
 })
