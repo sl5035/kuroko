@@ -21,6 +21,9 @@ export const PREDICATES = {
   decision: { authoritativeTier: TIERS.written, many: [] }
 } as const satisfies Record<string, PredicateRule>
 
+/** The name of a property the timeline keeps facts about. */
+export type Predicate = keyof typeof PREDICATES
+
 const RULES: ReadonlyMap<string, PredicateRule> = new Map(Object.entries(PREDICATES))
 
 /** The rule of a predicate as a row names it. A name that is not in the table is a defect of whoever wrote the row. */
