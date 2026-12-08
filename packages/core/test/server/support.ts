@@ -312,10 +312,8 @@ export interface LiveOptions {
 }
 
 /**
- * What a core builds for its meeting session, on a bench: the choice of a speech-to-text provider, the meeting log, the watch
- * for questions over the bench's models and the session itself. `published` keeps what the session told, `wakes` counts the
- * calls to the background work, `answersEnded` names each meeting whose answers the log had ended, and `llms` are the
- * scripted model providers.
+ * What a core builds for its meeting session on a bench, the watch for questions among it: `published` keeps what the session
+ * told, `counts` the background work's wakes and each meeting whose answers the log ended, and `llms` the scripted model providers.
  */
 export function liveParts({
   bench = openBench(),

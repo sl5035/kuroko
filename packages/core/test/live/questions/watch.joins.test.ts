@@ -41,9 +41,8 @@ function loggedFor(bench: WatchBench, candidateId: string | undefined): LogField
 }
 
 /**
- * The other side breaks off a question from 0 to 1,000 ms into the meeting, on a clock that reads the meeting's time. Its
- * turn's end is taken 2,000 ms late, at 3,000, and the classifier's reply to it is due 2,400 ms after that. The other side
- * goes on `gapMs` after that end, in a line stored 3,000 ms after it begins, and that turn ends as the line is stored.
+ * The other side breaks off a question and goes on `gapMs` after its turn's end, which is taken 2,000 ms late so that the next
+ * line, stored 3,000 ms after it begins, still finds the classifier's call on the question under way.
  */
 async function goesOnAfter(gapMs: number): Promise<WatchBench> {
   const bench = openWatchBench()
@@ -61,10 +60,8 @@ async function goesOnAfter(gapMs: number): Promise<WatchBench> {
 }
 
 /**
- * The other side breaks off a question that ends 1,000 ms into the meeting, and the classifier's verdict on it, `unfinished`
- * unless the test says otherwise, comes `verdictMs` after its turn's end is taken. The next line begins `gapMs` after that end.
- * The clock runs apart from the meeting's time, as in a replay sent faster than it was said: the end is taken at 0, the next
- * line is stored at 1,000, and its turn ends at 2,000.
+ * The other side breaks off a question, the classifier says `said` of it `verdictMs` after its end, and the next line begins `gapMs`
+ * after that end, yet is stored at 1,000 ms and its turn ends at 2,000 on the clock, as in a replay sent faster than it was said.
  */
 async function breaksOff(gapMs: number, verdictMs: number, said = "unfinished"): Promise<WatchBench> {
   const bench = openWatchBench()

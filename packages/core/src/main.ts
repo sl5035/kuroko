@@ -267,8 +267,7 @@ function eraseUnkeptBeforeCopy(paths: HomePaths, logger: Logger): void {
 
 /**
  * Builds what a core holds a meeting with, beside what takes its lines into the event log: the choice of a speech-to-text
- * provider, the watch for questions and the session. Before any of it is served, it settles what a process that died in the
- * middle of a meeting left.
+ * provider, the watch for questions and the session; it settles what a process that died in a meeting left before any is served.
  */
 function prepareMeetings(
   { platform, db, sttProviders }: Pick<Parts, "platform" | "db" | "sttProviders">,
