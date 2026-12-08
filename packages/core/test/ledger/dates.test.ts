@@ -300,6 +300,11 @@ describe("resolveDatePhrase, by the table", () => {
     }
   })
 
+  // A model writes the phrase, and its final marks go before the count: a pattern tried at each mark of a run took seconds on this.
+  test("leaves a phrase of 100,000 marks before a word unread at once", { timeout: 1000 }, () => {
+    expect(read(`${".".repeat(100_000)}x`, WEDNESDAY)).toEqual(UNREAD)
+  })
+
   test("leaves what it does not know unread", () => {
     const phrases = ["", "Friday at half past three", "tomorrow at half past nine"]
     for (const phrase of phrases) {

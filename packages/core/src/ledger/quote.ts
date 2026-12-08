@@ -10,8 +10,9 @@ const FOLDS: readonly (readonly [RegExp, string])[] = [
 ]
 // What takes no room on a line, as a line shown to a model loses it: a format character, and a control character that is no blank.
 const UNSEEN = /^(?:\p{Cf}|(?!\s)\p{Cc})$/u
-// What may stand around a quote without being part of it: quote marks, a final stop, spaces.
-const AROUND = /^["'.\s]+|["'.\s]+$/g
+// What may stand around a quote without being part of it: quote marks, a final stop, spaces. The run at the end is matched only from
+// its start, since a pattern tried at each mark of a long run costs time in the square of its length.
+const AROUND = /^["'.\s]+|(?<!["'.\s])["'.\s]+$/g
 const WORDLIKE = /^[\p{L}\p{N}\p{M}]$/u
 // Scripts written without spaces between words, where a quote may begin or end beside any letter.
 const UNSPACED = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]$/u

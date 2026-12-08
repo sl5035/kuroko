@@ -26,6 +26,8 @@ export interface DatePhraseContext {
 export const LONGEST_PHRASE = 80
 
 const DAY_MS = 86_400_000
+// Matched only where a run of marks begins: a pattern tried at each mark of a long run costs time in the square of its length.
+const FINAL_MARKS = /(?<![.,!?;:])[.,!?;:]+$/
 // Words before the date itself. "in" stays for chrono, for which "in two weeks" and "two weeks" differ, and is left out for the table.
 const LEAD = /^(?:(?:due|by|on|before|until|till|from|since|as of|starting|no later than)\s+)+/i
 // "Past" tells the time in "half past nine", and points back in "the past week".
@@ -61,10 +63,7 @@ const MONTH_OF = new Map<string, number>([
  * asked; and it is chrono's own year, month and day, counted from the day itself.
  */
 export function resolveDatePhrase(phrase: string, { at, timeZone, direction }: DatePhraseContext): DateReading {
-  const collapsed = phrase
-    .trim()
-    .replace(/\s+/g, " ")
-    .replace(/[.,!?;:]+$/, "")
+  const collapsed = phrase.trim().replace(/\s+/g, " ").replace(FINAL_MARKS, "")
   if (collapsed.length > LONGEST_PHRASE) return { kind: "unread" }
   const words = collapsed.replace(LEAD, "")
   const lower = words.toLowerCase()

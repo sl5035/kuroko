@@ -168,6 +168,11 @@ describe("locateQuote", () => {
     expect(locateQuote("at noon", "due Friday at noon")).toEqual(NONE)
   })
 
+  // A model writes the quote: a pattern tried at each mark of a run took seconds on this, and nothing limits a quote's length.
+  test("answers at once for a quote that holds a run of 100,000 marks", { timeout: 1000 }, () => {
+    expect(locateQuote("x", `x${".".repeat(100_000)}x`)).toEqual(NONE)
+  })
+
   test("does not join a letter to an accent written apart", () => {
     const text = "cafe\u0301 at noon"
     const quote = "caf\u00E9 at noon"
