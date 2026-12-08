@@ -41,6 +41,7 @@ import {
   MOST_LABEL_CHARACTERS,
   nothingOfferedInWords,
   offeredSources,
+  otherWayInWords,
   removalInWords,
   runFailureInWords,
   signInFailureInWords,
@@ -1547,15 +1548,33 @@ describe("the containers chosen earlier that the credential is offered no more",
     expect(droppedInWords({ source: "linear", containers: ["a", "b"], check: null })).toBe(two)
   })
 
-  // A folder read whole that grew past what is read whole is offered as its parts, and a part that is gone is offered no more.
+  // A part of a folder read in parts that is gone is offered no more.
   it("speaks of the folder as it is now, and not of a credential, for an account that reads a folder", () => {
     expect(droppedInWords({ source: "localfs", containers: ["top", "dir-12"], check: offering("dir-12", "top", "dir-13") })).toBeNull()
-    expect(droppedInWords({ source: "localfs", containers: ["."], check: offering("top", "dir-12") })).toBe(
+    expect(droppedInWords({ source: "localfs", containers: ["top", "dir-12"], check: offering("top", "dir-13") })).toBe(
       "1 chosen earlier is not offered for the folder as it is now. Saving leaves it out."
     )
     expect(droppedInWords({ source: "localfs", containers: ["top", "dir-12", "dir-13"], check: offering("top") })).toBe(
       "2 chosen earlier are not offered for the folder as it is now. Saving leaves them out."
     )
+  })
+
+  // The core refuses to move a folder between whole and parts, so such a form could only end in a refusal.
+  it("says in the form's place that a folder offered only the other way than it is read, whole or in parts, is removed and added again", () => {
+    expect(otherWayInWords({ source: "localfs", containers: ["."], check: offering("top", "dir-12") })).toBe(
+      "This folder was set up to be read whole, and it is now too large for that. To choose its folders one by one, remove it and add it again."
+    )
+    expect(otherWayInWords({ source: "localfs", containers: ["top", "dir-12"], check: offering(".") })).toBe(
+      "This folder was set up to be read in parts, and it is now small enough to read whole. To read it whole, remove it and add it again."
+    )
+    // Offered the way it is read, or not read yet, a folder's form lists what is offered.
+    expect(otherWayInWords({ source: "localfs", containers: ["."], check: offering(".") })).toBeNull()
+    expect(otherWayInWords({ source: "localfs", containers: ["dir-12"], check: offering("top", "dir-13") })).toBeNull()
+    expect(otherWayInWords({ source: "localfs", containers: [], check: offering("top", "dir-12") })).toBeNull()
+    expect(otherWayInWords({ source: "localfs", containers: [], check: offering(".") })).toBeNull()
+    // Nothing offered has words of its own, and another source's ids are its own.
+    expect(otherWayInWords({ source: "localfs", containers: ["."], check: offering() })).toBeNull()
+    expect(otherWayInWords({ source: "linear", containers: ["."], check: offering("a") })).toBeNull()
   })
 })
 
@@ -1916,6 +1935,16 @@ describe("every one of the panel's texts", () => {
       droppedInWords({ source: "linear", containers: ["gone"], check: null }),
       droppedInWords({ source: "localfs", containers: ["gone"], check: null }),
       nothingOfferedInWords("localfs"),
+      ...[
+        [".", "top"],
+        ["top", "."]
+      ].map(([read, offered]) =>
+        otherWayInWords({
+          source: "localfs",
+          containers: [read],
+          check: checked(answered({ containers: [{ id: offered, name: "Notes", visibility: "private" }] }))
+        })
+      ),
       lagInWords(86_400_000),
       streamFactsInWords({ ...NOT_RUN, setAside: 1 }, { status: "connected" }, NOW)[0],
       SWEEP_HELD_IN_WORDS,

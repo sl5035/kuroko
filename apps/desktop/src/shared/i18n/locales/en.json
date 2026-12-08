@@ -487,6 +487,8 @@
  "This answer is wrong",
  "This credential can read no {containers} yet. Give it access at the source, then check again.",
  "This folder holds nothing Kuroko reads yet. Put a Markdown, text or PDF file in it, then press Check the folder.",
+ "This folder was set up to be read in parts, and it is now small enough to read whole. To read it whole, remove it and add it again.",
+ "This folder was set up to be read whole, and it is now too large for that. To choose its folders one by one, remove it and add it again.",
  "This line rests on your screen alone: no source was checked against it.",
  "This list is 1 term too long to save: it holds 100 at the most. Take one out.",
  "This list is {over} terms too long to save: it holds 100 at the most. Shorten it.",

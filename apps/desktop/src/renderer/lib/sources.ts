@@ -565,7 +565,7 @@ export function droppedInWords({ source, containers, check }: Pick<Source, "sour
   const offered = new Set((check?.answer?.containers ?? []).map(({ id }) => id))
   const count = containers.filter((id) => !offered.has(id)).length
   if (count === 0) return null
-  // What a folder offers follows what it holds: a part of it that is gone, or the whole of it once it grew past what is read whole.
+  // What a folder offers follows what it holds: a part of it that is gone is offered no more.
   if (isFolderSource(source)) {
     return count === 1
       ? t("1 chosen earlier is not offered for the folder as it is now. Saving leaves it out.")
@@ -584,6 +584,28 @@ export function nothingOfferedInWords(source: string): string {
   return t("This credential can read no {containers} yet. Give it access at the source, then check again.", {
     containers: sourceKind(source)?.containers ?? t("parts")
   })
+}
+
+/** The container a folder's check offers for the whole folder; each other one it offers is a part of the folder. */
+const WHOLE_FOLDER = "."
+
+/**
+ * What stands in the form's place for a folder whose last check offered it only the other way than it is set to be read, whole
+ * or in parts; null otherwise. The core refuses such a choice: each way reads every file under ids of its own.
+ */
+export function otherWayInWords({ source, containers, check }: Pick<Source, "source" | "containers" | "check">): string | null {
+  const offered = (check?.answer?.containers ?? []).map(({ id }) => id)
+  const readWhole = containers.includes(WHOLE_FOLDER)
+  const readInParts = containers.some((id) => id !== WHOLE_FOLDER)
+  const refused = (id: string): boolean => (id === WHOLE_FOLDER ? readInParts : readWhole)
+  if (!isFolderSource(source) || offered.length === 0 || !offered.every(refused)) return null
+  return readWhole
+    ? t(
+        "This folder was set up to be read whole, and it is now too large for that. To choose its folders one by one, remove it and add it again."
+      )
+    : t(
+        "This folder was set up to be read in parts, and it is now small enough to read whole. To read it whole, remove it and add it again."
+      )
 }
 
 /** The secrets as a form sends them, each without the blanks around a paste, by slot; null while one of the slots is empty. */
