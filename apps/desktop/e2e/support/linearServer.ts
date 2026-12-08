@@ -4,9 +4,8 @@ import type { AddressInfo } from "node:net"
 import { text } from "node:stream/consumers"
 import { answerLinear } from "@kuroko/core/linear-stand-in"
 
-/** A request the Linear stand-in answered: its path, and the key it carried. */
+/** A request the Linear stand-in answered: the key it carried. */
 export interface LinearRequest {
-  path: string
   authorization: string | null
 }
 
@@ -30,7 +29,7 @@ export async function linearStandInServer(): Promise<{ linear: LinearStandInServ
     }
     // Never the workspace afterwards: the stand-in refuses a cursor that its other moment gave, and a read refused so fails for good.
     const reply = answerLinear(body, "before")
-    answered.push({ path: pathname, authorization: request.headers.authorization ?? null })
+    answered.push({ authorization: request.headers.authorization ?? null })
     response.writeHead(reply.status, reply.headers).end(reply.body)
   }
 

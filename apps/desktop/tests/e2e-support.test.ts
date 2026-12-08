@@ -603,7 +603,7 @@ describe("the stand-in for Linear", () => {
     expect(linear.requests()).toEqual([])
   })
 
-  it("keeps the path of each request it answered and the key it carried, in the order they came", async () => {
+  it("keeps the key that each request it answered carried, in the order they came", async () => {
     const { linear } = await stoppedAfterTest(linearStandInServer(), ({ close }) => close())
 
     await post(`${linear.url}/graphql`, "{}", "made-up-key-of-one")
@@ -611,9 +611,9 @@ describe("the stand-in for Linear", () => {
     await post(`${linear.url}/graphql`, "{}", "made-up-key-of-another")
 
     expect(linear.requests()).toEqual([
-      { path: "/graphql", authorization: "made-up-key-of-one" },
-      { path: "/graphql", authorization: null },
-      { path: "/graphql", authorization: "made-up-key-of-another" }
+      { authorization: "made-up-key-of-one" },
+      { authorization: null },
+      { authorization: "made-up-key-of-another" }
     ])
   })
 
