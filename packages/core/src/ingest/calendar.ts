@@ -6,6 +6,7 @@ import { GOOGLE_SOURCE } from "../connectors/google/index"
 import { createMcpClient, type McpClient } from "../connectors/google/mcp"
 import { googleAddresses, revokeGrant, type AccessTokens, type GoogleCredential } from "../connectors/google/token"
 import type { Clock } from "../platform/clock"
+import { KurokoError } from "../platform/errors"
 import type { Http } from "../platform/http"
 import type { Logger } from "../platform/logger"
 import type { Random } from "../platform/random"
@@ -98,6 +99,9 @@ const AUTH_FAILED = "auth_failed"
 // What a run answers when it wrote nothing: it was called off, or the account or both switches went while it read.
 const STOPPED = "stopped"
 const REFUSED: CheckAnswer = { problem: AUTH_FAILED, missing: [], containers: [], expiresAt: null }
+
+/** Raised before a request of a read that both switches, turned off while it ran, no longer ask for: its run then writes nothing. */
+class CalendarNotWantedError extends KurokoError {}
 
 /**
  * What a job runner needs to read the calendars of the Google accounts the core runs while a switch asks for them. A run prunes,
@@ -308,7 +312,16 @@ function credentialOf(secrets: Secrets, accountId: string): GoogleCredential | u
 function clientOf(seams: CalendarSeams, accountId: string, credential: GoogleCredential): McpClient {
   const { http, clock, tokens, version } = seams
   const addresses = googleAddresses(seams.settings()["sources.endpoints"].google)
-  const token = async (signal: AbortSignal): Promise<string> => (await tokens.get(accountId, credential, addresses.token, signal)).value
+  const stillWanted = (): void => {
+    if (!calendarWanted(seams.settings())) throw new CalendarNotWantedError("meeting.brief and meeting.cue are both off")
+  }
+  // Every request of a read waits for a token first: once both switches are off, no refresh starts and no call follows one under way.
+  const token = async (signal: AbortSignal): Promise<string> => {
+    stillWanted()
+    const { value } = await tokens.get(accountId, credential, addresses.token, signal)
+    stillWanted()
+    return value
+  }
   const renew = (signal: AbortSignal): Promise<string> => {
     tokens.drop(accountId)
     return token(signal)

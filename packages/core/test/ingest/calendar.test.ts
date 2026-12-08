@@ -689,6 +689,45 @@ describe("a run of the calendar's read", () => {
     expect(outcomes(desk)).toEqual(["ok", "stopped"])
   })
 
+  test.each([
+    [
+      "the window's next page",
+      (desk: Desk) => {
+        desk.google.next.push((id) => page(id, { events: [meeting("made-up-review")], nextPageToken: "made-up-page-two" }, 1_000))
+      },
+      [`POST ${TOKEN_URL}`, `POST ${CALENDAR_URL}`]
+    ],
+    [
+      "a fresh token after a 401",
+      (desk: Desk) => {
+        desk.google.next.push(() => ({ ...json(TOKEN_TAKEN_BY_NONE, 401), afterMs: 1_000 }))
+      },
+      [`POST ${TOKEN_URL}`, `POST ${CALENDAR_URL}`]
+    ],
+    [
+      "the call a refresh under way was for",
+      (desk: Desk) => {
+        desk.google.token = { ...grant(), afterMs: 1_000 }
+      },
+      [`POST ${TOKEN_URL}`]
+    ]
+  ])("a read under way as both switches go off asks Google nothing more, not %s, and writes nothing", async (_what, arrange, sent) => {
+    const desk = openDesk()
+    arrange(desk)
+
+    const running = read(desk)
+    await turns(desk)
+    expect(asked(desk)).toEqual(sent)
+    desk.settings["meeting.brief"] = false
+    desk.clock.advance(1_000)
+
+    expect(await running).toEqual({ done: 1, failed: 0 })
+    expect(asked(desk)).toEqual(sent)
+    expect([held(desk), readStates(desk)]).toEqual([[], []])
+    expect(jobs(desk).filter(({ kind }) => kind === CALENDAR_JOB)).toEqual([])
+    expect(desk.logger.records).toStrictEqual([readRecord("stopped", { durationMs: 1_000 })])
+  })
+
   test("the job's own signal calls a read off as the account's does: nothing is recorded and no next run is asked", async () => {
     const desk = openDesk()
     await read(desk)
