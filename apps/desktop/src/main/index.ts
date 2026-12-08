@@ -10,6 +10,7 @@ import {
   webContents
 } from "electron"
 import { randomBytes } from "node:crypto"
+import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { RunAnswers } from "./answers/runAnswers"
@@ -24,6 +25,7 @@ import { captureChannel, captureWindow } from "./capture/window"
 import { archiveWithDitto, diagnosticsExporter } from "./diagnostics/exporter"
 import type { AppFacts } from "./diagnostics/files"
 import { endpointHosts } from "./diagnostics/scrub"
+import { shellChecks, type ShellCheckDeps } from "./doctor/shellChecks"
 import { developmentSwitches, dropRuntimeSettings, type DevelopmentSwitches } from "./environment"
 import { googleTokenFetch } from "./google/oauth"
 import { googleSignIn } from "./google/signIn"
@@ -102,6 +104,17 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   const vault = new Vault(paths.vault, { box: keychainBox(safeStorage), logger })
   // The log folder in the file manager, with the shell's own log selected.
   const openLogs = (): void => shell.showItemInFolder(logger.file)
+  // What the checks only the shell can make read, afresh at each run: Diagnostics' press and an export's facts.
+  const shellCheckDeps: ShellCheckDeps = {
+    home: paths.home,
+    freeBytes: (folder) => {
+      const { bavail, bsize } = fs.statfsSync(folder)
+      return bavail * bsize
+    },
+    fileBytes: (file) => fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0,
+    mediaAccess: (device) => systemPreferences.getMediaAccessStatus(device),
+    logger
+  }
   // A zip of facts for finding out what went wrong, written into the data folder on a press in Diagnostics and sent nowhere.
   const exportDiagnostics = diagnosticsExporter({
     home: paths.home,
@@ -115,7 +128,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     now: () => Date.now(),
     setTimer,
     turn: () => new Promise((resolve) => setImmediate(resolve)),
-    facts: async () => ({ app: appFacts(), settings: settings.view(), checks: [] }),
+    facts: async () => ({ app: appFacts(), settings: settings.view(), checks: await shellChecks(shellCheckDeps) }),
     askCore: async () => {
       const client = core.client
       if (client === null) throw new Error("no core is connected")
@@ -250,6 +263,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       microphones: { list: listMicrophones, allow: allowMicrophone },
       shortcuts,
       signInToGoogle,
+      doctor: { shellChecks: () => shellChecks(shellCheckDeps) },
       diagnostics: { export: exportDiagnostics }
     })
     instrument({ logger, settings, windows })

@@ -2,6 +2,7 @@ import { DOCTOR_CHECK_SCHEMA, DOCTOR_CODES, type DoctorCheck } from "@kuroko/pro
 import ts from "typescript"
 import { describe, expect, it } from "vitest"
 import { checkInWords, checksFailureInWords, exportInWords, sizeInWords } from "../src/renderer/lib/doctor"
+import { SHELL_DOCTOR_CODES } from "../src/shared/doctor"
 import { interfaceSource, type SourceFile } from "./shellSource"
 
 const ACCOUNT = "01JE0ACCT00000000000000001"
@@ -35,7 +36,9 @@ const FIELDS = {
   source: "github",
   missing: 2,
   until: null,
-  error: "schema_drift"
+  error: "schema_drift",
+  freeBytes: 120_000_000_000,
+  neededBytes: 5_000_000_000
 }
 
 // A check of each kind, by the id the core gives it: a kind that checks several things names the one it checked after a dot.
@@ -48,6 +51,8 @@ const ID_OF_KIND: Readonly<Record<string, string>> = {
 } satisfies Record<keyof typeof DOCTOR_CODES, string>
 
 const EVERY_CODE = Object.entries(DOCTOR_CODES).flatMap(([kind, codes]) => codes.map((code): [string, string] => [kind, code]))
+// A check of the shell's has no dot in its id, which is the id the shell's own list gives it.
+const EVERY_SHELL_CODE = Object.entries(SHELL_DOCTOR_CODES).flatMap(([id, codes]) => codes.map((code): [string, string] => [id, code]))
 
 describe("what Diagnostics says a check of the core's found", () => {
   // A check is what a provider or a source answered once, and is never shown as more than that.
@@ -164,6 +169,64 @@ describe("what Diagnostics says a check of the core's found", () => {
     expect(said(found("store", "store_ok", { schemaVersion: 14 })).sentence).toBe("store_ok")
     expect(said(found("clock", "clock_off", { host: "api.github.com", macAheadMs: "61000" })).sentence).toBe("clock_off")
     expect(said(found(`source.${ACCOUNT}`, "check_failed", { source: "linear" })).sentence).toBe("check_failed")
+  })
+})
+
+describe("what Diagnostics says a check of the shell's found", () => {
+  it.each(EVERY_SHELL_CODE)("has words for the %s check's code %s, and they never say that anything was verified", (id, code) => {
+    const { sentence } = said(found(id, code, FIELDS))
+
+    expect(sentence).not.toBe(code)
+    expect(sentence).not.toMatch(/verif/i)
+  })
+
+  it("says how much is free on the disk that holds Kuroko's data", () => {
+    expect(said(found("disk", "disk_ok", { freeBytes: 120_000_000_000, neededBytes: 5_000_000_000 }))).toEqual({
+      label: "Disk",
+      sentence: "120.0 GB free on the disk that holds Kuroko's data."
+    })
+  })
+
+  it("says how little is free when that is too little, and how much an update's copy of the database and a backup need", () => {
+    expect(said(found("disk", "disk_low", { freeBytes: 4_999_999_999, neededBytes: 6_000_000_000 })).sentence).toBe(
+      "Only 4.9 GB free on the disk that holds Kuroko's data: an update's copy of the database and a backup each need about 6.0 GB in all."
+    )
+  })
+
+  it("says when the disk's free space could not be read", () => {
+    expect(said(found("disk", "disk_unknown"))).toEqual({ label: "Disk", sentence: "Kuroko could not read the disk's free space." })
+  })
+
+  it.each([
+    ["granted", "Kuroko may use the microphone."],
+    ["not_determined", "macOS has not been asked yet whether Kuroko may use the microphone. It asks at the first meeting."],
+    ["denied", "macOS does not let Kuroko use the microphone. Allow Kuroko in System Settings, Privacy & Security, Microphone."],
+    ["restricted", "This Mac's settings do not let Kuroko use a microphone."],
+    ["unknown", "macOS did not say whether Kuroko may use the microphone."]
+  ])("says of the microphone, for the code %s, what macOS lets Kuroko do and where to change it", (code, sentence) => {
+    expect(said(found("microphone", code))).toEqual({ label: "Microphone", sentence })
+  })
+
+  // macOS tells an app that is running of no screen grant made since it started.
+  it.each([
+    ["granted", "Kuroko may capture the screen for a question about your screen."],
+    [
+      "not_determined",
+      "macOS has not been asked yet whether Kuroko may capture the screen. It asks at the first question about your screen."
+    ],
+    [
+      "denied",
+      "macOS does not let Kuroko capture the screen for a question about your screen. Allow Kuroko in System Settings, Privacy & Security, Screen & System Audio Recording, then quit and open Kuroko again: macOS tells a running app only after a restart."
+    ],
+    ["restricted", "This Mac's settings do not let Kuroko capture the screen for a question about your screen."],
+    ["unknown", "macOS did not say whether Kuroko may capture the screen."]
+  ])("says of the screen, for the code %s, what macOS lets Kuroko do and where to change it", (code, sentence) => {
+    expect(said(found("screen", code))).toEqual({ label: "Screen", sentence })
+  })
+
+  it("shows a check of the disk by its code when its fields lack the sizes its words name", () => {
+    expect(said(found("disk", "disk_low", { freeBytes: 4_999_999_999 }))).toEqual({ label: "Disk", sentence: "disk_low" })
+    expect(said(found("disk", "disk_ok", { freeBytes: "120000000000" })).sentence).toBe("disk_ok")
   })
 })
 

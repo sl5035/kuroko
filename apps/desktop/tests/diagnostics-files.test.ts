@@ -12,6 +12,7 @@ import {
   type ExportInput
 } from "../src/main/diagnostics/files"
 import { endpointHosts, type Identity } from "../src/main/diagnostics/scrub"
+import { shellChecks } from "../src/main/doctor/shellChecks"
 import { Logger } from "../src/main/services/logger"
 import { DEFAULT_SHORTCUTS, type SettingsView } from "../src/shared/types"
 import { ownTestCore } from "./ownTestCore"
@@ -134,6 +135,7 @@ const PLANTED = {
   console: "sanderlingcove",
   coreTail: "turnstonebay",
   shellTail: "knotwillow",
+  reading: "curlewheath",
   user: "canary-user",
   mac: "canary-host"
 } as const
@@ -490,6 +492,19 @@ describe("the shell half of the canary sweep", () => {
       new Error(`EACCES: /Users/canary-user/Library/Kuroko on canary-host.local as canary-user, key ${KEY}, token ${TOKEN}`)
     )
     logger.error("core", `start failed: KurokoError: ${"a".repeat(500)} ${PLANTED.shellTail}`)
+    // The shell's checks as Diagnostics runs them, with two readings that fail in words of their own, logged by the shell's logger.
+    const checks = await shellChecks({
+      home,
+      freeBytes: () => {
+        throw Object.assign(new Error(`EACCES: permission denied, statfs '/Users/canary-user/${PLANTED.reading}'`), { code: "EACCES" })
+      },
+      fileBytes: () => 0,
+      mediaAccess: (device) => {
+        if (device === "screen") throw new Error(`${PLANTED.reading} on canary-host.local`)
+        return "granted"
+      },
+      logger
+    })
     logger.info("app", "quitting")
     const logged = await loggedUpTo(file, "[app] quitting")
     // A line of a stack the shell's logger once wrote as it came, and one cut short as the app stopped.
@@ -512,7 +527,7 @@ describe("the shell half of the canary sweep", () => {
         identity,
         app: APP,
         settings: settingsView,
-        checks: CHECKS,
+        checks,
         core: { answered: true, health, report },
         logs
       })
@@ -526,10 +541,14 @@ describe("the shell half of the canary sweep", () => {
     expect(textOf(unknown, "logs/core.log")).toContain('"hosts":"[20 characters left out]"')
     for (const files of [known, unknown]) {
       expect(textOf(files, "logs/core.log").split("\n")).toHaveLength(7)
-      expect(textOf(files, "logs/shell.log").split("\n")).toHaveLength(9)
+      expect(textOf(files, "logs/shell.log").split("\n")).toHaveLength(11)
       expect(textOf(files, "logs/shell.log")).toContain(
         'INFO  [settings] changed {"source":"both","device":"<microphone>","stealth":true}\n'
       )
+      expect(textOf(files, "logs/shell.log")).toContain('WARN  [doctor] reading_failed {"check":"disk","error":"EACCES"}\n')
+      expect(textOf(files, "logs/shell.log")).toContain('WARN  [doctor] reading_failed {"check":"screen","error":"Error"}\n')
+      expect(JSON.parse(textOf(files, "checks.json"))).toEqual({ checks })
+      expect(checks.map(({ id, code }) => `${id} ${code}`)).toEqual(["disk disk_unknown", "microphone granted", "screen unknown"])
       expect(JSON.parse(textOf(files, "manifest.json"))).toMatchObject({ linesLeftOut: { core: 1, shell: 2 } })
       expectNothingPlantedIn(files)
     }

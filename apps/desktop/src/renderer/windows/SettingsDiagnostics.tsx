@@ -36,8 +36,8 @@ const CHECK_DOTS: Record<DoctorCheck["status"], string> = {
 }
 
 /**
- * What the core is doing: its state in words and, while it runs, what it says of itself. Under it, the core's checks as
- * a press last ran them, the diagnostics export and, while audio is captured, what the capture has passed on.
+ * What the core is doing: its state in words and, while it runs, what it says of itself. Under it, the core's checks and
+ * the shell's as a press last ran them, the diagnostics export and, while audio is captured, what the capture has passed on.
  */
 export function SettingsDiagnostics() {
   const status = useCoreStatus()
@@ -114,22 +114,41 @@ function Health() {
   )
 }
 
+/** What a press of the button came to: the core's reply, and the shell's checks, or null where the shell did not run them. */
+interface ChecksRun {
+  core: CoreCallReply<"doctor.run">
+  shell: DoctorCheck[] | null
+}
+
 /**
- * The core's checks, which a press of the button alone runs: they send the speech-to-text key to its provider and each
- * account's credential to its source, so neither showing the section nor a core that is started again may run them.
+ * The core's checks and the shell's, which a press of the button alone runs: the core's send the speech-to-text key to its
+ * provider and each account's credential to its source, so neither showing the section nor a core started again may run them.
  */
 function Checks() {
   // For the accounts' labels alone, by which the checks of the accounts are named.
   const sources = useCoreCall("sources.list", {})
-  const [run, setRun] = useState<CoreCallReply<"doctor.run"> | "checking" | null>(null)
+  const [run, setRun] = useState<ChecksRun | "checking" | null>(null)
   const checking = run === "checking"
-  const reply = checking ? null : run
+  const ran = checking ? null : run
   const runChecks = async (): Promise<void> => {
     if (checking) return
     setRun("checking")
-    setRun(await core.call("doctor.run", {}))
+    // The shell's checks ask no host and need no core, so they are listed after the core's whatever came of those.
+    const [coreReply, shellChecks] = await Promise.all([
+      core.call("doctor.run", {}),
+      api.invoke("doctor:shell").catch((err: unknown): null => {
+        log("error", "settings", "shell checks not run", plainError(err))
+        return null
+      })
+    ])
+    setRun({ core: coreReply, shell: shellChecks })
   }
   const accounts = new Map(sources.data?.accounts.map(({ accountId, label }): [string, string] => [accountId, label]))
+  const failures = [
+    ...(ran?.core.ok === false ? [checksFailureInWords(ran.core.error)] : []),
+    ...(ran?.shell === null ? [t("The checks of this Mac could not run.")] : [])
+  ]
+  const checks = [...(ran?.core.ok ? ran.core.result.checks : []), ...(ran?.shell ?? [])]
 
   return (
     <section aria-labelledby="diagnostics-checks" className="space-y-4">
@@ -144,17 +163,17 @@ function Checks() {
       {/* Always there, and without room while empty: what is put into a live region that was there before is what gets announced. */}
       <p
         aria-live="polite"
-        className={cn("max-w-prose text-body empty:!mt-0", reply?.ok === false ? "selectable text-amber-200" : "text-fg-3")}
+        className={cn("max-w-prose text-body empty:!mt-0", failures.length > 0 ? "selectable text-amber-200" : "text-fg-3")}
       >
         {checking && t("Checking…")}
-        {reply?.ok === false && checksFailureInWords(reply.error)}
+        {failures.join(" ")}
       </p>
-      {reply?.ok && <CheckList checks={reply.result.checks} accounts={accounts} />}
+      {checks.length > 0 && <CheckList checks={checks} accounts={accounts} />}
     </section>
   )
 }
 
-/** Each check of a run, in the core's order: a dot by its status, what it checked, and what it found. */
+/** Each check of a run, the core's in its order and then the shell's: a dot by its status, what it checked, and what it found. */
 function CheckList({ checks, accounts }: { checks: DoctorCheck[]; accounts: ReadonlyMap<string, string> }) {
   return (
     <ul className="space-y-2.5 border-t border-white/[0.06] pt-4 text-body">

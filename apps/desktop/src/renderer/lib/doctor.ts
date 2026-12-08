@@ -1,4 +1,5 @@
 import type { DoctorCheck, DoctorCodes, Settings } from "@kuroko/protocol"
+import type { ShellDoctorCodes } from "@shared/doctor"
 import { t } from "@shared/i18n"
 import type { CoreFailure, DiagnosticsExportReply } from "@shared/ipc"
 import { counted } from "./diagnostics"
@@ -140,6 +141,44 @@ const SOURCE_WORDS: Record<DoctorCodes["source"], Words> = {
   }
 }
 
+const DISK_WORDS: Record<ShellDoctorCodes["disk"], Words> = {
+  disk_ok: (fields) => {
+    const free = numberIn(fields, "freeBytes")
+    return free === null ? null : t("{free} free on the disk that holds Kuroko's data.", { free: sizeInWords(free) })
+  },
+  disk_low: (fields) => {
+    const free = numberIn(fields, "freeBytes")
+    const needed = numberIn(fields, "neededBytes")
+    if (free === null || needed === null) return null
+    return t(
+      "Only {free} free on the disk that holds Kuroko's data: an update's copy of the database and a backup each need about {needed} in all.",
+      { free: sizeInWords(free), needed: sizeInWords(needed) }
+    )
+  },
+  disk_unknown: () => t("Kuroko could not read the disk's free space.")
+}
+
+const MICROPHONE_WORDS: Record<ShellDoctorCodes["microphone"], Words> = {
+  granted: () => t("Kuroko may use the microphone."),
+  not_determined: () => t("macOS has not been asked yet whether Kuroko may use the microphone. It asks at the first meeting."),
+  denied: () => t("macOS does not let Kuroko use the microphone. Allow Kuroko in System Settings, Privacy & Security, Microphone."),
+  restricted: () => t("This Mac's settings do not let Kuroko use a microphone."),
+  unknown: () => t("macOS did not say whether Kuroko may use the microphone.")
+}
+
+// macOS asks at the first capture of the screen, and tells an app that is running of no grant made since it started.
+const SCREEN_WORDS: Record<ShellDoctorCodes["screen"], Words> = {
+  granted: () => t("Kuroko may capture the screen for a question about your screen."),
+  not_determined: () =>
+    t("macOS has not been asked yet whether Kuroko may capture the screen. It asks at the first question about your screen."),
+  denied: () =>
+    t(
+      "macOS does not let Kuroko capture the screen for a question about your screen. Allow Kuroko in System Settings, Privacy & Security, Screen & System Audio Recording, then quit and open Kuroko again: macOS tells a running app only after a restart."
+    ),
+  restricted: () => t("This Mac's settings do not let Kuroko capture the screen for a question about your screen."),
+  unknown: () => t("macOS did not say whether Kuroko may capture the screen.")
+}
+
 /** The name of the source a check's fields name: as its maker writes it, or as the core names a source this build lacks. */
 function sourceNameIn(fields: Fields): string | null {
   const source = textIn(fields, "source")
@@ -154,6 +193,9 @@ function knownCheck(
   if (id === "store") return { label: t("Database"), words: STORE_WORDS }
   if (id === "vectors") return { label: t("Search by meaning"), words: VECTORS_WORDS }
   if (id === "clock") return { label: t("Clock"), words: CLOCK_WORDS }
+  if (id === "disk") return { label: t("Disk"), words: DISK_WORDS }
+  if (id === "microphone") return { label: t("Microphone"), words: MICROPHONE_WORDS }
+  if (id === "screen") return { label: t("Screen"), words: SCREEN_WORDS }
   // A kind that checks several things names the one it checked after a dot: a provider, or an account by its id.
   const keyed = /^([a-z_]+)\.(.+)$/.exec(id)
   if (keyed === null) return null
@@ -164,8 +206,8 @@ function knownCheck(
 }
 
 /**
- * A check of the core's as Diagnostics lists it, with an account labelled as `accounts` labels its id. A check this window
- * has no words for is shown by its id, and a code it has none for, or whose fields lack what they name, by the code.
+ * A check of the core's or the shell's as Diagnostics lists it, with an account labelled as `accounts` labels its id. A check
+ * this window has no words for is shown by its id, and a code it has none for, or whose fields lack what they name, by the code.
  */
 export function checkInWords(check: DoctorCheck, accounts: ReadonlyMap<string, string>): { label: string; sentence: string } {
   const known = knownCheck(check, accounts)

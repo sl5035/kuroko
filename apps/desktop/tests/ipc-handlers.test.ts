@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import type { DoctorCheck } from "@kuroko/protocol"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown
@@ -163,6 +164,13 @@ function bridge() {
     signedIn: { ok: true, accountId: ACCOUNT } as GoogleConnectReply,
     connect: vi.fn(async (_request: { clientId: string; clientSecret: string }) => signInToGoogle.signedIn)
   }
+  /** The shell's own checks, as much as the bridge uses: each run counted, and answered with what the test says they found. */
+  const doctor = {
+    checks: [
+      { id: "disk", status: "ok", code: "disk_ok", fields: { freeBytes: 120_000_000_000, neededBytes: 5_000_000_000 } }
+    ] as DoctorCheck[],
+    shellChecks: vi.fn(async () => doctor.checks)
+  }
   /** The shell's diagnostics export, as much as the bridge uses: each export counted, and answered as the test says. */
   const diagnostics = {
     reply: { ok: true, name: "kuroko-diagnostics-2026-12-08T14-03-22Z.zip" } as DiagnosticsExportReply,
@@ -186,6 +194,7 @@ function bridge() {
     microphones,
     shortcuts,
     signInToGoogle,
+    doctor,
     diagnostics
   }
   registerIpc(deps as never)
@@ -425,6 +434,28 @@ describe("what a window asks the shell to show", () => {
     const { logs, invoke } = bridge()
     expect(await invoke("logs:reveal", "/Users/someone/Documents")).toBeUndefined()
     expect(logs.reveal).toHaveBeenCalledExactlyOnceWith()
+  })
+})
+
+describe("the shell's own checks", () => {
+  it("are run for the settings window, which is answered what they found, whatever it sends", async () => {
+    const { doctor, invokeFrom } = bridge()
+    doctor.checks = [
+      { id: "disk", status: "unknown", code: "disk_unknown", fields: {} },
+      { id: "microphone", status: "fail", code: "denied", fields: {} }
+    ]
+
+    expect(await invokeFrom("settings", "doctor:shell", { keys: true })).toEqual(doctor.checks)
+    expect(doctor.shellChecks).toHaveBeenCalledExactlyOnceWith()
+  })
+
+  // Diagnostics alone lists them, at a press in the window only the user opens: no other window has a use for them.
+  it("are run for no other window, which is refused before any is run", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { doctor, invoke } = bridge()
+
+    await expect(invoke("doctor:shell")).rejects.toThrow("doctor:shell answers the settings window alone")
+    expect(doctor.shellChecks).not.toHaveBeenCalled()
   })
 })
 

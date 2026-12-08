@@ -2,6 +2,7 @@
 // The preload only forwards channels listed here; the renderer gets full typing.
 
 import type {
+  DoctorCheck,
   ErrorCode,
   EventName,
   EventParams,
@@ -152,6 +153,8 @@ export interface InvokeMap {
   "windows:show-settings": (section?: SettingsSectionName) => void
   /** Show the log folder in the file manager. */
   "logs:reveal": () => void
+  /** The shell's own checks, none of which asks any host. The settings window alone is answered. */
+  "doctor:shell": () => DoctorCheck[]
   /**
    * Writes a diagnostics export into the data folder and shows it in Finder. Nothing is sent anywhere. The settings window
    * alone is answered.
@@ -276,6 +279,7 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "windows:center-toolbar",
   "windows:show-settings",
   "logs:reveal",
+  "doctor:shell",
   "diagnostics:export",
   "app:log",
   "meeting:start",
