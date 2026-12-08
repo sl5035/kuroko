@@ -7,6 +7,7 @@ import { seededRandom, type Random } from "../platform/random"
 import { memorySecrets, type Secrets } from "../platform/secrets"
 import { FakeClock } from "./fakeClock"
 import { fakeLoopDelay } from "./fakeLoopDelay"
+import { InlineWorkers } from "./inlineWorkers"
 import { MemoryLogger } from "./memoryLogger"
 import { MemoryTimeMachine } from "./memoryTimeMachine"
 import { RecordedHttp, type RecordedExchange, type StandIn } from "./recordedHttp"
@@ -22,6 +23,7 @@ export type TestPlatform = Platform & {
   sockets: ScriptedSockets
   timeMachine: MemoryTimeMachine
   folderWatch: ScriptedFolderWatch
+  workers: InlineWorkers
 }
 
 /**
@@ -37,6 +39,7 @@ export interface TestPlatformOptions {
   loopDelay?: LoopDelay
   timeMachine?: MemoryTimeMachine
   folderWatch?: ScriptedFolderWatch
+  workers?: InlineWorkers
   /** What the HTTP double plays back; with none, and no stand-in, any request to an allowed host fails as unrecorded. */
   recordings?: RecordedExchange[]
   /** What answers the HTTP double's requests that no recording answers, as a stand-in server on this Mac would. */
@@ -65,7 +68,8 @@ export function createTestPlatform(options: TestPlatformOptions = {}): TestPlatf
     loopDelay: options.loopDelay ?? fakeLoopDelay(),
     timeMachine: options.timeMachine ?? new MemoryTimeMachine(),
     files: testFiles,
-    folderWatch: options.folderWatch ?? new ScriptedFolderWatch()
+    folderWatch: options.folderWatch ?? new ScriptedFolderWatch(),
+    workers: options.workers ?? new InlineWorkers()
   }
 }
 

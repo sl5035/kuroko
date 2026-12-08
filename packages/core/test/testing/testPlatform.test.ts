@@ -6,6 +6,7 @@ import {
   createTestPlatform,
   FakeClock,
   fakeLoopDelay,
+  InlineWorkers,
   MemoryLogger,
   MemoryTimeMachine,
   RecordedHttp,
@@ -33,6 +34,8 @@ describe("createTestPlatform", () => {
     expect(platform.timeMachine.calls).toEqual([])
     expect(platform.folderWatch).toBeInstanceOf(ScriptedFolderWatch)
     expect(platform.folderWatch.watching()).toEqual([])
+    expect(platform.workers).toBeInstanceOf(InlineWorkers)
+    expect(platform.workers.runs).toEqual([])
   })
 
   test("its network doubles refuse what the real seams would, by the platform's own allow-list and into its own log", async () => {
@@ -101,6 +104,7 @@ describe("createTestPlatform", () => {
     expect(second.random.next()).toBe(seededRandom(1).next())
     expect(second.timeMachine.calls).toEqual([])
     expect(second.folderWatch).not.toBe(first.folderWatch)
+    expect(second.workers).not.toBe(first.workers)
   })
 
   test("uses each seam the test supplies in place of its own, and builds its network doubles on them", async () => {
@@ -112,14 +116,25 @@ describe("createTestPlatform", () => {
       secrets: memorySecrets({ "openai.apiKey": "made-up" }),
       loopDelay: fakeLoopDelay(),
       timeMachine: new MemoryTimeMachine(),
-      folderWatch: new ScriptedFolderWatch()
+      folderWatch: new ScriptedFolderWatch(),
+      workers: new InlineWorkers()
     }
     const url = "https://api.example.com/v1/items"
     const recordings = [{ request: { method: "GET", url }, response: { status: 429, headers: { "retry-after": "30" } } }]
 
     const platform = createTestPlatform({ ...overrides, recordings })
 
-    for (const name of ["clock", "random", "logger", "allowList", "secrets", "loopDelay", "timeMachine", "folderWatch"] as const) {
+    for (const name of [
+      "clock",
+      "random",
+      "logger",
+      "allowList",
+      "secrets",
+      "loopDelay",
+      "timeMachine",
+      "folderWatch",
+      "workers"
+    ] as const) {
       expect(platform[name]).toBe(overrides[name])
     }
     expect((await platform.http.fetch(url)).status).toBe(429)

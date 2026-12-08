@@ -1,14 +1,17 @@
 import fs from "node:fs"
+import path from "node:path"
 import { describe, expect, onTestFinished, test } from "vitest"
 import { createAllowList, HostNotAllowedError } from "../../src/platform/http"
 import { createPlatform } from "../../src/platform/index"
 import type { LogLevel } from "../../src/platform/logger"
 import type { LoopDelay } from "../../src/platform/loopDelay"
 import { seededRandom } from "../../src/platform/random"
-import { createTestPlatform, MemoryLogger } from "../../src/testing/index"
+import { WORKER_DATA, type WorkerLimits, type WorkerOutcome } from "../../src/platform/workers"
+import { createTestPlatform, FakeClock, MemoryLogger } from "../../src/testing/index"
 import { logRecords, ownTempHome, unusedLoopbackHost } from "./support"
 
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+const WORKER_LIMITS: WorkerLimits = { timeMs: 30_000, heapMb: 32 }
 
 // These tests drive the real network seams, so an address either ends in .invalid, a name that never resolves,
 // or is a loopback port on which nothing listens.
@@ -149,7 +152,7 @@ describe("createPlatform", () => {
 
     const platform = createPlatform({ paths, overrides })
 
-    for (const name of [
+    const seams = [
       "clock",
       "random",
       "logger",
@@ -159,8 +162,10 @@ describe("createPlatform", () => {
       "secrets",
       "loopDelay",
       "timeMachine",
-      "folderWatch"
-    ] as const) {
+      "folderWatch",
+      "workers"
+    ] as const
+    for (const name of seams) {
       expect(platform[name]).toBe(overrides[name])
     }
     expect(overrides.logger.records).toEqual([{ level: "info", scope: "platform", event: "random_seeded", fields: { seed: 1 } }])
@@ -184,5 +189,32 @@ describe("createPlatform", () => {
     await platform.close()
 
     expect(stops).toBe(1)
+  })
+
+  test("runs no task in a thread when it is given no script", async () => {
+    const { platform } = platformOnTempHome()
+
+    expect(await platform.workers.run("echo", new Uint8Array([3]), WORKER_LIMITS, new AbortController().signal)).toEqual({
+      ok: false,
+      reason: "unavailable"
+    })
+  })
+
+  test("closes the workers with the platform", async () => {
+    const { home, paths } = ownTempHome()
+    // JavaScript, which a thread runs as it is: it answers every task with what the seam started its thread with.
+    const script = path.join(home, "answers.mjs")
+    fs.writeFileSync(
+      script,
+      'import { parentPort, workerData } from "node:worker_threads"\nparentPort.on("message", () => parentPort.postMessage({ ok: true, value: workerData }))\n'
+    )
+    const platform = createPlatform({ paths, overrides: { clock: new FakeClock(), logger: new MemoryLogger() }, workerScript: script })
+    onTestFinished(() => platform.close())
+    const ask = (): Promise<WorkerOutcome> => platform.workers.run("echo", new Uint8Array([3]), WORKER_LIMITS, new AbortController().signal)
+
+    expect(await ask()).toEqual({ ok: true, value: WORKER_DATA })
+    await platform.close()
+
+    expect(await ask()).toEqual({ ok: false, reason: "unavailable" })
   })
 })

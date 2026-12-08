@@ -10,6 +10,7 @@ describe("the testing entry", () => {
     expect(Object.keys(testing)).toEqual(
       expect.arrayContaining([
         "FakeClock",
+        "InlineWorkers",
         "MemoryLogger",
         "MemoryTimeMachine",
         "RecordedHttp",
