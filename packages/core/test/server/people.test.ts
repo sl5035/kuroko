@@ -2,11 +2,13 @@ import fs from "node:fs"
 import path from "node:path"
 import { describe, expect, test } from "vitest"
 import { personRef, type SourceEvent } from "../../src/connectors/contract"
+import { disconnectAccount } from "../../src/ingest/disconnect"
 import { identityIdOf, principalIdOf } from "../../src/ledger/ids"
+import { peopleHandlers } from "../../src/server/people"
 import type { TestCore } from "../../src/testing/index"
-import { at, person } from "../ingest/support"
+import { ACCOUNT, append, at, connect, openBench, OTHER_ACCOUNT, person, type Bench } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
-import { clockAfter, greetedPeer, ownTestCore } from "./support"
+import { clockAfter, greetedPeer, ownTestCore, serveRpc, successOf, type Peer } from "./support"
 
 // The folder's name, which names the account a seed of it makes and so every id of its people.
 const FOLDER = "people"
@@ -15,9 +17,9 @@ const ACCOUNT_ID = `fixture-${FOLDER}`
 const END = at(3)
 const NOW = new Date(Date.parse(END) + 1).toISOString()
 
-/** An identity of the folder's account as the people methods show it. */
-function shown(source: string, id: string, name: string, handle: string) {
-  return { identityId: identityIdOf(ACCOUNT_ID, source, personRef(source, id)), source, name, handle }
+/** An identity of the folder's account, or of the account named, as the people methods show it. */
+function shown(source: string, id: string, name: string, handle: string, accountId = ACCOUNT_ID) {
+  return { identityId: identityIdOf(accountId, source, personRef(source, id)), source, name, handle }
 }
 
 /** The id of the person made for an identity when it was first seen. */
@@ -72,6 +74,12 @@ async function seeded(): Promise<TestCore> {
   return testCore
 }
 
+/** The people methods on a socket of the test's own, over the bench's store, and a connection that calls them. */
+async function servedOver(bench: Bench): Promise<Peer> {
+  const { socketPath } = await serveRpc(peopleHandlers(bench))
+  return greetedPeer(socketPath)
+}
+
 /** What the core logged of people, and every record of an error. */
 function logged({ platform }: TestCore): { people: unknown[]; errors: unknown[] } {
   const { records } = platform.logger
@@ -85,6 +93,58 @@ describe("people.list", () => {
     expect(await testCore.client.call("people.list", {})).toEqual(AT_FIRST)
     expect(logged(testCore)).toEqual({ people: [], errors: [] })
     testCore.platform.logger.assertNoContent(NAMES)
+  })
+
+  test("gives nothing of an account on its way out: a person is shown with their identities in the accounts in use, and called by those", async () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    // Wren as the tracker of the account on its way out knows her, seen first, and as the chat of the account that stays does.
+    append(bench, [person("wren", { displayName: "Wren Quokka", handle: "wren", email: null }, { occurredAt: at(0) })])
+    append(bench, [person("wren", { displayName: "Wren Quoka", handle: "wren", email: null }, { source: "slack", occurredAt: at(1) })], {
+      accountId: OTHER_ACCOUNT
+    })
+    const tracker = shown("linear", "wren", "Wren Quokka", "wren", ACCOUNT)
+    const chat = shown("slack", "wren", "Wren Quoka", "wren", OTHER_ACCOUNT)
+    const peer = await servedOver(bench)
+    expect(await peer.request(1, "people.merge", { personId: personOf(chat), intoPersonId: personOf(tracker) })).toEqual(successOf(1, {}))
+    // Dated by the bench's clock, which stands at the start.
+    const merge = { decision: 1, at: at(0), identity: chat }
+    const wren = { personId: personOf(tracker), name: "Wren Quokka", identities: [tracker, chat] }
+    expect(await peer.request(2, "people.list", {})).toEqual(successOf(2, { suggestions: [], merges: [{ ...merge, into: wren }] }))
+
+    disconnectAccount(bench, ACCOUNT)
+
+    // The store's copy of her name stays the tracker's until the removal reaches the tracker's identity.
+    expect(bench.db.get("SELECT display_name AS name FROM principal WHERE id = ?", wren.personId)).toEqual({ name: "Wren Quokka" })
+    expect(await peer.request(3, "people.list", {})).toEqual(
+      successOf(3, { suggestions: [], merges: [{ ...merge, into: { ...wren, name: "Wren Quoka", identities: [chat] } }] })
+    )
+  })
+
+  test("calls a person as a read calls them, by the identity seen first whose name is more than its login", async () => {
+    const bench = openBench()
+    // The login, seen first; Maya of the chat, joined to it by GitHub's no-reply address; and Maya of the tracker, apart.
+    append(bench, [
+      person("4101", { displayName: "mokafor", handle: "mokafor", email: null }, { source: "github", occurredAt: at(0) }),
+      person("maya", { displayName: "Maya Okafor", email: "mokafor@users.noreply.github.com" }, { source: "slack", occurredAt: at(1) }),
+      person("maya", { displayName: "Maya Okafor", email: "maya@example.test" }, { occurredAt: at(2) })
+    ])
+    const login = shown("github", "4101", "mokafor", "mokafor", ACCOUNT)
+    const chat = shown("slack", "maya", "Maya Okafor", "maya", ACCOUNT)
+    const tracker = shown("linear", "maya", "Maya Okafor", "maya", ACCOUNT)
+    const peer = await servedOver(bench)
+
+    expect(await peer.request(1, "people.list", {})).toEqual(
+      successOf(1, {
+        suggestions: [
+          {
+            person: { personId: personOf(tracker), name: "Maya Okafor", identities: [tracker] },
+            into: { personId: personOf(login), name: "Maya Okafor", identities: [login, chat] }
+          }
+        ],
+        merges: []
+      })
+    )
   })
 })
 
