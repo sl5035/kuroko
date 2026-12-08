@@ -1648,6 +1648,20 @@ describe("the comments of a deleted object", () => {
     expect([head(bench, "linear", "comment-1"), head(bench, "linear", "comment-2")]).toEqual(before)
   })
 
+  // The comment's own read by id is what erases its text where its source deleted it: the absence only hides it.
+  test("a comment that is failing in the stream of the deletion is failing still once it is put out of sight", () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1"), FIRST])
+    append(bench, [], { failures: [{ source: "linear", kind: "comment", objectId: "comment-1", reason: "item_unread" }] })
+    const before = failures(bench)
+
+    append(bench, [removal("tombstone", issue("issue-1"), at(5))])
+
+    expect(before).toEqual([expect.objectContaining({ stream: STREAM, kind: "comment", objectId: "comment-1", attempts: 1 })])
+    expect(failures(bench)).toEqual(before)
+    expect(isLive(bench, "comment-1")).toBe(false)
+  })
+
   // The other tests here read the store once the batch has returned: this one fails where the absences have a transaction of their own.
   test("a deletion whose comment cannot be put out of sight is not stored either", () => {
     const bench = openBench()
