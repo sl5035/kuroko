@@ -14,7 +14,7 @@ import { pageAbove, type Scope } from "./scope"
 export const REQUESTS_PER_BATCH = 20
 /** The pause a batch that is not its read's last asks for, in milliseconds for each of its requests: two requests a second. */
 export const PACE_MS = 500
-/** The results a page of a search or a query asks for, unless the account's options name fewer. */
+/** The results a page of a search or a query asks for, and the most ids a page of a listing names, unless the options name fewer. */
 export const PAGE_SIZE = 100
 
 const SCOPE_UNREAD = "scope_unread"
@@ -51,7 +51,7 @@ export interface StreamSeams {
   clock: Clock
   /** A page last edited before this is read for what lies under it and stored as nothing; null stores everything. */
   since: string | null
-  /** The results a page of a search or a query asks for; a hundred when the account's options name no size. */
+  /** The results a page of a search or a query asks for, and the most ids a page of a listing names; a hundred unless the options say. */
   pageSize?: number
 }
 

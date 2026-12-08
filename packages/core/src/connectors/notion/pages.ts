@@ -19,8 +19,8 @@ type Via = SourceEvent["via"]
 const CHILD_WITHOUT_ID = "child_without_id"
 const ITEM_UNREAD = "item_unread"
 const SCHEMA_DRIFT = "schema_drift"
-// The form of Notion's Markdown whose tags the reader knows: the default of the version every request names, asked by name.
-const MARKDOWN_VERSION = "markdown_version=v2"
+/** The form of Notion's Markdown whose tags the reader knows: the default of the version every request names, asked by name. */
+export const MARKDOWN_VERSION = "markdown_version=v2"
 // A connection that may not read people is answered 403, and someone Notion no longer finds 404: neither is named.
 const NAMELESS: readonly number[] = [403, 404]
 // Notion's API tells nobody who else sees a page, and a personal token sees its owner's private pages too.
