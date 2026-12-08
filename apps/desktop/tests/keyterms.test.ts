@@ -73,10 +73,10 @@ describe("a list of terms as its field shows it", () => {
 
 describe("the terms typed into a field", () => {
   // A list is pasted as often as it is typed: from a page with a no-break space in a name, or from a table with a tab.
-  it("leave out a line of spaces, and make one space of the white space between two words, a tab or a no-break space among it", () => {
-    const typed = termsTyped("Maya\tOkafor\n   \nledger\u00a0 service\n")
+  it("leave out a line of spaces, and make one space of each run of white space in a term, a tab or a no-break space among it", () => {
+    const typed = termsTyped("Maya\tOkafor\n   \nledger\u00a0 service \t api\n")
 
-    expect(typed).toEqual(["Maya Okafor", "ledger service"])
+    expect(typed).toEqual(["Maya Okafor", "ledger service api"])
     expect(SETTINGS["stt.ownTerms"].schema.safeParse(typed).success).toBe(true)
   })
 

@@ -93,6 +93,9 @@ describe("choosing key terms", () => {
       "Theo Brandt"
     ])
     expect(blockedBy("O'Brien", ["OBrien", "O Brien", "obrien-holm"])).toEqual(["Theo Brandt"])
+    // Every space is taken out, not the first alone: one in a term before the blocked name, and both of a name of three words.
+    expect(blockedBy("Ledger Service", ["Old Ledger Service", "new ledger-service api"])).toEqual(["Theo Brandt"])
+    expect(blockedBy("Mary Ann Holm", ["MaryAnnHolm"])).toEqual(["Theo Brandt"])
   })
 
   test("takes no term that holds the letters of a blocked one of four or more in a row, also where that is another name", () => {
