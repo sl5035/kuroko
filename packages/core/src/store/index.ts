@@ -314,6 +314,17 @@ export {
   type NewIdentity,
   type Principal
 } from "./people"
+export {
+  freeBytesAt,
+  fullTextIndexes,
+  hasRoomToRewrite,
+  MERGE_PAGES,
+  MERGE_SPACER_ROWID,
+  MERGE_SPACER_WORD,
+  MERGE_STEPS_AT_MOST,
+  mergeFullTextIndexes,
+  rewriteDatabase
+} from "./rewrite"
 export { readSetting, readSettings, writeSetting, writeSettings } from "./settings"
 export {
   clearUnavailableRuns,
