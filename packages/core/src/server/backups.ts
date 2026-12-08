@@ -47,7 +47,10 @@ export interface BackupStanding {
   owed: boolean
   /** Whether the latest rewrite or copy failed; the older backups were kept. */
   failed: boolean
-  /** None named; Kuroko's folder there holding the data folder's newest backup; reachable without it yet; or out of reach. */
+  /**
+   * None named; or as the last look into it found: Kuroko's folder there holding the data folder's newest backup, reachable without
+   * it yet (as a folder no look has reached yet is taken to be), or out of reach.
+   */
   secondFolder: "none" | "current" | "behind" | "unreachable"
 }
 
@@ -112,6 +115,8 @@ export function createBackups({ db, paths, clock, logger, timeMachine, secondFol
   let outOfReachSaid: OutOfReach | undefined
   // Said once: a Time Machine that refused Kuroko's folder once refuses it again.
   let secondNotExcludedSaid = false
+  // How the second folder stood at the end of the last look into it, which health reports without reading any of it.
+  let found: { named: string; standing: Exclude<BackupStanding["secondFolder"], "none"> } | undefined
 
   /** Gives the loop its turn, and says whether the look goes on: not once live work began or the backups are stopping. */
   const between = async (): Promise<boolean> => {
@@ -273,10 +278,21 @@ export function createBackups({ db, paths, clock, logger, timeMachine, secondFol
   }
 
   /**
-   * Brings Kuroko's folder inside the second folder into step with the backups folder: what was pruned here goes there too, then
-   * the newest backup is copied there unless an erasure is owed. False when that copy was given up, which is logged.
+   * Brings Kuroko's folder inside the second folder into step with the backups folder, as `bringIntoStep` does, and keeps how it
+   * stands then for health. False when the copy there was given up, which is logged.
    */
   async function intoSecondFolder(): Promise<boolean> {
+    const done = await bringIntoStep()
+    const named = secondFolder()
+    found = named === null ? undefined : { named, standing: secondFolderStanding(named) }
+    return done
+  }
+
+  /**
+   * Prunes there what was pruned here, then copies the newest backup there unless an erasure is owed. False when that copy was
+   * given up, which is logged.
+   */
+  async function bringIntoStep(): Promise<boolean> {
     const named = secondFolder()
     if (named === null) {
       outOfReachSaid = undefined
@@ -335,14 +351,19 @@ export function createBackups({ db, paths, clock, logger, timeMachine, secondFol
     outOfReachSaid = outOfReach
   }
 
-  /** How the second folder stands, worked out now: by its rules, and a copy into it that failed counts until one passes. */
-  function secondFolderStanding(): BackupStanding["secondFolder"] {
-    const named = secondFolder()
-    if (named === null) return "none"
+  /** How a folder named stands, worked out now: by its rules, and a copy into it that failed counts until one passes. */
+  function secondFolderStanding(named: string): Exclude<BackupStanding["secondFolder"], "none"> {
     if (named === failedInto || outOfReachOf(named, paths.home) !== undefined) return "unreachable"
     const newest = newestBackup(paths.backupsDir, clock.now())
     const held = newest !== undefined && fs.existsSync(path.join(named, SECOND_FOLDER_NAME, path.basename(newest.file)))
     return held ? "current" : "behind"
+  }
+
+  /** How the second folder stands for health, which reads no file of it: a share that stopped answering would hold the loop. */
+  function secondFolderFound(): BackupStanding["secondFolder"] {
+    const named = secondFolder()
+    if (named === null) return "none"
+    return found?.named === named ? found.standing : "behind"
   }
 
   /** Counts the rewrite or the copy as failed: the older backups stay, and the next try comes RETRY_AFTER_FAILURE_MS later. */
@@ -387,7 +408,7 @@ export function createBackups({ db, paths, clock, logger, timeMachine, secondFol
         newestAt: newestBackup(paths.backupsDir, clock.now())?.takenAt ?? null,
         owed: (readBackupState(db)?.owedSince ?? null) !== null,
         failed,
-        secondFolder: secondFolderStanding()
+        secondFolder: secondFolderFound()
       }
     }
   }

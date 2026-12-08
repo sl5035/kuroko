@@ -909,6 +909,33 @@ describe("createBackups with a second folder", () => {
     expect(bench.backups.standing()).toMatchObject({ owed: false, secondFolder: "current" })
   })
 
+  // Health is asked every few seconds, and a share that stopped answering would hold the core's loop for as long as it waits.
+  test("says how the second folder stands as the last look into it found, and reads none of it to say so", async () => {
+    const named = namedFolder()
+    const setting: { named: string | null } = { named }
+    const bench = backingUp(openBench(), undefined, undefined, () => setting.named)
+    startOverdue(bench)
+    expect(bench.backups.standing().secondFolder).toBe("behind")
+    await after(bench, 60_000)
+    expect(bench.backups.standing().secondFolder).toBe("current")
+
+    fs.renameSync(named, `${named} away`)
+    expect(bench.backups.standing().secondFolder).toBe("current")
+    await after(bench, 300_000)
+    expect(bench.backups.standing().secondFolder).toBe("unreachable")
+    fs.renameSync(`${named} away`, named)
+    expect(bench.backups.standing().secondFolder).toBe("unreachable")
+    setting.named = namedFolder()
+    expect(bench.backups.standing().secondFolder).toBe("behind")
+    setting.named = null
+    expect(bench.backups.standing().secondFolder).toBe("none")
+    setting.named = named
+    expect(bench.backups.standing().secondFolder).toBe("unreachable")
+    await after(bench, 300_000)
+
+    expect(bench.backups.standing().secondFolder).toBe("current")
+  })
+
   test("copies there the newest backup named no later than the clock, and none named later", async () => {
     const named = namedFolder()
     const bench = backingUp(openBench(), undefined, undefined, () => named)
@@ -1023,9 +1050,11 @@ describe("createBackups with a second folder", () => {
     expect(fs.readdirSync(path.dirname(named))).toEqual([])
     expect(fieldsOf(bench, "second_folder_unreachable")).toEqual([{ reason: "missing" }])
     fs.mkdirSync(named)
-    expect(bench.backups.standing().secondFolder).toBe("behind")
+    // Health says what the last look found until a look reaches the folder: a busy core's look does not.
+    expect(bench.backups.standing().secondFolder).toBe("unreachable")
     live.idle = false
     await after(bench, 300_000)
+    expect(bench.backups.standing().secondFolder).toBe("unreachable")
     expect(fs.readdirSync(named)).toEqual([])
     expect(bench.timeMachine.calls).toHaveLength(1)
     live.idle = true
@@ -1066,7 +1095,8 @@ describe("createBackups with a second folder", () => {
 
     await after(bench, 240_000)
     expect(fs.readdirSync(named)).toEqual([])
-    expect(bench.backups.standing()).toMatchObject({ owed: true, secondFolder: "behind" })
+    // A look while an erasure is owed does not look into the folder, so health still says what the last one found there.
+    expect(bench.backups.standing()).toMatchObject({ owed: true, secondFolder: "unreachable" })
     await after(bench, 59_999)
     expect(fs.readdirSync(named)).toEqual([])
     await after(bench, 1)
