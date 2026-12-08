@@ -534,7 +534,7 @@ test("the Key terms section starts switched off, and what is switched and saved 
   await expect(settings.getByText("Saved", { exact: true })).toBeVisible()
   // Not to be switched on while a list cannot be saved: what is typed into Never send would not go with the switch.
   const neverSend = settings.getByRole("textbox", { name: "Never send" })
-  const tooShort = "“Q” is too short to save: a term has at least 2 characters."
+  const tooShort = "“Q” is too short to save: a term has at least 2 characters. Lengthen it or take it out."
   await neverSend.fill("Q")
   await expect(settings.getByRole("alert")).toHaveText(tooShort)
   await expect(toggle).toBeDisabled()

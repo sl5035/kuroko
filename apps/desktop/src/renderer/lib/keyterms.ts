@@ -27,13 +27,15 @@ export function termsProblemInWords(terms: readonly string[]): string | null {
   if (over === 1) return t("This list is 1 term too long to save: it holds 100 at the most. Take one out.")
   if (over > 1) return t("This list is {over} terms too long to save: it holds 100 at the most. Shorten it.", { over: counted(over) })
   const short = terms.find((term) => term.length < SHORTEST_TERM)
-  if (short !== undefined) return t("“{term}” is too short to save: a term has at least 2 characters.", { term: short })
+  if (short !== undefined) {
+    return t("“{term}” is too short to save: a term has at least 2 characters. Lengthen it or take it out.", { term: short })
+  }
   const long = terms.find((term) => term.length > LONGEST_TERM)
   if (long !== undefined) {
-    return t("“{start}…” is too long to save: a term has at most 50 characters.", { start: long.slice(0, 20) })
+    return t("“{start}…” is too long to save: a term has at most 50 characters. Shorten it.", { start: long.slice(0, 20) })
   }
   const wordy = terms.find((term) => term.split(" ").length > MOST_WORDS)
-  if (wordy !== undefined) return t("“{term}” is too many words to save: a term has at most six.", { term: wordy })
+  if (wordy !== undefined) return t("“{term}” has too many words to save: a term has at most six. Shorten it.", { term: wordy })
   return null
 }
 

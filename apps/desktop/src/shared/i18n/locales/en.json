@@ -424,7 +424,7 @@
  "{role} has a provider and no model. Type the model's name, or choose Default.",
  "{source} · {day}",
  "{stream}: {missing} of the {of} items Kuroko holds were not among those the source lists now, so nothing was changed.",
- "“{start}…” is too long to save: a term has at most 50 characters.",
- "“{term}” is too many words to save: a term has at most six.",
- "“{term}” is too short to save: a term has at least 2 characters."
+ "“{start}…” is too long to save: a term has at most 50 characters. Shorten it.",
+ "“{term}” has too many words to save: a term has at most six. Shorten it.",
+ "“{term}” is too short to save: a term has at least 2 characters. Lengthen it or take it out."
 ]

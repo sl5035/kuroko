@@ -50,11 +50,15 @@ describe("why a list of terms cannot be saved", () => {
   })
 
   it("names the term that is too short, too long or of too many words, and not one before it that fits", () => {
-    expect(termsProblemInWords(["Maya Okafor", "Q"])).toBe("“Q” is too short to save: a term has at least 2 characters.")
-    expect(termsProblemInWords(["Maya Okafor", `Tallybrook${"k".repeat(41)}`])).toBe(
-      "“Tallybrookkkkkkkkkkk…” is too long to save: a term has at most 50 characters."
+    expect(termsProblemInWords(["Maya Okafor", "Q"])).toBe(
+      "“Q” is too short to save: a term has at least 2 characters. Lengthen it or take it out."
     )
-    expect(termsProblemInWords(["Maya Okafor", words(7)])).toBe(`“${words(7)}” is too many words to save: a term has at most six.`)
+    expect(termsProblemInWords(["Maya Okafor", `Tallybrook${"k".repeat(41)}`])).toBe(
+      "“Tallybrookkkkkkkkkkk…” is too long to save: a term has at most 50 characters. Shorten it."
+    )
+    expect(termsProblemInWords(["Maya Okafor", words(7)])).toBe(
+      `“${words(7)}” has too many words to save: a term has at most six. Shorten it.`
+    )
   })
 })
 
