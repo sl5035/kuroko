@@ -186,7 +186,11 @@ function standIns(): StandIns {
 async function paced(running: Promise<number>, { clock, log }: Pick<StandIns, "clock" | "log">, pace: Pace = {}): Promise<number> {
   const { stops = [], watch = () => {} } = pace
   const state = { over: false, started: false }
-  const exit = running.finally(() => (state.over = true))
+  // Followed with both handlers, so that a run that fails is not left unhandled while the clock moves: the caller gets it whole.
+  void running.then(
+    () => (state.over = true),
+    () => (state.over = true)
+  )
   while (!state.over) {
     for (let turn = 0; turn < 20; turn++) await clock.turn()
     if (state.started) {
@@ -197,7 +201,7 @@ async function paced(running: Promise<number>, { clock, log }: Pick<StandIns, "c
     // Looked at after the move, so that the session's start has reached the command too before the clock first moves.
     state.started ||= log.records.some(({ scope, event }) => scope === "live" && event === "started")
   }
-  return exit
+  return running
 }
 
 type Folders = Pick<MeetingSeams, "recordingDir" | "resultDir">
@@ -337,6 +341,30 @@ describe("recordMeeting", () => {
     const ended = logged(watched.log, "answer", "timing").filter(({ answerId }) => answerId === opened.answerId)
     expect(coded.map(({ chip }) => chip)).toEqual(["opened", "not_confirmed"])
     expect(ended.map(({ trigger, outcome }) => ({ trigger, outcome }))).toEqual([{ trigger: "suggested", outcome: "cited" }])
+  })
+
+  test("throws what refused to open a chip once the meeting has played and settled, not before, and keeps nothing", async () => {
+    const { openai, seams, ...watched } = standIns()
+    // A core's fault as the chip is opened, after its answer was shown: the line that records it opened cannot be written.
+    const opened = ({ scope, event, fields }: LogRecord): boolean => scope === "live" && event === "suggestion" && fields.chip === "opened"
+    watched.log.failNext(opened, new Error("the log could not be written"))
+    const { host, stdout, stderr } = fakeHost({ OPENAI_API_KEY: MADE_UP_KEY })
+    const running = recordMeeting(host, seams)
+    const state = { over: false }
+    void running.catch(() => {
+      state.over = true
+    })
+    const overAt = new Map<number, boolean>()
+
+    const run = paced(running, watched, { stops: [20_099], watch: (at) => void overAt.set(at, state.over) })
+    await expect(run).rejects.toThrow("suggestion.open failed inside the core")
+
+    expect(logged(watched.log, "rpc", "handler_failed").map(({ method }) => method)).toEqual(["suggestion.open"])
+    // The meeting was played to its end after the refusal, and the refusal thrown only once the 10,000 ms after it had passed.
+    expect(openai.requests.map(heardIn).filter((heard) => heard !== undefined)).toEqual([OWNER, LUNCH, ACCOUNT_MANAGER])
+    expect(overAt.get(20_099)).toBe(false)
+    expect(keptNothing(seams)).toBe(true)
+    expect({ stdout: stdout(), stderr: stderr() }).toEqual({ stdout: "", stderr: "" })
   })
 
   test("sends each event when the clock has reached its time, and finishes the meeting 10,000 ms after the last: not at 9,999", async () => {

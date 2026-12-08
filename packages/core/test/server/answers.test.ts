@@ -984,6 +984,25 @@ describe("createAnswers, for an answer prepared before anyone asked", () => {
     for (const log of logs) log.assertNoContent(ITEM_WORDS)
   })
 
+  test("lets go of what it kept of a prepared answer it refused: nothing of it is told after, even once the store holds its lines again", async () => {
+    const { bench, answers, llm, published } = await preparing()
+    llm.reply(ownerReply)
+    const { answerId, observed } = prepared(answers)
+    await observed.end(answerId)
+    const stored = bench.db.get<{ text: string | null; lines: string | null }>(
+      "SELECT text, lines_json AS lines FROM answer WHERE id = ?",
+      answerId
+    )
+
+    deleteAccountRows(bench.db, ACCOUNT, "answer_object", { rows: 50 })
+    const refused = answers.reveal(answerId)
+    // Written back by the test alone, as no path of the core does: only what the core still kept in memory could then tell it.
+    bench.db.run("UPDATE answer SET text = ?, lines_json = ? WHERE id = ?", stored?.text ?? null, stored?.lines ?? null, answerId)
+
+    expect(stored?.lines).not.toBeNull()
+    expect({ refused, later: answers.reveal(answerId), published }).toEqual({ refused: false, later: false, published: [] })
+  })
+
   test("shows nothing of a prepared answer that ended, and lets it go, once the user removed the account it copied from: before any step of the removal reaches its lines", async () => {
     const { bench, answers, llm, published, logs } = await preparing()
     llm.reply(ownerReply)
