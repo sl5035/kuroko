@@ -56,8 +56,8 @@ export async function nextRows(scope: Scope, dataSourceId: string, read: RowsRea
   return { ...page, read: { next: null, from: newest.at, newest } }
 }
 
-/** A failure for each result that does not fit, named as its row's document would be; a result that tells no id names none. */
-function failuresOf(misfits: readonly Misfit[]): ItemFailure[] {
+/** A failure for each result that does not fit, named as its page's document would be; a result that tells no id names none. */
+export function failuresOf(misfits: readonly Misfit[]): ItemFailure[] {
   return misfits.flatMap(({ item }) => {
     const told = labelSchema.safeParse(item)
     const id = told.success ? notionId(told.data.id) : null

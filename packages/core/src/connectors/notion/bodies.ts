@@ -1,6 +1,19 @@
 // What each POST asks Notion, in one place for the connector and for the script that writes its recorded file: the file
 // answers a POST by the exact text of its body, so each body is built here alone, its members always in one order.
 
+/** A search for pages, the newest edit first. */
+export function searchBody(options: { pageSize: number; startCursor: string | null }): Record<string, unknown> {
+  const { pageSize, startCursor } = options
+  return {
+    // Search shows the data sources of databases beside pages unless it is asked for one kind.
+    filter: { property: "object", value: "page" },
+    // Search takes no time to start from: a poll reads the newest edits first and stops once it reaches those it has read.
+    sort: { timestamp: "last_edited_time", direction: "descending" },
+    page_size: pageSize,
+    ...(startCursor === null ? {} : { start_cursor: startCursor })
+  }
+}
+
 /** A query of a data source's rows by creation time, oldest first, archived rows too; from `from` on where it is held. */
 export function rowsBody(options: { pageSize: number; startCursor: string | null; from: string | null }): Record<string, unknown> {
   const { pageSize, startCursor, from } = options

@@ -14,7 +14,7 @@ import { pageAbove, type Scope } from "./scope"
 export const REQUESTS_PER_BATCH = 20
 /** The pause a batch that is not its read's last asks for, in milliseconds for each of its requests: two requests a second. */
 export const PACE_MS = 500
-/** The rows a page of a query asks for, unless the account's options name fewer. */
+/** The results a page of a search or a query asks for, unless the account's options name fewer. */
 export const PAGE_SIZE = 100
 
 const SCOPE_UNREAD = "scope_unread"
@@ -51,7 +51,7 @@ export interface StreamSeams {
   clock: Clock
   /** A page last edited before this is read for what lies under it and stored as nothing; null stores everything. */
   since: string | null
-  /** The rows a page of a query asks for; a hundred when the account's options name no size. */
+  /** The results a page of a search or a query asks for; a hundred when the account's options name no size. */
   pageSize?: number
 }
 
@@ -256,7 +256,7 @@ export async function* firstRead(
 }
 
 /** Whether a call has a page it may read now, or a database whose rows are still to be named. */
-function readLeft(call: StreamCall): boolean {
+export function readLeft(call: StreamCall): boolean {
   return todoLeft(call) || rowsLeft(call)
 }
 
@@ -276,7 +276,7 @@ function emptyBatch(client: NotionClient): Filling {
 }
 
 /** The page a reply shows; undefined for one that does not fit, or that is of another page than the one asked for. */
-function pageOf(reply: Reply, id: string): NotionPage | undefined {
+export function pageOf(reply: Reply, id: string): NotionPage | undefined {
   try {
     const page = readBody(reply, pageSchema)
     // Stored, a reply of another page would pass for an answer about the one asked for.
@@ -289,6 +289,6 @@ function pageOf(reply: Reply, id: string): NotionPage | undefined {
 }
 
 /** Keeps a page that could not be read as a failure of the batch, named as its document would be. */
-function failPage(call: StreamCall, id: string, reason: string): void {
+export function failPage(call: StreamCall, id: string, reason: string): void {
   call.batch.failures.push({ source: SOURCE, kind: "document", objectId: pageObjectId(id), reason })
 }

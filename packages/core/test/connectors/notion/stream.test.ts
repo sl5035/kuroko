@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { PAYLOAD_SCHEMAS, type Batch, type Cursor } from "../../../src/connectors/contract"
+import type { Batch, Cursor } from "../../../src/connectors/contract"
 import { readOf } from "../../../src/connectors/notion/client"
 import { SCOPE_DEPTH } from "../../../src/connectors/notion/scope"
 import { pageSchema } from "../../../src/connectors/notion/schemas"
@@ -21,10 +21,13 @@ import {
   blockAt,
   blockReply,
   clientOf,
+  cursorOf,
   dashed,
   databaseTag,
   dataSourceReply,
+  documents,
   failureOf,
+  firstBatches,
   get,
   HANDBOOK,
   json,
@@ -36,9 +39,11 @@ import {
   notFound,
   notFoundReply,
   NOW,
+  objects,
   ON_CALL,
   pageAt,
   pageReply,
+  PEOPLE,
   personReply,
   platformOn,
   PRIYA,
@@ -51,6 +56,8 @@ import {
   ROW,
   ROW_PROPERTIES,
   rowReply,
+  subpage,
+  textOf,
   TOGGLE,
   TOMAS,
   turns,
@@ -104,18 +111,8 @@ const END = new Date(NOW).toISOString()
 const SINCE = "2026-10-10T09:30:00.000Z"
 /** The cursor of a stream nothing was read of yet. */
 const START = readStreamCursor(null, HANDBOOK)
-/** Who each made-up page names, as Notion answers for them: Maya made it and Priya last edited it. */
-const PEOPLE: RecordedExchange[] = [
-  get(`/v1/users/${MAYA}`, json(200, personReply(MAYA, "Maya Okafor", "maya.okafor@example.test"))),
-  get(`/v1/users/${PRIYA}`, json(200, personReply(PRIYA, "Priya Raman", "priya.raman@example.test")))
-]
 /** Where the rows of the bugs' database lie. */
 const UNDER_BUGS = { type: "data_source_id", data_source_id: dashed(BUGS_ROWS), database_id: dashed(BUGS) }
-
-/** A `<page>` tag as Notion writes it: the title on a line of its own, and the page's link ending in its id. */
-function subpage(id: string, title: string): string {
-  return `<page url="https://app.notion.com/p/${[...title.split(" "), id].join("-")}">\n${title}\n</page>`
-}
 
 /** Notion's answers for a made-up page and for its Markdown, which shows `children` after a line of its own text. */
 function written(id: string, title: string, parent: Record<string, unknown>, ...children: Array<[string, string]>): RecordedExchange[] {
@@ -163,16 +160,6 @@ async function ended(seams: StreamSeams): Promise<{ batches: Batch[]; failure: u
   return { batches, failure: wordOf(failure) }
 }
 
-/** The first `count` batches of a read, which is then left: a sync that stops after them. */
-async function firstBatches(batches: AsyncIterable<Batch>, count: number): Promise<Batch[]> {
-  const taken: Batch[] = []
-  for await (const batch of batches) {
-    taken.push(batch)
-    if (taken.length === count) break
-  }
-  return taken
-}
-
 /** The batches of a read and how many requests had been made by the time each came. */
 async function paced(platform: TestPlatform, seams: StreamSeams): Promise<{ batches: Batch[]; askedByThen: number[] }> {
   const batches: Batch[] = []
@@ -184,30 +171,9 @@ async function paced(platform: TestPlatform, seams: StreamSeams): Promise<{ batc
   return { batches, askedByThen }
 }
 
-/** The cursor a batch was yielded with, read back as the stream's. */
-function cursorOf(batch: Batch | undefined): StreamCursor {
-  return streamCursorSchema.parse(batch?.cursor)
-}
-
-/** The objects the events of a read are of, in the order yielded. */
-function objects(batches: readonly Batch[]): string[] {
-  return batches.flatMap(({ events }) => events.map(({ objectId }) => objectId))
-}
-
-/** The pages a read stored, in the order stored. */
-function documents(batches: readonly Batch[]): string[] {
-  return batches.flatMap(({ events }) => events.filter(({ kind }) => kind === "document").map(({ objectId }) => objectId))
-}
-
 /** What a read stores of a made-up page, in order: the people its version names, then the page. */
 function storedAs(id: string): string[] {
   return [`notion:user:${MAYA}`, `notion:user:${PRIYA}`, `page:${id}`]
-}
-
-/** The text a read stored of a page; undefined where it stored none. */
-function textOf(batches: readonly Batch[], id: string): string | undefined {
-  const event = batches.flatMap(({ events }) => events).find(({ objectId, op }) => objectId === `page:${id}` && op === "upsert")
-  return event === undefined ? undefined : PAYLOAD_SCHEMAS.document.parse(event.payload).text
 }
 
 /** The handbook's Markdown: a line of its own text, then each of `shown` in the order given. */

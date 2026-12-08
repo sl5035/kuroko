@@ -1,5 +1,6 @@
+import { PAYLOAD_SCHEMAS, type Batch } from "../../../src/connectors/contract"
 import { ConnectorError, SchemaDriftError } from "../../../src/connectors/errors"
-import { rowsBody } from "../../../src/connectors/notion/bodies"
+import { rowsBody, searchBody } from "../../../src/connectors/notion/bodies"
 import {
   createNotionClient,
   NOTION_HOSTS,
@@ -8,7 +9,7 @@ import {
   type NotionClientOptions
 } from "../../../src/connectors/notion/client"
 import type { Scope } from "../../../src/connectors/notion/scope"
-import { PAGE_SIZE } from "../../../src/connectors/notion/stream"
+import { PAGE_SIZE, streamCursorSchema, type StreamCursor } from "../../../src/connectors/notion/stream"
 import { allowSource } from "../../../src/connectors/registry"
 import { createAllowList } from "../../../src/platform/http"
 import { createTestPlatform, FakeClock, type RecordedExchange, type RecordedResponse, type TestPlatform } from "../../../src/testing/index"
@@ -159,6 +160,11 @@ export function markdownReply(id: string, markdown: string): Record<string, unkn
   return { object: "page_markdown", id: dashed(id), markdown, truncated: false, unknown_block_ids: [] }
 }
 
+/** A `<page>` tag as Notion writes it: the title on a line of its own, and the page's link ending in its id. */
+export function subpage(id: string, title: string): string {
+  return `<page url="https://app.notion.com/p/${[...title.split(" "), id].join("-")}">\n${title}\n</page>`
+}
+
 /** An inline database as a page's Markdown shows it: its title on a line of its own, its data source's address dashed. */
 export function databaseTag(database: string, dataSource: string, title: string): string {
   const address = `collection://${dashed(dataSource)}`
@@ -238,6 +244,12 @@ export function post(path: string, response: RecordedResponse): RecordedExchange
   return { request: { method: "POST", url: `${API}${path}` }, response }
 }
 
+/** Who each made-up page names, as Notion answers for them: Maya made it and Priya last edited it. */
+export const PEOPLE: RecordedExchange[] = [
+  get(`/v1/users/${MAYA}`, json(200, personReply(MAYA, "Maya Okafor", "maya.okafor@example.test"))),
+  get(`/v1/users/${PRIYA}`, json(200, personReply(PRIYA, "Priya Raman", "priya.raman@example.test")))
+]
+
 /** A page as Notion answers for it by its id. */
 export function pageAt(id: string, title: string, parent: Record<string, unknown>): RecordedExchange {
   return get(`/v1/pages/${id}`, json(200, pageReply(id, title, parent)))
@@ -279,6 +291,18 @@ export function queryAt(
 ): RecordedExchange {
   const body = JSON.stringify(rowsBody({ pageSize, startCursor, from }))
   return { request: { method: "POST", url: `${API}${queryPath(dataSource)}`, body }, response }
+}
+
+/**
+ * A page of a search for pages by their last edit, newest first, asked a hundred results a page from its start unless `asked`
+ * says otherwise, and the reply played back for it: the request's body must be the one the connector builds for that page.
+ */
+export function searchAt(
+  response: RecordedResponse,
+  { pageSize = PAGE_SIZE, startCursor = null }: { pageSize?: number; startCursor?: string | null } = {}
+): RecordedExchange {
+  const body = JSON.stringify(searchBody({ pageSize, startCursor }))
+  return { request: { method: "POST", url: `${API}/v1/search`, body }, response }
 }
 
 /** What Notion answers for something deleted, or closed to the token: it does not tell which. */
@@ -329,6 +353,37 @@ export function failureOf(promise: Promise<unknown>): Promise<unknown> {
 export function wordOf(failure: unknown): unknown {
   if (failure instanceof SchemaDriftError) return `${failure.code} at ${failure.path}`
   return failure instanceof ConnectorError ? failure.code : failure
+}
+
+/** The first `count` batches of a read, which is then left: a sync that stops after them. */
+export async function firstBatches(batches: AsyncIterable<Batch>, count: number): Promise<Batch[]> {
+  const taken: Batch[] = []
+  for await (const batch of batches) {
+    taken.push(batch)
+    if (taken.length === count) break
+  }
+  return taken
+}
+
+/** The cursor a batch was yielded with, read back as the stream's. */
+export function cursorOf(batch: Batch | undefined): StreamCursor {
+  return streamCursorSchema.parse(batch?.cursor)
+}
+
+/** The objects the events of a read are of, in the order yielded. */
+export function objects(batches: readonly Batch[]): string[] {
+  return batches.flatMap(({ events }) => events.map(({ objectId }) => objectId))
+}
+
+/** The pages a read stored, in the order stored. */
+export function documents(batches: readonly Batch[]): string[] {
+  return batches.flatMap(({ events }) => events.filter(({ kind }) => kind === "document").map(({ objectId }) => objectId))
+}
+
+/** The text a read stored of a page; undefined where it stored none. */
+export function textOf(batches: readonly Batch[], id: string): string | undefined {
+  const event = batches.flatMap(({ events }) => events).find(({ objectId, op }) => objectId === `page:${id}` && op === "upsert")
+  return event === undefined ? undefined : PAYLOAD_SCHEMAS.document.parse(event.payload).text
 }
 
 /** Gives the code under test its turns with no time passing: it runs on until it waits for a reply or for the clock. */
