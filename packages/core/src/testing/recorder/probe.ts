@@ -4,7 +4,7 @@ import { failureCode, isoTime } from "../../ingest/encoding"
 import type { RecordedExchange } from "../recordedHttp"
 import { recordedSourceFileSchema, recordedSourcePath } from "../recordedSource"
 import { type AskedSource, openSession, type RecorderSeams } from "./session"
-import { operationOf, readShape, type RecordedShape, shapeDifferences, shapeOf } from "./shape"
+import { operationOf, parsed, readShape, type RecordedShape, shapeDifferences, shapeOf } from "./shape"
 import type { Tape } from "./tape"
 import { RECORDED } from "./write"
 
@@ -192,7 +192,7 @@ function knownShape(source: string, root: string | undefined): { name: string; s
   if (recorded !== undefined) return { name: `${source}/${RECORDED}`, shape: recorded }
   const file = recordedSourcePath(source, WRITTEN, root)
   // A file that cannot be read as a recorded source's is none: a text that is no JSON is undefined, which fits no format.
-  const written = fs.existsSync(file) ? recordedSourceFileSchema.safeParse(jsonOf(fs.readFileSync(file, "utf8"))).data : undefined
+  const written = fs.existsSync(file) ? recordedSourceFileSchema.safeParse(parsed(fs.readFileSync(file, "utf8"))).data : undefined
   return written === undefined ? undefined : { name: `${source}/${WRITTEN}`, shape: shapeOf(written) }
 }
 
@@ -209,14 +209,4 @@ function shapeLines(known: { name: string; shape: RecordedShape } | undefined, s
     ...retyped.map((where) => `  another type: ${where}`),
     ...added.map((where) => `  new: ${where}`)
   ]
-}
-
-/** A text as the JSON it is, or undefined for a text that is none. */
-function jsonOf(text: string): unknown {
-  try {
-    return JSON.parse(text)
-  } catch {
-    // The parser's message quotes the text, which here is what a source said: it is dropped.
-    return undefined
-  }
 }

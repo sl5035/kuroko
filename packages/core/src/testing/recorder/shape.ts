@@ -127,7 +127,7 @@ function jsonOf({ body, json }: { body?: string; json?: unknown }): unknown {
 }
 
 /** A text as the JSON it is, or undefined for a text that is none. */
-function parsed(text: string): unknown {
+export function parsed(text: string): unknown {
   try {
     return JSON.parse(text)
   } catch {

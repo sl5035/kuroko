@@ -10,6 +10,7 @@ import type { TestPlatform } from "../testPlatform"
 import { type AskedLists, feedLists, liveByStream, newestOf, readWhole, refOf, type Seen, titleOf, versionOf } from "./lists"
 import type { Replacement } from "./normalize"
 import { type AskedSource, openSession, type RecorderSeams, type Session, type TapeSections } from "./session"
+import { parsed } from "./shape"
 import { RecordingStoppedError, type Tape, type TapeSection } from "./tape"
 import { fileExchange, RECORDED, writeRecording } from "./write"
 
@@ -238,7 +239,7 @@ function madeUpLines(tape: Tape, { planted, replacements }: RecordingRequest, se
 function firstPassOf(source: string, request: RecordingRequest): FirstPass {
   const file = recordedSourcePath(source, RECORDED, request.root)
   // What cannot be read as a first pass's file is none: a text that is no JSON is undefined, which fits no format.
-  const first = fs.existsSync(file) ? firstPassSchema.safeParse(jsonOf(fs.readFileSync(file, "utf8"))).data : undefined
+  const first = fs.existsSync(file) ? firstPassSchema.safeParse(parsed(fs.readFileSync(file, "utf8"))).data : undefined
   if (first === undefined) {
     throw new RecordingStoppedError(`no first pass of ${source} is recorded there: run the command without --after-removals first`)
   }
@@ -357,14 +358,4 @@ export function objectLines(seen: readonly Seen[], lists: Record<string, readonl
     // Written as JSON, so that a line break or a quote among the words leaves the line a line.
     return `  ${facts.join(", ")}: ${JSON.stringify(live === undefined ? "" : titleOf(live.event))}`
   })
-}
-
-/** A text as the JSON it is, or undefined for a text that is none. */
-function jsonOf(text: string): unknown {
-  try {
-    return JSON.parse(text)
-  } catch {
-    // The parser's message quotes the text, which here is what a source said: it is dropped.
-    return undefined
-  }
 }
