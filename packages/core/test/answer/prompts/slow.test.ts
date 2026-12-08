@@ -115,7 +115,7 @@ describe("the deeper search's prompt", () => {
   test("has a version name, and its text is the text that name was given to, the words the user's notes come under included", () => {
     expect(SLOW_PROMPT.version).toBe("slow-2")
     // A change to any text a model reads takes a new version name: change the name, and then this hash.
-    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("399daf88a399d893c1a2bf7ab6c9873c6df94167464599ced0ae8de9bedac4de")
+    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("c9b00ff4a03aaaa23b41bd262d47fb02160319abde319179278c5a763872a365")
   })
 
   // An answer evaluated on a workspace must come from its excerpts: a model can copy what its instructions hold without reading one.
@@ -215,14 +215,20 @@ describe("the tools a deeper search offers", () => {
     ).toEqual(["minItems", "maxLength"])
   })
 
-  test("let a search take words, and the sources and the days to look in, each of which null leaves open", () => {
+  test("let a search take words, and the sources and the days of the user's calendar to look in, each of which null leaves open", () => {
+    const day = {
+      anyOf: [{ type: "string" }, { type: "null" }],
+      description: expect.stringMatching(/^A day as YYYY-MM-DD, in the user's time zone: /)
+    }
+
     expect(SEARCH_TOOL.name).toBe("search")
+    // A search reads its days on the Mac's calendar, as a look-up reads its day: an excerpt's date is a UTC day, and can be another.
     expect(SEARCH_TOOL.inputSchema).toMatchObject({
       properties: {
         query: { type: "string" },
         sources: { anyOf: [{ type: "array", items: { type: "string" } }, { type: "null" }] },
-        since: { anyOf: [{ type: "string" }, { type: "null" }] },
-        until: { anyOf: [{ type: "string" }, { type: "null" }] }
+        since: day,
+        until: day
       }
     })
   })

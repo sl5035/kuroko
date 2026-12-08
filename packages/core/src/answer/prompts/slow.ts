@@ -91,11 +91,11 @@ export const SEARCH_TOOL: LlmTool = {
       },
       since: {
         anyOf: [{ type: "string" }, { type: "null" }],
-        description: "Only excerpts dated on or after this day, as YYYY-MM-DD. Null for no limit."
+        description: "A day as YYYY-MM-DD, in the user's time zone: only excerpts from that day on. Null for no limit."
       },
       until: {
         anyOf: [{ type: "string" }, { type: "null" }],
-        description: "Only excerpts dated on or before this day, as YYYY-MM-DD. Null for no limit."
+        description: "A day as YYYY-MM-DD, in the user's time zone: only excerpts up to the end of that day. Null for no limit."
       }
     },
     required: ["query", "sources", "since", "until"],
