@@ -2,7 +2,7 @@
 
 Kuroko reads a Linear workspace with a personal API key that you make in Linear and hand to Kuroko. It reads, and never writes.
 
-**What was run.** The connector is written from Linear's schema and documentation and is tested against responses written from them. It has **not yet been run against a real workspace.** Nothing in the app connects Linear yet either: the Sources panel is not built and no core may reach Linear's address, so today nothing is read. This page says what connecting takes, and what Kuroko does once that is built.
+**What was run.** The connector is written from Linear's schema and documentation and is tested against responses written from them. It has **not yet been run against a real workspace.**
 
 ## Make a key in Linear
 
@@ -18,8 +18,13 @@ An admin sees the workspace's keys in the same place as that switch, and can rev
 
 ## Give the key to Kuroko
 
-- **In the app:** Settings, Sources, Add, once that panel is built. You then choose which of the teams the key shows are read.
-- **Until then** only the command line makes a Linear account, and for development alone: `sources connect linear` takes the key from the variable `KUROKO_SOURCE_LINEAR_API_KEY` ([command-line.md](../command-line.md)). The key is saved nowhere, its check cannot be made, and nothing is read.
+1. In Kuroko, open Settings and choose **Sources**.
+2. Under **Add a source**, choose **Linear**, give the account a name if you like, paste the key and press **Add**.
+3. Kuroko asks Linear about the key. Once the account's row says who the key acts as, it lists the teams the key shows: tick those Kuroko is to read, choose under **How far back** whether to read the last twelve months or everything, and press **Start reading**.
+
+Kuroko keeps the key on this Mac, sealed in its vault ([using-kuroko.md](../using-kuroko.md#getting-started)). **Remove…** in the account's row removes the account and everything read through it.
+
+For development, the command line connects an account too: `sources connect linear` hands the key from the variable `KUROKO_SOURCE_LINEAR_API_KEY` to the core that serves the data folder, which holds it until it stops and saves it nowhere ([command-line.md](../command-line.md)).
 
 ## What Kuroko reads
 
@@ -52,8 +57,10 @@ Kuroko erases what Linear says is deleted, and Linear says so only of what is in
 - **A comment you delete in Linear is not erased here.** Linear has no trash for a comment and does not say that one was deleted. Where it stops returning the comment, Kuroko hides it within a day, and its text stays in the database until you remove the account. Whether Linear stops returning a deleted comment has not been seen.
 - **The comments on an issue in the trash are hidden, not erased,** and stay so once Linear has removed the issue for good.
 - **What Linear stops showing is hidden, not erased:** an issue moved to a team you did not choose, and an issue Linear removed for good while Kuroko was not reading. Kuroko cannot tell either from an item the key may no longer see.
+- **A team that the key no longer shows, or that Linear refuses to it, is neither erased nor hidden.** Its reads end with an error, and while they do Kuroko looks for nothing in it and takes nothing of it out of search and answers.
+- **What the daily listing finds can take longer.** The listing goes on later while Linear cannot be asked, and is made again a day later when it fails. Where it finds more than 20 items and more than a fifth of a team's issues, comments or projects missing at once, Kuroko changes nothing and the account's row asks you ([using-kuroko.md](../using-kuroko.md#settings)).
 - **The people of the workspace are never removed** while the account stays: someone who leaves is kept as last read, with their name and address.
-- **Removing the account erases everything read through it,** the people included (`sources remove`, [command-line.md](../command-line.md)).
+- **Removing the account erases everything read through it,** the people included: **Remove…** in its row, or `sources remove` ([command-line.md](../command-line.md)).
 
 ---
 
