@@ -28,9 +28,8 @@ export function fullTextIndexes(db: Db): string[] {
 }
 
 /**
- * Rewrites each full-text index whole as one segment, a step at a time, which leaves no page started by a deleted word: a made-up
- * entry written first makes a second segment, since a merge leaves an index of one segment as it is, and goes once the merge ends.
- * Resolves to whether all are merged: false once `between`, asked after each step with more to do, says stop, or `mostSteps` steps ran.
+ * Rewrites each full-text index as one segment, a step at a time, so that no page starts with a deleted word: a made-up entry, deleted
+ * after, gives a lone segment one to merge with. Resolves to whether all are merged, false if `between` or `mostSteps` stopped it first.
  */
 export async function mergeFullTextIndexes(db: Db, between: () => Promise<boolean>, mostSteps = MERGE_STEPS_AT_MOST): Promise<boolean> {
   let steps = 0

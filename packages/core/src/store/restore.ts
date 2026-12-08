@@ -89,9 +89,8 @@ export function swapInBackup(
 }
 
 /**
- * Settles what a restore cut short left, before anything opens the store. A copy not yet swapped in is deleted and whatever
- * was moved away is put back; what a finished restore was deleting goes; a swap that no open has confirmed yet is kept, and
- * the folder of what it replaced is returned for the start to finish or undo.
+ * Settles what a restore cut short left, before anything opens the store: a copy not yet swapped in goes and what was moved is put
+ * back, a finished restore's leftovers go, and a swap no open has confirmed stays: its `replaced-*` folder is returned to finish or undo.
  */
 export function settleRestore(paths: HomePaths, logger: Logger): string | undefined {
   for (const folder of foldersNamed(paths.dbDir, DISCARDED_NAME)) removeDiscarded(folder, logger)
@@ -113,9 +112,8 @@ export function settleRestore(paths: HomePaths, logger: Logger): string | undefi
 }
 
 /**
- * Once the store has opened on what was swapped in: renames the folder of what it replaced to `discarded-<time>`, which makes
- * the swap final, then deletes it, since it holds everything, erased text too. A failed rename throws; a failed deletion is
- * logged and left for the next start.
+ * Once the store has opened on the swap, makes it final by renaming the folder of what it replaced to `discarded-<time>`, then deletes
+ * that, erased text and all: a failed rename throws, and a failed deletion is logged and left for the next start.
  */
 export function finishRestore(replaced: string, logger: Logger): void {
   const discarded = path.join(path.dirname(replaced), `${DISCARDED}${path.basename(replaced).slice(REPLACED.length)}`)
