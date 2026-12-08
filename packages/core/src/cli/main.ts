@@ -118,7 +118,8 @@ const USAGE = `usage: kuroko <command> [options]
   status [--home <dir>] [--json]
       print the health of the core, its background work and its sources
   doctor [--deep] [--home <dir>] [--json]
-      run the core's checks: the database, search by meaning, the clock, the speech-to-text key, each source's credential;
+      run the core's checks: the database, search by meaning, the clock, each model provider's key,
+      the speech-to-text key, each source's credential;
       --deep also has SQLite check every table, which holds the core meanwhile and is not done during a meeting
   diagnostics [--home <dir>]
       print the core's part of a diagnostics export, as JSON: counts, sizes, codes and settings, nothing a source or a meeting said

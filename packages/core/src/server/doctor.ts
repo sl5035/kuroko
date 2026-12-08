@@ -1,11 +1,13 @@
 import fs from "node:fs"
 import { type DoctorCheck, type DoctorCodes, RpcError } from "@kuroko/protocol"
 import type { ConnectorSeams } from "../ingest/accounts"
+import type { ProviderRegistry } from "../models/registry"
 import type { ModelRunner } from "../models/types"
 import { KurokoError } from "../platform/errors"
 import type { Db } from "../store/database"
 import { schemaVersion } from "../store/migrate"
 import { countVectors, findVectorIndex } from "../store/vectors"
+import { modelKeyChecks } from "./doctorModels"
 import { sourceChecks } from "./doctorSources"
 import { speechKeyCheck } from "./doctorSpeech"
 import type { ServiceHandlers } from "./rpc"
@@ -28,6 +30,8 @@ export interface DoctorDependencies extends ConnectorSeams {
   /** Whether the vector extension loaded: without it nothing is searched by meaning. */
   vectorSearch: boolean
   models: Pick<ModelRunner, "embedding">
+  /** What builds each model provider's client with its key, whose list of models tries the key. */
+  providers: Pick<ProviderRegistry, "get">
   /** The speech-to-text provider a meeting would use, whose key is tried there. */
   stt: SttChoice
   /** Where the meeting session stands: while a meeting is in session no table is checked and no key is tried. */
@@ -55,7 +59,7 @@ export function doctorHandlers(dependencies: DoctorDependencies): Pick<ServiceHa
 
   /**
    * Runs the checks that ask a provider or a source side by side until each has ended, by the limit at the latest or once
-   * the caller has gone, and logs each as it ends. The speech-to-text key's comes first, then each account's.
+   * the caller has gone, and logs each as it ends. Each model provider's key comes first, then the speech key's, then each account's.
    */
   async function askedChecks(caller: AbortSignal): Promise<DoctorCheck[]> {
     const startedAt = clock.monotonic()
@@ -63,7 +67,11 @@ export function doctorHandlers(dependencies: DoctorDependencies): Pick<ServiceHa
     const cancelLimit = clock.setTimeout(() => limit.abort(), DOCTOR_LIMIT_MS)
     const signal = AbortSignal.any([caller, limit.signal])
     try {
-      const asked: Promise<DoctorCheck | undefined>[] = [speechKeyCheck(dependencies, signal), ...sourceChecks(dependencies, signal)]
+      const asked: Promise<DoctorCheck | undefined>[] = [
+        ...modelKeyChecks(dependencies, signal),
+        speechKeyCheck(dependencies, signal),
+        ...sourceChecks(dependencies, signal)
+      ]
       // Each is logged as it ends, and keeps its place in the answer whenever that was.
       const checks = await Promise.all(
         asked.map((asking) => asking.then((found) => (found === undefined ? [] : [ended(found, startedAt)])))

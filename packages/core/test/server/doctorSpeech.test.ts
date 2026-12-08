@@ -41,7 +41,7 @@ function failing(code: number, text: string): string {
  */
 function doctorHolding(keys: Record<string, string>, bench: Bench = openBench()) {
   const { stt, sessionService, sockets, secrets } = liveParts({ bench, secrets: keys })
-  const { models } = modelsOver(bench)
+  const { models, registry } = modelsOver(bench)
   const http = new RecordedHttp([], { allowList: createAllowList(), clock: bench.clock, logger: bench.logger })
   const { files, workers } = createTestPlatform()
   const sources = {
@@ -52,7 +52,7 @@ function doctorHolding(keys: Record<string, string>, bench: Bench = openBench())
     workers,
     settings: () => ({ "sources.endpoints": {} })
   }
-  const handlers = doctorHandlers({ ...bench, ...sources, vectorSearch: false, models, stt, sessionService, http })
+  const handlers = doctorHandlers({ ...bench, ...sources, vectorSearch: false, models, stt, sessionService, http, providers: registry })
   const run = async (signal: AbortSignal = NEVER): Promise<DoctorCheck[]> => {
     const call = { connectionId: "connection-1", signal, afterResponse: () => {}, publish: () => {} }
     return (await handlers["doctor.run"]({}, call)).checks

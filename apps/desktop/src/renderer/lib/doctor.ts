@@ -11,6 +11,8 @@ type Fields = DoctorCheck["fields"]
 /** A code's sentence, made of the check's fields and the name of what it checked; null when the fields lack what it names. */
 type Words = (fields: Fields, name: string) => string | null
 
+/** A provider of language models, as the settings name it. */
+type ModelProviderName = NonNullable<Settings["models.embedding"]>["provider"]
 /** A speech-to-text provider, as the setting names it. */
 type SttProviderName = NonNullable<Settings["stt.provider"]>
 
@@ -18,13 +20,27 @@ const MEGABYTE = 1_000_000
 const GIGABYTE = 1_000_000_000
 
 // A line for each provider whose key the core tries, which the compiler asks for: a window takes no list from the protocol's code.
+const MODEL_PROVIDER_WORDS: Record<ModelProviderName, string> = {
+  openai: t("OpenAI"),
+  anthropic: t("Anthropic")
+}
 const SPEECH_PROVIDER_WORDS: Record<SttProviderName, string> = {
   assemblyai: t("AssemblyAI"),
   deepgram: t("Deepgram")
 }
 
+function isModelProviderName(name: string | null): name is ModelProviderName {
+  return name !== null && Object.hasOwn(MODEL_PROVIDER_WORDS, name)
+}
+
 function isSttProviderName(name: string): name is SttProviderName {
   return Object.hasOwn(SPEECH_PROVIDER_WORDS, name)
+}
+
+/** A provider whose key the core tries, in words, or by the core's name for one this window has no words for. */
+function providerInWords(name: string): string {
+  if (isModelProviderName(name)) return MODEL_PROVIDER_WORDS[name]
+  return isSttProviderName(name) ? SPEECH_PROVIDER_WORDS[name] : name
 }
 
 // A check's fields are open in the protocol, so each is read as the type its words need, or not at all.
@@ -102,15 +118,24 @@ const CLOCK_WORDS: Record<DoctorCodes["clock"], Words> = {
 }
 
 const KEY_WORDS: Record<DoctorCodes["key"], Words> = {
-  key_ok: (fields, provider) =>
-    fields.customAddress === true
-      ? t("The address set in place of {provider}'s took the stream: {provider} itself was not asked.", { provider })
-      : t("{provider} took the key.", { provider }),
+  key_ok: (fields, provider) => {
+    if (fields.customAddress !== true) return t("{provider} took the key.", { provider })
+    // A model provider's key is tried by asking for its list of models, a speech-to-text provider's by opening a stream.
+    return isModelProviderName(textIn(fields, "provider"))
+      ? t("The address set in place of {provider}'s listed its models: {provider} itself was not asked.", { provider })
+      : t("The address set in place of {provider}'s took the stream: {provider} itself was not asked.", { provider })
+  },
   key_rejected: (_fields, provider) => t("{provider} refused the key. Save it again under Keys.", { provider }),
   key_restricted: (_fields, provider) => t("{provider} knows the key, which may not do what Kuroko needs.", { provider }),
+  key_not_listed: (_fields, provider) =>
+    t(
+      "{provider} would not list its models for this key. The key may be wrong, or may lack that right, which says nothing of whether it answers.",
+      { provider }
+    ),
   rate_limited: (_fields, provider) => t("{provider} asked Kuroko to wait, so the key could not be checked.", { provider }),
   no_reply: (_fields, provider) => t("The check of the {provider} key did not end within 10 seconds.", { provider }),
   unavailable: (_fields, provider) => t("{provider} could not be reached, or answered with an error of its own.", { provider }),
+  not_configured: (_fields, provider) => t("The address set for {provider} cannot be used.", { provider }),
   // The status is the provider's, or the code it closed the stream with; a refusal that came with neither has none.
   check_failed: (fields, provider) => {
     const status = numberIn(fields, "status")
@@ -236,7 +261,7 @@ function knownCheck(
   const keyed = /^([a-z_]+)\.(.+)$/.exec(id)
   if (keyed === null) return null
   const [, kind, checked] = keyed
-  if (kind === "key") return { label: isSttProviderName(checked) ? SPEECH_PROVIDER_WORDS[checked] : checked, words: KEY_WORDS }
+  if (kind === "key") return { label: providerInWords(checked), words: KEY_WORDS }
   if (kind === "source") return { label: accounts.get(checked) ?? sourceNameIn(fields) ?? id, words: SOURCE_WORDS }
   return null
 }

@@ -111,6 +111,32 @@ describe("what Diagnostics says a check of the core's found", () => {
     })
   })
 
+  it("labels a model provider's key by its name, and says that the address set in its place listed its models", () => {
+    expect(said(found("key.openai", "key_ok", { provider: "openai", customAddress: false, models: 2 }))).toEqual({
+      label: "OpenAI",
+      sentence: "OpenAI took the key."
+    })
+    expect(said(found("key.anthropic", "key_ok", { provider: "anthropic", customAddress: true, models: 2 }))).toEqual({
+      label: "Anthropic",
+      sentence: "The address set in place of Anthropic's listed its models: Anthropic itself was not asked."
+    })
+  })
+
+  // A key that may not list the models can still answer: the words never call it refused, or wrong for certain.
+  it("says of a provider that would not list its models for the key that this says nothing of whether the key answers", () => {
+    expect(said(found("key.openai", "key_not_listed", { provider: "openai", customAddress: false, status: 401 }))).toEqual({
+      label: "OpenAI",
+      sentence:
+        "OpenAI would not list its models for this key. The key may be wrong, or may lack that right, which says nothing of whether it answers."
+    })
+  })
+
+  it("says that the address set for a provider cannot be used", () => {
+    expect(said(found("key.anthropic", "not_configured", { provider: "anthropic", customAddress: true })).sentence).toBe(
+      "The address set for Anthropic cannot be used."
+    )
+  })
+
   it("says with which status the check of a key failed, and only that it failed when the provider gave none", () => {
     expect(said(found("key.deepgram", "check_failed", { provider: "deepgram", customAddress: false, status: 400 })).sentence).toBe(
       "The check of the Deepgram key failed (400)."

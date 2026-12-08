@@ -127,6 +127,7 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
         { id: "store", status: "ok", code: "store_ok", fields: { schemaVersion: 9, databaseBytes: 48_234_496, logBytes: 4_128_272 } },
         { id: "vectors", status: "warn", code: "no_embedding_model", fields: {} },
         { id: "clock", status: "warn", code: "clock_off", fields: { host: "api.github.com", macAheadMs: -95_310 } },
+        { id: "key.openai", status: "warn", code: "key_not_listed", fields: { provider: "openai", customAddress: false, status: 403 } },
         { id: "key.deepgram", status: "fail", code: "key_rejected", fields: { provider: "deepgram", customAddress: false, status: 401 } },
         { id: "source.01JE0ACCT00000000000000001", status: "warn", code: "key_restricted", fields: { source: "github", missing: 2 } }
       ]
@@ -2851,7 +2852,16 @@ describe("the method table", () => {
       readonly vectors: "vectors_ok" | "vectors_off" | "no_embedding_model"
       readonly clock: "clock_ok" | "clock_off" | "clock_wrong" | "no_server_time"
       readonly key:
-        "key_ok" | "key_rejected" | "key_restricted" | "rate_limited" | "no_reply" | "unavailable" | "check_failed" | "meeting_live"
+        | "key_ok"
+        | "key_rejected"
+        | "key_restricted"
+        | "key_not_listed"
+        | "rate_limited"
+        | "no_reply"
+        | "unavailable"
+        | "not_configured"
+        | "check_failed"
+        | "meeting_live"
       readonly source:
         | "source_ok"
         | "key_rejected"

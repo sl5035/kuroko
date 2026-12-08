@@ -24,7 +24,7 @@ const SERVER_DATE = "Tue, 08 Dec 2026 14:00:00 GMT"
 const SERVER_DATE_AT = Date.UTC(2026, 11, 8, 14)
 
 interface DoctorOptions {
-  /** The providers the models hold a made-up key for; none when omitted. */
+  /** The model providers the core holds a made-up key for, which the doctor tries; none when omitted. */
   keys?: readonly ProviderName[]
   /** The store the doctor checks; the bench's own when omitted. */
   db?: Db
@@ -38,9 +38,10 @@ interface DoctorOptions {
  * bench's own is a loaded workspace's), and what the options name.
  */
 function doctorOn(bench: Bench, { keys = [], db = bench.db, http = unreplied(bench) }: DoctorOptions = {}) {
-  const { models } = modelsOver(bench, keys)
   const { stt, sessionService, secrets, sockets } = liveParts({ bench })
   const { files, workers } = createTestPlatform()
+  // One store of keys, as a core has: the doctor finds the models' keys where the speech-to-text provider looks for its own.
+  const { models, registry } = modelsOver(bench, keys, secrets)
   const sources = {
     connectors: CONNECTORS,
     secrets,
@@ -51,7 +52,17 @@ function doctorOn(bench: Bench, { keys = [], db = bench.db, http = unreplied(ben
   }
   return {
     sessionService,
-    handlers: doctorHandlers({ ...bench, ...sources, db, vectorSearch: db.vectorSearch, models, stt, sessionService, http })
+    handlers: doctorHandlers({
+      ...bench,
+      ...sources,
+      db,
+      vectorSearch: db.vectorSearch,
+      models,
+      stt,
+      sessionService,
+      http,
+      providers: registry
+    })
   }
 }
 
@@ -361,28 +372,46 @@ describe("doctor.checkStore", () => {
 })
 
 describe("doctor.run, on the checks that ask a provider or a source", () => {
-  test("runs them side by side and logs each as it ends, then answers with them after the clock, the speech key's first", async () => {
-    // Each check of the tracker's accounts waits a second before it answers.
+  test("runs them side by side and logs each as it ends, then answers them after the clock: model keys, speech key, accounts", async () => {
+    // The check of the tracker's account waits a second, OpenAI's listing a second and a half, and Anthropic's half a second.
     const bench = openTrackerBench(new ScriptedSource({ source: "linear" }).checking({ pauseMs: 1_000 }))
     const { stt, sessionService, sockets } = liveParts({ bench, secrets: { "deepgram.apiKey": STT_KEYS["deepgram.apiKey"] } })
-    const { models } = modelsOver(bench)
-    const handlers = doctorHandlers({ ...bench.seams, vectorSearch: false, models, stt, sessionService })
+    const { models, providers, registry } = modelsOver(bench, ["openai", "anthropic"], bench.seams.secrets)
+    providers.openai.listReply([], [{ pauseMs: 1_500 }])
+    providers.anthropic.listReply([], [{ pauseMs: 500 }])
+    const handlers = doctorHandlers({ ...bench.seams, vectorSearch: false, models, stt, sessionService, providers: registry })
     const checking = Promise.resolve(handlers["doctor.run"]({}, callOn(NEVER)))
     await eventLoopTurn()
-    // Both have asked, and neither has an answer: the stream waits for the test to open it, the account's check for the clock.
-    const atTheStart = { streams: sockets.sockets.length, checks: bench.tracker.calls.length }
-    bench.clock.advance(1_000)
-    await eventLoopTurn()
-    bench.clock.advance(1_000)
+    // Each has asked, and none has an answer: the stream waits for the test to open it, the listings and the account's check for the clock.
+    const atTheStart = {
+      listings: [providers.openai.listings.length, providers.anthropic.listings.length],
+      streams: sockets.sockets.length,
+      checks: bench.tracker.calls.length
+    }
+    // Two seconds, half a second at a time, so that each check ends at its own moment.
+    for (let halves = 0; halves < 4; halves++) {
+      bench.clock.advance(500)
+      await eventLoopTurn()
+    }
     sockets.last().open()
     const { checks } = await checking
 
-    expect(atTheStart).toEqual({ streams: 1, checks: 1 })
-    expect(checks.map(({ id }) => id)).toEqual(["store", "vectors", "clock", "key.deepgram", `source.${TRACKER_ACCOUNT}`])
+    expect(atTheStart).toEqual({ listings: [1, 1], streams: 1, checks: 1 })
+    expect(checks.map(({ id }) => id)).toEqual([
+      "store",
+      "vectors",
+      "clock",
+      "key.openai",
+      "key.anthropic",
+      "key.deepgram",
+      `source.${TRACKER_ACCOUNT}`
+    ])
     expect(bench.logger.records.filter(({ scope }) => scope === "doctor").map(({ fields }) => fields)).toEqual([
       { id: "store", status: "ok", code: "store_ok", ms: 0 },
       { id: "vectors", status: "warn", code: "vectors_off", ms: 0 },
+      { id: "key.anthropic", status: "ok", code: "key_ok", ms: 500 },
       { id: `source.${TRACKER_ACCOUNT}`, status: "ok", code: "source_ok", ms: 1_000 },
+      { id: "key.openai", status: "ok", code: "key_ok", ms: 1_500 },
       { id: "key.deepgram", status: "ok", code: "key_ok", ms: 2_000 },
       { id: "clock", status: "unknown", code: "no_server_time", ms: 0 }
     ])
@@ -401,8 +430,9 @@ describe("doctor.run, in the log", () => {
     expect(bench.logger.records.filter(({ scope }) => scope === "doctor")).toEqual([
       { level: "info", scope: "doctor", event: "checked", fields: { id: "store", status: "ok", code: "store_ok", ms: 0 } },
       { level: "info", scope: "doctor", event: "checked", fields: { id: "vectors", status: "ok", code: "vectors_ok", ms: 0 } },
+      { level: "info", scope: "doctor", event: "checked", fields: { id: "key.openai", status: "ok", code: "key_ok", ms: 0 } },
       { level: "info", scope: "doctor", event: "checked", fields: { id: "clock", status: "unknown", code: "no_server_time", ms: 0 } }
     ])
-    bench.logger.assertNoContent(["heron count", "text-embedding-3-small", "A made-up workspace"])
+    bench.logger.assertNoContent(["heron count", "text-embedding-3-small", "A made-up workspace", "made-up-openai-key"])
   })
 })

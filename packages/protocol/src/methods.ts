@@ -267,7 +267,18 @@ export const DOCTOR_CODES = {
   store: ["store_ok", "store_checked", "store_damaged", "meeting_live"],
   vectors: ["vectors_ok", "vectors_off", "no_embedding_model"],
   clock: ["clock_ok", "clock_off", "clock_wrong", "no_server_time"],
-  key: ["key_ok", "key_rejected", "key_restricted", "rate_limited", "no_reply", "unavailable", "check_failed", "meeting_live"],
+  key: [
+    "key_ok",
+    "key_rejected",
+    "key_restricted",
+    "key_not_listed",
+    "rate_limited",
+    "no_reply",
+    "unavailable",
+    "not_configured",
+    "check_failed",
+    "meeting_live"
+  ],
   source: [
     "source_ok",
     "key_rejected",
