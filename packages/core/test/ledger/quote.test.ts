@@ -88,6 +88,41 @@ describe("locateQuote", () => {
 
     expect(locateQuote(text, "\u91D1\u66DC\u65E5")).toEqual({ found: "once", start: 3, end: 6 })
     expect(locateQuote("\u4F1A\u8B70\u306FENG-101\u3067\u3059", "ENG-101")).toEqual({ found: "once", start: 3, end: 10 })
+    // Each quote begins between two letters of its own script.
+    for (const [script, line, quote, start, end] of [
+      ["Han", "\u91D1\u66DC\u65E5\u4F1A\u8B70", "\u4F1A\u8B70", 3, 5],
+      ["Katakana", "\u30DF\u30FC\u30C6\u30A3\u30F3\u30B0\u30EA\u30EA\u30FC\u30B9", "\u30EA\u30EA\u30FC\u30B9", 6, 10],
+      [
+        "Thai",
+        "\u0E1B\u0E23\u0E30\u0E0A\u0E38\u0E21\u0E27\u0E31\u0E19\u0E28\u0E38\u0E01\u0E23\u0E4C",
+        "\u0E27\u0E31\u0E19\u0E28\u0E38\u0E01\u0E23\u0E4C",
+        6,
+        14
+      ],
+      [
+        "Lao",
+        "\u0E81\u0EAD\u0E87\u0E9B\u0EB0\u0E8A\u0EB8\u0EA1\u0EA7\u0EB1\u0E99\u0EAA\u0EB8\u0E81",
+        "\u0EA7\u0EB1\u0E99\u0EAA\u0EB8\u0E81",
+        8,
+        14
+      ],
+      [
+        "Khmer",
+        "\u1780\u17B6\u179A\u1794\u17D2\u179A\u1787\u17BB\u17C6\u1790\u17D2\u1784\u17C3\u179F\u17BB\u1780\u17D2\u179A",
+        "\u1790\u17D2\u1784\u17C3\u179F\u17BB\u1780\u17D2\u179A",
+        9,
+        18
+      ],
+      [
+        "Myanmar",
+        "\u1021\u1005\u100A\u103A\u1038\u1021\u101D\u1031\u1038\u101E\u1031\u102C\u1000\u103C\u102C\u1014\u1031\u1037",
+        "\u101E\u1031\u102C\u1000\u103C\u102C\u1014\u1031\u1037",
+        9,
+        18
+      ]
+    ] as const) {
+      expect(locateQuote(line, quote), script).toEqual({ found: "once", start, end })
+    }
   })
 
   test("tells a quote that stands twice", () => {
