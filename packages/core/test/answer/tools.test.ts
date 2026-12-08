@@ -19,6 +19,7 @@ import { personRef, type PayloadOf, type SourceEvent } from "../../src/connector
 import type { Retrieval } from "../../src/index/types"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { entityIdOf } from "../../src/ledger/ids"
+import { dayBounds } from "../../src/platform/clock"
 import { ownUnitChunks, readChunk, type ChunkRow } from "../../src/store/chunks"
 import type { ObjectRef } from "../../src/store/events"
 import { FakeClock } from "../../src/testing/index"
@@ -83,6 +84,9 @@ const HAND_OVER: PayloadOf<"issue">["changes"][number] = {
   toRef: personRef("linear", "u-theo")
 }
 const OWNER_CHANGED = "The owner changed during that day: each value it had then is listed, oldest first."
+// The made-up ticket as made in March 2026, before the days of 23 and 25 hours that New York's changes of the clocks make.
+const MADE_IN_MARCH = "2026-03-01T15:00:00.000Z"
+const NEW_YORK = "America/New_York"
 
 /** Note `n` of #ledger: thirteen lines that say its number, too long to share a chunk and longer than a search shows of one. */
 function note(n: number, pace = "keeps pace with", occurredAt?: string): SourceEvent {
@@ -182,6 +186,24 @@ function ticketChunk(bench: Bench): ChunkRow {
   const chunk = ownUnitChunks(bench.db, TICKET).at(-1)
   if (chunk === undefined) throw new Error("ENG-142 has no chunk")
   return chunk
+}
+
+/** A bench of the made-up ticket in one version: made at `madeAt`, and handed by Maya Okafor to Theo Brandt at `handedOverAt`. */
+async function handedOverBench(madeAt: string, handedOverAt: string): Promise<Bench> {
+  const bench = openBench(new FakeClock(NOW))
+  append(bench, [trackedTicket(1, { createdAt: madeAt, changes: [{ ...HAND_OVER, at: handedOverAt }] })])
+  await deriveQueued(bench)
+  return bench
+}
+
+/** What the record of the ticket made in March says of Maya Okafor, who owned it until a day. */
+function mayaOwnedUntil(day: string): DatedLine {
+  return { text: `owner: Maya Okafor, from when it was made until ${day}`, at: MADE_IN_MARCH.slice(0, 10), ownTime: true }
+}
+
+/** What the ticket's record says of Theo Brandt, who has owned it since a day. */
+function theoOwnsFrom(day: string): DatedLine {
+  return { text: `owner: Theo Brandt, from ${day}, holds today`, at: day, ownTime: true }
 }
 
 /** The label of the made-up ticket's record looked up for a day. */
@@ -921,11 +943,68 @@ describe("a look-up in an item's record", () => {
     }
   )
 
-  test.each<[string, string, string | null]>([
-    ["UTC", "2026-11-19", "owner"],
-    // The day Kiritimati's calendar skipped as it moved across the date line holds no moment, so nothing held on it.
-    ["Pacific/Kiritimati", "1994-12-31", null]
+  // In New York 2026-03-08 runs from 05:00 UTC to 04:00 the next day, as the clocks go forward, and 2026-11-01 from 04:00 to 05:00.
+  test.each<[string, number, string, DatedLine[], boolean]>([
+    ["2026-03-08", 23, "2026-03-08T05:00:00.000Z", [theoOwnsFrom("2026-03-08")], false],
+    ["2026-03-08", 23, "2026-03-08T05:00:00.001Z", [mayaOwnedUntil("2026-03-08"), theoOwnsFrom("2026-03-08")], true],
+    ["2026-03-08", 23, "2026-03-09T03:59:59.999Z", [mayaOwnedUntil("2026-03-09"), theoOwnsFrom("2026-03-09")], true],
+    ["2026-03-08", 23, "2026-03-09T04:00:00.000Z", [mayaOwnedUntil("2026-03-09")], false],
+    ["2026-11-01", 25, "2026-11-01T04:00:00.000Z", [theoOwnsFrom("2026-11-01")], false],
+    ["2026-11-01", 25, "2026-11-01T04:00:00.001Z", [mayaOwnedUntil("2026-11-01"), theoOwnsFrom("2026-11-01")], true],
+    ["2026-11-01", 25, "2026-11-02T04:59:59.999Z", [mayaOwnedUntil("2026-11-02"), theoOwnsFrom("2026-11-02")], true],
+    ["2026-11-01", 25, "2026-11-02T05:00:00.000Z", [mayaOwnedUntil("2026-11-02")], false]
   ])(
+    "in New York, for %s, a day of %i hours, with the ticket handed over at %s, shows each owner who held it from the day's first instant up to the next day's",
+    async (day, hours, handedOverAt, lines, changed) => {
+      const bench = await handedOverBench(MADE_IN_MARCH, handedOverAt)
+      const registry = registryOf([])
+      const { from, to } = dayBounds(day, NEW_YORK)
+
+      const run = await lookUp("ENG-142", "owner", day).run(contextOf(bench, registry, { clock: new FakeClock(NOW, NEW_YORK) }))
+
+      const view = issued(registry, 1)
+      expect(to - from).toBe(hours * 3_600_000)
+      expect(view).toStrictEqual({
+        n: 1,
+        chunk: ticketChunk(bench),
+        label: ticketLabelOn(day),
+        text: lines.map(({ text }) => text).join("\n"),
+        cut: false,
+        record: lines,
+        namedBy: []
+      })
+      expect(run).toStrictEqual({
+        text: `${wrapExcerpts([view])}\n${["1 new excerpt.", heldOn(day), ...(changed ? [OWNER_CHANGED] : [])].join(" ")}`,
+        step: { tool: "timeline", say: "ENG-142", found: 1 }
+      })
+    }
+  )
+
+  test("in Kiritimati, says nothing of 1994-12-31, the day its calendar skipped, of a ticket its owner held on the days either side", async () => {
+    const bench = await handedOverBench("1994-12-30T12:00:00.000Z", HAND_OVER.at)
+    const clock = new FakeClock(NOW, "Pacific/Kiritimati")
+    const before = registryOf([])
+    const skipped = registryOf([])
+    const after = registryOf([])
+    const { from, to } = dayBounds("1994-12-31", "Pacific/Kiritimati")
+    const maya: DatedLine = { text: MAYA_OWNED.text, at: "1994-12-30", ownTime: true }
+
+    await lookUp("ENG-142", "owner", "1994-12-30").run(contextOf(bench, before, { clock }))
+    const run = await lookUp("ENG-142", "owner", "1994-12-31").run(contextOf(bench, skipped, { clock }))
+    await lookUp("ENG-142", "owner", "1995-01-01").run(contextOf(bench, after, { clock }))
+
+    const chunk = ticketChunk(bench)
+    expect(to).toBe(from)
+    expect([issued(before, 1).record, issued(after, 1).record]).toEqual([[maya], [maya]])
+    expect(run).toStrictEqual({
+      text: "Its record says nothing of that on 1994-12-31.",
+      step: { tool: "timeline", say: "ENG-142", found: 0 }
+    })
+    expect(skipped.size()).toBe(0)
+    expect(reads(bench)).toEqual(readRows([chunk.id, chunk.id]))
+  })
+
+  test.each<[string, string, string]>([["UTC", "2026-11-19", "owner"]])(
     "in %s, says that its record says nothing of %s, a day it holds no line of, and shows and records nothing",
     async (zone, day, fact) => {
       const bench = await trackedBench()
