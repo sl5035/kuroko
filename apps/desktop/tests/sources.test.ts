@@ -1,7 +1,15 @@
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { DEVELOPMENT_SOURCE_NAMES, ERROR_CODES, METHODS, SOURCE_NAMES, SOURCE_SECRET_SLOTS, type MethodResult } from "@kuroko/protocol"
+import {
+  DEVELOPMENT_SOURCE_NAMES,
+  ERROR_CODES,
+  METHODS,
+  SOURCE_NAMES,
+  SOURCE_SECRET_SLOTS,
+  type MethodParams,
+  type MethodResult
+} from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import { CoreQuery } from "../src/renderer/lib/coreQuery"
 import { answeredInWords } from "../src/renderer/lib/sourceActions"
@@ -13,6 +21,7 @@ import {
   afterReply,
   candidateInWords,
   chosenContainers,
+  confirmHeldSweeps,
   connectFailureInWords,
   connectingInWords,
   credentialInWords,
@@ -35,9 +44,13 @@ import {
   sourceStateInWords,
   streamFactsInWords,
   streamInWords,
+  SWEEP_HELD_IN_WORDS,
+  sweepFailureInWords,
+  sweepHeldInWords,
   typedLabel,
   typedSecrets,
   type AccountControl,
+  type ConfirmSweep,
   type CredentialWords,
   type Source,
   type SourceStream
@@ -118,6 +131,17 @@ function refused(problem: string | null): Pick<Source, "candidate"> {
 }
 
 const NOT_HELD = [{ slot: "token", held: false }]
+
+/** A stream of an account the core runs, as it lists one read through with nothing wrong, unless the test says more. */
+function listedStream(stream: string, more: Partial<SourceStream> = {}): SourceStream {
+  return { stream, lastOkAt: at(2026, 12, 6, 14, 30), lastError: null, ...NOT_RUN, lagMs: 0, setAside: 0, ...more }
+}
+
+/** A sweep held back after its stream's listing left out 21 of the 25 items Kuroko holds of it. */
+const HELD_SWEEP = { at: at(2026, 12, 6, 3, 0), missing: 21, of: 25 }
+
+/** A sweep given up because the source said its stream is gone. */
+const GIVEN_UP_SWEEP = { at: at(2026, 12, 6, 3, 0), error: "stream_gone" }
 
 /** What the line of a credential says where no value is put into the sentence, each whole, in the order they are looked for. */
 const LINES = {
@@ -579,6 +603,30 @@ describe("the controls of an account's row", () => {
     })
   })
 
+  // The core refuses to confirm a held sweep while its account is paused.
+  it("offers the confirmation while a stream's sweep is held, and has it off while the account is paused", () => {
+    const streams = [listedStream("issues:eng"), listedStream("issues:ops", { sweepHeld: HELD_SWEEP })]
+
+    expect(accountControls(account({ streams }))).toEqual({
+      buttons: [...READING, ...on("confirmSweep"), ...CHOOSE, ...LAST],
+      choosing: false
+    })
+    expect(accountControls(account({ streams, status: "paused" }))).toEqual({
+      buttons: [...RESTING, { control: "confirmSweep", off: true }, ...CHOOSE, ...LAST],
+      choosing: false
+    })
+  })
+
+  it("does not offer it for an account with no held sweep, or one the core does not run", () => {
+    const givenUp = listedStream("issues:ops", { sweepFailed: GIVEN_UP_SWEEP })
+
+    expect(accountControls(account({ streams: [listedStream("issues:eng"), givenUp] }))).toEqual({
+      buttons: [...READING, ...CHOOSE, ...LAST],
+      choosing: false
+    })
+    expect(accountControls(account({ managed: false, streams: [listedStream("issues:ops", { sweepHeld: HELD_SWEEP })] }))).toBeNull()
+  })
+
   // The core takes one offer at a time, and refuses the next until it has settled the one before.
   it("always offers to replace the credential of an account the core runs, and has it off while an offered one is being checked", () => {
     const standings: Array<[Partial<Source>, boolean]> = [
@@ -626,6 +674,58 @@ describe("the controls of an account's row", () => {
 
     expect(removes).toEqual(standings.map(() => [{ control: "remove", off: false }]))
     expect(standings.map((standing) => accountControls(account(standing))?.buttons.at(-1)?.control)).toEqual(standings.map(() => "remove"))
+  })
+})
+
+// The row's one control confirms every held sweep of its account, each by the time the list gave it.
+describe("what the row's confirmation of the held sweeps asks", () => {
+  const REFUSED: { ok: false; error: CoreFailure } = { ok: false, error: { code: "conflict", messageKey: "errors.madeUp" } }
+
+  /** A confirmation that notes each sweep it is asked for, and refuses the one of the stream named: done for any other. */
+  function confirming(refusedFor?: string) {
+    const asked: Array<MethodParams<"sources.confirmSweep">> = []
+    const confirm: ConfirmSweep = (sweep) => {
+      asked.push(sweep)
+      return Promise.resolve(sweep.stream === refusedFor ? REFUSED : { ok: true })
+    }
+    return { asked, confirm }
+  }
+
+  it("asks for each held stream in the list's order, with the time the list gave, and for no other stream", async () => {
+    const { asked, confirm } = confirming()
+    const held = account({
+      streams: [
+        listedStream("issues:web", { sweepHeld: { at: at(2026, 12, 6, 3, 1), missing: 30, of: 40 } }),
+        listedStream("issues:eng"),
+        listedStream("issues:app", { sweepFailed: GIVEN_UP_SWEEP }),
+        listedStream("issues:ops", { sweepHeld: HELD_SWEEP })
+      ]
+    })
+
+    expect(await confirmHeldSweeps(confirm, held)).toStrictEqual({ ok: true })
+    expect(asked).toStrictEqual([
+      { accountId: held.accountId, stream: "issues:web", at: at(2026, 12, 6, 3, 1) },
+      { accountId: held.accountId, stream: "issues:ops", at: HELD_SWEEP.at }
+    ])
+  })
+
+  it("answers the first refusal and asks no more", async () => {
+    const { asked, confirm } = confirming("issues:eng")
+    const held = account({
+      streams: ["issues:web", "issues:eng", "issues:ops"].map((stream) => listedStream(stream, { sweepHeld: HELD_SWEEP }))
+    })
+
+    expect(await confirmHeldSweeps(confirm, held)).toStrictEqual(REFUSED)
+    expect(asked.map(({ stream }) => stream)).toEqual(["issues:web", "issues:eng"])
+  })
+
+  it("answers done for an account with no held sweep, having asked nothing", async () => {
+    const { asked, confirm } = confirming()
+    const givenUp = listedStream("issues:ops", { sweepFailed: GIVEN_UP_SWEEP })
+
+    expect(await confirmHeldSweeps(confirm, account({ streams: [listedStream("issues:eng"), givenUp] }))).toStrictEqual({ ok: true })
+    expect(await confirmHeldSweeps(confirm, account())).toStrictEqual({ ok: true })
+    expect(asked).toEqual([])
   })
 })
 
@@ -1014,6 +1114,39 @@ describe("that a stream's last run failed", () => {
   })
 })
 
+describe("what a stream's row says of its last look for deleted items", () => {
+  it("says that the last look for deleted items failed, with the core's code", () => {
+    expect(sweepFailureInWords(GIVEN_UP_SWEEP)).toBe(
+      "The last look for deleted items failed (stream_gone): what was deleted at the source may still show here"
+    )
+  })
+
+  it("says nothing of a stream whose last look did not fail", () => {
+    expect(sweepFailureInWords(null)).toBeNull()
+  })
+})
+
+describe("what a row says of a stream whose sweep is held", () => {
+  const TEAM = { id: "5b1f7c1e-2d3a-4e6f-8a9b-0c1d2e3f4a5b", name: "Engineering (ENG)" }
+  const STREAM = `issues:${TEAM.id}`
+
+  it("says how many of a stream's items were not listed, and that nothing was changed", () => {
+    expect(sweepHeldInWords({ stream: STREAM, sweepHeld: { ...HELD_SWEEP, missing: 21, of: 104 } }, [TEAM])).toBe(
+      "issues:Engineering (ENG): 21 of the 104 items Kuroko holds were not among those the source lists now, so nothing was changed."
+    )
+  })
+
+  it("counts as the panel counts", () => {
+    expect(sweepHeldInWords({ stream: STREAM, sweepHeld: { ...HELD_SWEEP, missing: 1_204, of: 5_000 } }, [TEAM])).toBe(
+      "issues:Engineering (ENG): 1,204 of the 5,000 items Kuroko holds were not among those the source lists now, so nothing was changed."
+    )
+  })
+
+  it("says nothing of a stream no sweep waits for", () => {
+    expect(sweepHeldInWords({ stream: STREAM, sweepHeld: null }, [TEAM])).toBeNull()
+  })
+})
+
 describe("a stream's name, as its row shows it", () => {
   const TEAM = { id: "5b1f7c1e-2d3a-4e6f-8a9b-0c1d2e3f4a5b", name: "Engineering (ENG)" }
   // The first one's id begins the second one's.
@@ -1263,13 +1396,16 @@ describe("every one of the panel's texts", () => {
       droppedInWords({ containers: ["gone"], check: null }),
       lagInWords(86_400_000),
       streamFactsInWords({ ...NOT_RUN, setAside: 1 }, { status: "connected" }, NOW)[0],
-      // What a row's buttons are called, and what it says once a read was asked for, are the row's own.
+      SWEEP_HELD_IN_WORDS,
+      // What a row's buttons are called, and what it says once a read or the missing items were asked for, are the row's own.
       "Check the credential",
       "Pause",
       "Read again",
       "Resume",
+      "Ask about the missing items",
       "Choose what to read…",
       "Asked to read again.",
+      "Asking the source about the missing items.",
       "Remove…",
       "Keep it",
       "Remove {label}",
@@ -1320,6 +1456,8 @@ describe("every one of the panel's texts", () => {
       "Reading is limited until {time}",
       "Reading is limited until {date}, {time}",
       "{count} items set aside to be read again",
+      "{stream}: {missing} of the {of} items Kuroko holds were not among those the source lists now, so nothing was changed.",
+      "The last look for deleted items failed ({code}): what was deleted at the source may still show here",
       "From {date}, as now",
       "{count} chosen earlier are not offered by the credential now. Saving leaves them out.",
       "This credential can read no {containers} yet. Give it access at the source, then check again.",

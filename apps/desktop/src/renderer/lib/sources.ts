@@ -1,4 +1,4 @@
-import type { MethodResult, SourceName, SourceSecretSlot } from "@kuroko/protocol"
+import type { MethodParams, MethodResult, SourceName, SourceSecretSlot } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
 import type { CoreFailure, SourceConnectReply, SourceCredentialReply, SourceSecrets, WindowMethod } from "@shared/ipc"
 import { counted } from "./diagnostics"
@@ -54,6 +54,14 @@ export function lastReadInWords(lastOkAt: string | null, now: Date): string {
 /** That a stream's last run failed, with the code the core gives for why; null when it did not fail. */
 export function runFailureInWords(lastError: string | null): string | null {
   return lastError === null ? null : t("The last run failed ({code})", { code: lastError })
+}
+
+/** That a stream's last comparison with its source was given up, with the core's code for why; null when none was since one ended. */
+export function sweepFailureInWords(sweepFailed: SourceStream["sweepFailed"]): string | null {
+  if (sweepFailed === null) return null
+  return t("The last look for deleted items failed ({code}): what was deleted at the source may still show here", {
+    code: sweepFailed.error
+  })
 }
 
 // A word for each slot of one source's secrets. The condition has it worked out source by source: without it the kind of
@@ -234,7 +242,7 @@ export function candidateInWords({ candidate }: Pick<Source, "candidate">): stri
 }
 
 /** What a row can ask of its account. */
-export type AccountControl = "check" | "pause" | "resume" | "readAgain" | "choose" | "replace" | "remove"
+export type AccountControl = "check" | "pause" | "resume" | "readAgain" | "confirmSweep" | "choose" | "replace" | "remove"
 
 /** The core's method that each control of a row which asks the core sends, with the account's id and nothing more. */
 export const CONTROL_METHODS = {
@@ -259,8 +267,9 @@ export function accountControls({
   status,
   checking,
   check,
-  candidate
-}: Pick<Source, "managed" | "configured" | "status" | "checking" | "check" | "candidate">): AccountControls | null {
+  candidate,
+  streams
+}: Pick<Source, "managed" | "configured" | "status" | "checking" | "check" | "candidate" | "streams">): AccountControls | null {
   if (!managed) return null
   // The core takes a choice of what to read only while the source's last answer passed, whatever a later check came to.
   const passed = check?.answer?.problem === null
@@ -274,11 +283,29 @@ export function accountControls({
     ["pause", configured && !paused, false],
     ["readAgain", configured && !paused, false],
     ["resume", configured && paused, false],
+    ["confirmSweep", streams.some((stream) => stream.sweepHeld !== null), paused],
     ["choose", configured && passed, false],
     ["replace", true, offered],
     ["remove", true, false]
   ]
   return { buttons: shown.filter(([, drawn]) => drawn).map(([control, , off]) => ({ control, off })), choosing: passed && !configured }
+}
+
+/** What confirms one held sweep: `sources.confirmSweep` as a window calls it, answered done or with the core's code. */
+export type ConfirmSweep = (sweep: MethodParams<"sources.confirmSweep">) => Promise<{ ok: true } | { ok: false; error: CoreFailure }>
+
+/** Confirms each held sweep of an account in the list's order, and answers done, or with the first refusal, after which it asks no more. */
+export async function confirmHeldSweeps(
+  confirm: ConfirmSweep,
+  { accountId, streams }: Pick<Source, "accountId" | "streams">
+): Promise<{ ok: true } | { ok: false; error: CoreFailure }> {
+  for (const { stream, sweepHeld } of streams) {
+    if (sweepHeld === null) continue
+    // Named by the time the list gave: a sweep that began since is not let go unseen.
+    const reply = await confirm({ accountId, stream, at: sweepHeld.at })
+    if (!reply.ok) return reply
+  }
+  return { ok: true }
 }
 
 /**
@@ -327,6 +354,25 @@ export function streamFactsInWords(
   const limit = limitedUntil === null ? null : limitInWords(limitedUntil, now)
   return [lag, limit, setAsideInWords(setAside)].filter((fact) => fact !== null)
 }
+
+/** What a row says of a stream whose sweep waits to be confirmed; null for a stream none waits for. */
+export function sweepHeldInWords(
+  { stream, sweepHeld }: Pick<SourceStream, "stream" | "sweepHeld">,
+  offered: ReadonlyArray<{ id: string; name: string }>
+): string | null {
+  if (sweepHeld === null) return null
+  // A sweep is held back only where more than 20 items were missing, so neither count is ever one.
+  return t("{stream}: {missing} of the {of} items Kuroko holds were not among those the source lists now, so nothing was changed.", {
+    stream: streamInWords(stream, offered),
+    missing: counted(sweepHeld.missing),
+    of: counted(sweepHeld.of)
+  })
+}
+
+/** What follows the notices of an account's held sweeps: what may have happened, and what the control does. */
+export const SWEEP_HELD_IN_WORDS = t(
+  "They may have been deleted at the source, or the credential may see less than it did. If you ask about them, Kuroko asks the source for each one: what the source says was deleted is erased here, and what it does not show is hidden from search and answers until the source lists it again."
+)
 
 /** How many days back a first read goes unless the user asks for everything. */
 export const FIRST_READ_DAYS = 365

@@ -31,9 +31,11 @@
  "Any text will do: this source reads a folder of made-up events and asks no service.",
  "Ask",
  "Ask about my screen",
+ "Ask about the missing items",
  "Ask about your sources or your screen",
  "Ask again",
  "Asked to read again.",
+ "Asking the source about the missing items.",
  "AssemblyAI",
  "Audio sent",
  "Available",
@@ -286,6 +288,7 @@
  "The key was not saved: Kuroko could not seal it with the macOS Keychain. Unlock your keychain and let Kuroko use it, then save the key again.",
  "The key was not saved: Kuroko could not write to its data folder ({code}). Check that you can write there, then save it again.",
  "The last check could not be made ({code}). Check again in a moment.",
+ "The last look for deleted items failed ({code}): what was deleted at the source may still show here",
  "The last run failed ({code})",
  "The last twelve months",
  "The live transcript shows here while listening. Press Listen on the toolbar to start.",
@@ -326,6 +329,7 @@
  "Them",
  "These notes are 1 character too long to save. Shorten them.",
  "These notes are {over} characters too long to save. Shorten them.",
+ "They may have been deleted at the source, or the credential may see less than it did. If you ask about them, Kuroko asks the source for each one: what the source says was deleted is erased here, and what it does not show is hidden from search and answers until the source lists it again.",
  "This account is gone, or is not one Kuroko runs.",
  "This answer is right",
  "This answer is wrong",
@@ -387,5 +391,6 @@
  "{p50} ms median, {p99} ms 99th percentile",
  "{provider} key",
  "{role} has a provider and no model. Type the model's name, or choose Default.",
- "{source} · {day}"
+ "{source} · {day}",
+ "{stream}: {missing} of the {of} items Kuroko holds were not among those the source lists now, so nothing was changed."
 ]
