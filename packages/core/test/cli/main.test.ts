@@ -1205,6 +1205,28 @@ describe("kuroko ask", () => {
     ])
   })
 
+  test("prints what the record says to a plain question about one issue, with the issue as its source and no model asked", async () => {
+    const { home, providers } = await coreWithModels()
+    const sent = (): number[][] => Object.values(providers).map((provider) => [provider.requests.length, provider.embedRequests.length])
+    const sentBefore = sent()
+    const host = ownHost()
+
+    expect(await runCommand(["ask", "Who owns ENG-101?", ...homeFlag(home)], host)).toBe(0)
+
+    // Neither a search nor a model's text was waited for, so neither is timed.
+    expect(host.stdout().split("\n")).toEqual([
+      "Theo Brandt owns ENG-101 (since 2026-10-10; was Maya Okafor) [1]",
+      "checks:",
+      "  line 1: confirmed (record)",
+      "sources:",
+      TICKET_SOURCE,
+      "timings: first line 0 ms, first confirmed 0 ms, total 0 ms",
+      ""
+    ])
+    expect(host.stderr()).toBe("")
+    expect(sent()).toEqual(sentBefore)
+  })
+
   test("says of a partial answer how it fell short, after the lines that passed", async () => {
     const { home, llm } = await coreWithModels()
     llm.reply((request) => {

@@ -4,13 +4,15 @@ import { type EventParams, type MethodParams, type MethodResult, NO_QUESTION_HEA
 import { describe, expect, onTestFinished, test } from "vitest"
 import { z } from "zod"
 import { TRUNCATE_LOG_JOB, TRUNCATE_QUIET_MS } from "../../src/ingest/truncate"
+import { replaceObjectClaims } from "../../src/ledger/facts"
+import { entityIdOf } from "../../src/ledger/ids"
 import { ECHO_HOLD_MS } from "../../src/live/echo"
 import type { Cassette } from "../../src/models/cassette"
 import { ProviderError, type LlmRequest } from "../../src/models/types"
 import { memorySecrets } from "../../src/platform/secrets"
 import { MEETINGS_ACCOUNT } from "../../src/server/meetingLog"
 import { MEETING_REST_MS } from "../../src/server/scheduler"
-import { insertAnswer, insertJob, openDatabase, openStore, type Db } from "../../src/store/index"
+import { insertAnswer, insertJob, openDatabase, openStore, subjectFacts, type Db } from "../../src/store/index"
 import { confirming, FakeClock, isLineCheck, MemoryLogger, type EmbedStep, type ReplyStep, type TestCore } from "../../src/testing/index"
 import { issue, message, MINUTE, removal, SECOND, START } from "../ingest/support"
 import { filesHolding, ownTempHome } from "../platform/support"
@@ -665,6 +667,127 @@ describe("a core that holds a key and has loaded the small workspace", () => {
       ["timing", "not_recorded", "model_said_so"],
       ["timing", "cited", null]
     ])
+  })
+})
+
+describe("a core asked a plain question about one issue of the small workspace", () => {
+  const OWNER_OF_TICKET = "Who owns ENG-101?"
+  const STATUS_OF_TICKET = "What is the status of ENG-101?"
+  // The lines the core composes from the ticket's record. The one of its state is the line the stand-in is scripted to write.
+  const OWNER_LINE = `${OWNER} owns ENG-101 (since 2026-10-10; was ${OWNER_BEFORE})`
+  const STATUS_LINE = STATUS_HEADLINE
+  const TICKET = { accountId: "fixture-small", source: "linear", objectId: "issue:ENG-101" }
+  // What is told of an answer whose one line the core composed: no stage of a model, and no check.
+  const TOLD = ["answer.state", "answer.citations", "answer.line", "answer.done"]
+
+  /** The one line of an answer composed from the record, as it is told: confirmed by the record, which is its check. */
+  function recorded(text: string): Line {
+    return { n: 1, kind: "headline", text, citations: [1], screenOnly: false, state: "confirmed", reason: "record", confirmed: true }
+  }
+
+  /** How many requests each provider's stand-in was sent: for answers and their checks, and for embeddings. */
+  function requestsSent({ providers }: TestCore): number[][] {
+    return Object.values(providers).map((provider) => [provider.requests.length, provider.embedRequests.length])
+  }
+
+  test("answers who owns it and what state it is in from the record, each with the value before it, and sends no request to any model", async () => {
+    const core = await answeringCore()
+    const db = ownConnection(core)
+    const sentBefore = requestsSent(core)
+
+    const owner = await ask(core, OWNER_OF_TICKET)
+    const status = await ask(core, STATUS_OF_TICKET)
+
+    const answers = [owner, status]
+    const served = await Promise.all(answers.map(({ answerId }) => core.client.call("answer.get", { answerId })))
+    const opened = await core.client.call("search.open", { chunkId: owner.citations[0]?.chunkId ?? "" })
+    const objects = answers.map(({ answerId }) =>
+      db.all("SELECT source, object_id AS objectId FROM answer_object WHERE answer_id = ?", answerId)
+    )
+    expect(answers.map((answer) => answer.lines)).toEqual([[recorded(OWNER_LINE)], [recorded(STATUS_LINE)]])
+    expect(answers.map((answer) => answer.events)).toEqual([TOLD, TOLD])
+    expect(answers.map((answer) => answer.done)).toEqual(
+      answers.map(({ answerId }) => ({
+        answerId,
+        outcome: "cited",
+        timings: { retrievalMs: null, firstTextMs: null, firstLineMs: 0, firstConfirmedMs: 0, totalMs: 0 },
+        legs: null
+      }))
+    )
+    // Each cites the ticket's own text, cut from its newest version.
+    expect(owner.citations).toMatchObject([{ n: 1, source: "linear", title: TICKET_TITLE, url: "https://linear.example/issue/ENG-101" }])
+    expect(status.citations).toEqual(owner.citations)
+    expect(opened.spans).toMatchObject([{ objectId: TICKET.objectId, current: true }])
+    expect(requestsSent(core)).toEqual(sentBefore)
+    // Only the chunks' vectors were metered, asked for as the workspace was loaded.
+    expect(db.all("SELECT DISTINCT role FROM model_call")).toEqual([{ role: "embed" }])
+    expect(served.map(({ state, lines }) => ({ state, lines }))).toEqual(answers.map(({ lines }) => ({ state: "cited", lines })))
+    expect(objects).toEqual([[{ source: "linear", objectId: TICKET.objectId }], [{ source: "linear", objectId: TICKET.objectId }]])
+  })
+
+  test("answers them on a core that holds no key at all, where any question for a model fails", async () => {
+    const core = await answeringCore({ key: false })
+
+    const owner = await ask(core, OWNER_OF_TICKET)
+    const status = await ask(core, STATUS_OF_TICKET)
+    const forAModel = await ask(core, STATUS_QUESTION)
+
+    expect([owner.lines, status.lines]).toEqual([[recorded(OWNER_LINE)], [recorded(STATUS_LINE)]])
+    expect([owner.done.outcome, status.done.outcome]).toEqual(["cited", "cited"])
+    expect(forAModel.done).toMatchObject({ outcome: "failed", error: "not_configured" })
+    expect(requestsSent(core)).toEqual([
+      [0, 0],
+      [0, 0]
+    ])
+  })
+
+  test("keeps nothing of what such an answer said once the ticket is deleted at its source, and tells whoever listens that it changed", async () => {
+    const workspace = path.join(ownTempHome().home, "workspace")
+    fs.cpSync(SMALL_WORKSPACE, workspace, { recursive: true })
+    const core = await answeringCore({ workspace: false })
+    await core.client.call("dev.seed", { path: workspace })
+    await untilEmbedded(core)
+    const answer = await ask(core, OWNER_OF_TICKET)
+    const changes = await hearingChanges(core)
+    const deleted = removal("tombstone", issue("issue:ENG-101"), "2026-11-06T00:00:00.000Z")
+    fs.appendFileSync(path.join(workspace, "linear.jsonl"), `${JSON.stringify(deleted)}\n`)
+    // Asked again, the question is searched for and put to the model as any other: the model finds no answer.
+    core.llm.reply(["NOT_RECORDED\n", { end: USED }])
+
+    await core.client.call("dev.seed", { path: workspace })
+    const after = await core.client.call("answer.get", { answerId: answer.answerId })
+    const again = await ask(core, OWNER_OF_TICKET)
+
+    expect(answer.lines).toEqual([recorded(OWNER_LINE)])
+    expect(after).toMatchObject({ state: "cited", question: OWNER_OF_TICKET, lines: [] })
+    expect(changes).toEqual([{ answerIds: [answer.answerId], texts: [null] }])
+    expect(ownConnection(core).all("SELECT text, lines_json AS lines FROM answer WHERE id = ?", answer.answerId)).toEqual([
+      { text: null, lines: null }
+    ])
+    // The key names nothing any more, so no line is composed from what the timeline held of the ticket.
+    expect(await core.client.call("facts.get", { key: "ENG-101" })).toEqual({ subject: null, facts: [] })
+    expect(again.lines).toEqual([])
+    expect(again.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
+    expect(core.llm.requests).toHaveLength(1)
+  })
+
+  test("reads a record no job has read, through the function the core's own wiring hands its engine, and tells whoever listens", async () => {
+    const core = await answeringCore()
+    const db = ownConnection(core)
+    const subjectId = entityIdOf(TICKET)
+    // As of an item whose facts no job has read: no claim was read from it, and nothing is believed of it.
+    replaceObjectClaims(db, TICKET, [], new Date(core.platform.clock.now()).toISOString())
+    const believed = subjectFacts(db, subjectId)
+    const told: string[][] = []
+    core.client.on("facts.changed", ({ subjectIds }) => void told.push(subjectIds))
+    await core.client.subscribe(["facts.changed"])
+
+    const answer = await ask(core, OWNER_OF_TICKET)
+
+    expect(believed).toEqual([])
+    expect(answer.lines).toEqual([recorded(OWNER_LINE)])
+    expect(answer.done.outcome).toBe("cited")
+    expect(told).toEqual([[subjectId]])
   })
 })
 
