@@ -1,6 +1,6 @@
 # The command line
 
-`pnpm kuroko <command>` talks to a core, the process that holds everything Kuroko knows ([architecture.md](architecture.md), [core.md](core.md)). `pnpm eval <command>` writes the made-up sample workspace, measures search on it and times search at size.
+`pnpm kuroko <command>` talks to a core, the process that holds everything Kuroko knows ([architecture.md](architecture.md), [core.md](core.md)). `pnpm eval <command>` writes the made-up sample workspace, measures search on it, times search at size, and records a source's responses from a throwaway account.
 
 ```bash
 pnpm kuroko seed fixtures/workspaces/small          # load the sample workspace as a source
@@ -37,7 +37,7 @@ A key is never typed on the command line. A core the app did not start takes its
 - `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ASSEMBLYAI_API_KEY` and `DEEPGRAM_API_KEY`.
 - White space around a value is dropped. A value that is then empty, or not 1 to 500 visible ASCII characters, spaces or tabs, counts as not set. So a key pasted with an invisible character, or copied from where it is shown masked, is not taken.
 
-A source's credential is read by `sources connect` alone, and by no core. Its variable is `KUROKO_SOURCE_<SOURCE>_<SLOT>`, in capitals with an underscore before each capital letter of the slot: `KUROKO_SOURCE_FIXTURE_TOKEN` for the fixture source's `token`, `KUROKO_SOURCE_LINEAR_API_KEY` for Linear's `apiKey`, `KUROKO_SOURCE_GITHUB_TOKEN` for GitHub's `token`. Its value is held to the rule for a key. The command hands it to the core that serves the folder, which holds it until it stops. Nothing saves it, so a core the command started for itself is handed none: with a credential set and no core serving the folder, the command makes no account, says to run `kuroko serve --dev` first and exits with 1.
+A source's credential is read by `sources connect` alone, and by no core. Its variable is `KUROKO_SOURCE_<SOURCE>_<SLOT>`, in capitals with an underscore before each capital letter of the slot: `KUROKO_SOURCE_FIXTURE_TOKEN` for the fixture source's `token`, `KUROKO_SOURCE_LINEAR_API_KEY` for Linear's `apiKey`, `KUROKO_SOURCE_GITHUB_TOKEN` for GitHub's `token`. Its value is held to the rule for a key. The command hands it to the core that serves the folder, which holds it until it stops. Nothing saves it, so a core the command started for itself is handed none: with a credential set and no core serving the folder, the command makes no account, says to run `kuroko serve --dev` first and exits with 1. The secret of a throwaway account, which a source's recording is made with, is read by the evaluation's `record` and `probe` alone, from a variable of their own (below).
 
 ## Commands
 
@@ -83,3 +83,9 @@ A source's credential is read by `sources connect` alone, and by no core. Its va
 
 - Its vectors are made up and lie in tight clusters, which the first pass of a search by meaning cannot miss. Its recall shows that the two passes work together, not what the first drops on a real embedding model's vectors, which nothing measures yet.
 - `--chunks <n>` runs it at another size, and a smaller one is quicker. Any run overwrites the kept result, and no test reads that file: `pnpm check` does not notice a 300,000-chunk result that a smaller run replaced.
+
+`pnpm eval record <source> --container <id> --during <instant> --planted <text> [options]` asks a throwaway account of a source as the shared connector suite asks it, and writes `fixtures/recordings/<source>/recorded.json` with the shape of its answers beside it. It is run twice, by the source's page in `docs/recording/` ([linear.md](recording/linear.md), [github.md](recording/github.md)): once the scenario's two groups of changes are made, and again with `--after-removals` once its removals are. It proposes the suite's lists, which whoever staged the account checks by count and by title, and says each check of the suite that failed. `pnpm eval probe <source> [--container <id>] [--during <instant>] [options]` asks the account as the connector does and prints counts, statuses and the headers that tell of a limit. It writes nothing.
+
+- Both read the account's secret from `KUROKO_RECORD_<SOURCE>_<SLOT>` alone, such as `KUROKO_RECORD_GITHUB_TOKEN`, and hand it to the source's connector alone. They send only reads, and ask nothing but the source's own hosts. With `--home <folder>` they ask nothing but the address on this Mac that the setting `sources.endpoints` of the core serving that folder holds for the source, and nothing at all where it holds none. They are run by hand.
+- `--container`, `--header`, `--reads <path>` and `--replace <text>=<made-up>` may each be given more than once, and so may `--planted`, which with `--after-removals` is `record`'s alone. `--since <instant>`, `--options <json>`, `--out <folder>` and `--home <folder>` are given once. An instant is written `2026-12-06T10:00:00.000Z`.
+- They exit with 0 when the source was asked and every check, or every read, ended well. They exit with 1 when something failed, with a line `kuroko recorder: <reason>` or the checks that failed, and with 2, and such a line in place of the usage, when the command line is not understood or the secret's variable is not set.
