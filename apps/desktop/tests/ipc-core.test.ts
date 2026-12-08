@@ -1082,6 +1082,25 @@ describe("what the relay notes of the answers the app asks for", () => {
     expect(opened).toEqual([TICKET, THREAD])
   })
 
+  // A core that starts after one died ends the answer it was working out as interrupted. Read back, it has no line and no timings.
+  it("is that an answer whose core died under it has neither of its sources opened any more once a window reads it back", async () => {
+    const { relay, client, openBoth, opened } = await readingBack({
+      ...BOTH_STORED,
+      state: "failed",
+      error: "interrupted",
+      lines: [],
+      citations: [],
+      timings: null
+    })
+    await relay.call("answer.ask", QUESTION)
+    client.emit("answer.citations", BOTH_LINKED)
+
+    await relay.call("answer.get", { answerId: "a1" })
+
+    expect(await openBoth()).toEqual([false, false])
+    expect(opened).toEqual([])
+  })
+
   it("is what opens a cited source: the address the core sent, for an answer the app asked for, and no other", async () => {
     const core = supervised()
     const answers = new RunAnswers()

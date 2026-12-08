@@ -98,11 +98,13 @@ describe("the answers of this run", () => {
   })
 
   it("keep every address of an answer that is read back with its lines, whichever of them cites which source", () => {
-    const answers = citingBoth("a1")
+    const answers = citingBoth("a1", "a2")
 
     answers.readBack({ answerId: "a1", state: "cited", lines: [{ citations: [2] }, { citations: [] }, { citations: [2, 1] }] })
+    answers.readBack({ answerId: "a2", state: "cited", lines: [{ citations: [1, 2] }] })
 
     expect(keptOf(answers, "a1")).toEqual([TICKET, THREAD])
+    expect(keptOf(answers, "a2")).toEqual([TICKET, THREAD])
   })
 
   it("keep the address of the one source an answer still cites when it is read back citing one of two, and not the other's", () => {
