@@ -20,6 +20,12 @@ const OWNER = "Who owns ENG-101, the billing migration?"
 const OWNER_LINE = "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor)"
 /** A question none of whose words is in the sample workspace, so the core finds nothing to answer it from. */
 const BUDGET = "What is the budget?"
+/**
+ * A question the scripted provider answers only through a deeper search: its first reply says that one is needed, and the
+ * search that follows finds the message that says why. It names no issue, so no tracker's record answers it.
+ */
+const WHY = "Why does dual-write run for two weeks before cutover?"
+const WHY_LINE = "Dual-write runs for two weeks before cutover, as one week would not cover a full invoice cycle"
 /** What is said in a meeting of the test's own. */
 const SAID = "the cutover is on friday"
 const BEING_SAID = "who owns"
@@ -109,6 +115,60 @@ test("nothing that arrives takes the focus or opens a window: not the lines of a
   await core.call("dev.seed", { path: workspace })
   await expect(answers.first().getByRole("status")).toHaveText(LINES_GONE)
   await expect(answers.first()).not.toContainText(OWNER_LINE)
+  expect(await windowsAndFocus(app, [toolbar, panel])).toEqual({ windows: 2, focused: undefined })
+  core.close()
+})
+
+test("a deeper search takes no focus and opens no window: its card says that it searches further, lists each search as it ends, and ends cited", async ({
+  home,
+  launchApp,
+  models
+}) => {
+  test.skip(focusHeldBack(), "the Mac's screen is locked or its screen saver is up, and no window takes the focus then")
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  const core = await answeringCore(home, models)
+
+  // As in the test above, the settings window reads as having the focus first, and leaves it with no window once closed.
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  await expect.poll(() => focusedWindow(app)).toBe(SETTINGS_TITLE)
+  await closeSettings(app, settings)
+  await expect.poll(() => focusedWindow(app)).toBeUndefined()
+  await toolbar.getByTitle("Answers and chat").click()
+  const panel = await windowAt(app, "#/chat")
+  await expect(panel.getByRole("textbox", { name: "Question" })).toBeVisible()
+  expect(await windowsAndFocus(app, [toolbar, panel])).toEqual({ windows: 2, focused: undefined })
+
+  // Told to hold again each time the test lets a reply go, the provider keeps the deeper search's next turn back while the
+  // test reads the card. The first reply, which says that a deeper search is needed, goes as soon as it is asked for.
+  const answer = panel.getByRole("article").first()
+  const steps = answer.getByRole("listitem").filter({ hasText: "Searched for" })
+  const first = models.holdReplies()
+  await ask(panel, WHY)
+  await first.arrived
+  first.release()
+  const searching = models.holdReplies()
+  await searching.arrived
+  await expect(answer.getByRole("status")).toHaveText("Searching further…")
+  await expect(steps).toHaveCount(0)
+  expect(await windowsAndFocus(app, [toolbar, panel])).toEqual({ windows: 2, focused: undefined })
+  // That turn asks for a search, which the card lists under the question as it ends, before the next turn is answered.
+  searching.release()
+  const answering = models.holdReplies()
+  await answering.arrived
+  await expect(steps).toHaveCount(1)
+  await expect(steps).toContainText(`Searched for ${WHY} · `)
+  expect(await windowsAndFocus(app, [toolbar, panel])).toEqual({ windows: 2, focused: undefined })
+
+  // The next turn writes the line, and the list stays once the answer has ended: a row for each step the core kept.
+  answering.release()
+  await expect(answer.getByRole("status")).toHaveText("Cited")
+  await expect(answer.getByText(WHY_LINE)).toBeVisible()
+  const [answerId] = await panel.evaluate<string[]>(`window.api.invoke("answers:ids")`)
+  const { trail } = await core.call("answer.get", { answerId })
+  expect(trail).toMatchObject([{ round: 1, tool: "search", say: WHY }])
+  await expect(steps).toHaveText(trail.map(({ say, found }) => `Searched for ${say} · ${found} found`))
   expect(await windowsAndFocus(app, [toolbar, panel])).toEqual({ windows: 2, focused: undefined })
   core.close()
 })
