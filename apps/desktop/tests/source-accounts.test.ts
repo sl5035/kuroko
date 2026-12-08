@@ -10,7 +10,7 @@ import {
   type Client,
   type MethodName
 } from "@kuroko/protocol"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, onTestFinished } from "vitest"
 import { sourceRequests } from "../src/main/bridge/sources"
 import { sourceAccounts } from "../src/main/sources/accounts"
 import { handOverKeys } from "../src/main/vault/handOver"
@@ -995,6 +995,27 @@ describe("an account of a source that the shell connects", () => {
     expect(removedOn(connection)).toHaveLength(1)
     expect(vault.held()).toEqual([])
     expect(everythingSaid(reply, logged, file)).not.toContain(TOKEN)
+  })
+
+  it("leaves nothing of its credential beside the vault's file either, where what a write left there cannot be removed", async () => {
+    const { client, accounts, vault, file, connection } = await readyShell()
+    fs.writeFileSync(`${file}.tmp`, "")
+    const folder = path.dirname(file)
+    const mode = fs.statSync(folder).mode & 0o777
+    onTestFinished(() => fs.chmodSync(folder, mode))
+    // The folder takes no new name: what was left there can be written to, and neither renamed into place nor removed.
+    fs.chmodSync(folder, 0o500)
+
+    const reply = await accounts.connect({ source: "fixture", secrets: { token: TOKEN } })
+
+    expect(reply).toStrictEqual({
+      ok: false,
+      message: expect.stringMatching(/^The credential was not saved: .*data folder \(EACCES\)\. .*then try again\.$/)
+    })
+    await connection.quiet()
+    expect(await accountsOf(client)).toEqual([])
+    expect(vault.held()).toEqual([])
+    expect(fs.readFileSync(`${file}.tmp`, "utf8")).toBe("")
   })
 
   it("leaves nothing sealed and no account when the core refuses", async () => {

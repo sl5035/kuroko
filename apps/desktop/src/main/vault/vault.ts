@@ -23,6 +23,12 @@ function sealedKeys(parsed: unknown): SealedKeys | null {
   return sealed.length === entries.length ? Object.fromEntries(sealed) : null
 }
 
+/** Removes the file a write left beside the vault's own, if one is there: a folder in its place is none, and stays. */
+function removeLeftBehind(beside: string): void {
+  const found = fs.lstatSync(beside, { throwIfNoEntry: false })
+  if (found !== undefined && !found.isDirectory()) fs.unlinkSync(beside)
+}
+
 /** Whether a name is a secret of a source's account's, and no provider's key's. */
 export function isSourceSecret(name: string): name is SourceSecretName {
   return parseSourceSecretName(name) !== undefined
@@ -59,7 +65,14 @@ export class Vault {
   constructor(
     private readonly file: string,
     private readonly deps: VaultDeps
-  ) {}
+  ) {
+    // A write and its rename are made in one turn: a file found beside this one was left by a process that stopped between them.
+    try {
+      removeLeftBehind(`${file}.tmp`)
+    } catch (err) {
+      deps.logger.warn(SCOPE, "file left beside not removed", { error: errorLabel(err) })
+    }
+  }
 
   /** Seals a key and saves it under a name. Rejects with VaultError, with nothing written, when it cannot be sealed or saved. */
   async set(name: VaultName, value: string): Promise<void> {
@@ -221,14 +234,20 @@ export class Vault {
   }
 
   /**
-   * Replaces the file with one that holds these keys: written beside it and renamed, so the file is whole at every
-   * moment. Throws what the file system threw, whose code is all a log may hold of it.
+   * Replaces the file with one that holds these keys: written beside it and renamed, so the file is whole at every moment,
+   * and nothing written stays beside it once that fails. Throws what the file system threw, whose code is all a log may hold of it.
    */
   private replace(sealed: SealedKeys): void {
     const beside = `${this.file}.tmp`
-    fs.writeFileSync(beside, `${JSON.stringify(sealed, null, 2)}\n`, { mode: 0o600 })
-    // A file takes that mode only when it is made: one a cut-short write left behind keeps the mode it had.
-    fs.chmodSync(beside, 0o600)
-    fs.renameSync(beside, this.file)
+    // Written as a new file alone: one left there that cannot be removed could not be renamed either, and would keep what is written.
+    removeLeftBehind(beside)
+    try {
+      fs.writeFileSync(beside, `${JSON.stringify(sealed, null, 2)}\n`, { mode: 0o600 })
+      fs.renameSync(beside, this.file)
+    } catch (err) {
+      // What was written holds every entry, the one whose caller is told that it was not saved among them.
+      removeLeftBehind(beside)
+      throw err
+    }
   }
 }

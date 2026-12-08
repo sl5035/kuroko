@@ -1,7 +1,8 @@
+import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { SECRET_NAMES, type SecretName } from "@kuroko/protocol"
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it, onTestFinished, vi } from "vitest"
 import { keychainBox, type KeychainStorage } from "../src/main/vault/secretBox"
 import { Vault, VaultError, type VaultChange } from "../src/main/vault/vault"
 import { ownTempHome } from "./ownTestCore"
@@ -674,6 +675,83 @@ describe("a vault file that cannot be written", () => {
     expect(() => vault.remove("openai.apiKey")).toThrow(/^The key was not removed: .*data folder \(ENOENT\)\. .* remove it again\.$/)
 
     expect(told).toEqual([])
+  })
+})
+
+// A save is written beside the file whole, every entry of the file with it: none of that may stay once the save has failed.
+describe("what a write leaves beside the vault's file", () => {
+  /** Has the folder of a vault's file take no new name and give up none, until the test has finished. */
+  function lockFolderOf(file: string): void {
+    const folder = path.dirname(file)
+    const mode = fs.statSync(folder).mode & 0o777
+    onTestFinished(() => fs.chmodSync(folder, mode))
+    fs.chmodSync(folder, 0o500)
+  }
+
+  it("is removed when it cannot take the file's place", async () => {
+    const { vault, file } = vaultOn()
+    // A key's save is written beside a folder that lies in the file's place, and cannot be renamed over it.
+    fs.mkdirSync(file)
+
+    await expect(vault.set("openai.apiKey", OPENAI_KEY)).rejects.toThrow(/^The key was not saved: .*data folder \(EISDIR\)\. /)
+
+    expect(fs.existsSync(`${file}.tmp`)).toBe(false)
+  })
+
+  it.runIf(process.platform === "darwin").each([
+    ["a key", "openai.apiKey", OPENAI_KEY],
+    ["a source's secret", SOURCE_SECRET, SOURCE_TOKEN]
+  ] as const)("is removed when the file is locked, as Finder locks one, after the save of %s", async (_what, name, value) => {
+    const { vault, file } = vaultOn()
+    fs.writeFileSync(file, "{}\n")
+    onTestFinished(() => void execFileSync("/usr/bin/chflags", ["nouchg", file]))
+    execFileSync("/usr/bin/chflags", ["uchg", file])
+
+    await expect(vault.set(name, value)).rejects.toThrow(/data folder \(EPERM\)\. /)
+
+    expect(fs.existsSync(`${file}.tmp`)).toBe(false)
+    expect(fs.readFileSync(file, "utf8")).toBe("{}\n")
+  })
+
+  it.each([
+    ["a key", "openai.apiKey", OPENAI_KEY],
+    ["a source's secret", SOURCE_SECRET, SOURCE_TOKEN]
+  ] as const)("holds nothing of %s whose save fails where one left there before cannot be removed", async (_what, name, value) => {
+    const { vault, file } = vaultOn()
+    await vault.set("deepgram.apiKey", DEEPGRAM_KEY)
+    const before = fs.readFileSync(file, "utf8")
+    fs.writeFileSync(`${file}.tmp`, "left behind")
+    // What was left there can still be written to, and could not be renamed into place.
+    lockFolderOf(file)
+
+    await expect(vault.set(name, value)).rejects.toThrow(/data folder \(EACCES\)\. /)
+
+    expect(fs.readFileSync(`${file}.tmp`, "utf8")).toBe("left behind")
+    expect(fs.readFileSync(file, "utf8")).toBe(before)
+  })
+
+  it("is removed as a vault is next made on the file, and a folder in its place is left", () => {
+    const left = vaultOn().file
+    const folder = vaultOn().file
+    fs.writeFileSync(`${left}.tmp`, textOf([[SOURCE_SECRET, "enc:bGVmdA=="]]))
+    fs.mkdirSync(`${folder}.tmp`)
+
+    const made = [vaultOn(standInStorage(), left), vaultOn(standInStorage(), folder)]
+
+    expect(fs.existsSync(`${left}.tmp`)).toBe(false)
+    expect(fs.statSync(`${folder}.tmp`).isDirectory()).toBe(true)
+    expect(made.flatMap(({ warn }) => warn.mock.calls)).toEqual([])
+  })
+
+  it("is left, and reported by the file system's code, by a vault that cannot remove it as it is made", () => {
+    const { file } = vaultOn()
+    fs.writeFileSync(`${file}.tmp`, "left behind")
+    lockFolderOf(file)
+
+    const { warn } = vaultOn(standInStorage(), file)
+
+    expect(fs.readFileSync(`${file}.tmp`, "utf8")).toBe("left behind")
+    expect(warn.mock.calls).toEqual([["vault", "file left beside not removed", { error: "EACCES" }]])
   })
 })
 
