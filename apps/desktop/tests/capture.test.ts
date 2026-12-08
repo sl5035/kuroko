@@ -1,5 +1,6 @@
+import { format } from "node:util"
 import type { AudioFrame } from "@kuroko/protocol"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, onTestFinished, vi } from "vitest"
 import {
   serveCapture,
   type CaptureAudio,
@@ -908,6 +909,25 @@ describe("listing the microphones", () => {
     ])
     expect(devices.asked).toEqual([])
     expect(devices.systems).toEqual([])
+  })
+
+  it("writes no microphone's name on its console, whose lines the shell copies into its log file", async () => {
+    onTestFinished(() => void vi.restoreAllMocks())
+    const written: string[] = []
+    for (const level of ["debug", "info", "log", "warn", "error"] as const) {
+      vi.spyOn(console, level).mockImplementation((first?: unknown, ...rest: unknown[]) => {
+        written.push(format(first, ...rest))
+      })
+    }
+    const { devices, port, send } = page()
+    devices.list = [defaultOf(builtIn), builtIn, airPods, usb]
+
+    send({ type: "list" })
+    await settled()
+
+    const names = port.lists.flatMap(({ microphones }) => microphones.map(({ name }) => name))
+    expect(names).toEqual(["MacBook Pro Microphone", "AirPods", "Yeti Stereo Microphone (046d:0ab1)"])
+    expect(written.filter((line) => names.some((name) => line.includes(name)))).toEqual([])
   })
 
   // Opening a microphone would show the names, and drop what the user hears to phone quality on a Bluetooth headset.

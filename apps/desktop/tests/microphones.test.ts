@@ -190,7 +190,6 @@ describe("a listing of the microphones", () => {
     expect(await reply).toEqual({ ok: true, access: "granted", microphones: [BUILT_IN], namesHidden: false })
   })
 
-  // The capture page's own words reach the log too, and none of them is of a device either.
   it("logs how many microphones it listed, or why none came, and never a microphone's name or id", async () => {
     const { list, windows, timers, logged } = setup()
     const listed = list()
