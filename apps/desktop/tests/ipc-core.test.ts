@@ -1013,20 +1013,25 @@ describe("what the relay notes of the answers the app asks for", () => {
   })
 
   // A window reads an answer back as it ends, and again each time a core is ready: no event names what was erased meanwhile.
-  it("is that an answer a window reads back with its lines, and later with none, has neither of its sources opened any more", async () => {
-    const { relay, client, openBoth, opened } = await readingBack(BOTH_STORED)
-    await relay.call("answer.ask", QUESTION)
-    client.emit("answer.citations", BOTH_LINKED)
-    await relay.call("answer.get", { answerId: "a1" })
-    const whileItHadLines = await openBoth()
+  // However an answer ends, it keeps the lines shown before: one that nothing is recorded for has shown none.
+  it.each(["cited", "partial", "conflicting", "failed", "cancelled"] as const)(
+    "is that an answer which ended as %s, read back with its lines and later with none, has neither of its sources opened any more",
+    async (state) => {
+      const stored: MethodResult<"answer.get"> = { ...BOTH_STORED, state, error: state === "failed" ? "provider_error" : null }
+      const { relay, client, openBoth, opened } = await readingBack(stored)
+      await relay.call("answer.ask", QUESTION)
+      client.emit("answer.citations", BOTH_LINKED)
+      await relay.call("answer.get", { answerId: "a1" })
+      const whileItHadLines = await openBoth()
 
-    client.call.mockResolvedValue({ ...BOTH_STORED, lines: [] })
-    await relay.call("answer.get", { answerId: "a1" })
+      client.call.mockResolvedValue({ ...stored, lines: [] })
+      await relay.call("answer.get", { answerId: "a1" })
 
-    expect(whileItHadLines).toEqual([true, true])
-    expect(await openBoth()).toEqual([false, false])
-    expect(opened).toEqual([TICKET, THREAD])
-  })
+      expect(whileItHadLines).toEqual([true, true])
+      expect(await openBoth()).toEqual([false, false])
+      expect(opened).toEqual([TICKET, THREAD])
+    }
+  )
 
   // The core erases an answer's lines all at once. The shell holds itself to what an answer is read back as, a source at a time.
   it("is that an answer which is read back citing one of its two sources has that one opened, and the other no more", async () => {
