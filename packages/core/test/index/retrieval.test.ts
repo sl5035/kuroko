@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
 import { createQueryEmbedder, createRetriever, searchDepths } from "../../src/index/retrieval"
-import type { QueryVector, Retrieval, RetrievalLeg, RetrievedChunk } from "../../src/index/types"
+import type { QueryVector, Retrieval, RetrievalFilters, RetrievalLeg, RetrievedChunk } from "../../src/index/types"
 import { derivationHandlers, deriveUnit } from "../../src/ingest/derive"
 import { embedBatch } from "../../src/ingest/embed"
 import { drain } from "../../src/ingest/jobs"
@@ -635,6 +635,29 @@ describe("a search handed its query's vector, made beforehand", () => {
       ["Team lunch", "vector"],
       ["Signing keys", "vector"]
     ])
+  })
+
+  test("keeps to the search's filters by meaning: under each, it finds what the same search finds that asks for the vector itself", async () => {
+    const chat = message("m-rollout", { text: "The rollout is on Monday.", createdAt: at(10) })
+    const ticket = issue("issue-7", { key: "ENG-7", title: "Rollout checklist", text: "Everything the rollout needs.", createdAt: at(20) })
+    const { retrieve, embedQueries } = await searching([chat, ticket, note("doc-plan", "Rollout plan", "How the rollout goes.", 30)])
+    const query = "when is the rollout going ahead"
+    const [vector] = await embedQueries([query], {})
+    const filters: RetrievalFilters[] = [
+      { sources: ["gdrive"] },
+      { since: at(20, 1) },
+      { until: at(19, 59) },
+      { sources: ["linear"], since: at(20), until: at(20) }
+    ]
+
+    const itself: Retrieval[] = []
+    const handed: Retrieval[] = []
+    for (const filter of filters) {
+      itself.push(await retrieve({ query, limit: 10, filters: filter }))
+      handed.push(await retrieve({ query, limit: 10, filters: filter, vector }))
+    }
+
+    expect(handed).toEqual(itself)
   })
 
   test("gives the event loop no turn, since no request has to leave", async () => {
