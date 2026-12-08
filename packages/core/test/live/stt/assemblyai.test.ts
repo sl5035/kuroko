@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest"
 import { createAssemblyAiProvider } from "../../../src/live/stt/assemblyai"
 import { createAllowList, HostNotAllowedError } from "../../../src/platform/http"
-import { createTestPlatform } from "../../../src/testing/index"
+import { createTestPlatform, type ScriptedSocket } from "../../../src/testing/index"
 import { CountingClock } from "../../platform/support"
 import { audio, audioOf, hasSettled, kindsOf, listening, settle, speak, textsOf } from "./support"
 
@@ -157,6 +157,49 @@ describe("the connection an AssemblyAI stream asks for", () => {
     expect(() => provider.open({ keyterms: ["Priya Raman"], listener: listening().listener })).toThrow(HostNotAllowedError)
     expect(platform.sockets.sockets).toEqual([])
     expect(platform.logger.records).toEqual([{ level: "warn", scope: "ws", event: "refused", fields: { host: HOST } }])
+  })
+})
+
+describe("an AssemblyAI stream the provider takes", () => {
+  /** A stream asked for with a listener of its own, which notes only that it was told the provider took it, and that it closed. */
+  function taking() {
+    const platform = createTestPlatform({ allowList: createAllowList([HOST]) })
+    const { sockets, clock, logger } = platform
+    const told: string[] = []
+    const listener = { ...listening().listener, accepted: () => void told.push("accepted"), closed: () => void told.push("closed") }
+    createAssemblyAiProvider({ sockets, clock, logger, apiKey: KEY }).open({ keyterms: [], listener })
+    return { socket: platform.sockets.last(), told }
+  }
+
+  // The connection opens before the provider has read the key: it refuses a key in a message, and says Begin to one it takes.
+  test("tells its owner so at the provider's Begin, and not when the connection opens", () => {
+    const { socket, told } = taking()
+    socket.open()
+    const whenOpen = [...told]
+    socket.deliver(BEGIN)
+
+    expect(whenOpen).toEqual([])
+    expect(told).toEqual(["accepted"])
+  })
+
+  test("tells its owner so once, though the provider should say Begin again", () => {
+    const { socket, told } = taking()
+    socket.open()
+    socket.deliver(BEGIN)
+    socket.deliver(BEGIN)
+
+    expect(told).toEqual(["accepted"])
+  })
+
+  test.each([
+    ["in an Error message", (socket: ScriptedSocket) => socket.deliver(failing(1008, "Unauthorized Connection: Invalid API key"))],
+    ["by the close alone", (socket: ScriptedSocket) => socket.peerClose(1008, "Unauthorized Connection: Invalid API key")]
+  ])("tells its owner nothing of it for a key the provider refused %s, only that it closed", (_label, refuse) => {
+    const { socket, told } = taking()
+    socket.open()
+    refuse(socket)
+
+    expect(told).toEqual(["closed"])
   })
 })
 

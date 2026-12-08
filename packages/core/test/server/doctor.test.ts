@@ -33,12 +33,12 @@ interface DoctorOptions {
 
 /**
  * The doctor's methods as a core builds them over a bench: with the models a bench builds, the session a core runs on the
- * bench, and what the options name.
+ * bench and its speech-to-text provider, for which it holds no key, and what the options name.
  */
 function doctorOn(bench: Bench, { keys = [], db = bench.db, http = unreplied(bench) }: DoctorOptions = {}) {
   const { models } = modelsOver(bench, keys)
-  const { sessionService } = liveParts({ bench })
-  return { sessionService, handlers: doctorHandlers({ ...bench, db, vectorSearch: db.vectorSearch, models, sessionService, http }) }
+  const { stt, sessionService } = liveParts({ bench })
+  return { sessionService, handlers: doctorHandlers({ ...bench, db, vectorSearch: db.vectorSearch, models, stt, sessionService, http }) }
 }
 
 /** The doctor's method on a socket, over what `doctorOn` builds: each call of what it answers with runs the checks once. */

@@ -68,6 +68,8 @@ function assemblyAi(wire: Wire, options: CloudSttOptions, keyterms: string[]): D
     began = true
     if (waiting !== undefined) wire.say(replacing(waiting))
     waiting = undefined
+    // The connection opens before the provider has read the key: it answers a key it takes with Begin, and refuses one in an Error.
+    wire.accepted()
   }
 
   return {

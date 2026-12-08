@@ -265,7 +265,8 @@ export const DOCTOR_STATUSES = ["ok", "warn", "fail", "unknown"] as const
 export const DOCTOR_CODES = {
   store: ["store_ok", "store_checked", "store_damaged", "meeting_live"],
   vectors: ["vectors_ok", "vectors_off", "no_embedding_model"],
-  clock: ["clock_ok", "clock_off", "clock_wrong", "no_server_time"]
+  clock: ["clock_ok", "clock_off", "clock_wrong", "no_server_time"],
+  key: ["key_ok", "key_rejected", "key_restricted", "rate_limited", "no_reply", "unavailable", "check_failed", "meeting_live"]
 } as const
 
 /** The codes of each kind of the core's checks, as types: the typecheck asks a table of words keyed by them for every code. */
@@ -334,8 +335,8 @@ export const METHODS = {
   shutdown: { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
   // Tells the core that the Mac woke from sleep: every source is read at once. Sent by the shell, which alone hears of a wake.
   "system.resumed": { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
-  // Runs the core's checks and answers with each one's status and code, in a fixed order. The core runs them only when
-  // somebody asks, and stores nothing of what they found.
+  // Runs the core's checks and answers with each one's status and code, in a fixed order, storing nothing. The one that asks
+  // a provider has 10 seconds, and the clock is read once it has ended. Run only when somebody asks.
   "doctor.run": {
     params: NOTHING_SCHEMA,
     result: z.strictObject({ checks: z.array(DOCTOR_CHECK_SCHEMA) }),

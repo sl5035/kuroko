@@ -8,9 +8,13 @@ import type { Logger } from "../platform/logger"
 import type { Db } from "../store/database"
 import { schemaVersion } from "../store/migrate"
 import { countVectors, findVectorIndex } from "../store/vectors"
+import { speechKeyCheck } from "./doctorSpeech"
 import type { ServiceHandlers } from "./rpc"
 import type { SessionService } from "./session"
+import type { SttChoice } from "./stt"
 
+/** How long a check that asks a provider has, from its start: less than the 15 seconds a window waits for any call. */
+export const DOCTOR_LIMIT_MS = 10_000
 /** How far this Mac's clock may stand from a server's, either way, before the clock check warns. */
 export const CLOCK_WARN_MS = 60_000
 /** How far this Mac's clock may stand from a server's, either way, before the clock check fails. */
@@ -24,7 +28,9 @@ export interface DoctorDependencies {
   /** Whether the vector extension loaded: without it nothing is searched by meaning. */
   vectorSearch: boolean
   models: Pick<ModelRunner, "embedding">
-  /** Where the meeting session stands: no table is checked while a meeting is in session. */
+  /** The speech-to-text provider a meeting would use, whose key is tried there. */
+  stt: SttChoice
+  /** Where the meeting session stands: while a meeting is in session no table is checked and no key is tried. */
   sessionService: Pick<SessionService, "standing">
   /** What servers' replies said of their clocks: this Mac's is held to the newest. */
   http: Pick<Http, "serverTime">
@@ -51,8 +57,26 @@ export function doctorHandlers(dependencies: DoctorDependencies): Pick<ServiceHa
     return ended(check(dependencies), startedAt)
   }
 
+  /** Runs the check that asks a provider until it ends, which it does by the limit or once the caller has gone, and logs it. */
+  async function askedChecks(caller: AbortSignal): Promise<DoctorCheck[]> {
+    const startedAt = clock.monotonic()
+    const limit = new AbortController()
+    const cancelLimit = clock.setTimeout(() => limit.abort(), DOCTOR_LIMIT_MS)
+    try {
+      const speech = await speechKeyCheck(dependencies, AbortSignal.any([caller, limit.signal]))
+      return speech === undefined ? [] : [ended(speech, startedAt)]
+    } finally {
+      cancelLimit()
+    }
+  }
+
   return {
-    "doctor.run": () => ({ checks: [storeCheck, vectorsCheck, clockCheck].map(logged) }),
+    async "doctor.run"(_params, { signal }) {
+      const store = logged(storeCheck)
+      const vectors = logged(vectorsCheck)
+      const asked = await askedChecks(signal)
+      return { checks: [store, vectors, logged(clockCheck), ...asked] }
+    },
     async "doctor.checkStore"(_params, { signal }) {
       const startedAt = clock.monotonic()
       return { check: ended(await tablesCheck(dependencies, signal), startedAt) }
