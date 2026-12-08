@@ -1,10 +1,27 @@
 import { z } from "zod"
-import { readAccount, readAccountState, type SourceAccount, type StreamRef } from "../store/accounts"
+import { EVENT_KINDS, type EventKind, type ItemFailure, type ItemRef, type Reading } from "../connectors/contract"
+import type { Clock } from "../platform/clock"
+import type { Random } from "../platform/random"
+import {
+  clearFailure,
+  dueFailures,
+  giveUpFailures,
+  nextFailureAt,
+  readAccount,
+  readAccountState,
+  type SourceAccount,
+  type StreamRef
+} from "../store/accounts"
+import type { Db } from "../store/database"
+import { readHead } from "../store/events"
 import { dropPassedLimits, limitedUntil, saveLimit } from "../store/streamRuns"
+import { endSweepReading, forgetSweepItems, readSweep, streamsToReread, sweepItemsToRead, type SweepItem } from "../store/sweeps"
+import { connectorOf, REFETCH_JOB, refetchRequest } from "./accounts"
+import { appendReading, itemKey, type AppendResult } from "./append"
 import { OTHER_IDENTITY, storeCheckAnswer } from "./check"
 import { failureCode, isoTime } from "./encoding"
-import { enqueue, type JobRequest } from "./jobs"
-import { isRead, type RunOutcome, type SyncJobSeams } from "./syncJob"
+import { enqueue, type JobHandlers, type JobRequest } from "./jobs"
+import { isRead, outcomeOfFailure, type RunOutcome, type SyncJobSeams } from "./syncJob"
 
 /** The most items one run asks a source for by id. */
 export const REFETCH_ITEMS = 50
@@ -24,7 +41,23 @@ export interface StreamJobStart {
   signal: AbortSignal
 }
 
+/** How one ask of a source for items by id ended: stored, called off, or not answered. */
+type Asked =
+  { end: "read"; appended: AppendResult; missed: number } | { end: "stopped" } | { end: "failed"; err: unknown; outcome: RunOutcome }
+
+/** What a read by id answered, as it is stored. */
+interface Answer {
+  reading: Reading
+  /** The items answered under the other of their two kinds: what they failed with under the kind they were asked with goes. */
+  otherKind: ItemRef[]
+  /** The ids of what the stream's sweep handed on and the read asked about: the hand-over is over for them, whatever the answer. */
+  handedOver: string[]
+}
+
 const REQUEST_SCHEMA = z.strictObject({ accountId: z.string(), stream: z.string() })
+const KIND_SCHEMA = z.enum(EVENT_KINDS)
+// The two kinds one item can pass between under one id: GitHub turns an issue into a pull request under its number.
+const OTHER_KIND: Readonly<Partial<Record<EventKind, EventKind>>> = { issue: "pull_request", pull_request: "issue" }
 
 /**
  * Looks at a stream's account as a job about the stream starts. Undefined when the source is not to be asked: the account is
@@ -90,4 +123,139 @@ export function failedAskFields(err: unknown, outcome: RunOutcome): Record<strin
   if (INTERRUPTIONS.has(outcome.kind)) return { outcome: outcome.kind }
   const failed = { outcome: "failed", error: failureCode(err) }
   return outcome.kind === "blocked" && outcome.path !== null ? { ...failed, path: outcome.path } : failed
+}
+
+/** Asks for the re-read, due at once, of each of the streams that has something to be read again by id. */
+export function queueRefetches(seams: { db: Db; clock: Clock; random: Random }, accountId: string, streams: readonly string[]): void {
+  for (const stream of streamsToReread(seams.db, accountId)) {
+    // One that waits is brought forward: with nothing due yet, it asks its source nothing and waits again.
+    if (streams.includes(stream)) enqueue(seams, refetchRequest(accountId, stream))
+  }
+}
+
+/** What a job runner needs to read again, by id, the items that are set aside and those a sweep handed on, 50 to a run. */
+export function refetchHandlers(seams: SyncJobSeams): JobHandlers {
+  return {
+    [REFETCH_JOB]: async (payload, jobSignal) => {
+      const start = startStreamJob(seams, refetchRequest, payload, jobSignal)
+      if (start !== undefined) await reread(seams, start)
+    }
+  }
+}
+
+/** One run of a stream's re-read: asks its source by id for what is due, stores the answer, and asks for the run that follows. */
+async function reread(seams: SyncJobSeams, { ref, account, signal }: StreamJobStart): Promise<void> {
+  const { db, clock, logger } = seams
+  const startedAt = clock.monotonic()
+  const again = (delayMs: number): void => enqueue(seams, { ...refetchRequest(ref.accountId, ref.stream), delayMs })
+  const connector = connectorOf(seams, account)
+  const readById = connector.fetch?.bind(connector)
+  if (readById === undefined) return
+  const { source } = connector
+  const now = clock.now()
+  // What can never be asked for by id is set aside no longer: it stays among the stream's failures.
+  giveUpFailures(db, ref, { source, kinds: EVENT_KINDS })
+  const { items, handed } = itemsToAsk(db, ref, source, now)
+  if (items.length === 0) {
+    // What a sweep handed on has all been asked about: the job waits for the next item set aside, where there is one.
+    endSweepReading(db, ref, isoTime(now))
+    const next = nextFailureAt(db, ref, { source, kinds: EVENT_KINDS })
+    if (next !== undefined) again(Date.parse(next) - now)
+    return
+  }
+  const swept = new Set(handed.map((item) => item.objectId))
+  // An object the listing did not name that the source still shows: the listing missed it.
+  const unlisted = new Set(handed.flatMap((item) => (item.found === "missing" ? [item.objectId] : [])))
+
+  /** Asks the source about some of the items, and stores what it answers. */
+  const ask = async (of: ItemRef[]): Promise<Asked> => {
+    let reading: Reading
+    try {
+      reading = await readById(ref.stream, of, signal)
+    } catch (err) {
+      // A read that was called off rejects with whatever its signal was aborted with: the signal says so, and no error's class.
+      if (signal.aborted) return { end: "stopped" }
+      const outcome = outcomeOfFailure(err, clock.now())
+      if (outcome === undefined) throw err
+      return { end: "failed", err, outcome }
+    }
+    // An answer that came after the read was called off is not stored: the account may be on its way out.
+    if (signal.aborted) return { end: "stopped" }
+    const appended = storeAnswer(seams, ref, source, answerOf(db, ref, source, reading, of, swept))
+    if (appended.erasedAnswers.length > 0) seams.onAnswersErased(appended.erasedAnswers)
+    return { end: "read", appended, missed: reading.events.filter((event) => unlisted.has(event.objectId)).length }
+  }
+
+  const record = (fields: Record<string, number | string>): void => {
+    const durationMs = Math.round(clock.monotonic() - startedAt)
+    // Counts, a code and a path: never the stream's name, an object's id or anything a reply held.
+    logger.info("ingest", "refetch_run", { accountId: ref.accountId, source: account.source, items: items.length, ...fields, durationMs })
+  }
+  const asked = await ask(items)
+  if (asked.end === "stopped") return record({ outcome: "stopped" })
+  if (asked.end === "failed") {
+    const delayMs = settleFailedAsk(seams, ref.accountId, asked.outcome)
+    if (delayMs !== undefined) again(delayMs)
+    return record(failedAskFields(asked.err, asked.outcome))
+  }
+  const { inserted, failures } = asked.appended
+  record({ outcome: "read", inserted, failures, missed: asked.missed })
+  // The next run asks for what is still due, or ends the sweep's hand-over and waits.
+  again(0)
+}
+
+/** The items of a stream to ask for now: those set aside whose time has come, then what the stream's sweep handed on. */
+function itemsToAsk(db: Db, ref: StreamRef, source: string, now: number): { items: ItemRef[]; handed: SweepItem[] } {
+  const due = dueFailures(db, ref, { source, kinds: EVENT_KINDS, now: isoTime(now), limit: REFETCH_ITEMS })
+  const room = REFETCH_ITEMS - due.length
+  const handed = readSweep(db, ref)?.phase === "reading" ? sweepItemsToRead(db, ref, { source, limit: room }) : []
+  // Told apart by kind and id, as ingest tells items apart: one that is both set aside and handed on is asked for once.
+  const items = new Map(
+    [...due, ...handed].map(({ kind, objectId }) => [itemKey({ source, kind, objectId }), { kind: KIND_SCHEMA.parse(kind), objectId }])
+  )
+  return { items: [...items.values()], handed }
+}
+
+/**
+ * What is stored of a read by id: no removal of anything it was not asked about, nor one that hides what another stream holds
+ * live; a failure for each item it said nothing of under either of the item's kinds; what a sweep handed on as a reconciliation.
+ */
+function answerOf(db: Db, ref: StreamRef, source: string, reading: Reading, asked: readonly ItemRef[], swept: ReadonlySet<string>): Answer {
+  const ids = new Set(asked.map((item) => item.objectId))
+  const gone = reading.gone.filter(
+    ({ objectId, how }) => ids.has(objectId) && !(how === "hidden" && isLiveElsewhere(db, ref, source, objectId))
+  )
+  const named = new Set([
+    ...reading.events.map((event) => itemKey(event)),
+    ...gone.map(({ kind, objectId }) => itemKey({ source, kind, objectId })),
+    ...reading.failures.map((failure) => itemKey(failure))
+  ])
+  const answers = (kind: EventKind | undefined, objectId: string): boolean =>
+    kind !== undefined && named.has(itemKey({ source, kind, objectId }))
+  const otherKind = asked.filter(({ kind, objectId }) => answers(OTHER_KIND[kind], objectId))
+  const unanswered: ItemFailure[] = asked
+    .filter(({ kind, objectId }) => !answers(kind, objectId) && !answers(OTHER_KIND[kind], objectId))
+    .map(({ kind, objectId }) => ({ source, kind, objectId, reason: UNANSWERED }))
+  const events = reading.events.map((event) => (swept.has(event.objectId) ? { ...event, via: "reconcile" as const } : event))
+  const handedOver = asked.flatMap((item) => (swept.has(item.objectId) ? [item.objectId] : []))
+  return { reading: { ...reading, events, gone, failures: [...reading.failures, ...unanswered] }, otherKind, handedOver }
+}
+
+/** Whether the store holds the object live as another stream read it: a word of this stream's does not hide it then. */
+function isLiveElsewhere(db: Db, { accountId, stream }: StreamRef, source: string, objectId: string): boolean {
+  const head = readHead(db, { accountId, source, objectId })
+  // A head that names no stream was stored before streams were recorded: it counts as another's.
+  return head !== undefined && head.op === "upsert" && head.stream !== stream
+}
+
+/** Stores a read by id's answer in one transaction, with the end of what it answered under other kinds and of the hand-over. */
+function storeAnswer(seams: SyncJobSeams, ref: StreamRef, source: string, { reading, otherKind, handedOver }: Answer): AppendResult {
+  const { db } = seams
+  return db.transaction(() => {
+    const appended = appendReading(seams, { ...ref, source, reading, holdAtFirstFailure: true })
+    // Ingest ends a failure under the kind that answered it: one asked for under the other kind is ended here.
+    for (const { kind, objectId } of otherKind) clearFailure(db, { ...ref, source, kind, objectId })
+    forgetSweepItems(db, ref, handedOver)
+    return appended
+  })
 }
