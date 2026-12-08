@@ -1756,6 +1756,39 @@ describe("embedding", () => {
     ])
   })
 
+  test("makes one try when the caller asks for one: a request the provider may yet answer is not sent again", async () => {
+    const { runner, openai, clock, db } = openModelBench()
+    const limited = new ProviderError("openai", "rate_limited", 429)
+    openai.embedReply([{ fail: limited }]).embedReply([])
+
+    const embedding = failureOf(runner.embed(texts(3), "query", { once: true }))
+    await clock.turn()
+    await elapse(clock, LONGEST_RETRY_MS)
+
+    expect(await embedding).toBe(limited)
+    expect(openai.embedRequests).toHaveLength(1)
+    expect(outcomes(db)).toEqual([["error", "rate_limited"]])
+  })
+
+  test("makes a second try at the same request when the caller does not ask for one, once the wait is over", async () => {
+    const { runner, openai, clock, db } = openModelBench()
+    openai.embedReply([{ fail: new ProviderError("openai", "rate_limited", 429) }]).embedReply([])
+
+    const embedding = runner.embed(texts(3), "query")
+    await clock.turn()
+    clock.advance(FIRST_RETRY_MS - 1)
+    await clock.turn()
+    const requestsBefore = openai.embedRequests.length
+    clock.advance(1)
+
+    expect(await embedding).toEqual(texts(3).map((text) => hashEmbedding(text, 16)))
+    expect([requestsBefore, openai.embedRequests.length]).toEqual([1, 2])
+    expect(outcomes(db)).toEqual([
+      ["error", "rate_limited"],
+      ["ok", null]
+    ])
+  })
+
   test.each<ProviderFailure>(["auth", "bad_request"])(
     "gives up on a request the provider failed as %s, and sends none of the texts that are left",
     async (failure) => {

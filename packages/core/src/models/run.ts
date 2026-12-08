@@ -56,6 +56,8 @@ export const STALL_MS = 10_000
 export const EMBED_BATCH = 64
 /** How long one request to an embedding model may take: an adapter sets no limit of its own, and background work must not hang on one. */
 export const EMBED_LIMIT_MS = 20_000
+/** What a call to embed is refused with, as `not_configured`, while no embedding model is in use. */
+export const NO_EMBEDDING_MODEL = "nothing can be embedded: no provider that has an embedding model is set up with its key"
 /** The wait before a retry when the provider asked for none: doubled with each retry in a row a role has needed. */
 export const FIRST_RETRY_MS = 250
 /** No retry waits longer than this: a call whose provider asked for a longer wait is not tried again. */
@@ -350,7 +352,7 @@ export function createModelRunner(deps: ModelRunnerDeps): ModelRunner {
   async function embedBatch(
     provider: ProviderName,
     batch: Omit<EmbedRequest, "signal">,
-    options: { signal?: AbortSignal; purposeRef?: string }
+    options: { signal?: AbortSignal; purposeRef?: string; once?: boolean }
   ): Promise<Float32Array[]> {
     for (let tries = 1; ; tries += 1) {
       // Asked for at every request, as a reply's client is at every try.
@@ -358,7 +360,7 @@ export function createModelRunner(deps: ModelRunnerDeps): ModelRunner {
       try {
         return await embedOnce(send, provider, batch, options)
       } catch (err) {
-        if (tries > 1 || !(err instanceof ProviderError) || !err.retryable) throw err
+        if (tries > 1 || options.once === true || !(err instanceof ProviderError) || !err.retryable) throw err
         const waitMs = retryWaitMs("embed", err)
         if (waitMs === undefined) throw err
         await pause(waitMs, options.signal, provider)
@@ -370,9 +372,7 @@ export function createModelRunner(deps: ModelRunnerDeps): ModelRunner {
     stream,
     async embed(texts, purpose, options = {}) {
       const model = resolveEmbedding(settings(), secrets, catalog)
-      if (model === null) {
-        throw new RpcError("not_configured", "nothing can be embedded: no provider that has an embedding model is set up with its key")
-      }
+      if (model === null) throw new RpcError("not_configured", NO_EMBEDDING_MODEL)
       // The model is the call's own from here on, so that every vector of a call is one model's.
       const vectors: Float32Array[] = []
       for (let from = 0; from < texts.length; from += EMBED_BATCH) {

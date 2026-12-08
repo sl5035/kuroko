@@ -272,7 +272,7 @@ function understood({ db, saidTo }: AnswerEngineOptions, { question, meetingId, 
 }
 
 /** The code for what kept an answer from being worked out. Only a failure of the provider is told as one. */
-function failureCodeOf(err: unknown): FailureCode {
+export function failureCodeOf(err: unknown): FailureCode {
   // What the model runner throws when no key is set for the provider that serves the role.
   if (err instanceof RpcError && err.code === "not_configured") return "not_configured"
   if (!(err instanceof ProviderError)) return "internal"

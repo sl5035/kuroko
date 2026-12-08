@@ -110,8 +110,12 @@ export type RoleRequest = Omit<LlmRequest, "model" | "effort"> & { effort?: Effo
 export interface ModelRunner {
   /** Streams one reply from the model that serves the role; `purposeRef` names what the call is for in the meter. */
   stream(role: Exclude<ModelRole, "embed">, request: RoleRequest, purposeRef?: string): AsyncIterable<LlmEvent>
-  /** One unit-length vector per text, in order, from the embedding model in use. */
-  embed(texts: string[], purpose: "document" | "query", options?: { signal?: AbortSignal; purposeRef?: string }): Promise<Float32Array[]>
+  /** One unit-length vector per text, in order, from the embedding model in use; with `once`, no request that failed is sent again. */
+  embed(
+    texts: string[],
+    purpose: "document" | "query",
+    options?: { signal?: AbortSignal; purposeRef?: string; once?: boolean }
+  ): Promise<Float32Array[]>
   /** The embedding model in use, or null when none is configured: then there are no vectors, and search is by keyword. */
   embedding(): { model: string; dimensions: number } | null
 }
