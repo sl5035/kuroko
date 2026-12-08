@@ -3,12 +3,12 @@ import { buildEvidencePack, wrapExcerpts, type Excerpt } from "../../src/answer/
 import { NOT_RUN, SEARCH_FAILED, SLOW_PROMPT } from "../../src/answer/prompts/slow"
 import { createExcerptRegistry, type ExcerptRegistry } from "../../src/answer/registry"
 import { MAX_CALLS_A_ROUND, runRound, StaleExcerptError } from "../../src/answer/tools"
-import type { EmbedQueries, QueryVector, Retrieve } from "../../src/index/types"
+import type { Retrieve } from "../../src/index/types"
 import type { LlmToolCall } from "../../src/models/types"
 import type { TrailStep } from "../../src/store/answers"
 import { readChunk, type ChunkRow } from "../../src/store/chunks"
 import { append, document, NEVER, TurnCountingClock, type Bench } from "../ingest/support"
-import { chunkRow, chunkTitled, DESIGN_TITLE, KICKOFF_TITLE, NOW, OWNER_TITLE, retrieverOf, seededBench } from "./support"
+import { chunkRow, chunkTitled, DESIGN_TITLE, embedderOf, KICKOFF_TITLE, NOW, OWNER_TITLE, retrieverOf, seededBench } from "./support"
 
 const ANSWER_ID = "answer-1"
 /** What a search that found nothing tells its model. */
@@ -37,16 +37,6 @@ function readCall(id: string, excerpt: number): LlmToolCall {
 /** The step of a search of round 1 for these words, which showed so many excerpts. */
 function searched(say: string, found = 0): TrailStep {
   return { round: 1, tool: "search", say, found }
-}
-
-/** What makes a round's vectors in the test's stead: it keeps every request it is sent, and answers each query as `vectorOf` says. */
-function embedderOf(vectorOf: (query: string) => QueryVector = () => "off") {
-  const requests: Parameters<EmbedQueries>[] = []
-  const embedQueries: EmbedQueries = (queries, options) => {
-    requests.push([[...queries], options])
-    return Promise.resolve(queries.map((query) => vectorOf(query)))
-  }
-  return { embedQueries, requests }
 }
 
 /** A registry seeded with the first search's pack of these chunks, under the numbers that pack gives them. */

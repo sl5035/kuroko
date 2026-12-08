@@ -355,12 +355,18 @@ export function threw(error: unknown, afterMs = 0): ReplyStep {
   return { type: "throw", error, afterMs }
 }
 
-/** What makes a round's vectors in the test's stead: it keeps every request it is sent, and makes no vector for any query. */
-export function embedderOf(): { embedQueries: EmbedQueries; requests: Parameters<EmbedQueries>[] } {
+/**
+ * What makes a round's vectors in the test's stead: it keeps every request it is sent, and answers each query as `vectorOf`
+ * says, by default with no vector.
+ */
+export function embedderOf(vectorOf: (query: string) => QueryVector = () => "off"): {
+  embedQueries: EmbedQueries
+  requests: Parameters<EmbedQueries>[]
+} {
   const requests: Parameters<EmbedQueries>[] = []
   const embedQueries: EmbedQueries = (queries, options) => {
     requests.push([[...queries], options])
-    return Promise.resolve(queries.map((): QueryVector => "off"))
+    return Promise.resolve(queries.map((query) => vectorOf(query)))
   }
   return { embedQueries, requests }
 }
