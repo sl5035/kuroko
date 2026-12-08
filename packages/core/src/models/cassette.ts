@@ -87,9 +87,8 @@ export function withCassette(adapters: ProviderAdapters, cassette: Cassette | un
 }
 
 /**
- * Passes every call through to the provider and writes each reply or embedding that came back as one JSON line, under the
- * request's key. A call the provider fails is kept with its failure. A call that was cancelled, or whose reply was left unread,
- * is not kept.
+ * Passes every call through to the provider and writes each reply or embedding as one JSON line under the request's key, with
+ * the failure of a call the provider failed. A call that was cancelled, or whose reply was left unread, is not kept.
  */
 export function recording(provider: ProviderClient, sink: CassetteSink): ProviderClient {
   const embed = provider.embed?.bind(provider)
@@ -103,9 +102,8 @@ export function recording(provider: ProviderClient, sink: CassetteSink): Provide
 }
 
 /**
- * Answers every reply and embedding from the lines of a recording, as the provider `name`, and reaches nothing. Each line answers
- * one call, and calls with the same request get their lines in the order they were recorded. A request no unused line answers
- * throws CassetteError, and so does a listing of the models.
+ * Answers each reply and embedding from a recording, as the provider `name`, and reaches nothing: a call takes the next unused
+ * line of its request in the order recorded, and throws CassetteError when none is left, as a listing of the models always does.
  */
 export function replaying(lines: Iterable<string>, name: ProviderName): LlmProvider & EmbeddingProvider {
   const streams = new Map<string, StreamLine[]>()

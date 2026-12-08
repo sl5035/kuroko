@@ -27,12 +27,8 @@ const OVERLAY_OPTIONS: BrowserWindowConstructorOptions = {
 }
 
 /**
- * Creates and positions the windows: the toolbar (main), the panel attached right under it (window kind "chat":
- * answers and live transcript as tabs), and the settings window, an ordinary window apart from those two. It also
- * makes the windows on the capture page, which are none of those kinds: none is ever shown, and whoever asks for one
- * destroys it.
- *
- * Events: "state" (WindowsState)
+ * Creates and positions the toolbar (main), the panel under it ("chat") and the settings window, and makes the windows on the
+ * capture page: none of those kinds, never shown, and destroyed by whoever asks for one. Emits "state" (WindowsState).
  */
 export class WindowManager extends EventEmitter {
   private windows = new Map<WindowKind, BrowserWindow>()

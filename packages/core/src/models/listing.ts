@@ -10,9 +10,8 @@ export type ModelListing = MethodResult<"models.list">["models"][number]
 const LONGEST_NAME = 100
 
 /**
- * The models a provider listed, as a window is shown them: each with what it serves (the provider's word, else the catalog's,
- * else the price list's mode, else other) and whether Kuroko can price it. A model whose id no setting could hold is left out,
- * and so is a second of the same id; at most MOST_LISTED_MODELS, in the provider's order.
+ * The models a provider listed, as a window is shown them, each with what it serves and whether Kuroko can price it: at most
+ * MOST_LISTED_MODELS in the provider's order, without an id no setting could hold or a second of the same id.
  */
 export function describeListed(provider: ProviderName, listed: readonly ListedModel[]): ModelListing[] {
   const described: ModelListing[] = []

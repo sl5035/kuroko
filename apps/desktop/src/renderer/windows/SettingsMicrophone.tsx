@@ -18,9 +18,8 @@ interface SettingsMicrophoneProps {
 }
 
 /**
- * The microphone a meeting hears the user on, chosen by name from a list the shell reads in a capture window that is never
- * shown, with whether macOS lets Kuroko use one. The listing opens no microphone, so where macOS hides the names, Default
- * alone is offered.
+ * The microphone a meeting hears the user on, chosen by name from a list the shell reads in a capture window that is never shown,
+ * with whether macOS lets Kuroko use one. The listing opens no microphone, so where macOS hides the names, only Default is offered.
  */
 export function SettingsMicrophone({ saved, update }: SettingsMicrophoneProps) {
   // Null from the start of each listing until its answer is in.

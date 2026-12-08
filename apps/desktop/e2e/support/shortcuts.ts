@@ -1,7 +1,6 @@
 /**
- * A module for Electron to load before the app, which keeps the app's global shortcuts off this Mac: a real one takes
- * its key from every other app for as long as the test runs. What the app registers is noted instead, for a test to press,
- * and whether it holds every shortcut back, which has a registration refused meanwhile, as Electron's is.
+ * A module for Electron to load before the app, which notes the app's global shortcuts for a test to press instead of registering
+ * them: a real one takes its key from every other app while the test runs. A hold refuses registrations meanwhile, as Electron's does.
  */
 export const SHORTCUTS_IN_TEST = `const { globalShortcut } = require("electron")
 const registered = new Map()
