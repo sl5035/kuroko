@@ -73,6 +73,39 @@ describe("IPC boundaries", () => {
     expect(() => rendererSettingsPatch({ stealth: "no" }, "settings")).toThrow("Invalid stealth: expected true or false")
     expect(() => rendererSettingsPatch({ autoLaunch: 1 }, "settings")).toThrow("Invalid autoLaunch: expected true or false")
   })
+  // A shortcut takes its keys from every other app while Kuroko runs: only the window the user opens may bind one.
+  it("lets the settings window set a shortcut's keys or clear them, by action, and no other window", () => {
+    expect(rendererSettingsPatch({ shortcuts: { toggleAll: "Control+Alt+K" } }, "settings")).toEqual({
+      shortcuts: { toggleAll: "Control+Alt+K" }
+    })
+    expect(rendererSettingsPatch({ shortcuts: { toggleAll: "Control+Alt+K", chat: "" } }, "settings")).toEqual({
+      shortcuts: { toggleAll: "Control+Alt+K", chat: "" }
+    })
+    for (const sender of ["chat", "main", null] as const) {
+      expect(rendererSettingsPatch({ shortcuts: { toggleAll: "Control+Alt+K" } }, sender)).toEqual({})
+      expect(rendererSettingsPatch({ shortcuts: { toggleAll: "K" } }, sender)).toEqual({})
+    }
+  })
+  it("refuses the settings window shortcuts that are not each an action's keys or nothing", () => {
+    for (const shortcuts of [
+      { toggleAll: "K" },
+      { unknownAction: "Control+Alt+K" },
+      { constructor: "Control+Alt+K" },
+      JSON.parse('{ "__proto__": "Control+Alt+K" }') as unknown,
+      { toggleAll: 7 },
+      { toggleAll: null },
+      { toggleAll: ["Control+Alt+K"] },
+      { toggleAll: "Control+Alt+K", chat: "Cmd+J" },
+      7,
+      "Control+Alt+K",
+      ["Control+Alt+K"],
+      null
+    ]) {
+      expect(() => rendererSettingsPatch({ shortcuts }, "settings")).toThrow(
+        "Invalid shortcuts: expected each a shortcut's keys or nothing, by action"
+      )
+    }
+  })
   it("accepts only well-formed drag steps", () => {
     expect(dragStep({ phase: "start" })).toEqual({ phase: "start" })
     expect(dragStep({ phase: "move", dx: 12.5, dy: -40 })).toEqual({ phase: "move", dx: 12.5, dy: -40 })

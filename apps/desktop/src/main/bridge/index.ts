@@ -117,10 +117,11 @@ export function registerIpc(deps: IpcDeps): void {
   // Settings
   handle("settings:get", () => settings.view())
   handle("settings:update", (e, input) => {
-    const patch = rendererSettingsPatch(input, windows.kindOf(e.sender))
+    const { shortcuts, ...patch } = rendererSettingsPatch(input, windows.kindOf(e.sender))
     // Asked at every flip, whatever the store holds: a login item removed in System Settings leaves the store as it was.
     if (patch.autoLaunch !== undefined) loginItem.set(patch.autoLaunch)
-    settings.update(patch)
+    // The actions not named keep their keys, even in a form the recorder never writes that a hand-edited file holds.
+    settings.update(shortcuts === undefined ? patch : { ...patch, shortcuts: { ...settings.get().shortcuts, ...shortcuts } })
     return settings.view()
   })
   handle("login:state", () => loginItem.state())

@@ -54,13 +54,15 @@ export type WindowSettings = Pick<Settings, "audioSource" | "audioDeviceId">
 
 /**
  * What a window may ask to change of the shell's settings: any window what to listen to and the microphone; the settings
- * window, which only the user opens, also hiding from capture and starting at login.
+ * window, which only the user opens, also hiding from capture, starting at login and the shortcuts.
  */
 export interface SettingsPatch {
   audioSource?: AudioSource
   audioDeviceId?: string
   stealth?: boolean
   autoLaunch?: boolean
+  /** The shortcuts to change, by action; the others keep their keys. */
+  shortcuts?: Partial<Shortcuts>
 }
 
 /** What macOS says of the app's login item; `not-packaged` for a run from the source tree, which never asks it. */

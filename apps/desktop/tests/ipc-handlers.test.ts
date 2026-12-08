@@ -33,7 +33,7 @@ import {
   type SourceSecrets
 } from "../src/shared/ipc"
 import type { MeetingNotice } from "../src/shared/meeting"
-import type { LoginItemState, MicrophoneAccess, MicrophonesReply } from "../src/shared/types"
+import { DEFAULT_SHORTCUTS, type LoginItemState, type MicrophoneAccess, type MicrophonesReply } from "../src/shared/types"
 
 const NO_FRAMES = { frames: 0, lastSample: null, gaps: 0 }
 const MADE_UP_KEY = "sk-made-up-key-a-window-sends"
@@ -437,6 +437,34 @@ describe("settings:update from a window", () => {
     const { settings, invokeFrom } = bridge()
     await expect(invokeFrom("settings", "settings:update", { stealth: "no" })).rejects.toThrow("Invalid stealth")
     expect(settings.get().stealth).toBe(true)
+  })
+})
+
+describe("the shortcuts the settings window sets", () => {
+  // A hand-edited file may hold a form the recorder never writes: a change names its actions, and the others stay as they are.
+  it("change the actions it names, and leave the others' keys as the store holds them", async () => {
+    const { settings, invokeFrom } = bridge()
+    settings.update({ shortcuts: { ...DEFAULT_SHORTCUTS, chat: "CmdOrCtrl+J" } })
+    const view = await invokeFrom("settings", "settings:update", { shortcuts: { toggleAll: "Control+Alt+K" } })
+    const shortcuts = { ...DEFAULT_SHORTCUTS, chat: "CmdOrCtrl+J", toggleAll: "Control+Alt+K" }
+    expect(settings.get().shortcuts).toEqual(shortcuts)
+    expect(view).toMatchObject({ shortcuts })
+  })
+
+  it("clear an action's keys when it is sent nothing", async () => {
+    const { settings, invokeFrom } = bridge()
+    settings.update({ shortcuts: { ...DEFAULT_SHORTCUTS, chat: "CmdOrCtrl+J", toggleAll: "Control+Alt+K" } })
+    await invokeFrom("settings", "settings:update", { shortcuts: { toggleAll: "" } })
+    expect(settings.get().shortcuts).toEqual({ ...DEFAULT_SHORTCUTS, chat: "CmdOrCtrl+J" })
+  })
+
+  it("are refused when one is not keys the recorder writes, and leave what was saved", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { settings, invokeFrom } = bridge()
+    await expect(invokeFrom("settings", "settings:update", { shortcuts: { toggleAll: "Control+Alt+K", chat: "K" } })).rejects.toThrow(
+      "Invalid shortcuts"
+    )
+    expect(settings.get().shortcuts).toEqual(DEFAULT_SHORTCUTS)
   })
 })
 

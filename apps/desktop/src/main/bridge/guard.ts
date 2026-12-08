@@ -1,6 +1,8 @@
 import { METHODS } from "@kuroko/protocol"
 import type { InvokeChannel } from "../../shared/ipc"
+import { isShortcut } from "../../shared/shortcuts"
 import {
+  DEFAULT_SHORTCUTS,
   isAudioSource,
   type DragStep,
   type SettingsPatch,
@@ -26,6 +28,19 @@ interface ValueCheck {
 
 const ON_OR_OFF: ValueCheck = { valid: (value) => typeof value === "boolean", expected: "true or false" }
 
+// Each action's keys in the form the recorder writes, or "" for none: a window sends no other form, whatever a hand-edited
+// file holds.
+const SHORTCUTS_BY_ACTION: ValueCheck = {
+  valid: (value) =>
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.entries(value).every(
+      ([action, keys]) => Object.hasOwn(DEFAULT_SHORTCUTS, action) && typeof keys === "string" && (keys === "" || isShortcut(keys))
+    ),
+  expected: "each a shortcut's keys or nothing, by action"
+}
+
 /** The settings every window may change, each with the check its value must pass. */
 const EDITABLE: Record<keyof WindowSettings, ValueCheck> = {
   audioSource: { valid: isAudioSource, expected: "microphone, system or both" },
@@ -36,7 +51,12 @@ const EDITABLE: Record<keyof WindowSettings, ValueCheck> = {
 }
 
 // The settings window alone may also change these: only the user opens it, and it shows no model's output.
-const EDITABLE_IN_SETTINGS: Record<keyof SettingsPatch, ValueCheck> = { ...EDITABLE, stealth: ON_OR_OFF, autoLaunch: ON_OR_OFF }
+const EDITABLE_IN_SETTINGS: Record<keyof SettingsPatch, ValueCheck> = {
+  ...EDITABLE,
+  stealth: ON_OR_OFF,
+  autoLaunch: ON_OR_OFF,
+  shortcuts: SHORTCUTS_BY_ACTION
+}
 
 /**
  * What a window asks to change, reduced to what its kind may change: SettingsPatch. Any other key is dropped; a value that
