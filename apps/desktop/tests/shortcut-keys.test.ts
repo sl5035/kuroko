@@ -1,3 +1,6 @@
+import fs from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 import { isShortcut, shortcutLabel, shortcutOf, type PressedKeys } from "../src/shared/shortcuts"
 
@@ -182,5 +185,26 @@ describe("a shortcut as macOS shows one", () => {
     expect(shortcutLabel("CommandOrControl+Right")).toBe("⌘→")
     expect(shortcutLabel("Shift+CommandOrControl+Up")).toBe("⇧⌘↑")
     expect(shortcutLabel("Alt+Down")).toBe("⌥↓")
+  })
+
+  // Two of these names hold an arrow's, which is no reason to show an arrow.
+  it("writes Tab, the two deletes, Home, End, Page Up and Page Down as the symbols macOS shows for them", () => {
+    expect(shortcutLabel("Control+Alt+Tab")).toBe("⌃⌥⇥")
+    expect(shortcutLabel("Control+Alt+Backspace")).toBe("⌃⌥⌫")
+    expect(shortcutLabel("Control+Alt+Delete")).toBe("⌃⌥⌦")
+    expect(shortcutLabel("Control+Alt+Home")).toBe("⌃⌥↖")
+    expect(shortcutLabel("Control+Alt+End")).toBe("⌃⌥↘")
+    expect(shortcutLabel("Control+Alt+PageUp")).toBe("⌃⌥⇞")
+    expect(shortcutLabel("Control+Alt+PageDown")).toBe("⌃⌥⇟")
+  })
+
+  // scripts/i18n.mjs lists every text passed to t(), so a text in that list is one a translation can replace.
+  it("writes Space and a key of the keypad in words the interface keeps for translation", () => {
+    expect(shortcutLabel("Control+Alt+Space")).toBe("⌃⌥Space")
+    expect(shortcutLabel("Control+Alt+num5")).toBe("⌃⌥Keypad 5")
+    expect(shortcutLabel("CommandOrControl+num0")).toBe("⌘Keypad 0")
+    const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/shared/i18n/locales/en.json")
+    const listed = JSON.parse(fs.readFileSync(file, "utf8")) as string[]
+    expect(listed).toEqual(expect.arrayContaining(["Space", "Keypad {digit}"]))
   })
 })

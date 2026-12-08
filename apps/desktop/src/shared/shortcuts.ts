@@ -1,3 +1,5 @@
+import { t } from "./i18n"
+
 /** A shortcut's modifiers in the one order the recorder writes them, which is also the order macOS shows them: ⌃⌥⇧⌘. */
 export const SHORTCUT_MODIFIERS = ["Control", "Alt", "Shift", "CommandOrControl"] as const
 
@@ -79,17 +81,33 @@ export function shortcutOf(keys: PressedKeys): Pressed {
   return { shortcut: [...modifiers, key].join("+") }
 }
 
+// What macOS shows for each modifier and for each key it does not show by Electron's name. Space and the keypad's digits have
+// no symbol there, so they are words a translation can replace.
+const LABEL_BY_NAME: ReadonlyMap<string, string> = new Map<string, string>([
+  ["Control", "⌃"],
+  ["Alt", "⌥"],
+  ["Shift", "⇧"],
+  ["CommandOrControl", "⌘"],
+  ["Enter", "↵"],
+  ["Left", "←"],
+  ["Right", "→"],
+  ["Up", "↑"],
+  ["Down", "↓"],
+  ["Tab", "⇥"],
+  ["Backspace", "⌫"],
+  ["Delete", "⌦"],
+  ["Home", "↖"],
+  ["End", "↘"],
+  ["PageUp", "⇞"],
+  ["PageDown", "⇟"],
+  ["Space", t("Space")],
+  ...DIGITS.map((digit) => [`num${digit}`, t("Keypad {digit}", { digit })] as const)
+])
+
 /** A shortcut as macOS shows one, ⌃⌥⇧⌘ and the key. */
 export function shortcutLabel(accelerator: string): string {
   return accelerator
-    .replace("CommandOrControl", "⌘")
-    .replace("Control", "⌃")
-    .replace("Alt", "⌥")
-    .replace("Shift", "⇧")
-    .replace("Enter", "↵")
-    .replace("Left", "←")
-    .replace("Right", "→")
-    .replace("Up", "↑")
-    .replace("Down", "↓")
-    .replace(/\+/g, "")
+    .split("+")
+    .map((name) => LABEL_BY_NAME.get(name) ?? name)
+    .join("")
 }
