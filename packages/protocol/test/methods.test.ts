@@ -37,6 +37,8 @@ const CHANGED: Settings = {
   "stt.keyterms": true,
   "stt.ownTerms": ["Tallybrook", "ledger-service"],
   "stt.blockedTerms": ["Project Quoll"],
+  "meeting.brief": true,
+  "meeting.cue": true,
   "models.roles": {
     "answer.fast": { provider: "openai", model: "made-up-wombat-2", effort: "low" },
     "answer.deep": null,
