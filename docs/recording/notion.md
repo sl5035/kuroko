@@ -34,6 +34,7 @@ The commands send Notion nothing but reads, and write nothing but `fixtures/reco
 | H | in A, a page | `Incident notes`, with the line `What broke, and what changed after.` |
 | I | in A, a page | `Retired runbook` |
 | J | in A, a page | `Vendor contacts` |
+| K | in A, a page | `Draft announcement` |
 
 **Then the pause.** Change nothing for five minutes. Two to three minutes in, run this and keep the line it prints: it is `<during>` in the commands below.
 
@@ -49,7 +50,7 @@ date -u +%Y-%m-%dT%H:%M:%S.000Z
 
 **Two minutes after the second group's last change,** run the probes, then the first pass, and hold the first pass's output against this page.
 
-**Then the removals, and nothing else:** `Retired runbook` moved to the trash, and `Vendor contacts` moved into `Launch planning`, out of the page that is read.
+**Then the removals, and nothing else:** `Retired runbook` moved to the trash, `Vendor contacts` moved into `Launch planning`, out of the page that is read, and `Draft announcement` moved to the trash and deleted from it for good. A personal access token reads every page its owner can, so a page deleted for good stands for one closed to the token: Notion answers for the two alike.
 
 **Two minutes after the last removal,** run the second pass, and hold its output against this page.
 
@@ -119,19 +120,19 @@ What each flag is for:
 **The second probe.** For whoever builds Kuroko with you, its lines show:
 
 - that Notion answers for a page, its content and its people by their ids: lines that begin `GET api.notion.com/v1/pages/`, `GET api.notion.com/v1/users/` with the status `200`, and one `POST api.notion.com/v1/data_sources/<data source id>/query 200` for each page of the roadmap's rows;
-- under `read 1 of <page id>`, a line `document upsert: 10, …`: the ten pages and rows of A, with how many changed after `<during>`;
+- under `read 1 of <page id>`, a line `document upsert: 11, …`: the eleven pages and rows of A, with how many changed after `<during>`;
 - from the line that begins `shape`, how the shape of Notion's answers differs from that of the file written from Notion's reference: the paths gone, of another type and new.
 
 **The first pass** must say, after its first line, `first pass at …`:
 
-- ten documents by their titles: A, D, E, H, I and J, and the four rows of `Roadmap`, each with `1 version`;
+- eleven documents by their titles: A, D, E, H, I, J and K, and the four rows of `Roadmap`, each with `1 version`;
 - one `person`, `Robin Example`, which may have several versions and be marked `edited`: a person is stored again with each page that names them;
 - nothing marked `deleted` or `out of sight`;
 - `"robin@example.test" stands for a text of the account in <n> responses`, with `<n>` at least 1;
 - `the shared suite: 14 of 14 checks pass on the source as it answers`, or `13 of 13` where no person has more than one version;
 - `asked the source <n> times, and wrote …/fixtures/recordings/notion/recorded.json`, then `make the scenario's removals now, then run the same command with --after-removals`.
 
-**The second pass** must say `second pass: asked by id, 8 are still there, 1 deleted, 1 out of sight`: `Retired runbook` is `deleted` and `Vendor contacts` `out of sight`. It names nothing as `another version than the feed showed`: whether the removals move the time of `Engineering handbook`'s own last edit has not been seen, so if it names that page alone, hand the lines on. It says how many of its answers held `robin@example.test`, and ends `the shared suite: 16 of 16 checks pass on the source as it answers`, or `15 of 15`: two checks more than the first pass.
+**The second pass** must say `second pass: asked by id, 8 are still there, 1 deleted, 2 out of sight`: `Retired runbook` is `deleted`, and `Vendor contacts` and `Draft announcement` are `out of sight`. It names nothing as `another version than the feed showed`: whether the removals move the time of `Engineering handbook`'s own last edit has not been seen, so if it names that page alone, hand the lines on. It says how many of its answers held `robin@example.test`, and ends `the shared suite: 16 of 16 checks pass on the source as it answers`, or `15 of 15`: two checks more than the first pass. Whether putting `Retired runbook` in the trash moved the time of its last edit is in none of these lines: the file holds Notion's answer for it as the first pass read it and as the second asked for it in the trash, and whoever builds Kuroko with you compares the two.
 
 ## When a command stops or fails, and afterwards
 
