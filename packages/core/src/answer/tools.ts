@@ -125,11 +125,9 @@ const readTool: FollowUpTool = {
 /** The tools a deeper search offers, in the order they are sent: the same, in the same words, on every turn of every run. */
 export const FOLLOW_UP_TOOLS: readonly FollowUpTool[] = [searchTool, readTool]
 
-/** What a round came to: a result for each call, in the order of its event, the steps it made, and its counts. */
+/** What a round came to: a result for each call, in the order of its event, and its counts. */
 export interface RoundOutcome {
   results: LlmToolResult[]
-  steps: TrailStep[]
-  ran: number
   notRun: number
   /** Excerpts it showed under new numbers. */
   fresh: number
@@ -161,7 +159,7 @@ export async function runRound(
   const vectors = queries.length === 0 ? [] : await embedQueries(queries, { signal, purposeRef: answerId })
   const tools: ToolContext = { ...shared, shownBefore, vectorOf: (query) => vectors[queries.indexOf(query)] ?? "off" }
   const results: LlmToolResult[] = []
-  const steps: TrailStep[] = []
+  let stepsMade = 0
   let started = false
   for (const { callId, ready } of taken) {
     // The calls before it can have taken the last of the room.
@@ -180,12 +178,11 @@ export async function runRound(
       continue
     }
     results.push({ callId, text: run.text, ...(run.failed === true ? { failed: true } : {}) })
-    const step = { round, ...run.step }
-    steps.push(step)
-    onStep(step)
+    stepsMade += 1
+    onStep({ round, ...run.step })
   }
   // Each call that ran made one step, and every other was not run.
-  return { results, steps, ran: steps.length, notRun: results.length - steps.length, fresh: registry.size() - shownBefore }
+  return { results, notRun: results.length - stepsMade, fresh: registry.size() - shownBefore }
 }
 
 /** Why a call of a round is not run, as its model is told. */

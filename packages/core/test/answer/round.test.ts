@@ -106,20 +106,27 @@ describe("a round of a deeper search's calls", () => {
     const calls = queries.map((query, place) => searchCall(`call-${place + 1}`, query))
     const ofEight = retrieverOf(bench, [])
     const ofNine = retrieverOf(bench, [])
+    const stepsOfEight: TrailStep[] = []
+    const stepsOfNine: TrailStep[] = []
 
-    const eight = await runRound(calls.slice(0, 8), 1, new Set(), contextOf(bench, registryOf([]), { retrieve: ofEight.retrieve }))
-    const nine = await runRound(calls, 1, new Set(), contextOf(bench, registryOf([]), { retrieve: ofNine.retrieve }))
+    const eight = await runRound(
+      calls.slice(0, 8),
+      1,
+      new Set(),
+      contextOf(bench, registryOf([]), { retrieve: ofEight.retrieve, onStep: (step) => void stepsOfEight.push(step) })
+    )
+    const nine = await runRound(
+      calls,
+      1,
+      new Set(),
+      contextOf(bench, registryOf([]), { retrieve: ofNine.retrieve, onStep: (step) => void stepsOfNine.push(step) })
+    )
 
     const results = calls.slice(0, 8).map(({ id }) => ({ callId: id, text: NOTHING_MATCHED }))
     const steps = queries.slice(0, 8).map((query) => searched(query))
-    expect(eight).toStrictEqual({ results, steps, ran: 8, notRun: 0, fresh: 0 })
-    expect(nine).toStrictEqual({
-      results: [...results, { callId: "call-9", text: NOT_RUN.too_many, failed: true }],
-      steps,
-      ran: 8,
-      notRun: 1,
-      fresh: 0
-    })
+    expect(eight).toStrictEqual({ results, notRun: 0, fresh: 0 })
+    expect(nine).toStrictEqual({ results: [...results, { callId: "call-9", text: NOT_RUN.too_many, failed: true }], notRun: 1, fresh: 0 })
+    expect([stepsOfEight, stepsOfNine]).toEqual([steps, steps])
     expect(ofEight.asked.map(({ query }) => query)).toEqual(queries.slice(0, 8))
     expect(ofNine.asked.map(({ query }) => query)).toEqual(queries.slice(0, 8))
   })
@@ -127,6 +134,7 @@ describe("a round of a deeper search's calls", () => {
   test("counts its eight by place: calls not run among the first eight leave the ninth and the tenth too many all the same", async () => {
     const bench = await seededBench()
     const { retrieve, asked } = retrieverOf(bench, [])
+    const steps: TrailStep[] = []
     const queries = ["three", "four", "five", "six", "seven", "eight"]
     const calls: LlmToolCall[] = [
       { id: "call-1", name: "search", input: { query: "", sources: null, since: null, until: null } },
@@ -136,7 +144,12 @@ describe("a round of a deeper search's calls", () => {
       searchCall("call-10", "ten")
     ]
 
-    const outcome = await runRound(calls, 1, new Set(), contextOf(bench, registryOf([]), { retrieve }))
+    const outcome = await runRound(
+      calls,
+      1,
+      new Set(),
+      contextOf(bench, registryOf([]), { retrieve, onStep: (step) => void steps.push(step) })
+    )
 
     expect(outcome.results.map(({ text }) => text)).toEqual([
       NOT_RUN.bad_input,
@@ -145,7 +158,7 @@ describe("a round of a deeper search's calls", () => {
       NOT_RUN.too_many,
       NOT_RUN.too_many
     ])
-    expect(outcome).toMatchObject({ ran: 6, notRun: 4 })
+    expect([steps.length, outcome.notRun]).toEqual([6, 4])
     expect(asked.map(({ query }) => query)).toEqual(queries)
   })
 
@@ -153,6 +166,7 @@ describe("a round of a deeper search's calls", () => {
     const bench = await seededBench()
     const { retrieve } = retrieverOf(bench, [chunkTitled(bench.db, DESIGN_TITLE)])
     const registry = registryOf([stored(bench, KICKOFF_TITLE)])
+    const steps: TrailStep[] = []
     const calls: LlmToolCall[] = [
       searchCall("call-1", "design"),
       { id: "call-2", name: "browse", input: {} },
@@ -161,7 +175,7 @@ describe("a round of a deeper search's calls", () => {
       readCall("call-5", 1)
     ]
 
-    const outcome = await runRound(calls, 1, new Set(), contextOf(bench, registry, { retrieve }))
+    const outcome = await runRound(calls, 1, new Set(), contextOf(bench, registry, { retrieve, onStep: (step) => void steps.push(step) }))
 
     expect(outcome).toStrictEqual({
       results: [
@@ -171,11 +185,10 @@ describe("a round of a deeper search's calls", () => {
         { callId: "call-4", text: NOT_RUN.bad_input, failed: true },
         { callId: "call-5", text: AROUND_THE_KICKOFF }
       ],
-      steps: [searched("design", 1), { round: 1, tool: "read", say: KICKOFF_TITLE, found: 1 }],
-      ran: 2,
       notRun: 3,
       fresh: 1
     })
+    expect(steps).toEqual([searched("design", 1), { round: 1, tool: "read", say: KICKOFF_TITLE, found: 1 }])
   })
 
   test("tells each step as its call ends, before the next call runs", async () => {
@@ -231,11 +244,17 @@ describe("the words of a round's searches", () => {
     const cutover = new Float32Array([0, 1])
     const { embedQueries, requests } = embedderOf((query) => (query === "billing" ? billing : cutover))
     const { retrieve, asked } = retrieverOf(bench, [])
+    const steps: TrailStep[] = []
     const signal = new AbortController().signal
     const inSlack: LlmToolCall = { id: "call-2", name: "search", input: { query: "billing", sources: ["slack"], since: null, until: null } }
     const calls = [searchCall("call-1", "billing"), inSlack, searchCall("call-3", "cutover")]
 
-    const outcome = await runRound(calls, 1, new Set(), contextOf(bench, registryOf([]), { retrieve, embedQueries, signal }))
+    const outcome = await runRound(
+      calls,
+      1,
+      new Set(),
+      contextOf(bench, registryOf([]), { retrieve, embedQueries, signal, onStep: (step) => void steps.push(step) })
+    )
 
     expect(requests).toStrictEqual([[["billing", "cutover"], { signal, purposeRef: ANSWER_ID }]])
     expect(asked.map(({ query, vector }) => [query, vector])).toEqual([
@@ -243,23 +262,24 @@ describe("the words of a round's searches", () => {
       ["billing", billing],
       ["cutover", cutover]
     ])
-    expect(outcome).toMatchObject({ ran: 3, notRun: 0 })
+    expect([steps.length, outcome.notRun]).toEqual([3, 0])
   })
 
   test("are not sent at all for a round that searches for nothing", async () => {
     const bench = await seededBench()
     const { embedQueries, requests } = embedderOf()
     const registry = registryOf([stored(bench, KICKOFF_TITLE), stored(bench, DESIGN_TITLE)])
+    const steps: TrailStep[] = []
 
     const outcome = await runRound(
       [readCall("call-1", 1), readCall("call-2", 2)],
       1,
       new Set(),
-      contextOf(bench, registry, { embedQueries })
+      contextOf(bench, registry, { embedQueries, onStep: (step) => void steps.push(step) })
     )
 
     expect(requests).toEqual([])
-    expect(outcome).toMatchObject({ ran: 2, notRun: 0 })
+    expect([steps.length, outcome.notRun]).toEqual([2, 0])
   })
 
   test("that came back with no vector, the request having been late, leave each search to say so, the request made once", async () => {
@@ -281,7 +301,12 @@ describe("a call the run has tried before", () => {
     const { retrieve, asked } = retrieverOf(bench, [])
     const { embedQueries, requests } = embedderOf()
     const ran = new Set<string>()
-    const context = contextOf(bench, registryOf([stored(bench, KICKOFF_TITLE)]), { retrieve, embedQueries })
+    const steps: TrailStep[] = []
+    const context = contextOf(bench, registryOf([stored(bench, KICKOFF_TITLE)]), {
+      retrieve,
+      embedQueries,
+      onStep: (step) => void steps.push(step)
+    })
     const reordered: LlmToolCall = { id: "call-2", name: "search", input: { until: null, since: null, sources: null, query: " billing " } }
 
     const first = await runRound([searchCall("call-1", "billing"), reordered, readCall("call-3", 1)], 1, ran, context)
@@ -302,7 +327,11 @@ describe("a call the run has tried before", () => {
       { callId: "call-5", text: NOT_RUN.repeated, failed: true },
       { callId: "call-6", text: NOTHING_MATCHED }
     ])
-    expect(second.steps).toEqual([{ round: 2, tool: "search", say: "cutover", found: 0 }])
+    expect(steps).toEqual([
+      searched("billing"),
+      { round: 1, tool: "read", say: KICKOFF_TITLE, found: 1 },
+      { round: 2, tool: "search", say: "cutover", found: 0 }
+    ])
     expect(asked.map(({ query }) => query)).toEqual(["billing", "cutover"])
     expect(requests.map(([queries]) => queries)).toEqual([["billing"], ["cutover"]])
     expect([...ran]).toEqual([
@@ -316,19 +345,15 @@ describe("a call the run has tried before", () => {
     const bench = await seededBench()
     const { retrieve } = retrieverOf(bench, [chunkTitled(bench.db, DESIGN_TITLE)])
     const ran = new Set<string>()
-    const context = contextOf(bench, registryOf([stored(bench, KICKOFF_TITLE)]), { retrieve })
+    const steps: TrailStep[] = []
+    const context = contextOf(bench, registryOf([stored(bench, KICKOFF_TITLE)]), { retrieve, onStep: (step) => void steps.push(step) })
 
     const first = await runRound([searchCall("call-1", "design"), readCall("call-2", 2)], 1, ran, context)
     const second = await runRound([readCall("call-3", 2)], 2, ran, context)
 
     expect(first.results[1]).toStrictEqual({ callId: "call-2", text: NOT_RUN.unknown_excerpt, failed: true })
-    expect(second).toStrictEqual({
-      results: [{ callId: "call-3", text: NOT_RUN.repeated, failed: true }],
-      steps: [],
-      ran: 0,
-      notRun: 1,
-      fresh: 0
-    })
+    expect(second).toStrictEqual({ results: [{ callId: "call-3", text: NOT_RUN.repeated, failed: true }], notRun: 1, fresh: 0 })
+    expect(steps).toEqual([searched("design", 1)])
   })
 })
 
@@ -357,8 +382,6 @@ describe("a call that does not fit a tool", () => {
         { callId: "call-2", text: NOT_RUN.bad_input, failed: true },
         { callId: "call-3", text: NOT_RUN.bad_input, failed: true }
       ],
-      steps: [],
-      ran: 0,
       notRun: 3,
       fresh: 0
     })
@@ -372,17 +395,18 @@ describe("a read in a round", () => {
     const [design, owner] = [chunkTitled(bench.db, DESIGN_TITLE), chunkTitled(bench.db, OWNER_TITLE)]
     const { retrieve } = retrieverOf(bench, [design, owner])
     const registry = registryOf([stored(bench, KICKOFF_TITLE)])
+    const steps: TrailStep[] = []
 
     const outcome = await runRound(
       [searchCall("call-1", "billing"), readCall("call-2", 2)],
       1,
       new Set(),
-      contextOf(bench, registry, { retrieve })
+      contextOf(bench, registry, { retrieve, onStep: (step) => void steps.push(step) })
     )
 
     expect(outcome.results[1]).toStrictEqual({ callId: "call-2", text: NOT_RUN.unknown_excerpt, failed: true })
-    expect(outcome.steps).toEqual([searched("billing", 2)])
-    expect(outcome).toMatchObject({ ran: 1, notRun: 1, fresh: 2 })
+    expect(steps).toEqual([searched("billing", 2)])
+    expect(outcome).toMatchObject({ notRun: 1, fresh: 2 })
     expect(registry.size()).toBe(3)
     expect(reads(bench)).toEqual(readRows([design, owner]))
   })
@@ -392,16 +416,17 @@ describe("a search in a round that could not be made", () => {
   test("has run all the same: it counts as run, is marked as failed, and makes its step", async () => {
     const bench = await seededBench()
     const { retrieve } = retrieverOf(bench, [], { legs: { exact: "failed", keyword: "failed", vector: "failed" } })
+    const steps: TrailStep[] = []
 
-    const outcome = await runRound([searchCall("call-1", "billing budget")], 2, new Set(), contextOf(bench, registryOf([]), { retrieve }))
+    const outcome = await runRound(
+      [searchCall("call-1", "billing budget")],
+      2,
+      new Set(),
+      contextOf(bench, registryOf([]), { retrieve, onStep: (step) => void steps.push(step) })
+    )
 
-    expect(outcome).toStrictEqual({
-      results: [{ callId: "call-1", text: SEARCH_FAILED, failed: true }],
-      steps: [{ round: 2, tool: "search", say: "billing budget", found: 0 }],
-      ran: 1,
-      notRun: 0,
-      fresh: 0
-    })
+    expect(outcome).toStrictEqual({ results: [{ callId: "call-1", text: SEARCH_FAILED, failed: true }], notRun: 0, fresh: 0 })
+    expect(steps).toEqual([{ round: 2, tool: "search", say: "billing budget", found: 0 }])
   })
 })
 
@@ -433,12 +458,13 @@ describe("a round with no room left for more excerpts", () => {
     const { retrieve, asked } = retrieverOf(bench, [chunkTitled(bench.db, DESIGN_TITLE)])
     const { embedQueries, requests } = embedderOf()
     const registry = filledTo(40, [stored(bench, KICKOFF_TITLE)])
+    const steps: TrailStep[] = []
 
     const outcome = await runRound(
       [searchCall("call-1", "design"), readCall("call-2", 1)],
       1,
       new Set(),
-      contextOf(bench, registry, { retrieve, embedQueries })
+      contextOf(bench, registry, { retrieve, embedQueries, onStep: (step) => void steps.push(step) })
     )
 
     expect(registry.full()).toBe(true)
@@ -447,12 +473,10 @@ describe("a round with no room left for more excerpts", () => {
         { callId: "call-1", text: NOT_RUN.full, failed: true },
         { callId: "call-2", text: NOT_RUN.full, failed: true }
       ],
-      steps: [],
-      ran: 0,
       notRun: 2,
       fresh: 0
     })
-    expect([asked, requests, reads(bench)]).toEqual([[], [], []])
+    expect([steps, asked, requests, reads(bench)]).toEqual([[], [], [], []])
   })
 
   test("runs no call after the one that took the last of its room", async () => {
@@ -461,17 +485,19 @@ describe("a round with no room left for more excerpts", () => {
     const { retrieve, asked } = retrieverOf(bench, [], { byQuery: { design: [design], owner: [owner] } })
     const { embedQueries, requests } = embedderOf()
     const registry = filledTo(39, [stored(bench, KICKOFF_TITLE)])
+    const steps: TrailStep[] = []
 
     const outcome = await runRound(
       [searchCall("call-1", "design"), searchCall("call-2", "owner")],
       1,
       new Set(),
-      contextOf(bench, registry, { retrieve, embedQueries })
+      contextOf(bench, registry, { retrieve, embedQueries, onStep: (step) => void steps.push(step) })
     )
 
     expect(issued(registry, 40).chunk.id).toBe(design)
     expect(outcome.results[1]).toStrictEqual({ callId: "call-2", text: NOT_RUN.full, failed: true })
-    expect(outcome).toMatchObject({ steps: [searched("design", 1)], ran: 1, notRun: 1, fresh: 1 })
+    expect(outcome).toMatchObject({ notRun: 1, fresh: 1 })
+    expect(steps).toEqual([searched("design", 1)])
     expect(asked.map(({ query }) => query)).toEqual(["design"])
     // The words of every call that was to run went in the round's one request, before the room ran out.
     expect(requests.map(([queries]) => queries)).toEqual([["design", "owner"]])

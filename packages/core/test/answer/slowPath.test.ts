@@ -365,7 +365,8 @@ describe("the rounds of a deeper search", () => {
     expect(run.asked.map(({ query }) => query)).toEqual(["owner", "design", "budget"])
     expect(run.requests.map(([queries]) => queries)).toEqual([["owner"], ["design"], ["budget"]])
     // Four turns of 900 tokens in and 40 out, the answer turn's among them.
-    expect(run.slow).toMatchObject({ rounds: 3, toolCalls: 3, refusedCalls: 1, inputTokens: 3_600, outputTokens: 160 })
+    expect(run.slow).toMatchObject({ rounds: 3, refusedCalls: 1, inputTokens: 3_600, outputTokens: 160 })
+    expect(run.slow.trail).toHaveLength(3)
     expect(run.handed).toEqual([])
   })
 
@@ -392,7 +393,8 @@ describe("the rounds of a deeper search", () => {
       { n: 1, kind: "headline", text: "Theo Brandt owns the billing migration", excerpts: [2] }
     ])
     expect(run.asked.map(({ query }) => query)).toEqual(["owner"])
-    expect(run.slow).toMatchObject({ rounds: 1, toolCalls: 1, refusedCalls: 1 })
+    expect(run.slow).toMatchObject({ rounds: 1, refusedCalls: 1 })
+    expect(run.slow.trail).toHaveLength(1)
   })
 
   test.each<[string, number, number, string | undefined, number]>([
@@ -426,7 +428,8 @@ describe("the rounds of a deeper search", () => {
     expect(await run.start()).toEqual(MODEL_SAID_SO)
 
     expect(run.turns()[1]).toMatchObject({ toolChoice: "none", toolRounds: [{ note: roundNote(QUESTION, 0) }] })
-    expect(run.slow).toMatchObject({ rounds: 1, toolCalls: 2 })
+    expect(run.slow).toMatchObject({ rounds: 1 })
+    expect(run.slow.trail).toHaveLength(2)
   })
 
   test("end with a round that left no room for another excerpt: the next turn is the answer turn", async () => {
@@ -615,7 +618,7 @@ describe("a deeper search held to 80,000 input tokens", () => {
 
     expect([run.turns().length, run.asked, run.requests, reads(bench), run.steps]).toEqual([1, [], [], [], []])
     expect(run.progress.pack).toBe(run.first)
-    expect(run.slow).toMatchObject({ rounds: 0, toolCalls: 0, inputTokens: MAX_RUN_INPUT_TOKENS })
+    expect(run.slow).toMatchObject({ rounds: 0, trail: [], inputTokens: MAX_RUN_INPUT_TOKENS })
   })
 
   // The turn went out before the limit was known, and a line's check is part of the answer, not a further search.
@@ -918,7 +921,7 @@ describe("a deeper search whose answer is cancelled", () => {
 })
 
 describe("what a deeper search keeps of what it did", () => {
-  test("counts its rounds, its calls run and not run and what its turns used, and keeps its steps in the order they ran", async () => {
+  test("counts its rounds, its calls not run and what its turns used, and keeps its steps in the order they ran", async () => {
     const bench = await seededBench()
     const run = followUpOver(bench)
     run.runner.reply(...asking([searchCall("call-1", "owner"), readCall("call-2", 9)], 0, counted(1_000, 50)))
@@ -933,7 +936,6 @@ describe("what a deeper search keeps of what it did", () => {
     ]
     expect(run.slow).toStrictEqual({
       rounds: 2,
-      toolCalls: 2,
       refusedCalls: 2,
       inputTokens: 3_000,
       outputTokens: 110,

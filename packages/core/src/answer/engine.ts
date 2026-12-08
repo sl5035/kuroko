@@ -478,7 +478,7 @@ function counts({ progress }: Run, checks: readonly LineCheck[]): LogFields {
 function followUpCounts(slow: SlowPathProgress | undefined, endedAt: number): LogFields {
   return {
     rounds: slow?.rounds ?? null,
-    toolCalls: slow?.toolCalls ?? null,
+    toolCalls: slow?.trail.length ?? null,
     refusedCalls: slow?.refusedCalls ?? null,
     deepInputTokens: slow?.inputTokens ?? null,
     deepOutputTokens: slow?.outputTokens ?? null,

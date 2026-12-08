@@ -39,7 +39,6 @@ export interface SlowPathSeams extends FastPathSeams {
 export interface SlowPathProgress {
   /** Rounds of calls run. */
   rounds: number
-  toolCalls: number
   /** Calls answered as not run, those of its answer turn among them. */
   refusedCalls: number
   /** What its turns used, by their providers' counts; a turn that came with none adds nothing. */
@@ -52,7 +51,7 @@ export interface SlowPathProgress {
 }
 
 export function newSlowProgress(startedAt: number): SlowPathProgress {
-  return { rounds: 0, toolCalls: 0, refusedCalls: 0, inputTokens: 0, outputTokens: 0, trail: [], startedAt }
+  return { rounds: 0, refusedCalls: 0, inputTokens: 0, outputTokens: 0, trail: [], startedAt }
 }
 
 export interface SlowPathHooks extends FastPathHooks {
@@ -117,7 +116,6 @@ export async function runSlowPath(
   const ran = new Set<string>()
   const onStep = (step: TrailStep): void => {
     slow.trail.push(step)
-    slow.toolCalls += 1
     hooks.step(step)
   }
   const context = { db, clock, retrieve, registry, answerId, meetingId, signal, embedQueries, onStep }
