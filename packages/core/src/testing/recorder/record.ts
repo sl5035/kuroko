@@ -283,8 +283,12 @@ async function askedAside(connector: Connector, seen: readonly Seen[], signal: A
   for (const [stream, objects] of liveByStream(seen, connector.capabilities.listed)) {
     const refs = objects.map(({ event }) => refOf(event))
     const reading = await connector.fetch(stream, refs, signal)
-    if (reading.failures.length > 0) {
-      throw new RecordingStoppedError(`asked by id, the source left ${reading.failures.length} objects unread`)
+    const answered = new Set([...reading.events, ...reading.gone].map(({ objectId }) => objectId))
+    // An object the reading neither shows nor names as gone is unread too: in none of the lists, the suite would never ask for it.
+    const unanswered = refs.filter(({ objectId }) => !answered.has(objectId))
+    const unread = new Set([...reading.failures, ...unanswered].map(({ objectId }) => objectId))
+    if (unread.size > 0) {
+      throw new RecordingStoppedError(`asked by id, the source left ${unread.size} objects unread`)
     }
     for (const { event } of objects) {
       const { source, objectId } = event

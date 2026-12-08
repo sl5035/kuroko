@@ -220,14 +220,24 @@ function readOnly(build: Build = EXAMPLE_ENTRY.build): Build {
   }
 }
 
-/** The example source whose every answer by id is what `changed` makes of it. */
-function answeringById(changed: (reading: Reading) => Reading): ConnectorRegistry {
+/** The example source whose every answer by id is what `changed` makes of it, with the members in `others` replaced too. */
+function answeringById(changed: (reading: Reading) => Reading, others: Partial<Connector> = {}): ConnectorRegistry {
   return withMember((_options, connector) => ({
+    ...others,
     async fetch(stream, items, signal) {
       if (connector.fetch === undefined) throw new Error("the example connector cannot be asked by id")
       return changed(await connector.fetch(stream, items, signal))
     }
   }))
+}
+
+/** A reading with nothing of the object left in it: no event, no entry of gone, and no failure. */
+function holdingNothingOf(objectId: string): (reading: Reading) => Reading {
+  return (reading) => ({
+    ...reading,
+    events: reading.events.filter((event) => event.objectId !== objectId),
+    gone: reading.gone.filter((item) => item.objectId !== objectId)
+  })
 }
 
 /** Events as a read of one stream yielded them, in their order. */
@@ -860,6 +870,33 @@ describe("record, once the scenario's removals are made", () => {
 
     // The first stream's objects were asked for, and nothing after them.
     expect(asked).toEqual(["/v1/me", "/v1/items/m1", "/v1/items/m4"])
+    expect(said).toEqual([])
+    expect(fs.readFileSync(file, "utf8")).toBe(first)
+  })
+
+  // An object the answer holds nothing of would be in none of the lists, and the suite asks by id only for what they name.
+  test.each<[string, (reading: Reading) => Reading, Partial<Connector>, string[]]>([
+    ["nothing at all of an object still there", holdingNothingOf("m4"), {}, BY_ID.slice(0, 2)],
+    ["nothing at all of a deleted object", holdingNothingOf("issue-2"), {}, BY_ID],
+    ["nothing at all of a deleted object, from a connector that does not list", holdingNothingOf("issue-2"), { listIds: undefined }, BY_ID],
+    [
+      "a failure alone, which counts as one object",
+      (reading) => ({
+        ...holdingNothingOf("m4")(reading),
+        failures: [{ source: "example", kind: "message", objectId: "m4", reason: "invalid_item" }]
+      }),
+      {},
+      BY_ID.slice(0, 2)
+    ]
+  ])("stops, with nothing said, where the answer by id is %s", async (_what, changed, others, byId) => {
+    const { pass, said, asked, file } = await staged({ registry: answeringById(changed, others) })
+    await pass()
+    const first = fs.readFileSync(file, "utf8")
+
+    await expect(pass({ afterRemovals: true })).rejects.toThrow(new RecordingStoppedError("asked by id, the source left 1 objects unread"))
+
+    // The objects of each stream up to the object's own were asked for, and nothing after them.
+    expect(asked).toEqual(["/v1/me", ...byId])
     expect(said).toEqual([])
     expect(fs.readFileSync(file, "utf8")).toBe(first)
   })
