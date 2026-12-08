@@ -980,17 +980,18 @@ describe("a look-up in an item's record", () => {
     }
   )
 
-  test("in Kiritimati, says nothing of 1994-12-31, the day its calendar skipped, of a ticket its owner held on the days either side", async () => {
+  test("in Kiritimati, brings the ticket up to date, then says nothing of any field on 1994-12-31, the day its calendar skipped, though its owner held it on the days either side", async () => {
     const bench = await handedOverBench("1994-12-30T12:00:00.000Z", HAND_OVER.at)
     const clock = new FakeClock(NOW, "Pacific/Kiritimati")
     const before = registryOf([])
     const skipped = registryOf([])
     const after = registryOf([])
+    const { bringUpToDate, broughtUpToDate } = countedUpToDate(bench)
     const { from, to } = dayBounds("1994-12-31", "Pacific/Kiritimati")
     const maya: DatedLine = { text: MAYA_OWNED.text, at: "1994-12-30", ownTime: true }
 
     await lookUp("ENG-142", "owner", "1994-12-30").run(contextOf(bench, before, { clock }))
-    const run = await lookUp("ENG-142", "owner", "1994-12-31").run(contextOf(bench, skipped, { clock }))
+    const run = await lookUp("ENG-142", null, "1994-12-31").run(contextOf(bench, skipped, { clock, bringUpToDate }))
     await lookUp("ENG-142", "owner", "1995-01-01").run(contextOf(bench, after, { clock }))
 
     const chunk = ticketChunk(bench)
@@ -1001,6 +1002,7 @@ describe("a look-up in an item's record", () => {
       step: { tool: "timeline", say: "ENG-142", found: 0 }
     })
     expect(skipped.size()).toBe(0)
+    expect(broughtUpToDate).toEqual([entityIdOf(TICKET)])
     expect(reads(bench)).toEqual(readRows([chunk.id, chunk.id]))
   })
 
