@@ -903,7 +903,7 @@ describe("an item set aside to be read again", () => {
 
     expect(readAccountState(db, OWN)?.check?.answer?.problem).toBe("auth_failed")
     expect(desk.changed).toEqual([OWN])
-    // The check of a replaced credential asks for the re-read again, and nothing before it does.
+    // What asks for the account's reads asks for the re-read again, and a run ends at once until a check the source answers otherwise.
     expect({ jobs: rereads(db), failures: failing(db), events: storedEvents(db), records: runRecords(desk.bench) }).toEqual({
       jobs: [],
       failures: before,
