@@ -56,6 +56,7 @@ A test that starts a meeting of the app's own launches the app with `startedOnSt
 - A real provider or a real key: the scripted providers play OpenAI's and Deepgram's parts and no other.
 - The real Keychain, a real microphone, a real picture of the screen, and the packaged, signed app.
 - What the Mac plays: capturing it takes a permission of macOS that no test may ask for, so what the other side says is always said by a client of the test's own.
+- An account the core runs, in Settings, Sources: its row, its controls, and the forms that add a source, choose what an account reads and replace its credential. Unit tests hold the rules of `lib/` that each follows: what it says, what it sends and what it does with an answer. None draws them, so nothing holds that a row or a form follows those rules, as that `Remove…` asks before it removes.
 
 Kuroko has been run by hand as the installed, signed app with real keys (2026-12-05 and 2026-12-06): OpenAI answers and embeddings, Deepgram speech-to-text, the real Keychain, system audio capture, the question about the screen and deleting meetings all worked. That is no test: the Anthropic adapter and the AssemblyAI client have not been run against their providers, and echo with loudspeakers and a real call have not been tried.
 

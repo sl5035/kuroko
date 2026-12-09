@@ -7,6 +7,7 @@ import type { CaptureManager } from "../capture/manager"
 import type { MeetingController } from "../meeting/controller"
 import type { Logger } from "../services/logger"
 import type { SettingsStore } from "../services/settings"
+import type { SourceAccounts } from "../sources/accounts"
 import type { Supervisor } from "../supervisor/supervisor"
 import type { Vault } from "../vault/vault"
 import type { WindowManager } from "../windows/WindowManager"
@@ -21,6 +22,7 @@ import {
   sourceRef,
   trustedFrame
 } from "./guard"
+import { sourceRequests } from "./sources"
 import { vaultRequests } from "./vault"
 
 export interface IpcDeps {
@@ -42,6 +44,8 @@ export interface IpcDeps {
   openSource(citation: SourceRef): Promise<boolean>
   capture: Pick<CaptureManager<unknown>, "state" | "onStatus">
   vault: Pick<Vault, "set" | "remove">
+  /** The accounts of sources: each one of the core's, with the credential the vault holds for it. */
+  sources: SourceAccounts
 }
 
 type Handler<K extends InvokeChannel> = (
@@ -79,7 +83,22 @@ function registerListener<K extends SendChannel>(channel: K, fn: Listener<K>, wi
 }
 
 export function registerIpc(deps: IpcDeps): void {
-  const { settings, windows, meeting, logger, logs, core, relay, answers, askAboutScreen, screenReplies, openSource, capture, vault } = deps
+  const {
+    settings,
+    windows,
+    meeting,
+    logger,
+    logs,
+    core,
+    relay,
+    answers,
+    askAboutScreen,
+    screenReplies,
+    openSource,
+    capture,
+    vault,
+    sources
+  } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
 
@@ -153,6 +172,13 @@ export function registerIpc(deps: IpcDeps): void {
   const keys = vaultRequests(vault)
   handle("vault:set", (_e, input) => keys.set(input))
   handle("vault:remove", (_e, input) => keys.remove(input))
+
+  // Sources. An account's credential goes with the account, so a window asks the shell to connect one, to replace its credential
+  // and to remove it: no channel answers with a credential. What an account reads, and whether it is read, a window asks the core.
+  const accounts = sourceRequests(sources)
+  handle("sources:connect", (_e, input) => accounts.connect(input))
+  handle("sources:replace-credential", (_e, input) => accounts.replaceCredential(input))
+  handle("sources:remove", (_e, input) => accounts.remove(input))
 
   // Push events from services to every window.
   windows.on("state", (state) => windows.broadcast("windows:state", state))

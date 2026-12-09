@@ -1,56 +1,18 @@
+import fs from "node:fs"
 import path from "node:path"
-import { connectCore, homePaths } from "@kuroko/core/client"
-import { RpcError, type Client, type MethodParams, type SecretName } from "@kuroko/protocol"
-import { describe, expect, it, onTestFinished } from "vitest"
+import { RpcError, type Client, type SecretName } from "@kuroko/protocol"
+import { describe, expect, it } from "vitest"
 import { handOverKeys, type KeyHandOver } from "../src/main/vault/handOver"
 import { keychainBox } from "../src/main/vault/secretBox"
 import { Vault } from "../src/main/vault/vault"
 import type { CoreState, CoreStateReason } from "../src/shared/types"
 import { ownTempHome, ownTestCore } from "./ownTestCore"
+import { connectedAgain, listed, noting, standInStorage, withAccount, type Account } from "./vaultAndCore"
 
 const OPENAI_KEY = "sk-made-up-openai-key-to-hand-over"
 const DEEPGRAM_KEY = "made-up-deepgram-key-to-hand-over"
-
-/**
- * Stands in for Electron's safeStorage. `opens` is the test's to turn off, and `openings` counts the openings asked for.
- * `holdOpening(n)` makes the nth opening asked for from then on wait for `release()`, and resolves once it was asked for.
- */
-function standInStorage() {
-  const flipped = (bytes: Uint8Array): Buffer => Buffer.from(bytes.map((byte) => byte ^ 0x5a))
-  let untilHeld = 0
-  let asked = (): void => {}
-  let release = (): void => {}
-  let gate: Promise<void> | null = null
-  const storage = {
-    opens: true,
-    openings: 0,
-    isAsyncEncryptionAvailable: () => Promise.resolve(true),
-    encryptStringAsync: (value: string) => Promise.resolve(flipped(Buffer.from(value))),
-    async decryptStringAsync(sealed: Buffer): Promise<{ result: string; shouldReEncrypt: boolean }> {
-      storage.openings += 1
-      if (gate !== null && --untilHeld <= 0) {
-        asked()
-        await gate
-      }
-      if (!storage.opens) throw new Error("made-up failure of the Keychain")
-      return { result: flipped(sealed).toString(), shouldReEncrypt: false }
-    },
-    holdOpening(nth: number): Promise<void> {
-      untilHeld = nth
-      gate = new Promise((resolve) => {
-        release = resolve
-      })
-      return new Promise((resolve) => {
-        asked = resolve
-      })
-    },
-    release(): void {
-      gate = null
-      release()
-    }
-  }
-  return storage
-}
+const TOKEN = "made-up-token-of-a-source-to-hand-over"
+const OTHER_TOKEN = "made-up-token-sealed-in-its-place"
 
 type Listener = (state: CoreState, reason: CoreStateReason) => void
 
@@ -80,22 +42,16 @@ function handingOver(supervisor = supervised()) {
   const storage = standInStorage()
   const logged: unknown[][] = []
   const logger = { warn: (...line: unknown[]) => void logged.push(line) }
-  const vault = new Vault(path.join(ownTempHome().home, "vault.json"), { box: keychainBox(storage), logger })
+  const file = path.join(ownTempHome().home, "vault.json")
+  const vault = new Vault(file, { box: keychainBox(storage), logger })
   const start = (): KeyHandOver => handOverKeys({ vault, core: supervisor.core, logger })
-  return { ...supervisor, vault, storage, logged, start }
+  return { ...supervisor, vault, file, storage, logged, start }
 }
 
 /** The names a core says it holds a key under. It answers after everything sent to it before on the same connection. */
 async function heldBy(client: Pick<Client, "call">): Promise<SecretName[]> {
   const { secrets } = await client.call("secrets.status", {})
   return secrets.filter(({ set }) => set).map(({ name }) => name)
-}
-
-/** A second connection to a core, as the supervisor makes one when the first was lost. It is closed with the test. */
-async function connectedAgain(home: string): Promise<Client> {
-  const client = await connectCore({ socketPath: homePaths(home).socket, client: "kuroko-shell-test" })
-  onTestFinished(() => client.close())
-  return client
 }
 
 /** A connection whose every call fails as a lost one's does, with a message that must reach no log. */
@@ -108,12 +64,18 @@ function failingClient(): Pick<Client, "call"> {
  * or fails each as a connection does that has closed.
  */
 function recordingClient({ closed = false } = {}) {
-  const sent: Array<[string, MethodParams<"secrets.set">]> = []
-  const call = async (method: string, params: MethodParams<"secrets.set">): Promise<void> => {
+  const sent: Array<[string, unknown]> = []
+  const call = async (method: string, params: unknown): Promise<void> => {
     sent.push([method, params])
     if (closed) throw new RpcError("unavailable", `${method} was not sent: the connection is closed`)
   }
   return { sent, client: { call } as unknown as Pick<Client, "call"> }
+}
+
+/** Whether a core holds each secret of an account, by slot. It answers after everything sent to it before on the same connection. */
+async function secretsOf(client: Pick<Client, "call">, accountId: string): Promise<Account["secrets"] | undefined> {
+  const { accounts } = await client.call("sources.list", {})
+  return accounts.find((account) => account.accountId === accountId)?.secrets
 }
 
 // No stand-in for the core here: a whole core on a folder of the test's own, asked what it holds over its own socket.
@@ -594,6 +556,7 @@ describe("a hand-over that is under way", () => {
     const logger = { warn: (...line: unknown[]) => void logged.push(line) }
     const vault = {
       names: () => Promise.reject(new TypeError(`made-up failure that quotes ${OPENAI_KEY}`)),
+      held: () => [],
       open: () => Promise.resolve(null),
       onChange: () => {}
     }
@@ -605,5 +568,273 @@ describe("a hand-over that is under way", () => {
 
     expect(sent).toEqual([])
     expect(logged).toEqual([["vault", "keys not handed over", { error: "TypeError" }]])
+  })
+
+  // Nobody waits on that part, and nothing is known to fail in it either: what does is logged, and thrown at nobody.
+  it("is logged by the error's name when it fails at the secrets of sources' accounts, once the keys were sent", async () => {
+    const supervisor = supervised()
+    const logged: unknown[][] = []
+    const logger = { warn: (...line: unknown[]) => void logged.push(line) }
+    const vault = {
+      names: () => Promise.resolve<SecretName[]>(["openai.apiKey"]),
+      held: (): string[] => {
+        throw new TypeError(`made-up failure that quotes ${TOKEN}`)
+      },
+      open: () => Promise.resolve(OPENAI_KEY),
+      onChange: () => {}
+    }
+    const keys = handOverKeys({ vault, core: supervisor.core, logger })
+    const { sent, client } = recordingClient()
+
+    supervisor.ready(client)
+    await keys.handedOver(client)
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(sent).toEqual([["secrets.set", { name: "openai.apiKey", value: OPENAI_KEY }]])
+    expect(logged).toEqual([["vault", "keys not handed over", { error: "TypeError" }]])
+  })
+})
+
+// A core keeps the secret of a source's account in memory, as it keeps a key: it is handed each one the vault's file holds.
+describe("a secret of a source's account", () => {
+  it("is handed to a core that becomes ready, after the keys", async () => {
+    const { client, accountId, name } = await withAccount()
+    const { vault, ready, start, logged } = handingOver()
+    // Sealed first, so that the file holds it before the key.
+    await vault.set(name, TOKEN)
+    await vault.set("openai.apiKey", OPENAI_KEY)
+    const keys = start()
+    const connection = noting(client)
+
+    ready(connection.client)
+    await keys.handedOver(connection.client)
+    await connection.quiet()
+
+    expect(connection.calls).toEqual([
+      ["secrets.set", { name: "openai.apiKey", value: OPENAI_KEY }],
+      ["sources.setSecret", { accountId, slot: "token", value: TOKEN }]
+    ])
+    expect(await secretsOf(client, accountId)).toEqual([{ slot: "token", held: true }])
+    expect(logged).toEqual([])
+  })
+
+  it("is handed to a ready core as the vault seals it, before the seal's promise resolves", async () => {
+    const { client, accountId, name } = await withAccount()
+    const { vault, ready, start } = handingOver()
+    const keys = start()
+    const connection = noting(client)
+    ready(connection.client)
+    await keys.handedOver(connection.client)
+    await connection.quiet()
+
+    await vault.set(name, TOKEN)
+    // Nothing was awaited since the seal's promise resolved: the call was made before it did.
+    expect(connection.calls).toEqual([["sources.setSecret", { accountId, slot: "token", value: TOKEN }]])
+
+    expect(await secretsOf(client, accountId)).toEqual([{ slot: "token", held: true }])
+  })
+
+  it("is sent to no core while none is ready, and handed over when one is", async () => {
+    const { client, accountId, name } = await withAccount()
+    const { vault, ready, connectionLost, start, logged } = handingOver()
+    const keys = start()
+    const connection = noting(client)
+    ready(connection.client)
+    await keys.handedOver(connection.client)
+    connectionLost()
+
+    await vault.set(name, TOKEN)
+    expect(connection.calls).toEqual([])
+    expect(await secretsOf(client, accountId)).toEqual([{ slot: "token", held: false }])
+
+    ready(connection.client)
+    await keys.handedOver(connection.client)
+    await connection.quiet()
+    expect(connection.calls).toEqual([["sources.setSecret", { accountId, slot: "token", value: TOKEN }]])
+    expect(await secretsOf(client, accountId)).toEqual([{ slot: "token", held: true }])
+    expect(logged).toEqual([])
+  })
+
+  // A core forgets a source's secret with its account and never alone, and it would refuse a key under such a name.
+  it("is told to no core when it is removed: no call is made", async () => {
+    const { client, accountId, name } = await withAccount()
+    const { vault, ready, connectionLost, start, logged } = handingOver()
+    const keys = start()
+    const connection = noting(client)
+    ready(connection.client)
+    await keys.handedOver(connection.client)
+    await vault.set(name, TOKEN)
+
+    vault.remove(name)
+    await connection.quiet()
+    // Nor is the next connection told to forget it, as it would be told of a key that was removed.
+    connectionLost()
+    const later = noting(client)
+    ready(later.client)
+    await keys.handedOver(later.client)
+    await later.quiet()
+
+    expect(connection.calls).toEqual([["sources.setSecret", { accountId, slot: "token", value: TOKEN }]])
+    expect(later.calls).toEqual([])
+    expect(await secretsOf(client, accountId)).toEqual([{ slot: "token", held: true }])
+    expect(logged).toEqual([])
+  })
+
+  it("of an account that is gone is refused by the core, and logged by its name and the code alone", async () => {
+    const { client, accountId, name } = await withAccount()
+    const { vault, ready, start, logged } = handingOver()
+    await vault.set(name, TOKEN)
+    await client.call("sources.remove", { accountId })
+    const keys = start()
+    const connection = noting(client)
+
+    ready(connection.client)
+    await keys.handedOver(connection.client)
+    await connection.quiet()
+
+    expect(connection.calls).toEqual([["sources.setSecret", { accountId, slot: "token", value: TOKEN }]])
+    expect(logged).toEqual([["vault", "key not handed over", { name, error: "not_found" }]])
+    expect(JSON.stringify(logged)).not.toContain(TOKEN)
+  })
+
+  // The vault and such a core can hold different secrets: one the core took into use may not have been sealed.
+  it("that differs from what a core that outlived its connection holds is refused once a check has named who the account acts as, and the core keeps its own", async () => {
+    const { client, home, tracker, accountId, name } = await withAccount()
+    // The source knows the first secret alone: a check that showed it any other would not pass.
+    tracker.checks((secrets, passed) => (secrets.token === TOKEN ? passed : { ...passed, problem: "auth_failed", identity: null }))
+    const { vault, ready, connectionLost, start, logged } = handingOver()
+    const keys = start()
+    ready(client)
+    await keys.handedOver(client)
+    await vault.set(name, TOKEN)
+    await client.subscribe(["sources.changed"])
+    await client.call("sources.check", { accountId })
+    await listed(client, ([account]) => !account.checking)
+    connectionLost()
+    await vault.set(name, OTHER_TOKEN)
+
+    const again = noting(await connectedAgain(home))
+    ready(again.client)
+    await keys.handedOver(again.client)
+    await again.quiet()
+
+    expect(again.calls).toEqual([["sources.setSecret", { accountId, slot: "token", value: OTHER_TOKEN }]])
+    expect(logged).toEqual([["vault", "key not handed over", { name, error: "conflict" }]])
+    expect(JSON.stringify(logged)).not.toContain(OTHER_TOKEN)
+    // Checked once more, the account shows its source the secret the core held all along.
+    await client.call("sources.check", { accountId })
+    const [account] = await listed(client, ([checked]) => !checked.checking)
+    expect(account).toMatchObject({ identity: { name: "Scripted Person" }, check: { error: null, answer: { problem: null } } })
+    expect(tracker.calls.map((call) => call.method)).toEqual(["check", "check"])
+  })
+
+  it("is sent as the new one alone when it was replaced while the pass was opening the old one", async () => {
+    const { client, accountId, name } = await withAccount()
+    const { vault, storage, ready, start } = handingOver()
+    await vault.set(name, TOKEN)
+    const keys = start()
+    const connection = noting(client)
+    const opening = storage.holdOpeningOf(TOKEN)
+    ready(connection.client)
+    await opening
+
+    await vault.set(name, OTHER_TOKEN)
+    storage.release()
+    await keys.handedOver(connection.client)
+    await connection.quiet()
+
+    expect(connection.calls).toEqual([["sources.setSecret", { accountId, slot: "token", value: OTHER_TOKEN }]])
+  })
+
+  it("is not sent by the pass when it was dropped while the pass was opening it", async () => {
+    const { client, accountId, name } = await withAccount()
+    const { vault, storage, ready, start } = handingOver()
+    await vault.set(name, TOKEN)
+    const keys = start()
+    const connection = noting(client)
+    const opening = storage.holdOpeningOf(TOKEN)
+    ready(connection.client)
+    await opening
+
+    vault.remove(name)
+    storage.release()
+    await keys.handedOver(connection.client)
+    await connection.quiet()
+
+    expect(connection.calls).toEqual([])
+    expect(await secretsOf(client, accountId)).toEqual([{ slot: "token", held: false }])
+  })
+
+  it("under a name this build cannot read is never opened and never sent", async () => {
+    const { client, accountId, name } = await withAccount()
+    const { vault, file, storage, ready, start, logged } = handingOver()
+    await vault.set(name, TOKEN)
+    // A slot of a later build's for the same account, and a key of one: each looks like a seal, so the Keychain would be asked.
+    const sealed = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, string>
+    fs.writeFileSync(file, JSON.stringify({ [`source.${accountId}.newSlot`]: "enc:bGF0ZXI=", ...sealed, "other.apiKey": "enc:b3RoZXI=" }))
+    const keys = start()
+    const connection = noting(client)
+
+    ready(connection.client)
+    await keys.handedOver(connection.client)
+    await connection.quiet()
+
+    expect(connection.calls).toEqual([["sources.setSecret", { accountId, slot: "token", value: TOKEN }]])
+    // The one opening is of the account's own secret.
+    expect(storage.openings).toBe(1)
+    expect(logged).toEqual([])
+  })
+
+  // A meeting that is carried on waits for the keys: each source's secret costs a turn of the Keychain it has no use for.
+  it("is sent after the keys, and holds nobody who waits for the keys", async () => {
+    const { client, accountId, name } = await withAccount()
+    const { vault, storage, ready, start } = handingOver()
+    const keys = start()
+    // Sealed since the hand-over was set up: the keys' part of a hand-over looks at every name that changed, and must pass this one over.
+    await vault.set(name, TOKEN)
+    await vault.set("openai.apiKey", OPENAI_KEY)
+    const connection = noting(client)
+    const opening = storage.holdOpeningOf(TOKEN)
+
+    ready(connection.client)
+    await keys.handedOver(connection.client)
+    await opening
+    // The Keychain has not opened the secret yet: the core holds the key and no more, and nobody is waiting.
+    const sentByThen = [...connection.calls]
+    const heldByThen = [await heldBy(client), await secretsOf(client, accountId)]
+    storage.release()
+    await connection.quiet()
+
+    expect(sentByThen).toEqual([["secrets.set", { name: "openai.apiKey", value: OPENAI_KEY }]])
+    expect(heldByThen).toEqual([["openai.apiKey"], [{ slot: "token", held: false }]])
+    expect(connection.calls).toEqual([
+      ["secrets.set", { name: "openai.apiKey", value: OPENAI_KEY }],
+      ["sources.setSecret", { accountId, slot: "token", value: TOKEN }]
+    ])
+    expect(await secretsOf(client, accountId)).toEqual([{ slot: "token", held: true }])
+  })
+
+  it("is sent to no connection the supervisor let go of while the keys were handed over", async () => {
+    const { client, accountId, name } = await withAccount()
+    const { vault, storage, ready, connectionLost, start, logged } = handingOver()
+    await vault.set(name, TOKEN)
+    await vault.set("openai.apiKey", OPENAI_KEY)
+    const keys = start()
+    const connection = noting(client)
+    // The first opening is of the names the vault holds, and the second the hand-over's own of the key.
+    const opening = storage.holdOpening(2)
+    ready(connection.client)
+    await opening
+
+    connectionLost()
+    storage.release()
+    await keys.handedOver(connection.client)
+    await connection.quiet()
+
+    expect(connection.calls).toEqual([])
+    // The key's two openings are all there were: no secret is opened for a connection that has gone.
+    expect(storage.openings).toBe(2)
+    expect(await secretsOf(client, accountId)).toEqual([{ slot: "token", held: false }])
+    expect(logged).toEqual([])
   })
 })

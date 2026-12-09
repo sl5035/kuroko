@@ -1,10 +1,15 @@
-import type { MethodResult } from "@kuroko/protocol"
+import type { MethodResult, SourceName, SourceSecretSlot } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
+import type { CoreFailure, SourceConnectReply, SourceCredentialReply, SourceSecrets, WindowMethod } from "@shared/ipc"
 import { counted } from "./diagnostics"
 import { dayInWords, timeOfDay } from "./meetings"
+import { failureInWords } from "./unread"
 
 /** A connected source as the core lists it. */
 export type Source = MethodResult<"sources.list">["accounts"][number]
+
+/** One stream of a source as the core lists it. */
+export type SourceStream = Source["streams"][number]
 
 // A line for each state the protocol has, which the compiler asks for: a window takes no list from the protocol's code.
 const STATE_WORDS: Record<Source["status"], string> = {
@@ -49,4 +54,390 @@ export function lastReadInWords(lastOkAt: string | null, now: Date): string {
 /** That a stream's last run failed, with the code the core gives for why; null when it did not fail. */
 export function runFailureInWords(lastError: string | null): string | null {
   return lastError === null ? null : t("The last run failed ({code})", { code: lastError })
+}
+
+// A word for each slot of one source's secrets. The condition has it worked out source by source: without it the kind of
+// whichever source would have to name every slot of every source, and no source's own kind would be one.
+type SecretWords<S extends SourceName> = S extends SourceName ? { [K in SourceSecretSlot<S>]: string } : never
+
+/** What the panel says of one kind of source, and of each secret an account of it holds. */
+export interface SourceKind<S extends SourceName = SourceName> {
+  /** The source's name as its maker writes it. */
+  name: string
+  /** Whether the panel offers to add an account of it: a source for development is connected from the command line. */
+  offered: boolean
+  /** What an account of it is set to read, in the plural: its teams, its repositories. */
+  containers: string
+  /** What each secret is called where it is made, by its slot, as it reads after "Paste the". */
+  secrets: SecretWords<S>
+  /** What to make at the source for Kuroko, in a sentence: a credential that can only read, and what it has to reach. */
+  credential: string
+}
+
+// A line for each source the protocol has, which the compiler asks for: a window takes no list from the protocol's code.
+const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
+  fixture: {
+    name: t("Fixture"),
+    offered: false,
+    containers: t("streams"),
+    secrets: { token: t("token") },
+    credential: t("Any text will do: this source reads a folder of made-up events and asks no service.")
+  }
+}
+
+function isSourceName(source: string): source is SourceName {
+  return Object.hasOwn(SOURCE_KINDS, source)
+}
+
+/** What the panel says of a source by its name, or nothing for a source this build has no connector for. */
+export function sourceKind(source: string): SourceKind | undefined {
+  return isSourceName(source) ? SOURCE_KINDS[source] : undefined
+}
+
+/** The sources the panel offers to add an account of, in the protocol's order. */
+export function offeredSources(): SourceName[] {
+  return Object.keys(SOURCE_KINDS)
+    .filter(isSourceName)
+    .filter((source) => SOURCE_KINDS[source].offered)
+}
+
+/** How an account stands, in a word: what is still to do for one that reads nothing yet, else what was asked of it. */
+export function accountStateInWords({ managed, configured, status }: Pick<Source, "managed" | "configured" | "status">): string {
+  return managed && !configured ? t("Finish setting up") : STATE_WORDS[status]
+}
+
+const HOUR_MS = 3_600_000
+const DAY_MS = 86_400_000
+
+/** How many days after `now`'s day a moment's day lies, by this Mac's clock: 0 for today, 1 for tomorrow, less for a day past. */
+function daysAhead(moment: Date, now: Date): number {
+  const startOfDay = (day: Date): number => new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime()
+  // Rounded: a day on which the clocks change is an hour shorter or longer.
+  return Math.round((startOfDay(moment) - startOfDay(now)) / DAY_MS)
+}
+
+/** A day as it reads inside a sentence, by this Mac's clock: the month and the day, and the year of a day of another year. */
+function dateInWords(moment: Date, now: Date): string {
+  const year = moment.getFullYear() === now.getFullYear() ? {} : ({ year: "numeric" } as const)
+  return moment.toLocaleDateString("en-US", { month: "long", day: "numeric", ...year })
+}
+
+/** What a row says of an account's credential, and whether something is wrong with it. */
+export interface CredentialWords {
+  words: string
+  wrong: boolean
+}
+
+/** When the credential stops working, as the source said at the last check that passed. */
+function expiryInWords(expiresAt: Date, now: Date): CredentialWords {
+  const date = dateInWords(expiresAt, now)
+  // Only a check knows whether it has stopped: a time that has come is a reason to check, and no refusal.
+  if (expiresAt.getTime() <= now.getTime()) {
+    return {
+      words: t("The credential was to stop working on {date}. Check it, and replace it if the source refuses it.", { date }),
+      wrong: true
+    }
+  }
+  const days = daysAhead(expiresAt, now)
+  if (days === 0) return { words: t("The credential stops working today."), wrong: false }
+  if (days === 1) return { words: t("The credential stops working tomorrow."), wrong: false }
+  return { words: t("The credential stops working on {date}.", { date }), wrong: false }
+}
+
+/** What the account's check says of its credential that the user should know; null when it passed and nothing is to say. */
+export function credentialInWords(source: Source, now: Date): CredentialWords | null {
+  const { managed, configured, checking, check, secrets, candidate } = source
+  if (candidate?.state === "checking") {
+    // The listing cannot tell a check that will be tried again from one that failed for good, and pressing the check is right in both.
+    // Not a warning: the account goes on working with the credential it had.
+    return checking
+      ? { words: t("Checking the new credential…"), wrong: false }
+      : { words: t("The new credential has not been checked yet. Press Check the credential to check it now."), wrong: false }
+  }
+  if (checking) return { words: t("Checking the credential…"), wrong: false }
+  if (secrets.some(({ held }) => !held)) {
+    // An account that is being connected is listed before its credential is sealed: only one that was used before has lost it.
+    return check !== null || configured
+      ? {
+          words: t(
+            "Kuroko holds no credential for this account right now. If your keychain is locked, unlock it and start Kuroko again. Otherwise replace the credential."
+          ),
+          wrong: true
+        }
+      : {
+          words: t("Kuroko does not hold this account's credential yet. If that does not change in a moment, replace the credential."),
+          wrong: false
+        }
+  }
+  if (check === null) return managed ? { words: t("The credential has not been checked yet."), wrong: false } : null
+  if (check.error === "other_identity") {
+    return { words: t("The saved credential now acts as someone else than this account does. Replace it."), wrong: true }
+  }
+  if (check.answer?.problem === "auth_failed") {
+    return { words: t("Credential refused: the source did not accept it at the last check. Replace the credential."), wrong: true }
+  }
+  if (check.answer?.problem === "forbidden") {
+    const { missing } = check.answer
+    return {
+      words:
+        missing.length > 0
+          ? t("The credential lacks a permission Kuroko needs: {missing}. Add it at the source, then check again.", {
+              missing: missing.join(", ")
+            })
+          : t("The credential may not read what Kuroko needs. Give it read access at the source, then check again."),
+      wrong: true
+    }
+  }
+  if (check.error !== null) {
+    return { words: t("The last check could not be made ({code}). Check again in a moment.", { code: check.error }), wrong: true }
+  }
+  const expiresAt = check.answer?.expiresAt ?? null
+  return expiresAt === null ? null : expiryInWords(new Date(expiresAt), now)
+}
+
+/** Whether an account's word is drawn as a success: it reads, and nothing is wrong with its credential. */
+export function accountIsWell(source: Source, now: Date): boolean {
+  return source.managed && source.configured && source.status === "connected" && credentialInWords(source, now)?.wrong !== true
+}
+
+/** Why the core kept an account's old credential when a new one was offered, by the code of its check of the new one. */
+function refusalInWords(code: string): string {
+  switch (code) {
+    case "other_identity":
+      return t("The new credential acts as someone else than this account does, so Kuroko kept the old one.")
+    case "auth_failed":
+      return t("The source did not accept the new credential, so Kuroko kept the old one.")
+    case "forbidden":
+      return t("The new credential may not read what Kuroko needs, so Kuroko kept the old one.")
+    default:
+      return t("The new credential could not be checked ({code}), so Kuroko kept the old one. Try again in a moment.", { code })
+  }
+}
+
+/** What a row says of the credential last offered in place of the account's own, when the core did not take it; null otherwise. */
+export function candidateInWords({ candidate }: Pick<Source, "candidate">): string | null {
+  return candidate?.state === "refused" ? refusalInWords(candidate.problem ?? "refused") : null
+}
+
+/** What a row can ask of its account. */
+export type AccountControl = "check" | "pause" | "resume" | "readAgain" | "choose" | "replace" | "remove"
+
+/** The core's method that each control of a row which asks the core sends, with the account's id and nothing more. */
+export const CONTROL_METHODS = {
+  check: "sources.check",
+  pause: "sources.pause",
+  resume: "sources.resume",
+  readAgain: "sources.syncNow"
+} as const satisfies Partial<Record<AccountControl, WindowMethod>>
+
+/** What a row draws for an account the core runs, beside its words. */
+export interface AccountControls {
+  /** The row's buttons in their order, each off for as long as what it asks for is under way or would be refused. */
+  buttons: Array<{ control: AccountControl; off: boolean }>
+  /** Whether the form that chooses what to read is there without being asked for: the credential passed and nothing is read yet. */
+  choosing: boolean
+}
+
+/** The controls of an account's row, by what the core answers where the account stands; null for an account the core does not run. */
+export function accountControls({
+  managed,
+  configured,
+  status,
+  checking,
+  check,
+  candidate
+}: Pick<Source, "managed" | "configured" | "status" | "checking" | "check" | "candidate">): AccountControls | null {
+  if (!managed) return null
+  // The core takes a choice of what to read only while the source's last answer passed, whatever a later check came to.
+  const passed = check?.answer?.problem === null
+  // The core takes one offered credential at a time, and refuses the next until it has settled the one before.
+  const offered = candidate?.state === "checking"
+  const paused = status === "paused"
+  // A credential offered in the account's place never turns the check off: one whose check failed for good is listed as
+  // being checked until a check is asked for again.
+  const shown: Array<[AccountControl, boolean, boolean]> = [
+    ["check", true, checking],
+    ["pause", configured && !paused, false],
+    ["readAgain", configured && !paused, false],
+    ["resume", configured && paused, false],
+    ["choose", configured && passed, false],
+    ["replace", true, offered],
+    ["remove", true, false]
+  ]
+  return { buttons: shown.filter(([, drawn]) => drawn).map(([control, , off]) => ({ control, off })), choosing: passed && !configured }
+}
+
+/**
+ * A stream's name as its row shows it: with a container's name in the place of its id, where the last check offered a
+ * container whose id is a whole part of the name. Parts are what ":" and "/" set apart.
+ */
+export function streamInWords(stream: string, offered: ReadonlyArray<{ id: string; name: string }>): string {
+  return stream
+    .split(/([:/])/)
+    .map((part) => offered.find(({ id }) => id === part)?.name ?? part)
+    .join("")
+}
+
+/** How far behind a stream is, in words; null under an hour, which every stream is between two reads at its own pace. */
+export function lagInWords(lagMs: number | null): string | null {
+  if (lagMs === null || lagMs < HOUR_MS) return null
+  if (lagMs < DAY_MS) return t("{count} h behind", { count: Math.floor(lagMs / HOUR_MS) })
+  const days = Math.floor(lagMs / DAY_MS)
+  return days === 1 ? t("1 day behind") : t("{count} days behind", { count: counted(days) })
+}
+
+/** Until when a stream's reading is limited, in words that never say who limits it: the source, or a pace Kuroko keeps of its own. */
+function limitInWords(limitedUntil: string, now: Date): string {
+  const until = new Date(limitedUntil)
+  const time = timeOfDay(limitedUntil)
+  if (daysAhead(until, now) === 0) return t("Reading is limited until {time}", { time })
+  return t("Reading is limited until {date}, {time}", { date: dateInWords(until, now), time })
+}
+
+/** How many of a stream's items are set aside to be read again, in words; null when none is. */
+function setAsideInWords(setAside: number | null): string | null {
+  if (setAside === null || setAside === 0) return null
+  return setAside === 1
+    ? t("1 item set aside to be read again")
+    : t("{count} items set aside to be read again", { count: counted(setAside) })
+}
+
+/** What a stream's row says beside when it was last read: how far behind it is, until when it is limited, what is set aside. */
+export function streamFactsInWords(
+  { lagMs, limitedUntil, setAside }: Pick<SourceStream, "lagMs" | "limitedUntil" | "setAside">,
+  { status }: Pick<Source, "status">,
+  now: Date
+): string[] {
+  // A paused account is not behind: nothing is to be read while it rests.
+  const lag = status === "paused" ? null : lagInWords(lagMs)
+  const limit = limitedUntil === null ? null : limitInWords(limitedUntil, now)
+  return [lag, limit, setAsideInWords(setAside)].filter((fact) => fact !== null)
+}
+
+/** How many days back a first read goes unless the user asks for everything. */
+export const FIRST_READ_DAYS = 365
+
+/** One answer to "how far back": the time nothing older than which is read, or null for everything. */
+export interface SinceChoice {
+  id: "kept" | "year" | "everything"
+  label: string
+  since: string | null
+}
+
+/** How far back an account can be set to read, the first being what the form starts on. */
+export function sinceChoices({ configured, since }: Pick<Source, "configured" | "since">, now: Date): SinceChoice[] {
+  if (!configured) {
+    return [
+      { id: "year", label: t("The last twelve months"), since: new Date(now.getTime() - FIRST_READ_DAYS * DAY_MS).toISOString() },
+      { id: "everything", label: t("Everything"), since: null }
+    ]
+  }
+  if (since === null) return [{ id: "everything", label: t("Everything"), since: null }]
+  return [
+    { id: "kept", label: t("From {date}, as now", { date: dateInWords(new Date(since), now) }), since },
+    // Moving the time back has the core read every stream again from its start, which the choice says.
+    { id: "everything", label: t("Everything, read again from the start"), since: null }
+  ]
+}
+
+/** The ids `sources.configure` is sent: the ticked ones among those the last check offered, in the check's order. */
+export function chosenContainers(offered: ReadonlyArray<{ id: string }>, ticked: ReadonlySet<string>): string[] {
+  return offered.map(({ id }) => id).filter((id) => ticked.has(id))
+}
+
+/** What the form says under its list: that leaving a container out erases nothing. */
+export function leftOutInWords(): string {
+  return t("Leaving one out stops its reading. What Kuroko already read from it stays until you remove the account.")
+}
+
+/** That containers chosen earlier are offered no more, and that saving leaves them out; null when every one still is. */
+export function droppedInWords({ containers, check }: Pick<Source, "containers" | "check">): string | null {
+  const offered = new Set((check?.answer?.containers ?? []).map(({ id }) => id))
+  const count = containers.filter((id) => !offered.has(id)).length
+  if (count === 0) return null
+  return count === 1
+    ? t("1 chosen earlier is not offered by the credential now. Saving leaves it out.")
+    : t("{count} chosen earlier are not offered by the credential now. Saving leaves them out.", { count: counted(count) })
+}
+
+/** What stands in the form's place when the credential passed its check and can read nothing that could be chosen. */
+export function nothingOfferedInWords(source: string): string {
+  return t("This credential can read no {containers} yet. Give it access at the source, then check again.", {
+    containers: sourceKind(source)?.containers ?? t("parts")
+  })
+}
+
+/** The secrets as a form sends them, each without the blanks around a paste, by slot; null while one of the slots is empty. */
+export function typedSecrets(slots: readonly string[], typed: Readonly<Record<string, string>>): SourceSecrets | null {
+  const secrets = slots.map((slot): [string, string] => [slot, (typed[slot] ?? "").trim()])
+  return slots.length > 0 && secrets.every(([, value]) => value !== "") ? Object.fromEntries(secrets) : null
+}
+
+/** The most characters a new account's name may have. The protocol's own limit for a label, which a test holds this to. */
+export const MOST_LABEL_CHARACTERS = 100
+
+/** What a new account is called: what was typed, or the source's name as its maker writes it when nothing was. */
+export function typedLabel(typed: string, source: SourceName): string {
+  return typed.trim() === "" ? SOURCE_KINDS[source].name : typed.trim()
+}
+
+/** What the form that adds a source says of what connecting one sends, and to whom. */
+export function connectingInWords(): string {
+  return t(
+    "Connecting a source sends the title and text of each item it reads to your embedding provider, and excerpts to your answer model when you ask a question."
+  )
+}
+
+/** What a form does once the shell answered. */
+export interface AfterReply {
+  /** Whether what was typed is dropped from the window: once the shell took it. After a refusal it stays, to be sent again. */
+  emptied: boolean
+  /** Whether the window then asks the core to check the account. */
+  check: boolean
+}
+
+/**
+ * What follows the shell's answer to a connection, or to a replacement for the account the form was drawn for. The core
+ * checks an offer itself, so a check is asked after a replacement only for an account no check had named anybody for.
+ */
+export function afterReply(reply: SourceConnectReply | SourceCredentialReply, replaced?: Pick<Source, "identity">): AfterReply {
+  return { emptied: reply.ok, check: reply.ok && (replaced === undefined || replaced.identity === null) }
+}
+
+/** What a row says when the core refused something asked of an account. */
+export function accountFailureInWords(error: CoreFailure): string {
+  if (error.code === "conflict") return t("That does not fit where the account stands right now. Look at its row, then try again.")
+  if (error.code === "not_found") return t("This account is gone, or is not one Kuroko runs.")
+  return failureInWords(error)
+}
+
+/** Why a source was not connected, in words. */
+export function connectFailureInWords(reply: Extract<SourceConnectReply, { ok: false }>): string {
+  return "message" in reply ? reply.message : accountFailureInWords(reply.error)
+}
+
+/** What became of a credential handed over in place of an account's own, in words, and whether that is something wrong. */
+export function credentialReplyInWords(reply: SourceCredentialReply): CredentialWords {
+  if (reply.ok && reply.saved) {
+    return reply.inUse
+      ? { words: t("The new credential is in use and saved."), wrong: false }
+      : {
+          words: t(
+            "The new credential is saved. Kuroko's core was started again while it was being saved and may still use the old one: quit Kuroko and open it again."
+          ),
+          wrong: true
+        }
+  }
+  // The vault's own words follow, which say that it was not saved and what to do about it.
+  if (reply.ok) return { words: t("The new credential is in use until Kuroko next starts. {why}", { why: reply.message }), wrong: true }
+  if ("refused" in reply) return { words: refusalInWords(reply.refused), wrong: true }
+  return { words: "message" in reply ? reply.message : accountFailureInWords(reply.error), wrong: true }
+}
+
+/** What removing an account takes away, which is asked before it is done. */
+export function removalInWords({ label }: Pick<Source, "label">): string {
+  return t(
+    "Remove {label}? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. Its credential is dropped from this Mac. A backup of the database that Kuroko made before an update can still hold what was read until newer backups replace it. To remove it there too, delete the files in the backups folder of Kuroko's data folder. Nothing changes at the source.",
+    { label }
+  )
 }

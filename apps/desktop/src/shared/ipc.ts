@@ -10,7 +10,9 @@ import type {
   MethodParams,
   MethodResult,
   METHODS,
-  SecretName
+  SecretName,
+  SourceName,
+  SourceSecretSlot
 } from "@kuroko/protocol"
 import type { CaptureState } from "./capture"
 import type { MeetingNotice } from "./meeting"
@@ -46,6 +48,32 @@ export type VaultReply = { ok: true } | { ok: false; message: string }
  * did not take is answered with the core's code.
  */
 export type ScreenAskReply = { ok: true; answerId: string } | { ok: false; message: string } | { ok: false; error: CoreFailure }
+
+/** A credential as a window hands it to the shell: one secret for each slot of the source, by slot. */
+export type SourceSecrets = Partial<Record<SourceSecretSlot, string>>
+
+/**
+ * The answer to a source being connected: the id of the account the core made for it, or why there is none. A credential
+ * the vault could not seal is said in words for the user, and no account is left then. It never holds a credential.
+ */
+export type SourceConnectReply = { ok: true; accountId: string } | { ok: false; message: string } | { ok: false; error: CoreFailure }
+
+/**
+ * The answer to a credential handed over in place of an account's own. `inUse: false`: a core that started meanwhile may hold
+ * the old one. `saved: false`: the vault lacks it, for the reason in `message`. `refused`: the core checked it and kept the old one.
+ */
+export type SourceCredentialReply =
+  | { ok: true; saved: true; inUse: boolean }
+  | { ok: true; saved: false; message: string }
+  | { ok: false; refused: string }
+  | { ok: false; message: string }
+  | { ok: false; error: CoreFailure }
+
+/**
+ * The answer to an account's removal: done once the core removed it, or the core's code for why not. Its credential is dropped from the
+ * vault then, or at a later look where the vault's file could not be read or written.
+ */
+export type SourceRemoveReply = { ok: true } | { ok: false; error: CoreFailure }
 
 /** One of the core's events, as the shell passes it on to the windows. */
 export type CoreEvent = { [E in WindowEvent]: { event: E; params: EventParams<E> } }[WindowEvent]
@@ -121,6 +149,16 @@ export interface InvokeMap {
   "vault:set": (key: { name: SecretName; value: string }) => VaultReply
   /** Removes a key from the vault and has the core forget it. */
   "vault:remove": (key: { name: SecretName }) => VaultReply
+
+  /**
+   * Connects an account of a source: the core makes the account, and the shell seals its credential and hands it over.
+   * `secrets` holds one for each slot of the source. The window then asks the core to check it (`sources.check`).
+   */
+  "sources:connect": (request: { source: SourceName; label?: string; secrets: SourceSecrets }) => SourceConnectReply
+  /** Hands over a credential in place of an account's own. It is answered once the core uses it or has refused it. */
+  "sources:replace-credential": (request: { accountId: string; secrets: SourceSecrets }) => SourceCredentialReply
+  /** Removes an account, everything read through it, and its credential. */
+  "sources:remove": (request: { accountId: string }) => SourceRemoveReply
 }
 
 /** Renderer -> main one-way messages, for input too frequent to wait on a reply. */
@@ -181,7 +219,10 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "core:state",
   "capture:state",
   "vault:set",
-  "vault:remove"
+  "vault:remove",
+  "sources:connect",
+  "sources:replace-credential",
+  "sources:remove"
 ]
 
 export const SEND_CHANNELS: SendChannel[] = ["windows:drag"]

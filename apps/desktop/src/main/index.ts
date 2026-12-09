@@ -14,6 +14,7 @@ import { installPermissionHandlers } from "./permissions"
 import { Logger } from "./services/logger"
 import { captureScreen } from "./services/capture"
 import { SettingsStore } from "./services/settings"
+import { sourceAccounts } from "./sources/accounts"
 import { t } from "../shared/i18n"
 import { handOverKeys } from "./vault/handOver"
 import { keychainBox } from "./vault/secretBox"
@@ -98,6 +99,8 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   })
   // The meeting's controller waits on this: a core is asked for a session only once its connection was sent the keys.
   const keys = handOverKeys({ vault, core, logger })
+  // An account of a source and its credential are the shell's to make, replace and remove together.
+  const sources = sourceAccounts({ vault, core, setTimer, logger })
   const capture = new CaptureManager({
     makeWindow: () => captureWindow(windows.createCapture()),
     makeChannel: captureChannel,
@@ -165,7 +168,8 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       screenReplies,
       openSource,
       capture,
-      vault
+      vault,
+      sources
     })
     instrument({ logger, settings, windows })
     applySettings()

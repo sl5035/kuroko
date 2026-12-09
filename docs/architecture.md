@@ -26,7 +26,7 @@ Kuroko is a meeting copilot that runs on one Mac for one person. It listens to a
 | Part | Runs as | Owns | Never does |
 |---|---|---|---|
 | **Interface** | Sandboxed Chromium windows | Drawing, and capturing audio | Touch files or the network, or read a saved key |
-| **Shell** | The Electron main process | Windows, the tray, macOS permissions, the key vault, starting the core, running a meeting's capture, the screenshot for a question about the screen | Hold product state or call a model |
+| **Shell** | The Electron main process | Windows, the tray, macOS permissions, the key vault, the pair of a source's account and its credential, starting the core, running a meeting's capture, the screenshot for a question about the screen | Hold product state or call a model |
 | **Core** | A Node process the shell starts | All product state and logic | Import Electron, draw anything, or assume a window exists |
 
 The core is a process of its own for four reasons:
@@ -113,7 +113,7 @@ The fast path is a fixed plan with no tools.
 ## The shell
 
 - **It starts the core** as an Electron utility process, and again with growing delays if it exits.
-- **Keys** go from the vault to the core over the socket, never in arguments or environment variables.
+- **Keys and the secrets of sources' accounts** go from the vault to the core over the socket, never in arguments or environment variables. The shell makes, replaces and removes an account of a source together with its credential, so that the core's accounts and the vault stay in step.
 - **Windows** run with context isolation and no Node. A preload forwards only listed channels, and every handler checks the sender. The overlay windows are non-activating panels, so an arriving answer never takes focus.
 - **Packaging:** hardened runtime, fuses that stop the binary running as plain Node, and entitlements for JIT and audio input only.
 
@@ -126,7 +126,7 @@ The fast path is a fixed plan with no tools.
 ├── run/core.sock, core.lock   the socket and the folder's lock
 ├── logs/core.log              JSON lines: counts, identifiers, durations, errors
 ├── logs/shell.log             text lines, with the windows' console warnings and errors
-├── vault.json                 keys, sealed with the Keychain
+├── vault.json                 keys and sources' credentials, sealed with the Keychain
 └── shell/                     window placement, shell settings, Chromium's own files
 ```
 
@@ -163,7 +163,7 @@ Every layer has an input that can be replayed exactly, so a regression can be ca
 
 | Part | What it will add | Until then |
 |---|---|---|
-| **Real sources** | Connectors for Linear, GitHub, Slack, Google, Notion and local folders | Kept meetings are the only way in through the app; the command line's `seed` loads made-up events. The core can connect an account, check its credential, take what it is to read and read it in the background, from the command line and for development: no connector to a real source exists, and nothing reads an item again by its id or looks for what a source deleted |
+| **Real sources** | Connectors for Linear, GitHub, Slack, Google, Notion and local folders | Kept meetings are the only way in through the app; the command line's `seed` loads made-up events. The core can connect an account, check its credential, take what it is to read and read it in the background, and Settings shows such an account with its controls. Settings adds one once this build has a source to offer, and until then one is connected from the command line, for development: no connector to a real source exists, and nothing reads an item again by its id or looks for what a source deleted |
 | **The fact timeline** | Dated facts drawn from events, such as who owns a task now and who did before | An answer rests on retrieved excerpts; the re-check is per object, not per fact |
 | **A check of meaning** | A model that checks whether each line says what its excerpt says | Code compares citations, numbers and names; every line is shown as unconfirmed |
 | **The slow path** | Search in several steps, for questions one retrieval cannot answer | The model can say it needs a deeper search, and the answer ends as not recorded |
