@@ -69,7 +69,7 @@ One SQLite file holds everything Kuroko knows. The engine is the SQLite built in
 - **A connector turns a source's API into events and a cursor,** and never touches the store. One exists today: the fixture connector, which reads a folder of made-up events such as the sample workspace in `fixtures/workspaces/small`.
 - **Ingest stores a batch's events, its cursor and each object's newest version in one transaction.** An event's identity is a hash of its account, source, kind, object and version, so storing it twice changes nothing.
 - **The log is append-only.** The database itself refuses any change to a stored event except erasing its content.
-- **Deletion is real.** When a source deletes an object, the content of every version of it is erased, with its chunks, index entries and vectors, and the text of every stored answer whose model was sent an excerpt of it.
+- **Deletion is real.** When a source deletes an object, the content of every version of it is erased, with its chunks, index entries and vectors, and the text of every stored answer whose model was sent an excerpt of it. The versions and the answers lose their content as the deletion is stored. The chunks, with their index entries and vectors, go when the queue comes to cut the object's unit again. Until then a search still finds the object's text, and the embedding provider is sent nothing of it any more: neither a chunk cut from it nor one that holds its words in its title, as every chunk of a thread it opened does and a comment made on it. A search still shows such a title, and an answer can be written from such a chunk, until that chunk is cut again in its turn.
 - **Chunks, indexes and vectors are derived,** by a job queue in the database, and can be rebuilt from the log and the newest versions (`index.rebuild`). A chunk remembers the objects and versions it was cut from, so a citation can point at one message.
 
 ### Search
@@ -108,6 +108,7 @@ The fast path is a fixed plan with no tools.
 - **Every finished line is stored before it is shown,** and audio is never stored.
 - **A kept meeting's lines enter the event log,** all but those the echo filter marked as the other side's voice coming back, so it can be searched like any other source. A meeting that is not kept is erased when it ends.
 - **Each stream is counted for its cost:** how long it was open and how much audio it was sent, with nothing of what was said. Usage shows it beside the model calls. The count outlives a meeting that is erased, and then names none.
+- **While a meeting is live, background work rests 200 ms after each job,** so the whole queue moves at five jobs a second at most. What a source's read brought in, and the meeting's own lines, reach the search later, and catch up when the meeting ends or pauses. An answer in the meeting does not wait for the meeting's lines: it reads the last of them as they are stored. It does meet what a source changed: while an item that was changed or deleted at its source waits to be cut again, an answer whose search finds it says "not recorded", and a search still finds what was deleted.
 
 ## The shell
 
@@ -138,10 +139,10 @@ The fast path is a fixed plan with no tools.
 |---|---|---|
 | The speech-to-text provider you chose | The audio of each channel in use | While a session is live |
 | The answer model's provider | The instructions, your background notes, today's date, numbered excerpts, the question; in a meeting, its last two minutes of lines, 30 at most; a screenshot only when you ask about your screen | Each answer |
-| The embedding provider | The title and text of each chunk, and again when they change or the embedding model does; the query of each search by meaning | At indexing; each search by meaning, an answer's included |
+| The embedding provider | The title and text of each chunk, and again when they change or the embedding model does, but of no chunk that holds, in its text or its title, words of an object its source has deleted or put out of sight since; the query of each search by meaning | At indexing; each search by meaning, an answer's included |
 | Your browser | The address of a source | When you click a citation |
 
-Each request to a model provider also carries what its SDK says of itself: its version, the operating system, the processor and the Node version. Nothing else leaves, and there is no update check.
+Each request to a model provider also carries what its SDK says of itself: its version, the operating system, the processor and the Node version. A source is reached only at the hosts its connector declares, and only while an account of it holds a credential; a paused account is asked nothing unless somebody asks. No connector to a real source exists yet. Nothing else leaves, and there is no update check.
 
 ## Testing
 
@@ -162,7 +163,7 @@ Every layer has an input that can be replayed exactly, so a regression can be ca
 
 | Part | What it will add | Until then |
 |---|---|---|
-| **Real sources** | Connectors for Linear, GitHub, Slack, Google, Notion and local folders | Kept meetings are the only way in through the app; the command line's `seed` loads made-up events. The core can connect an account, check its credential and take what it is to read, from the command line and for development: nothing reads an account yet, and no connector to a real source exists |
+| **Real sources** | Connectors for Linear, GitHub, Slack, Google, Notion and local folders | Kept meetings are the only way in through the app; the command line's `seed` loads made-up events. The core can connect an account, check its credential, take what it is to read and read it in the background, from the command line and for development: no connector to a real source exists, and nothing reads an item again by its id or looks for what a source deleted |
 | **The fact timeline** | Dated facts drawn from events, such as who owns a task now and who did before | An answer rests on retrieved excerpts; the re-check is per object, not per fact |
 | **A check of meaning** | A model that checks whether each line says what its excerpt says | Code compares citations, numbers and names; every line is shown as unconfirmed |
 | **The slow path** | Search in several steps, for questions one retrieval cannot answer | The model can say it needs a deeper search, and the answer ends as not recorded |

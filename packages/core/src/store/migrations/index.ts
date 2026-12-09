@@ -8,6 +8,7 @@ import { SQL as ERASED_HASHES } from "./0006_erased_hashes"
 import { SQL as STT_USAGE } from "./0007_stt_usage"
 import { SQL as OBJECT_STREAM } from "./0008_object_stream"
 import { SQL as ACCOUNT_STATE } from "./0009_account_state"
+import { SQL as SYNC_RUNTIME } from "./0010_sync_runtime"
 
 /** Every schema change, oldest first. The SQL is imported as text so the core bundles into one file. */
 export const MIGRATIONS: readonly Migration[] = [
@@ -19,5 +20,6 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 6, name: "erased_hashes", sql: ERASED_HASHES },
   { version: 7, name: "stt_usage", sql: STT_USAGE },
   { version: 8, name: "object_stream", sql: OBJECT_STREAM },
-  { version: 9, name: "account_state", sql: ACCOUNT_STATE }
+  { version: 9, name: "account_state", sql: ACCOUNT_STATE },
+  { version: 10, name: "sync_runtime", sql: SYNC_RUNTIME }
 ]

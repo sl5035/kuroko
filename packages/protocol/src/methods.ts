@@ -93,11 +93,11 @@ const STREAM_SCHEMA = z.strictObject({
   lastOkAt: TIME_SCHEMA.nullable(),
   // A short code, never a message.
   lastError: z.string().nullable(),
-  // How far behind now the stream has been read, in milliseconds; null for a stream no job reads.
+  // How long ago the stream was last read to its window's end, in milliseconds; null until it has been, or when no job reads it.
   lagMs: COUNT_SCHEMA.nullable(),
-  // When the stream is read next; null while nothing is queued for it.
+  // When the stream is read next; a time that has come says it is due or being read. Null while nothing is queued for it.
   nextRunAt: TIME_SCHEMA.nullable(),
-  // Until when the source limits requests for the stream; null while it does not.
+  // Until when the stream's source is asked nothing: it refused for asking too often, or Kuroko keeps a pace of its own.
   limitedUntil: TIME_SCHEMA.nullable(),
   // How many of its items are set aside to be read again by id; null for a stream no job reads.
   setAside: COUNT_SCHEMA.nullable()
@@ -242,6 +242,8 @@ export const METHODS = {
     dev: false
   },
   shutdown: { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
+  // Tells the core that the Mac woke from sleep: every source is read at once. Sent by the shell, which alone hears of a wake.
+  "system.resumed": { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
   // Both answer with every topic the connection is subscribed to once the change is made.
   "events.subscribe": { params: TOPICS_SCHEMA, result: TOPICS_SCHEMA, window: false, dev: false },
   "events.unsubscribe": { params: TOPICS_SCHEMA, result: TOPICS_SCHEMA, window: false, dev: false },

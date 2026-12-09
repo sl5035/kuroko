@@ -22,6 +22,7 @@ import { describeAnswerEnd, describeSearch } from "../../src/cli/print"
 import { connectCore } from "../../src/client/index"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
 import { ECHO_HOLD_MS } from "../../src/live/echo"
+import { MEETING_REST_MS } from "../../src/server/scheduler"
 import { MIGRATIONS, openDatabase } from "../../src/store/index"
 import { lockHome } from "../../src/platform/homeLock"
 import { memorySecrets } from "../../src/platform/secrets"
@@ -1981,7 +1982,8 @@ describe("kuroko meetings", () => {
     for (;;) {
       const { pending, running } = (await holding.client.call("health", {})).jobs
       if (pending + running === 0) break
-      holding.platform.clock.advance(0)
+      // By the rest that follows a job taken while the meeting was live: begun then, it ends only as its time passes.
+      holding.platform.clock.advance(MEETING_REST_MS)
       await eventLoopTurn()
     }
     await holding.stop()

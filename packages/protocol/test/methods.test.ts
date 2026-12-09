@@ -78,6 +78,7 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
     }
   },
   shutdown: { params: {}, result: {} },
+  "system.resumed": { params: {}, result: {} },
   "events.subscribe": { params: { topics: ["core.status"] }, result: { topics: ["core.status"] } },
   "events.unsubscribe": { params: { topics: ["core.status"] }, result: { topics: [] } },
   "secrets.set": { params: { name: "openai.apiKey", value: "sk-made-up-key-of-a-sample" }, result: {} },
@@ -303,6 +304,7 @@ describe("the method table", () => {
       "hello",
       "health",
       "shutdown",
+      "system.resumed",
       "events.subscribe",
       "events.unsubscribe",
       "secrets.set",
@@ -404,6 +406,11 @@ describe("the method table", () => {
     expect(METHODS["sources.replaceCredential"].window).toBe(false)
   })
 
+  // The shell alone hears of a wake, and each call has every source read at once: a window has no say in when one is asked.
+  it("keeps the method that says the Mac woke from windows", () => {
+    expect(METHODS["system.resumed"].window).toBe(false)
+  })
+
   it("marks dev.seed as the one development method, which no window may call", () => {
     expect(METHOD_NAMES.filter((name) => METHODS[name].dev)).toEqual(["dev.seed"])
     expect(METHOD_NAMES.filter((name) => METHODS[name].dev && METHODS[name].window)).toEqual([])
@@ -498,6 +505,17 @@ describe("the method table", () => {
     const quiet = { ...SAMPLES.health.result, sttProvider: null, session: "idle" }
 
     expect(METHODS.health.result.parse(quiet)).toStrictEqual(quiet)
+  })
+
+  describe("system.resumed", () => {
+    // A wake is all the call says: when it came is the core's own clock to say, and nothing tells a core of a sleep.
+    it.each([
+      ["what kind of signal it is", { kind: "wake" }],
+      ["when the Mac woke", { at: "2026-03-02T09:00:00.000Z" }],
+      ["how long the Mac slept", { sleptMs: 28_800_000 }]
+    ])("refuses any parameter: %s", (_label, value) => {
+      expect(METHODS["system.resumed"].params.safeParse(value).success).toBe(false)
+    })
   })
 
   describe.each(["events.subscribe", "events.unsubscribe"] as const)("%s", (method) => {
@@ -1706,6 +1724,7 @@ describe("the method table", () => {
       | "hello"
       | "health"
       | "shutdown"
+      | "system.resumed"
       | "events.subscribe"
       | "events.unsubscribe"
       | "secrets.set"
@@ -1759,6 +1778,8 @@ describe("the method table", () => {
     }>()
     expectTypeOf<MethodParams<"shutdown">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodResult<"shutdown">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"system.resumed">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"system.resumed">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodParams<"events.subscribe">>().toEqualTypeOf<{ topics: EventName[] }>()
     expectTypeOf<MethodResult<"events.unsubscribe">>().toEqualTypeOf<{ topics: EventName[] }>()
   })

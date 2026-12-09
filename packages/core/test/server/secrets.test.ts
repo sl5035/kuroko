@@ -19,10 +19,10 @@ async function keeping(initial: Record<string, string> = {}) {
   const logger = new MemoryLogger()
   const told: string[][] = []
   const changed: string[] = []
-  const modelsMayHaveChanged = (): void => void told.push(secrets.names())
+  const configurationMayHaveChanged = (): void => void told.push(secrets.names())
   // Noted with whether the store holds the key by then: whoever is told asks the store what the key is now.
   const keyChanged = (name: string): void => void changed.push(`${name} ${secrets.has(name) ? "held" : "gone"}`)
-  const { socketPath, logger: rpcLogger } = await serveRpc(secretsHandlers({ secrets, logger, modelsMayHaveChanged, keyChanged }))
+  const { socketPath, logger: rpcLogger } = await serveRpc(secretsHandlers({ secrets, logger, configurationMayHaveChanged, keyChanged }))
   const peer = await greetedPeer(socketPath)
   return {
     secrets,

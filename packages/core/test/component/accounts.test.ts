@@ -86,6 +86,19 @@ describe("a core that connects an account", () => {
     expect(tracker.calls).toEqual([])
   })
 
+  // The settings a connector is built on are the core's own as they stand: an address set there reaches the next one built.
+  test("builds an account's connector on the address its settings give the source, and on the source's own once they give none", async () => {
+    const tracker = new ScriptedSource()
+    const { client } = await ownTestCore({ devMethods: true, connectors: withScripted(tracker) })
+
+    await client.call("settings.set", { changes: { "sources.endpoints": { fixture: "http://localhost:4010" } } })
+    await client.call("sources.connect", { source: "fixture" })
+    await client.call("settings.set", { changes: { "sources.endpoints": {} } })
+    await client.call("sources.connect", { source: "fixture" })
+
+    expect(tracker.builds.map((built) => built.baseUrl)).toEqual(["http://localhost:4010", undefined])
+  })
+
   test("the real registry refuses what the scripted one takes", async () => {
     const testCore = await ownTestCore({ devMethods: true })
     const { client } = testCore
@@ -209,12 +222,28 @@ describe("a core that is handed a secret of an account", () => {
 })
 
 describe("a core that checks an account and is told what it reads", () => {
-  // What no job fills in yet for a stream, and what a stream says of its reading before any run.
-  const NOT_READ = { lastOkAt: null, lastError: null, lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
+  // What the list says of a stream at the moment it was read to its end, beside its next poll: nothing holds it or is set aside.
+  const JUST_READ = { lagMs: 0, limitedUntil: null, setAside: 0 }
 
   /** The jobs a core's queue holds, as it stores them. */
   function queued(testCore: TestCore): unknown[] {
     return ownConnection(testCore).all("SELECT kind, key, payload_json AS payload, status, attempts, run_at AS runAt FROM job")
+  }
+
+  /** An account's check as the queue holds it once one has ended: it waits to be made again at `runAt`, a day on. */
+  function nextCheck(accountId: string, runAt: string) {
+    return { kind: "check", key: accountId, payload: `{"accountId":"${accountId}"}`, status: "pending", attempts: 0, runAt }
+  }
+
+  /**
+   * Resolves once no job of a core is under way. For a read of the real fixture source, which is taken as it is queued, opens a
+   * file and tells nobody of its end: the core answers while it waits for the file.
+   */
+  async function readEnded(client: Client): Promise<void> {
+    for (;;) {
+      const { running } = (await client.call("health", {})).jobs
+      if (running === 0) return
+    }
   }
 
   test("connect, set the secret, check, configure: then a read of each chosen stream is queued", async () => {
@@ -267,22 +296,26 @@ describe("a core that checks an account and is told what it reads", () => {
       }
     })
     expect(toldOfTheCheck).toBe(4)
-    // The one job there is: the check's went as it ended, and nothing reads a stream yet.
+    // The check's job waits for the day after it ended. The read was taken as it was queued, found nothing new in a stream
+    // with nothing scripted, and waits under the same key for its next poll, a minute on.
     expect(queued(testCore)).toEqual([
+      nextCheck(accountId, "2025-01-02T00:00:03.000Z"),
       {
         kind: "sync",
         key: `${accountId}:issues`,
         payload: `{"accountId":"${accountId}","stream":"issues"}`,
         status: "pending",
         attempts: 0,
-        runAt: "2025-01-01T00:00:03.000Z"
+        runAt: "2025-01-01T00:01:03.000Z"
       }
     ])
     expect(await listed(client, accountId)).toEqual({
       ...checked,
       configured: true,
       containers: ["issues"],
-      streams: [{ stream: "issues", ...NOT_READ }]
+      streams: [
+        { stream: "issues", lastOkAt: "2025-01-01T00:00:03.000Z", lastError: null, ...JUST_READ, nextRunAt: "2025-01-01T00:01:03.000Z" }
+      ]
     })
     expect(heard).toEqual([[accountId], [accountId], [accountId], [accountId], [accountId]])
     expect(accountRecords(testCore)).toEqual([
@@ -358,7 +391,8 @@ describe("a core that checks an account and is told what it reads", () => {
     // The row holds the new answer alone, and the log's file the pages as they were, until it is emptied.
     expect(meanwhile).toEqual(Array.from({ length: 4 }, () => ["db/kuroko.db-wal"]))
     expect(holding()).toEqual([[], [], [], []])
-    expect(queued(testCore)).toEqual([])
+    // The job that emptied the log went as it ended: what waits is the check of the next day.
+    expect(queued(testCore)).toEqual([nextCheck(accountId, "2025-01-02T00:00:00.000Z")])
   })
 
   test("checks the real fixture source with no secret held", async () => {
@@ -372,6 +406,7 @@ describe("a core that checks an account and is told what it reads", () => {
     await client.call("sources.check", { accountId })
     const checked = await ended
     await client.call("sources.configure", { accountId, containers: ["docs"], since: null })
+    await readEnded(client)
 
     // A folder takes no credential: its check passes with none held, names nobody and offers each stream the folder holds.
     expect(checked).toEqual({
@@ -388,21 +423,26 @@ describe("a core that checks an account and is told what it reads", () => {
       }
     })
     expect(platform.secrets.names()).toEqual([])
+    // The stream was read with no secret held too, and waits for its next poll. This core's clock stands in 2025, before the
+    // first event of the folder, so the window of that read held none of them.
     expect(queued(testCore)).toEqual([
+      nextCheck(accountId, "2025-01-02T00:00:00.000Z"),
       {
         kind: "sync",
         key: `${accountId}:docs`,
         payload: `{"accountId":"${accountId}","stream":"docs"}`,
         status: "pending",
         attempts: 0,
-        runAt: "2025-01-01T00:00:00.000Z"
+        runAt: "2025-01-01T00:01:00.000Z"
       }
     ])
     expect(await listed(client, accountId)).toEqual({
       ...checked,
       configured: true,
       containers: ["docs"],
-      streams: [{ stream: "docs", ...NOT_READ }]
+      streams: [
+        { stream: "docs", lastOkAt: "2025-01-01T00:00:00.000Z", lastError: null, ...JUST_READ, nextRunAt: "2025-01-01T00:01:00.000Z" }
+      ]
     })
     // The options are the ones the account was connected with: what it reads is chosen beside them.
     expect(ownConnection(testCore).all("SELECT config_json FROM source_account")).toEqual([
@@ -482,9 +522,12 @@ describe("a core that is asked to remove an account", () => {
     }
     platform.clock.advance(1_000)
     const checked = await secondChecked
-    // The background work rests on the clock after each job: the removal is the next it takes.
-    platform.clock.advance(0)
-    await client.call("health", {})
+    // The background work rests on the clock after each job, and the removal is the next it takes: one step for the row
+    // the first account's read left of its stream, and one for the account.
+    for (let step = 0; step < 2; step++) {
+      platform.clock.advance(0)
+      await client.call("health", {})
+    }
 
     expect(queued).toEqual([
       { kind: "check", key: first, status: "pending" },
@@ -501,9 +544,12 @@ describe("a core that is asked to remove an account", () => {
       ],
       held: [`source.${second}.token`]
     })
-    // Every removal leaves the job that empties the database's log file of what went.
+    // Every removal leaves the job that empties the database's log file of what went; the check is the other account's next.
     expect(db.all("SELECT id FROM source_account WHERE id = ?", first)).toEqual([])
-    expect(db.all("SELECT kind FROM job")).toEqual([{ kind: "truncate-log" }])
+    expect(jobs(db)).toEqual([
+      { kind: "check", key: second, status: "pending" },
+      { kind: "truncate-log", key: "truncate-log", status: "pending" }
+    ])
     const gone = { accountId: first }
     const refusals = await Promise.allSettled([
       client.call("sources.setSecret", { ...gone, slot: "token", value: TOKEN }),
@@ -855,8 +901,10 @@ describe("a core that is offered a credential in an account's place", () => {
       ]
     ])
     expect([removed, held(account)]).toEqual([[], []])
-    // The source was asked about the offer, and nothing came of its answer: no check is on record, and no account to hold one.
-    expect(shown).toEqual([OTHER_TOKEN])
+    // The offer's check was called off with the removal, 1,000 ms before the source would have answered: it was shown no token,
+    // no check is on record, and there is no account to hold one.
+    expect(tracker.calls.at(-1)).toMatchObject({ method: "check", signal: { aborted: true } })
+    expect(shown).toEqual([])
     expect(checks(account)).toEqual([{ accountId, candidate: false, problem: null, containers: 1 }])
     expect(await client.call("sources.list", {})).toEqual({ accounts: [] })
     expect(platform.logger.records.filter(({ level }) => level === "warn" || level === "error")).toEqual([])

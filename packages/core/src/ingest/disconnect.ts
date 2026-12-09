@@ -28,7 +28,8 @@ export const REMOVAL_STEPS: readonly ({ table: AccountTable } & RowLimit)[] = [
   { table: "object_head", rows: 500 },
   { table: "source_event", rows: 100, bytes: 1_000_000 },
   { table: "sync_failure", rows: 500 },
-  { table: "sync_stream", rows: 500 }
+  { table: "sync_stream", rows: 500 },
+  { table: "sync_limit", rows: 500 }
 ]
 
 const REQUEST_SCHEMA = z.strictObject({ accountId: z.string() })
@@ -66,7 +67,8 @@ export function disconnectHandlers(seams: RemovalSeams): JobHandlers {
     [DISCONNECT_JOB]: (payload) => {
       const { accountId } = REQUEST_SCHEMA.parse(payload)
       const { gone, erasedAnswers } = removeStep(seams, accountId)
-      // Asked for again while rows are left: the queue gives the other jobs, and the event loop, their turn before the next step.
+      // Asked for again while rows are left: the event loop gets its turn before the next step. In a core these steps, a due
+      // check and the log's emptying are taken before every other kind of job, so no read and no cut runs until the account is gone.
       if (!gone) enqueue(seams, requestFor(accountId))
       if (erasedAnswers.length > 0) seams.onAnswersErased?.(erasedAnswers)
     }

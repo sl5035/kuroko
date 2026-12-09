@@ -17,6 +17,7 @@ import { ECHO_HOLD_MS } from "../../src/live/echo"
 import { reconnectDelayMs } from "../../src/live/session"
 import { startCore } from "../../src/main"
 import { memorySecrets } from "../../src/platform/secrets"
+import { MEETING_REST_MS } from "../../src/server/scheduler"
 import { appendMeetingLine, insertMeeting, MIGRATIONS, openDatabase, openStore, type Db } from "../../src/store/index"
 import {
   createTestPlatform,
@@ -121,12 +122,15 @@ async function replay({ client, platform }: TestCore, events: RecordedEvent[] = 
   }
 }
 
-/** Lets a core's background work go on, one job each time its clock lets it, until nothing is queued. */
-async function settled({ client, platform }: TestCore): Promise<void> {
+/**
+ * Lets a core's background work go on, one job each time its clock lets it, until nothing is queued. The clock moves `restMs` at
+ * each look, which is none unless a meeting's rest is in the way: that rest follows each job taken while a meeting is live.
+ */
+async function settled({ client, platform }: TestCore, restMs = 0): Promise<void> {
   for (;;) {
     const { pending, running } = (await client.call("health", {})).jobs
     if (pending + running === 0) return
-    platform.clock.advance(0)
+    platform.clock.advance(restMs)
     await eventLoopTurn()
   }
 }
@@ -313,7 +317,8 @@ describe("a meeting in which the other side answers at once", () => {
     const { meetingId } = await client.call("session.start", { title: TITLE, source: "transcript" })
     await replay(testCore, QUICK)
     await client.call("session.finish", {})
-    await settled(testCore)
+    // The last line was stored while the meeting was live: the rest that followed is still under way.
+    await settled(testCore, MEETING_REST_MS)
 
     const got = await client.call("meetings.get", { meetingId })
     const { hits } = await client.call("search.query", { query: "who is on call that night" })
@@ -777,7 +782,8 @@ describe("a meeting of many units that is erased", () => {
         endMs: sentence * 1_000 + 900
       })
     }
-    await settled(testCore)
+    // The meeting is live: the background work rests after each job that stores or cuts its lines.
+    await settled(testCore, MEETING_REST_MS)
     onTestFinished(() => testCore.platform.logger.assertNoContent(["porcupine", "Sentence"]))
     return meetingId
   }
@@ -858,7 +864,8 @@ describe("the files of a data folder once a meeting is erased", () => {
     const { meetingId } = await client.call("session.start", { title: `The ${animal} review`, source: "transcript", keep })
     await client.call("session.transcriptEvent", { kind: "final", channel: "system", text: SAID[animal], startMs: 1_000, endMs: 1_900 })
     await client.call("session.finish", {})
-    if (keep) await settled(testCore)
+    // The line was stored while the meeting was live: the rest that followed is still under way.
+    if (keep) await settled(testCore, MEETING_REST_MS)
     onTestFinished(() => testCore.platform.logger.assertNoContent(Object.keys(SAID)))
     return meetingId
   }

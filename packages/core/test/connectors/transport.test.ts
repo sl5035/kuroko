@@ -13,6 +13,7 @@ import {
   type ConnectorError
 } from "../../src/connectors/errors"
 import {
+  keptPath,
   readBody,
   readItems,
   replyError,
@@ -767,5 +768,44 @@ describe("serverDate", () => {
     ["an empty date", { date: "" }]
   ])("a reply with %s is schema_drift at headers.date", (_label, headers) => {
     expect(thrownBy(() => serverDate(reply(200, headers)))).toMatchObject({ code: "schema_drift", path: "headers.date" })
+  })
+})
+
+describe("keptPath", () => {
+  const longest = `k${"e".repeat(63)}`
+
+  test.each(["(root)", "status", "headers.date", "data.issues.nodes.3.title", "?", "data.?.0.__typename", "0", `${longest}.4294967294`])(
+    "keeps %s, which has the form a misfit's path is written in",
+    (path) => {
+      expect(keptPath(path)).toBe(path)
+    }
+  )
+
+  // A path is logged, and an error carries one by its thrower's word alone: anything a source could have written is no path.
+  test.each([
+    ["a value behind the path", "data.issues.nodes.0.title: Zebrafinch quorum meets in the vault"],
+    ["words", "the launch codes"],
+    ["a key that is no plain name", "data.code-search"],
+    ["a key of 65 characters", `data.${longest}e`],
+    ["a position of 11 digits", "data.nodes.42949672940"],
+    ["a part that is empty", "data..title"],
+    ["a dot at its end", "data."],
+    ["nothing", ""],
+    ["the root's name inside a path", "data.(root)"],
+    ["a line break at its end", "data.title\n"]
+  ])("keeps nothing of %s", (_what, path) => {
+    expect(keptPath(path)).toBeNull()
+  })
+
+  test("keeps each path readBody tells: the root, a key under a position, and the mark that stands for a key of a map", () => {
+    const page = z.object({ nodes: z.array(z.object({ id: z.string() })), labels: z.record(z.string(), z.number()) })
+    const told = [
+      thrownBy(() => readBody(reply(200, {}, "no JSON"), page)),
+      thrownBy(() => readBody(reply(200, {}, JSON.stringify({ nodes: [{ id: "a" }, {}], labels: {} })), page)),
+      thrownBy(() => readBody(reply(200, {}, JSON.stringify({ nodes: [], labels: { "Q3 budget": "high" } })), page))
+    ].map((failure) => (failure instanceof SchemaDriftError ? failure.path : ""))
+
+    expect(told).toEqual(["(root)", "nodes.1.id", "labels.?"])
+    expect(told.map(keptPath)).toEqual(told)
   })
 })

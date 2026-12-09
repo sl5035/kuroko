@@ -30,6 +30,7 @@ The code is in `src/main/supervisor`.
 - `coreArguments` (`coreProcess.ts`) builds the process's arguments: the data folder and the path of the sqlite-vec library, which sits in the packaged app's Resources because a library cannot be loaded from inside `app.asar`. A run from the source tree adds `--dev`, which has the core serve its development methods. A packaged app's core is never given it.
 - The core's environment is `HOME` and `TMPDIR` and nothing else, so no key and no setting of Node's reaches the core that way. Both are always set: given an empty environment, Electron hands on the shell's whole one.
 - The one line the core writes to stderr when it fails goes into `logs/shell.log`, and nothing else written there reaches a file.
+- **The shell tells the core each time the Mac wakes** (`src/main/wake.ts`). At Electron's `resume` it calls `system.resumed`, a method kept from windows, on the connection it then has, and the core reads its sources at once. It tells nothing while the core is away and repeats nothing: a core reads its sources when it starts, and a call that failed is logged and left.
 
 ## The bridge
 

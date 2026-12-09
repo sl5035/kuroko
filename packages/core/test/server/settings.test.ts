@@ -15,8 +15,8 @@ const CHANGING_METHODS = ["settings.update", "settings.set"] as const
  */
 async function serving(bench: Bench = openBench()) {
   const told: string[] = []
-  const modelsMayHaveChanged = (): void => void told.push(readSettings(bench.db, bench.logger)["answer.notes"])
-  const { socketPath, logger: rpcLogger } = await serveRpc(settingsHandlers({ ...bench, modelsMayHaveChanged }))
+  const configurationMayHaveChanged = (): void => void told.push(readSettings(bench.db, bench.logger)["answer.notes"])
+  const { socketPath, logger: rpcLogger } = await serveRpc(settingsHandlers({ ...bench, configurationMayHaveChanged }))
   return { bench, socketPath, told, peer: await greetedPeer(socketPath), logs: [bench.logger, rpcLogger] }
 }
 

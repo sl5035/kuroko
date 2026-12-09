@@ -17,6 +17,8 @@ import {
 export const REQUEST_LIMIT_MS = 30_000
 // Of the keys a schema names, a path tells only a plain name: its parts are joined by dots, and it is logged.
 const PLAIN_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+// A position in a list: the greatest a list has is a number of ten digits.
+const POSITION = /^\d{1,10}$/
 
 /** One request to a source. Every request is a read, so there is no method that writes. */
 export interface SourceRequest {
@@ -119,6 +121,15 @@ export function readItems<T>(items: readonly unknown[], schema: z.ZodType<T>): {
     else misfits.push({ index, item, path: pathOf(schema, parsed.error) })
   })
   return { items: fits, misfits }
+}
+
+/**
+ * `path` when it has the form a misfit's path is told in: plain keys, positions and `?` joined by dots, or `(root)`. Else null:
+ * a SchemaDriftError carries its path by its thrower's word alone, and whoever logs one keeps it only in this form.
+ */
+export function keptPath(path: string): string | null {
+  if (path === "(root)") return path
+  return path.split(".").every((part) => part === "?" || POSITION.test(part) || PLAIN_KEY.test(part)) ? path : null
 }
 
 /** When the source says it sent the reply, of the form every time has; SchemaDriftError for a reply with no `date` that can be read. */

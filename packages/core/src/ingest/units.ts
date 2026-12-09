@@ -1,5 +1,6 @@
 import { VISIBILITIES, type EventKind, type PayloadOf, type Visibility } from "../connectors/contract"
 import { KurokoError } from "../platform/errors"
+import { BARE_COMMENT_TITLE } from "../store/vectors"
 
 const WINDOW_MINUTES = 15
 const LINES_PER_WINDOW = 8
@@ -66,6 +67,10 @@ export interface Unit {
   key: string
   kind: UnitKind
   source: string
+  /**
+   * A thread's holds words of its first message, and a comment's names what the comment was made on. The embedding queue, which sends
+   * no word of a removed object, knows of these two titles that hold words of another object than a chunk was cut from, and of no other.
+   */
   title: string
   url: string | null
   /** The most private of its members'. */
@@ -224,7 +229,7 @@ function objectShape(
   if (member.kind !== "comment")
     return { kind: member.kind, title: `${member.payload.key} ${member.payload.title}`.trim(), members: [member] }
   const label = parentLabel(parent)
-  return { kind: "comment", title: label === null ? "Comment" : `Comment on ${label}`, members: [member] }
+  return { kind: "comment", title: label === null ? BARE_COMMENT_TITLE : `Comment on ${label}`, members: [member] }
 }
 
 function partText(member: Member): string {

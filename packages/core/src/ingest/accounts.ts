@@ -1,7 +1,7 @@
-import { isSourceName, SOURCE_SECRET_SLOTS, sourceSecretName, type SourceSecretSlot } from "@kuroko/protocol"
+import { isSourceName, type Settings, SOURCE_SECRET_SLOTS, sourceSecretName, type SourceSecretSlot } from "@kuroko/protocol"
 import type { Connector } from "../connectors/contract"
 import { SecretNotHeldError } from "../connectors/errors"
-import { createConnector, type ConnectorRegistry } from "../connectors/registry"
+import { createConnector, sourceReach, type ConnectorRegistry } from "../connectors/registry"
 import type { Clock } from "../platform/clock"
 import type { Files } from "../platform/files"
 import type { Http } from "../platform/http"
@@ -30,6 +30,8 @@ export interface ConnectorSeams {
   sockets: WebSockets
   clock: Clock
   logger: Logger
+  /** The settings as they stand, asked each time a connector is built: one of them can put an address in place of a source's own. */
+  settings(): Pick<Settings, "sources.endpoints">
 }
 
 /** How a credential offered in place of an account's own stands; `problem` is a short code that says why one was refused. */
@@ -57,13 +59,16 @@ export function connectorOf(
   account: Pick<SourceAccount, "id" | "source" | "config">,
   { candidate = false }: { candidate?: boolean } = {}
 ): Connector {
-  const { connectors, secrets, files, http, sockets, clock, logger } = seams
+  const { connectors, secrets, files, http, sockets, clock, logger, settings } = seams
   const secret = (slot: SourceSecretSlot): Promise<string> => {
     const offered = candidate ? secrets.get(candidateSecretName(account.id, slot)) : undefined
     const value = offered ?? secrets.get(sourceSecretName(account.id, slot))
     return value === undefined ? Promise.reject(new SecretNotHeldError(slot)) : Promise.resolve(value)
   }
-  return createConnector(connectors, account.source, { config: account.config, files, http, sockets, clock, logger, secret })
+  const { source } = account
+  // Where the source is reached is asked here and allowed elsewhere: a connector is also built for an account that holds no credential.
+  const baseUrl = isSourceName(source) ? sourceReach(connectors[source], settings()["sources.endpoints"][source]).baseUrl : undefined
+  return createConnector(connectors, source, { config: account.config, files, http, sockets, clock, logger, secret, baseUrl })
 }
 
 /** What asks for one stream of an account to be read. */

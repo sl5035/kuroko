@@ -1,3 +1,4 @@
+import { sourceSecretName, type Settings } from "@kuroko/protocol"
 import {
   personRef,
   type Batch,
@@ -9,12 +10,23 @@ import {
   type SourceEvent,
   type SyncWindow
 } from "../../src/connectors/contract"
+import { CONNECTORS, type ConnectorRegistry } from "../../src/connectors/registry"
 import { appendBatch, type AppendResult } from "../../src/ingest/append"
 import { derivationHandlers } from "../../src/ingest/derive"
 import { drain, type RunSummary } from "../../src/ingest/jobs"
 import { seededRandom, type Random } from "../../src/platform/random"
-import { insertAccount, openStore, type Db, type SourceAccount } from "../../src/store"
-import { FakeClock, MemoryLogger } from "../../src/testing/index"
+import {
+  insertAccount,
+  insertManagedAccount,
+  openStore,
+  saveAccountConfig,
+  saveCheckAnswer,
+  type AccountIdentity,
+  type AccountTable,
+  type Db,
+  type SourceAccount
+} from "../../src/store"
+import { createTestPlatform, FakeClock, MemoryLogger, type ScriptedSource, type TestPlatform } from "../../src/testing/index"
 import { ownTempHome } from "../platform/support"
 import { closing } from "../store/support"
 
@@ -27,6 +39,11 @@ export const HOUR = 60 * MINUTE
 export const ACCOUNT = "acct-work"
 export const OTHER_ACCOUNT = "acct-side"
 export const STREAM = "channel:launch"
+/** The account a tracker bench has of its tracker, under an id of the form a core draws: a source's secret is named after such an id. */
+export const TRACKER_ACCOUNT = "01JE0ACCT0000000000000000A"
+export const TRACKER_TOKEN = "made-up-token"
+/** Who a scripted source that goes by `linear`, as the events `issue` and `comment` make do, says a credential acts as. */
+export const SCRIPTED_PERSON: AccountIdentity = { ref: personRef("linear", "scripted"), name: "Scripted Person" }
 
 /** What a made-up connector says of a credential when it takes none: nothing is wrong, and there is nothing to choose. */
 export const NOTHING_TO_CHECK: CheckResult = { problem: null, identity: null, missing: [], containers: [], expiresAt: null }
@@ -39,6 +56,16 @@ export interface Bench {
   clock: FakeClock
   random: Random
   logger: MemoryLogger
+}
+
+/** What a job that asks a bench's tracker is built from: a platform of doubles, the database, the tracker's registry and no address set. */
+export type TrackerSeams = TestPlatform & { db: Db; connectors: ConnectorRegistry; settings(): Pick<Settings, "sources.endpoints"> }
+
+/** A bench with a tracker in the fixture's place, and an account of it that the core runs. */
+export interface TrackerBench extends Bench {
+  tracker: ScriptedSource
+  /** On the bench's own clock, random source and log: an id drawn through the one or the other comes from one sequence. */
+  seams: TrackerSeams
 }
 
 type Envelope = Partial<Pick<SourceEvent, "source" | "sourceVersion" | "via" | "occurredAt" | "actorRef" | "visibility">>
@@ -86,6 +113,37 @@ export function connect(db: Db, id: string): SourceAccount {
   const account: SourceAccount = { id, source: "fixture", label: "A made-up workspace", config: {}, status: "connected", createdAt: at(0) }
   insertAccount(db, account)
   return account
+}
+
+/**
+ * Opens a bench an hour after the start, so after the events the shared helpers make, with the tracker in the fixture's place
+ * and TRACKER_ACCOUNT as an account of it that the core runs, set up to read the named streams.
+ */
+export function openTrackerBench(
+  tracker: ScriptedSource,
+  streams: readonly string[] = ["issues"],
+  clock: FakeClock = new FakeClock(START + HOUR)
+): TrackerBench {
+  const bench = openBench(clock)
+  const platform = createTestPlatform({ clock, random: bench.random, logger: bench.logger })
+  const connectors = { ...CONNECTORS, fixture: tracker.entry }
+  const seams = { ...platform, db: bench.db, connectors, settings: () => ({ "sources.endpoints": {} }) }
+  const opened = { ...bench, tracker, seams }
+  connectTracker(opened, TRACKER_ACCOUNT, streams)
+  return opened
+}
+
+/**
+ * Stores an account of the bench's tracker as one the core connected itself: checked at the start, when the tracker named
+ * SCRIPTED_PERSON and offered the named streams, set up to read each of those, and with its token held.
+ */
+export function connectTracker({ db, seams }: TrackerBench, id: string, streams: readonly string[]): void {
+  const config = { containers: [...streams], since: null, options: {} }
+  const containers = streams.map((stream) => ({ id: stream, name: stream, visibility: "public" as const }))
+  insertManagedAccount(db, { id, source: "fixture", label: "The tracker", config, status: "connected", createdAt: at(0) })
+  saveCheckAnswer(db, id, { at: at(0), identity: SCRIPTED_PERSON, answer: { problem: null, missing: [], containers, expiresAt: null } })
+  saveAccountConfig(db, id, config, streams)
+  seams.secrets.set(sourceSecretName(id, "token"), TRACKER_TOKEN)
 }
 
 /** The time so many minutes, and seconds, after the start. */
@@ -335,9 +393,6 @@ export function queuedUnits(db: Db): QueuedJob[] {
 }
 
 /** Every row of a table, for comparing what a call left behind. */
-export function rows(
-  db: Db,
-  table: "source_event" | "object_head" | "chunk" | "job" | "sync_stream" | "sync_failure" | "source_account" | "answer_object"
-) {
+export function rows(db: Db, table: AccountTable | "job" | "source_account") {
   return db.all(`SELECT * FROM ${table} ORDER BY rowid`)
 }

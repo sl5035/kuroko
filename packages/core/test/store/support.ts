@@ -2,7 +2,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { onTestFinished } from "vitest"
-import type { Db } from "../../src/store/database"
+import type { Db, SqlValue } from "../../src/store/database"
 
 /** Makes a folder under the system's temporary directory and removes it when the current test finishes. */
 export function tempDir(): string {
@@ -30,4 +30,36 @@ export function thrownBy(fn: () => unknown): unknown {
 /** The permission bits as octal digits, such as "600". */
 export function fileMode(file: string): string {
   return (fs.statSync(file).mode & 0o777).toString(8)
+}
+
+/**
+ * The steps the engine takes for every statement `work` runs, as one line. The statements are the function's own: it is
+ * handed a connection that notes each one with what was bound to it and passes the call on to the real connection.
+ */
+export function planOf(db: Db, work: (noting: Db) => unknown): string {
+  const ran: { sql: string; params: SqlValue[] }[] = []
+  const noting: Db = {
+    ...db,
+    run(sql: string, ...params: SqlValue[]) {
+      ran.push({ sql, params })
+      return db.run(sql, ...params)
+    },
+    get<T extends object>(sql: string, ...params: SqlValue[]): T | undefined {
+      ran.push({ sql, params })
+      return db.get<T>(sql, ...params)
+    },
+    all<T extends object>(sql: string, ...params: SqlValue[]): T[] {
+      ran.push({ sql, params })
+      return db.all<T>(sql, ...params)
+    }
+  }
+  work(noting)
+  return ran
+    .map(({ sql, params }) =>
+      db
+        .all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...params)
+        .map((step) => step.detail)
+        .join(" | ")
+    )
+    .join(" || ")
 }

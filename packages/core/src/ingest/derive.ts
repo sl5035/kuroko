@@ -31,7 +31,7 @@ export interface DeriveOptions {
   rewrite?: boolean
 }
 
-/** What derivation is handed. With `models`, a chunk whose title or text changed is queued for the embedding model in use. */
+/** What derivation is handed. With `models`, each chunk of a unit it cuts that the embedding model in use holds no vector of is queued. */
 export interface DeriveSeams {
   db: Db
   clock: Clock
@@ -55,8 +55,8 @@ const LONGEST_WAIT_MS = 60_000
 const UNIT_REF_SCHEMA = z.strictObject({ accountId: z.string(), source: z.string(), unitKey: z.string() })
 
 /**
- * Queues a unit for derivation: at once, or for a thread or a stretch of a channel after its quiet period. A unit that
- * lost a member to a removal never waits: what was deleted must not stay searchable for the length of a burst.
+ * Queues a unit for derivation: due at once, or for a thread or a stretch of a channel after its quiet period. A unit that lost a
+ * member to a removal has no quiet period: what was deleted stays searchable until its job's turn comes, and not a burst longer.
  */
 export function enqueueDerivation(
   seams: { db: Db; clock: Clock; random: Random },
@@ -96,8 +96,9 @@ export function deriveUnit({ db, clock, models }: DeriveSeams, ref: UnitRef, { r
     const eventIds = members.map((member) => member.eventId).concat(parent?.eventId ?? [])
     const derivationId = sha256(JSON.stringify([CHUNKER_VERSION, ...eventIds.toSorted()]))
     const result = storeChunks(db, ref, unit, derivationId, rewrite ? [] : unitChunkHashes(db, ref))
-    // A chunk written with another title or text has lost its vector: it is queued for one of what it says now.
-    const index = result.written === 0 || models === undefined ? undefined : vectorIndexInUse({ db, clock, models })
+    // A chunk written with another title or text has lost its vector. One that stays may have lost its place in the queue,
+    // while an object it was cut from was removed: so every chunk of the unit that lacks its vector is queued, written or not.
+    const index = models === undefined ? undefined : vectorIndexInUse({ db, clock, models })
     if (index !== undefined) queueUnit(db, index, ref, isoTime(clock.now()))
     return result
   })

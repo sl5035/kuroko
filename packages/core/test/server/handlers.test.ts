@@ -48,11 +48,17 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     connectors: CONNECTORS,
     http,
     sockets,
+    settings: () => ({ "sources.endpoints": {} }),
     devMethods: true,
     candidates: new Map(),
     startedAt: bench.clock.monotonic(),
     wake: () => {},
-    modelsMayHaveChanged: () => {},
+    configurationMayHaveChanged: () => {},
+    secretSet: () => {},
+    credentialsMayHaveChanged: () => {},
+    stopReads: () => {},
+    stopChecks: () => {},
+    resumed: () => {},
     stop: () => void stops.push("stop"),
     ...overrides
   }
@@ -271,5 +277,18 @@ describe("shutdown", () => {
     await peer.request(2, "health", {})
 
     expect(stops).toEqual([])
+  })
+})
+
+describe("system.resumed", () => {
+  test("tells that the Mac woke, once, and answers at once", async () => {
+    const wakes: string[] = []
+    const { socketPath } = await serveHandlers({ resumed: () => void wakes.push("woke") })
+    const peer = await greetedPeer(socketPath)
+
+    // Nothing here moves the clock or runs a job: an answer that waited for what the wake set going would never come.
+    expect(await peer.request(1, "system.resumed", {})).toEqual(successOf(1, {}))
+
+    expect(wakes).toEqual(["woke"])
   })
 })

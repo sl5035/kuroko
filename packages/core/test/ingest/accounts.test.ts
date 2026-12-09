@@ -2,6 +2,7 @@ import {
   parseSourceSecretName,
   RpcError,
   SECRET_NAMES,
+  type Settings,
   SOURCE_NAMES,
   SOURCE_SECRET_SLOT_SCHEMA,
   SOURCE_SECRET_SLOTS
@@ -37,9 +38,9 @@ interface QueuedJob {
   runAt: string
 }
 
-/** What an account's connector is built from here: a platform of doubles, and a registry with the tracker in the fixture's place. */
+/** What an account's connector is built from here: a platform of doubles, the tracker in the fixture's place, and no address set. */
 function seamsOver(tracker: ScriptedSource): ConnectorSeams {
-  return { ...createTestPlatform(), connectors: { ...CONNECTORS, fixture: tracker.entry } }
+  return { ...createTestPlatform(), connectors: { ...CONNECTORS, fixture: tracker.entry }, settings: () => ({ "sources.endpoints": {} }) }
 }
 
 /** An account of the tracker as the store hands one over, set to read the tracker's issues unless the test says otherwise. */
@@ -255,6 +256,52 @@ describe("connectorOf", () => {
 
     expect(handed).toEqual([{ token: "tok-b" }, { token: "tok-a" }])
   })
+
+  // The settings are asked at each build, so an address that is set or taken away reaches the next connector.
+  test("hands a connector the address the settings give its source, and none when they give none", () => {
+    const tracker = new ScriptedSource()
+    let endpoints: Settings["sources.endpoints"] = { fixture: "http://localhost:4010" }
+    const seams: ConnectorSeams = { ...seamsOver(tracker), settings: () => ({ "sources.endpoints": endpoints }) }
+
+    connectorOf(seams, account(OWN))
+    const given = tracker.builds.at(-1)?.baseUrl
+    endpoints = {}
+    connectorOf(seams, account(OWN))
+
+    expect(given).toBe("http://localhost:4010")
+    expect(tracker.builds).toHaveLength(2)
+    expect(tracker.builds.at(-1)?.baseUrl).toBeUndefined()
+  })
+
+  // Neither the source's own host nor the address's: a host is allowed where it is known that a credential is held.
+  test("allows no host for it", () => {
+    const tracker = new ScriptedSource({ hosts: ["tracker.example.test"] })
+    const platform = createTestPlatform()
+    const connectors = { ...CONNECTORS, fixture: tracker.entry }
+    const atItsOwn: ConnectorSeams = { ...platform, connectors, settings: () => ({ "sources.endpoints": {} }) }
+    const atTheAddress = { ...atItsOwn, settings: () => ({ "sources.endpoints": { fixture: "http://localhost:4010" } }) }
+
+    connectorOf(atItsOwn, account(OWN))
+    connectorOf(atTheAddress, account(OWN))
+
+    expect(tracker.builds.map((built) => built.baseUrl)).toEqual([undefined, "http://localhost:4010"])
+    expect(platform.allowList.hosts()).toEqual([])
+  })
+
+  // An account's source is stored text, and may be a name every object answers to: no address is looked for under such a name.
+  test.each(["meeting", "Fixture", "constructor", "toString", "__proto__"])(
+    "refuses %j, a source the registry lacks, as before",
+    (source) => {
+      const tracker = new ScriptedSource()
+      const settings = (): Pick<Settings, "sources.endpoints"> => ({ "sources.endpoints": { fixture: "http://localhost:4010" } })
+
+      const refusal = refusalOf(() => connectorOf({ ...seamsOver(tracker), settings }, { id: OWN, source, config: READS_ISSUES }))
+
+      expect(refusal).toBeInstanceOf(RpcError)
+      expect(refusal).toMatchObject({ code: "not_found" })
+      expect(tracker.builds).toEqual([])
+    }
+  )
 })
 
 describe("candidateSecretName", () => {

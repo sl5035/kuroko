@@ -5,10 +5,14 @@ import { connectCore } from "./client/index"
 import { CONNECTORS, type ConnectorRegistry } from "./connectors/registry"
 import { createRetriever } from "./index/retrieval"
 import type { Candidates } from "./ingest/accounts"
-import { checkHandlers } from "./ingest/check"
+import { CHECK_JOB, checkHandlers } from "./ingest/check"
 import { derivationHandlers } from "./ingest/derive"
-import { disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
-import { truncationHandlers } from "./ingest/truncate"
+import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
+import { isoTime } from "./ingest/encoding"
+import { onSchedule, queueDailyCheck, queueReads } from "./ingest/schedule"
+import { createSourceHosts } from "./ingest/sourceHosts"
+import { createAccountStops, syncHandlers } from "./ingest/syncJob"
+import { TRUNCATE_LOG_JOB, truncationHandlers } from "./ingest/truncate"
 import { STT_PROVIDERS } from "./live/stt/index"
 import { createAnthropicProvider } from "./models/anthropic"
 import { withCassette, type Cassette } from "./models/cassette"
@@ -34,11 +38,13 @@ import { chooseStt, type SttProviderTable } from "./server/stt"
 import {
   correctVectorTimes,
   failRunningAnswers,
+  listAccounts,
   MIGRATIONS,
   openDatabase,
   openStore,
   readSettings,
   removeOrphanVectors,
+  restartUnavailableWaits,
   schemaVersion,
   unfinishedMeetings,
   type Db
@@ -322,12 +328,25 @@ async function serve(parts: Parts): Promise<Core> {
     sockets: platform.sockets,
     clock,
     logger,
+    settings,
     candidates
   }
+  // A part of the list of their own: a host a source shares with a model provider, or with a session's speech-to-text,
+  // stays when the source's last credential goes.
+  const sourceHosts = createSourceHosts({ db, connectors, secrets, settings, allowList: platform.allowList.part() })
+  const stops = createAccountStops()
+  // A check is called off only when its account is removed: it runs for a paused account, and an offer waits for it.
+  const leaving = createAccountStops()
+  const tellSourcesChanged = (accountId: string): void => rpc.publish("sources.changed", { accountIds: [accountId] })
   const scheduler = createScheduler({
     db,
     clock,
     logger,
+    // Somebody waits for a check, and what a removal or an erasure takes away was asked to go, from the log file too: each is
+    // short, and reads and cuts are many.
+    first: [CHECK_JOB, DISCONNECT_JOB, TRUNCATE_LOG_JOB],
+    // Live alone: a paused meeting hears nothing, and one left paused must not hold a first read to five jobs a second.
+    inMeeting: () => meetings.sessionService.standing().state === "live",
     handlers: {
       // A unit that was cut again may hold chunks that wait for their vectors.
       ...followedBy(derivationHandlers({ db, clock, models }), embedding.chunksMayWait),
@@ -338,11 +357,17 @@ async function serve(parts: Parts): Promise<Core> {
         onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds)
       }),
       ...truncationHandlers({ db, clock, random }),
-      ...checkHandlers({
+      ...onSchedule(
+        { db, clock, random, leaving, hostsMayHaveChanged: () => sourceHosts.mayHaveChanged() },
+        checkHandlers({ ...accounts, db, random, onChanged: tellSourcesChanged })
+      ),
+      ...syncHandlers({
         ...accounts,
         db,
         random,
-        onChanged: (accountId) => rpc.publish("sources.changed", { accountIds: [accountId] })
+        stops,
+        onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds),
+        onChanged: tellSourcesChanged
       }),
       ...embedding.handlers,
       ...meetingLog.handlers
@@ -358,6 +383,11 @@ async function serve(parts: Parts): Promise<Core> {
   })
   // Before the socket listens: a start that cannot queue what it has to finish must not come to serve at all.
   resumeRemovals({ db, clock, random })
+  // A source's secret that the core holds as it starts has that source's hosts allowed before any job asks for them.
+  sourceHosts.mayHaveChanged()
+  // Every stream that is read is read at a start, and each account's daily check is asked for where none waits.
+  queueReads({ db, clock, random })
+  for (const account of listAccounts(db)) queueDailyCheck({ db, clock, random }, account.id)
   settleWhatADeadCoreLeft(db, logger)
   const meetings = prepareMeetings({ platform, db, sttProviders }, meetingLog, (event, params) => rpc.publish(event, params))
   embedding.modelMayHaveChanged()
@@ -378,7 +408,23 @@ async function serve(parts: Parts): Promise<Core> {
       embedding.chunksMayWait()
       scheduler.wake()
     },
-    modelsMayHaveChanged() {
+    stopReads: (accountId) => stops.stop(accountId),
+    stopChecks: (accountId) => leaving.stop(accountId),
+    credentialsMayHaveChanged: () => sourceHosts.mayHaveChanged(),
+    secretSet(accountId) {
+      sourceHosts.mayHaveChanged()
+      queueReads({ db, clock, random }, accountId)
+      queueDailyCheck({ db, clock, random }, accountId)
+    },
+    resumed() {
+      // A source that was away before the sleep is tried as after its first failure: the network the Mac wakes to is another.
+      restartUnavailableWaits(db, isoTime(clock.now()))
+      queueReads({ db, clock, random })
+      scheduler.wake()
+    },
+    configurationMayHaveChanged() {
+      // Where a source is reached is a setting too.
+      sourceHosts.mayHaveChanged()
       providers.mayHaveChanged()
       embedding.modelMayHaveChanged()
       scheduler.wake()

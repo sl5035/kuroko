@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, safeStorage, session as electronSession, shell, webContents } from "electron"
+import { app, BrowserWindow, dialog, powerMonitor, safeStorage, session as electronSession, shell, webContents } from "electron"
 import path from "node:path"
 import { RunAnswers } from "./answers/runAnswers"
 import { screenQuestions, ScreenReplies } from "./answers/screen"
@@ -23,6 +23,7 @@ import { finishBeforeQuit } from "./quit"
 import { coreSupervisor } from "./supervisor"
 import { setTimer } from "./timer"
 import { createTray } from "./tray"
+import { tellCoreOfWakes } from "./wake"
 import { appPage, capturePage } from "./windows/page"
 import { PlacementStore } from "./windows/placement"
 import { WindowManager } from "./windows/WindowManager"
@@ -142,6 +143,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   const onReady = (): void => {
     app.dock?.hide()
     core.start()
+    tellCoreOfWakes({ power: powerMonitor, core, logger })
     installPermissionHandlers({
       session: electronSession.defaultSession,
       windows,

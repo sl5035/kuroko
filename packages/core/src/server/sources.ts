@@ -6,6 +6,7 @@ import {
   queueStreams,
   slotsOf,
   STREAM_JOBS,
+  SYNC_JOB,
   syncRequest,
   type Candidates,
   type ConnectorSeams
@@ -14,6 +15,7 @@ import { CHECK_JOB, checkRequest, ownAccount, takeCandidate } from "../ingest/ch
 import { disconnectAccount } from "../ingest/disconnect"
 import { isoTime } from "../ingest/encoding"
 import { enqueue } from "../ingest/jobs"
+import { dropWaitingCheck, queueDailyCheck } from "../ingest/schedule"
 import { newId, type Random } from "../platform/random"
 import {
   countAccountRows,
@@ -29,7 +31,8 @@ import {
   type SourceAccount
 } from "../store/accounts"
 import type { Db } from "../store/database"
-import { deleteAccountJobs, openJob } from "../store/jobs"
+import { deleteAccountJobs, openJob, openStreamRunTimes } from "../store/jobs"
+import { limitedUntil, setAsideCounts } from "../store/streamRuns"
 import type { CallContext, ServiceHandlers } from "./rpc"
 
 export interface SourcesDependencies extends ConnectorSeams {
@@ -41,6 +44,14 @@ export interface SourcesDependencies extends ConnectorSeams {
   candidates: Candidates
   /** Tells the background work that jobs may have been queued. */
   wake(): void
+  /** Calls off whatever reads the account now. */
+  stopReads(accountId: string): void
+  /** Calls off the check of the account that is under way: for an account on its way out alone. */
+  stopChecks(accountId: string): void
+  /** Told that a secret of the account was set: what waited for it is asked for. */
+  secretSet(accountId: string): void
+  /** Told that an account's secrets were offered or forgotten: the hosts its source is reached at may be others now. */
+  credentialsMayHaveChanged(): void
 }
 
 type SourcesHandlers = Pick<
@@ -58,7 +69,7 @@ type SourcesHandlers = Pick<
 >
 type Listed = MethodResult<"sources.list">["accounts"][number]
 
-// What no job fills in yet for a stream.
+// What is said of the reads of a stream that no job reads: one of an account the core does not run.
 const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
 const NOT_READ = { lastOkAt: null, lastError: null }
 // How an account the core does not run is listed, whatever it stores: its configuration has another shape, and nothing checks it.
@@ -79,7 +90,8 @@ const NOT_SET_UP = "the account is not set up to read anything yet: choose what 
 
 /** The methods that report on the connected sources, and that connect, set up, pause and remove the accounts the core runs. */
 export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandlers {
-  const { db, clock, random, logger, secrets, devMethods, candidates, wake } = dependencies
+  const { db, clock, random, logger, secrets, devMethods, candidates, wake, stopReads, stopChecks, secretSet, credentialsMayHaveChanged } =
+    dependencies
   const seams = { db, clock, random }
   const changed = ({ publish }: CallContext, accountId: string): void => publish("sources.changed", { accountIds: [accountId] })
 
@@ -105,6 +117,11 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
     if (state?.managed !== true) return { ...named, ...UNMANAGED, streams: rows, ...counts }
     const { containers, since } = accountConfigSchema.parse(config)
     const read = new Map(rows.map((row) => [row.stream, row]))
+    const now = clock.now()
+    // Three lookups an account, whatever the number of its streams.
+    const limited = limitedUntil(db, id, isoTime(now))
+    const nextRuns = openStreamRunTimes(db, SYNC_JOB, id)
+    const setAside = setAsideCounts(db, id)
     return {
       ...named,
       managed: true,
@@ -117,7 +134,20 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       secrets: slotsOf(source).map((slot) => ({ slot, held: secrets.has(sourceSecretName(id, slot)) })),
       candidate: candidates.get(id) ?? null,
       // The streams it is set to read, read yet or not: one it reads no more keeps its row, which is not shown.
-      streams: state.streams.map((stream) => read.get(stream) ?? { stream, ...NOT_READ, ...NOT_RUN }),
+      streams: state.streams.map((stream) => {
+        const { lastOkAt, lastError } = read.get(stream) ?? NOT_READ
+        return {
+          stream,
+          lastOkAt,
+          lastError,
+          // Since a read last reached its window's end, so short by the length of that run. A clock that was set back makes it
+          // nothing, never less: the protocol takes no lag below 0.
+          lagMs: lastOkAt === null ? null : Math.max(0, now - Date.parse(lastOkAt)),
+          nextRunAt: nextRuns.get(syncRequest(id, stream).key) ?? null,
+          limitedUntil: limited,
+          setAside: setAside.get(stream) ?? 0
+        }
+      }),
       ...counts
     }
   }
@@ -158,6 +188,8 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       if (held !== undefined && state.identity !== null) throw new RpcError("conflict", ANOTHER_HELD)
       secrets.set(name, value)
       logger.info("sources", "secret_set", { accountId, slot })
+      secretSet(accountId)
+      wake()
       // A slot that was held is listed as it was, so there is nothing to tell of it.
       if (held === undefined) changed(context, accountId)
       return {}
@@ -198,6 +230,8 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
         if (earlier) for (const { stream } of listStreams(db, accountId)) restartStream(db, { accountId, stream }, isoTime(clock.now()))
         if (now.account.status !== "paused") queueStreams(seams, accountId, streams)
       })
+      // Once the choice is stored: a read that is under way read by what was chosen before, and its stream is read anew if still chosen.
+      stopReads(accountId)
       wake()
       changed(context, accountId)
       return {}
@@ -210,7 +244,9 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
         setAccountPaused(db, accountId, true)
         // A read that waited would be taken once its time came: an account that rests has none queued.
         deleteAccountJobs(db, STREAM_JOBS, accountId)
+        dropWaitingCheck(seams, accountId)
       })
+      stopReads(accountId)
       changed(context, accountId)
       return {}
     },
@@ -221,6 +257,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       db.transaction(() => {
         setAccountPaused(db, accountId, false)
         queueStreams(seams, accountId, state.streams)
+        queueDailyCheck(seams, accountId)
       })
       wake()
       changed(context, accountId)
@@ -241,10 +278,13 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
         disconnectAccount(seams, accountId)
         deleteAccountJobs(db, [CHECK_JOB, ...STREAM_JOBS], accountId)
       })
+      stopReads(accountId)
+      stopChecks(accountId)
       // Only once the removal is stored: one that could not be stored leaves an account that still needs its secrets, an offered one too.
       for (const slot of slotsOf(account.source)) secrets.set(sourceSecretName(accountId, slot), null)
       takeCandidate(secrets, accountId)
       candidates.delete(accountId)
+      credentialsMayHaveChanged()
       logger.info("sources", "removed", { accountId })
       wake()
       changed(context, accountId)
@@ -273,6 +313,10 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       }
       const offerId = newId(clock, random)
       candidates.set(accountId, { offerId, state: "checking", problem: null })
+      // Before the check is taken: it reaches the source with the offer, also for an account whose own secret is not held.
+      credentialsMayHaveChanged()
+      // The offer's check is a job, and one job runs at a time: a read that is under way would keep it waiting.
+      stopReads(accountId)
       wake()
       changed(context, accountId)
       return { offerId }

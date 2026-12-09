@@ -81,7 +81,7 @@ export function checkHandlers(seams: CheckSeams): JobHandlers {
         ? settleCandidate(seams, accountId, offer.offerId, now.state, asked)
         : recordCheck(seams, accountId, now.state, asked)
       logger.info("sources", "checked", { accountId, candidate, ...outcome })
-      // Told last: the queue lets go of the job as this returns, so whoever asks on hearing it finds no check under way.
+      // Told last: the job is settled as this returns, gone or due a day on, so whoever asks on hearing it finds no check under way.
       onChanged(accountId)
     }
   }

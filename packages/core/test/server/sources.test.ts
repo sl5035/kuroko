@@ -26,6 +26,8 @@ import {
   saveCheckAnswer,
   saveCheckError,
   saveCursor,
+  saveFailure,
+  saveLimit,
   setAccountPaused,
   type AccountIdentity,
   type CheckAnswer,
@@ -35,6 +37,7 @@ import {
 import { createTestPlatform, ScriptedSource } from "../../src/testing/index"
 import {
   ACCOUNT,
+  afterMs,
   append,
   at,
   comment,
@@ -76,9 +79,11 @@ const UNMANAGED = {
 }
 const WORK = { accountId: ACCOUNT, source: "fixture", label: "A made-up workspace", status: "connected", ...UNMANAGED }
 const NOTHING_HELD = { streams: [], events: 0, chunks: 0, failures: 0 }
-// What a stream says of its reading while no run has touched it, and what no job fills in for it yet.
+// What a stream says of its reading while no run has touched it, and what the list says of its reads where no job reads it.
 const NOT_READ = { lastOkAt: null, lastError: null }
 const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
+// And in an account the core runs, while the stream was never read to its end and nothing is queued, limited or set aside.
+const NOT_QUEUED = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: 0 }
 
 // Two ids of the form a core draws for the accounts it connects: a source's secret is named after such an id.
 const OWN = "01JE0ACCT0000000000000000A"
@@ -162,13 +167,19 @@ async function serving(bench: Bench = openBench(), served: Partial<Served> = {})
   tracker.stream("issues")
   const candidates: Candidates = new Map()
   let woken = 0
+  const wired: unknown[][] = []
   const dependencies: SourcesDependencies = {
     ...createTestPlatform({ clock: bench.clock, random: bench.random, logger: bench.logger, secrets }),
     db: bench.db,
     connectors: { ...CONNECTORS, fixture: entry(tracker) },
+    settings: () => ({ "sources.endpoints": {} }),
     devMethods,
     candidates,
-    wake: () => void (woken += 1)
+    wake: () => void (woken += 1),
+    secretSet: (accountId) => void wired.push(["secretSet", accountId, held(secrets)]),
+    credentialsMayHaveChanged: () => void wired.push(["credentialsMayHaveChanged", held(secrets)]),
+    stopReads: (accountId) => void wired.push(["stopReads", accountId, held(secrets)]),
+    stopChecks: (accountId) => void wired.push(["stopChecks", accountId, held(secrets)])
   }
   const { rpc, socketPath, logger } = await serveRpc(sourcesHandlers(dependencies))
   const peer = await greetedPeer(socketPath)
@@ -180,6 +191,13 @@ async function serving(bench: Bench = openBench(), served: Partial<Served> = {})
     const since = woken
     woken = 0
     return since
+  }
+  /**
+   * What the methods told the rest of the core beside waking it, since this was last asked and in order: each by its name,
+   * with the account where it names one, and last the secrets the core held at that moment.
+   */
+  function wiring(): unknown[][] {
+    return wired.splice(0)
   }
   /** Runs the checks that are queued to their end, as the background work does: the job tells on the socket the methods are served on. */
   function check(): Promise<RunSummary> {
@@ -207,7 +225,7 @@ async function serving(bench: Bench = openBench(), served: Partial<Served> = {})
       heard.push(event.data.params.accountIds)
     }
   }
-  return { bench, tracker, secrets, candidates, peer, logger, logs: [bench.logger, logger], list, listed, told, wakes, check }
+  return { bench, tracker, secrets, candidates, peer, logger, logs: [bench.logger, logger], list, listed, told, wakes, wiring, check }
 }
 
 /** The methods over a bench that holds an account the core connected itself, whose token it holds. */
@@ -226,6 +244,7 @@ async function servingChecked(stored: Partial<SourceAccount> = {}, served: Parti
   // What the check told and woke is not what a test counts of the calls that follow it.
   await methods.told()
   methods.wakes()
+  methods.wiring()
   return methods
 }
 
@@ -365,6 +384,14 @@ const NAMING_AN_ACCOUNT: [method: MethodName, params: (accountId: string) => unk
   ["sources.remove", (accountId) => ({ accountId }), {}],
   ["sources.replaceCredential", (accountId) => ({ accountId, secrets: { token: OTHER_TOKEN } }), {}]
 ]
+// What each method that is answered tells the rest of the core beside waking it, in order; a method that is not here tells it nothing.
+const TOLD_BY: Partial<Record<MethodName, string[]>> = {
+  "sources.setSecret": ["secretSet"],
+  "sources.configure": ["stopReads"],
+  "sources.pause": ["stopReads"],
+  "sources.remove": ["stopReads", "stopChecks", "credentialsMayHaveChanged"],
+  "sources.replaceCredential": ["credentialsMayHaveChanged", "stopReads"]
+}
 // The four kinds of account that are not the core's to change: what puts one of each into a bench, and answers its id.
 const UNOWNED: [kind: string, stored: (bench: Bench) => string][] = [
   ["an id no account has", () => OTHER],
@@ -532,8 +559,8 @@ describe("sources.list", () => {
             check: { at: at(2), error: null, answer: LACKING },
             secrets: [{ slot: "token", held: true }],
             streams: [
-              { stream: "issues", ...NOT_READ, ...NOT_RUN },
-              { stream: "comments", ...NOT_READ, ...NOT_RUN }
+              { stream: "issues", ...NOT_READ, ...NOT_QUEUED },
+              { stream: "comments", ...NOT_READ, ...NOT_QUEUED }
             ]
           }
         ]
@@ -582,8 +609,8 @@ describe("sources.list", () => {
     const { listed } = await serving(bench)
 
     expect((await listed(OWN))?.streams).toEqual([
-      { stream: "issues", lastOkAt: at(5), lastError: null, ...NOT_RUN },
-      { stream: "comments", ...NOT_READ, ...NOT_RUN }
+      { stream: "issues", lastOkAt: at(5), lastError: null, ...NOT_QUEUED, lagMs: 0 },
+      { stream: "comments", ...NOT_READ, ...NOT_QUEUED }
     ])
     // The stream that is read no more keeps its row: only the listing leaves it out.
     expect(listStreams(bench.db, OWN).map(({ stream, lastError }) => ({ stream, lastError }))).toEqual([
@@ -600,7 +627,142 @@ describe("sources.list", () => {
     markStreamError(bench.db, { accountId: OWN, stream: "issues" }, { error: "rate_limited", at: at(6) })
     const { listed } = await serving(bench)
 
-    expect((await listed(OWN))?.streams).toEqual([{ stream: "issues", lastOkAt: at(5), lastError: "rate_limited", ...NOT_RUN }])
+    expect((await listed(OWN))?.streams).toEqual([
+      { stream: "issues", lastOkAt: at(5), lastError: "rate_limited", ...NOT_QUEUED, lagMs: 0 }
+    ])
+  })
+
+  test("the lag is null until a stream was read to its window's end, 0 at that moment and 60,000 ms a minute later", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    saveAccountConfig(bench.db, OWN, { containers: ["team-quoll"], since: null, options: {} }, ["issues"])
+    const { listed } = await serving(bench)
+    const lag = async (): Promise<unknown> => (await listed(OWN))?.streams.map(({ lagMs }) => lagMs)
+    const unread = await lag()
+    // As a run leaves a stream that has more to read: a batch is stored, and the window's end is still to come.
+    saveCursor(bench.db, { accountId: OWN, stream: "issues" }, { cursor: { line: 2 }, windowEnd: at(0), at: at(0) })
+    const begun = await lag()
+
+    markStreamOk(bench.db, { accountId: OWN, stream: "issues" }, { windowEnd: at(0), at: at(0) })
+    const atItsEnd = await lag()
+    bench.clock.advance(59_999)
+    const nearly = await lag()
+    bench.clock.advance(1)
+
+    expect([unread, begun]).toEqual([[null], [null]])
+    expect([atItsEnd, nearly, await lag()]).toEqual([[0], [59_999], [60_000]])
+  })
+
+  test("lists no lag, and not less than none, for a stream read to its end at a time the clock has not come to", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    saveAccountConfig(bench.db, OWN, { containers: ["team-quoll"], since: null, options: {} }, ["issues"])
+    // As after the Mac's clock was set back. The protocol takes no lag below nothing: the core would refuse its own list for one.
+    markStreamOk(bench.db, { accountId: OWN, stream: "issues" }, { windowEnd: at(5), at: at(5) })
+    const { listed } = await serving(bench)
+
+    expect((await listed(OWN))?.streams).toEqual([{ stream: "issues", lastOkAt: at(5), lastError: null, ...NOT_QUEUED, lagMs: 0 }])
+  })
+
+  test("the next run is the queued read's time, a past one for a read that is due, and null with none queued", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    saveAccountConfig(bench.db, OWN, { containers: ["team-quoll"], since: null, options: {} }, ["issues", "comments", "docs"])
+    const { listed } = await serving(bench)
+    const nextRuns = async (): Promise<unknown> => (await listed(OWN))?.streams.map(({ nextRunAt }) => nextRunAt)
+    const unqueued = await nextRuns()
+
+    enqueue(bench, { ...syncRequest(OWN, "issues"), delayMs: 60_000 })
+    enqueue(bench, syncRequest(OWN, "comments"))
+    const queued = await nextRuns()
+    bench.clock.advance(90_000)
+    const due = await nextRuns()
+    const job = openJob(bench.db, "sync", `${OWN}:comments`)
+    const held = job !== undefined && leaseJob(bench.db, job.id, { until: afterMs(390_000), at: afterMs(90_000) })
+
+    expect(unqueued).toEqual([null, null, null])
+    expect(queued).toEqual([afterMs(60_000), at(0), null])
+    // The time is the job's own, whatever the clock reads: one that has come says that the read is due.
+    expect(due).toEqual(queued)
+    // Or under way: a runner that takes the job leaves its time as it was.
+    expect([held, await nextRuns()]).toEqual([true, queued])
+  })
+
+  test("limited until is the account's for each of its streams, 1 ms before the time, and null at the time", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    saveAccountConfig(bench.db, OWN, { containers: ["team-quoll"], since: null, options: {} }, ["issues", "comments"])
+    markStreamOk(bench.db, { accountId: OWN, stream: "issues" }, { windowEnd: at(0), at: at(0) })
+    // Two budgets of the account ran out, whichever stream met each: no stream of it is asked anything until the later time.
+    saveLimit(bench.db, { accountId: OWN, resource: "search", until: afterMs(30_000), at: at(0) })
+    saveLimit(bench.db, { accountId: OWN, resource: "requests", until: afterMs(60_000), at: at(0) })
+    const { listed } = await serving(bench)
+    const limits = async (): Promise<unknown> => (await listed(OWN))?.streams.map(({ limitedUntil }) => limitedUntil)
+    const atOnce = await limits()
+
+    bench.clock.advance(59_999)
+    const nearly = await limits()
+    bench.clock.advance(1)
+
+    expect([atOnce, nearly]).toEqual([
+      [afterMs(60_000), afterMs(60_000)],
+      [afterMs(60_000), afterMs(60_000)]
+    ])
+    expect(await limits()).toEqual([null, null])
+  })
+
+  test("another account's limit is not shown", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    insertManagedAccount(bench.db, { ...OWN_ACCOUNT, id: OTHER, createdAt: at(2) })
+    for (const id of [OWN, OTHER]) saveAccountConfig(bench.db, id, { containers: ["team-quoll"], since: null, options: {} }, ["issues"])
+    saveLimit(bench.db, { accountId: OTHER, resource: null, until: afterMs(60_000), at: at(0) })
+    const { listed } = await serving(bench)
+
+    expect((await listed(OWN))?.streams).toEqual([{ stream: "issues", ...NOT_READ, ...NOT_QUEUED }])
+    expect((await listed(OTHER))?.streams).toEqual([{ stream: "issues", ...NOT_READ, ...NOT_QUEUED, limitedUntil: afterMs(60_000) }])
+  })
+
+  test("set aside counts the items a next try is planned for, and is 0 with none", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    saveAccountConfig(bench.db, OWN, { containers: ["team-quoll"], since: null, options: {} }, ["issues", "comments"])
+    const failed = (objectId: string, nextAt: string | null): void =>
+      saveFailure(
+        bench.db,
+        { accountId: OWN, stream: "issues", source: "linear", kind: "issue", objectId },
+        { reason: "unreadable_item", attempts: 1, at: at(0), nextAt }
+      )
+    failed("issue-1", at(5))
+    failed("issue-2", at(60))
+    // Read at every run still, or given up: no time is planned for its next try, so it is not set aside.
+    failed("issue-3", null)
+    const { listed } = await serving(bench)
+
+    const account = await listed(OWN)
+    expect(account?.streams.map(({ stream, setAside }) => [stream, setAside])).toEqual([
+      ["issues", 2],
+      ["comments", 0]
+    ])
+    // The account's count of failed items is of all three.
+    expect(account?.failures).toBe(3)
+  })
+
+  test("an account the core does not run shows null for all four", async () => {
+    const bench = openBench()
+    markStreamOk(bench.db, { accountId: ACCOUNT, stream: "docs" }, { windowEnd: at(0), at: at(0) })
+    // What gives each of the four a value where the core runs the account: a queued read, a limit, and an item with a next try.
+    enqueue(bench, syncRequest(ACCOUNT, "docs"))
+    saveLimit(bench.db, { accountId: ACCOUNT, resource: null, until: afterMs(60_000), at: at(0) })
+    saveFailure(
+      bench.db,
+      { accountId: ACCOUNT, stream: "docs", source: "notion", kind: "document", objectId: "doc-1" },
+      { reason: "unreadable_item", attempts: 1, at: at(0), nextAt: at(5) }
+    )
+    bench.clock.advance(30_000)
+    const { listed } = await serving(bench)
+
+    expect((await listed(ACCOUNT))?.streams).toEqual([{ stream: "docs", lastOkAt: at(0), lastError: null, ...NOT_RUN }])
   })
 
   test("says of a check that it is under way or due, and not of one that waits for a later time", async () => {
@@ -865,6 +1027,44 @@ describe("sources.setSecret", () => {
     for (const log of logs) log.assertNoContent(["quoll"])
   })
 
+  test("says that a secret was set once the core holds it, and of another in its place, but not of the one a slot holds already", async () => {
+    const { peer, wiring } = await servingOwn()
+
+    await peer.request(1, "sources.setSecret", { accountId: OWN, slot: "token", value: TOKEN })
+    const first = wiring()
+    await peer.request(2, "sources.setSecret", { accountId: OWN, slot: "token", value: TOKEN })
+    const again = wiring()
+    await peer.request(3, "sources.setSecret", { accountId: OWN, slot: "token", value: OTHER_TOKEN })
+
+    // Said with the value in the core's hands: whoever hears it goes by what is held.
+    expect(first).toEqual([["secretSet", OWN, [[`source.${OWN}.token`, TOKEN]]]])
+    expect(again).toEqual([])
+    expect(wiring()).toEqual([["secretSet", OWN, [[`source.${OWN}.token`, OTHER_TOKEN]]]])
+  })
+
+  test("wakes the background work for a secret it stores, since what waited for it is asked for then, and not for the one a slot holds", async () => {
+    const { peer, wakes } = await servingOwn()
+
+    await peer.request(1, "sources.setSecret", { accountId: OWN, slot: "token", value: TOKEN })
+    const stored = wakes()
+    await peer.request(2, "sources.setSecret", { accountId: OWN, slot: "token", value: TOKEN })
+
+    expect([stored, wakes()]).toEqual([1, 0])
+  })
+
+  test("says nothing of a secret it refuses", async () => {
+    const { bench, peer, wiring, wakes } = await servingOwn()
+    await peer.request(1, "sources.setSecret", { accountId: OWN, slot: "token", value: TOKEN })
+    saveCheckAnswer(bench.db, OWN, { at: at(1), identity: MAYA, answer: { ...LACKING, problem: null } })
+    wiring()
+    wakes()
+
+    const refusal = await peer.request(2, "sources.setSecret", { accountId: OWN, slot: "token", value: OTHER_TOKEN })
+
+    expect(refusal).toEqual(errorOf(2, "conflict", ANOTHER_HELD))
+    expect([wiring(), wakes()]).toEqual([[], 0])
+  })
+
   test("takes another secret for a held slot while no check has named who the account acts as, and tells nothing", async () => {
     const { bench, secrets, peer, logs, told } = await servingOwn()
     // A check that the source refused names nobody: the credential it refused may still be set right.
@@ -947,14 +1147,14 @@ describe("sources.setSecret", () => {
   })
 
   test("refuses a slot the account's source does not keep", async () => {
-    const { bench, secrets, peer, logs, told } = await servingOwn({ source: "meeting" })
+    const { bench, secrets, peer, logs, told, wiring } = await servingOwn({ source: "meeting" })
 
     const refusal = await peer.request(1, "sources.setSecret", { accountId: OWN, slot: "token", value: TOKEN })
 
     expect(refusal).toEqual(
       errorOf(1, "invalid_params", "sources.setSecret params are invalid: slot: the account's source keeps no secret there")
     )
-    expect([secrets.names(), bench.logger.records, await told()]).toEqual([[], [], []])
+    expect([secrets.names(), bench.logger.records, await told(), wiring()]).toEqual([[], [], [], []])
     for (const log of logs) log.assertNoContent(["quoll"])
   })
 })
@@ -1072,8 +1272,8 @@ describe("sources.configure", () => {
       containers: ["comments", "issues"],
       since: JUNE,
       streams: [
-        { stream: "issues", ...NOT_READ, ...NOT_RUN },
-        { stream: "comments", ...NOT_READ, ...NOT_RUN }
+        { stream: "issues", ...NOT_READ, ...NOT_QUEUED, nextRunAt: at(1) },
+        { stream: "comments", ...NOT_READ, ...NOT_QUEUED, nextRunAt: at(1) }
       ]
     })
     expect([await told(), wakes()]).toEqual([[[OWN]], 1])
@@ -1083,6 +1283,18 @@ describe("sources.configure", () => {
     ])
     expect(tracker.calls.slice(asked)).toEqual([{ method: "streams" }])
     expect(bench.logger.records).toEqual(logged)
+  })
+
+  test("calls off what reads the account once a choice is stored, the first as any later one", async () => {
+    const { peer, wiring } = await servingChecked()
+
+    await choose(peer, ["issues", "comments"], JUNE)
+    const first = wiring()
+    await choose(peer, ["issues"], JANUARY)
+
+    // A read that is under way read by what was chosen before. Nothing reads an account that was not set up, and its choice says the same.
+    const calledOff = [["stopReads", OWN, [[`source.${OWN}.token`, TOKEN]]]]
+    expect([first, wiring()]).toEqual([calledOff, calledOff])
   })
 
   test.each<[string, (CheckResult | Error | null)[]]>([
@@ -1208,7 +1420,11 @@ describe("sources.configure", () => {
     expect(bench.db.all("SELECT * FROM job WHERE kind = 'sync'")).toEqual([queued[1]])
     expect(streams).toMatchObject([{ stream: "comments", cursor_json: '{"line":2}' }])
     expect([rows(bench.db, "source_event"), rows(bench.db, "sync_stream")]).toEqual([events, streams])
-    expect(await listed(OWN)).toMatchObject({ containers: ["issues"], streams: [{ stream: "issues", ...NOT_READ, ...NOT_RUN }], events: 1 })
+    expect(await listed(OWN)).toMatchObject({
+      containers: ["issues"],
+      streams: [{ stream: "issues", ...NOT_READ, ...NOT_QUEUED, nextRunAt: at(0) }],
+      events: 1
+    })
   })
 
   test.each([
@@ -1324,7 +1540,7 @@ describe("sources.configure", () => {
     await choose(peer, ["issues"], JANUARY)
 
     expect(rows(bench.db, "sync_stream")).toEqual([])
-    expect((await listed(OWN))?.streams).toEqual([{ stream: "issues", ...NOT_READ, ...NOT_RUN }])
+    expect((await listed(OWN))?.streams).toEqual([{ stream: "issues", ...NOT_READ, ...NOT_QUEUED, nextRunAt: at(0) }])
   })
 
   test.each(["paused", "error"] as const)(
@@ -1345,7 +1561,7 @@ describe("sources.configure", () => {
   )
 
   test("stores nothing of a choice whose reads it could not queue, and tells nobody of it", async () => {
-    const { bench, peer, told, wakes } = await servingChecked()
+    const { bench, peer, told, wakes, wiring } = await servingChecked()
     bench.db.exec("CREATE TRIGGER refuse_job BEFORE INSERT ON job BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
     const before = rows(bench.db, "source_account")
 
@@ -1354,7 +1570,7 @@ describe("sources.configure", () => {
     expect(refusal).toEqual(errorOf(1, "internal", "sources.configure failed inside the core"))
     expect([rows(bench.db, "source_account"), rows(bench.db, "job")]).toEqual([before, []])
     expect(readAccountState(bench.db, OWN)).toMatchObject({ configured: false, streams: [] })
-    expect([await told(), wakes()]).toEqual([[], 0])
+    expect([await told(), wakes(), wiring()]).toEqual([[], 0, []])
   })
 
   // Another container from an earlier time has the method make each of its four writes: a row refuses one of them, and
@@ -1365,19 +1581,21 @@ describe("sources.configure", () => {
     ["the stream that was read cannot be set to be read from its start", "UPDATE ON sync_stream"],
     ["the read of what is chosen cannot be queued", "INSERT ON job"]
   ])("leaves the choice before it as it stood, its reads and its streams too, when %s", async (_what, write) => {
-    const { bench, peer, told, wakes } = await servingChecked()
+    const { bench, peer, told, wakes, wiring } = await servingChecked()
     await choose(peer, ["comments"], JUNE)
     markRead(bench, "comments")
     bench.db.exec(`CREATE TRIGGER refuse BEFORE ${write} BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`)
     const before = [rows(bench.db, "source_account"), rows(bench.db, "job"), rows(bench.db, "sync_stream")]
     await told()
     wakes()
+    wiring()
 
     const refusal = await peer.request(1, "sources.configure", { accountId: OWN, containers: ["issues"], since: JANUARY })
 
     expect(refusal).toEqual(errorOf(1, "internal", "sources.configure failed inside the core"))
     expect([rows(bench.db, "source_account"), rows(bench.db, "job"), rows(bench.db, "sync_stream")]).toEqual(before)
-    expect([await told(), wakes()]).toEqual([[], 0])
+    // A read that is under way goes on by the choice that still stands: nothing calls it off.
+    expect([await told(), wakes(), wiring()]).toEqual([[], 0, []])
   })
 
   test("answers not_found, stores and queues nothing and tells nobody when the account is removed while its streams are asked for", async () => {
@@ -1459,7 +1677,10 @@ describe("sources.configure", () => {
 
     expect([meanwhile, held]).toEqual([successOf(3, HEALTH), [false, []]])
     expect(answers).toEqual([successOf(1, {}), successOf(2, {})])
-    expect(await listed(OWN)).toMatchObject({ containers: ["issues"], streams: [{ stream: "issues", ...NOT_READ, ...NOT_RUN }] })
+    expect(await listed(OWN)).toMatchObject({
+      containers: ["issues"],
+      streams: [{ stream: "issues", ...NOT_READ, ...NOT_QUEUED, nextRunAt: at(0) }]
+    })
     expect(reads(bench)).toEqual([read("issues", at(0))])
     expect(await told()).toEqual([[OWN], [OWN]])
   })
@@ -1517,6 +1738,74 @@ describe("sources.pause and sources.resume", () => {
     expect(reads(bench).slice(0, 2)).toEqual([read("comments", at(1)), read("issues", at(1))])
   })
 
+  test("a pause takes away the account's check that waits for a later time, as the daily one does, and no other account's", async () => {
+    const { bench, peer } = await servingChecked()
+    insertManagedAccount(bench.db, { ...OWN_ACCOUNT, id: OTHER, createdAt: at(2) })
+    await choose(peer, ["issues"])
+    enqueue(bench, { ...checkRequest(OWN), delayMs: 86_400_000 })
+    enqueue(bench, { ...checkRequest(OTHER), delayMs: 86_400_000 })
+    const othersCheck = { kind: "check", key: OTHER, status: "pending", runAt: at(24 * 60) }
+    const queued = jobs(bench)
+
+    const paused = await peer.request(1, "sources.pause", { accountId: OWN })
+
+    expect(paused).toEqual(successOf(1, {}))
+    expect(queued).toEqual([
+      { ...othersCheck, key: OWN },
+      othersCheck,
+      { kind: "sync", key: `${OWN}:issues`, status: "pending", runAt: at(0) }
+    ])
+    // An account that rests is asked nothing of the core's own accord.
+    expect(jobs(bench)).toEqual([othersCheck])
+  })
+
+  test("a pause leaves the account's check that is due, as one that somebody asked for is", async () => {
+    const { bench, peer } = await servingChecked()
+    await choose(peer, ["issues"])
+    enqueue(bench, checkRequest(OWN))
+
+    const paused = await peer.request(1, "sources.pause", { accountId: OWN })
+
+    expect(paused).toEqual(successOf(1, {}))
+    expect(jobs(bench)).toEqual([{ kind: "check", key: OWN, status: "pending", runAt: at(0) }])
+  })
+
+  test.each([
+    ["a day less 1 ms after its last check ended, the daily check is asked for 1 ms on", 86_399_999, 1],
+    ["a day after its last check ended, the daily check is due at once", 86_400_000, 0],
+    ["three days after its last check ended, the daily check is due at once", 3 * 86_400_000, 0]
+  ])("a resume %s", async (_what, sinceTheCheckMs, dueInMs) => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    // Its last check ended a minute after the bench's start.
+    STANDS.paused.stand(bench.db)
+    bench.clock.advance(MINUTE + sinceTheCheckMs)
+    const { peer } = await serving(bench)
+
+    const resumed = await peer.request(1, "sources.resume", { accountId: OWN })
+
+    const now = MINUTE + sinceTheCheckMs
+    expect(resumed).toEqual(successOf(1, {}))
+    expect(jobs(bench)).toEqual([
+      { kind: "check", key: OWN, status: "pending", runAt: afterMs(now + dueInMs) },
+      { kind: "sync", key: `${OWN}:issues`, status: "pending", runAt: afterMs(now) }
+    ])
+  })
+
+  test("a pause calls off what reads the account once it is stored, and the pause of an account that rests calls nothing off", async () => {
+    const { peer, wiring } = await servingChecked()
+    await choose(peer, ["issues"])
+    wiring()
+
+    const paused = await peer.request(1, "sources.pause", { accountId: OWN })
+    const calledOff = wiring()
+    const again = await peer.request(2, "sources.pause", { accountId: OWN })
+
+    expect([paused, again]).toEqual([successOf(1, {}), successOf(2, {})])
+    expect(calledOff).toEqual([["stopReads", OWN, [[`source.${OWN}.token`, TOKEN]]]])
+    expect(wiring()).toEqual([])
+  })
+
   test("a pause takes a read away whatever its state, and keeps how far each stream was read", async () => {
     const { bench, peer } = await servingChecked()
     await choose(peer, ["issues", "comments"])
@@ -1568,26 +1857,25 @@ describe("sources.pause and sources.resume", () => {
     bench.clock.advance(MINUTE)
     const resumed = await peer.request(2, "sources.resume", { accountId: OWN })
 
-    const both = [
-      { stream: "issues", ...NOT_READ, ...NOT_RUN },
-      { stream: "comments", ...NOT_READ, ...NOT_RUN }
-    ]
+    const both = (nextRunAt: string | null) => ["issues", "comments"].map((stream) => ({ stream, ...NOT_READ, ...NOT_QUEUED, nextRunAt }))
     expect(chosen).toEqual([
-      expect.objectContaining({ status: "paused", configured: true, containers: ["issues", "comments"], since: JUNE, streams: both }),
+      expect.objectContaining({ status: "paused", configured: true, containers: ["issues", "comments"], since: JUNE, streams: both(null) }),
       []
     ])
     expect(resumed).toEqual(successOf(2, {}))
-    expect(await listed(OWN)).toMatchObject({ status: "connected", containers: ["issues", "comments"], streams: both })
+    expect(await listed(OWN)).toMatchObject({ status: "connected", containers: ["issues", "comments"], streams: both(at(2)) })
     expect(reads(bench)).toEqual([read("comments", at(2)), read("issues", at(2))])
   })
 
   test("a pause whose reads cannot be taken away leaves the account as it was, and tells nobody", async () => {
-    const { bench, peer, listed, told, wakes } = await servingChecked()
+    const { bench, peer, listed, told, wakes, wiring } = await servingChecked()
     await choose(peer, ["issues"])
+    enqueue(bench, { ...checkRequest(OWN), delayMs: 86_400_000 })
     bench.db.exec("CREATE TRIGGER keep_job BEFORE DELETE ON job BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
     const before = [rows(bench.db, "source_account"), rows(bench.db, "job")]
     await told()
     wakes()
+    wiring()
 
     const refusal = await peer.request(1, "sources.pause", { accountId: OWN })
 
@@ -1595,15 +1883,18 @@ describe("sources.pause and sources.resume", () => {
     // An account is never left at rest with a read still queued: it rests and has none, or neither.
     expect([rows(bench.db, "source_account"), rows(bench.db, "job")]).toEqual(before)
     expect([(await listed(OWN))?.status, reads(bench), await told(), wakes()]).toEqual(["connected", [read("issues", at(0))], [], 0])
+    expect(wiring()).toEqual([])
   })
 
   test("a pause that cannot be stored leaves the account's reads queued, and tells nobody", async () => {
-    const { bench, peer, listed, told, wakes } = await servingChecked()
+    const { bench, peer, listed, told, wakes, wiring } = await servingChecked()
     await choose(peer, ["issues"])
+    enqueue(bench, { ...checkRequest(OWN), delayMs: 86_400_000 })
     bench.db.exec("CREATE TRIGGER keep_status BEFORE UPDATE ON source_account BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
     const before = [rows(bench.db, "source_account"), rows(bench.db, "job")]
     await told()
     wakes()
+    wiring()
 
     const refusal = await peer.request(1, "sources.pause", { accountId: OWN })
 
@@ -1611,6 +1902,28 @@ describe("sources.pause and sources.resume", () => {
     // An account that is still read is never left with its reads taken away: it rests and has none, or neither.
     expect([rows(bench.db, "source_account"), rows(bench.db, "job")]).toEqual(before)
     expect([(await listed(OWN))?.status, reads(bench), await told(), wakes()]).toEqual(["connected", [read("issues", at(0))], [], 0])
+    expect(wiring()).toEqual([])
+  })
+
+  test("a pause whose waiting check cannot be taken away leaves the account as it was, and tells nobody", async () => {
+    const { bench, peer, listed, told, wakes, wiring } = await servingChecked()
+    await choose(peer, ["issues"])
+    enqueue(bench, { ...checkRequest(OWN), delayMs: 86_400_000 })
+    bench.db.exec(
+      "CREATE TRIGGER keep_check BEFORE DELETE ON job WHEN old.kind = 'check' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END"
+    )
+    const before = [rows(bench.db, "source_account"), rows(bench.db, "job")]
+    await told()
+    wakes()
+    wiring()
+
+    const refusal = await peer.request(1, "sources.pause", { accountId: OWN })
+
+    expect(refusal).toEqual(errorOf(1, "internal", "sources.pause failed inside the core"))
+    // An account is never left at rest with a check of the next day still to come: it rests and is asked nothing, or neither.
+    expect([rows(bench.db, "source_account"), rows(bench.db, "job")]).toEqual(before)
+    expect([(await listed(OWN))?.status, reads(bench), await told(), wakes()]).toEqual(["connected", [read("issues", at(0))], [], 0])
+    expect(wiring()).toEqual([])
   })
 
   test("a resume whose reads cannot be queued leaves the account at rest, and tells nobody", async () => {
@@ -1625,6 +1938,24 @@ describe("sources.pause and sources.resume", () => {
 
     expect(refusal).toEqual(errorOf(1, "internal", "sources.resume failed inside the core"))
     // An account is never read again with nothing queued to read it: both are stored, or neither.
+    expect([rows(bench.db, "source_account"), rows(bench.db, "job")]).toEqual([before, []])
+    expect([(await listed(OWN))?.status, await told(), wakes()]).toEqual(["paused", [], 0])
+  })
+
+  test("a resume whose daily check cannot be asked for leaves the account at rest, and tells nobody", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    STANDS.paused.stand(bench.db)
+    bench.db.exec(
+      "CREATE TRIGGER refuse_check BEFORE INSERT ON job WHEN new.kind = 'check' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END"
+    )
+    const { peer, listed, told, wakes } = await serving(bench)
+    const before = rows(bench.db, "source_account")
+
+    const refusal = await peer.request(1, "sources.resume", { accountId: OWN })
+
+    expect(refusal).toEqual(errorOf(1, "internal", "sources.resume failed inside the core"))
+    // An account is never read again with no check to follow the last: its reads and its check are queued with the change, or nothing is.
     expect([rows(bench.db, "source_account"), rows(bench.db, "job")]).toEqual([before, []])
     expect([(await listed(OWN))?.status, await told(), wakes()]).toEqual(["paused", [], 0])
   })
@@ -1796,6 +2127,26 @@ describe("sources.remove", () => {
     expect(bench.logger.records.slice(logged)).toEqual([{ level: "info", scope: "sources", event: "removed", fields: { accountId: OWN } }])
   })
 
+  test("calls off a read and a check of the account, and says that credentials may have changed once it has forgotten its secrets, an offered one among them", async () => {
+    const { bench, secrets, peer, wiring } = await servingChecked()
+    insertManagedAccount(bench.db, { ...OWN_ACCOUNT, id: OTHER, createdAt: at(2) })
+    secrets.set(`source.${OTHER}.token`, OTHER_TOKEN)
+    await peer.request(1, "sources.replaceCredential", { accountId: OWN, secrets: { token: "made-up-wombat-token" } })
+    const heldBefore = held(secrets)
+    wiring()
+
+    const answer = await peer.request(2, "sources.remove", { accountId: OWN })
+
+    expect(answer).toEqual(successOf(2, {}))
+    expect(wiring()).toEqual([
+      // The account's own read and check and no other's, as soon as the removal is stored: its secrets are still held then.
+      ["stopReads", OWN, heldBefore],
+      ["stopChecks", OWN, heldBefore],
+      // Said once, with nothing of the account in the core's hands any more, an offered secret included: what is held is another account's.
+      ["credentialsMayHaveChanged", [[`source.${OTHER}.token`, OTHER_TOKEN]]]
+    ])
+  })
+
   test("removes an account that was only connected: nothing of it was held, checked or chosen", async () => {
     const bench = openBench()
     insertManagedAccount(bench.db, OWN_ACCOUNT)
@@ -1813,17 +2164,18 @@ describe("sources.remove", () => {
   })
 
   test("is answered not_found when it is asked a second time, and leaves the removal under way as it is", async () => {
-    const { bench, peer, told, wakes } = await servingChecked()
+    const { bench, peer, told, wakes, wiring } = await servingChecked()
     await peer.request(1, "sources.remove", { accountId: OWN })
     const removed = [rows(bench.db, "source_account"), rows(bench.db, "job"), [...bench.logger.records]]
     await told()
     wakes()
+    wiring()
 
     const again = await peer.request(2, "sources.remove", { accountId: OWN })
 
     expect(again).toEqual(errorOf(2, "not_found", NOT_THE_CORES))
     expect([rows(bench.db, "source_account"), rows(bench.db, "job"), bench.logger.records]).toEqual(removed)
-    expect([await told(), wakes()]).toEqual([[], 0])
+    expect([await told(), wakes(), wiring()]).toEqual([[], 0, []])
   })
 
   test("forgets a credential offered in the account's place, and how it stood, with the account", async () => {
@@ -1877,13 +2229,14 @@ describe("sources.remove", () => {
   })
 
   test("leaves the account, its jobs and its secrets as they were when its jobs cannot be taken away", async () => {
-    const { bench, secrets, peer, listed, told, wakes } = await servingChecked()
+    const { bench, secrets, peer, listed, told, wakes, wiring } = await servingChecked()
     await choose(peer, ["issues"])
     enqueue(bench, checkRequest(OWN))
     bench.db.exec("CREATE TRIGGER keep_job BEFORE DELETE ON job BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
     const before = [rows(bench.db, "source_account"), rows(bench.db, "job"), [...bench.logger.records]]
     await told()
     wakes()
+    wiring()
 
     const refusal = await peer.request(1, "sources.remove", { accountId: OWN })
 
@@ -1891,16 +2244,18 @@ describe("sources.remove", () => {
     // The mark and the queued removal went back with the jobs that could not go: an account is removed whole or not at all.
     expect([rows(bench.db, "source_account"), rows(bench.db, "job"), bench.logger.records]).toEqual(before)
     expect([secrets.names(), (await listed(OWN))?.status, await told(), wakes()]).toEqual([[`source.${OWN}.token`], "connected", [], 0])
+    expect(wiring()).toEqual([])
   })
 
   test("leaves the account, its jobs and its secrets as they were when its removal cannot be queued", async () => {
-    const { bench, secrets, peer, listed, told, wakes } = await servingChecked()
+    const { bench, secrets, peer, listed, told, wakes, wiring } = await servingChecked()
     await choose(peer, ["issues"])
     enqueue(bench, checkRequest(OWN))
     bench.db.exec("CREATE TRIGGER refuse_job BEFORE INSERT ON job BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
     const before = [rows(bench.db, "source_account"), rows(bench.db, "job"), [...bench.logger.records]]
     await told()
     wakes()
+    wiring()
 
     const refusal = await peer.request(1, "sources.remove", { accountId: OWN })
 
@@ -1912,6 +2267,7 @@ describe("sources.remove", () => {
       { kind: "sync", key: `${OWN}:issues`, status: "pending", runAt: at(0) }
     ])
     expect([secrets.names(), (await listed(OWN))?.status, await told(), wakes()]).toEqual([[`source.${OWN}.token`], "connected", [], 0])
+    expect(wiring()).toEqual([])
   })
 })
 
@@ -1969,6 +2325,19 @@ describe("sources.replaceCredential", () => {
     expect([rows(bench.db, "source_account"), bench.logger.records, tracker.calls.length]).toEqual(before)
     expect([await told(), wakes()]).toEqual([[[OWN]], 1])
     for (const log of logs) log.assertNoContent(["quoll", "numbat"])
+  })
+
+  test("says that credentials may have changed once it holds the offer, and then calls off what reads the account", async () => {
+    const { peer, wiring } = await servingChecked()
+
+    await peer.request(1, "sources.replaceCredential", OFFER)
+
+    expect(wiring()).toEqual([
+      // Said with the offer in the core's hands: its check has to reach the source with it, also where the account's own is not held.
+      ["credentialsMayHaveChanged", [OWN_HELD, OFFER_HELD]],
+      // The offer's check is a job, and one job runs at a time: a read that is under way would keep it waiting.
+      ["stopReads", OWN, [OWN_HELD, OFFER_HELD]]
+    ])
   })
 
   test.each<[string, AccountIdentity, object]>([
@@ -2049,25 +2418,27 @@ describe("sources.replaceCredential", () => {
       }
     ]
   ])("refuses a candidate for an account that %s: no check has named an identity for it", async (_what, arrange) => {
-    const { bench, secrets, candidates, peer, listed, told, wakes } = await arrange()
+    const { bench, secrets, candidates, peer, listed, told, wakes, wiring } = await arrange()
     const before = [rows(bench.db, "source_account"), rows(bench.db, "job"), held(secrets), [...bench.logger.records]]
     await told()
     wakes()
+    wiring()
 
     const refusal = await peer.request(1, "sources.replaceCredential", OFFER)
 
     expect(refusal).toEqual(errorOf(1, "conflict", NAMED_NOBODY))
     expect(await listed(OWN)).toMatchObject({ identity: null, candidate: null })
     expect([rows(bench.db, "source_account"), rows(bench.db, "job"), held(secrets), bench.logger.records]).toEqual(before)
-    expect([[...candidates], await told(), wakes()]).toEqual([[], [], 0])
+    expect([[...candidates], await told(), wakes(), wiring()]).toEqual([[], [], 0, []])
   })
 
   test("refuses a second offer while the first is being checked, and keeps the first as it is held", async () => {
-    const { bench, secrets, candidates, peer, logs, told, wakes } = await servingChecked()
+    const { bench, secrets, candidates, peer, logs, told, wakes, wiring } = await servingChecked()
     const offerId = offered(await peer.request(1, "sources.replaceCredential", OFFER))
     const first = [held(secrets), [...candidates], jobs(bench)]
     await told()
     wakes()
+    wiring()
     bench.clock.advance(MINUTE)
 
     const refusal = await peer.request(2, "sources.replaceCredential", { accountId: OWN, secrets: { token: "made-up-wombat-token" } })
@@ -2080,7 +2451,7 @@ describe("sources.replaceCredential", () => {
     ])
     // The first offer is the one its check will ask about: nothing of the second is held anywhere.
     expect([held(secrets), [...candidates], jobs(bench)]).toEqual(first)
-    expect([await told(), wakes()]).toEqual([[], 0])
+    expect([await told(), wakes(), wiring()]).toEqual([[], 0, []])
     for (const log of logs) log.assertNoContent(["wombat"])
   })
 
@@ -2111,14 +2482,14 @@ describe("sources.replaceCredential", () => {
     const bench = openBench()
     insertManagedAccount(bench.db, { ...OWN_ACCOUNT, source: "meeting" })
     saveCheckAnswer(bench.db, OWN, { at: at(1), identity: MAYA, answer: OFFERED })
-    const { secrets, candidates, peer, logs, listed, told, wakes } = await serving(bench)
+    const { secrets, candidates, peer, logs, listed, told, wakes, wiring } = await serving(bench)
 
     const refusal = await peer.request(1, "sources.replaceCredential", OFFER)
 
     expect(refusal).toEqual(errorOf(1, "invalid_params", NOT_KEPT))
     expect([held(secrets), [...candidates], rows(bench.db, "job"), bench.logger.records]).toEqual([[], [], [], []])
     expect((await listed(OWN))?.candidate).toBeNull()
-    expect([await told(), wakes()]).toEqual([[], 0])
+    expect([await told(), wakes(), wiring()]).toEqual([[], 0, []])
     for (const log of logs) log.assertNoContent(["numbat"])
   })
 
@@ -2148,7 +2519,7 @@ describe("sources.replaceCredential", () => {
   })
 
   test("leaves nothing of an offer whose check could not be queued, and tells nobody of it", async () => {
-    const { bench, secrets, candidates, peer, listed, told, wakes } = await servingChecked()
+    const { bench, secrets, candidates, peer, listed, told, wakes, wiring } = await servingChecked()
     bench.db.exec("CREATE TRIGGER refuse_job BEFORE INSERT ON job BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
     const before = [rows(bench.db, "source_account"), [...bench.logger.records]]
 
@@ -2159,7 +2530,7 @@ describe("sources.replaceCredential", () => {
     expect([held(secrets), [...candidates], rows(bench.db, "job")]).toEqual([[OWN_HELD], [], []])
     expect((await listed(OWN))?.candidate).toBeNull()
     expect([rows(bench.db, "source_account"), bench.logger.records]).toEqual(before)
-    expect([await told(), wakes()]).toEqual([[], 0])
+    expect([await told(), wakes(), wiring()]).toEqual([[], 0, []])
   })
 })
 
@@ -2183,28 +2554,66 @@ describe("each method answers as the account stands", () => {
   })
 
   test.each(CELLS.filter((cell) => cell.conflict === undefined))("$method is answered for an account that is $as", async (cell) => {
-    const { peer } = await servingAs(cell.standing)
+    const { peer, wiring } = await servingAs(cell.standing)
 
     const answer = await peer.request(1, cell.method, cell.params(OWN))
 
     // With nothing, but for an offer: that is answered with the id it goes by.
     const offer = cell.method === "sources.replaceCredential" ? { offerId: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/) } : {}
     expect(answer).toEqual(successOf(1, offer))
+    // What a method tells the rest of the core is the same however the account stands, and most tell it nothing. The one call
+    // that is answered and changes nothing tells it nothing either: the pause of an account that rests already.
+    const changesNothing = cell.method === "sources.pause" && cell.standing === "paused"
+    expect(wiring().map(([what]) => what)).toEqual(changesNothing ? [] : (TOLD_BY[cell.method] ?? []))
   })
 
   test.each(CELLS.filter((cell) => cell.conflict !== undefined))(
     "$method answers conflict for an account that is $as, and changes and tells nothing",
     async (cell) => {
-      const { bench, secrets, peer, told, wakes } = await servingAs(cell.standing)
+      const { bench, secrets, peer, told, wakes, wiring } = await servingAs(cell.standing)
       const before = [rows(bench.db, "source_account"), rows(bench.db, "job")]
 
       const refusal = await peer.request(1, cell.method, cell.params(OWN))
 
       expect(refusal).toEqual(errorOf(1, "conflict", cell.conflict ?? ""))
       expect([rows(bench.db, "source_account"), rows(bench.db, "job")]).toEqual(before)
-      expect([secrets.names(), bench.logger.records, await told(), wakes()]).toEqual([[], [], [], 0])
+      expect([secrets.names(), bench.logger.records, await told(), wakes(), wiring()]).toEqual([[], [], [], 0, []])
     }
   )
+})
+
+describe("a call whose writes cannot be committed", () => {
+  /**
+   * Has the database refuse the end of every transaction that writes an account: each statement of it is taken, and the
+   * refusal comes when it is committed, for a row its trigger wrote that names an account nobody has.
+   */
+  function refuseCommits({ db }: Bench): void {
+    db.exec(
+      `CREATE TABLE stray (account_id TEXT REFERENCES source_account(id) DEFERRABLE INITIALLY DEFERRED);
+       CREATE TRIGGER leave_stray AFTER UPDATE ON source_account BEGIN INSERT INTO stray VALUES ('an account nobody has'); END`
+    )
+  }
+
+  test.each<[MethodName, object]>([
+    ["sources.configure", { containers: ["issues", "comments"], since: null }],
+    ["sources.pause", {}],
+    ["sources.remove", {}]
+  ])("%s calls nothing off and tells nobody: the account, its jobs and its secrets are as they were", async (method, more) => {
+    const { bench, secrets, peer, told, wakes, wiring } = await servingChecked()
+    await choose(peer, ["issues"])
+    refuseCommits(bench)
+    const before = [rows(bench.db, "source_account"), rows(bench.db, "job"), held(secrets)]
+    await told()
+    wakes()
+    wiring()
+
+    const refusal = await peer.request(1, method, { accountId: OWN, ...more })
+
+    expect(refusal).toEqual(errorOf(1, "internal", `${method} failed inside the core`))
+    expect([rows(bench.db, "source_account"), rows(bench.db, "job"), held(secrets)]).toEqual(before)
+    // A read or a check that is under way goes on: what would have ended it was never stored.
+    expect([await told(), wakes(), wiring()]).toEqual([[], 0, []])
+  })
 })
 
 describe("an account's three kinds of state", () => {
@@ -2263,7 +2672,7 @@ describe("an account's three kinds of state", () => {
 
 describe.each(NAMING_AN_ACCOUNT)("%s", (method, params) => {
   test.each(UNOWNED)("answers not_found for %s, and changes and tells nothing", async (_kind, stored) => {
-    const { bench, tracker, secrets, candidates, peer, told, wakes } = await serving()
+    const { bench, tracker, secrets, candidates, peer, told, wakes, wiring } = await serving()
     const accountId = stored(bench)
     const before = [rows(bench.db, "source_account"), rows(bench.db, "job")]
 
@@ -2272,7 +2681,7 @@ describe.each(NAMING_AN_ACCOUNT)("%s", (method, params) => {
     expect(refusal).toEqual(errorOf(1, "not_found", NOT_THE_CORES))
     expect([rows(bench.db, "source_account"), rows(bench.db, "job")]).toEqual(before)
     expect([secrets.names(), [...candidates], bench.logger.records, await told()]).toEqual([[], [], [], []])
-    // Nothing was built to ask its source, and the background work was left to rest.
-    expect([tracker.builds, wakes()]).toEqual([[], 0])
+    // Nothing was built to ask its source, the background work was left to rest, and the rest of the core was told nothing.
+    expect([tracker.builds, wakes(), wiring()]).toEqual([[], 0, []])
   })
 })

@@ -118,12 +118,14 @@ export {
   deleteAccountJobs,
   deleteJobs,
   dueJobs,
+  dueJobsOfKinds,
   finishJob,
   hasOwedJob,
   insertJob,
   leaseJob,
   nextRunAt,
   openJob,
+  openStreamRunTimes,
   recordJobFailure,
   releaseJobs,
   requeueJob,
@@ -155,6 +157,18 @@ export { MIGRATIONS } from "./migrations"
 export { insertModelCall, usageSummary, type ModelCall, type ModelCallOutcome, type UsageRow } from "./modelCalls"
 export { readSetting, readSettings, writeSetting, writeSettings } from "./settings"
 export {
+  clearUnavailableRuns,
+  countUnavailableRun,
+  dropPassedLimits,
+  endReconcile,
+  limitedUntil,
+  readStreamRun,
+  restartUnavailableWaits,
+  saveLimit,
+  setAsideCounts,
+  type StreamRun
+} from "./streamRuns"
+export {
   closeSttUsageLeftOpen,
   insertSttUsage,
   sttUsageSummary,
@@ -164,6 +178,7 @@ export {
   type SttUsageRow
 } from "./sttUsage"
 export {
+  BARE_COMMENT_TITLE,
   correctVectorTimes,
   countVectors,
   dueEmbeddings,
