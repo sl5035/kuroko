@@ -15,6 +15,10 @@ const QUESTION = "Who owns the billing migration now?"
 // Questions of three topics: each names the project, the last two a person of the workspace beside it.
 const THREE_TOPICS = [QUESTION, "Who works with Theo on the billing migration now?", "Who works with Ines on the billing migration now?"]
 const ASK_OWNER = JSON.stringify({ verdict: "ask", kind: "owner" })
+// A plain question on one ticket's state, and the line the core composes of the ticket's record for it, with no model asked.
+const STATUS_QUESTION = "What is the status of ENG-101?"
+const STATUS_LINE = "ENG-101 is In Review (since 2026-11-03; was In Progress)"
+const ASK_STATUS = JSON.stringify({ verdict: "ask", kind: "status" })
 // What the workspace's kick-off message says of the owner, and the line an answer makes of it, which a check can confirm.
 const KICK_OFF = "Maya is leading it"
 const HEADLINE = "Maya is leading the billing migration"
@@ -65,6 +69,12 @@ function kickOffReply(request: LlmRequest): ReplyStep[] {
   return [`${HEADLINE} [E${excerptHolding(request, KICK_OFF)}]\n`]
 }
 
+/** A reply in two lines that each cite the kick-off's excerpt: the headline, then what the kick-off says itself. */
+function twoLineReply(request: LlmRequest): ReplyStep[] {
+  const excerpt = excerptHolding(request, KICK_OFF)
+  return [`${HEADLINE} [E${excerpt}]\n`, `${KICK_OFF} [E${excerpt}]\n`]
+}
+
 /** The number of the excerpt of a request that holds these words. */
 function excerptHolding(request: LlmRequest, words: string): number {
   let excerpt: string | undefined
@@ -76,9 +86,9 @@ function excerptHolding(request: LlmRequest, words: string): number {
 }
 
 /** Starts a meeting the test's connection feeds, in which the other side asks the question and its turn ends; the session stays live. */
-async function theyAsk({ client, platform }: ChipsCore): Promise<{ meetingId: string; turnEndAt: number }> {
+async function theyAsk({ client, platform }: ChipsCore, question = QUESTION): Promise<{ meetingId: string; turnEndAt: number }> {
   const { meetingId } = await client.call("session.start", { source: "transcript" })
-  await client.call("session.transcriptEvent", { kind: "final", channel: "system", text: QUESTION, startMs: 100, endMs: 1_900 })
+  await client.call("session.transcriptEvent", { kind: "final", channel: "system", text: question, startMs: 100, endMs: 1_900 })
   await client.call("session.transcriptEvent", { kind: "turnEnd", channel: "system", text: "", startMs: 1_900, endMs: 1_900 })
   return { meetingId, turnEndAt: platform.clock.monotonic() }
 }
@@ -144,6 +154,13 @@ function chipsHeard({ heard }: ChipsCore): { at: number; params: unknown }[] {
   return heard.filter(({ name }) => name === "suggestion.state").map(({ at, params }) => ({ at, params }))
 }
 
+/** The answer of the chip the connection was told of last. */
+function offered(chips: ChipsCore): string {
+  const { chip } = SUGGESTION_STATE_SCHEMA.parse(chipsHeard(chips).at(-1)?.params)
+  if (chip === null) throw new Error("no chip is showing")
+  return chip.answerId
+}
+
 /** The highest number the meter gave a model call so far: the rows written after it have higher ones. */
 function lastCallRow({ db }: ChipsCore): number {
   return db.get<{ rowid: number }>("SELECT coalesce(max(rowid), 0) AS rowid FROM model_call")?.rowid ?? 0
@@ -154,9 +171,24 @@ function callsAfter({ db }: ChipsCore, rowid: number): { role: string; budget: s
   return db.all("SELECT role, budget, purpose_ref AS purposeRef FROM model_call WHERE rowid > ? ORDER BY rowid", rowid)
 }
 
+/** The role and the class of each call of these that was made for this purpose, sorted: calls can end in any order. */
+function callsFor(calls: ReturnType<typeof callsAfter>, purposeRef: string | null): string[] {
+  return calls
+    .filter((call) => call.purposeRef === purposeRef)
+    .map(({ role, budget }) => `${role} ${budget}`)
+    .sort()
+}
+
 /** How many embeddings of a question the stand-in was sent: a chunk is embedded as a document. */
 function queriesEmbedded({ providers }: ChipsCore): number {
   return providers.openai.embedRequests.filter(({ purpose }) => purpose === "query").length
+}
+
+/** The id of the meeting's one candidate: what the classifier was asked for. */
+function candidateIn({ db }: ChipsCore, meetingId: string): string {
+  const [record] = meetingChips(db, meetingId)
+  if (record === undefined) throw new Error("the meeting holds no candidate")
+  return record.candidateId
 }
 
 /** The one record of the meeting's candidates, as far as what came of its chip goes. */
@@ -197,6 +229,40 @@ describe("a whole core with chips on and the sample workspace", () => {
     expect(chipsHeard(chips).map(({ params }) => params)).toEqual([chip, { chip: null, paused: false }])
     expect(read).toMatchObject({ answerId, question: QUESTION, state: "cited", lines: [{ n: 1, text: HEADLINE, confirmed: true }] })
     expect(answersStored(chips)).toEqual([{ id: answerId, state: "cited", trigger: "suggested", shownAt: expect.any(String) }])
+    expect(chipRecord(chips, meetingId)).toEqual({ answerId, chip: "opened", chipMs: 0 })
+  })
+
+  test("offers a chip for the status of a ticket from its record with no answer model asked, and tells its four events in order once it is opened", async () => {
+    const chips = await chipsCore()
+    const { client, providers } = chips
+    replying(chips, () => [{ fail: new Error("no answer model may be asked") }], [ASK_STATUS])
+    const before = { requests: providers.openai.requests.length, queries: queriesEmbedded(chips) }
+
+    const { meetingId } = await theyAsk(chips, STATUS_QUESTION)
+    await until(chips, () => chipsHeard(chips).length > 0)
+    const answerId = offered(chips)
+    const sent = providers.openai.requests.slice(before.requests).map((request) => request.jsonSchema?.name)
+    const queries = queriesEmbedded(chips) - before.queries
+    const toldBefore = toldOf(chips, answerId)
+    await client.call("suggestion.open", { answerId })
+    const read = await client.call("answer.get", { answerId })
+
+    expect({ sent, queries, toldBefore }).toEqual({ sent: ["question_verdict"], queries: 0, toldBefore: [] })
+    expect(toldOf(chips, answerId)).toEqual(["answer.state", "answer.citations", "answer.line", "answer.done"])
+    expect(chips.heard.find(({ name, params }) => name === "answer.line" && namesAnswer(params, answerId))?.params).toEqual({
+      answerId,
+      line: {
+        n: 1,
+        kind: "headline",
+        text: STATUS_LINE,
+        citations: [1],
+        screenOnly: false,
+        state: "confirmed",
+        reason: "record",
+        confirmed: true
+      }
+    })
+    expect(read).toMatchObject({ answerId, question: STATUS_QUESTION, state: "cited" })
     expect(chipRecord(chips, meetingId)).toEqual({ answerId, chip: "opened", chipMs: 0 })
   })
 
@@ -455,5 +521,49 @@ describe("the cap on what Kuroko spends by itself, with chips on", () => {
     expect(since.filter(({ role }) => role === "embed")).toEqual([{ role: "embed", budget: "asked", purposeRef: null }])
     expect(queriesEmbedded(chips) - before.queries).toBe(1)
     expect(chipsHeard(chips).filter(({ params }) => SUGGESTION_STATE_SCHEMA.parse(params).chip !== null)).toEqual([])
+  })
+
+  test("meters every call of a prepared answer as work Kuroko starts by itself, also once it is shown, and a question typed after it as asked", async () => {
+    const chips = await chipsCore()
+    const { client, platform, providers } = chips
+    replying(chips, twoLineReply)
+    // The second line's check ends only once the clock moves, which it does after the chip the first line's check brought is opened.
+    providers.openai
+      .checkReply(confirming)
+      .checkReply((request) => [{ pauseMs: 500 }, ...confirming(request)])
+      .checkReplyAlways(confirming)
+    await allEmbedded(chips)
+    const before = { rowid: lastCallRow(chips), queries: queriesEmbedded(chips) }
+
+    const { meetingId } = await theyAsk(chips)
+    await until(chips, () => chipsHeard(chips).length > 0)
+    const answerId = offered(chips)
+    const atTheOpen = lastCallRow(chips)
+    await client.call("suggestion.open", { answerId })
+    await reach(chips, platform.clock.monotonic() + 500)
+    await until(chips, () => toldOf(chips, answerId).includes("answer.done"))
+    const since = callsAfter(chips, before.rowid)
+    const queries = queriesEmbedded(chips) - before.queries
+    const askedBefore = (await client.call("usage.budget", {})).askedUsd
+    const beforeTyped = lastCallRow(chips)
+    const typed = await client.call("answer.ask", { question: QUESTION })
+    await until(chips, () => toldOf(chips, typed.answerId).includes("answer.done"))
+    const sinceTyped = callsAfter(chips, beforeTyped)
+    const askedAfter = (await client.call("usage.budget", {})).askedUsd
+
+    const candidateId = candidateIn(chips, meetingId)
+    expect(callsFor(since, candidateId)).toEqual(["classify unprompted"])
+    expect(callsFor(since, answerId)).toEqual(["answer.fast unprompted", "classify unprompted", "classify unprompted"])
+    // The question's embedding, and the meeting's line, which is embedded in the background once the clock moves.
+    expect(new Set(callsFor(since, null))).toEqual(new Set(["embed unprompted"]))
+    expect(since.filter(({ budget }) => budget === "asked")).toEqual([])
+    expect(queries).toBe(1)
+    const at = (role: string, purposeRef: string): number => since.findIndex((call) => call.role === role && call.purposeRef === purposeRef)
+    expect(at("classify", candidateId)).toBeLessThan(at("answer.fast", answerId))
+    expect(callsFor(callsAfter(chips, atTheOpen), answerId).filter((call) => call.startsWith("classify"))).toEqual(["classify unprompted"])
+    expect(callsFor(sinceTyped, typed.answerId)).toEqual(["answer.fast asked", "classify asked", "classify asked"])
+    expect(callsFor(sinceTyped, null).filter((call) => call !== "embed unprompted")).toEqual(["embed asked"])
+    expect(askedBefore).toBe(0)
+    expect(askedAfter).toBeGreaterThan(0)
   })
 })
