@@ -11,6 +11,7 @@ import {
   type TestPlatform,
   UnrecordedRequestError
 } from "../../src/testing/index"
+import { SuiteCheckError } from "../../src/testing/suiteBench"
 import { at, issue, message, NOTHING_TO_CHECK, removal } from "../ingest/support"
 import { ABSENCE, allPassed, ALWAYS, DELETION, EDIT, outcomeOf, outcomes, PASSED } from "./support"
 
@@ -122,6 +123,18 @@ function subject(
   return { build, hosts, reads, recorded: { ...CONTENTS, ...recorded } }
 }
 
+/** What the one test of that name the suite registers for a subject rejects with, or undefined where the test passes. */
+async function rejectionOf(of: ConnectorSubject, name: string): Promise<unknown> {
+  const registered = new Map<string, () => Promise<void>>()
+  connectorSuite((registeredName, run) => registered.set(registeredName, run), of)
+  const run = registered.get(name)
+  if (run === undefined) throw new Error(`the suite registers no test named ${name}`)
+  return run().then(
+    () => undefined,
+    (err: unknown) => err
+  )
+}
+
 describe("connectorSuite", () => {
   test("registers its eleven tests for every connector, and one more for each kind of change the recorded source declares", () => {
     const names = (recorded: Partial<ConnectorSubject["recorded"]>): string[] => {
@@ -175,6 +188,28 @@ describe("connectorSuite", () => {
       `after stream "chat" stopped at batch 1 of 3, the log lacks 1 of the 7 events the recorded source holds, among them ${lost}`
     )
     expect(ended[WINDOW ?? ""]).toMatch(/^after a sync at .* and one after all of it had happened, the log lacks 1 of the 7 events/)
+  })
+
+  // An error of Kuroko's own may be repeated, since Kuroko wrote its words: what a connector threw can quote its source.
+  test("a check that does not hold throws an error of Kuroko's own, in the same words", async () => {
+    const truncating = paged({ ...PAGES, chat: PAGES.chat?.slice(0, 3) ?? [] })
+
+    const thrown = await rejectionOf(subject(truncating, { missing: [] }), TWICE ?? "")
+
+    const lost = `version ${at(7)} of slack object m3`
+    expect(thrown).toBeInstanceOf(KurokoError)
+    expect(thrown).toBeInstanceOf(SuiteCheckError)
+    expect(thrown).toMatchObject({
+      name: "SuiteCheckError",
+      message: `after one sync of every stream, the log lacks 1 of the 7 events the recorded source holds, among them ${lost}`
+    })
+  })
+
+  test("rejects with the very error a connector's read threw, which is no error of the suite's own", async () => {
+    const thrown = new SyntaxError("the reply was no JSON")
+    const unreadable = paged(PAGES, { beforePage: () => Promise.reject(thrown) })
+
+    expect(await rejectionOf(subject(unreadable), TWICE ?? "")).toBe(thrown)
   })
 
   test("fails a connector that tells of something the recorded source does not hold", async () => {

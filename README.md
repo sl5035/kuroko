@@ -60,7 +60,7 @@ Work is branched from `dev` and merged back into `dev`. `dev` goes to `main` onl
 - `apps/desktop`: the Electron app. It started as [meetingly-ai](https://github.com/iskandaryv/meetingly-ai) 1.2.8 under Apache-2.0; see [NOTICE](NOTICE).
 - `packages/core`: the core and the `kuroko` command line. It has no window and no Electron code.
 - `packages/protocol`: the contract the core and its clients speak.
-- `packages/evals`: the evaluation code: the sample workspace's generator, a retrieval suite and a search benchmark.
+- `packages/evals`: the evaluation code: the sample workspace's generator, a retrieval suite, a search benchmark, and the commands that record a source's responses.
 - `fixtures`: made-up test data: one project's history at an invented company, a recorded meeting of the same people, and the recorded responses that connectors are tested on.
 
 ## The research question
