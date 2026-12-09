@@ -28,7 +28,7 @@ export type ScriptedReply = ReplyStep[] | ((request: LlmRequest) => ReplyStep[])
 /** What a scripted embedding call does before it answers: wait on the clock, or fail instead of answering. */
 export type EmbedStep = { pauseMs: number } | { fail: Error }
 
-/** Thrown for a call no reply was scripted for; it names the call's place among the calls, never what was asked. */
+/** Thrown by a scripted double for a call it cannot answer from its script; it names a place at most, never what was asked. */
 export class UnscriptedCallError extends KurokoError {}
 
 const NO_USAGE: LlmUsage = { inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0 }

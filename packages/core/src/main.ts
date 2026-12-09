@@ -2,6 +2,7 @@ import path from "node:path"
 import { type Client, RpcError } from "@kuroko/protocol"
 import packageJson from "../package.json"
 import { connectCore } from "./client/index"
+import { CONNECTORS, type ConnectorRegistry } from "./connectors/registry"
 import { createRetriever } from "./index/retrieval"
 import { derivationHandlers } from "./ingest/derive"
 import { disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
@@ -57,6 +58,8 @@ export interface StartCoreOptions {
   sttProviders?: SttProviderTable
   /** What builds each model provider's client, in place of the adapters that reach the providers; a test puts its doubles here. */
   adapters?: ProviderAdapters
+  /** What builds each source's connector, in place of the registry of the real ones; a test puts a scripted source here. */
+  connectors?: ConnectorRegistry
   /**
    * Has every call to a model provider recorded, or answered from a recording with no provider reached. A recording holds
    * prompts and replies whole: it is for tests and evaluation runs over made-up data, and neither the app nor the command line sets it.
@@ -85,6 +88,7 @@ interface Parts {
   devMethods: boolean
   sttProviders: SttProviderTable
   adapters: ProviderAdapters
+  connectors: ConnectorRegistry
 }
 
 export interface UseCoreOptions extends StartCoreOptions {
@@ -197,7 +201,14 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
   try {
     eraseUnkeptBeforeCopy(paths, platform.logger)
     db = openStore({ paths, clock: platform.clock, logger: platform.logger, vecExtensionPath: options.vecExtensionPath })
-    const { coreVersion = packageJson.version, devMethods = false, sttProviders = STT_PROVIDERS, adapters = ADAPTERS, cassette } = options
+    const {
+      coreVersion = packageJson.version,
+      devMethods = false,
+      sttProviders = STT_PROVIDERS,
+      adapters = ADAPTERS,
+      connectors = CONNECTORS,
+      cassette
+    } = options
     return await serve({
       paths,
       lock,
@@ -207,7 +218,8 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       coreVersion,
       devMethods,
       sttProviders,
-      adapters: withCassette(adapters, cassette)
+      adapters: withCassette(adapters, cassette),
+      connectors
     })
   } catch (err) {
     db?.close()

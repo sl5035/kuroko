@@ -1,8 +1,10 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { describe, expect, onTestFinished, test } from "vitest"
+import { describe, expect, expectTypeOf, onTestFinished, test } from "vitest"
 import { connectCore } from "../../src/client/index"
+import { CONNECTORS, type ConnectorRegistry } from "../../src/connectors/registry"
+import type { StartCoreOptions } from "../../src/main"
 import { KurokoError } from "../../src/platform/errors"
 import { HomeInUseError, lockHome } from "../../src/platform/homeLock"
 import { homePaths } from "../../src/platform/paths"
@@ -12,10 +14,12 @@ import {
   fakeLoopDelay,
   MemoryLogger,
   ScriptedLlm,
+  ScriptedSource,
   ScriptedStt,
   startTestCore,
   tempHome,
-  type TempHome
+  type TempHome,
+  type TestCoreOptions
 } from "../../src/testing/index"
 import { stoppedAfterTest } from "../platform/support"
 
@@ -141,6 +145,21 @@ describe("startTestCore", () => {
     expect(testCore.platform.allowList.hosts()).toEqual(["streaming.assemblyai.com"])
     expect(testCore.platform.sockets.sockets.map((socket) => new URL(socket.url).host)).toEqual(["streaming.assemblyai.com"])
     testCore.platform.logger.assertNoContent(["quoll"])
+  })
+
+  test("takes a registry of connectors, as startCore does", () => {
+    expectTypeOf<TestCoreOptions["connectors"]>().toEqualTypeOf<ConnectorRegistry | undefined>()
+    expectTypeOf<StartCoreOptions["connectors"]>().toEqualTypeOf<ConnectorRegistry | undefined>()
+  })
+
+  test("starts and serves a core that was handed a scripted source in the fixture's place, and builds no connector to start", async () => {
+    const source = new ScriptedSource()
+    const connectors = { ...CONNECTORS, fixture: source.entry }
+
+    const testCore = await stoppedAfterTest(startTestCore({ devMethods: true, connectors }))
+
+    expect(await testCore.client.call("sources.list", {})).toEqual({ accounts: [] })
+    expect([source.calls, source.builds]).toEqual([[], []])
   })
 
   test("runs the core on the temporary folder the test brings, when it brings one", async () => {
