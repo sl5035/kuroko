@@ -742,14 +742,32 @@ describe("what the relay notes of the answers the app asks for", () => {
     reason: null,
     error: null,
     lines: [
-      { kind: "headline", text: "Maya Okafor owns the billing migration", citations: [1], screenOnly: false, confirmed: false },
-      { kind: "bullet", text: "The cutover is on the tenth", citations: [2], screenOnly: false, confirmed: false }
+      {
+        n: 1,
+        kind: "headline",
+        text: "Maya Okafor owns the billing migration",
+        citations: [1],
+        screenOnly: false,
+        state: "not_confirmed",
+        reason: "unavailable",
+        confirmed: false
+      },
+      {
+        n: 2,
+        kind: "bullet",
+        text: "The cutover is on the tenth",
+        citations: [2],
+        screenOnly: false,
+        state: "not_confirmed",
+        reason: "unavailable",
+        confirmed: false
+      }
     ],
     citations: [
       { n: 1, chunkId: "c1", source: "linear" },
       { n: 2, chunkId: "c2", source: "meeting" }
     ],
-    timings: { retrievalMs: 12, firstTextMs: 300, firstLineMs: 420, totalMs: 900 },
+    timings: { retrievalMs: 12, firstTextMs: 300, firstLineMs: 420, firstConfirmedMs: null, totalMs: 900 },
     verdict: null
   }
   const TICKET = "https://linear.example/issue/ENG-101"
