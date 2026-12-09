@@ -468,6 +468,60 @@ describe("a core that checks an account and is told what it reads", () => {
       { config_json: JSON.stringify({ containers: ["docs"], since: null, options }) }
     ])
   })
+
+  // The installed app's core serves no development methods. GitHub is no source for development alone, so it connects there too.
+  test("connects an account of GitHub on a core that serves no development methods, and checks its token", async () => {
+    const answered = (path: string, body: unknown, headers: Record<string, string> = {}) => ({
+      request: { method: "GET", url: `https://api.github.com${path}` },
+      response: { status: 200, headers, body: JSON.stringify(body) }
+    })
+    // What GitHub answers a check with: who the token acts as and when it expires, the one repository it reads, and a row of each list.
+    const recordings = [
+      answered("/user", { id: 4101, login: "mokafor" }, { "github-authentication-token-expiration": "2027-10-10 12:00:00 +0200" }),
+      answered("/user/repos?per_page=100&sort=full_name", [{ id: 7001, full_name: "tallybrook/ledger-service", private: true }]),
+      answered("/repositories/7001/issues?state=all&per_page=1", []),
+      answered("/repositories/7001/pulls/comments?per_page=1", [])
+    ]
+    const testCore = await ownTestCore({ recordings })
+    const { client, platform } = testCore
+    await hearing(client)
+    const connected = (accountId: string): Listed => ({ ...asConnected(accountId, "github"), source: "github" })
+
+    const { accountId } = await client.call("sources.connect", { source: "github" })
+    const atFirst = [await listed(client, accountId), platform.http.requests.length]
+    await client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+    const ended = checkEnded(client, accountId)
+    await client.call("sources.check", { accountId })
+    const checked = await ended
+
+    // An account is there before the core holds its token: connecting it asks GitHub nothing.
+    expect(atFirst).toEqual([connected(accountId), 0])
+    // The check job takes what GitHub's connector answers: the offset of the expiry is turned to UTC, and each id is a text.
+    expect(checked).toEqual({
+      ...connected(accountId),
+      secrets: [{ slot: "token", held: true }],
+      identity: { ref: "github:user:4101", name: "mokafor" },
+      check: {
+        at: "2025-01-01T00:00:00.000Z",
+        error: null,
+        answer: {
+          problem: null,
+          missing: [],
+          containers: [{ id: "7001", name: "tallybrook/ledger-service", visibility: "private" }],
+          expiresAt: "2027-10-10T10:00:00.000Z"
+        }
+      }
+    })
+    expect(platform.http.requests.map(({ url, headers }) => [url, headers.authorization])).toEqual(
+      recordings.map(({ request }) => [request.url, `Bearer ${TOKEN}`])
+    )
+    expect(accountRecords(testCore)).toEqual([
+      { level: "info", scope: "sources", event: "connected", fields: { accountId, source: "github" } },
+      { level: "info", scope: "sources", event: "secret_set", fields: { accountId, slot: "token" } },
+      { level: "info", scope: "sources", event: "checked", fields: { accountId, candidate: false, problem: null, containers: 1 } }
+    ])
+    platform.logger.assertNoContent([TOKEN, "quoll", "mokafor", "tallybrook"])
+  })
 })
 
 describe("a core that is asked to remove an account", () => {

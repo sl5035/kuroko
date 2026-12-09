@@ -303,7 +303,10 @@ export interface Connector {
    * one it cannot read.
    */
   fetch?(stream: string, items: ItemRef[], signal: AbortSignal): Promise<Reading>
-  /** Every current object of the kinds in `capabilities.listed`, in the same scope sync reads; a page's cursor resumes after it. */
+  /**
+   * Every current object of the kinds in `capabilities.listed`, in the same scope sync reads but whatever the account's `since`:
+   * a stored object that a listing left out would look missing. A page's cursor resumes after it.
+   */
   listIds?(stream: string, cursor: Cursor | null, signal: AbortSignal): AsyncIterable<IdPage>
   /** Live events, when the source can push without a public address. */
   subscribe?(handlers: PushHandlers): Subscription
