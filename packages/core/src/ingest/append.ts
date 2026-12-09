@@ -1,5 +1,13 @@
 import { z } from "zod"
-import { sourceEventSchema, type Batch, type ItemFailure, type SourceEvent } from "../connectors/contract"
+import {
+  isoTimeSchema,
+  sourceEventSchema,
+  type Batch,
+  type GoneItem,
+  type ItemFailure,
+  type Reading,
+  type SourceEvent
+} from "../connectors/contract"
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import type { Random } from "../platform/random"
@@ -13,6 +21,7 @@ import {
   insertEvent,
   liveComments,
   liveName,
+  newestVersion,
   readHead,
   readPlacement,
   sortsAfter,
@@ -23,7 +32,7 @@ import {
 import { enqueueDerivation } from "./derive"
 import { isoTime, sha256 } from "./encoding"
 import { truncateLogSoon } from "./truncate"
-import { parentLabel, unitKeyOf } from "./units"
+import { hasUnit, parentLabel, unitKeyOf } from "./units"
 
 export interface AppendRequest {
   accountId: string
@@ -31,10 +40,25 @@ export interface AppendRequest {
   batch: Batch
   /** The end of the window the batch was read in. */
   windowEnd: string
+  /** Sets an item aside at its first failure, where the cursor has moved past it and only a read by id brings it back. */
+  holdAtFirstFailure?: boolean
+}
+
+export interface ReadingRequest {
+  accountId: string
+  stream: string
+  /** The `source` the reading's objects are stored under, which an entry of `gone` does not carry: the connector's own. */
+  source: string
+  reading: Reading
+  /** As for a batch. */
+  holdAtFirstFailure?: boolean
 }
 
 export interface AppendResult {
-  /** Events the log did not hold yet. */
+  /**
+   * Events the log did not hold yet. A removal is counted also where it was stored behind a newer version, which stays the newest:
+   * a caller that must know whether an object is gone reads its newest version afterwards (`newestVersion`).
+   */
   inserted: number
   /** Events the log already held; they changed nothing. */
   duplicates: number
@@ -44,7 +68,7 @@ export interface AppendResult {
   erasedAnswers: string[]
 }
 
-/** Raised when a batch arrives for an account whose removal was asked for. */
+/** Raised when a batch or a reading arrives for an account whose removal was asked for. */
 export class AccountBeingRemovedError extends KurokoError {}
 
 /** Names one item of a source: what a failure is recorded against. */
@@ -69,10 +93,12 @@ interface Appended {
 /** How many of a stream's failures are looked at before the event loop gets its turn. */
 export const FAILURE_PAGE_SIZE = 200
 
-const HOUR_MS = 3_600_000
+const MINUTE_MS = 60_000
+const HOUR_MS = 60 * MINUTE_MS
 // An item is set aside at its third failure and tried again after each of these waits; after the last it is given up.
-const HELD_FROM_ATTEMPT = 3
-const RETRY_AFTER_HOURS: readonly number[] = [1, 6, 24]
+const WAITS_FROM_THIRD_MS: readonly (number | null)[] = [null, null, HOUR_MS, 6 * HOUR_MS, 24 * HOUR_MS]
+// The waits where a caller has an item set aside at its first failure; after the last it is given up.
+const WAITS_FROM_FIRST_MS: readonly number[] = [10 * MINUTE_MS, HOUR_MS, 6 * HOUR_MS, 24 * HOUR_MS]
 const INVALID_EVENT = "invalid_event"
 const UNKNOWN = "unknown"
 // What can still be told of an event that does not match the schema, to name it among the failures.
@@ -88,12 +114,11 @@ export function eventIdOf(accountId: string, event: Pick<SourceEvent, "source" |
 }
 
 /**
- * How long an item that failed for the `attempts`th time waits for its next try, or null when none is planned:
- * before its third failure the next run reads it again anyway, and after its sixth it is given up.
+ * How long an item that failed for the `attempts`th time waits for its next try, or null when none is planned: before its third
+ * failure the next run reads it again anyway, and after its sixth it is given up. Set aside at its first, it is given up after its fifth.
  */
-export function failureRetryDelayMs(attempts: number): number | null {
-  const hours = RETRY_AFTER_HOURS[attempts - HELD_FROM_ATTEMPT]
-  return hours === undefined ? null : hours * HOUR_MS
+export function failureRetryDelayMs(attempts: number, holdAtFirstFailure = false): number | null {
+  return (holdAtFirstFailure ? WAITS_FROM_FIRST_MS : WAITS_FROM_THIRD_MS)[attempts - 1] ?? null
 }
 
 /**
@@ -101,51 +126,150 @@ export function failureRetryDelayMs(attempts: number): number | null {
  * cursor. If anything throws, nothing of the batch is stored, the cursor included; it throws for an account that is being removed.
  */
 export function appendBatch(
-  { db, clock, random }: { db: Db; clock: Clock; random: Random },
-  { accountId, stream, batch, windowEnd }: AppendRequest
+  seams: { db: Db; clock: Clock; random: Random },
+  { accountId, stream, batch, windowEnd, holdAtFirstFailure = false }: AppendRequest
 ): AppendResult {
-  const now = clock.now()
-  const receivedAt = isoTime(now)
-  return db.transaction(() => {
-    // What a run still brings for an account on its way out would be stored only to be taken away again.
-    if (isBeingRemoved(db, accountId)) {
-      throw new AccountBeingRemovedError(`account ${accountId} is being removed: nothing more is stored for it`)
-    }
-    const counts = { inserted: 0, duplicates: 0 }
-    const invalid: ItemFailure[] = []
-    const read = new Map<string, Item>()
-    const stale = new Map<string, StaleUnit>()
-    let erased = false
-    const erasedAnswers: string[] = []
-    for (const candidate of batch.events) {
-      const parsed = sourceEventSchema.safeParse(candidate)
-      if (!parsed.success) {
-        invalid.push({ ...EVENT_LABELS_SCHEMA.parse(candidate), reason: INVALID_EVENT })
-        continue
-      }
-      const { source, kind, objectId, op } = parsed.data
-      read.set(itemKey(parsed.data), { source, kind, objectId })
-      const appended = appendEvent(db, accountId, parsed.data, receivedAt)
-      if (appended === undefined) counts.duplicates += 1
-      else counts.inserted += 1
-      erased ||= appended?.erased === true
-      erasedAnswers.push(...(appended?.erasedAnswers ?? []))
-      for (const unitKey of appended?.staleKeys ?? []) {
-        const key = JSON.stringify([source, unitKey])
-        stale.set(key, { unit: { accountId, source, unitKey }, removal: op !== "upsert" || stale.get(key)?.removal === true })
-      }
-    }
-    const failures = distinctItems([...batch.failures, ...invalid])
-    // An item that was read is failing no longer, unless this very batch says that something of it still is.
-    for (const failure of failures) read.delete(itemKey(failure))
-    for (const item of read.values()) clearFailure(db, { accountId, stream, ...item })
-    for (const failure of failures) recordFailure(db, { accountId, stream }, failure, now)
-    for (const { unit, removal } of stale.values()) enqueueDerivation({ db, clock, random }, unit, { removal })
-    // What was erased is overwritten in the database, and its log file still holds the pages as they were.
-    if (erased) truncateLogSoon({ db, clock, random })
-    saveCursor(db, { accountId, stream }, { cursor: batch.cursor, windowEnd, at: receivedAt })
-    return { ...counts, failures: failures.length, erasedAnswers }
+  const now = seams.clock.now()
+  return seams.db.transaction(() => {
+    const result = store(seams, { accountId, stream }, { events: batch.events, failures: batch.failures, holdAtFirstFailure }, now)
+    saveCursor(seams.db, { accountId, stream }, { cursor: batch.cursor, windowEnd, at: isoTime(now) })
+    return result
   })
+}
+
+/**
+ * Stores what was read outside a sync run in one transaction, as a batch is stored, and leaves the stream's cursor and window alone.
+ * An object that was out of sight can come back through it. Once its own events are stored, each object it says is gone gets a removal.
+ */
+export function appendReading(
+  seams: { db: Db; clock: Clock; random: Random },
+  { accountId, stream, source, reading, holdAtFirstFailure = false }: ReadingRequest
+): AppendResult {
+  const { db, clock } = seams
+  if (!isoTimeSchema.safeParse(reading.at).success) throw new KurokoError("a reading's time is not of the form YYYY-MM-DDTHH:MM:SS.sssZ")
+  const now = clock.now()
+  return db.transaction(() => {
+    // A removal is worked out only when its turn comes: it is named after what is by then the object's newest version.
+    function* eventsThenRemovals(): Generator<unknown> {
+      yield* reading.events
+      for (const { objectId, how } of reading.gone) yield* removalOf(db, { accountId, source, objectId }, how, reading.at)
+    }
+    return store(
+      seams,
+      { accountId, stream },
+      {
+        events: eventsThenRemovals(),
+        failures: reading.failures,
+        holdAtFirstFailure,
+        // An object that is gone is failing no longer, whether or not the store held it.
+        settled: reading.gone.map(({ kind, objectId }) => ({ source, kind, objectId })),
+        placed: (event) => broughtBack(db, accountId, event, reading.at)
+      },
+      now
+    )
+  })
+}
+
+/** What is stored for a stream in one go. */
+interface Items {
+  /** Read one at a time: a caller may work an event out from what storing the ones before it left. */
+  events: Iterable<unknown>
+  failures: ItemFailure[]
+  holdAtFirstFailure: boolean
+  /** Items that count as read whether or not an event of them is stored. */
+  settled?: Item[]
+  /** Gives an event the time and the name it is stored under. */
+  placed?(event: SourceEvent): SourceEvent
+}
+
+/** Stores events and failures inside the caller's transaction, as received at `now`; throws for an account that is being removed. */
+function store(
+  { db, clock, random }: { db: Db; clock: Clock; random: Random },
+  { accountId, stream }: StreamRef,
+  items: Items,
+  now: number
+): AppendResult {
+  const receivedAt = isoTime(now)
+  // What a run still brings for an account on its way out would be stored only to be taken away again.
+  if (isBeingRemoved(db, accountId)) {
+    throw new AccountBeingRemovedError(`account ${accountId} is being removed: nothing more is stored for it`)
+  }
+  const counts = { inserted: 0, duplicates: 0 }
+  const invalid: ItemFailure[] = []
+  const read = new Map<string, Item>((items.settled ?? []).map((item) => [itemKey(item), item]))
+  const stale = new Map<string, StaleUnit>()
+  let erased = false
+  const erasedAnswers: string[] = []
+  for (const candidate of items.events) {
+    const parsed = sourceEventSchema.safeParse(candidate)
+    if (!parsed.success) {
+      invalid.push({ ...EVENT_LABELS_SCHEMA.parse(candidate), reason: INVALID_EVENT })
+      continue
+    }
+    const event = items.placed?.(parsed.data) ?? parsed.data
+    const { source, kind, objectId, op } = event
+    read.set(itemKey(event), { source, kind, objectId })
+    const appended = appendEvent(db, { accountId, stream }, event, receivedAt)
+    if (appended === undefined) counts.duplicates += 1
+    else counts.inserted += 1
+    erased ||= appended?.erased === true
+    erasedAnswers.push(...(appended?.erasedAnswers ?? []))
+    for (const unitKey of appended?.staleKeys ?? []) {
+      const key = JSON.stringify([source, unitKey])
+      stale.set(key, { unit: { accountId, source, unitKey }, removal: op !== "upsert" || stale.get(key)?.removal === true })
+    }
+  }
+  const failures = distinctItems([...items.failures, ...invalid])
+  // An item that was read is failing no longer, unless the same batch or reading says that something of it still is.
+  for (const failure of failures) read.delete(itemKey(failure))
+  for (const item of read.values()) clearFailure(db, { accountId, stream, ...item })
+  for (const failure of failures) recordFailure(db, { accountId, stream }, failure, now, items.holdAtFirstFailure)
+  for (const { unit, removal } of stale.values()) enqueueDerivation({ db, clock, random }, unit, { removal })
+  // What was erased is overwritten in the database, and its log file still holds the pages as they were.
+  if (erased) truncateLogSoon({ db, clock, random })
+  return { ...counts, failures: failures.length, erasedAnswers }
+}
+
+/**
+ * The removal an entry of a reading's `gone` asks for, as a list of one, or of none where there is nothing to remove. It is
+ * timed at the reading, and named after the object's newest version with more behind it: of two versions of one moment the later.
+ */
+function removalOf(db: Db, ref: ObjectRef, how: GoneItem["how"], at: string): unknown[] {
+  const newest = newestVersion(db, ref)
+  // A deletion is written for an object that is out of sight too: what the log still holds of it has to go.
+  if (newest === undefined || newest.op === "tombstone" || (how === "hidden" && newest.op === "absent")) return []
+  return [
+    {
+      source: ref.source,
+      objectId: ref.objectId,
+      // The kind is part of an event's identity: the object keeps its own, whatever kind the entry names.
+      kind: newest.kind,
+      op: how === "deleted" ? "tombstone" : "absent",
+      // An event's identity holds no `op`. Behind a newer version, a deletion and a hiding of one time are named after the
+      // same version: under one name the second would pass for the first, so a deletion's name says what it is.
+      sourceVersion: `${newest.sourceVersion}+${how === "deleted" ? "deleted" : "gone"}@${at}`,
+      via: "reconcile",
+      occurredAt: at,
+      actorRef: null,
+      visibility: newest.visibility,
+      payload: null
+    }
+  ]
+}
+
+/**
+ * An event as a reading stores it. The log orders versions by time first, so an object that is shown again as it was would stay
+ * behind its own absence: such a version is stored anew, timed at the reading that shows it and named after that time.
+ */
+function broughtBack(db: Db, accountId: string, event: SourceEvent, at: string): SourceEvent {
+  if (event.op !== "upsert") return event
+  const ref = { accountId, source: event.source, objectId: event.objectId }
+  const head = readHead(db, ref)
+  // A version newer than the absence becomes the newest by itself: under its own name, the feed's copy of it is a duplicate.
+  if (head === undefined || head.op !== "absent" || head.occurredAt >= at || isNewer(event, head)) return event
+  // A version from before a deletion stays behind it, also where an absence followed the deletion: the deletion stands.
+  if (hasLaterVersion(db, ref, event, "tombstone")) return event
+  return { ...event, occurredAt: at, sourceVersion: `${event.sourceVersion}+back@${at}` }
 }
 
 /**
@@ -169,7 +293,7 @@ export async function forgetOtherFailures(
 }
 
 /** Stores one event, and returns what that did beside adding it; undefined when the log already holds it. */
-function appendEvent(db: Db, accountId: string, event: SourceEvent, receivedAt: string): Appended | undefined {
+function appendEvent(db: Db, { accountId, stream }: StreamRef, event: SourceEvent, receivedAt: string): Appended | undefined {
   const ref = { accountId, source: event.source, objectId: event.objectId }
   const head = readHead(db, ref)
   const newest = head === undefined || isNewer(event, head)
@@ -191,7 +315,7 @@ function appendEvent(db: Db, accountId: string, event: SourceEvent, receivedAt: 
     payloadJson: withoutContent ? null : JSON.stringify(event.payload)
   })
   if (seq === undefined) return undefined
-  const staleKeys = head === undefined || newest ? moveHead(db, ref, head, event, seq) : keepHead(db, ref, head, event)
+  const staleKeys = head === undefined || newest ? moveHead(db, ref, head, event, seq, stream) : keepHead(db, ref, head, event)
   if (event.op !== "tombstone") return { staleKeys, erased: false, erasedAnswers: [] }
   // Deletion is real: the rows stay as a record that the object existed, and the content from before the deletion goes.
   const payloads = erasePayloadsBefore(db, ref, event)
@@ -210,8 +334,8 @@ function keepHead(db: Db, ref: ObjectRef, head: ObjectHead, event: SourceEvent):
 }
 
 /** Makes an event its object's newest version, and returns the keys of the units that are stale because of it. */
-function moveHead(db: Db, ref: ObjectRef, head: ObjectHead | undefined, event: SourceEvent, seq: number): string[] {
-  const next = headAfter(ref, head, event, seq)
+function moveHead(db: Db, ref: ObjectRef, head: ObjectHead | undefined, event: SourceEvent, seq: number, stream: string): string[] {
+  const next = headAfter(ref, head, event, seq, stream)
   // A message that gains its first reply leaves its channel's window for its own thread, and goes back when it loses the last.
   const parents = event.kind === "message" ? [head?.parentId, next.parentId] : []
   const watched = new Set([ref.objectId, ...parents].filter((id) => typeof id === "string"))
@@ -224,14 +348,15 @@ function moveHead(db: Db, ref: ObjectRef, head: ObjectHead | undefined, event: S
   return [...stale]
 }
 
-function headAfter(ref: ObjectRef, head: ObjectHead | undefined, event: SourceEvent, seq: number): ObjectHead {
+function headAfter(ref: ObjectRef, head: ObjectHead | undefined, event: SourceEvent, seq: number, stream: string): ObjectHead {
   const version = {
     ...ref,
     kind: event.kind,
     latestSeq: seq,
     op: event.op,
     occurredAt: event.occurredAt,
-    sourceVersion: event.sourceVersion
+    sourceVersion: event.sourceVersion,
+    stream
   }
   if (event.payload !== null) return { ...version, ...placementOf(event.payload) }
   // A removal says nothing of where the object was, so the head keeps what it knew: the unit it was in can still be found.
@@ -256,12 +381,12 @@ function isNewer(event: SourceEvent, head: ObjectHead): boolean {
   return sortsAfter(event.sourceVersion, head.sourceVersion)
 }
 
-/** The unit keys of those of the objects that are live. */
+/** The unit keys of those of the objects that are live and of a kind that has units. */
 function unitKeysOf(db: Db, { accountId, source }: ObjectRef, objectIds: Iterable<string>): string[] {
   const keys: string[] = []
   for (const objectId of objectIds) {
     const placement = readPlacement(db, { accountId, source, objectId })
-    if (placement !== undefined) keys.push(unitKeyOf(placement))
+    if (placement !== undefined && hasUnit(placement.kind)) keys.push(unitKeyOf(placement))
   }
   return keys
 }
@@ -272,14 +397,14 @@ function commentLabel(db: Db, ref: ObjectRef, kind: string): string | null {
 }
 
 /** Counts a failed item once more and plans its next try. */
-function recordFailure(db: Db, stream: StreamRef, { source, kind, objectId, reason }: ItemFailure, now: number): void {
+function recordFailure(db: Db, stream: StreamRef, { source, kind, objectId, reason }: ItemFailure, now: number, hold: boolean): void {
   const ref = { ...stream, source, kind, objectId }
   const before = readFailure(db, ref)
   const at = isoTime(now)
   // An item that is set aside is not counted again before the time planned for it, whatever a run reports meanwhile.
   if (before !== undefined && before.nextAt !== null && at < before.nextAt) return
   const attempts = (before?.attempts ?? 0) + 1
-  const delayMs = failureRetryDelayMs(attempts)
+  const delayMs = failureRetryDelayMs(attempts, hold)
   saveFailure(db, ref, { reason, attempts, at, nextAt: delayMs === null ? null : isoTime(now + delayMs) })
 }
 

@@ -9,7 +9,7 @@ import {
   type RecordedVersion,
   type TestPlatform
 } from "../../src/testing/index"
-import { at, issue, message, removal } from "../ingest/support"
+import { at, issue, message, NOTHING_TO_CHECK, removal } from "../ingest/support"
 
 const ALWAYS = [
   "stores all the recorded source holds, and adds no event when it syncs again, whether from its cursors or from the start",
@@ -77,9 +77,12 @@ function paged(pages: Record<string, SourceEvent[][]>, quirks: Quirks = {}): Con
     const read = ++built
     return {
       source: "made-up",
-      capabilities: { incremental: quirks.incremental ?? true, fidelity: "upsert", push: false },
+      capabilities: { incremental: quirks.incremental ?? true, fidelity: "upsert", push: false, listed: [], pollSeconds: 60 },
+      check: () => Promise.resolve(NOTHING_TO_CHECK),
       streams: () => Promise.resolve(Object.keys(pages)),
-      async *sync(stream, cursor, window) {
+      async *sync(stream, cursor, window, signal) {
+        // As a connector that makes requests does, it reads nothing once its signal has aborted: the suite calls no read off.
+        signal.throwIfAborted()
         const streamPages = pages[stream] ?? []
         const from = typeof cursor === "number" && quirks.ignoresCursor !== true ? cursor : 0
         const cursorAt = (pagesRead: number): number => quirks.cursorAfter?.(pagesRead, pagesRead - from) ?? pagesRead
@@ -303,7 +306,8 @@ describe("connectorSuite", () => {
     // From no cursor a stream comes three events to a batch. From a cursor, which counts events, its last two come again, one to a batch.
     const smallSteps: ConnectorSubject["build"] = () => ({
       source: "made-up",
-      capabilities: { incremental: true, fidelity: "upsert", push: false },
+      capabilities: { incremental: true, fidelity: "upsert", push: false, listed: [], pollSeconds: 60 },
+      check: () => Promise.resolve(NOTHING_TO_CHECK),
       streams: () => Promise.resolve(Object.keys(PAGES)),
       async *sync(stream, cursor, window) {
         const events = (PAGES[stream] ?? []).flat().filter((event) => event.occurredAt <= window.end)
@@ -491,7 +495,8 @@ describe("connectorSuite, for a connector that reads over HTTP", () => {
   function overHttp(host: string, pagesLeftOut = 0, namesItsWindow = false): ConnectorSubject["build"] {
     return (platform): Connector => ({
       source: "made-up",
-      capabilities: { incremental: true, fidelity: "upsert", push: false },
+      capabilities: { incremental: true, fidelity: "upsert", push: false, listed: [], pollSeconds: 60 },
+      check: () => Promise.resolve(NOTHING_TO_CHECK),
       streams: () => Promise.resolve(Object.keys(PAGES)),
       async *sync(stream, cursor, window) {
         for (let page = typeof cursor === "number" ? cursor : 0; page < (PAGES[stream]?.length ?? 0) - pagesLeftOut; page++) {

@@ -20,6 +20,7 @@ import {
   message,
   openBench,
   OTHER_ACCOUNT,
+  person,
   removal,
   rows,
   search,
@@ -696,6 +697,22 @@ describe("deriving the other kinds", () => {
     expect(storedChunks(bench.db).map((chunk) => chunk.text)).toEqual([
       "You (0:40): This is line 8.\nThem (0:45): Corrected: this is line 9."
     ])
+  })
+
+  test("a person is cut into no chunk: deriving a unit named after one writes nothing, deletes nothing and does not throw", async () => {
+    const bench = openBench()
+    append(bench, [person("u-maya"), issue("issue-1")])
+    const namedAfter = (form: string) => ({ accountId: ACCOUNT, source: "linear", unitKey: `${form}:linear:user:u-maya` })
+
+    const derived = ["object", "doc", "thread"].map((form) => deriveUnit(bench, namedAfter(form)))
+    await deriveQueued(bench)
+
+    expect(derived).toEqual([
+      { written: 0, deleted: 0, unchanged: 0 },
+      { written: 0, deleted: 0, unchanged: 0 },
+      { written: 0, deleted: 0, unchanged: 0 }
+    ])
+    expect(storedChunks(bench.db).map((chunk) => chunk.unitKey)).toEqual(["object:issue-1"])
   })
 })
 

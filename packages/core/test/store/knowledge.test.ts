@@ -12,9 +12,11 @@ import {
   livePlacements,
   liveThread,
   liveTranscriptLines,
+  newestVersion,
   readPlacement,
   writeHead,
-  type EventOp
+  type EventOp,
+  type Visibility
 } from "../../src/store/events"
 import { migrate, schemaVersion } from "../../src/store/migrate"
 import { MIGRATIONS } from "../../src/store/migrations"
@@ -108,13 +110,15 @@ describe("the live set", () => {
     parentId?: string | null
     containerId?: string | null
     payload?: unknown
+    visibility?: Visibility
     source?: string
     accountId?: string
   }
 
+  // The store's functions are today's, and write what later migrations added: they run on today's schema.
   function knowledgeDatabase(): Db {
     const db = settingsOnlyDatabase()
-    migrate(db, WITH_KNOWLEDGE, { logger: new MemoryLogger() })
+    migrate(db, MIGRATIONS, { logger: new MemoryLogger() })
     insertAccount(db, {
       id: ACCOUNT,
       source: "fixture",
@@ -142,9 +146,9 @@ describe("the live set", () => {
       actorRef: null,
       contentHash: "none"
     }
-    const latestSeq = insertEvent(db, { ...event, visibility: "public", payloadJson })
+    const latestSeq = insertEvent(db, { ...event, visibility: stored.visibility ?? "public", payloadJson })
     if (latestSeq === undefined) throw new Error("the log already held the event")
-    writeHead(db, { ...ref, ...version, latestSeq, createdAt, parentId, containerId, key: null })
+    writeHead(db, { ...ref, ...version, latestSeq, createdAt, parentId, containerId, key: null, stream: null })
   }
 
   function minute(minutes: number): string {
@@ -193,6 +197,50 @@ describe("the live set", () => {
     expect(liveObject(db, ref("m2"))).toBeUndefined()
     expect(readPlacement(db, { ...ref("m1"), accountId: "acct-other" })).toBeUndefined()
     expect(readPlacement(db, { ...ref("m1"), source: "linear" })).toBeUndefined()
+  })
+
+  test("newestVersion gives an object's newest version, live or not, with what it is called and who may see it", () => {
+    const db = knowledgeDatabase()
+    put(db, { objectId: "m1", kind: "message", createdAt: minute(1), visibility: "dm" })
+    put(db, { objectId: "m2", kind: "message" })
+    put(db, { objectId: "m2", kind: "message", op: "absent", createdAt: minute(3), visibility: "private" })
+    put(db, { objectId: "issue-1", kind: "issue", visibility: "private" })
+    put(db, { objectId: "issue-1", kind: "issue", op: "tombstone", createdAt: minute(4) })
+    const ref = (objectId: string) => ({ accountId: ACCOUNT, source: SOURCE, objectId })
+
+    expect(newestVersion(db, ref("m1"))).toEqual({
+      kind: "message",
+      op: "upsert",
+      occurredAt: minute(1),
+      sourceVersion: "v1",
+      visibility: "dm"
+    })
+    // After a removal it is the removal's own: its time, its name, and the visibility it carries.
+    expect(newestVersion(db, ref("m2"))).toEqual({
+      kind: "message",
+      op: "absent",
+      occurredAt: minute(3),
+      sourceVersion: "v3",
+      visibility: "private"
+    })
+    expect(newestVersion(db, ref("issue-1"))).toEqual({
+      kind: "issue",
+      op: "tombstone",
+      occurredAt: minute(4),
+      sourceVersion: "v5",
+      visibility: "public"
+    })
+  })
+
+  test("newestVersion gives nothing for an object never seen, in this account and under this source", () => {
+    const db = knowledgeDatabase()
+    put(db, { objectId: "m1", kind: "message" })
+    const ref = { accountId: ACCOUNT, source: SOURCE, objectId: "m1" }
+
+    expect(newestVersion(db, ref)).toBeDefined()
+    expect(newestVersion(db, { ...ref, objectId: "m2" })).toBeUndefined()
+    expect(newestVersion(db, { ...ref, accountId: "acct-other" })).toBeUndefined()
+    expect(newestVersion(db, { ...ref, source: "linear" })).toBeUndefined()
   })
 
   test("a message has replies while a live message names it as its parent", () => {

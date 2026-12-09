@@ -14,6 +14,7 @@ import { type Random, seededRandom } from "../../src/platform/random"
 import { readHead, readPlacement, readStream } from "../../src/store"
 import {
   ACCOUNT,
+  afterMs,
   append,
   at,
   comment,
@@ -27,6 +28,7 @@ import {
   MINUTE,
   openBench,
   OTHER_ACCOUNT,
+  person,
   queuedUnits,
   refuseObject,
   removal,
@@ -72,7 +74,15 @@ function failures(bench: Bench) {
 
 describe("failureRetryDelayMs", () => {
   test("plans nothing before the third failure, then waits 1, 6 and 24 hours, then gives the item up", () => {
-    expect([1, 2, 3, 4, 5, 6, 7].map(failureRetryDelayMs)).toEqual([null, null, HOUR, 6 * HOUR, 24 * HOUR, null, null])
+    const waits = [1, 2, 3, 4, 5, 6, 7].map((attempts) => failureRetryDelayMs(attempts))
+
+    expect(waits).toEqual([null, null, HOUR, 6 * HOUR, 24 * HOUR, null, null])
+  })
+
+  test("with the hold, waits 600,000 ms after the first failure, then 1, 6 and 24 hours, and gives the item up at its fifth", () => {
+    const waits = [1, 2, 3, 4, 5, 6].map((attempts) => failureRetryDelayMs(attempts, true))
+
+    expect(waits).toEqual([600_000, 3_600_000, 21_600_000, 86_400_000, null, null])
   })
 })
 
@@ -389,7 +399,8 @@ describe("appendBatch", () => {
       createdAt: at(0),
       parentId: null,
       containerId: "team-platform",
-      key: "ENG-142"
+      key: "ENG-142",
+      stream: STREAM
     })
     expect(readPlacement(bench.db, { accountId: ACCOUNT, source: "linear", objectId: "issue-1" })).toBeUndefined()
   })
@@ -647,6 +658,13 @@ describe("appendBatch, whatever order the events arrive in", () => {
 describe("appendBatch and items that failed", () => {
   const unreadable: ItemFailure = { source: "slack", kind: "message", objectId: "m9", reason: "unreadable_item" }
 
+  /** How the one failing item stands: how often it was counted, when last, and when its next try is planned. */
+  function counted(bench: Bench) {
+    return bench.db.get<{ attempts: number; lastAt: string; nextAt: string | null }>(
+      "SELECT attempts, last_at AS lastAt, next_at AS nextAt FROM sync_failure"
+    )
+  }
+
   test("an event that does not match the schema is recorded as a failure and skipped, and the rest is stored", () => {
     const bench = openBench()
     const wrong = { ...message("m2"), visibility: "everyone" } as unknown as SourceEvent
@@ -751,6 +769,82 @@ describe("appendBatch and items that failed", () => {
       [1859, 5, at(420), at(1860)],
       [1860, 6, at(1860), null],
       [1861, 7, at(1861), null]
+    ])
+  })
+
+  test("with the hold, an item that failed once is set aside for 600,000 ms, and no report before that time counts", () => {
+    const bench = openBench()
+    const held = { failures: [unreadable], holdAtFirstFailure: true }
+
+    append(bench, [], held)
+    const first = counted(bench)
+    bench.clock.advance(599_999)
+    append(bench, [], held)
+    append(bench, [], { failures: [unreadable] })
+    const early = counted(bench)
+    bench.clock.advance(1)
+    append(bench, [], held)
+
+    expect(first).toEqual({ attempts: 1, lastAt: afterMs(0), nextAt: afterMs(600_000) })
+    expect(early).toEqual(first)
+    expect(counted(bench)).toEqual({ attempts: 2, lastAt: afterMs(600_000), nextAt: afterMs(600_000 + 3_600_000) })
+  })
+
+  test("an item set aside at its first failure then waits 1, 6 and 24 hours, and is given up at its fifth failure", () => {
+    const bench = openBench()
+    const held = { failures: [unreadable], holdAtFirstFailure: true }
+    append(bench, [], held)
+    bench.clock.advance(600_000)
+    append(bench, [], held)
+    const seen: [reportedAt: number, attempts: unknown, lastAt: unknown, nextAt: unknown][] = []
+
+    // Milliseconds after the start. The second failure, 600,000 ms after it, planned the next try for an hour later.
+    for (const ms of [
+      600_000 + 3_599_999,
+      600_000 + 3_600_000,
+      4_200_000 + 21_599_999,
+      4_200_000 + 21_600_000,
+      25_800_000 + 86_399_999,
+      25_800_000 + 86_400_000
+    ]) {
+      bench.clock.advance(ms - (bench.clock.now() - START))
+      append(bench, [], held)
+      const row = counted(bench)
+      seen.push([ms, row?.attempts, row?.lastAt, row?.nextAt])
+    }
+
+    expect(seen).toEqual([
+      [4_199_999, 2, afterMs(600_000), afterMs(4_200_000)],
+      [4_200_000, 3, afterMs(4_200_000), afterMs(25_800_000)],
+      [25_799_999, 3, afterMs(4_200_000), afterMs(25_800_000)],
+      [25_800_000, 4, afterMs(25_800_000), afterMs(112_200_000)],
+      [112_199_999, 4, afterMs(25_800_000), afterMs(112_200_000)],
+      [112_200_000, 5, afterMs(112_200_000), null]
+    ])
+  })
+
+  // The cursor passes an event that is no event as it passes an item its connector could not read.
+  test("with the hold, an event that does not match the schema is set aside at its first failure, as a reported item is", () => {
+    const bench = openBench()
+    const wrong = { ...message("m2"), visibility: "everyone" } as unknown as SourceEvent
+
+    expect(append(bench, [wrong], { failures: [unreadable], holdAtFirstFailure: true })).toMatchObject({ inserted: 0, failures: 2 })
+
+    expect(failures(bench)).toMatchObject([
+      { objectId: "m2", reason: "invalid_event", attempts: 1, nextAt: afterMs(600_000) },
+      { objectId: "m9", reason: "unreadable_item", attempts: 1, nextAt: afterMs(600_000) }
+    ])
+  })
+
+  test("without the hold, left out or declined, the first failure plans nothing", () => {
+    const bench = openBench()
+
+    append(bench, [], { failures: [unreadable] })
+    append(bench, [], { failures: [{ ...unreadable, objectId: "m8" }], holdAtFirstFailure: false })
+
+    expect(failures(bench)).toMatchObject([
+      { objectId: "m8", attempts: 1, nextAt: null },
+      { objectId: "m9", attempts: 1, nextAt: null }
     ])
   })
 
@@ -1024,6 +1118,148 @@ describe("appendBatch and the units an event leaves stale", () => {
     append(bench, [comment("c1", { parentId: "issue-1" })])
 
     expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual(["object:c1"])
+  })
+})
+
+describe("appendBatch and the stream an object was read in", () => {
+  const OTHER_STREAM = "channel:general"
+
+  test("a new object's head records the stream its batch was read in", () => {
+    const bench = openBench()
+
+    append(bench, [message("m1")])
+    append(bench, [message("m2")], { stream: OTHER_STREAM })
+
+    expect(head(bench, "slack", "m1")).toMatchObject({ latestSeq: 1, stream: STREAM })
+    expect(head(bench, "slack", "m2")).toMatchObject({ latestSeq: 2, stream: OTHER_STREAM })
+  })
+
+  test("a newer version read in another stream moves the head's stream there", () => {
+    const bench = openBench()
+    append(bench, [message("m1", { text: "The rollout starts on Monday." })])
+
+    append(bench, [message("m1", { text: "The rollout starts on Tuesday." }, { occurredAt: at(4) })], { stream: OTHER_STREAM })
+
+    expect(head(bench, "slack", "m1")).toMatchObject({ latestSeq: 2, occurredAt: at(4), stream: OTHER_STREAM })
+  })
+
+  test("an older version read in another stream leaves the head's stream where it was", () => {
+    const bench = openBench()
+    append(bench, [message("m1", { text: "The rollout starts on Tuesday." }, { occurredAt: at(4) })])
+
+    append(bench, [message("m1", { text: "The rollout starts on Monday." })], { stream: OTHER_STREAM })
+
+    expect(storedEvents(bench.db)).toHaveLength(2)
+    expect(head(bench, "slack", "m1")).toMatchObject({ latestSeq: 1, occurredAt: at(4), stream: STREAM })
+  })
+
+  test.each(["tombstone", "absent"] as const)("the head of a removal records the stream that brought the removal: %s", (op) => {
+    const bench = openBench()
+    append(bench, [message("m1")])
+
+    append(bench, [removal(op, message("m1"), at(3))], { stream: OTHER_STREAM })
+
+    expect(head(bench, "slack", "m1")).toMatchObject({ latestSeq: 2, op, stream: OTHER_STREAM })
+  })
+
+  test("an older version that gives a removal's head what placed the object leaves the head's stream where it was", () => {
+    const bench = openBench()
+    append(bench, [removal("absent", message("m1"), at(3))])
+
+    append(bench, [message("m1", { containerId: "C-random" })], { stream: OTHER_STREAM })
+
+    expect(head(bench, "slack", "m1")).toMatchObject({ latestSeq: 1, op: "absent", containerId: "C-random", stream: STREAM })
+  })
+
+  test("a duplicate changes no stream", () => {
+    const bench = openBench()
+    append(bench, [message("m1")])
+
+    expect(append(bench, [message("m1")], { stream: OTHER_STREAM })).toMatchObject({ inserted: 0, duplicates: 1 })
+
+    expect(head(bench, "slack", "m1")).toMatchObject({ latestSeq: 1, stream: STREAM })
+  })
+})
+
+describe("appendBatch and a person", () => {
+  const MAYA = "linear:user:u-maya"
+
+  test("a person is stored with its content and moves a head like any object, and leaves no unit stale: nothing is queued", () => {
+    const bench = openBench()
+    const maya = person("u-maya")
+    const renamed = person("u-maya", { displayName: "Maya Okafor-Brandt" }, { occurredAt: at(5) })
+
+    const appended = [append(bench, [maya]), append(bench, [renamed])]
+
+    expect(appended).toEqual([
+      { inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] },
+      { inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] }
+    ])
+    expect(storedEvents(bench.db)).toEqual([
+      { seq: 1, objectId: MAYA, sourceVersion: at(0), op: "upsert", payload: maya.payload },
+      { seq: 2, objectId: MAYA, sourceVersion: at(5), op: "upsert", payload: renamed.payload }
+    ])
+    expect(head(bench, "linear", MAYA)).toMatchObject({
+      kind: "person",
+      latestSeq: 2,
+      op: "upsert",
+      occurredAt: at(5),
+      createdAt: at(0),
+      parentId: null,
+      containerId: null,
+      key: null
+    })
+    expect(queuedUnits(bench.db)).toEqual([])
+  })
+
+  test("a person whose source does not say when they joined has a head with no creation time, and is live", () => {
+    const bench = openBench()
+
+    append(bench, [person("u-theo", { createdAt: null }, { occurredAt: at(4) })])
+
+    expect(head(bench, "linear", "linear:user:u-theo")).toMatchObject({ kind: "person", op: "upsert", occurredAt: at(4), createdAt: null })
+    expect(readPlacement(bench.db, { accountId: ACCOUNT, source: "linear", objectId: "linear:user:u-theo" })).toMatchObject({
+      kind: "person",
+      createdAt: null
+    })
+  })
+
+  test("beside an issue in one batch, only the issue's unit is queued", () => {
+    const bench = openBench()
+
+    expect(append(bench, [person("u-theo"), issue("issue-1"), person("u-maya")])).toEqual({
+      inserted: 3,
+      duplicates: 0,
+      failures: 0,
+      erasedAnswers: []
+    })
+
+    expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual(["object:issue-1"])
+  })
+
+  test("a person not named by its id is no event: it is a failure under what it was named, and the rest of its batch is stored", () => {
+    const bench = openBench()
+    const misnamed: SourceEvent = { ...person("u-maya"), objectId: "u-maya" }
+
+    expect(append(bench, [misnamed, issue("issue-1")])).toEqual({ inserted: 1, duplicates: 0, failures: 1, erasedAnswers: [] })
+
+    expect(storedEvents(bench.db).map((event) => event.objectId)).toEqual(["issue-1"])
+    expect(failures(bench)).toMatchObject([{ source: "linear", kind: "person", objectId: "u-maya", reason: "invalid_event" }])
+    expect(head(bench, "linear", "u-maya")).toBeUndefined()
+  })
+
+  test("a person's tombstone erases its content, as the deletion of any object does, and queues nothing", () => {
+    const bench = openBench()
+    append(bench, [person("u-maya")])
+
+    append(bench, [removal("tombstone", person("u-maya"), at(3))])
+
+    expect(storedEvents(bench.db)).toEqual([
+      { seq: 1, objectId: MAYA, sourceVersion: at(0), op: "upsert", payload: null },
+      { seq: 2, objectId: MAYA, sourceVersion: at(3), op: "tombstone", payload: null }
+    ])
+    expect(head(bench, "linear", MAYA)).toMatchObject({ kind: "person", latestSeq: 2, op: "tombstone" })
+    expect(queuedUnits(bench.db)).toEqual([])
   })
 })
 

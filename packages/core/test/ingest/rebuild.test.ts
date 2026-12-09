@@ -18,8 +18,10 @@ import {
   deriveQueued,
   issue,
   message,
+  NEVER,
   openBench,
   OTHER_ACCOUNT,
+  person,
   rows,
   search,
   TurnHoldingClock,
@@ -33,7 +35,7 @@ const CHUNK = `id, account_id, source, unit_key, ordinal, unit_kind, title, text
 /** Loads what the small workspace holds by the bench's clock into the bench's account, and derives what that leaves stale. */
 async function load(bench: Bench): Promise<void> {
   const connector = createFixtureConnector({ files: createTestPlatform().files(SMALL_WORKSPACE) })
-  for (const stream of await connector.streams()) await syncStream(bench, { account: { id: ACCOUNT }, connector, stream })
+  for (const stream of await connector.streams()) await syncStream(bench, { account: { id: ACCOUNT }, connector, stream, signal: NEVER })
   await deriveQueued(bench)
 }
 
@@ -306,6 +308,20 @@ describe("rebuildChunks", () => {
       { kind: "delete", unit: "zebra doc:document:never-written", chunk: "stray-last" }
     ])
     assertIndexInStep(bench.db)
+  })
+
+  test("passes over a person, which is no unit and no chunk: its row of the log and its head stay what they were", async () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1"), person("u-maya")])
+    await deriveQueued(bench)
+    const stored = () => (["source_event", "object_head", "chunk"] as const).map((table) => rows(bench.db, table))
+    const before = stored()
+
+    const rebuilt = await rebuildChunks(bench, ACCOUNT)
+
+    expect(rebuilt).toEqual({ units: 1, chunks: 1, failed: 0 })
+    expect(before.map((table) => table.length)).toEqual([2, 2, 1])
+    expect(stored()).toEqual(before)
   })
 
   test("a unit that cannot be derived fails alone: the rest is rebuilt, and the result and the log count it by its error's name", async () => {

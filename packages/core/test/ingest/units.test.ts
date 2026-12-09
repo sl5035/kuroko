@@ -1,6 +1,15 @@
 import { describe, expect, test } from "vitest"
-import type { PayloadOf, Visibility } from "../../src/connectors/contract"
-import { buildUnit, isMessageUnitKey, parentLabel, parseUnitKey, unitKeyOf, type Member, type UnitObject } from "../../src/ingest/units"
+import { EVENT_KINDS, type PayloadOf, type Visibility } from "../../src/connectors/contract"
+import {
+  buildUnit,
+  hasUnit,
+  isMessageUnitKey,
+  parentLabel,
+  parseUnitKey,
+  unitKeyOf,
+  type Member,
+  type UnitObject
+} from "../../src/ingest/units"
 import { KurokoError } from "../../src/platform/errors"
 import { at, SECOND } from "./support"
 
@@ -144,6 +153,42 @@ describe("unitKeyOf", () => {
       "a live transcript_segment has no sequence number"
     )
     expect(() => unitKeyOf(placed({ kind: "calendar_event", objectId: "e1" }))).toThrow(KurokoError)
+  })
+
+  test("refuses a person, which belongs to no unit: a caller that can meet any kind asks hasUnit first", () => {
+    const person = placed({ kind: "person", objectId: "linear:user:u-maya", createdAt: at(0) })
+
+    expect(() => unitKeyOf(person)).toThrow(KurokoError)
+    expect(() => unitKeyOf(person)).toThrow("an object of kind person belongs to no unit")
+  })
+})
+
+describe("hasUnit", () => {
+  test("is true for the six kinds that are cut into chunks, each of which unitKeyOf has a key for, and false for a person", () => {
+    const keyOf = (kind: string) => unitKeyOf(placed({ kind, objectId: "o1", containerId: "C-launch", createdAt: at(0), seq: 3 }))
+
+    expect(EVENT_KINDS.map((kind) => [kind, hasUnit(kind)])).toEqual([
+      ["message", true],
+      ["issue", true],
+      ["pull_request", true],
+      ["comment", true],
+      ["document", true],
+      ["transcript_segment", true],
+      ["person", false]
+    ])
+    expect(EVENT_KINDS.filter(hasUnit).map(keyOf)).toEqual([
+      `window:C-launch:${at(0)}`,
+      "object:o1",
+      "object:o1",
+      "object:o1",
+      "doc:o1",
+      "meeting:C-launch:0"
+    ])
+  })
+
+  // Only a person is known to have no unit. An object of an unknown kind is not passed over in silence: unitKeyOf refuses it.
+  test("is true for a kind it does not know, so that an object of that kind still reaches unitKeyOf", () => {
+    expect(hasUnit("calendar_event")).toBe(true)
   })
 })
 
@@ -356,6 +401,36 @@ describe("buildUnit for issues, pull requests and comments", () => {
     })
   })
 
+  test("an issue that carries the source's ids and categories reads as one that does not: none of them reaches its text", () => {
+    const status = { field: "status", from: "Todo", to: "In Progress", at: "2026-10-11T08:00:00.000Z", actorRef: null }
+    const owner = { field: "assignee", from: "Maya Okafor", to: "Theo Brandt", at: "2026-10-10T16:30:00.000Z", actorRef: null }
+    const fields = { status: "In Progress", assignee: "Theo Brandt" }
+    const plain = tracked("issue", "issue-1", { fields, changes: [status, owner] })
+    const withIds = tracked("issue", "issue-1", {
+      fields,
+      refs: { assignee: ["linear:user:u-theo"], status: "state-started" },
+      statusCategory: "started",
+      changes: [
+        { ...status, fromRef: "state-todo", toRef: "state-started", fromCategory: "todo", toCategory: "started" },
+        { ...owner, fromRef: "linear:user:u-maya", toRef: "linear:user:u-theo" }
+      ]
+    })
+
+    const unit = buildUnit({ key: "object:issue-1", source: "linear", members: [withIds] })
+
+    expect(unit).toEqual(buildUnit({ key: "object:issue-1", source: "linear", members: [plain] }))
+    expect(unit?.parts.map((part) => part.text)).toEqual([
+      [
+        "Rotate the signing keys",
+        "The keys expire at the end of the quarter.",
+        "Status: In Progress · Assignee: Theo Brandt",
+        "History:",
+        "2026-10-10: assignee Maya Okafor → Theo Brandt",
+        "2026-10-11: status Todo → In Progress"
+      ].join("\n")
+    ])
+  })
+
   test("a comment is a unit of its own, titled by the key and title of what it was made on", () => {
     const unit = buildUnit({
       key: "object:c1",
@@ -406,6 +481,29 @@ describe("buildUnit for documents and meetings", () => {
       ts: at(0),
       parts: [{ objectId: "doc-1", eventSeq: 3, text: "# Goals\n\nWe launch in two steps." }]
     })
+  })
+
+  test("a document that has fields shows them on one line after its text, and nothing of what it carries beside them", () => {
+    const project = written("project:p1", {
+      text: "We launch in two steps.",
+      fields: { status: "In Progress", lead: "Maya Okafor", targetDate: "2026-11-14" },
+      refs: { status: "state-started" },
+      statusCategory: "started"
+    })
+
+    expect(buildUnit({ key: "doc:project:p1", source: "linear", members: [project] })?.parts.map((part) => part.text)).toEqual([
+      "We launch in two steps.\nStatus: In Progress · Lead: Maya Okafor · Target date: 2026-11-14"
+    ])
+  })
+
+  test("a document with no fields reads as its text alone, to the letter, and one with fields and no text as their line alone", () => {
+    const textOf = (payload: Partial<PayloadOf<"document">>) =>
+      buildUnit({ key: "doc:doc-1", source: "gdrive", members: [written("doc-1", payload)] })?.parts.map((part) => part.text)
+
+    expect(textOf({ text: "\n# Goals\n\nWe launch in two steps.\n" })).toEqual(["\n# Goals\n\nWe launch in two steps.\n"])
+    expect(textOf({ text: "\n# Goals\n\nWe launch in two steps.\n", fields: {} })).toEqual(["\n# Goals\n\nWe launch in two steps.\n"])
+    expect(textOf({ text: "" })).toEqual([""])
+    expect(textOf({ text: "", fields: { status: "Planned", lead: null } })).toEqual(["Status: Planned · Lead: none"])
   })
 
   test("a meeting window holds its lines by number, each with its speaker and how far into the meeting it began", () => {

@@ -25,6 +25,30 @@ export interface RateLimitState {
   retryAt: number | null
 }
 
+/** One budget a source counts requests against, and the response headers that tell of it. */
+export interface RateBudget {
+  /** The name the budget's state is asked for by; null when each response names it itself, in the profile's `resourceHeader`. */
+  resource: string | null
+  /** The header that says how much of the budget is left. */
+  remainingHeader: string
+  /** The header that says when the budget is whole again; null when the source sends none. */
+  resetHeader: string | null
+}
+
+/** How one source's responses tell of its rate limit: plain data, declared beside the source's connector and read by the HTTP seam. */
+export interface RateProfile {
+  budgets: readonly RateBudget[]
+  /** The header in which a response names the budget it counted against; null for a source whose budgets have fixed names. */
+  resourceHeader: string | null
+  /** The unit of every reset header: seconds or milliseconds since 1970. */
+  resetUnit: "seconds" | "milliseconds"
+  /**
+   * Whether a 403 or a 429 that leaves nothing of a budget means "limited until that budget's reset". False for a
+   * budget that refills all the time: its reset is stored, and never waited for.
+   */
+  limitedUntilReset: boolean
+}
+
 /** The only way the core makes an HTTP request. */
 export interface Http {
   /** A standard fetch that refuses hosts off the allow-list and logs host, status and duration, never content. */

@@ -6,6 +6,7 @@ import { SQL as MODELS_AND_ANSWERS } from "./0004_models_and_answers"
 import { SQL as ANSWER_OBJECTS } from "./0005_answer_objects"
 import { SQL as ERASED_HASHES } from "./0006_erased_hashes"
 import { SQL as STT_USAGE } from "./0007_stt_usage"
+import { SQL as OBJECT_STREAM } from "./0008_object_stream"
 
 /** Every schema change, oldest first. The SQL is imported as text so the core bundles into one file. */
 export const MIGRATIONS: readonly Migration[] = [
@@ -15,5 +16,6 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 4, name: "models_and_answers", sql: MODELS_AND_ANSWERS },
   { version: 5, name: "answer_objects", sql: ANSWER_OBJECTS },
   { version: 6, name: "erased_hashes", sql: ERASED_HASHES },
-  { version: 7, name: "stt_usage", sql: STT_USAGE }
+  { version: 7, name: "stt_usage", sql: STT_USAGE },
+  { version: 8, name: "object_stream", sql: OBJECT_STREAM }
 ]
