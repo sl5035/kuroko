@@ -647,6 +647,42 @@ describe("a core's answers", () => {
 
     expect([before, asked, ended, holding, answers.answering()]).toEqual([false, true, false, true, false])
   })
+
+  test("say that one is being worked out while its deeper search runs, and that none is once it has ended", async () => {
+    const { answers, llm, peer } = await answering(["openai"], { followUp: true })
+    llm.reply(["NEEDS_DEEP\n"])
+    llm.reply([{ pauseMs: 60_000 }])
+
+    const answerId = answers.ask({ question: QUESTION, trigger: "typed" })
+    // Told of three times before its deeper search's first turn: its two stages, then that it follows up.
+    const told = [await peer.nextJson(), await peer.nextJson(), await peer.nextJson()] as Told[]
+    while (llm.requests.length < 2) await eventLoopTurn()
+    const searching = answers.answering()
+    answers.cancel(answerId)
+
+    expect(told.map(({ params }) => params.state)).toEqual(["retrieving", "generating", "following_up"])
+    // The first search's call offered no tools, the deeper search's turn did: that turn is what the reply holds up.
+    expect(llm.requests.map(({ tools }) => tools !== undefined)).toEqual([false, true])
+    expect([searching, answers.answering()]).toEqual([true, false])
+  })
+
+  test("say that one is being worked out while an answer prepared before anyone asked is, though it is not shown, and that none is once it has ended", async () => {
+    const { bench, answers, llm, published } = await answering()
+    const meetingId = "meeting-1"
+    insertMeeting(bench.db, { id: meetingId, title: "Billing sync", startedAt: ASKED_AT, keep: true })
+    llm.reply((request) => [...ownerReply(request).slice(0, 1), { pauseMs: 60_000 }])
+
+    const observed = new Observed()
+    const answerId = answers.prepare(QUESTION, meetingId, observed.sink)
+    while (!observed.events.some((event) => event.type === "line")) await eventLoopTurn()
+    const holding = answers.answering()
+    const hidden = isAnswerHidden(bench.db, answerId)
+    answers.eraseUnshown(meetingId)
+
+    expect([holding, hidden, answers.answering()]).toEqual([true, true, false])
+    expect(observed.events.at(-1)).toMatchObject({ type: "end", answerId, outcome: "cancelled" })
+    expect(published).toEqual([])
+  })
 })
 
 describe("answer.feedback", () => {
