@@ -293,12 +293,15 @@ function citedExcerpts(lines: readonly ReplyLine[], pack: EvidencePack | null): 
 }
 
 /**
- * Every object the excerpts the model was sent were cut from, cited or not. A line's names and numbers are held to the
- * excerpts it cites, and its other words to none: the model can have copied them from any excerpt it read.
+ * Every object the excerpts the model was sent hold words of, cited or not: those each was cut from, and the one its title was taken
+ * from. A line's names and numbers are held to the excerpts it cites, and its other words to none: the model can copy from any it read.
  */
 function sentObjects(pack: EvidencePack | null): ObjectRef[] {
   const chunks = pack?.excerpts.map((excerpt) => excerpt.chunk) ?? []
-  return chunks.flatMap(({ accountId, source, spans }) => spans.map(({ objectId }) => ({ accountId, source, objectId })))
+  return chunks.flatMap(({ accountId, source, spans, titleObjectId }) => {
+    const objectIds = spans.map((span) => span.objectId).concat(titleObjectId ?? [])
+    return objectIds.map((objectId) => ({ accountId, source, objectId }))
+  })
 }
 
 /** The lines of an answer as they were shown, read back from the text it is stored as. A side of a conflict comes back as a bullet. */

@@ -394,10 +394,11 @@ describe("searchKeyword", () => {
     test("does not bring back an object that a filter leaves out, or one that was deleted", async () => {
       const bench = await benchWith([TICKET, LOUD])
 
+      expect(found(bench, "rollout ENG-142")).toEqual(["ENG-142 Rotate the signing keys", "Rollout at 7"])
       expect(found(bench, "rollout ENG-142", { sources: ["gdrive"] })).toEqual(["Rollout at 7"])
       append(bench, [removal("tombstone", TICKET, at(5))])
-      // Until its chunk is cut away the deleted object is still found by its words, but its key no longer puts it first.
-      expect(found(bench, "rollout ENG-142")).toEqual(["Rollout at 7", "ENG-142 Rotate the signing keys"])
+      // Its chunk went as the deletion was stored: neither its key nor its words find it, before its unit is cut again as after.
+      expect(found(bench, "rollout ENG-142")).toEqual(["Rollout at 7"])
       await deriveQueued(bench)
       expect(found(bench, "rollout ENG-142")).toEqual(["Rollout at 7"])
     })

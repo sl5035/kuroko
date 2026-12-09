@@ -74,6 +74,7 @@ export { backupDatabase, pruneBackups, type BackupOptions, type PruneOptions } f
 export {
   chunkedUnits,
   deleteChunksFrom,
+  deleteChunksNaming,
   meetingChunkRowids,
   readChunk,
   unitChunkHashes,
@@ -120,7 +121,6 @@ export {
   dueJobs,
   dueJobsOfKinds,
   finishJob,
-  hasOwedJob,
   insertJob,
   leaseJob,
   nextRunAt,
@@ -178,7 +178,6 @@ export {
   type SttUsageRow
 } from "./sttUsage"
 export {
-  BARE_COMMENT_TITLE,
   correctVectorTimes,
   countVectors,
   dueEmbeddings,

@@ -5,6 +5,7 @@ import {
   failRunningAnswers,
   finishAnswer,
   insertAnswer,
+  newestVersion,
   readAnswer,
   recordReads,
   saveAnswerVerdict,
@@ -17,7 +18,9 @@ import {
   type StoredAnswer
 } from "../../src/store/index"
 import { disconnectAccount } from "../../src/ingest/disconnect"
-import { ACCOUNT, append, at, message, openBench, removal } from "../ingest/support"
+import { FakeClock } from "../../src/testing/index"
+import { ACCOUNT, afterMs, append, at, connect, HOUR, issue, message, openBench, OTHER_ACCOUNT, removal, START } from "../ingest/support"
+import { planOf } from "./support"
 
 const ASKED: NewAnswer = {
   id: "answer-1",
@@ -212,6 +215,9 @@ describe("the objects an answer's excerpts were cut from", () => {
   const ROOT = { accountId: ACCOUNT, source: "slack", objectId: "m-root" }
   const REPLY = { accountId: ACCOUNT, source: "slack", objectId: "m-reply" }
   const ISSUE = { accountId: ACCOUNT, source: "linear", objectId: "issue-101" }
+  const REPLY_DELETED = removal("tombstone", message("m-reply"), at(5))
+  // The reply under the id it had, in a version newer than its deletion.
+  const REPLY_ANEW = message("m-reply", { parentId: "m-root", text: "The rollout starts on Tuesday." }, { occurredAt: at(6) })
 
   /** A store with three answers that have ended: the first cut from a thread's two messages, the second from an issue, the third from nothing. */
   function threeAnswers() {
@@ -289,6 +295,96 @@ describe("the objects an answer's excerpts were cut from", () => {
 
     expect(readAnswer(bench.db, "answer-1")).toMatchObject({ state: "cited", text: null })
     expect(objectsOf(bench.db)).toEqual([])
+  })
+
+  test.each([
+    ["deleted and written anew under its id", [REPLY_DELETED, REPLY_ANEW]],
+    ["written anew and its deletion stored behind that version", [REPLY_ANEW, REPLY_DELETED]]
+  ])(
+    "keep an answer from storing what it said when, since it was asked, one was %s: it is live again as the answer ends",
+    (_how, since) => {
+      const bench = openBench()
+      append(bench, [message("m-root"), message("m-reply", { parentId: "m-root" })])
+      insertAnswer(bench.db, ASKED)
+      bench.clock.advance(1)
+      append(bench, since)
+
+      finishAnswer(bench.db, "answer-1", { ...CITED, objects: [ROOT, REPLY] })
+
+      expect(newestVersion(bench.db, REPLY)).toMatchObject({ op: "upsert", occurredAt: at(6) })
+      expect(readAnswer(bench.db, "answer-1")).toMatchObject({ state: "cited", text: null, citations: [OWNER_CITATION, KICKOFF_CITATION] })
+      expect(objectsOf(bench.db)).toEqual([])
+    }
+  )
+
+  test("keep an answer from storing what it said when the log received a deletion of one in the millisecond the answer was asked, and not when it received it 1 ms before: when the source dates the deletion does not count", () => {
+    // An hour on: the source dates the deletion long before either question, and the log receives it as the first is asked.
+    const bench = openBench(new FakeClock(START + HOUR))
+    append(bench, [message("m-root"), message("m-reply", { parentId: "m-root" })])
+    append(bench, [REPLY_DELETED, REPLY_ANEW])
+    insertAnswer(bench.db, { ...ASKED, id: "asked-in-that-millisecond", askedAt: afterMs(HOUR) })
+    insertAnswer(bench.db, { ...ASKED, id: "asked-1-ms-later", askedAt: afterMs(HOUR + 1) })
+
+    for (const id of ["asked-in-that-millisecond", "asked-1-ms-later"]) finishAnswer(bench.db, id, { ...CITED, objects: [ROOT, REPLY] })
+
+    expect(readAnswer(bench.db, "asked-in-that-millisecond")?.text).toBeNull()
+    expect(readAnswer(bench.db, "asked-1-ms-later")?.text).toBe(CITED.text)
+  })
+
+  test.each([
+    ["only changed", REPLY_ANEW],
+    ["only went out of sight", removal("absent", message("m-reply"), at(5))]
+  ])("leave an answer what it said when one %s since the answer was asked", (_how, since) => {
+    const bench = openBench()
+    append(bench, [message("m-root"), message("m-reply", { parentId: "m-root" })])
+    insertAnswer(bench.db, ASKED)
+    bench.clock.advance(1)
+    append(bench, [since])
+
+    finishAnswer(bench.db, "answer-1", { ...CITED, objects: [ROOT, REPLY] })
+
+    expect(readAnswer(bench.db, "answer-1")?.text).toBe(CITED.text)
+    expect(objectsOf(bench.db)).toEqual([
+      { answerId: "answer-1", ...REPLY },
+      { answerId: "answer-1", ...ROOT }
+    ])
+  })
+
+  test.each([
+    ["an object its model was not sent", message("m-other"), ACCOUNT],
+    ["an object of the same id under another source", issue("m-reply"), ACCOUNT],
+    ["an object of the same id under another account", message("m-reply"), OTHER_ACCOUNT]
+  ])("leave an answer what it said when what was deleted since it was asked is %s", (_what, other, accountId) => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [message("m-reply")])
+    append(bench, [other], { accountId })
+    insertAnswer(bench.db, ASKED)
+    bench.clock.advance(1)
+    append(bench, [removal("tombstone", other, at(5))], { accountId })
+
+    finishAnswer(bench.db, "answer-1", { ...CITED, objects: [REPLY] })
+
+    expect(readAnswer(bench.db, "answer-1")?.text).toBe(CITED.text)
+    expect(objectsOf(bench.db)).toEqual([{ answerId: "answer-1", ...REPLY }])
+  })
+
+  test("are looked for among the log's deletions by the account, the source and the object: no version of another object is read", () => {
+    const bench = openBench()
+    append(bench, [message("m-reply")])
+    insertAnswer(bench.db, ASKED)
+
+    const plan = planOf(bench.db, (noting) => finishAnswer(noting, "answer-1", { ...CITED, objects: [REPLY] }))
+    const ofTheLog = plan.split(" || ").filter((steps) => steps.includes("source_event"))
+
+    // One statement reads the log: it walks the versions of the object alone, and reads once when its answer was asked.
+    expect(ofTheLog.map((steps) => steps.split(" | "))).toEqual([
+      [
+        "SEARCH source_event USING INDEX source_event_object (account_id=? AND source=? AND object_id=?)",
+        "SCALAR SUBQUERY 1",
+        "SEARCH answer USING INDEX sqlite_autoindex_answer_1 (id=?)"
+      ]
+    ])
   })
 })
 

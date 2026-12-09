@@ -12,7 +12,7 @@ import { isoTime } from "./ingest/encoding"
 import { onSchedule, queueDailyCheck, queueReads } from "./ingest/schedule"
 import { createSourceHosts } from "./ingest/sourceHosts"
 import { createAccountStops, syncHandlers } from "./ingest/syncJob"
-import { TRUNCATE_LOG_JOB, truncationHandlers } from "./ingest/truncate"
+import { TRUNCATE_LOG_JOB, truncateLogSoon, truncationHandlers } from "./ingest/truncate"
 import { STT_PROVIDERS } from "./live/stt/index"
 import { createAnthropicProvider } from "./models/anthropic"
 import { withCassette, type Cassette } from "./models/cassette"
@@ -356,7 +356,7 @@ async function serve(parts: Parts): Promise<Core> {
         random,
         onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds)
       }),
-      ...truncationHandlers({ db, clock, random }),
+      ...truncationHandlers({ db }),
       ...onSchedule(
         { db, clock, random, leaving, hostsMayHaveChanged: () => sourceHosts.mayHaveChanged() },
         checkHandlers({ ...accounts, db, random, onChanged: tellSourcesChanged })
@@ -388,7 +388,7 @@ async function serve(parts: Parts): Promise<Core> {
   // Every stream that is read is read at a start, and each account's daily check is asked for where none waits.
   queueReads({ db, clock, random })
   for (const account of listAccounts(db)) queueDailyCheck({ db, clock, random }, account.id)
-  settleWhatADeadCoreLeft(db, logger)
+  settleWhatADeadCoreLeft(seams)
   const meetings = prepareMeetings({ platform, db, sttProviders }, meetingLog, (event, params) => rpc.publish(event, params))
   embedding.modelMayHaveChanged()
   const handlers = createHandlers({
@@ -476,13 +476,18 @@ async function serve(parts: Parts): Promise<Core> {
 }
 
 /**
- * Puts right what only a start can tell was left half done: an answer still marked as running has nobody working it out, and
- * while the vector extension was not loaded a chunk that went left its vector behind, and one that took another time the old time.
+ * Puts right what only a start can tell was left half done: an answer still marked as running has nobody working it out, a chunk that
+ * went in a migration or without the vector extension left its vector behind, and one that took another time without it the old time.
  */
-function settleWhatADeadCoreLeft(db: Db, logger: Platform["logger"]): void {
+function settleWhatADeadCoreLeft({ db, clock, random, logger }: Pick<Platform, "clock" | "random" | "logger"> & { db: Db }): void {
   const answers = failRunningAnswers(db, INTERRUPTED)
   if (answers > 0) logger.info("answer", "interrupted", { answers })
-  const vectors = removeOrphanVectors(db)
+  const vectors = db.transaction(() => {
+    const removed = removeOrphanVectors(db)
+    // A vector is made of what its chunk said, and the chunk may have gone with a deletion: the log file is emptied as after any erasure.
+    if (removed > 0) truncateLogSoon({ db, clock, random })
+    return removed
+  })
   if (vectors > 0) logger.info("store", "orphan_vectors_removed", { vectors })
   const times = correctVectorTimes(db)
   if (times > 0) logger.info("store", "vector_times_corrected", { vectors: times })

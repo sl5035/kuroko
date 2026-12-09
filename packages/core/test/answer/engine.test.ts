@@ -4,21 +4,27 @@ import { shownLines, type AnswerEvent } from "../../src/answer/engine"
 import type { Retrieval } from "../../src/index/types"
 import { ProviderError, type LlmImage } from "../../src/models/types"
 import { readAnswer } from "../../src/store/answers"
+import { readChunk } from "../../src/store/chunks"
+import { newestVersion } from "../../src/store/events"
 import { appendMeetingLine, type MeetingChannel } from "../../src/store/meetings"
 import { writeSetting } from "../../src/store/settings"
-import { append, at, deriveQueued, issue, removal, type Bench } from "../ingest/support"
+import { FakeClock } from "../../src/testing/index"
+import { ACCOUNT, append, at, comment, deriveQueued, issue, message, openBench, removal, type Bench } from "../ingest/support"
 import { eventLoopTurn } from "../server/support"
 import {
   ALL_LEGS_OK,
   chunkTitled,
+  DESIGN_DOCUMENT,
   DESIGN_TITLE,
   ended,
   engineOver,
   KICKOFF_MESSAGE,
   KICKOFF_TITLE,
+  NOW,
   OWNER_TITLE,
   pause,
   QUESTION,
+  retrieverOf,
   said,
   ScriptedRunner,
   seededBench,
@@ -269,6 +275,21 @@ describe("ask", () => {
 })
 
 describe("the objects an answer was cut from", () => {
+  const KICKOFF = { accountId: ACCOUNT, source: "slack", objectId: "m-kickoff" }
+  // Dated a minute before the questions here are asked: what counts is when the log receives it.
+  const KICKOFF_DELETED = removal("tombstone", KICKOFF_MESSAGE, "2026-12-04T14:59:00.000Z")
+  // The message under the id it had, in a version newer than its deletion that says something else.
+  const KICKOFF_ANEW = message(
+    "m-kickoff",
+    {
+      authorName: "Jonas Reiter",
+      containerId: "C-billing",
+      containerName: "billing-migration",
+      text: "The billing migration is kicked off."
+    },
+    { occurredAt: "2026-12-04T14:59:30.000Z" }
+  )
+
   function objectsOf(bench: Bench): unknown[] {
     return bench.db.all("SELECT source, object_id AS objectId FROM answer_object ORDER BY source")
   }
@@ -302,6 +323,27 @@ describe("the objects an answer was cut from", () => {
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
   })
 
+  // A stretch of a channel is titled after the channel alone: nothing but the excerpt's spans names the message that is deleted.
+  test("are each of the three messages one excerpt was cut from, and take what the answer said with them when the one in the middle is deleted", async () => {
+    const bench = await seededBench()
+    const inTheChannel = { containerId: "C-billing", containerName: "billing-migration" }
+    const middle = message("m-budget", { ...inTheChannel, text: "The budget is signed off.", createdAt: at(1) })
+    append(bench, [middle, message("m-thanks", { ...inTheChannel, text: "Thanks, noted.", createdAt: at(2) })])
+    await deriveQueued(bench)
+    const excerpt = readChunk(bench.db, chunkTitled(bench.db, KICKOFF_TITLE))
+    const { engine, runner, told } = engineOver(bench, [KICKOFF_TITLE])
+    runner.reply(said("The budget is signed off [E1]\n"), ended())
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await told.end(id)
+    const stored = { text: readAnswer(bench.db, id)?.text, named: namedObjects(bench) }
+
+    append(bench, [removal("tombstone", middle, "2026-12-04T15:01:00.000Z")])
+
+    expect(excerpt).toMatchObject({ spans: [{ objectId: "m-kickoff" }, { objectId: "m-budget" }, { objectId: "m-thanks" }] })
+    expect(stored).toEqual({ text: "The budget is signed off [E1]", named: ["m-budget", "m-kickoff", "m-thanks"] })
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+  })
+
   test("keep the answer from storing what it said when one that no line cites is deleted after a line of it was shown", async () => {
     const bench = await seededBench()
     const { engine, runner, told } = engineOver(bench, ALL_TITLES)
@@ -328,14 +370,278 @@ describe("the objects an answer was cut from", () => {
 
     const id = engine.ask({ question: QUESTION, trigger: "typed" })
     await afterTheHeadline.reached
+    // Read while the chunks are there: the message's goes with its deletion.
+    const cited = citations(bench).stored
     append(bench, [removal("tombstone", KICKOFF_MESSAGE, "2026-12-04T14:59:00.000Z")])
     afterTheHeadline.resume()
     const end = await told.end(id)
 
     expect(end).toMatchObject({ outcome: "cited", reason: null })
     expect(told.of(id)).toContainEqual(HEADLINE_TOLD)
-    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null, citations: citations(bench).stored })
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null, citations: cited })
     expect(objectsOf(bench)).toEqual([])
+  })
+
+  test.each([
+    ["deleted and written anew under its id", [KICKOFF_DELETED, KICKOFF_ANEW]],
+    ["written anew and its deletion stored behind that version", [KICKOFF_ANEW, KICKOFF_DELETED]]
+  ])(
+    "keep the answer from storing what it said when one is %s after a line of it was shown: it is live again as the answer ends",
+    async (_how, since) => {
+      const bench = await seededBench()
+      const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+      const afterTheHeadline = pause()
+      runner.reply(said(`${HEADLINE}\n`, 400), afterTheHeadline.step, ended())
+
+      const id = engine.ask({ question: QUESTION, trigger: "typed" })
+      await afterTheHeadline.reached
+      append(bench, since)
+      afterTheHeadline.resume()
+      const end = await told.end(id)
+
+      expect(end).toMatchObject({ outcome: "cited", reason: null })
+      expect(told.of(id)).toContainEqual(HEADLINE_TOLD)
+      expect(newestVersion(bench.db, KICKOFF)).toMatchObject({ op: "upsert" })
+      expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+      expect(objectsOf(bench)).toEqual([])
+    }
+  )
+
+  // A deletion takes the chunk cut from a newer version too, and the cut it asks for writes that chunk again as it was: a line
+  // of the reply is held back while the chunk is gone, and passes once it is stored as the model was sent it.
+  test.each([
+    ["shows no further line while the chunk is gone", false, 1],
+    ["shows its next line once the chunk is cut again as it was", true, 2]
+  ])(
+    "keep the answer from storing what it said when a deletion of one is stored behind its newest version after a line of it was shown: it %s",
+    async (_what, cutAgain, lines) => {
+      const bench = await seededBench()
+      const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+      const afterTheHeadline = pause()
+      runner.reply(said(`${HEADLINE}\n`, 400), afterTheHeadline.step, said(`${BULLET}\n`), ended())
+      const chunksOfIt = (): number => bench.db.all("SELECT 1 FROM chunk WHERE title = ?", KICKOFF_TITLE).length
+
+      const id = engine.ask({ question: QUESTION, trigger: "typed" })
+      await afterTheHeadline.reached
+      // The message's one version is of 09:00 that day: this deletion lies a minute behind it, and erases no version.
+      append(bench, [removal("tombstone", KICKOFF_MESSAGE, at(-1))])
+      const atOnce = chunksOfIt()
+      if (cutAgain) await deriveQueued(bench)
+      const asTheReplyGoesOn = chunksOfIt()
+      afterTheHeadline.resume()
+      const end = await told.end(id)
+
+      expect({ atOnce, asTheReplyGoesOn }).toEqual({ atOnce: 0, asTheReplyGoesOn: cutAgain ? 1 : 0 })
+      expect(end).toMatchObject({ outcome: "cited", reason: null })
+      expect(told.kinds(id).filter((kind) => kind === "line")).toHaveLength(lines)
+      expect(newestVersion(bench.db, KICKOFF)).toMatchObject({ op: "upsert" })
+      expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+      expect(objectsOf(bench)).toEqual([])
+    }
+  )
+
+  test("keep an answer from storing what it said when the log received a deletion of one in the millisecond the answer was asked, and not when it received it 1 ms before", async () => {
+    const bench = await seededBench()
+    // Written anew and cut again before either question: neither answer is sent a word of the deleted version.
+    append(bench, [KICKOFF_DELETED, KICKOFF_ANEW])
+    await deriveQueued(bench)
+    const { engine, runner, told } = engineOver(bench, [KICKOFF_TITLE])
+    const line = "The billing migration is kicked off [E1]"
+    runner.reply(said(`${line}\n`), ended())
+    runner.reply(said(`${line}\n`), ended())
+
+    const inThatMillisecond = engine.ask({ question: QUESTION, trigger: "typed" })
+    await told.end(inThatMillisecond)
+    bench.clock.advance(1)
+    const aMillisecondLater = engine.ask({ question: QUESTION, trigger: "typed" })
+    await told.end(aMillisecondLater)
+
+    expect([inThatMillisecond, aMillisecondLater].map((id) => told.kinds(id).includes("line"))).toEqual([true, true])
+    expect([inThatMillisecond, aMillisecondLater].map((id) => readAnswer(bench.db, id)?.text)).toEqual([null, line])
+  })
+
+  test.each([
+    ["one only changes", KICKOFF_ANEW],
+    ["an object its model was not sent is deleted", removal("tombstone", DESIGN_DOCUMENT, "2026-12-04T14:59:00.000Z")]
+  ])("leave the answer what it said when %s after a line of it was shown", async (_what, since) => {
+    const bench = await seededBench()
+    const { engine, runner, told } = engineOver(bench, [OWNER_TITLE, KICKOFF_TITLE])
+    const afterTheHeadline = pause()
+    runner.reply(said(`${HEADLINE}\n`, 400), afterTheHeadline.step, ended())
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await afterTheHeadline.reached
+    append(bench, [since])
+    afterTheHeadline.resume()
+    await told.end(id)
+
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: HEADLINE })
+    expect(objectsOf(bench)).toEqual([
+      { source: "linear", objectId: "issue-101" },
+      { source: "slack", objectId: "m-kickoff" }
+    ])
+  })
+})
+
+/** The ids of the objects the stored answers name, in order. */
+function namedObjects(bench: Bench): string[] {
+  return bench.db.all<{ objectId: string }>("SELECT object_id AS objectId FROM answer_object ORDER BY object_id").map((row) => row.objectId)
+}
+
+describe("an answer written from a comment, whose excerpt is titled after the item the comment was made on", () => {
+  const QUORUM = issue("issue-7", { key: "OPS-7", title: "Zebrafinch quorum", text: "The zebrafinch quorum meets in the vault on Friday." })
+  const NOTE = comment("comment-1", { parentId: "issue-7", text: "The staging keys are done." })
+  const NOTE_TITLE = "Comment on OPS-7 Zebrafinch quorum"
+  // What the comment says, under the key and title of the item: those are words of the excerpt's title alone.
+  const LINE = "The staging keys are done, says the comment on OPS-7 Zebrafinch quorum [E1]"
+  const AFTER_THE_ANSWER = "2026-12-04T15:01:00.000Z"
+  // Dated a minute before the question, as a source dates what it tells of late.
+  const QUORUM_DELETED = removal("tombstone", QUORUM, "2026-12-04T14:59:00.000Z")
+  const QUORUM_ANEW = issue("issue-7", { key: "OPS-7", title: "Wombat quorum" }, { occurredAt: "2026-12-04T14:59:30.000Z" })
+
+  /** A bench at the moment the question is asked that holds the item and the comment, each cut. */
+  async function commented(): Promise<Bench> {
+    const bench = openBench(new FakeClock(NOW))
+    append(bench, [QUORUM, NOTE])
+    await deriveQueued(bench)
+    return bench
+  }
+
+  /** Asks a question that is answered with the line from the comment's excerpt, and returns the answer's id once it has ended. */
+  async function answered(bench: Bench): Promise<string> {
+    const { engine, runner, told } = engineOver(bench, [NOTE_TITLE])
+    runner.reply(said(`${LINE}\n`), ended())
+    const id = engine.ask({ question: "Are the staging keys done?", trigger: "typed" })
+    await told.end(id)
+    return id
+  }
+
+  test("names the item beside the comment", async () => {
+    const bench = await commented()
+
+    const id = await answered(bench)
+
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: LINE, citations: [{ n: 1, objectId: "comment-1" }] })
+    expect(namedObjects(bench)).toEqual(["comment-1", "issue-7"])
+  })
+
+  test("loses what it said when the item is deleted, and is named by the batch that brought the deletion", async () => {
+    const bench = await commented()
+    const id = await answered(bench)
+    const before = readAnswer(bench.db, id)?.text
+
+    const deleted = append(bench, [removal("tombstone", QUORUM, AFTER_THE_ANSWER)])
+
+    expect(before).toBe(LINE)
+    expect(deleted.erasedAnswers).toEqual([id])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+  })
+
+  // A line's plain words are held to no excerpt: these are the comment's and its title's, and the line cites another excerpt.
+  test("names the item and goes with it also where the comment's is the second of three excerpts its model was sent, and no line cites it", async () => {
+    const bench = await commented()
+    append(bench, [
+      issue("issue-8", { key: "OPS-8", title: "Order the badge printer", text: "The printer is on order." }),
+      issue("issue-9", { key: "OPS-9", title: "Book the vault", text: "The vault is booked." })
+    ])
+    await deriveQueued(bench)
+    const { engine, runner, told } = engineOver(bench, ["OPS-8 Order the badge printer", NOTE_TITLE, "OPS-9 Book the vault"])
+    const line = "The printer is on order, and the staging keys of the zebrafinch quorum are done [E1]"
+    runner.reply(said(`${line}\n`), ended())
+    const id = engine.ask({ question: "Is the printer ordered?", trigger: "typed" })
+    await told.end(id)
+    const stored = { answer: readAnswer(bench.db, id), named: namedObjects(bench) }
+
+    const deleted = append(bench, [removal("tombstone", QUORUM, AFTER_THE_ANSWER)])
+
+    expect(stored.answer).toMatchObject({ state: "cited", text: line, citations: [{ n: 1, objectId: "issue-8" }] })
+    expect(stored.named).toEqual(["comment-1", "issue-7", "issue-8", "issue-9"])
+    expect(deleted.erasedAnswers).toEqual([id])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+  })
+
+  test("keeps what it said when the item only changes", async () => {
+    const bench = await commented()
+    const id = await answered(bench)
+
+    const changed = append(bench, [issue("issue-7", { key: "OPS-7", title: "Wombat quorum" }, { occurredAt: AFTER_THE_ANSWER })])
+
+    expect(changed.erasedAnswers).toEqual([])
+    expect(readAnswer(bench.db, id)?.text).toBe(LINE)
+  })
+
+  test("loses what it said when the comment itself is deleted, as it did before it named the item", async () => {
+    const bench = await commented()
+    const id = await answered(bench)
+
+    const deleted = append(bench, [removal("tombstone", NOTE, AFTER_THE_ANSWER)])
+
+    expect(deleted.erasedAnswers).toEqual([id])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+  })
+
+  test.each([
+    ["deleted", [QUORUM_DELETED]],
+    ["deleted and written anew under its id", [QUORUM_DELETED, QUORUM_ANEW]],
+    ["written anew and its deletion stored behind that version", [QUORUM_ANEW, QUORUM_DELETED]]
+  ])("stores nothing of what it said when the item is %s after a line of it was shown", async (_how, since) => {
+    const bench = await commented()
+    const { engine, runner, told } = engineOver(bench, [NOTE_TITLE])
+    const afterTheLine = pause()
+    runner.reply(said(`${LINE}\n`, 400), afterTheLine.step, ended())
+
+    const id = engine.ask({ question: "Are the staging keys done?", trigger: "typed" })
+    await afterTheLine.reached
+    append(bench, since)
+    afterTheLine.resume()
+    await told.end(id)
+
+    expect(told.kinds(id)).toContain("line")
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+    expect(namedObjects(bench)).toEqual([])
+  })
+})
+
+describe("an answer written from a later chunk of a thread, whose title holds the first message's words", () => {
+  const OPENING = message("m-opening", { text: "Where does the zebrafinch quorum meet?", createdAt: at(1) })
+  // Two replies too long to share a chunk: the thread's second chunk holds the later one alone.
+  const REPLIES = [1, 2].map((n) =>
+    message(`m-reply-${n}`, { parentId: "m-opening", createdAt: at(1 + n), text: Array.from({ length: 150 }, () => `reply${n}`).join(" ") })
+  )
+  // Nothing of the reply: every word of it is the title's, which the first message wrote.
+  const LINE = "Someone asked where the zebrafinch quorum meets [E1]"
+
+  /** A bench that holds the thread, cut, and an answer that has ended, written from the thread's second chunk, whose id is `chunkId`. */
+  async function answeredFromTheLaterChunk(): Promise<{ bench: Bench; id: string; chunkId: string }> {
+    const bench = openBench(new FakeClock(NOW))
+    append(bench, [OPENING, ...REPLIES])
+    await deriveQueued(bench)
+    const chunkId = bench.db.get<{ id: string }>("SELECT id FROM chunk WHERE unit_key = 'thread:m-opening' AND ordinal = 1")?.id ?? ""
+    const { engine, runner, told } = engineOver(bench, [], { retrieve: retrieverOf(bench, [chunkId]).retrieve })
+    runner.reply(said(`${LINE}\n`), ended())
+    const id = engine.ask({ question: "What was asked about the quorum?", trigger: "typed" })
+    await told.end(id)
+    return { bench, id, chunkId }
+  }
+
+  test("names the first message beside the reply the chunk was cut from", async () => {
+    const { bench, id, chunkId } = await answeredFromTheLaterChunk()
+
+    expect(readChunk(bench.db, chunkId)).toMatchObject({
+      title: "#launch: Where does the zebrafinch quorum meet?",
+      spans: [{ objectId: "m-reply-2" }]
+    })
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: LINE, citations: [{ n: 1, objectId: "m-reply-2" }] })
+    expect(namedObjects(bench)).toEqual(["m-opening", "m-reply-2"])
+  })
+
+  test("loses what it said when the first message is deleted", async () => {
+    const { bench, id } = await answeredFromTheLaterChunk()
+
+    const deleted = append(bench, [removal("tombstone", OPENING, "2026-12-04T15:01:00.000Z")])
+
+    expect(deleted.erasedAnswers).toEqual([id])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
   })
 })
 

@@ -217,7 +217,15 @@ export function takes(db: Db, table: string, column: string, value: SqlValue): b
 
 /** Every row of each of the tables, to compare what a migration found with what it left. */
 export function rowsOf(db: Db, tables: string[]): Record<string, unknown[]> {
-  return Object.fromEntries(tables.map((table) => [table, db.all(`SELECT * FROM ${table} ORDER BY rowid`)]))
+  return Object.fromEntries(tables.map((table) => [table, db.all(`SELECT * FROM ${table} ORDER BY ${rowOrder(db, table)}`)]))
+}
+
+// A table that keeps no row ids is read in the order of its key.
+function rowOrder(db: Db, table: string): string {
+  const keyed = db.get<{ wr: number }>("SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = ?", table)?.wr === 1
+  if (!keyed) return "rowid"
+  const key = db.all<{ name: string }>("SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk", table)
+  return key.map((column) => column.name).join(", ")
 }
 
 /** The names of the database's own tables, without those the full-text index and the engine keep for themselves. */

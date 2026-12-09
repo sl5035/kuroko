@@ -1,4 +1,4 @@
-import type { Client, MethodResult } from "@kuroko/protocol"
+import { type Client, type EventParams, type MethodResult, RpcError } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { AuthFailedError, CursorExpiredError, ForbiddenError, RateLimitedError, UnavailableError } from "../../src/connectors/errors"
@@ -9,9 +9,9 @@ import type { RateProfile } from "../../src/platform/http"
 import { memorySecrets } from "../../src/platform/secrets"
 import { finishAnswer, insertAnswer, listStreams, openDatabase, type Db } from "../../src/store/index"
 import { FakeClock, ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
-import { afterMs, at, comment, HOUR, issue, removal, START } from "../ingest/support"
+import { afterMs, at, comment, HOUR, issue, message, removal, START } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
-import { checkEnded, ownTestCore, SMALL_WORKSPACE } from "../server/support"
+import { checkEnded, eventLoopTurn, excerptTitled, ownTestCore, SMALL_WORKSPACE } from "../server/support"
 
 type Listed = MethodResult<"sources.list">["accounts"][number]
 
@@ -799,8 +799,8 @@ describe("a core that reads its accounts in the background", () => {
     expect(answers()).toEqual(erased)
   })
 
-  // The embedding provider is sent the title and text of chunks, and the cut that takes a deleted item's chunk away is a job
-  // behind the one that sends: an item whose deletion is stored has nothing left to send.
+  // The embedding provider is sent the title and text of chunks, and the job that sends stands behind the read that stores the
+  // deletion: the item's chunk goes as that is stored, so nothing of it is left to send.
   test("an item whose deletion is read while its chunk waits for its vector is not sent to the embedding provider", async () => {
     const doomed = issue("a", { key: "OPS-7", title: "Zebrafinch quorum", text: "The zebrafinch quorum meets in the vault on Friday." })
     const tracker = trackerOf("issues")
@@ -822,7 +822,7 @@ describe("a core that reads its accounts in the background", () => {
     const sent = (): string[] =>
       providers.openai.embedRequests
         .flatMap((request) => (request.purpose === "document" ? request.texts : []))
-        .filter((text) => /zebrafinch/i.test(text))
+        .filter((text) => /zebrafinch|OPS-7/i.test(text))
     const cut = (): unknown[] => db.all("SELECT 1 FROM chunk WHERE text LIKE '%zebrafinch%'")
     const deleted = (): boolean => db.get("SELECT 1 FROM source_event WHERE object_id = 'a' AND op = 'tombstone'") !== undefined
 
@@ -837,13 +837,17 @@ describe("a core that reads its accounts in the background", () => {
       await settled(testCore, 2)
       clock.advance(10)
     }
+    await until(testCore, () => cut().length === 1)
+    const whenCut = { sent: sent(), deleted: deleted() }
     await until(testCore, deleted)
     const whenDeleted = { sent: sent(), cut: cut().length }
     await caughtUp(testCore, db)
 
     expect(embeddedAtFirst).toEqual({ embedded: 1, waiting: 0 })
-    // When the deletion was stored the item had been cut, and nothing of it had been sent yet.
-    expect(whenDeleted).toEqual({ sent: [], cut: 1 })
+    // The item was cut before its deletion was stored, and nothing of it had been sent yet.
+    expect(whenCut).toEqual({ sent: [], deleted: false })
+    // Its chunk went as the deletion was stored, with the item's unit still to be cut again.
+    expect(whenDeleted).toEqual({ sent: [], cut: 0 })
     expect(cut()).toEqual([])
     expect(sent()).toEqual([])
     // What was read beside it is sent as ever: the seed, and the four other items of the run.
@@ -851,7 +855,7 @@ describe("a core that reads its accounts in the background", () => {
     expect((await client.call("health", {})).vectors).toEqual({ embedded: 5, waiting: 0 })
   })
 
-  // A comment's chunk is titled after the item the comment was made on: the item's key and title wait in it for a cut of its own.
+  // A comment's chunk is titled after the item the comment was made on: it names the item, and goes with it.
   test("a comment on an item whose deletion is read while the comment's chunk waits for its vector is sent under no name of the item", async () => {
     const doomed = issue("a", { key: "OPS-7", title: "Zebrafinch quorum", text: "The zebrafinch quorum meets in the vault on Friday." })
     const note = comment("c", { parentId: "a", text: "The staging keys are done." })
@@ -886,12 +890,16 @@ describe("a core that reads its accounts in the background", () => {
       await settled(testCore, 2)
       clock.advance(10)
     }
+    await until(testCore, () => titled().length === 2)
+    const whenCut = { sent: sent().filter((text) => /zebrafinch/i.test(text)), titled: titled(), deleted: deleted() }
     await until(testCore, deleted)
     const whenDeleted = { sent: sent().filter((text) => /zebrafinch/i.test(text)), titled: titled() }
     await caughtUp(testCore, db)
 
-    // When the deletion was stored both chunks had been cut, the comment's under the item's key and title, and neither had been sent.
-    expect(whenDeleted).toEqual({ sent: [], titled: ["Comment on OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum"] })
+    // Both chunks were cut before the deletion was stored, the comment's under the item's key and title, and neither had been sent.
+    expect(whenCut).toEqual({ sent: [], titled: ["Comment on OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum"], deleted: false })
+    // Both went as the deletion was stored, with the comment's unit still to be cut again.
+    expect(whenDeleted).toEqual({ sent: [], titled: [] })
     expect(titled()).toEqual([])
     expect(sent().filter((text) => /zebrafinch|OPS-7/i.test(text))).toEqual([])
     // The comment is sent once it is cut again, with the seed and the four other items of the run.
@@ -1343,7 +1351,7 @@ describe("a core that reads its accounts while a meeting is held", () => {
   })
 
   // By its time alone the emptying would stand behind the sixty cuts, which are older: at 200 ms a job, 12,300 ms after the erasure.
-  test("while a meeting is live the log file is emptied 2,000 ms after an erasure and the rest that is then under way, before sixty cuts that are due", async () => {
+  test("while a meeting is live the log file is emptied 2,000 ms after an erasure and the rest that is then under way, before sixty cuts that are due, and no second time while they run", async () => {
     const tracker = trackerOf("issues")
     tracker.stream("issues").yields([issue("a")])
     const clock = clockAtStart()
@@ -1378,12 +1386,24 @@ describe("a core that reads its accounts while a meeting is held", () => {
     const nearly = standing()
     clock.advance(1)
     await settled(testCore)
+    const taken = standing()
+    // The cuts that are left, one for each rest of 200 ms, and how often the job is found queued again on the way.
+    let queuedAgain = 0
+    for (let rests = 0; standing().cuts > 0; rests++) {
+      if (rests === 100) throw new Error("the cuts the test waits for were not all taken")
+      clock.advance(200)
+      await settled(testCore)
+      if (standing().emptying !== undefined) queuedAgain += 1
+    }
+    const done = { ...standing(), queuedAgain, at: isoTime(clock.now()) }
 
     expect(session.state).toBe("live")
     const notYet = { emptying: { runAt: sinceStart(60_000 + 2_000), attempts: 0 }, cuts: 51 }
     expect([whenStored, atItsTime, nearly]).toEqual([{ ...notYet, cuts: 60 }, notYet, notYet])
-    // Taken at 2,100 ms, and no cut with it. A cut is still owed, so the job asked for itself again, 2,000 ms on.
-    expect(standing()).toEqual({ emptying: { runAt: sinceStart(60_000 + 2_100 + 2_000), attempts: 0 }, cuts: 51 })
+    // Taken at 2,100 ms, and no cut with it: no row of it is left, though fifty-one cuts are still owed.
+    expect(taken).toEqual({ emptying: undefined, cuts: 51 })
+    // It ran once: the cuts go on after its one rest, the last of the sixty 12,300 ms after the erasure, and none asks for it again.
+    expect(done).toEqual({ emptying: undefined, cuts: 0, queuedAgain: 0, at: sinceStart(60_000 + 12_300) })
   })
 
   test("while a meeting is paused the second of two reads follows at once", async () => {
@@ -1411,4 +1431,254 @@ describe("a core that reads its accounts while a meeting is held", () => {
     expect(asked(tracker)).toHaveLength(2)
     expect(clock.now()).toBe(START + HOUR)
   })
+})
+
+describe("a core that reads of a removal while a meeting is live, behind twenty cuts that are due", () => {
+  // How a read says an item is gone, with what is stored for it.
+  const REMOVALS = [
+    ["deleted", "tombstone"],
+    ["absent", "absent"]
+  ] as const
+  const BACKLOG = 20
+  const USED = { inputTokens: 1_000, outputTokens: 50 }
+  const QUESTION = "Is the wombat staging done?"
+  const DOOMED = issue("a", { key: "OPS-7", title: "Zebrafinch quorum", text: "The zebrafinch quorum meets in the vault on Friday." })
+  const NOTE = comment("c", { parentId: "a", text: "Wombat staging is done." })
+  // A thread the tracker holds itself, so that one read brings its first message's removal behind twenty new issues. It is
+  // cut in three chunks: each of the later two holds one long reply, under a title that opens as the first message does.
+  const ROOT = message("m-root", { text: "Zebrafinch quorum meets in the vault.", createdAt: at(1) }, { source: "linear" })
+  const REPLIES = [1, 2, 3].map((reply) => {
+    const text = Array.from({ length: 150 }, () => `reply${reply}`).join(" ")
+    return message(`m-reply-${reply}`, { text, createdAt: at(1 + reply), parentId: "m-root" }, { source: "linear" })
+  })
+
+  /**
+   * A core in a meeting that is live, whose account read `first` from its tracker and cut it. `removalStored` has the next
+   * poll bring twenty new issues and a removal behind them: once it resolves that is stored, and no cut the poll asked for has run.
+   */
+  async function liveMeetingOver(first: SourceEvent[], keys: Record<string, string> = {}, { embeds = false } = {}) {
+    const tracker = trackerOf("issues")
+    tracker.stream("issues").yields(first)
+    const clock = clockAtStart()
+    // Without the vector extension, so that a core that holds a model's key queues no embedding among the cuts: a test that
+    // watches what is embedded asks for it.
+    const testCore = await ownTestCore({
+      devMethods: true,
+      clock,
+      ...(embeds ? {} : { vecExtensionPath: null }),
+      secrets: memorySecrets(keys),
+      connectors: { ...CONNECTORS, fixture: tracker.entry }
+    })
+    const { client } = testCore
+    const ended: EventParams<"answer.done">[] = []
+    client.on("answer.done", (done) => void ended.push(done))
+    await client.subscribe(["sources.changed", "answer.done"])
+    const db = ownConnection(testCore)
+    const accountId = await checkedAccount(testCore)
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    // A thread is cut once it has been quiet for 10,000 ms: the tracker's next poll is then 50,000 ms off.
+    clock.advance(10_000)
+    await caughtUp(testCore, db)
+    const { meetingId } = await client.call("session.start", { source: "transcript" })
+    const cuts = (): number => db.all("SELECT 1 FROM job WHERE kind = 'derive'").length
+    return {
+      testCore,
+      tracker,
+      client,
+      db,
+      clock,
+      /** How many cuts the queue holds. */
+      cuts,
+      async removalStored(op: "tombstone" | "absent", of: SourceEvent): Promise<void> {
+        tracker.stream("issues").yields([...batchesOf(BACKLOG).flat(), removal(op, of, at(30))])
+        clock.advance(50_000)
+        await until(testCore, () => db.get("SELECT 1 FROM source_event WHERE object_id = ? AND op = ?", of.objectId, op) !== undefined)
+      },
+      /** Lets the queue take every cut it holds, each after the 200 ms a live meeting has it rest. */
+      async cutsDone(): Promise<void> {
+        for (let rests = 0; cuts() > 0; rests++) {
+          if (rests === 100) throw new Error("the cuts the test waits for were not all taken")
+          clock.advance(200)
+          await settled(testCore)
+        }
+      },
+      /** Asks in the meeting, and resolves once the answer has ended with how it did: why nothing is recorded, or else its outcome. */
+      async ask(question: string): Promise<string> {
+        const { answerId } = await client.call("answer.ask", { question, meetingId })
+        for (let turns = 0; turns < 500; turns++) {
+          const done = ended.find((answer) => answer.answerId === answerId)
+          if (done !== undefined) return done.reason ?? done.outcome
+          await eventLoopTurn()
+        }
+        throw new Error("the answer did not end")
+      }
+    }
+  }
+
+  /** The title of each chunk a search for the words shows a window. */
+  async function found(client: Client, query: string): Promise<string[]> {
+    return (await client.call("search.query", { query })).hits.map((hit) => hit.title)
+  }
+
+  /** What `search.open` answers for a chunk's id: the chunk's text, or the code of its refusal. */
+  function opened(client: Client, chunkId: string): Promise<string> {
+    return client.call("search.open", { chunkId }).then(
+      ({ text }) => text,
+      (err: unknown) => (err instanceof RpcError ? err.code : Promise.reject(err))
+    )
+  }
+
+  /** The titles of the chunks that hold the doomed item's words, its key or its title, in their title or in their text. */
+  function holding(db: Db): string[] {
+    return db
+      .all<{ title: string }>(
+        `SELECT title FROM chunk WHERE title LIKE '%zebrafinch%' OR text LIKE '%zebrafinch%' OR title LIKE '%OPS-7%' OR text LIKE '%OPS-7%'
+         ORDER BY title`
+      )
+      .map((chunk) => chunk.title)
+  }
+
+  test.each(REMOVALS)(
+    "an item a read stores as %s is shown by neither search.query nor search.open from that moment, and no chunk holds its words, with twenty cuts due before its own",
+    async (_how, op) => {
+      const { client, db, clock, cuts, removalStored, cutsDone } = await liveMeetingOver([DOOMED])
+      const chunkId = (await client.call("search.query", { query: "zebrafinch quorum vault" })).hits[0]?.chunkId ?? ""
+      const before = await opened(client, chunkId)
+
+      await removalStored(op, DOOMED)
+      const atOnce = {
+        found: await found(client, "zebrafinch quorum vault"),
+        opened: await opened(client, chunkId),
+        holding: holding(db),
+        cuts: cuts(),
+        at: clock.now()
+      }
+      await cutsDone()
+
+      expect(before).toContain("The zebrafinch quorum meets in the vault on Friday.")
+      // No time has passed since the poll: the cuts of the twenty new issues and of the item's own unit are all still to be taken.
+      expect(atOnce).toEqual({ found: [], opened: "not_found", holding: [], cuts: BACKLOG + 1, at: START + HOUR + 60_000 })
+      expect(await found(client, "zebrafinch quorum vault")).toEqual([])
+      // What the poll brought beside the removal is cut and found as ever: a search shows ten of the twenty.
+      expect(await found(client, "signing keys")).toHaveLength(10)
+      expect(db.all("SELECT 1 FROM chunk")).toHaveLength(BACKLOG)
+    }
+  )
+
+  test.each(REMOVALS)(
+    "a comment on an item a read stores as %s is found no more under the item's key and title, and is found again under its bare title once it is cut",
+    async (_how, op) => {
+      const { client, db, cuts, removalStored, cutsDone } = await liveMeetingOver([DOOMED, NOTE])
+      const before = await found(client, "wombat staging")
+
+      await removalStored(op, DOOMED)
+      const atOnce = {
+        found: await found(client, "wombat staging"),
+        named: await found(client, "OPS-7"),
+        holding: holding(db),
+        cuts: cuts()
+      }
+      await cutsDone()
+
+      expect(before).toEqual(["Comment on OPS-7 Zebrafinch quorum"])
+      // Two cuts more than the twenty: the item's own unit and the comment's.
+      expect(atOnce).toEqual({ found: [], named: [], holding: [], cuts: BACKLOG + 2 })
+      expect(await found(client, "wombat staging")).toEqual(["Comment"])
+      expect(holding(db)).toEqual([])
+    }
+  )
+
+  test.each(REMOVALS)(
+    "a later chunk of a thread whose first message a read stores as %s is found no more, and is found again under the oldest reply's words once the thread is cut",
+    async (_how, op) => {
+      const { client, db, cuts, removalStored, cutsDone } = await liveMeetingOver([ROOT, ...REPLIES])
+      const before = await found(client, "reply3")
+
+      await removalStored(op, ROOT)
+      const atOnce = { found: await found(client, "reply3"), holding: holding(db), cuts: cuts() }
+      await cutsDone()
+
+      // The chunk holds the third reply alone: only its title says how the thread opened.
+      expect(before).toEqual(["#launch: Zebrafinch quorum meets in the vault."])
+      expect(atOnce).toEqual({ found: [], holding: [], cuts: BACKLOG + 1 })
+      expect(await found(client, "reply3")).toEqual([expect.stringMatching(/^#launch: reply1 reply1 /)])
+      expect(holding(db)).toEqual([])
+    }
+  )
+
+  test.each(REMOVALS)(
+    "a question that a comment answers is not answered from it once a read stores the item it was made on as %s, and no request to the model names the item",
+    async (_how, op) => {
+      const { testCore, client, cuts, removalStored, cutsDone, ask } = await liveMeetingOver([DOOMED, NOTE], {
+        "openai.apiKey": "made-up-openai-key-0123456789"
+      })
+      const llm = testCore.providers.openai
+      llm.replyAlways((request) => [`Wombat staging is done [E${excerptTitled(request, "Comment")}]\n`, { end: USED }])
+      const naming = (): number => llm.requests.filter((request) => /zebrafinch|OPS-7/i.test(JSON.stringify(request))).length
+      const before = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
+
+      await removalStored(op, DOOMED)
+      const inTheStretch = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming(), cuts: cuts() }
+      await cutsDone()
+      const afterTheCuts = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
+
+      // Before, the comment's excerpt went to the model under the item's key and title.
+      expect(before).toEqual({ answer: "cited", requests: 1, naming: 1 })
+      // With the removal stored the search finds nothing, so the model is asked nothing at all.
+      expect(inTheStretch).toEqual({ answer: "nothing_found", requests: 1, naming: 1, cuts: BACKLOG + 2 })
+      // Cut again, the comment answers under its bare title: the request that carries it names the item no more.
+      expect(afterTheCuts).toEqual({ answer: "cited", requests: 2, naming: 1 })
+      expect(await found(client, "wombat staging")).toEqual(["Comment"])
+    }
+  )
+
+  // The embedding provider is sent the title and text of chunks, by a job that is asked for as a chunk is cut. This core
+  // embeds, and the item's chunk still waits for its vector as the read that follows stores the removal.
+  test.each(REMOVALS)(
+    "nothing of an item a read stores as %s while its chunk waits for its vector is sent to the embedding provider, with twenty cuts due before its own",
+    async (_how, op) => {
+      const keys = { "openai.apiKey": "made-up-openai-key-0123456789" }
+      const { testCore, tracker, db, clock, cuts } = await liveMeetingOver([issue("seed")], keys, { embeds: true })
+      const documents = (): string[] =>
+        testCore.providers.openai.embedRequests.flatMap((request) => (request.purpose === "document" ? request.texts : []))
+      const sent = (): string[] => documents().filter((text) => /zebrafinch|OPS-7/i.test(text))
+      const removed = (): boolean => db.get("SELECT 1 FROM source_event WHERE object_id = 'a' AND op = ?", op) !== undefined
+      const waiting = (): number => db.all("SELECT 1 FROM embed_queue").length
+
+      // A run of five batches, 10 ms apart, the first of them the item: the run that follows it brings twenty new issues and the removal.
+      tracker
+        .stream("issues")
+        .yields([DOOMED], ...batchesOf(4).flatMap((batch) => [{ pauseMs: 10 }, batch]))
+        .yields([...batchesOf(BACKLOG, 5).flat(), removal(op, DOOMED, at(30))])
+      clock.advance(50_000)
+      for (let batch = 2; batch <= 5; batch++) {
+        await until(testCore, () => storedObjects(db).length === batch)
+        await settled(testCore, 2)
+        clock.advance(10)
+      }
+      // One job for each rest of 200 ms: the cuts of the first run that were due before the second, and then that run.
+      let whenCut: unknown
+      for (let rests = 0; !removed(); rests++) {
+        if (rests === 100) throw new Error("the removal the test waits for was not stored")
+        clock.advance(200)
+        await settled(testCore)
+        if (whenCut === undefined && holding(db).length === 1) whenCut = { sent: sent(), removed: removed(), waiting: waiting() }
+      }
+      const whenRemoved = { sent: sent(), holding: holding(db), cuts: cuts(), waiting: waiting(), documents: documents().length }
+      for (let rests = 0; cuts() + waiting() > 0; rests++) {
+        if (rests === 100) throw new Error("the cuts and the vectors the test waits for were not all done")
+        clock.advance(200)
+        await settled(testCore)
+      }
+      const atTheEnd = { sent: sent(), holding: holding(db), documents: documents().length }
+
+      // The item was cut and waited for its vector before its removal was stored: nothing of it had been sent.
+      expect(whenCut).toEqual({ sent: [], removed: false, waiting: 1 })
+      // Its chunk went as the removal was stored, with its place in the queue for a vector, where the three issues cut after it
+      // wait. Only the seed has been sent, and the cuts of the twenty, of the first run's last issue and of the item's unit are due.
+      expect(whenRemoved).toEqual({ sent: [], holding: [], cuts: BACKLOG + 2, waiting: 3, documents: 1 })
+      // What was read beside it is sent as ever: the seed, the four other issues of the first run and the twenty of the second.
+      expect(atTheEnd).toEqual({ sent: [], holding: [], documents: BACKLOG + 5 })
+    }
+  )
 })

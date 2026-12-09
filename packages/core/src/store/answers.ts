@@ -48,7 +48,7 @@ export interface AnswerEnd {
   text: string | null
   timings: AnswerTimings
   citations: readonly AnswerCitation[]
-  /** Every object the excerpts its model was sent were cut from: the lines can hold their words, and go when one of them is deleted. */
+  /** Every object the excerpts its model was sent hold words of, in a title too: the lines can hold them, and go when one is deleted. */
   objects: readonly ObjectRef[]
 }
 
@@ -101,7 +101,7 @@ export function insertAnswer(db: Db, answer: NewAnswer): void {
 export function finishAnswer(db: Db, id: string, end: AnswerEnd): void {
   db.transaction(() => {
     // A source that was deleted while the answer was worked out is erased already: what was copied from it is not stored after it.
-    const text = end.objects.some((object) => isErased(db, object)) ? null : end.text
+    const text = end.objects.some((object) => isErased(db, object) || deletedSinceAsked(db, id, object)) ? null : end.text
     const ended = db.run(
       "UPDATE answer SET state = ?, reason = ?, text = ?, timings_json = ? WHERE id = ? AND state = 'running'",
       end.state,
@@ -141,7 +141,25 @@ function isErased(db: Db, object: ObjectRef): boolean {
 }
 
 /**
- * Erases what every answer said whose model was sent an excerpt cut from this object, and returns the ids of those answers. The
+ * Whether the log received a deletion of an object since an answer was asked. Written anew, or deleted behind a newer version, the
+ * object is live again by the answer's end: its newest version does not tell that the one the answer read has lost its content.
+ */
+function deletedSinceAsked(db: Db, answerId: string, { accountId, source, objectId }: ObjectRef): boolean {
+  // At or after the question: of a deletion and a question of one millisecond, nothing says which came first.
+  const deletion = db.get(
+    `SELECT 1 AS found FROM source_event
+     WHERE account_id = ? AND source = ? AND object_id = ? AND op = 'tombstone'
+       AND received_at >= (SELECT asked_at FROM answer WHERE id = ?) LIMIT 1`,
+    accountId,
+    source,
+    objectId,
+    answerId
+  )
+  return deletion !== undefined
+}
+
+/**
+ * Erases what every answer said whose model was sent an excerpt cut from this object or titled after it, and returns their ids. The
  * answers stay, as the log's row of a deleted object does: that a question was asked and how it ended, and nothing of what was said.
  */
 export function eraseAnswersFrom(db: Db, { accountId, source, objectId }: ObjectRef): string[] {

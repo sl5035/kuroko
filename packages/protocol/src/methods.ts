@@ -70,7 +70,7 @@ const SPAN_SCHEMA = z.strictObject({
   // The object's part of the text is `text.slice(start, end)`.
   start: COUNT_SCHEMA,
   end: COUNT_SCHEMA,
-  // Whether the object still says this: false once a newer version of it has arrived, or it is gone.
+  // Whether the object still says this: false once a newer version of it has arrived.
   current: z.boolean()
 })
 
