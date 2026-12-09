@@ -125,9 +125,9 @@ export function createSuggestions(deps: SuggestionsDeps): Suggestions {
     const now = clock.monotonic()
     preparedAt = preparedAt.filter((at) => now - at < PREPARED_WINDOW_MS)
     if (preparedAt.length >= MOST_PREPARED) return settle(entry, "budget", null)
-    if (PREPARED_ROLES.some((role) => deps.budget.standing(role).paused !== null)) return settle(entry, "capped", null)
     let answerId: string
     try {
+      if (PREPARED_ROLES.some((role) => deps.budget.standing(role).paused !== null)) return settle(entry, "capped", null)
       answerId = answers.prepare(text, entry.meetingId, (event) => observe(entry, event))
     } catch (err) {
       // A refusal is the engine's word on the request, such as a meeting erased meanwhile; anything else is a fault.

@@ -65,6 +65,8 @@ interface SuggestionsBench {
   paused: Partial<Record<ModelRole, BudgetStanding["paused"]>>
   /** Every role the suggestions asked the cap about, in order. */
   standingAsked: ModelRole[]
+  /** Thrown by every read of the cap while it is set. */
+  standingFails: Error | null
   told: Told[]
   /** Every line a candidate heard. */
   said: string[]
@@ -92,6 +94,7 @@ function openSuggestionsBench(): SuggestionsBench {
     heardReads: [],
     paused: {},
     standingAsked: [],
+    standingFails: null,
     told: [],
     said: []
   }
@@ -103,6 +106,7 @@ function openSuggestionsBench(): SuggestionsBench {
     budget: {
       standing(role) {
         seams.standingAsked.push(role)
+        if (seams.standingFails !== null) throw seams.standingFails
         return { ...OPEN_STANDING.standing(role), paused: seams.paused[role] ?? null }
       }
     },
@@ -462,6 +466,25 @@ describe("suggestions, the cap on what Kuroko spends by itself", () => {
 
     expect(twelve).toBe(12)
     expect(codes(bench)).toEqual(["capped", ...Array.from({ length: 12 }, () => null), "budget"])
+  })
+
+  test("records an ask ended when the cap cannot be read, logs it as failed and prepares nothing", () => {
+    const bench = openSuggestionsBench()
+    bench.standingFails = new Error("the disk is full")
+
+    ask(bench, 1)
+
+    expect(bench.standingAsked).toEqual(["answer.fast"])
+    expect(bench.answers.calls).toEqual([])
+    expect(records(bench)).toEqual([{ candidateId: "candidate-1", answerId: null, chip: "ended", chipMs: null }])
+    expect(bench.logger.records.filter(({ level }) => level === "error")).toEqual([
+      {
+        level: "error",
+        scope: "live",
+        event: "suggestion_failed",
+        fields: { meetingId: MEETING, candidateId: "candidate-1", error: "Error" }
+      }
+    ])
   })
 
   test("lets a press of Answer for a capped ask's line take no prepared answer", () => {
