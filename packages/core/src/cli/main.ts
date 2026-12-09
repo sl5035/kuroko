@@ -97,7 +97,7 @@ const USAGE = `usage: kuroko <command> [options]
       answer a question from what the sources hold, with the sources each line rests on, or say that it is not recorded;
       --meeting names the meeting it is asked in, and alone answers what the other side said last in that meeting
   usage [--home <dir>] [--json]
-      print what the model calls used, by day and by role: their number, their tokens and their cost
+      print what the model calls used, by day and by role, and what the speech-to-text streams came to, by day and by provider
   sources [--home <dir>] [--json]
       list the connected sources
   rebuild index [--home <dir>]
@@ -301,7 +301,7 @@ async function answer(command: Question, client: Client, means: Means): Promise<
       return ask(command, client, means.stdout)
     case "usage": {
       const used = await client.call("usage.summary", {})
-      return { text: command.json ? json(used) : describeUsage(used.usage) }
+      return { text: command.json ? json(used) : describeUsage(used) }
     }
     case "settings": {
       const { changes } = command

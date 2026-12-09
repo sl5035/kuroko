@@ -48,7 +48,7 @@ A key is never typed on the command line. A core the app did not start takes its
 - `ask ["<question>"] [--meeting <id>] [--json]` prints the answer's lines as they arrive, then its numbered sources, or why nothing is recorded, and the timings.
   - `--meeting <id>` asks in that meeting, with its last lines as context. Alone, it answers the last thing the other side said there and prints that question first, or exits with 1 when they said nothing in the meeting's last two minutes.
   - An answer that is not recorded or cancelled exits with 0. One that failed exits with 1, and with no model key set it names the keys that are not set.
-- `usage [--json]` prints what the model calls used by day and by role: their number, tokens and cost.
+- `usage [--json]` prints what the model calls used by day and by role: their number, tokens and cost. It also prints what the speech-to-text streams came to by day and by provider: their number, the audio they were sent, how long they were open, and the cost of those whose price is known.
 - `sources [--json]` lists the connected sources and what each holds.
 - `rebuild index` derives the search index again from the event log, in place. It exits with 1 when a unit could not be derived.
 - `settings [--json]` prints every setting: `answer.notes` (notes an answer may draw on), `stt.provider`, `stt.endpoints` (addresses used in place of the providers' own), `models.roles`, `models.embedding` and `models.endpoints`.

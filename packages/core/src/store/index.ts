@@ -139,6 +139,15 @@ export { MIGRATIONS } from "./migrations"
 export { insertModelCall, usageSummary, type ModelCall, type ModelCallOutcome, type UsageRow } from "./modelCalls"
 export { readSetting, readSettings, writeSetting, writeSettings } from "./settings"
 export {
+  closeSttUsageLeftOpen,
+  insertSttUsage,
+  sttUsageSummary,
+  updateSttUsage,
+  type SttUsage,
+  type SttUsageCount,
+  type SttUsageRow
+} from "./sttUsage"
+export {
   correctVectorTimes,
   countVectors,
   dueEmbeddings,

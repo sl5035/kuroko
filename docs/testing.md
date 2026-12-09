@@ -1,6 +1,6 @@
 # The tests of the whole app
 
-`pnpm e2e` builds the desktop app and starts it under Playwright: 42 tests in the 13 spec files of `apps/desktop/e2e`. `pnpm check` does not run them. This page says what they prove, what stands in for the real thing, and when a run proves less than it seems to. The rules for every test are in [CLAUDE.md](../CLAUDE.md), under Testing.
+`pnpm e2e` builds the desktop app and starts it under Playwright: 43 tests in the 13 spec files of `apps/desktop/e2e`. `pnpm check` does not run them. This page says what they prove, what stands in for the real thing, and when a run proves less than it seems to. The rules for every test are in [CLAUDE.md](../CLAUDE.md), under Testing.
 
 ## In short
 
@@ -71,12 +71,12 @@ Kuroko has been run by hand as the installed, signed app with real keys (2026-12
 
 ### e2e/settings.spec.ts
 
-Eight tests of what the sections show against what the core holds, asked by a client of the test's own. One uses a provider, the scripted model provider.
+Nine tests of what the sections show against what the core holds, asked by a client of the test's own. Two use a provider: one the scripted model provider, one the scripted speech-to-text provider.
 
 - The gear opens the one settings window, and Diagnostics follows the core through a kill and a restart in the same page.
 - The window takes the focus when the user opens it: a test of its own, skipped behind a locked screen or a screen saver.
 - A key, a model for a role and the notes are what the core holds once they are saved, and what the shell or the protocol will not take is not saved. Sources lists the sample workspace once it is loaded, and keeps it through a killed core.
-- Usage says that no model was called, and after one question shows a row for the model that answered and one for the model that embeds, each number under its own column. Today and the last seven days hold the same rows in a test, so no test tells them apart.
+- Usage says that no model was called and no speech-to-text stream opened, and after one question shows a row for the model that answered and one for the model that embeds, each number under its own column. After a meeting that a client of the test's own ran, sending 90 seconds of audio itself, it shows a row for Deepgram under the speech columns, each number under its own column. That row's cost is the core's to say and is held to no price: once the last day the core's price for Deepgram is known to hold has passed, it reads Unknown, and the test passes all the same. Today and the last seven days hold the same rows in a test, so no test tells them apart. Nor does any show a period with no row beside one that has some: that Usage then shows the table, with a line under the period that has nothing, is held by no test.
 - Notes are saved when the window is closed, and when Kuroko quits. Notes and a key typed while no core runs are still there once one does, and Save then sends the notes.
 
 ### e2e/capture.spec.ts

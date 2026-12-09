@@ -15,8 +15,10 @@ import {
   type MeetingChannel,
   type MeetingLine
 } from "../store/meetings"
+import { closeSttUsageLeftOpen } from "../store/sttUsage"
 import { ECHO_HOLD_MS, EchoFilter, type EchoLine } from "./echo"
 import { SttError, type SttListener, type SttProvider, type SttProviderName, type SttSegment, type SttStream } from "./stt/types"
+import { createSttMeter, type SttTally } from "./sttMeter"
 
 export const LIVE_STATES = ["idle", "starting", "live", "paused", "finishing"] as const
 export type LiveState = (typeof LIVE_STATES)[number]
@@ -205,7 +207,10 @@ export interface LiveSession {
   keyChanged(provider: SttProviderName): void
   /** For a core that is stopping: the meeting is left interrupted, so that it can be continued. */
   stop(): void
-  /** For a start: interrupts every meeting a process that died left live or paused, and erases those that were not to be kept. */
+  /**
+   * For a start: interrupts every meeting a process that died left live or paused, erases those that were not to be kept, and
+   * closes the row of every stream that process left open.
+   */
   recover(): void
   /**
    * Where the newest words heard in the meeting in session end, in milliseconds into it: finished or in progress, stored or
@@ -251,6 +256,8 @@ interface StreamRun {
   inProgress: Line | null
   /** Set once the stream was cut off or has closed: nothing it says counts any more. */
   over: boolean
+  /** The count kept of the stream for what it costs; null until its provider has opened it. */
+  tally: SttTally | null
 }
 
 interface OpenStream extends StreamRun {
@@ -336,6 +343,7 @@ export function reconnectDelayMs(failures: number): number {
 /** Builds the session of a core; it holds no meeting until `start`. */
 export function createLiveSession(deps: LiveSessionDeps): LiveSession {
   const { db, clock, random, logger } = deps
+  const meter = createSttMeter({ db, clock, random, logger })
   let state: LiveState = "idle"
   let session: Session | null = null
   let finishing: Promise<FinishResult> | null = null
@@ -629,6 +637,8 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
         contained(() => {
           const counted = counts()
           run.over = true
+          // Whatever the session makes of it: a stream that has closed is over for its provider, and so is its count.
+          run.tally?.close()
           if (channel.open !== run) return
           channel.open = null
           if (!counted) return
@@ -658,11 +668,21 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
       limitMs: provider.maxStreamMs,
       replayed: false,
       inProgress: null,
-      over: false
+      over: false,
+      tally: null
     }
     const listener = listenerFor(live, channel, run)
     try {
-      return Object.assign(run, { stream: provider.open({ keyterms: [], listener }) })
+      const stream = provider.open({ keyterms: [], listener })
+      // Begun only once the provider has opened the stream: one that could not be opened is billed for nothing, and has no row.
+      run.tally = meter.open({
+        meetingId: live.meetingId,
+        channel: channel.name,
+        provider: provider.name,
+        keyterms: false,
+        sentSamples: () => run.sent
+      })
+      return Object.assign(run, { stream })
     } catch (err) {
       // By its kind alone: what such an error says can quote the address or the key the stream was to be opened with.
       logger.warn(SCOPE, "stream_not_opened", { meetingId: live.meetingId, channel: channel.name, ...errorFields(err) })
@@ -902,6 +922,9 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
       })
       const kept = left.filter((meeting) => meeting.keep).length
       if (left.length > 0) logger.info(SCOPE, "recovered", { interrupted: kept, erased: left.length - kept })
+      // No stream outlives its process, so a row that process left open counts a stream that is over.
+      const rows = closeSttUsageLeftOpen(db)
+      if (rows > 0) logger.info(SCOPE, "stt_usage_closed", { rows })
     },
 
     saidTo: (meetingId) => (session?.meetingId === meetingId ? session.saidToMs : undefined)
@@ -974,6 +997,8 @@ function channelsOf(live: Session): Channel[] {
 function cut(open: OpenStream): void {
   open.over = true
   open.stream.abort()
+  // Not left for the stream to say that it closed: a session that has ended has closed its rows when the call returns.
+  open.tally?.close()
 }
 
 /** Where in the meeting the audio a stream was sent ends, in samples. */

@@ -463,6 +463,33 @@ describe("a session that takes audio", () => {
     expect(Math.max(...texts.map((text) => text.length))).toBeLessThan(100)
   })
 
+  test("shows in usage.summary what its stream came to, open 60 s and sent 45 s of audio, at AssemblyAI's price for the time open, and still does once its meeting is erased", async () => {
+    const { client, platform } = await meetingCore({ stt: new ScriptedStt(), secrets: memorySecrets(STT_KEYS) })
+    const { meetingId } = await client.call("session.start", { source: "audio", keep: false })
+    for (const frame of frames(1, 0, 45_000, 0)) client.sendAudio(frame)
+    // The core serves a connection in order, so by this answer it has taken every frame sent before it.
+    await client.call("session.get", {})
+    platform.clock.advance(60_000)
+
+    const during = await client.call("usage.summary", {})
+    await client.call("session.finish", {})
+    const after = await client.call("usage.summary", {})
+
+    const row = {
+      day: "2026-11-18",
+      provider: "assemblyai",
+      streams: 1,
+      openMs: 60_000,
+      audioMs: 45_000,
+      costUsd: expect.closeTo(0.005, 12)
+    }
+    expect(during).toEqual({ usage: [], speech: [row] })
+    expect(after).toEqual({ usage: [], speech: [row] })
+    expect(await client.call("meetings.list", {})).toEqual({ meetings: [] })
+    expect(JSON.stringify(after)).not.toContain(meetingId)
+    expect(await client.call("usage.summary", { since: "2026-11-18T15:00:00.001Z" })).toEqual({ usage: [], speech: [] })
+  })
+
   test("is paused, with a notice that says so, by a provider whose streams keep failing, and leaves no stream open to be billed", async () => {
     const stt = new ScriptedStt()
     const testCore = await meetingCore({ stt, secrets: memorySecrets(STT_KEYS) })

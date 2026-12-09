@@ -547,7 +547,8 @@ describe("a session that has ended", () => {
 
       bench.session[input]()
 
-      expect([whileLive, bench.clock.pendingTimers]).toEqual([2, 0])
+      // While live: the stream to be opened again, the line held, and the count of the microphone's stream, which is open.
+      expect([whileLive, bench.clock.pendingTimers]).toEqual([3, 0])
     }
   )
 
@@ -566,7 +567,8 @@ describe("a session that has ended", () => {
       const atOnce = bench.clock.pendingTimers
 
       expect(isRpcError(await finishing, "cancelled")).toBe(true)
-      expect([whileItWaits, atOnce]).toEqual([1, 0])
+      // While it waits: the wait itself, and the count of the stream that was asked to finish, which is open until it closes.
+      expect([whileItWaits, atOnce]).toEqual([2, 0])
     }
   )
 
@@ -578,7 +580,8 @@ describe("a session that has ended", () => {
 
     await bench.session.finish()
 
-    expect([whileLive, bench.clock.pendingTimers]).toEqual([1, 0])
+    // While live: the line that waits, and the count of the microphone's stream.
+    expect([whileLive, bench.clock.pendingTimers]).toEqual([2, 0])
   })
 })
 

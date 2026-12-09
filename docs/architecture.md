@@ -107,6 +107,7 @@ The fast path is a fixed plan with no tools.
 - **Each channel streams to a cloud speech-to-text provider** (Deepgram or AssemblyAI). A session can also take words in place of audio, which is how the command line and the tests replay a meeting.
 - **Every finished line is stored before it is shown,** and audio is never stored.
 - **A kept meeting's lines enter the event log,** all but those the echo filter marked as the other side's voice coming back, so it can be searched like any other source. A meeting that is not kept is erased when it ends.
+- **Each stream is counted for its cost:** how long it was open and how much audio it was sent, with nothing of what was said. Usage shows it beside the model calls. The count outlives a meeting that is erased, and then names none.
 
 ## The shell
 
