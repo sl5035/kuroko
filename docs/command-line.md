@@ -51,7 +51,7 @@ A key is never typed on the command line. A core the app did not start takes its
 - `usage [--json]` prints what the model calls used by day and by role: their number, tokens and cost. It also prints what the speech-to-text streams came to by day and by provider: their number, the audio they were sent, how long they were open, and the cost of those whose price is known.
 - `sources [--json]` lists the connected sources and what each holds.
 - `rebuild index` derives the search index again from the event log, in place. It exits with 1 when a unit could not be derived.
-- `settings [--json]` prints every setting: `answer.notes` (notes an answer may draw on), `stt.provider`, `stt.endpoints` (addresses used in place of the providers' own), `models.roles`, `models.embedding` and `models.endpoints`.
+- `settings [--json]` prints every setting: `answer.notes` (notes an answer may draw on), `stt.provider`, `stt.endpoints` (addresses used in place of the providers' own), `models.roles`, `models.embedding`, `models.endpoints` and `sources.endpoints` (an address on this Mac used in place of a source's own, for a stand-in server).
 - `settings set <key> <value> [--json]` changes one, then prints them all. The value is JSON, and text that is not JSON is taken as a string. `settings set stt.provider null` leaves the choice to the keys again.
 - `secrets [--json]` prints which keys the core holds, never a key.
 - `meetings [--json]` lists the meetings the core keeps with their ids, newest first. `meetings show <id>` prints a meeting's lines in the order they were spoken. `meetings delete <id>` erases one, from the event log and the search too. Both take `--json`.

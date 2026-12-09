@@ -5,19 +5,30 @@ import { describe, expect, expectTypeOf, test } from "vitest"
 import type { Batch, SourceEvent } from "../../src/connectors/contract"
 import { SecretNotHeldError } from "../../src/connectors/errors"
 import {
+  allowSource,
   CONNECTORS,
   createConnector,
+  sourceReach,
   type BuildOptions,
   type ConnectorOptions,
   type ConnectorRegistry
 } from "../../src/connectors/registry"
+import { replyError, send } from "../../src/connectors/transport"
 import type { Files } from "../../src/platform/files"
-import { createTestPlatform } from "../../src/testing/index"
+import { createAllowList, HostNotAllowedError, type RateProfile } from "../../src/platform/http"
+import { createTestPlatform, FakeClock } from "../../src/testing/index"
 import { ownTempHome } from "../platform/support"
 
 const WINDOW = { end: "9999-12-31T23:59:59.999Z" }
 /** A signal nothing aborts. */
 const NEVER = new AbortController().signal
+// One budget for each resource a response names, whole again when its window ends: a reset in seconds, which is waited for.
+const WINDOWED: RateProfile = {
+  budgets: [{ resource: null, remainingHeader: "x-ratelimit-remaining", resetHeader: "x-ratelimit-reset" }],
+  resourceHeader: "x-ratelimit-resource",
+  resetUnit: "seconds",
+  limitedUntilReset: true
+}
 
 /** A made-up document, tombstoned at the given second of a made-up minute. */
 function removal(objectId: string, second: number): SourceEvent {
@@ -243,5 +254,86 @@ describe("createConnector", () => {
     expect(refusal).toMatchObject({
       message: "the fixture connector's config is invalid: options.path: custom; options.batchSize: invalid_type"
     })
+  })
+})
+
+describe("sourceReach", () => {
+  test("a source is reached at its own hosts, or at the one host of the address given in their place", () => {
+    const entry = { hosts: ["tracker.example.test", "files.example.test"] }
+
+    expect(sourceReach(entry, undefined)).toEqual({ baseUrl: undefined, hosts: ["tracker.example.test", "files.example.test"] })
+    // The address is handed on as it was set; its host is as the allow-list takes one, with a port that is not the scheme's own.
+    expect(sourceReach(entry, "http://LOCALHOST:4010/graphql")).toEqual({
+      baseUrl: "http://LOCALHOST:4010/graphql",
+      hosts: ["localhost:4010"]
+    })
+    expect(sourceReach(entry, "https://localhost/v1")).toEqual({ baseUrl: "https://localhost/v1", hosts: ["localhost"] })
+    expect(sourceReach(entry, "http://[::1]:4010")).toEqual({ baseUrl: "http://[::1]:4010", hosts: ["[::1]:4010"] })
+    expect(sourceReach(CONNECTORS.fixture, undefined)).toEqual({ baseUrl: undefined, hosts: [] })
+  })
+})
+
+describe("allowSource", () => {
+  /** 2026-12-06T06:53:20.000Z: 2,102 seconds before the reset the recorded refusal names. */
+  const START = 1_796_540_000_000
+
+  test("allows a source's own hosts with its profile, and answers them with no address in their place", () => {
+    const allowList = createAllowList()
+    const entry = { hosts: ["tracker.example.test", "files.example.test"], rateProfile: WINDOWED }
+
+    const reach = allowSource(allowList, entry, undefined)
+
+    expect(reach).toEqual({ baseUrl: undefined, hosts: ["tracker.example.test", "files.example.test"] })
+    expect(allowList.hosts()).toEqual(["files.example.test", "tracker.example.test"])
+    expect(allowList.profile("tracker.example.test")).toBe(WINDOWED)
+    expect(allowList.profile("files.example.test")).toBe(WINDOWED)
+  })
+
+  test("a source reached at a stand-in is asked there alone, and the stand-in's replies are read by the source's profile", async () => {
+    const entry = { hosts: ["tracker.example.test"], rateProfile: WINDOWED }
+    const nothingLeft = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1796542102", "x-ratelimit-resource": "core" }
+    const platform = createTestPlatform({
+      clock: new FakeClock(START),
+      recordings: [{ request: { method: "GET", url: "http://localhost:4010/v1/items" }, response: { status: 403, headers: nothingLeft } }]
+    })
+    // The seam asks the whole list; a source's hosts are allowed in a part of it, which revokes its own alone.
+    const part = platform.allowList.part()
+
+    const reach = allowSource(part, entry, "http://localhost:4010")
+    const reply = await send(platform, { url: `${reach.baseUrl ?? "https://tracker.example.test"}/v1/items` }, NEVER)
+
+    expect(reach).toEqual({ baseUrl: "http://localhost:4010", hosts: ["localhost:4010"] })
+    expect(platform.http.requests.map((request) => request.url)).toEqual(["http://localhost:4010/v1/items"])
+    // Without the profile this 403 would be a missing permission, and no time would be known.
+    expect(replyError(reply)).toMatchObject({ code: "rate_limited", retryAt: 1_796_542_102_000, resource: "core" })
+    expect(platform.allowList.hosts()).toEqual(["localhost:4010"])
+    await expect(send(platform, { url: "https://tracker.example.test/v1/items" }, NEVER)).rejects.toThrow(HostNotAllowedError)
+    for (const host of reach.hosts) part.revoke(host)
+    expect(platform.allowList.hosts()).toEqual([])
+  })
+
+  // Only its caller knows where the source was reached before: a stand-in's host is in no entry.
+  test("takes no host off the list when it is asked again: its caller first revokes the hosts it was answered", () => {
+    const entry = { hosts: ["tracker.example.test"], rateProfile: WINDOWED }
+    const askedTwice = createAllowList()
+    const revokedBetween = createAllowList()
+
+    allowSource(askedTwice, entry, undefined)
+    allowSource(askedTwice, entry, "http://localhost:4010")
+    const before = allowSource(revokedBetween, entry, undefined)
+    for (const host of before.hosts) revokedBetween.revoke(host)
+    allowSource(revokedBetween, entry, "http://localhost:4010")
+
+    expect(askedTwice.hosts()).toEqual(["localhost:4010", "tracker.example.test"])
+    expect(revokedBetween.hosts()).toEqual(["localhost:4010"])
+  })
+
+  test("a source with no profile has its hosts allowed with none", () => {
+    const allowList = createAllowList()
+
+    allowSource(allowList, { hosts: ["tracker.example.test"], rateProfile: null }, undefined)
+
+    expect(allowList.hosts()).toEqual(["tracker.example.test"])
+    expect(allowList.profile("tracker.example.test")).toBeNull()
   })
 })

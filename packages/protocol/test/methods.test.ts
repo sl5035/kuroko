@@ -39,7 +39,8 @@ const CHANGED: Settings = {
     extract: { provider: "anthropic", model: "made-up-quoll-1", effort: "none" }
   },
   "models.embedding": { provider: "openai", model: "made-up-numbat-embedding", dimensions: 512 },
-  "models.endpoints": { anthropic: "http://localhost:8787" }
+  "models.endpoints": { anthropic: "http://localhost:8787" },
+  "sources.endpoints": { fixture: "http://localhost:4010" }
 }
 const MEETING = {
   meetingId: "made-up-meeting",

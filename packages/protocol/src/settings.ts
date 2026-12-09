@@ -1,4 +1,5 @@
 import * as z from "zod"
+import { SOURCE_NAME_SCHEMA } from "./sources"
 
 export interface SettingDefinition {
   schema: z.ZodType
@@ -45,6 +46,9 @@ const ENDPOINT_SCHEMA = z
     return url.protocol === "https:" || LOOPBACK_HOSTNAMES.has(url.hostname)
   })
 
+// A source's own address is replaced only by one on this Mac: a stand-in server's, never another machine's.
+const LOCAL_ENDPOINT_SCHEMA = ENDPOINT_SCHEMA.refine((address) => LOOPBACK_HOSTNAMES.has(URL.parse(address)?.hostname ?? ""))
+
 /** The product settings. The core owns and stores them, so that every client sees the same values. */
 export const SETTINGS = {
   // The user's background notes, which an answer may draw on.
@@ -79,6 +83,13 @@ export const SETTINGS = {
   // are sent, so no window may change it.
   "models.endpoints": {
     schema: z.strictObject({ openai: ENDPOINT_SCHEMA.optional(), anthropic: ENDPOINT_SCHEMA.optional() }),
+    default: {},
+    window: false
+  },
+  // An address on this Mac where a source's requests go in place of its own, for a stand-in server in development. It
+  // decides where a source's credential is sent, so no window may change it.
+  "sources.endpoints": {
+    schema: z.partialRecord(SOURCE_NAME_SCHEMA, LOCAL_ENDPOINT_SCHEMA),
     default: {},
     window: false
   }
