@@ -112,11 +112,11 @@ export const SETTINGS = {
     default: {},
     window: false
   },
-  // Whether the core watches what the other side says in a meeting for questions its records could answer: "off" until the
-  // user turns it on. With "chips" each line the rules take for a question is put to the model of the classify role.
+  // Whether the core watches the other side in a meeting for questions its records could answer, "off" until the user turns it on. With
+  // "chips" the classify model judges each line the rules take for one, and an ask's answer is hidden until its chip or Answer shows it.
   "meeting.suggestions": { schema: z.enum(["off", "chips"]), default: "off", window: true },
-  // What work Kuroko starts by itself may cost in any 24 hours, in US dollars. Answers asked for and speech-to-text never count toward it.
-  // It decides what is sent unasked, so no window may change it.
+  // What work Kuroko starts by itself may cost in any 24 hours, in US dollars, a deeper search after an asked answer among it. The
+  // answers and searches the user asked for and speech-to-text never count. It decides what is sent unasked, so no window may change it.
   "cost.dailyCapUsd": { schema: z.number().min(0).max(1_000), default: 5, window: false },
   // A folder named by its whole path, in which the core keeps a folder of its own with a second copy of each backup, pruned as
   // it prunes its own. It decides where a copy of everything the core keeps is written, so no window may change it.

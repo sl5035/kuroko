@@ -477,8 +477,8 @@ export const METHODS = {
     window: false,
     dev: false
   },
-  // Asks a question, and answers at once with the id its answer carries: the answer itself arrives as the answer events.
-  // A call names a question, a meeting or both, or an answer to ask again. An id no meeting or no answer has is answered `not_found`.
+  // Asks a question, a meeting or both, or an answer to ask again, and answers at once with the answer's id; an unknown id is `not_found`.
+  // A meeting alone may get the answer prepared for its line before anyone asked: what that answer told so far comes first, then the rest.
   "answer.ask": {
     params: z
       .strictObject({
@@ -515,14 +515,16 @@ export const METHODS = {
     window: true,
     dev: false
   },
-  // Keeps what the user made of an answer; a later verdict replaces the one before it. Answers `not_found` for an id no answer has.
+  // Keeps what the user made of an answer; a later verdict replaces the one before it. Answers `not_found` for an id no answer has and
+  // for an answer prepared before anyone asked that is not shown yet.
   "answer.feedback": {
     params: z.strictObject({ answerId: ANSWER_ID_SCHEMA, verdict: ANSWER_VERDICT_SCHEMA }),
     result: NOTHING_SCHEMA,
     window: true,
     dev: false
   },
-  // Answers with an answer as it is stored, or `not_found` for an id no answer has.
+  // Answers with an answer as it is stored, or `not_found` for an id no answer has and for an answer prepared before anyone asked that
+  // is not shown yet.
   "answer.get": {
     params: ANSWER_REF_SCHEMA,
     result: z.strictObject({
@@ -601,8 +603,8 @@ export const METHODS = {
       askedUsd: z.number().nonnegative(),
       // What the speech-to-text streams opened in the same 24 hours came to, never counted.
       speechUsd: z.number().nonnegative(),
-      // Why the embedding of new and changed items is held: the cap is reached, or the embedding model has no price; null
-      // while nothing holds it.
+      // Why the embedding of new and changed items is held: the cap is reached, which holds all work Kuroko starts by itself, or the
+      // embedding model has no price; null while nothing holds it.
       paused: z.enum(["over_cap", "unpriced_model"]).nullable()
     }),
     window: true,
