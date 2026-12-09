@@ -28,6 +28,19 @@ export const MODEL_AND_ANSWER_TABLES = [
   "vector_index"
 ]
 
+/** The tables of the timeline's migration: people, what a name refers to, claims and facts. */
+export const TIMELINE_TABLES = [
+  "alias",
+  "claim",
+  "entity",
+  "extraction_run",
+  "fact",
+  "fact_claim",
+  "identity",
+  "identity_decision",
+  "principal"
+]
+
 /** A database as the build with the first `version` migrations left it, closed when the test finishes. */
 export function databaseAt(version: number): Db {
   const db = closing(openDatabase({ file: path.join(tempDir(), "kuroko.db"), vecExtensionPath: null, logger: new MemoryLogger() }))
@@ -198,6 +211,109 @@ export function fillModelsAndAnswers(db: Db): void {
   insert(db, "read_audit", { at: TIME, actor: "answer", purpose_ref: "answer-1", chunk_id: "chunk-1" })
 }
 
+/**
+ * A row in every table of the timeline's migration, about the account `fillKnowledge` left: a person as a tracker knows
+ * them, an issue with its key as a name, and the claim and the fact that the person owns it.
+ */
+export function fillTimeline(db: Db): void {
+  insert(db, "principal", { id: "principal-1", display_name: "Theo Brandt", is_self: 0, created_at: TIME })
+  insert(db, "identity", {
+    id: "identity-1",
+    account_id: ACCOUNT,
+    source: "linear",
+    external_id: "user-theo",
+    handle: null,
+    display_name: "Theo Brandt",
+    email_norm: null,
+    kind: "person",
+    principal_id: "principal-1",
+    link_method: "alone",
+    pinned: 0,
+    first_seen_at: TIME,
+    last_seen_at: TIME
+  })
+  insert(db, "identity_decision", {
+    at: TIME,
+    identity_id: "identity-1",
+    from_principal: "principal-0",
+    to_principal: "principal-1",
+    action: "merge"
+  })
+  insert(db, "entity", {
+    id: "entity-1",
+    type: "issue",
+    account_id: ACCOUNT,
+    source: "linear",
+    object_id: "issue:ENG-101",
+    label: "ENG-101",
+    created_at: TIME
+  })
+  insert(db, "alias", {
+    target_kind: "entity",
+    target_id: "entity-1",
+    alias: "ENG-101",
+    alias_norm: "eng-101",
+    kind: "key",
+    origin: "code",
+    claim_id: null
+  })
+  insert(db, "claim", {
+    id: "claim-1",
+    account_id: ACCOUNT,
+    source: "linear",
+    object_id: "issue:ENG-101",
+    event_seq: 1,
+    ordinal: 0,
+    subject_id: "entity-1",
+    predicate: "owner",
+    op: "set",
+    value_kind: "identity",
+    value_key: "identity-1",
+    value_text: "Theo Brandt",
+    value_category: null,
+    effective_from: TIME,
+    effective_basis: "recorded",
+    asserted_at: TIME,
+    actor_identity_id: null,
+    tier: 1,
+    method: "code",
+    speech_act: null,
+    quote_start: null,
+    quote_end: null,
+    derivation_id: "derivation-1"
+  })
+  insert(db, "extraction_run", {
+    derivation_id: "derivation-2",
+    account_id: ACCOUNT,
+    source: "slack",
+    unit_key: "thread:m1",
+    model: "made-up-model",
+    prompt_version: "made-up-prompt-1",
+    proposed: 1,
+    kept: 0,
+    at: TIME
+  })
+  insert(db, "fact", {
+    episode_id: "episode-1",
+    subject_id: "entity-1",
+    predicate: "owner",
+    single: 1,
+    value_kind: "identity",
+    value_key: "identity-1",
+    value_text: "Theo Brandt",
+    value_category: null,
+    valid_from: TIME,
+    valid_to: null,
+    closed_by: null,
+    status: "asserted",
+    tier: 1,
+    recorded_at: TIME,
+    retracted_at: null,
+    retract_reason: null
+  })
+  insert(db, "fact_claim", { fact_id: 1, claim_id: "claim-1", role: "basis" })
+}
+
 /** Stores one row, naming its columns, so that a test says what a table held under the schema it was filled at. */
 export function insert(db: Db, table: string, row: Row): void {
   const columns = Object.keys(row)
@@ -228,11 +344,12 @@ function rowOrder(db: Db, table: string): string {
   return key.map((column) => column.name).join(", ")
 }
 
-/** The names of the database's own tables, without those the full-text index and the engine keep for themselves. */
+/** The names of the database's own tables, without those the full-text indexes and the engine keep for themselves. */
 export function tableNames(db: Db): string[] {
   return db
     .all<{ name: string }>(
-      "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'chunk_fts%' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+      `SELECT name FROM sqlite_schema
+       WHERE type = 'table' AND name NOT LIKE 'chunk_fts%' AND name NOT LIKE 'alias_tri%' AND name NOT LIKE 'sqlite_%' ORDER BY name`
     )
     .map((row) => row.name)
 }
