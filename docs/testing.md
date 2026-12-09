@@ -1,6 +1,6 @@
 # The tests of the whole app
 
-`pnpm e2e` builds the desktop app and starts it under Playwright: 48 tests in the 14 spec files of `apps/desktop/e2e`. `pnpm check` does not run them. This page says what they prove, what stands in for the real thing, and when a run proves less than it seems to. The rules for every test are in [CLAUDE.md](../CLAUDE.md), under Testing.
+`pnpm e2e` builds the desktop app and starts it under Playwright: 50 tests in the 14 spec files of `apps/desktop/e2e`. `pnpm check` does not run them. This page says what they prove, what stands in for the real thing, and when a run proves less than it seems to. The rules for every test are in [CLAUDE.md](../CLAUDE.md), under Testing.
 
 ## In short
 
@@ -20,7 +20,7 @@ Paths are from `apps/desktop`.
 - Every launch is given Chromium's `--use-mock-keychain`: the vault seals with a stand-in for the Keychain's key, and no test reads or writes a real keychain.
 - Most tests also connect to the app's core as a client of their own (`connectWhenServed`), to set it up and to check a window against what the core holds.
 - The scripted speech-to-text provider (`e2e/support/sttServer.ts`) plays Deepgram's part and says what a test has it say. It keeps each list of key terms a stream asks it to listen for, and answers each as Deepgram does. The scripted model provider (`e2e/support/modelServer.ts`) plays OpenAI's: it answers who owns the billing migration and who has the card form retry of the made-up Linear workspace, each with a line that cites an excerpt, answers any other question with `NOT_RECORDED`, and refuses a request without the test's made-up key. It tells the check of a line from a question by the reply that is asked for: it says that its own line is supported, pointing at the segments, when the excerpts the line cites hold what the line says, and that a line is not stated in every other case. `requests()` lists such a request as a check, with the text of everything it brought (`sent`), where a test looks for what no check may carry. A test can have it find against every line put to it from then on (`findAgainstLines`): it then says that the first segment of an excerpt the line cites says otherwise. The stand-in for Linear (`e2e/support/linearServer.ts`) answers the core's requests from that made-up workspace as a first read finds it, with the answers the core's own tests use (`@kuroko/core/linear-stand-in`). It accepts any key, and notes the one each request carried.
-- 26 tests end by reading the app's two logs for what was said, asked or answered in them, or read from a source (`loggedOf`): a line that is there whole, or any of its words of five letters or more, fails the test. Six tests that save a key or a source's credential through the vault also search every file of the data folder for it (`filesHolding` in `e2e/support/scan.ts`).
+- 28 tests end by reading the app's two logs for what was said, asked or answered in them, typed into Notes, or read from a source (`loggedOf`): a line that is there whole, or any of its words of five letters or more, fails the test. Six tests that save a key or a source's credential through the vault also search every file of the data folder for it (`filesHolding` in `e2e/support/scan.ts`).
 - The helpers have unit tests of their own (`tests/e2e-support.test.ts`), which `pnpm check` runs.
 
 ### When a test skips itself or checks less
@@ -48,19 +48,20 @@ A test that starts a meeting of the app's own launches the app with `startedOnSt
 
 ### What runs on CI
 
-- `.github/workflows/ci.yml` runs `pnpm check` (lint, format, typecheck and unit tests) on Linux, on every pull request and on every push to `dev`, where work is merged, and to `main`, where `dev` goes for a release. It runs none of these tests.
+- `.github/workflows/ci.yml` runs `pnpm check` (lint, format, typecheck, the check of the sample workspace's files and unit tests) on Linux, on every pull request and on every push to `dev`, where work is merged, and to `main`, where `dev` goes for a release. It runs none of these tests.
 - `.github/workflows/mac.yml` runs `pnpm e2e` on GitHub's `macos-latest` runner, on a pull request that changes `apps/desktop/**`, `packages/**`, `pnpm-lock.yaml` or that workflow file, and on the same pushes. `CI` is set there, so the test of the capture's frames never runs on it.
 
 ### What no test of the whole app covers
 
 - A real provider or a real key: the scripted providers play OpenAI's and Deepgram's parts and no other.
+- What a real model that checks a line says of it, and how long that takes: the scripted provider's verdicts are written into it and come at once. `pnpm eval record-checks` scores a real one on labelled lines with a key and prints how long its calls took, and has not been run.
 - The real Keychain, a real microphone, a real picture of the screen, and the packaged, signed app.
 - What the Mac plays: capturing it takes a permission of macOS that no test may ask for, so what the other side says is always said by a client of the test's own.
-- The real Linear and GitHub. A stand-in plays Linear's part with a made-up workspace, and no test of the whole app connects GitHub: the core's own tests read GitHub's connector through a whole core, on responses written from GitHub's reference.
+- The real Linear and GitHub. A stand-in plays Linear's part with a made-up workspace, and no test of the whole app connects GitHub: the core's own tests read GitHub's connector through a whole core, on responses written from GitHub's reference. Every tracker's record an answer of these tests reads is of a made-up workspace: the sample workspace, which a development method loads, or the stand-in's.
 - A sweep in Settings, Sources: the notice of one that was held back, its control Ask about the missing items, and the sentence of one that was given up. No test of the whole app sweeps, and the made-up workspace is too small to hold a sweep back, which takes more than 20 of a stream's items and more than a fifth of them missing. `tests/sources.test.ts` holds their words, when the control is offered and what it asks, and `tests/held-sweeps.test.ts` the confirmation on a core through the shell's relay.
 - Whether key terms make a provider write names right: the scripted provider keeps the list it is sent, and says only what a test has it say. The check by hand in [checks/key-terms.md](checks/key-terms.md) is what can tell, and it has not been run.
 
-Kuroko has been run by hand as the installed, signed app with real keys (2026-12-05 and 2026-12-06): OpenAI answers and embeddings, Deepgram speech-to-text, the real Keychain, system audio capture, the question about the screen and deleting meetings all worked. That is no test: the Anthropic adapter and the AssemblyAI client have not been run against their providers, and echo with loudspeakers and a real call have not been tried.
+Kuroko has been run by hand as the installed, signed app with real keys (2026-12-05 and 2026-12-06): OpenAI answers and embeddings, Deepgram speech-to-text, the real Keychain, system audio capture, the question about the screen and deleting meetings all worked. That is no test: the Anthropic adapter and the AssemblyAI client have not been run against their providers, no real provider has been sent the check of a line or key terms, and echo with loudspeakers and a real call have not been tried.
 
 ### The smaller spec files
 
@@ -112,18 +113,20 @@ Four tests of what the toolbar, the Transcript tab and the Meetings section show
 
 ### e2e/citedAnswer.spec.ts
 
-Seven tests on the scripted model provider. `shell.openExternal` is replaced, so no browser starts.
+Nine tests on the scripted model provider. The three that open a source replace `shell.openExternal`, so no browser starts.
 
 - A key typed into Keys has the core embed the sample workspace and answer who owns the billing migration as `Cited`, with the tracker issue behind its chip, whose address Open hands the system. The answer's one line is put to the provider once to be checked, and the panel then shows it as Confirmed, with why as that word's title. A question that no source mentions ends as not recorded, with no text request and no check sent.
+- A plain question about one issue by its key, "Who owns ENG-101?", is answered from the issue's record: the line the core writes, with the day the issue changed hands and who had it before, cites the issue, and its chip says From the record, in the green of Confirmed, with the record's sentence as its title. No word of a model's check is in the answer, and the scripted provider gets no request for it: no question, no check and nothing to embed.
+- The owner question in the workspace's own words, which names no key, is searched and put to the provider with the issue's record among the excerpts. The provider's line cites the record, whose number the test reads from the request by the excerpt's label, since the stand-in's vectors can rank the excerpts otherwise than the core's tests do. The line's one check is sent the record, and the line is Confirmed.
 - A core killed under an answer is said in the panel, and the core started in its place answers with the key the vault hands it again: its answer brings the second check, since the one that went with the killed core had shown no line. Once the key is removed the answer fails and leads to Keys, and no file of the data folder holds the key.
 - A line that the provider's check finds against stays, marked Not confirmed, with why as that word's title and in the sentence under the lines, and nothing in its answer reads Confirmed. Once a client of the test's own has switched `answer.withdraw` on and the question is asked again, its line is taken back: Withdrawn and the reason stand in its place, with nothing of what it said and no source listed, and the answer ends as not recorded. The answer from before the switch stays as it was.
 - An answer loses its lines when a meeting, an issue or a document its model was sent is deleted, and leaves the panel when the meeting it was asked in is erased. No window is made when the issue is deleted or the meeting erased.
 - An answer is judged and stopped with its buttons, and a panel that is made again shows the verdict the core kept and opens a cited source.
-- Reached by no test: what the panel says when the core refuses a verdict or a Stop, that it reads an answer back when Stop finds that the answer had already ended, a line while its check is under way, that the panel takes up what a check came to before its answer has ended, the sources listed between a line's withdrawal and its answer's end, and how any of the marks looks: a test reads the class that colours Confirmed green and Not confirmed amber, and no more of a look than that. A test looks at a line's check once the answer has ended, and the panel then reads the stored answer, which holds what each check came to as well: the unit tests hold the reducer that takes a check up, and none runs the hook that hands it one (`useAnswers`).
+- Reached by no test: what the panel says when the core refuses a verdict or a Stop, that it reads an answer back when Stop finds that the answer had already ended, a line while its check is under way, that the panel takes up what a check came to before its answer has ended, the sources listed between a line's withdrawal and its answer's end, and how any of the marks looks: a test reads the class that colours Confirmed and From the record green and Not confirmed amber, and no more of a look than that. A test looks at a line's check once the answer has ended, and the panel then reads the stored answer, which holds what each check came to as well: the unit tests hold the reducer that takes a check up, and none runs the hook that hands it one (`useAnswers`).
 
 ### e2e/meetingAnswer.spec.ts
 
-Six tests on the scripted model provider. A client of the test's own runs the meeting in five. In the other it is started with Listen on the stand-in microphone, where only the user is heard.
+Six tests, five of them on the scripted model provider. A client of the test's own runs the meeting in five. In the other it is started with Listen on the stand-in microphone, where only the user is heard.
 
 - Nothing is answered before Answer is pressed. Pressed, the core takes the last thing the other side said, shown as Heard, and never the user's own line. In the meeting started with Listen it is refused in words, also once the provider has said a line of the user's, which is checked only where audio flows.
 - The model is sent the meeting's lines as the conversation so far and no excerpt of the meeting, also with a question typed while the meeting is live.

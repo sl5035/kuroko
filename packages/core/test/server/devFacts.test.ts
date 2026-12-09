@@ -5,6 +5,7 @@ import type { SourceEvent } from "../../src/connectors/contract"
 import { recomputeKey } from "../../src/ledger/facts"
 import { entityIdOf } from "../../src/ledger/ids"
 import { devHandlers } from "../../src/server/dev"
+import { finishAnswer, insertAnswer } from "../../src/store/answers"
 import { insertClaim, type FactKey } from "../../src/store/claims"
 import { createTestPlatform } from "../../src/testing/index"
 import { at, issue, message, MINUTE, openBench, removal } from "../ingest/support"
@@ -56,6 +57,49 @@ test("dev.seed tells whoever asked to hear of it which subjects' facts a deletio
   expect(bench.db.all("SELECT id FROM entity")).toEqual([])
   // The connection that asked for the load did not ask to hear of facts: it was sent its two answers and nothing else.
   expect(peer.unread()).toEqual([])
+})
+
+test("dev.seed tells of the answers a deletion it loaded erased, and then of the subjects whose facts the deletion changed", async () => {
+  const bench = openBench()
+  const folder = path.join(ownTempHome().home, "team")
+  fs.mkdirSync(folder)
+  fs.writeFileSync(path.join(folder, "chat.jsonl"), lines([KICKOFF]))
+  const { models } = modelsOver(bench)
+  const handlers = devHandlers({ ...bench, models, files: createTestPlatform().files, wake: () => {} })
+  const { socketPath } = await serveRpc(handlers, undefined, { devMethods: true })
+  const peer = await greetedPeer(socketPath)
+  await peer.request(1, "dev.seed", { path: folder })
+  const kickoff = { accountId: "fixture-team", source: "slack", objectId: "m-kickoff" }
+  insert(bench.db, "entity", { id: TOPIC, type: "topic", label: "When does the rollout start?", created_at: at(0) })
+  insertClaim(bench.db, said({ key: DECISION, kind: "text", tier: 2, value: "monday", at: at(0), object: kickoff }))
+  recomputeKey(bench.db, DECISION, at(1))
+  // An answer whose model was sent the message.
+  insertAnswer(bench.db, {
+    id: "answer-1",
+    meetingId: null,
+    askedAt: at(1),
+    trigger: "typed",
+    question: "When does the rollout start?",
+    promptVersion: "made-up"
+  })
+  finishAnswer(bench.db, "answer-1", {
+    state: "cited",
+    reason: null,
+    text: "The rollout starts on Monday [E1]",
+    lines: null,
+    checkVersion: null,
+    timings: { retrievalMs: 35, firstTextMs: 480, firstLineMs: 515, firstConfirmedMs: null, totalMs: 650 },
+    citations: [],
+    objects: [kickoff]
+  })
+  const listener = await listeningPeer(socketPath, ["answers.changed", "facts.changed"])
+  fs.appendFileSync(path.join(folder, "chat.jsonl"), lines([removal("tombstone", KICKOFF, at(0, 30))]))
+  bench.clock.advance(MINUTE)
+
+  await peer.request(2, "dev.seed", { path: folder })
+
+  expect(await listener.nextJson()).toEqual(eventOf("answers.changed", { answerIds: ["answer-1"] }))
+  expect(await listener.nextJson()).toEqual(eventOf("facts.changed", { subjectIds: [TOPIC] }))
 })
 
 test("dev.seed tells whoever asked to hear of it whose facts it read from the items it loaded", async () => {

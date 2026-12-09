@@ -40,8 +40,8 @@ export const ANSWER_ERROR_SCHEMA = z.enum(["not_configured", "rate_limited", "pr
 export const ANSWER_VERDICT_SCHEMA = z.enum(["right", "wrong"])
 
 /**
- * Where the check of what a line claims stands: `checking` from the moment it is shown until a second model's verdict has
- * been held to the excerpts in code. A `withdrawn` line was taken back: it keeps its number and loses its text.
+ * Where the check of what a line claims stands: a line a model wrote is `checking` until a second model's verdict is held to the
+ * excerpts in code; one code composed from a tracker's record is `confirmed` at once. A `withdrawn` line keeps its number, not its text.
  */
 export const ANSWER_LINE_STATES = ["checking", "confirmed", "not_confirmed", "withdrawn"] as const
 
@@ -67,8 +67,8 @@ export const ANSWER_LINE_REASONS = [
 export const ANSWER_LINE_REASON_SCHEMA = z.enum(ANSWER_LINE_REASONS)
 
 /**
- * A line of an answer as it is shown. It passed every check in code before it was sent. Those compare its words with the
- * excerpts it cites: whether it says of them what they say is another check, a second model's, which `state` tells of.
+ * A line of an answer as it is shown. It passed every check in code before it was sent; whether a line a model wrote says what its
+ * excerpts say is a second model's check, which `state` tells of. No model checks a line code composed from a tracker's record.
  */
 export const ANSWER_LINE_SCHEMA = z
   .strictObject({

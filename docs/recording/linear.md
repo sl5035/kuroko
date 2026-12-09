@@ -1,6 +1,6 @@
 # Recording Linear
 
-A recording is what a throwaway workspace of Linear answered when Kuroko's Linear connector read it, as the connector's tests read a source. The tests play it back to the connector, so the connector is held to what Linear really says and not only to Linear's documentation. This page is the scenario the recording is made by: what to stage in the workspace, the commands that read it, and what they must print. You stage the workspace and run the commands; whoever builds Kuroko with you runs the tests on what they wrote, and commits it.
+A recording is what a throwaway workspace of Linear answered when Kuroko's Linear connector read it, as the connector's tests read a source. Once the connector's suite test names the file, as it names the one written from Linear's documentation, the tests play it back to the connector, so the connector is held to what Linear really says and not only to Linear's documentation. This page is the scenario the recording is made by: what to stage in the workspace, the commands that read it, and what they must print. You stage the workspace and run the commands; whoever builds Kuroko with you runs the tests on what they wrote, and commits it.
 
 The commands send Linear nothing but reads, and write nothing but `fixtures/recordings/linear/recorded.json` and, beside it, the shape of Linear's answers in `recorded.shape.json`. Run them from the root of a checkout of Kuroko once `pnpm install` has run, on a Mac whose clock is set automatically: Kuroko reads Linear by this Mac's clock.
 
@@ -137,7 +137,7 @@ What each flag is for:
 - `the shared suite: 13 of 13 checks pass on the source as it answers`, or `14 of 14` where D is listed;
 - `asked the source <n> times, and wrote …/fixtures/recordings/linear/recorded.json`, then `make the scenario's removals now, then run the same command with --after-removals`.
 
-**The second pass** must say `second pass: asked by id, 7 are still there, 1 deleted, 2 out of sight`: A, B, C and G, the comments on A and on C, and the project are still there; E is `deleted`; F and its comment are `out of sight`. Where Linear answers nothing for an issue in its trash, it says `0 deleted, 3 out of sight` instead, with E among those out of sight. It names nothing as `another version than the feed showed`, says how many of its answers held `robin@example.test`, which may be none, and ends `the shared suite: 15 of 15 checks pass on the source as it answers`, or `16 of 16` where D was listed: two checks more than the first pass.
+**The second pass** must say `second pass: asked by id, 7 are still there, 1 deleted, 2 out of sight`: A, B, C and G, the comments on A and on C, and the project are still there; E is `deleted`; F and its comment are `out of sight`. Where Linear answers nothing for an issue in its trash, it says `0 deleted, 3 out of sight` instead, with E among those out of sight. It names nothing as `another version than the feed showed`, says how many of its answers held `robin@example.test`, which may be none, and says `the shared suite: 15 of 15 checks pass on the source as it answers`, or `16 of 16` where D was listed: two checks more than the first pass. Its last line is `asked the source <n> times, and wrote …/fixtures/recordings/linear/recorded.json`.
 
 ## When a command stops or fails, and afterwards
 

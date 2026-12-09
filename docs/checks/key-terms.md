@@ -1,6 +1,6 @@
 # The check of key terms
 
-A check done by hand, with your own speech-to-text key, on a build of `dev`. It answers one question: does the provider write your team's names right more often when Kuroko sends them as key terms? Key terms are off until this check has been run, and they go on only if more names are heard right with them.
+A check done by hand, with your own speech-to-text key, on a build of `dev`. It answers one question: does the provider write your team's names right more often when Kuroko sends them as key terms? Key terms are off until you switch them on. Run this check first, and leave them on only if more names are heard right with them.
 
 The check takes about twenty minutes: one recording of two minutes, played twice.
 
@@ -60,7 +60,7 @@ Wear headphones, so that the recording reaches Kuroko as the other side's audio 
 Before counting, read the core's log (`logs/core.log` in the data folder) for the second run. It holds a line `keyterms_given` for each stream, with the number of terms it was given, which is ten or more: your sources add names of their own. The run counts only if the provider took the list.
 
 - **At Deepgram** a line `keyterms_taken` follows each `keyterms_given`. The run does not count if a line `keyterms_refused` stands there instead (its `code` says why), if a line `provider_error` with `configuring: true` does, or if no `keyterms_taken` follows at all: the provider then listened for none of the list, or for a part of it.
-- **At AssemblyAI** no line says that the list was taken. A line `keyterms_dropped` says that the provider twice ended a stream over what it was sent and that the meeting went on without key terms: the run does not count. If the second meeting pauses by itself (a line `paused` with `stt_failed`), run it again with Send key terms off before you conclude anything.
+- **At AssemblyAI** no line says that the list was taken. A line `keyterms_dropped` says that the provider twice ended a stream of the channel it names over what it was sent, and that this channel went on without key terms: the run does not count. If the second meeting pauses by itself (a line `paused` with `stt_failed`), run it again with Send key terms off before you conclude anything.
 
 ## Counting
 

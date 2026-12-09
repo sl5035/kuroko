@@ -15,7 +15,8 @@ import {
 import type { ConnectorEntry } from "../../src/connectors/registry"
 import { queueStreams, refetchRequest, sweepRequest } from "../../src/ingest/accounts"
 import { disconnectAccount } from "../../src/ingest/disconnect"
-import { enqueue, runDue, type JobHandlers, type RunSummary } from "../../src/ingest/jobs"
+import { factDerivationHandlers } from "../../src/ingest/facts"
+import { drain, enqueue, runDue, type JobHandlers, type RunSummary } from "../../src/ingest/jobs"
 import { failedAskFields, queueRefetches, refetchHandlers, settleFailedAsk, startStreamJob } from "../../src/ingest/refetch"
 import {
   createAccountStops,
@@ -25,6 +26,7 @@ import {
   type RunOutcome,
   type SyncJobSeams
 } from "../../src/ingest/syncJob"
+import { entityIdOf } from "../../src/ledger/ids"
 import {
   beginComparing,
   beginListing,
@@ -104,6 +106,8 @@ interface Desk {
   seams: SyncJobSeams
   /** The ids of the answers a job told of as having lost what they said, reading by reading. */
   erased: string[][]
+  /** What a job told of answers and of facts, in the order it told it: which of the two, and the ids. */
+  told: [about: "answers" | "facts", ids: string[]][]
   /** The ids of the accounts a job told of, in order. */
   changed: string[]
 }
@@ -113,18 +117,23 @@ function openDesk(tracker = new ScriptedSource({ source: SOURCE }), streams: rea
   const bench = openTrackerBench(tracker, streams)
   const stops = createAccountStops()
   const erased: string[][] = []
+  const told: Desk["told"] = []
   const changed: string[] = []
   const seams: SyncJobSeams = {
     ...bench.seams,
     stops,
     onAnswersErased(answerIds) {
       erased.push(answerIds)
+      told.push(["answers", answerIds])
+    },
+    onFactsChanged(subjectIds) {
+      told.push(["facts", subjectIds])
     },
     onChanged(accountId) {
       changed.push(accountId)
     }
   }
-  return { bench, stops, seams, erased, changed }
+  return { bench, stops, seams, erased, told, changed }
 }
 
 /** The time so many milliseconds after a tracker bench's clock started. */
@@ -997,6 +1006,44 @@ describe("an item set aside to be read again", () => {
     expect(failing(db)).toEqual([])
   })
 
+  test("a deletion a read by id brings tells whose facts it changed, once its part is stored, after the answers it erased", async () => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    tracker.stream("issues").answers("b", "deleted")
+    const desk = openDesk(tracker)
+    const { db } = desk.bench
+    storeIn(desk.bench, "issues", [issue("b")])
+    await drain(desk.bench, factDerivationHandlers(desk.bench), { ignoreDelays: true })
+    const claimed = db.all("SELECT DISTINCT object_id AS objectId FROM claim WHERE predicate = 'status'")
+    answeredFrom(db, "b")
+    setAside(db, "b")
+
+    queueRefetches(desk.bench, OWN, ["issues"])
+    await rereadDue(desk)
+
+    expect(claimed).toEqual([{ objectId: "b" }])
+    expect(desk.told).toEqual([
+      ["answers", ["answer-1"]],
+      ["facts", [entityIdOf({ accountId: OWN, source: SOURCE, objectId: "b" })]]
+    ])
+  })
+
+  // What a new version says is the facts job's to read, and that job tells once it has.
+  test("a new version a read by id brings of an item whose facts were read tells nothing of them", async () => {
+    const tracker = new ScriptedSource({ source: SOURCE })
+    tracker.stream("issues").answers("b", issue("b", { fields: { status: "Done", assignee: "Theo Brandt" } }, { occurredAt: at(5) }))
+    const desk = openDesk(tracker)
+    const { db } = desk.bench
+    storeIn(desk.bench, "issues", [issue("b")])
+    await drain(desk.bench, factDerivationHandlers(desk.bench), { ignoreDelays: true })
+    setAside(db, "b")
+
+    queueRefetches(desk.bench, OWN, ["issues"])
+    await rereadDue(desk)
+
+    expect(vias(db, "b")).toEqual(["poll", "poll"])
+    expect(desk.told).toEqual([])
+  })
+
   test.each([
     ["hidden", "absent"],
     ["deleted", "tombstone"]
@@ -1325,6 +1372,22 @@ describe("an item set aside to be read again", () => {
       expect(fetched(tracker)).toEqual([["b"]])
       // Not counted as failing on the way: the read failed at nothing.
       expect(runRecords(desk.bench)).toStrictEqual([runRecord(1, { outcome: "read", inserted: 1, failures: 0, missed: 0 })])
+    }
+  )
+
+  test.each(["comment", "document"])(
+    "an item set aside as a %s, which is neither of an item's two kinds, is not answered by an issue of the same id, and is counted as failing once more",
+    async (kind) => {
+      const tracker = new ScriptedSource({ source: SOURCE })
+      tracker.stream("issues").answers("b", issue("b"))
+      const desk = openDesk(tracker)
+      const { db } = desk.bench
+      setAside(db, "b", { kind })
+
+      queueRefetches(desk.bench, OWN, ["issues"])
+      await rereadDue(desk)
+
+      expect(failing(db)).toEqual([failed("b", "unanswered", 2, after(3_600_000), { kind })])
     }
   )
 
@@ -1792,6 +1855,28 @@ describe("the removals of a read by id", () => {
     expect(runRecords(desk.bench)).toStrictEqual([
       runRecord(3, { outcome: "stopped" }),
       runRecord(2, { outcome: "read", inserted: 2, failures: 0, missed: 0 })
+    ])
+  })
+
+  test("tells of the answers and the facts a part changed once that part is stored, so a stop before the next part still tells of them", async () => {
+    const desk = openDesk()
+    const { db } = desk.bench
+    await storeCommented(desk.bench, { a: 100, b: 0 })
+    await drain(desk.bench, factDerivationHandlers(desk.bench), { ignoreDelays: true })
+    deletedById(desk.bench, "a", "b")
+    answeredFrom(db, "a")
+    queueRefetches(desk.bench, OWN, ["issues"])
+
+    const { clock, running } = rereadHolding(desk)
+    await eventLoopTurn()
+    desk.stops.stop(OWN)
+    await letGo(clock, running)
+
+    // The removal of `a` takes 101 chunks, a part by itself: the stop comes in the turn after it, and the removal of `b` waits.
+    expect(["a", "b"].map((id) => headOf(db, id)?.op)).toEqual(["tombstone", "upsert"])
+    expect(desk.told).toEqual([
+      ["answers", ["answer-1"]],
+      ["facts", [entityIdOf({ accountId: OWN, source: SOURCE, objectId: "a" })]]
     ])
   })
 

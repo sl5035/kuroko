@@ -103,6 +103,8 @@ const CHECKS: Record<LineState, string> = {
   not_confirmed: "Not confirmed",
   withdrawn: "Withdrawn"
 }
+/** What the chip of a line Kuroko wrote from a tracker's record says in place of its state's word. */
+const RECORD = "From the record"
 const BEING_CHECKED = "A second model is being asked whether this line's sources say it."
 /** Why a line that stands is in its state. */
 const WHY: Record<LineReason, string> = {
@@ -269,8 +271,21 @@ describe("where the check of a line stands", () => {
 
   it("is a word or two of its own for each state the protocol has: checking, confirmed, not confirmed, withdrawn", () => {
     expect(Object.keys(CHECKS).sort()).toEqual([...ANSWER_LINE_STATES].sort())
-    for (const state of ANSWER_LINE_STATES) expect(checkInWords(state)).toBe(CHECKS[state])
+    for (const state of ANSWER_LINE_STATES) expect(checkInWords({ state, reason: null })).toBe(CHECKS[state])
     expect(new Set(Object.values(CHECKS)).size).toBe(ANSWER_LINE_STATES.length)
+  })
+
+  // No model wrote or checked such a line, so its chip says where it came from: "Confirmed" would claim a check.
+  it("is words of its own for a line Kuroko wrote from a tracker's record, and the state's word for a confirmed line of any other reason", () => {
+    expect(checkInWords({ state: "confirmed", reason: "record" })).toBe(RECORD)
+    for (const reason of ANSWER_LINE_REASONS.filter((other) => other !== "record")) {
+      expect(checkInWords({ state: "confirmed", reason })).toBe(CHECKS.confirmed)
+    }
+    for (const state of ANSWER_LINE_STATES.filter((other) => other !== "confirmed")) {
+      expect(checkInWords({ state, reason: "record" })).toBe(CHECKS[state])
+    }
+    expect(Object.values(CHECKS)).not.toContain(RECORD)
+    expect(RECORD).not.toMatch(/verif/i)
   })
 
   it("is why, in a sentence of its own for each reason the protocol has, whatever state a line that stands is in", () => {
@@ -381,6 +396,7 @@ describe("every one of those texts", () => {
       endInWords(ended({ state: "cited", lines: [] })),
       screenOnlyInWords(),
       ...Object.values(CHECKS),
+      RECORD,
       ...Object.values(WHY),
       ...Object.values(WHY_WITHDRAWN),
       BEING_CHECKED,

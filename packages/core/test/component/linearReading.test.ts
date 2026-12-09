@@ -1,5 +1,6 @@
 import type { MethodResult } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import { entityIdOf } from "../../src/ledger/ids"
 import { memorySecrets } from "../../src/platform/secrets"
 import { answerLinear, FakeClock, LINEAR_WORKSPACE, type StandIn, type TestCore } from "../../src/testing/index"
 import { filesHolding } from "../platform/support"
@@ -26,6 +27,24 @@ function team(key: string) {
 
 const ENG = team("ENG")
 const OPS = team("OPS")
+
+/** An issue of the made-up workspace as Linear describes it, by the key a sync finds it under. */
+function issueKeyed(key: string) {
+  const found = LINEAR_WORKSPACE.issues.find(({ node }) => node.identifier === key)
+  if (found === undefined) throw new Error(`the made-up workspace has no issue ${key}`)
+  return found.node
+}
+
+/** A project of the made-up workspace as Linear describes it, by its name. */
+function projectNamed(name: string) {
+  const found = LINEAR_WORKSPACE.projects.find(({ node }) => node.name === name)
+  if (found === undefined) throw new Error(`the made-up workspace has no project ${name}`)
+  return found.node
+}
+
+// The issue that came from the other team, which Linear lists with the key it had there, and a project of the team the account reads.
+const RECEIPT = issueKeyed("ENG-3")
+const CHECKOUT = projectNamed("Checkout rewrite")
 
 /**
  * A whole core whose account of Linear has had its key checked and Engineering read to the end, with no time passing: every
@@ -134,6 +153,27 @@ describe("a core that reads an account of Linear from the made-up workspace, at 
     const found = await foundOfTheCardForm(testCore)
 
     expect(found.some((text) => CARD_FORM_WORDS.every((word) => text.includes(word)))).toBe(true)
+  })
+
+  test("finds the issue that came from the other team by its key and by the key it had there, a project of the team by its name, and nothing by a key no issue has", async () => {
+    const { client, accountId } = await readingLinear()
+    const subjectOf = (objectId: string): string => entityIdOf({ accountId, source: "linear", objectId })
+
+    const byKey = await client.call("facts.get", { key: "ENG-3" })
+    const byEarlierKey = await client.call("facts.get", { key: "OPS-14" })
+    const byName = await client.call("facts.get", { key: "Checkout rewrite" })
+    const byNoKey = await client.call("facts.get", { key: "ENG-9" })
+
+    expect(byKey.subject).toEqual({ id: subjectOf(`issue:${RECEIPT.id}`), type: "issue", label: "ENG-3", source: "linear" })
+    // One subject, called by the key it has now.
+    expect(byEarlierKey).toEqual(byKey)
+    expect(byName.subject).toEqual({
+      id: subjectOf(`project:${CHECKOUT.id}`),
+      type: "project",
+      label: "Checkout rewrite",
+      source: "linear"
+    })
+    expect(byNoKey).toEqual({ subject: null, facts: [] })
   })
 
   test("asks Linear nothing while the account is paused, and refuses to read it now", async () => {

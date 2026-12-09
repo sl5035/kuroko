@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest"
 import { openDatabase, type Db } from "../../src/store/database"
 import { migrate } from "../../src/store/migrate"
 import { MIGRATIONS } from "../../src/store/migrations"
-import { insertModelCall, usageSummary, type ModelCall } from "../../src/store/modelCalls"
+import { callTimes, insertModelCall, usageSummary, type ModelCall } from "../../src/store/modelCalls"
 import { MemoryLogger } from "../../src/testing/index"
 import { closing, tempDir } from "./support"
 
@@ -98,6 +98,32 @@ describe("insertModelCall", () => {
     expect(() => insertModelCall(db, call({ totalMs: 2_400.5 }))).toThrow(/cannot store REAL value in INTEGER column/)
 
     expect(db.all("SELECT id FROM model_call")).toEqual([])
+  })
+})
+
+describe("callTimes", () => {
+  test("gives how long each call made for the role took and how it ended, in the order the calls were kept, however each ended", () => {
+    const db = openMigrated()
+    keep(
+      db,
+      { role: "classify", totalMs: 640 },
+      { role: "answer.fast", totalMs: 2_400 },
+      { role: "classify", totalMs: 2_500, outcome: "timeout", errorCode: "overall" },
+      { role: "classify", totalMs: 120, outcome: "error", errorCode: "bad_request" }
+    )
+
+    expect(callTimes(db, { role: "classify" })).toEqual([
+      { totalMs: 640, outcome: "ok" },
+      { totalMs: 2_500, outcome: "timeout" },
+      { totalMs: 120, outcome: "error" }
+    ])
+  })
+
+  test("leaves out a call that an open breaker turned away, which was sent to no provider", () => {
+    const db = openMigrated()
+    keep(db, { role: "classify", totalMs: 640 }, { role: "classify", totalMs: 0, outcome: "error", errorCode: "breaker_open" })
+
+    expect(callTimes(db, { role: "classify" })).toEqual([{ totalMs: 640, outcome: "ok" }])
   })
 })
 

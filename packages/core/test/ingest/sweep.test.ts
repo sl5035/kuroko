@@ -151,6 +151,7 @@ function openDesk(streams: readonly string[] = ["issues"], listed: EventKind[] =
     onAnswersErased(answerIds) {
       erased.push(answerIds)
     },
+    onFactsChanged() {},
     onChanged(accountId) {
       changed.push(accountId)
     }

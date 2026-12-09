@@ -5,6 +5,7 @@ import { AuthFailedError, CursorExpiredError, ForbiddenError, RateLimitedError, 
 import { CONNECTORS } from "../../src/connectors/registry"
 import { enqueueDerivation } from "../../src/ingest/derive"
 import { isoTime } from "../../src/ingest/encoding"
+import { entityIdOf } from "../../src/ledger/ids"
 import type { RateProfile } from "../../src/platform/http"
 import { memorySecrets } from "../../src/platform/secrets"
 import { finishAnswer, insertAnswer, listStreams, type Db } from "../../src/store/index"
@@ -755,6 +756,31 @@ describe("a core that reads its accounts in the background", () => {
     expect(before).toEqual([{ id: "answer-of-a", text: "Theo Brandt rotates the keys [E1]" }])
     expect(told).toEqual([{ answerIds: ["answer-of-a"], stored: erased }])
     expect(answers()).toEqual(erased)
+  })
+
+  test("a deletion the reads bring tells whoever listens whose facts changed", async () => {
+    const tracker = trackerOf("issues")
+    tracker.stream("issues").yields([issue("a")])
+    const clock = clockAtStart()
+    const { testCore, client, db, accountId } = await withAccount(tracker, clock)
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(testCore, db)
+    const before = await client.call("facts.get", { key: "ENG-142" })
+    const told: string[][] = []
+    client.on("facts.changed", ({ subjectIds }) => void told.push(subjectIds))
+    await client.subscribe(["facts.changed"])
+    tracker.stream("issues").yields([removal("tombstone", issue("a"), at(1))])
+
+    clock.advance(60_000)
+    await caughtUp(testCore, db)
+    // A core answers a connection in order: by this answer the client has heard what the read told.
+    await client.call("health", {})
+
+    const subjectId = entityIdOf({ accountId, source: "linear", objectId: "a" })
+    expect(before).toMatchObject({ subject: { id: subjectId }, facts: [{ predicate: "status", current: [{ text: "In Progress" }] }] })
+    expect(told).toEqual([[subjectId]])
+    // The deletion took the item's own entity, with the names it went by.
+    expect(await client.call("facts.get", { key: "ENG-142" })).toEqual({ subject: null, facts: [] })
   })
 
   // The embedding provider is sent the title and text of chunks, and the job that sends stands behind the read that stores the

@@ -7,7 +7,7 @@ Guidance for Claude Code when working in this repository. It stands alone: the p
 **Kuroko** is an open-source meeting copilot for software teams that runs on the user's own Mac. It listens to a meeting through the Mac's audio. When a question comes up, it shows a short answer with its sources, or it says the answer isn't recorded. No bot joins the call.
 
 - **One Apple Silicon Mac, one user, the user's own keys.** Everything Kuroko stores stays on that Mac. There is no Kuroko server, account system or telemetry.
-- **No AI model runs on the Mac.** Answers, embeddings and speech-to-text are cloud APIs the user configures.
+- **No AI model runs on the Mac.** Answers a model writes, embeddings and speech-to-text are cloud APIs the user configures.
 - **English only**, for meetings, sources and interface text.
 
 It is also a research project: when a team's facts change, does a timeline that records when each fact was true beat hybrid retrieval (RAG) over the same data?
@@ -42,8 +42,9 @@ Inside `packages/core/src`:
 | `platform/` | The seams: clock, random, HTTP, WebSockets, secrets, files, logger, paths |
 | `store/` | The one SQLite file: connection, migrations, queries |
 | `connectors/` | The connector contract, the transport its HTTP connectors share and one folder per source |
-| `ingest/` | Appending events, cutting units and chunks, the embedding queue, the job queue, and the jobs that read sources, check credentials, read items again and sweep |
+| `ingest/` | Appending events with the people and names they give, cutting units and chunks, the embedding and job queues, and the jobs that read sources, check credentials, read items again, sweep and read a tracker's record into facts |
 | `index/` | Keyword search, vector search, fusion |
+| `ledger/` | The fact timeline's rules. Its queries are in `store/` |
 | `answer/` | The answer engine and its prompts |
 | `live/` | The meeting session, speech-to-text clients, the transcript, the echo filter |
 | `models/` | Model roles, one adapter per provider, the cost meter |
@@ -55,9 +56,7 @@ Inside `packages/core/src`:
 
 Beside the folders, `main.ts` builds the real seams and starts a core (`startCore`), `entry.ts` runs a core as a process, and `bench.ts` hands the evaluation the store and the searches for its benchmark, the reader of the environment's keys and a provider's failure (`@kuroko/core/bench`).
 
-**Built:** everything in the table; of the sources, the `fixture` connector, and Linear's and GitHub's, which Settings connects and which have read no real workspace or repository. **Not built:** the fact timeline (`ledger/`), the slow path of the answer engine, the connectors to Slack, Notion, Google and local folders, triggers, the meeting brief, key terms for speech-to-text, and the evaluation's simulator and scorers of whole answers.
-
-**Run against the real services, by hand, as of 2026-12-06:** the OpenAI adapter and the Deepgram client. The Anthropic adapter and the AssemblyAI client are written from the providers' documentation and have not been.
+**Built:** everything in the table; of the sources, the `fixture` connector, and Linear's and GitHub's, which Settings connects; a second model's check of an answer's lines; facts from a tracker's own record; key terms for speech-to-text, off until switched on. **Not built:** facts from what people write and say; the slow path of the answer engine; the connectors to Slack, Notion, Google and local folders; triggers; the meeting brief; the evaluation's simulator and scorers of whole answers.
 
 ### Dependency rules
 
@@ -125,7 +124,7 @@ For the evaluation code:
 - `pnpm build` builds the desktop app into `apps/desktop/out`.
 - `pnpm e2e` builds the app and runs it under Playwright (`apps/desktop/e2e`) on a temporary data folder, with a stand-in for the Keychain. A run that skipped a test is not a full run.
 - `pnpm build:local` builds, packages and signs the app with the Mac's Apple Development certificate, and replaces `/Applications/Kuroko.app`. It refuses to run while Kuroko is running.
-- `pnpm kuroko <command>` is the command line. Every command but `serve` uses the core running on the data folder, or starts one for the length of the call. `--home <dir>` names the data folder; without it the command uses the folder `KUROKO_HOME` names, else the development folder (`~/Library/Application Support/Kuroko-dev`). It uses the installed app's folder only when one of the two names it.
+- `pnpm kuroko <command>` is the command line. `--home <dir>` names the data folder; without it the command uses the folder `KUROKO_HOME` names, else the development folder (`~/Library/Application Support/Kuroko-dev`). It uses the installed app's folder only when one of the two names it.
 - `pnpm eval fixtures [--check]` writes the sample workspace from its generator, or checks it. `pnpm eval retrieval` measures search on it and writes `packages/evals/results/retrieval-small.json`, whose numbers `packages/evals/gates.json` holds to a floor. `bench-search`, `time-embeddings`, `record`, `probe` and `record-checks` are run by hand.
 
 ## Testing
@@ -145,7 +144,6 @@ For the evaluation code:
 | A new protocol method | Its schema; a contract test; `window: true` in the method table if windows may call it |
 | A change an older client or core cannot follow | A raised `PROTOCOL_VERSION`, once for the round of changes |
 | A change to search or to what is embedded | `pnpm eval retrieval` run again and its result file kept; a floor is lowered only on purpose, with the reason |
-| A change on the live path | The numbers of the core's `answer` / `timing` log line before and after |
 | A new speech-to-text provider | Its addresses, messages and close codes as its documentation gives them, with the date they were read; tests on scripted sockets; its hosts in the test of the provider table |
 | A schema change | A numbered migration; a test that migrates a copy of the previous schema with data |
 
@@ -190,7 +188,7 @@ Follows the [Google TypeScript Style Guide](https://google.github.io/styleguide/
 - **Promises:** every promise is awaited, returned, or deliberately discarded with `void`, and a discarded promise handles its own rejection.
 - **Simplicity:** small functions and plain data. Add no abstraction, option or configurability until something needs it.
 - **Naming:** `lowerCamelCase` for values and functions, `UpperCamelCase` for types and React components, `CONSTANT_CASE` for module-level constants; a zod schema in `connectors/`, or in a double that stands in for a connector or holds its recorded data, is `lowerCamelCase` ending in `Schema`. Acronyms are words (`SttProvider`). Names are descriptive, unabbreviated, and never carry their type. Files are `lowerCamelCase.ts`, React components `PascalCase.tsx`.
-- **Strings:** template literals, never `+`. Every string a user can see in the app goes through `t()`, with `{placeholders}` for values.
+- **Strings:** template literals, never `+`. Every string a user can see in the app goes through `t()`, with `{placeholders}` for values. An answer's lines do not.
 - **Logging:** through the logger, never `console.*`, and with no content. An event's name is one word in snake case.
 - **Messages:** one for a user says what happened and what to do next. One for a developer states the actual condition with recognisable values: `` `${key} = ${value} is outside [${lower}, ${upper}]` ``.
 
@@ -211,4 +209,5 @@ They go deeper than this file. Read one when a change needs detail this file lac
 - `docs/testing.md`: what the tests of the whole app cover, and what they cannot check behind a locked screen.
 - `docs/using-kuroko.md`: what the app does for its user today.
 - `docs/command-line.md`: the `kuroko` command line and the evaluation's commands.
+- `docs/checks/`: what is checked by hand before a default changes.
 - `docs/setup/` and `docs/recording/`: for each source, how it is connected and what that sends, and the scenario its recording is made by.
