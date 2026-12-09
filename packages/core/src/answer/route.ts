@@ -1,3 +1,4 @@
+import type { ModelRole } from "../models/types"
 import type { AnswerTrigger } from "../store/answers"
 import type { AbstainReason, FastPathEnding } from "./fastPath"
 
@@ -5,6 +6,8 @@ import type { AbstainReason, FastPathEnding } from "./fastPath"
 export const MAX_FOLLOW_UPS_A_DAY = 20
 /** How far back that count reaches: a rolling 24 hours, so that nothing depends on a time zone. */
 export const FOLLOW_UP_WINDOW_MS = 86_400_000
+/** The roles a deeper search calls: its turns, the embedding of each round's searches, and its lines' checks. */
+export const FOLLOW_UP_ROLES: readonly ModelRole[] = ["answer.deep", "embed", "classify"]
 
 /** What decides whether a deeper search is due once the fast path has ended. */
 export interface FollowUpAsked {
@@ -22,6 +25,8 @@ export interface FollowUpRoom {
   takesTools: boolean
   /** Whether another answer is following up now. */
   oneRunning: boolean
+  /** Whether the cap on what Kuroko spends by itself holds work on a role a deeper search calls. */
+  capHolds: boolean
   /** The deeper searches that started by themselves in the last 24 hours. */
   startedInLast24Hours: number
 }
@@ -37,7 +42,12 @@ export function followUpDue({ ending, trigger, linesShown, image }: FollowUpAske
 }
 
 /** Whether a due deeper search starts: `unavailable` where its model cannot be offered tools, `not_now` where it may not start now. */
-export function followUpStart({ takesTools, oneRunning, startedInLast24Hours }: FollowUpRoom): "start" | "unavailable" | "not_now" {
+export function followUpStart({
+  takesTools,
+  oneRunning,
+  capHolds,
+  startedInLast24Hours
+}: FollowUpRoom): "start" | "unavailable" | "not_now" {
   if (!takesTools) return "unavailable"
-  return oneRunning || startedInLast24Hours >= MAX_FOLLOW_UPS_A_DAY ? "not_now" : "start"
+  return oneRunning || capHolds || startedInLast24Hours >= MAX_FOLLOW_UPS_A_DAY ? "not_now" : "start"
 }

@@ -34,6 +34,7 @@ import {
   verdict
 } from "../answer/support"
 import { ACCOUNT, append, type Bench, removal } from "../ingest/support"
+import { OPEN_STANDING } from "../live/questions/support"
 import {
   errorOf,
   eventLoopTurn,
@@ -96,7 +97,9 @@ async function answering(keys: ProviderName[] = ["openai"], { followUp = false }
       published.push({ event, params })
       publish(event, params)
     },
-    ...(followUp ? { followUp: { embedQueries: createQueryEmbedder({ ...bench, models }), deepTakesTools: () => true } } : {})
+    ...(followUp
+      ? { followUp: { embedQueries: createQueryEmbedder({ ...bench, models }), deepTakesTools: () => true, budget: OPEN_STANDING } }
+      : {})
   })
   const settings = settingsHandlers({ ...bench, configurationMayHaveChanged: () => {} })
   const adoption: Adoption = { pressed: [], adopt: () => undefined }

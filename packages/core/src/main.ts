@@ -545,7 +545,8 @@ async function serve(parts: Parts): Promise<Core> {
           if (err instanceof RpcError && err.code === "not_configured") return false
           throw err
         }
-      }
+      },
+      budget
     }
   })
   // Before the socket listens: a start that cannot queue what it has to finish must not come to serve at all.

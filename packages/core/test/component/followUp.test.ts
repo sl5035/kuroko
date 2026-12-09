@@ -10,7 +10,7 @@ import { keyNameOf } from "../../src/models/config"
 import type { LlmRequest, LlmToolCall, LlmToolRound } from "../../src/models/types"
 import { memorySecrets } from "../../src/platform/secrets"
 import { openDatabase, type Db } from "../../src/store/index"
-import type { ReplyStep, TestCore } from "../../src/testing/index"
+import { confirming, type ReplyStep, type TestCore } from "../../src/testing/index"
 import { message, removal } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
 import { clockAfter, eventLoopTurn, ownTestCore, recordTitled, SMALL_WORKSPACE } from "../server/support"
@@ -39,6 +39,8 @@ const TICKET_TITLE = "ENG-101 Migrate billing to the new ledger service"
 // The chat message that the lunch's words find first, in the team's channel, and the title of the chunk it begins.
 const LUNCH_MESSAGE = "message:C02/1791372600.000000"
 const LUNCH_TITLE = "#billing-team, 2026-10-07 11:30"
+// What that message says, which a line of a deeper search's answer can repeat and cite.
+const LUNCH_SAID = "Team lunch is on Friday"
 // A question whose first search shows no excerpt cut from the pull request below or titled after it, nor any of the thread's.
 const LUNCH_QUESTION = "When is the team lunch?"
 // A pull request whose comments' chunks are titled after it, while each is cut from the comment alone, and words that its
@@ -122,6 +124,11 @@ async function standing(core: FollowingCore, answerId: string): Promise<{ state:
   return { state, turns: deepTurns(core).length }
 }
 
+/** The stages of an answer its connection was told of, in order. */
+function statesHeard(core: FollowingCore, answerId: string): string[] {
+  return core.heard.flatMap((event) => (event.name === "answer.state" && event.params.answerId === answerId ? [event.params.state] : []))
+}
+
 /** The steps of a deeper search its connection was told of, in order. */
 function stepsHeard(core: FollowingCore, answerId: string): EventParams<"answer.step">["step"][] {
   return core.heard.flatMap((event) => (event.name === "answer.step" && event.params.answerId === answerId ? [event.params.step] : []))
@@ -202,6 +209,24 @@ function deepCalls(db: Db, answerId: string): unknown[] {
 /** Every model call the meter keeps, in the order they ended. */
 function everyCall(db: Db): unknown[] {
   return db.all("SELECT * FROM model_call ORDER BY rowid")
+}
+
+/** The highest number the meter gave a model call so far: the rows written after it have higher ones. */
+function lastCallRow(db: Db): number {
+  return db.get<{ rowid: number }>("SELECT coalesce(max(rowid), 0) AS rowid FROM model_call")?.rowid ?? 0
+}
+
+/** The model calls the meter kept after the one numbered `rowid`, with who each was for and what it was made for. */
+function callsAfter(db: Db, rowid: number): { role: string; budget: string; purposeRef: string | null }[] {
+  return db.all("SELECT role, budget, purpose_ref AS purposeRef FROM model_call WHERE rowid > ? ORDER BY rowid", rowid)
+}
+
+/** The role and the class of each call of these that was made for this purpose, sorted: calls can end in any order. */
+function callsFor(calls: ReturnType<typeof callsAfter>, purposeRef: string | null): string[] {
+  return calls
+    .filter((call) => call.purposeRef === purposeRef)
+    .map(({ role, budget }) => `${role} ${budget}`)
+    .sort()
 }
 
 /** The fields of the answer's timing line. */
@@ -635,5 +660,66 @@ describe("a deeper search on the small workspace, through a whole core", () => {
     expect(db.all("SELECT follow_up_at AS startedAt, follow_up_version AS version FROM answer WHERE id = ?", answerId)).toEqual([
       { startedAt: null, version: null }
     ])
+  })
+})
+
+describe("a deeper search and the cap on what Kuroko spends by itself, through a whole core", () => {
+  test("meters its turns, its round's embedding and its lines' checks as unasked, and its first search as asked", async () => {
+    const core = await followingCore()
+    const db = ownConnection(core)
+    core.llm.checkReplyAlways(confirming)
+    core.llm
+      .reply(NEEDS_DEEP)
+      .reply([searching("call-1", LUNCH_WORDS)])
+      .reply((request) => [`${LUNCH_SAID} [E${numberHolding(request, LUNCH_SAID)}]\n`])
+    const since = lastCallRow(db)
+
+    const answerId = await ask(core)
+    const done = await ended(core, answerId)
+
+    const calls = callsAfter(db, since)
+    expect(done).toMatchObject({ outcome: "cited" })
+    expect(stepsHeard(core, answerId).map(({ tool }) => tool)).toEqual(["search"])
+    // No meeting runs, so nothing is embedded in the background: the one call made for no answer is the question's search.
+    expect(callsFor(calls, null)).toEqual(["embed asked"])
+    expect(callsFor(calls, answerId)).toEqual([
+      "answer.deep unprompted",
+      "answer.deep unprompted",
+      "answer.fast asked",
+      "classify unprompted",
+      "embed unprompted"
+    ])
+    expect(calls).toHaveLength(6)
+    expect(queriesEmbedded(core)).toEqual([[QUESTION], [LUNCH_WORDS]])
+  })
+
+  test("starts no deeper search while the cap holds, leaving the answer as its first search ended", async () => {
+    const core = await followingCore()
+    const db = ownConnection(core)
+    // Only once every chunk has its vector: a cap of 0 holds their embedding too.
+    await core.client.call("settings.set", { changes: { "cost.dailyCapUsd": 0 } })
+    const pausedAtZero = (await core.client.call("usage.budget", {})).paused
+    core.llm.reply(NEEDS_DEEP)
+
+    const held = await ask(core)
+    const heldDone = await ended(core, held)
+    const deepTurnsWhileHeld = deepTurns(core).length
+    await core.client.call("settings.set", { changes: { "cost.dailyCapUsd": 5 } })
+    core.llm.reply(NEEDS_DEEP).reply(NOT_RECORDED)
+    const freed = await ask(core)
+    const freedDone = await ended(core, freed)
+
+    expect(pausedAtZero).toBe("over_cap")
+    expect(heldDone).toMatchObject({ outcome: "not_recorded", reason: "needs_deep_search" })
+    expect(deepTurnsWhileHeld).toBe(0)
+    expect(statesHeard(core, held)).not.toContain("following_up")
+    expect(stepsHeard(core, held)).toEqual([])
+    expect(db.all("SELECT follow_up_at AS startedAt, follow_up_version AS version FROM answer WHERE id = ?", held)).toEqual([
+      { startedAt: null, version: null }
+    ])
+    // Raised again, the cap lets the same question's deeper search start: the cap alone held the first.
+    expect(statesHeard(core, freed)).toContain("following_up")
+    expect(freedDone).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
+    expect(deepTurns(core)).toHaveLength(1)
   })
 })
