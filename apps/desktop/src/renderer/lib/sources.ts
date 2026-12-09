@@ -82,6 +82,13 @@ const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
     containers: t("streams"),
     secrets: { token: t("token") },
     credential: t("Any text will do: this source reads a folder of made-up events and asks no service.")
+  },
+  linear: {
+    name: t("Linear"),
+    offered: true,
+    containers: t("teams"),
+    secrets: { apiKey: t("personal API key") },
+    credential: t("Make a personal API key in Linear that can only read, for the teams Kuroko may read.")
   }
 }
 

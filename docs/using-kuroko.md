@@ -19,6 +19,7 @@ No model runs on your Mac. The core calls only the providers you hold a key for:
 - **The speech-to-text provider** gets the audio of your microphone and of what your Mac plays, each as its own stream, while a meeting listens. Kuroko itself stores and logs none of it.
 - **The answer model** gets your question, up to eight excerpts from your sources, and your notes from Settings. In a live meeting it also gets what was said in the last two minutes, thirty lines at the most. A question about your screen carries a picture of it.
 - **The embedding model,** which needs an OpenAI key, gets each question, and the title and text of every chunk cut from your sources, the meetings you keep among them.
+- **Linear,** once a Linear account is connected, which the app cannot do yet, gets your API key and read-only queries that name the teams you chose, the times read from and to, and the ids of items read again. They go to `api.linear.app` and nowhere else, and what is read becomes chunks like any other source's ([setup/linear.md](setup/linear.md)).
 - **Settings says under each key** what to switch on at that provider so that what Kuroko sends is neither kept nor used for training, or that nothing has to be.
 - **Requests can go to another address,** such as a proxy: set `models.endpoints` or `stt.endpoints` with `pnpm kuroko settings set`, since no window can change them. An address has to be `https` or `wss`, or plain `http` or `ws` to your own Mac.
 

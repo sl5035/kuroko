@@ -134,6 +134,25 @@ describe("a core that connects an account", () => {
     expect([await client.call("sources.list", {}), heard, accountRecords(testCore)]).toEqual([{ accounts: [] }, [], []])
   })
 
+  // The installed app's core serves none. Linear is no source for development alone, so it connects there as on any core.
+  test("connects an account of Linear on a core that serves no development methods, and asks Linear nothing", async () => {
+    const testCore = await ownTestCore()
+    const { client, platform } = testCore
+    const heard = await hearing(client)
+
+    const { accountId } = await client.call("sources.connect", { source: "linear" })
+
+    expect(accountId).toMatch(ACCOUNT_ID)
+    expect(await client.call("sources.list", {})).toEqual({
+      accounts: [{ ...asConnected(accountId, "linear"), source: "linear", secrets: [{ slot: "apiKey", held: false }] }]
+    })
+    expect(heard).toEqual([[accountId]])
+    expect(accountRecords(testCore)).toEqual([
+      { level: "info", scope: "sources", event: "connected", fields: { accountId, source: "linear" } }
+    ])
+    expect(platform.http.requests).toEqual([])
+  })
+
   test("calls an account by its source's name unless it is given one, and logs neither", async () => {
     const tracker = new ScriptedSource()
     const testCore = await ownTestCore({ devMethods: true, connectors: withScripted(tracker) })
@@ -710,6 +729,44 @@ describe("a core that is offered a credential in an account's place", () => {
     expect(checks(account).at(-1)).toEqual({ accountId, candidate: true, problem: null, containers: 1 })
     expect([filesHolding(home, TOKEN), filesHolding(home, OTHER_TOKEN)]).toEqual([[], []])
     platform.logger.assertNoContent([TOKEN, OTHER_TOKEN, "quoll", "numbat"])
+  })
+
+  // An offer is looked for under every slot the protocol names, in its order: Linear's one slot is not the first of them.
+  test("takes a credential offered for an account of Linear into use, on a core that serves no development methods", async () => {
+    // What Linear answers a check with, whichever key it is shown: who the key acts as, and the one team it shows.
+    const viewer = { id: "5b0e4d1c-0000-4000-8000-000000000101", name: "Ada Lindqvist" }
+    const teams = {
+      nodes: [{ id: "t1", key: "ENG", name: "Engineering", visibility: "public" }],
+      pageInfo: { hasNextPage: false, endCursor: "c1" }
+    }
+    const checkOfAKey = {
+      request: { method: "POST", url: "https://api.linear.app/graphql" },
+      response: { status: 200, body: JSON.stringify({ data: { viewer, teams } }) }
+    }
+    const testCore = await ownTestCore({ recordings: [checkOfAKey, checkOfAKey] })
+    const { client, platform } = testCore
+    await client.subscribe(["sources.changed"])
+    const { accountId } = await client.call("sources.connect", { source: "linear" })
+    await client.call("sources.setSecret", { accountId, slot: "apiKey", value: TOKEN })
+    const ended = checkEnded(client, accountId)
+    await client.call("sources.check", { accountId })
+    const checked = await ended
+    const settled = checkEnded(client, accountId)
+
+    const { offerId } = await client.call("sources.replaceCredential", { accountId, secrets: { apiKey: OTHER_TOKEN } })
+    const accepted = await settled
+
+    expect(checked).toMatchObject({ identity: { ref: `linear:user:${viewer.id}`, name: "Ada Lindqvist" }, candidate: null })
+    expect(accepted).toEqual({ ...checked, candidate: { offerId, state: "accepted", problem: null } })
+    // The offered key is the account's own from here on, and no offer is held any more.
+    expect(held(testCore)).toEqual([[`source.${accountId}.apiKey`, OTHER_TOKEN]])
+    // Each check showed Linear the key it was about: the account's own, then the one offered in its place.
+    expect(platform.http.requests.map(({ headers }) => headers.authorization)).toEqual([TOKEN, OTHER_TOKEN])
+    expect(checks(testCore)).toEqual([
+      { accountId, candidate: false, problem: null, containers: 1 },
+      { accountId, candidate: true, problem: null, containers: 1 }
+    ])
+    platform.logger.assertNoContent([TOKEN, OTHER_TOKEN, "quoll", "numbat", "Lindqvist", "Engineering"])
   })
 
   test("answers at once, says checking meanwhile, and refuses a second offer", async () => {

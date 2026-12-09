@@ -434,6 +434,35 @@ describe("kuroko sources connect", () => {
     })
   })
 
+  // Linear keeps its key in a slot of its own and is no source for development alone: the installed app's core connects it too.
+  test("connects an account of Linear on a core that serves no development methods, with the key of Linear's own variable", async () => {
+    const { home, client, platform } = await ownTestCore()
+
+    const connected = await ran(["sources", "connect", "linear", ...homeFlag(home)], { KUROKO_SOURCE_LINEAR_API_KEY: TOKEN })
+
+    const listed = await accounts(client)
+    const accountId = listed[0]?.accountId ?? ""
+    expect(connected).toEqual({ exit: 0, stdout: `connected account ${accountId}\n${HELD}`, stderr: "" })
+    expect(accountId).toMatch(ACCOUNT_ID)
+    expect(listed).toEqual([{ ...LISTED, accountId, source: "linear", label: "linear", secrets: [{ slot: "apiKey", held: true }] }])
+    expect(platform.secrets.names().map((name) => [name, platform.secrets.get(name)])).toEqual([[`source.${accountId}.apiKey`, TOKEN]])
+    // Linear was asked nothing: a check is the next command's.
+    expect(platform.http.requests).toEqual([])
+  })
+
+  test("says that Linear's own variable held no key, whatever the fixture's variable holds", async () => {
+    const { home, client, platform } = await ownTestCore()
+
+    const connected = await ran(["sources", "connect", "linear", ...homeFlag(home)], { [VARIABLE]: TOKEN })
+
+    const listed = await accounts(client)
+    const accountId = listed[0]?.accountId ?? ""
+    const notSet = "no credential was handed over: KUROKO_SOURCE_LINEAR_API_KEY is not set\n"
+    expect(connected).toEqual({ exit: 0, stdout: `connected account ${accountId}\n${notSet}`, stderr: "" })
+    expect(listed).toEqual([{ ...LISTED, accountId, source: "linear", label: "linear", secrets: [{ slot: "apiKey", held: false }] }])
+    expect(platform.secrets.names()).toEqual([])
+  })
+
   test("names each variable that is not set, in one sentence", () => {
     expect(describeConnected("A1", [])).toBe(`connected account A1\n${HELD}`)
     expect(describeConnected("A1", [VARIABLE])).toBe(`connected account A1\n${NOT_SET}`)
