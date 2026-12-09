@@ -4423,6 +4423,24 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     }
   )
 
+  test("leaves a typed question's answer unsupported, as its first search ended, when no line of its fast reply held up and the cap holds a deeper search", async () => {
+    const { bench, engine, runner, told, logger } = await followingUp({ held: { "answer.deep": "over_cap" } })
+    runner.reply(...UNSUPPORTED)
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await told.end(id)
+
+    expect(told.of(id)).toEqual([
+      { type: "state", state: "retrieving", question: QUESTION },
+      { type: "state", state: "generating" },
+      { type: "end", outcome: "not_recorded", reason: "unsupported", timings: NO_LINE_TIMINGS, legs: ALL_LEGS_OK }
+    ])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "not_recorded", reason: "unsupported", trail: null })
+    expect(followUpOf(bench, id)).toEqual({ followUpAt: null, followUpVersion: null })
+    expect(runner.calls.map((call) => call.role)).toEqual(["answer.fast"])
+    expect(logged(logger)).toMatchObject({ reason: "unsupported", ...NO_FOLLOW_UP })
+  })
+
   test("fails a typed question's answer through the engine's own boundary when the cap cannot be read as a deeper search falls due, and starts none", async () => {
     const { bench, engine, runner, told, asked, logger } = await followingUp({ standingFails: new Error("the disk is full") })
     runner.reply(...NEEDS_DEEP)
