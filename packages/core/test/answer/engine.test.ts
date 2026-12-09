@@ -434,7 +434,8 @@ describe("the calls an answer makes", () => {
   test.each<[BudgetClass, AnswerTrigger]>([
     ["asked", "typed"],
     ["asked", "manual"],
-    ["unprompted", "auto"]
+    ["unprompted", "auto"],
+    ["unprompted", "suggested"]
   ])("are each made %s when its trigger is %s: its search, its call to the model and each line's check", async (budget, trigger) => {
     const bench = await seededBench()
     const { engine, runner, told, asked } = engineOver(bench, ALL_TITLES)
