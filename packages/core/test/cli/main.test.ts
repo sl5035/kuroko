@@ -26,7 +26,15 @@ import { MEETING_REST_MS } from "../../src/server/scheduler"
 import { MIGRATIONS, openDatabase } from "../../src/store/index"
 import { lockHome } from "../../src/platform/homeLock"
 import { memorySecrets } from "../../src/platform/secrets"
-import { createTestPlatform, FakeClock, fakeLoopDelay, MemoryLogger, type TestPlatform } from "../../src/testing/index"
+import {
+  confirming,
+  createTestPlatform,
+  FakeClock,
+  fakeLoopDelay,
+  isLineCheck,
+  MemoryLogger,
+  type TestPlatform
+} from "../../src/testing/index"
 import { standInCore } from "../client/support"
 import { cutOffAtTheDoor, leaveStaleSocket, logRecords, ownTempHome, runProcess, temporary } from "../platform/support"
 import { clockAfter, eventLoopTurn, excerptTitled, ownTestCore, SETTINGS_AS_NEW, SMALL_WORKSPACE } from "../server/support"
@@ -156,25 +164,33 @@ const ACCOUNT = {
 }
 // What the stand-in for a core answers dev.seed with, unless a test says otherwise.
 const SEEDED_ONE = { accountId: "fixture-stand-in", streams: 1, events: 1, chunks: 1, rejected: 0, heldBack: 0 }
-// What a stand-in for a core tells of an answer: its source, the line that cites it and its end. Under them, what the
-// command prints of such an answer.
+// What a stand-in for a core tells of an answer: its source, the line that cites it, what the line's check came to and
+// its end. Under them, what the command prints of such an answer.
 const SOURCE_TOLD = { n: 1, chunkId: "c0ffee", source: "gdrive", title: "Quarterly plan", url: null, ts: "2026-11-01T09:00:00.000Z" }
 const LINE_TOLD: EventParams<"answer.line">["line"] = {
+  n: 1,
   kind: "headline",
   text: "The plan is ready.",
   citations: [1],
   screenOnly: false,
+  state: "checking",
+  reason: null,
   confirmed: false
 }
+const CHECK_TOLD = { n: 1, state: "not_confirmed", reason: "not_stated" } as const
 const END_TOLD = {
   outcome: "cited",
-  timings: { retrievalMs: 1, firstTextMs: 2, firstLineMs: 3, totalMs: 4 },
+  timings: { retrievalMs: 1, firstTextMs: 2, firstLineMs: 3, firstConfirmedMs: null, totalMs: 4 },
   legs: { exact: "ok", keyword: "ok", vector: "ok" }
 } as const
-const UNCONFIRMED = "unconfirmed: nothing checked what a line says of the sources it cites, so read each line with its source"
+const NOT_CONFIRMED =
+  "not confirmed: the check did not find that a line's sources say it, or could not be made: read each such line with its source"
+const WITHDRAWN = "withdrawn: the check found against a line printed above: disregard it"
 const ANSWER_PRINTED = [
   "The plan is ready. [1]",
-  UNCONFIRMED,
+  "checks:",
+  "  line 1: not confirmed (not_stated)",
+  NOT_CONFIRMED,
   "sources:",
   "  [1] Quarterly plan (gdrive, 2026-11-01)",
   "timings: search 1 ms, first text 2 ms, first line 3 ms, total 4 ms",
@@ -219,7 +235,7 @@ interface AskedCore {
   /** Answers the call with the id of the answer that was asked for. */
   answer(answerId: string): void
   /** Sends an event of an answer, as a core sends it to every connection that listens for it. */
-  tell<E extends "answer.line" | "answer.citations" | "answer.done">(event: E, params: EventParams<E>): void
+  tell<E extends "answer.line" | "answer.check" | "answer.citations" | "answer.done">(event: E, params: EventParams<E>): void
   /** Closes the connection, as a core that dies does. */
   hangUp(): void
 }
@@ -927,7 +943,7 @@ describe("what is printed of a search by meaning", () => {
   })
 
   test("after an answer, only of one that took no part or could not reach every chunk", () => {
-    const timings = { retrievalMs: 4, firstTextMs: null, firstLineMs: null, totalMs: 9 }
+    const timings = { retrievalMs: 4, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 9 }
     const end = (vector: "ok" | "partial"): string =>
       describeAnswerEnd({ answerId: "01JE0ANSWER", outcome: "cited", timings, legs: { ...BY_KEY_AND_WORD, vector } }, [], [])
 
@@ -937,24 +953,68 @@ describe("what is printed of a search by meaning", () => {
 })
 
 describe("what is printed after an answer's lines", () => {
-  const TIMINGS_PRINTED = "timings: search 1 ms, first text 2 ms, first line 3 ms, total 4 ms\n"
-  const end = (lines: EventParams<"answer.line">["line"][]): string =>
-    describeAnswerEnd({ answerId: "01JE0ANSWER", ...END_TOLD }, [], lines)
+  type Line = EventParams<"answer.line">["line"]
+  const TIMINGS_PRINTED = "timings: search 1 ms, first text 2 ms, first line 3 ms, total 4 ms"
+  // A line as its check can leave it: found stated, found not stated, and taken back, which leaves it no text and no source.
+  const CONFIRMED: Line = { ...LINE_TOLD, state: "confirmed", reason: "supported", confirmed: true }
+  const NOT_STATED: Line = { ...LINE_TOLD, state: "not_confirmed", reason: "not_stated" }
+  const CONTRADICTED: Line = { ...LINE_TOLD, text: "", citations: [], state: "withdrawn", reason: "contradicted" }
+  const printed = (lines: Line[]): string[] => describeAnswerEnd({ answerId: "01JE0ANSWER", ...END_TOLD }, [], lines).split("\n")
 
-  test("says that nothing checked what a line claims, as long as one line that was shown is not confirmed", () => {
-    expect(end([LINE_TOLD])).toBe(`${UNCONFIRMED}\n${TIMINGS_PRINTED}`)
-    expect(
-      end([
-        { ...LINE_TOLD, confirmed: true },
-        { ...LINE_TOLD, kind: "bullet" }
-      ])
-    ).toBe(`${UNCONFIRMED}\n${TIMINGS_PRINTED}`)
-    expect(end([{ ...LINE_TOLD, citations: [], screenOnly: true }])).toBe(`${UNCONFIRMED}\n${TIMINGS_PRINTED}`)
+  test("says what the check of each line came to, by the line's number and with the reason, and how to read a line that is not confirmed", () => {
+    expect(printed([CONFIRMED, { ...NOT_STATED, n: 2 }])).toEqual([
+      "checks:",
+      "  line 1: confirmed (supported)",
+      "  line 2: not confirmed (not_stated)",
+      NOT_CONFIRMED,
+      TIMINGS_PRINTED,
+      ""
+    ])
+    expect(printed([{ ...LINE_TOLD, citations: [], screenOnly: true, state: "not_confirmed", reason: "unavailable" }])).toEqual([
+      "checks:",
+      "  line 1: not confirmed (unavailable)",
+      NOT_CONFIRMED,
+      TIMINGS_PRINTED,
+      ""
+    ])
   })
 
-  test("says nothing of it when every line was confirmed, and when no line was shown", () => {
-    expect(end([{ ...LINE_TOLD, confirmed: true }])).toBe(TIMINGS_PRINTED)
-    expect(end([])).toBe(TIMINGS_PRINTED)
+  test("says neither sentence when every line was confirmed, and nothing of checks when no line was shown", () => {
+    expect(printed([CONFIRMED])).toEqual(["checks:", "  line 1: confirmed (supported)", TIMINGS_PRINTED, ""])
+    expect(printed([])).toEqual([TIMINGS_PRINTED, ""])
+  })
+
+  test("says of a line that was withdrawn that the line printed above is to be disregarded, after what it says of a line that is not confirmed", () => {
+    expect(printed([CONFIRMED, { ...CONTRADICTED, n: 2 }])).toEqual([
+      "checks:",
+      "  line 1: confirmed (supported)",
+      "  line 2: withdrawn (contradicted)",
+      WITHDRAWN,
+      TIMINGS_PRINTED,
+      ""
+    ])
+    expect(printed([NOT_STATED, { ...CONTRADICTED, n: 2 }])).toEqual([
+      "checks:",
+      "  line 1: not confirmed (not_stated)",
+      "  line 2: withdrawn (contradicted)",
+      NOT_CONFIRMED,
+      WITHDRAWN,
+      TIMINGS_PRINTED,
+      ""
+    ])
+  })
+
+  test("says of a line whose check was never told that it is still being checked, with no reason and neither sentence", () => {
+    expect(printed([LINE_TOLD])).toEqual(["checks:", "  line 1: checking", TIMINGS_PRINTED, ""])
+  })
+
+  test("says how long it took until a line was first confirmed, between the time to the first line and the total, and nothing of it when no line was", () => {
+    const timings = { retrievalMs: 35, firstTextMs: 300, firstLineMs: 300, firstConfirmedMs: 1_300, totalMs: 1_300 }
+    const took = (confirmedAfter: number | null): string =>
+      describeAnswerEnd({ answerId: "01JE0ANSWER", ...END_TOLD, timings: { ...timings, firstConfirmedMs: confirmedAfter } }, [], [])
+
+    expect(took(1_300)).toBe("timings: search 35 ms, first text 300 ms, first line 300 ms, first confirmed 1300 ms, total 1300 ms\n")
+    expect(took(null)).toBe("timings: search 35 ms, first text 300 ms, first line 300 ms, total 1300 ms\n")
   })
 })
 
@@ -1074,6 +1134,9 @@ describe("kuroko ask", () => {
   const HEADLINE = "ENG-101 is In Review (since 2026-11-03; was In Progress)"
   const TICKET_SOURCE = `  [1] ${TICKET} (linear, 2026-11-05) https://linear.example/issue/ENG-101`
   const NO_TIME = "timings: search 0 ms, first text 0 ms, first line 0 ms, total 0 ms"
+  // What is printed under an answer of one line, and of two, when the stand-in answered their checks as it answers one nobody scripted.
+  const ONE_NOT_STATED = ["checks:", "  line 1: not confirmed (not_stated)", NOT_CONFIRMED]
+  const TWO_NOT_STATED = ["checks:", "  line 1: not confirmed (not_stated)", "  line 2: not confirmed (not_stated)", NOT_CONFIRMED]
   const headline = (request: Parameters<typeof excerptTitled>[0]): string => `${HEADLINE} [E${excerptTitled(request, TICKET)}]\n`
 
   test("prints the answer's lines, then each source by its number with its title, source, date and link, and the timings", async () => {
@@ -1086,7 +1149,7 @@ describe("kuroko ask", () => {
     expect(host.stdout().split("\n")).toEqual([
       `${HEADLINE} [1]`,
       "- more on it is in the team's chat [2]",
-      UNCONFIRMED,
+      ...TWO_NOT_STATED,
       "sources:",
       TICKET_SOURCE,
       expect.stringMatching(/^ {2}\[2\] \S.* \(\w+, \d{4}-\d{2}-\d{2}\)( https:\/\/\S+)?$/),
@@ -1094,7 +1157,26 @@ describe("kuroko ask", () => {
       ""
     ])
     expect(host.stderr()).toBe("")
-    expect(llm.requests).toHaveLength(1)
+    // The question was put once, and each of the two lines to the checker.
+    expect(llm.requests.map(isLineCheck)).toEqual([false, true, true])
+  })
+
+  test("prints under the lines what the check of each came to, and neither sentence when the checker found every line stated", async () => {
+    const { home, llm } = await coreWithModels()
+    llm.reply((request) => [headline(request)]).checkReplyAlways(confirming)
+    const host = ownHost()
+
+    expect(await runCommand(["ask", STATUS_QUESTION, ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      `${HEADLINE} [1]`,
+      "checks:",
+      "  line 1: confirmed (supported)",
+      "sources:",
+      TICKET_SOURCE,
+      "timings: search 0 ms, first text 0 ms, first line 0 ms, first confirmed 0 ms, total 0 ms",
+      ""
+    ])
   })
 
   test("says of a partial answer how it fell short, after the lines that passed", async () => {
@@ -1110,7 +1192,7 @@ describe("kuroko ask", () => {
     expect(host.stdout().split("\n")).toEqual([
       `- ${HEADLINE} [1]`,
       "partial: the reply's headline did not pass its checks, or no line that did cites a source",
-      UNCONFIRMED,
+      ...ONE_NOT_STATED,
       "sources:",
       TICKET_SOURCE,
       NO_TIME,
@@ -1130,9 +1212,9 @@ describe("kuroko ask", () => {
 
     expect(await exit).toBe(0)
     expect(meanwhile).toBe(`${HEADLINE} [1]\n`)
-    expect(host.stdout().split("\n").slice(1, 5)).toEqual([
+    expect(host.stdout().split("\n").slice(1, 8)).toEqual([
       "- more on it is in the team's chat [2]",
-      UNCONFIRMED,
+      ...TWO_NOT_STATED,
       "sources:",
       TICKET_SOURCE
     ])
@@ -1179,7 +1261,7 @@ describe("kuroko ask", () => {
     await client.call("answer.cancel", { answerId: asked[0] ?? "" })
 
     expect(await exit).toBe(0)
-    expect(host.stdout().split("\n")).toEqual([`${HEADLINE} [1]`, "cancelled", UNCONFIRMED, "sources:", TICKET_SOURCE, NO_TIME, ""])
+    expect(host.stdout().split("\n")).toEqual([`${HEADLINE} [1]`, "cancelled", ...ONE_NOT_STATED, "sources:", TICKET_SOURCE, NO_TIME, ""])
     expect(host.stderr()).toBe("")
   })
 
@@ -1206,7 +1288,7 @@ describe("kuroko ask", () => {
     expect(host.stdout().split("\n")).toEqual([
       `${HEADLINE} [1]`,
       "- it was In Progress before [1]",
-      UNCONFIRMED,
+      ...TWO_NOT_STATED,
       "sources:",
       TICKET_SOURCE,
       "timings: search 0 ms, first text 0 ms, first line 0 ms, total 5000 ms",
@@ -1220,6 +1302,7 @@ describe("kuroko ask", () => {
     const standIn = await coreAsked((core) => {
       core.tell("answer.citations", { answerId: "its-own", citations: [SOURCE_TOLD] })
       core.tell("answer.line", { answerId: "its-own", line: LINE_TOLD })
+      core.tell("answer.check", { answerId: "its-own", ...CHECK_TOLD })
       core.tell("answer.citations", { answerId: "another", citations: [another] })
       core.tell("answer.line", { answerId: "another", line: { ...LINE_TOLD, text: "Another plan is late." } })
       core.tell("answer.done", { ...END_TOLD, answerId: "another", outcome: "failed", error: "provider_error" })
@@ -1235,6 +1318,64 @@ describe("kuroko ask", () => {
     expect(host.stderr()).toBe("")
   })
 
+  /** A stand-in for a core whose answer has two lines with a source each: the check confirms the first, and takes the second back. */
+  function coreThatWithdraws() {
+    const taken = { state: "withdrawn", reason: "contradicted" } as const
+    return coreAsked((core) => {
+      const answerId = "its-own"
+      core.answer(answerId)
+      core.tell("answer.citations", { answerId, citations: [SOURCE_TOLD] })
+      core.tell("answer.line", { answerId, line: LINE_TOLD })
+      core.tell("answer.citations", { answerId, citations: [SOURCE_TOLD, { ...SOURCE_TOLD, n: 2, title: "Launch notes" }] })
+      core.tell("answer.line", { answerId, line: { ...LINE_TOLD, n: 2, kind: "bullet", text: "It ships on Monday.", citations: [2] } })
+      core.tell("answer.check", { answerId, n: 1, state: "confirmed", reason: "supported" })
+      // Of another answer's first line, which is none of the command's.
+      core.tell("answer.check", { answerId: "another", n: 1, ...taken })
+      core.tell("answer.check", { answerId, n: 2, ...taken })
+      // Of a line the command was never told, and as neither of its lines ends: taken for one of them, it would show.
+      core.tell("answer.check", { answerId, n: 3, state: "not_confirmed", reason: "not_stated" })
+      core.tell("answer.done", { ...END_TOLD, answerId })
+    })
+  }
+
+  test("says of a line that was withdrawn after it was printed that it is to be disregarded, and lists no source that it alone cited", async () => {
+    const standIn = await coreThatWithdraws()
+    const host = ownHost()
+
+    expect(await runCommand(["ask", "Is the plan ready?", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      "The plan is ready. [1]",
+      "- It ships on Monday. [2]",
+      "checks:",
+      "  line 1: confirmed (supported)",
+      "  line 2: withdrawn (contradicted)",
+      WITHDRAWN,
+      "sources:",
+      "  [1] Quarterly plan (gdrive, 2026-11-01)",
+      "timings: search 1 ms, first text 2 ms, first line 3 ms, total 4 ms",
+      ""
+    ])
+    expect(host.stderr()).toBe("")
+  })
+
+  test("--json holds each line as its check left it: a line that was withdrawn under its number, with nothing of what it said or cited, and no source that it alone cited", async () => {
+    const standIn = await coreThatWithdraws()
+    const host = ownHost()
+
+    expect(await runCommand(["ask", "Is the plan ready?", "--json", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(JSON.parse(host.stdout())).toEqual({
+      ...END_TOLD,
+      answerId: "its-own",
+      lines: [
+        { ...LINE_TOLD, state: "confirmed", reason: "supported", confirmed: true },
+        { n: 2, kind: "bullet", text: "", citations: [], screenOnly: false, state: "withdrawn", reason: "contradicted", confirmed: false }
+      ],
+      citations: [SOURCE_TOLD]
+    })
+  })
+
   test("--json prints the answer as one line of JSON: how it ended, its lines, its sources, its timings and what its search rested on", async () => {
     const { home, llm } = await coreWithModels()
     llm.reply((request) => [headline(request)])
@@ -1246,9 +1387,20 @@ describe("kuroko ask", () => {
     expect(JSON.parse(host.stdout())).toEqual({
       answerId: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/),
       outcome: "cited",
-      timings: { retrievalMs: 0, firstTextMs: 0, firstLineMs: 0, totalMs: 0 },
+      timings: { retrievalMs: 0, firstTextMs: 0, firstLineMs: 0, firstConfirmedMs: null, totalMs: 0 },
       legs: { exact: "ok", keyword: "ok", vector: "ok" },
-      lines: [{ kind: "headline", text: HEADLINE, citations: [1], screenOnly: false, confirmed: false }],
+      lines: [
+        {
+          n: 1,
+          kind: "headline",
+          text: HEADLINE,
+          citations: [1],
+          screenOnly: false,
+          state: "not_confirmed",
+          reason: "not_stated",
+          confirmed: false
+        }
+      ],
       citations: [
         {
           n: 1,
@@ -1343,7 +1495,7 @@ describe("kuroko ask", () => {
     expect(host.stdout().split("\n")).toEqual([
       `question: ${STATUS_QUESTION}`,
       `${HEADLINE} [1]`,
-      UNCONFIRMED,
+      ...ONE_NOT_STATED,
       "sources:",
       TICKET_SOURCE,
       NO_TIME,
@@ -1371,7 +1523,7 @@ describe("kuroko ask", () => {
 
     expect(await runCommand(["ask", "And its status?", "--meeting", meetingId, ...homeFlag(home)], host)).toBe(0)
 
-    expect(host.stdout().split("\n")).toEqual([`${HEADLINE} [1]`, UNCONFIRMED, "sources:", TICKET_SOURCE, NO_TIME, ""])
+    expect(host.stdout().split("\n")).toEqual([`${HEADLINE} [1]`, ...ONE_NOT_STATED, "sources:", TICKET_SOURCE, NO_TIME, ""])
     expect(afterTheEvidence(llm)).toEqual([
       "<conversation>",
       "Them: Let us look at ENG-101 next.",
@@ -1395,7 +1547,18 @@ describe("kuroko ask", () => {
     expect(JSON.parse(host.stdout())).toMatchObject({
       outcome: "cited",
       question: STATUS_QUESTION,
-      lines: [{ kind: "headline", text: HEADLINE, citations: [1], screenOnly: false, confirmed: false }]
+      lines: [
+        {
+          n: 1,
+          kind: "headline",
+          text: HEADLINE,
+          citations: [1],
+          screenOnly: false,
+          state: "not_confirmed",
+          reason: "not_stated",
+          confirmed: false
+        }
+      ]
     })
   })
 
@@ -1733,6 +1896,17 @@ describe("kuroko settings", () => {
     expect(chosen.stdout()).toBe(`answer.notes: ""\n${OTHER_SETTINGS_PRINTED.replace("stt.provider: null", 'stt.provider: "deepgram"')}`)
     expect(left.stdout()).toBe(`answer.notes: ""\n${OTHER_SETTINGS_PRINTED}`)
     expect(sent.stdout()).toBe(`answer.notes: ""\n${OTHER_SETTINGS_PRINTED.replace("stt.endpoints: {}", `stt.endpoints: ${local}`)}`)
+  })
+
+  test("set turns the setting that lets a checked line be withdrawn on with true, and off again with false", async () => {
+    const { home } = await ownTestCore()
+    const [on, off] = [ownHost(), ownHost()]
+
+    expect(await runCommand(["settings", "set", "answer.withdraw", "true", ...homeFlag(home)], on)).toBe(0)
+    expect(await runCommand(["settings", "set", "answer.withdraw", "false", ...homeFlag(home)], off)).toBe(0)
+
+    expect(on.stdout()).toBe(`answer.notes: ""\n${OTHER_SETTINGS_PRINTED.replace("answer.withdraw: false", "answer.withdraw: true")}`)
+    expect(off.stdout()).toBe(`answer.notes: ""\n${OTHER_SETTINGS_PRINTED}`)
   })
 
   test("prints what is wrong and the usage, exits with 2 and asks no core anything when the value does not fit the setting", async () => {
@@ -2143,6 +2317,7 @@ describe("a command that meets a core in the middle of starting or stopping", ()
       if (question === 1) return core.hangUp()
       core.tell("answer.citations", { answerId, citations: [SOURCE_TOLD] })
       core.tell("answer.line", { answerId, line: LINE_TOLD })
+      core.tell("answer.check", { answerId, ...CHECK_TOLD })
       core.tell("answer.done", { ...END_TOLD, answerId })
     })
     const clock = new FakeClock()

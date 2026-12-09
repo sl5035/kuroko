@@ -55,6 +55,19 @@ export {
   type StreamState
 } from "./accounts"
 export {
+  addAlias,
+  deleteAliases,
+  deleteAliasesReadAbout,
+  deleteAliasesReadFrom,
+  foldName,
+  hasAliases,
+  resolveName,
+  type AliasKind,
+  type AliasTarget,
+  type NameMatch,
+  type NewAlias
+} from "./aliases"
+export {
   answersAskedIn,
   eraseAnswersFrom,
   failRunningAnswers,
@@ -90,6 +103,7 @@ export {
   type UnitRef
 } from "./chunks"
 export {
+  accountClaimObjects,
   deleteObjectClaims,
   insertClaim,
   keyClaims,
@@ -103,11 +117,21 @@ export {
   type ValueKind
 } from "./claims"
 export { openDatabase, truncateLog, type Db, type OpenDatabaseOptions, type SqlValue } from "./database"
-export { readEntity, upsertEntity, type Entity, type EntityType } from "./entities"
+export {
+  accountEntityIds,
+  deleteEntity,
+  deleteUnspokenTopic,
+  objectEntityId,
+  readEntity,
+  upsertEntity,
+  type Entity,
+  type EntityType
+} from "./entities"
 export {
   erasePayloadsBefore,
   hasLaterVersion,
   insertEvent,
+  keptVersions,
   liveComments,
   liveCommentVersions,
   liveMessagesCreated,
@@ -122,6 +146,7 @@ export {
   sortsAfter,
   writeHead,
   type EventOp,
+  type KeptVersion,
   type LiveMember,
   type LivePlacement,
   type NewEvent,
@@ -133,8 +158,10 @@ export {
   type VersionRef,
   type Visibility
 } from "./events"
+export { deleteAccountExtractionRuns } from "./extractionRuns"
 export {
   currentFacts,
+  deleteKeyFacts,
   factEvidence,
   factHistory,
   factsAsOf,
@@ -189,6 +216,31 @@ export {
 export { migrate, schemaVersion, type MigrateOptions, type Migration } from "./migrate"
 export { MIGRATIONS } from "./migrations"
 export { insertModelCall, usageSummary, type ModelCall, type ModelCallOutcome, type UsageRow } from "./modelCalls"
+export {
+  accountIdentities,
+  deleteIdentity,
+  deletePrincipal,
+  describeIdentity,
+  eraseIdentityNames,
+  hasIdentity,
+  insertIdentity,
+  joinPerson,
+  markSeen,
+  peopleWithEmail,
+  peopleWithExternalId,
+  peopleWithHandle,
+  readIdentity,
+  readPrincipal,
+  renamePrincipal,
+  standsAlone,
+  type Identity,
+  type IdentityKind,
+  type IdentityNames,
+  type IdentityRef,
+  type LinkMethod,
+  type NewIdentity,
+  type Principal
+} from "./people"
 export { readSetting, readSettings, writeSetting, writeSettings } from "./settings"
 export {
   clearUnavailableRuns,

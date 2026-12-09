@@ -11,7 +11,7 @@ import { memorySecrets } from "../../src/platform/secrets"
 import { MEETINGS_ACCOUNT } from "../../src/server/meetingLog"
 import { MEETING_REST_MS } from "../../src/server/scheduler"
 import { insertAnswer, insertJob, openDatabase, openStore, type Db } from "../../src/store/index"
-import { FakeClock, MemoryLogger, type EmbedStep, type ReplyStep, type TestCore } from "../../src/testing/index"
+import { confirming, FakeClock, isLineCheck, MemoryLogger, type EmbedStep, type ReplyStep, type TestCore } from "../../src/testing/index"
 import { issue, message, MINUTE, removal, SECOND, START } from "../ingest/support"
 import { filesHolding, ownTempHome } from "../platform/support"
 import { clockAfter, eventLoopTurn, excerptTitled, ownTestCore, SMALL_WORKSPACE } from "../server/support"
@@ -32,7 +32,7 @@ interface Followed {
   done: EventParams<"answer.done">
 }
 
-const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.citations", "answer.done"] as const
+const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.check", "answer.citations", "answer.done"] as const
 // What a line of a recording says in the open: which kind of call it answers, and the model that was asked.
 const RECORDED_CALL_SCHEMA = z.object({ kind: z.string(), model: z.string() })
 // The key a line of a recording is kept under, which is the same for the same request.
@@ -75,6 +75,9 @@ const KEYWORD_LEGS = { exact: "ok", keyword: "ok", vector: "off" }
 const NOT_EVERY_CHUNK = { exact: "ok", keyword: "ok", vector: "partial" }
 // What the stand-in says each reply used: enough for the meter to have something to price.
 const USED = { inputTokens: 1_000, outputTokens: 50 }
+// What a line says of its check as it is told, while the check is under way, and what it says when no verdict was held to it.
+const CHECKING = { state: "checking", reason: null }
+const UNAVAILABLE = { state: "not_confirmed", reason: "unavailable" }
 // Words of the questions, of the replies and of the workspace's own text, none of which is in an identifier or a model's name.
 const CONTENT = [
   "billing",
@@ -407,11 +410,14 @@ describe("a core that holds a key and has loaded the small workspace", () => {
       "answer.line",
       "answer.citations",
       "answer.line",
+      "answer.state",
+      "answer.check",
+      "answer.check",
       "answer.done"
     ])
     expect(answer.lines).toEqual([
-      { kind: "headline", text: STATUS_HEADLINE, citations: [1], screenOnly: false, confirmed: false },
-      { kind: "bullet", text: "more on it is in the team's chat", citations: [2], screenOnly: false, confirmed: false }
+      { n: 1, kind: "headline", text: STATUS_HEADLINE, citations: [1], screenOnly: false, ...CHECKING, confirmed: false },
+      { n: 2, kind: "bullet", text: "more on it is in the team's chat", citations: [2], screenOnly: false, ...CHECKING, confirmed: false }
     ])
     expect(answer.citations.map((citation) => citation.n)).toEqual([1, 2])
     expect(answer.citations[0]).toMatchObject({ source: "linear", title: TICKET_TITLE, url: "https://linear.example/issue/ENG-101" })
@@ -444,9 +450,19 @@ describe("a core that holds a key and has loaded the small workspace", () => {
 
     const cited = ownerExcerpts(db)
     expect(answer.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
-    expect(answer.lines).toEqual([{ kind: "headline", text: OWNER_HEADLINE, citations: cited, screenOnly: false, confirmed: false }])
+    expect(answer.lines).toEqual([
+      { n: 1, kind: "headline", text: OWNER_HEADLINE, citations: cited, screenOnly: false, ...CHECKING, confirmed: false }
+    ])
     expect(answer.citations.map((citation) => citation.n)).toEqual([...cited].sort((a, b) => a - b))
-    expect(answer.events).toEqual(["answer.state", "answer.state", "answer.citations", "answer.line", "answer.done"])
+    expect(answer.events).toEqual([
+      "answer.state",
+      "answer.state",
+      "answer.citations",
+      "answer.line",
+      "answer.state",
+      "answer.check",
+      "answer.done"
+    ])
   })
 
   // What the search brings and what no check can see are held here as they are: the test fails on the day either changes.
@@ -465,7 +481,7 @@ describe("a core that holds a key and has loaded the small workspace", () => {
     expect(excerptsCutFrom(db, OWNER_EVIDENCE.evidence)).toEqual([])
     expect(answer.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
     expect(answer.lines).toEqual([
-      { kind: "headline", text: REPLACED_OWNER_HEADLINE, citations: kickOff, screenOnly: false, confirmed: false }
+      { n: 1, kind: "headline", text: REPLACED_OWNER_HEADLINE, citations: kickOff, screenOnly: false, ...CHECKING, confirmed: false }
     ])
   })
 
@@ -533,7 +549,8 @@ describe("a core that holds a key and has loaded the small workspace", () => {
       state: "cited",
       reason: null,
       error: null,
-      lines: answer.lines,
+      // A line is told while it is checked and read back as what the check came to: the stand-in finds nothing stated.
+      lines: answer.lines.map((line) => ({ ...line, state: "not_confirmed", reason: "not_stated" })),
       citations: answer.citations.map(({ n, chunkId, source }) => ({ n, chunkId, source })),
       timings: answer.done.timings,
       verdict: null
@@ -610,10 +627,12 @@ describe("a core that holds a key and has loaded the small workspace", () => {
     expect(usage).toEqual([
       // Two replies of 1,000 tokens in and 50 out, at two dollars and ten dollars a million.
       { day: "2026-11-07", role: "answer.fast", calls: 2, inputTokens: 2_000, cachedTokens: 0, outputTokens: 100, costUsd: 0.005 },
+      // The check of each answer's one line, to which the stand-in replies without a token to count.
+      { day: "2026-11-07", role: "classify", calls: 2, inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: 0 },
       { day: "2026-11-07", role: "embed", calls: 3, inputTokens: words, cachedTokens: 0, outputTokens: 0, costUsd: expect.any(Number) }
     ])
     // The stand-in counts a token for every word, and the catalog asks two cents for a million of them.
-    expect(usage[1]?.costUsd).toBeCloseTo((words * 0.02) / 1_000_000, 12)
+    expect(usage[2]?.costUsd).toBeCloseTo((words * 0.02) / 1_000_000, 12)
     expect(await core.client.call("usage.summary", { since: "2026-11-08T00:00:00.000Z" })).toEqual({ usage: [], speech: [] })
   })
 
@@ -699,7 +718,7 @@ describe("a core whose chunks have their vectors, asked a question whose own vec
 
       expect(answer.done).toMatchObject({ outcome: "cited", legs: { exact: "ok", keyword: "ok", vector } })
       expect(answer.lines).toEqual([
-        { kind: "headline", text: OWNER_HEADLINE, citations: ownerExcerpts(db), screenOnly: false, confirmed: false }
+        { n: 1, kind: "headline", text: OWNER_HEADLINE, citations: ownerExcerpts(db), screenOnly: false, ...CHECKING, confirmed: false }
       ])
       expect(core.llm.embedRequests.at(-1)).toMatchObject({ purpose: "query", texts: [TICKET_OWNER_QUESTION] })
     }
@@ -746,13 +765,15 @@ describe("a question that comes with an image of the screen", () => {
     expect(answer.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
     expect(answer.lines).toEqual([
       {
+        n: 1,
         kind: "headline",
         text: STATUS_HEADLINE,
         citations: [excerptTitled(firstRequest(core), TICKET_TITLE)],
         screenOnly: false,
+        ...CHECKING,
         confirmed: false
       },
-      { kind: "bullet", text: SCREEN_HEADLINE, citations: [], screenOnly: true, confirmed: false }
+      { n: 2, kind: "bullet", text: SCREEN_HEADLINE, citations: [], screenOnly: true, ...UNAVAILABLE, confirmed: false }
     ])
   })
 
@@ -764,7 +785,7 @@ describe("a question that comes with an image of the screen", () => {
     const served = await core.client.call("answer.get", { answerId: answer.answerId })
 
     const [message] = firstRequest(core).messages
-    const line = { kind: "headline", text: SCREEN_HEADLINE, citations: [], screenOnly: true, confirmed: false }
+    const line = { n: 1, kind: "headline", text: SCREEN_HEADLINE, citations: [], screenOnly: true, ...UNAVAILABLE, confirmed: false }
     expect(core.llm.requests).toHaveLength(1)
     expect(message?.images).toEqual([SCREEN])
     expect(message?.text).toContain(NOTHING_SENT)
@@ -1371,7 +1392,8 @@ describe("a question asked in a meeting that is in session", () => {
 
       expect(again.done).toMatchObject({ outcome: "cited" })
       expect(searchedBy(core)).toEqual([[STATUS_QUESTION], [STATUS_QUESTION]])
-      expect(core.llm.requests.map((request) => request.messages[0]?.text.includes("<conversation>"))).toEqual([false, false])
+      // Each answer's own request, and the check of its line after it: none holds a conversation.
+      expect(core.llm.requests.map((request) => request.messages[0]?.text.includes("<conversation>"))).toEqual([false, false, false, false])
       const outside = { meetingId: null, trigger: "typed", question: STATUS_QUESTION }
       expect(askedAs(core)).toEqual([outside, outside])
     })
@@ -1538,7 +1560,7 @@ describe("a core that runs without the vector extension", () => {
     expect(found.hits.flatMap((hit) => hit.legs)).not.toContain("vector")
     expect(answer.done).toMatchObject({ outcome: "cited", legs: KEYWORD_LEGS })
     expect(answer.lines).toEqual([
-      { kind: "headline", text: OWNER_HEADLINE, citations: ownerExcerpts(db), screenOnly: false, confirmed: false }
+      { n: 1, kind: "headline", text: OWNER_HEADLINE, citations: ownerExcerpts(db), screenOnly: false, ...CHECKING, confirmed: false }
     ])
     expect(core.llm.embedRequests).toEqual([])
     expect(core.platform.logger.records.filter((record) => record.level === "error")).toEqual([])
@@ -1573,6 +1595,29 @@ describe("a core that stops while an answer is being worked out", () => {
     ])
     expect(core.platform.logger.records.filter((record) => record.level === "error")).toEqual([])
   })
+
+  test("ends an answer whose reply is over and whose line is still being checked the same way, and stores the line as one nothing checked", async () => {
+    const core = await answeringCore()
+    core.llm.reply(statusReply).checkReply([{ pauseMs: 60 * SECOND }])
+    const { answerId } = await core.client.call("answer.ask", { question: STATUS_QUESTION })
+    await until(core, () => core.llm.requests.some(isLineCheck))
+    const whileChecked = ownConnection(core).all("SELECT state, lines_json AS lines FROM answer")
+
+    await core.core.stop()
+    await core.client.closed
+
+    const db = ownConnection(core)
+    const unchecked = '[{"n":1,"kind":"headline","state":"not_confirmed","reason":"unavailable"}]'
+    expect(whileChecked).toEqual([{ state: "running", lines: null }])
+    expect(core.heard.at(-1)).toMatchObject({ name: "answer.done", params: { answerId, outcome: "cancelled" } })
+    expect(db.all("SELECT state, lines_json AS lines FROM answer")).toEqual([{ state: "cancelled", lines: unchecked }])
+    // The reply had ended, and the check that was cut short is on the meter as cancelled: nothing was written after the store had closed.
+    expect(db.all("SELECT role, outcome FROM model_call WHERE role <> 'embed' ORDER BY role")).toEqual([
+      { role: "answer.fast", outcome: "ok" },
+      { role: "classify", outcome: "cancelled" }
+    ])
+    expect(core.platform.logger.records.filter((record) => record.level === "warn" || record.level === "error")).toEqual([])
+  })
 })
 
 describe("a core that is started to record its model calls, and one started on what it recorded", () => {
@@ -1585,11 +1630,13 @@ describe("a core that is started to record its model calls, and one started on w
     const replaying = await answeringCore({ cassette: { replay: lines } })
     const replayed = await ask(replaying, STATUS_QUESTION)
 
-    // The chunks' vectors, the question's vector and the reply: every call the first core made is a line, under its request's key.
+    // The chunks' vectors, the question's vector, the reply and the check of its line: every call the first core made is a line,
+    // under its request's key.
     expect(lines.map((line) => RECORDED_CALL_SCHEMA.parse(JSON.parse(line)))).toEqual([
       { kind: "embed", model: "text-embedding-3-small" },
       { kind: "embed", model: "text-embedding-3-small" },
-      { kind: "stream", model: "gpt-6.2-sol" }
+      { kind: "stream", model: "gpt-6.2-sol" },
+      { kind: "stream", model: "gpt-6-luna" }
     ])
     expect(recorded.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
     expect(replayed.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
@@ -1615,9 +1662,10 @@ describe("a core that is started to record its model calls, and one started on w
     await replaying.client.call("secrets.set", { name: "openai.apiKey", value: `${KEY}-another` })
     const second = await ask(replaying, STATUS_QUESTION)
 
+    // Each reply is followed by the check of its line: the two replies answer one request, and the two checks, of different lines, do not.
     const replies = lines.map((line) => RECORDED_KEY_SCHEMA.parse(JSON.parse(line))).filter((line) => line.kind === "stream")
-    expect(replies).toHaveLength(2)
-    expect(replies[0]?.key).toBe(replies[1]?.key)
+    expect(replies).toHaveLength(4)
+    expect(replies[0]?.key).toBe(replies[2]?.key)
     expect(recorded.map((answer) => answer.lines.map((line) => line.text))).toEqual([[STATUS_HEADLINE], [shorter]])
     expect([first.lines, second.lines]).toEqual(recorded.map((answer) => answer.lines))
     expect(replaying.platform.logger.records.filter((record) => record.event === "provider_built")).toHaveLength(2)
@@ -1690,14 +1738,18 @@ describe("a core whose answer model has failed three tries in a row", () => {
 
     expect(failed.done).toMatchObject({ outcome: "failed", error: "provider_error" })
     expect([rescued, fromTheBackup, fromItsOwn].map((answer) => answer.done.outcome)).toEqual(["cited", "cited", "cited"])
+    // A line's check goes to the model that is the answers' backup too, and reads as a call sent there: the checks are left out.
+    const answers = core.llm.requests.filter((request) => !isLineCheck(request))
     // The first answer used up two tries. The second answer's first try was the third, and its retry already went to the backup.
-    expect(core.llm.requests.map(({ model, effort }) => [model, effort])).toEqual([OWN, OWN, OWN, BACKUP, BACKUP, OWN])
+    expect(answers.map(({ model, effort }) => [model, effort])).toEqual([OWN, OWN, OWN, BACKUP, BACKUP, OWN])
     const breaker = { role: "answer.fast", provider: "openai", model: "gpt-6.2-sol" }
     expect(core.platform.logger.records.filter((record) => record.event.startsWith("breaker_"))).toEqual([
       { level: "warn", scope: "models", event: "breaker_opened", fields: breaker },
       { level: "info", scope: "models", event: "breaker_closed", fields: breaker }
     ])
-    expect(await core.client.call("usage.summary", {})).toMatchObject({ usage: [{ role: "answer.fast", calls: 6 }, { role: "embed" }] })
+    expect(await core.client.call("usage.summary", {})).toMatchObject({
+      usage: [{ role: "answer.fast", calls: 6 }, { role: "classify", calls: 3 }, { role: "embed" }]
+    })
   })
 
   test("fails the answers fast for that minute when the role has no other model to go to, and counts as its calls only those that were sent", async () => {
@@ -1728,6 +1780,279 @@ describe("a core whose answer model has failed three tries in a row", () => {
       { outcome: "error", errorCode: "unavailable", calls: 3 },
       { outcome: "ok", errorCode: null, calls: 1 }
     ])
+  })
+})
+
+describe("a core that checks what the lines of its answers claim", () => {
+  const CONFIRMED = { state: "confirmed", reason: "supported" }
+  // How the meter keeps a check: one that was cut at the role's limit, one that the open breaker turned away, and one that was answered.
+  const CUT = { outcome: "timeout", errorCode: "overall", totalMs: 2_500 }
+  const TURNED_AWAY = { outcome: "error", errorCode: "breaker_open", totalMs: 0 }
+  const answeredIn = (totalMs: number) => ({ outcome: "ok", errorCode: null, totalMs })
+
+  /** A checker that takes so long over a line, and then says that the excerpts the line cites state it. */
+  const confirmingAfter =
+    (pauseMs: number) =>
+    (request: LlmRequest): ReplyStep[] => [{ pauseMs }, ...confirming(request)]
+
+  /** A reply of so many lines that each cite the ticket: how it stands, and under it lines that hold no name and no number. */
+  const linesOnTheTicket = (lines: 2 | 3) => (request: LlmRequest) => {
+    const ticket = `[E${excerptTitled(request, TICKET_TITLE)}]`
+    const under = ["- it was in progress before", "- its review is under way"].slice(0, lines - 1)
+    return [`${STATUS_HEADLINE} ${ticket}\n`, ...under.map((line) => `${line} ${ticket}\n`), { end: USED }]
+  }
+
+  /**
+   * Asks a question, how the ticket stands unless another is given, and returns the answer's id once the core has said that
+   * the answer waits for its lines' checks.
+   */
+  async function askedAndChecking(core: AnsweringCore, question: string = STATUS_QUESTION): Promise<string> {
+    const { answerId } = await core.client.call("answer.ask", { question })
+    const waits = (event: Heard): boolean => event.name === "answer.state" && event.params.state === "checking"
+    await until(core, () => core.heard.some((event) => event.params.answerId === answerId && waits(event)))
+    return answerId
+  }
+
+  /** What the core told of the checks of an answer's lines: each line's number with what its check came to, in the order told. */
+  function checksTold(core: AnsweringCore, answerId: string): unknown[] {
+    const told = core.heard.flatMap((event) => (event.name === "answer.check" && event.params.answerId === answerId ? [event.params] : []))
+    return told.map(({ n, state, reason }) => ({ n, state, reason }))
+  }
+
+  /** What a client knows of an answer by now: how the core reads it back, what it was told of its lines' checks, and whether of its end. */
+  async function knownOf(core: AnsweringCore, answerId: string) {
+    // Had a check been told, or the end, it would have arrived before this answer.
+    const { state } = await core.client.call("answer.get", { answerId })
+    const ended = core.heard.some((event) => event.name === "answer.done" && event.params.answerId === answerId)
+    return { state, checks: checksTold(core, answerId), ended }
+  }
+
+  /** What the check of each line of a stored answer came to, in the order of the lines. */
+  async function checksStored(core: AnsweringCore, answerId: string): Promise<unknown[]> {
+    const { lines } = await core.client.call("answer.get", { answerId })
+    return lines.map(({ state, reason }) => ({ state, reason }))
+  }
+
+  /** How many line checks the provider's stand-in was sent. */
+  function checksSent({ llm }: AnsweringCore): number {
+    return llm.requests.filter(isLineCheck).length
+  }
+
+  /** How each call for the role that checks ended, oldest first, as the meter kept it. */
+  function checksMetered(db: Db): unknown[] {
+    return db.all("SELECT outcome, error_code AS errorCode, total_ms AS totalMs FROM model_call WHERE role = 'classify' ORDER BY rowid")
+  }
+
+  test("counts a check that takes 2,499 ms: its line is told as confirmed and read back so, and the answer ends with it and not a millisecond sooner", async () => {
+    const core = await answeringCore()
+    core.llm.reply(statusReply).checkReplyAlways(confirmingAfter(2_499))
+
+    const answerId = await askedAndChecking(core)
+    core.platform.clock.advance(2_498)
+    const justBefore = await knownOf(core, answerId)
+    core.platform.clock.advance(1)
+    const answer = await followed(core, answerId)
+
+    expect(justBefore).toEqual({ state: "running", checks: [], ended: false })
+    expect(checksTold(core, answerId)).toEqual([{ n: 1, ...CONFIRMED }])
+    expect(answer.done).toMatchObject({ outcome: "cited", timings: { totalMs: 2_499 } })
+    expect((await core.client.call("answer.get", { answerId })).lines).toEqual([{ ...answer.lines[0], ...CONFIRMED, confirmed: true }])
+    expect(checksMetered(ownConnection(core))).toEqual([answeredIn(2_499)])
+  })
+
+  test("does not count a check that takes 2,500 ms, and does not send it again: its line stays not confirmed, and the call is kept as one that was cut, with no count and no cost", async () => {
+    const core = await answeringCore()
+    core.llm.reply(statusReply).checkReplyAlways(confirmingAfter(2_500))
+
+    const answerId = await askedAndChecking(core)
+    core.platform.clock.advance(2_499)
+    const justBefore = await knownOf(core, answerId)
+    core.platform.clock.advance(1)
+    const answer = await followed(core, answerId)
+    core.platform.clock.advance(10_000)
+    // Had the check been sent a second time, the stand-in would have been asked before this answer.
+    await core.client.call("health", {})
+
+    expect(justBefore).toEqual({ state: "running", checks: [], ended: false })
+    expect(checksTold(core, answerId)).toEqual([{ n: 1, ...UNAVAILABLE }])
+    expect(answer.done).toMatchObject({ outcome: "cited", timings: { totalMs: 2_500 } })
+    expect(await checksStored(core, answerId)).toEqual([UNAVAILABLE])
+    expect(checksSent(core)).toBe(1)
+    // The provider was reached and gave no count: the call used nothing that is known, and what it cost cannot be told.
+    const kept = "SELECT outcome, error_code AS errorCode, total_ms AS totalMs, input_tokens AS inputTokens, cost_usd AS costUsd"
+    expect(ownConnection(core).all(`${kept} FROM model_call WHERE role = 'classify'`)).toEqual([{ ...CUT, inputTokens: 0, costUsd: null }])
+  })
+
+  test("sends no check for the next line after three late checks, which the three lines of one slow answer make: not a millisecond short of a minute later, and again a minute later", async () => {
+    const core = await answeringCore()
+    const late = confirmingAfter(2_500)
+    core.llm.reply(linesOnTheTicket(3)).replyAlways(statusReply)
+    core.llm.checkReply(late).checkReply(late).checkReply(late).checkReplyAlways(confirming)
+
+    const slow = await askedAndChecking(core)
+    core.platform.clock.advance(2_500)
+    await followed(core, slow)
+    const next = await ask(core, STATUS_QUESTION)
+    const afterTheNext = checksSent(core)
+    core.platform.clock.advance(59_999)
+    const beforeTheMinuteIsOver = await ask(core, STATUS_QUESTION)
+    const afterAlmostAMinute = checksSent(core)
+    core.platform.clock.advance(1)
+    const afterTheMinute = await ask(core, STATUS_QUESTION)
+
+    const unchecked = [{ n: 1, ...UNAVAILABLE }]
+    expect(checksTold(core, slow)).toEqual([1, 2, 3].map((n) => ({ n, ...UNAVAILABLE })))
+    expect([checksTold(core, next.answerId), checksTold(core, beforeTheMinuteIsOver.answerId)]).toEqual([unchecked, unchecked])
+    expect([afterTheNext, afterAlmostAMinute, checksSent(core)]).toEqual([3, 3, 4])
+    expect(checksTold(core, afterTheMinute.answerId)).toEqual([{ n: 1, ...CONFIRMED }])
+    expect(checksMetered(ownConnection(core))).toEqual([CUT, CUT, CUT, TURNED_AWAY, TURNED_AWAY, answeredIn(0)])
+    // One slow answer opened the breaker by itself, and nothing else was worth a warning.
+    expect(core.platform.logger.records.filter((record) => record.level === "warn" || record.level === "error")).toEqual([
+      { level: "warn", scope: "models", event: "breaker_opened", fields: { role: "classify", provider: "openai", model: "gpt-6-luna" } }
+    ])
+  })
+
+  test("checks only the first line of the first answer after a minute without checks, turning the others away while that check is under way, and every line of the answer after it", async () => {
+    const core = await answeringCore()
+    const late = confirmingAfter(2_500)
+    core.llm.replyAlways(linesOnTheTicket(3))
+    core.llm.checkReply(late).checkReply(late).checkReply(late).checkReply(confirmingAfter(1_500)).checkReplyAlways(confirming)
+    const db = ownConnection(core)
+
+    const slow = await askedAndChecking(core)
+    core.platform.clock.advance(2_500)
+    await followed(core, slow)
+    core.platform.clock.advance(60_000)
+    const afterTheMinute = await askedAndChecking(core)
+    const whileTheFirstIsChecked = checksSent(core)
+    core.platform.clock.advance(1_500)
+    await followed(core, afterTheMinute)
+    const meteredByThen = checksMetered(db)
+    const afterThat = await ask(core, STATUS_QUESTION)
+
+    expect(whileTheFirstIsChecked).toBe(4)
+    expect(await checksStored(core, afterTheMinute)).toEqual([CONFIRMED, UNAVAILABLE, UNAVAILABLE])
+    expect(meteredByThen).toEqual([CUT, CUT, CUT, TURNED_AWAY, TURNED_AWAY, answeredIn(1_500)])
+    expect(await checksStored(core, afterThat.answerId)).toEqual([CONFIRMED, CONFIRMED, CONFIRMED])
+    expect(checksSent(core)).toBe(7)
+  })
+
+  // The row a core that dies in the middle of such an answer leaves behind: the next start ends it as interrupted, with no line.
+  test("holds nothing of an answer in its store while a check is under way, also once the check of another line has settled: the answer is running, with no text and no line", async () => {
+    const core = await answeringCore()
+    core.llm
+      .reply(linesOnTheTicket(2))
+      .checkReply(confirming)
+      .checkReply([{ pauseMs: 60 * SECOND }])
+
+    const { answerId } = await core.client.call("answer.ask", { question: STATUS_QUESTION })
+    await until(core, () => checksTold(core, answerId).length > 0)
+    const stored = ownConnection(core).all("SELECT state, text, lines_json FROM answer WHERE id = ?", answerId)
+    const read = await core.client.call("answer.get", { answerId })
+
+    expect(checksTold(core, answerId)).toEqual([{ n: 1, ...CONFIRMED }])
+    expect(stored).toEqual([{ state: "running", text: null, lines_json: null }])
+    expect(read).toMatchObject({ state: "running", lines: [], citations: [], timings: null })
+  })
+
+  test("sends no check when no key serves the role that checks, and logs nothing for it: the line is told as one nothing checked, and the answer ends as it would have", async () => {
+    const core = await answeringCore()
+    const haiku = { provider: "anthropic", model: "claude-haiku-5-5", effort: "none" } as const
+    const roles = { "answer.fast": null, "answer.deep": null, classify: haiku, extract: null }
+    await core.client.call("settings.update", { changes: { "models.roles": roles } })
+    core.llm.reply(statusReply)
+
+    const answer = await ask(core, STATUS_QUESTION)
+
+    expect(answer.done).toMatchObject({ outcome: "cited" })
+    expect(answer.lines).toMatchObject([{ n: 1, ...CHECKING }])
+    expect(checksTold(core, answer.answerId)).toEqual([{ n: 1, ...UNAVAILABLE }])
+    expect(Object.values(core.providers).map((provider) => provider.requests.filter(isLineCheck).length)).toEqual([0, 0])
+    expect(checksMetered(ownConnection(core))).toEqual([])
+    expect(core.platform.logger.records.filter((record) => record.level === "warn" || record.level === "error")).toEqual([])
+  })
+
+  describe("once settings.set has turned on what lets a checked line be withdrawn, asked what only search by meaning finds chunks for", () => {
+    // Three lines in small letters that hold no name and no number, so each passes the checks in code whatever its excerpt says.
+    const THREE_LINES = ["the first excerpt holds it [E1]\n", "- the second says more [E2]\n", "- the third agrees [E3]\n"]
+
+    /**
+     * Asks for the budget in a core that holds lines back: its model replies with the three lines, and its checker takes so
+     * long over each. Returns the core and the answer's id once the core has said that the answer waits for its lines' checks.
+     */
+    async function askedAndHolding(checkMs: number) {
+      const core = await answeringCore()
+      await core.client.call("settings.set", { changes: { "answer.withdraw": true } })
+      core.llm.reply(THREE_LINES).checkReplyAlways(confirmingAfter(checkMs))
+      return { core, answerId: await askedAndChecking(core, BUDGET_QUESTION) }
+    }
+
+    /** What a client was told of an answer by now, beside its checks: the stages, and the numbers of the lines. */
+    async function toldOf(core: AnsweringCore, answerId: string) {
+      const known = await knownOf(core, answerId)
+      const mine = core.heard.filter((event) => event.params.answerId === answerId)
+      const stages = mine.flatMap((event) => (event.name === "answer.state" ? [event.params.state] : []))
+      return { ...known, stages, lines: mine.flatMap((event) => (event.name === "answer.line" ? [event.params.line.n] : [])) }
+    }
+
+    /** The fields of the log line the core wrote of its one answer. */
+    function logged({ platform }: AnsweringCore) {
+      return platform.logger.records.find((record) => record.scope === "answer" && record.event === "timing")?.fields
+    }
+
+    test("holds each line that rests on search by meaning alone until its check has confirmed it: three whose checks each take 2,499 ms are all told then, in the reply's order, and not a millisecond sooner", async () => {
+      const { core, answerId } = await askedAndHolding(2_499)
+      const sentAtOnce = checksSent(core)
+      core.platform.clock.advance(2_498)
+      const justBefore = await toldOf(core, answerId)
+      core.platform.clock.advance(1)
+      const answer = await followed(core, answerId)
+
+      expect(sentAtOnce).toBe(3)
+      expect(justBefore).toEqual({
+        state: "running",
+        checks: [],
+        ended: false,
+        stages: ["retrieving", "generating", "checking"],
+        lines: []
+      })
+      expect(answer.lines.map(({ n, state, reason, confirmed }) => ({ n, state, reason, confirmed }))).toEqual(
+        [1, 2, 3].map((n) => ({ n, ...CONFIRMED, confirmed: true }))
+      )
+      expect(checksTold(core, answerId)).toEqual([])
+      expect(answer.done).toMatchObject({ outcome: "cited" })
+      expect(checksMetered(ownConnection(core))).toEqual([answeredIn(2_499), answeredIn(2_499), answeredIn(2_499)])
+      // The third line waited one check's time, not three.
+      expect(logged(core)).toMatchObject({
+        lines: 3,
+        confirmed: 3,
+        droppedHeld: 0,
+        firstLineMs: 2_499,
+        firstConfirmedMs: 2_499,
+        totalMs: 2_499
+      })
+    })
+
+    test("never shows such a line when its check takes 2,500 ms: with all three dropped so, the answer ends as not recorded, unsupported, and each call is kept as one that was cut", async () => {
+      const { core, answerId } = await askedAndHolding(2_500)
+      core.platform.clock.advance(2_499)
+      const justBefore = await toldOf(core, answerId)
+      core.platform.clock.advance(1)
+      const answer = await followed(core, answerId)
+
+      expect(justBefore).toEqual({
+        state: "running",
+        checks: [],
+        ended: false,
+        stages: ["retrieving", "generating", "checking"],
+        lines: []
+      })
+      expect(answer.lines).toEqual([])
+      expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "unsupported" })
+      expect(await core.client.call("answer.get", { answerId })).toMatchObject({ state: "not_recorded", reason: "unsupported", lines: [] })
+      expect(checksMetered(ownConnection(core))).toEqual([CUT, CUT, CUT])
+      expect(logged(core)).toMatchObject({ lines: 0, droppedHeld: 3 })
+    })
   })
 })
 

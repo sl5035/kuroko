@@ -137,6 +137,21 @@ describe("readChunk", () => {
     expect(readChunk(db, "decaf")).toMatchObject({ id: "decaf", accountId: OTHER_ACCOUNT })
   })
 
+  test("gives undefined for a chunk of either of two accounts whose removal was asked for, though both chunks are still there", () => {
+    const { db } = openBench()
+    connect(db, OTHER_ACCOUNT)
+    writeChunk(db, CHUNK)
+    writeChunk(db, { ...CHUNK, id: "decaf", accountId: OTHER_ACCOUNT })
+    const before = [readChunk(db, "c0ffee"), readChunk(db, "decaf")].map((chunk) => chunk?.accountId)
+
+    setAccountStatus(db, ACCOUNT, "disconnected")
+    setAccountStatus(db, OTHER_ACCOUNT, "disconnected")
+
+    expect(before).toEqual([ACCOUNT, OTHER_ACCOUNT])
+    expect([readChunk(db, "c0ffee"), readChunk(db, "decaf")]).toEqual([undefined, undefined])
+    expect(db.all("SELECT id FROM chunk ORDER BY id")).toEqual([{ id: "c0ffee" }, { id: "decaf" }])
+  })
+
   test("refuses spans that are not what a chunk's spans are, instead of handing them on", () => {
     const { db } = openBench()
     writeChunk(db, CHUNK)

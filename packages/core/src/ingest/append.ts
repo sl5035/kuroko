@@ -8,6 +8,7 @@ import {
   type Reading,
   type SourceEvent
 } from "../connectors/contract"
+import { eraseTimelineOf } from "../ledger/erasure"
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import type { Random } from "../platform/random"
@@ -32,6 +33,7 @@ import {
 } from "../store/events"
 import { enqueueDerivation } from "./derive"
 import { isoTime, sha256 } from "./encoding"
+import { nameAfterDeletion, recordNames } from "./names"
 import { truncateLogSoon } from "./truncate"
 import { hasUnit, parentLabel, unitKeyOf } from "./units"
 
@@ -67,6 +69,8 @@ export interface AppendResult {
   failures: number
   /** The ids of the answers that lost what they said: their model was sent an object a deletion of the batch erased. */
   erasedAnswers: string[]
+  /** The ids of the subjects whose facts changed, each once and in order: a deletion of the batch erased what the timeline held of them. */
+  changedSubjects: string[]
 }
 
 /** Raised when a batch or a reading arrives for an account whose removal was asked for. */
@@ -91,6 +95,8 @@ interface Appended {
   erasedAnswers: string[]
   /** Whether it is a deletion that became its object's newest version, of a kind comments are made on. */
   deleted: boolean
+  /** The ids of the subjects whose facts changed for it. */
+  changedSubjects: string[]
 }
 
 /** How many of a stream's failures are looked at before the event loop gets its turn. */
@@ -203,6 +209,7 @@ function store(
   const stale = new Map<string, StaleUnit>()
   let erased = false
   const erasedAnswers: string[] = []
+  const changedSubjects = new Set<string>()
   for (const candidate of items.events) {
     const parsed = sourceEventSchema.safeParse(candidate)
     if (!parsed.success) {
@@ -217,6 +224,7 @@ function store(
     else counts.inserted += 1
     erased ||= appended?.erased === true
     erasedAnswers.push(...(appended?.erasedAnswers ?? []))
+    for (const subjectId of appended?.changedSubjects ?? []) changedSubjects.add(subjectId)
     const written = appended === undefined ? [] : [{ op: event.op, staleKeys: appended.staleKeys }]
     // What was made on a deleted object goes out of sight with it, in the same transaction: its own stream may never say so.
     for (const absence of appended?.deleted === true ? commentAbsences(db, { accountId, source, objectId }, event) : []) {
@@ -238,7 +246,7 @@ function store(
   for (const { unit, removal } of stale.values()) enqueueDerivation({ db, clock, random }, unit, { removal })
   // What was erased is overwritten in the database, and its log file still holds the pages as they were.
   if (erased) truncateLogSoon({ db, clock, random })
-  return { ...counts, failures: failures.length, erasedAnswers }
+  return { ...counts, failures: failures.length, erasedAnswers, changedSubjects: [...changedSubjects].sort() }
 }
 
 /**
@@ -332,16 +340,23 @@ function appendEvent(db: Db, { accountId, stream }: StreamRef, event: SourceEven
   const removes = event.op === "tombstone" || (event.op === "absent" && newest)
   const taken = removes ? deleteChunksNaming(db, ref) : []
   const staleKeys = [...stale, ...taken]
-  if (event.op !== "tombstone") return { staleKeys, erased: false, erasedAnswers: [], deleted: false }
+  // Who and what the event names is stored with it, so that no reader meets an event whose people and names are still to come.
+  recordNames(db, accountId, event, { newest, kept: !withoutContent, at: receivedAt })
+  if (event.op !== "tombstone") return { staleKeys, erased: false, erasedAnswers: [], deleted: false, changedSubjects: [] }
   // Deletion is real: the rows stay as a record that the object existed, and the content from before the deletion goes.
   const payloads = erasePayloadsBefore(db, ref, event)
   // An answer whose model was sent the object can hold its words: they go too, without waiting for the unit to be cut again.
   const erasedAnswers = eraseAnswersFrom(db, ref)
+  // What the timeline holds of the object goes here too, and not when a job next runs: a fact is read without a search.
+  const changedSubjects = eraseTimelineOf(db, ref, receivedAt)
+  // Last, since the erasure took the object's names with it: one that a newer version keeps live is named again from what is left.
+  nameAfterDeletion(db, accountId, event, receivedAt)
   return {
     staleKeys,
-    erased: payloads + erasedAnswers.length + taken.length > 0,
+    erased: payloads + erasedAnswers.length + taken.length + changedSubjects.length > 0,
     erasedAnswers,
-    deleted: newest && COMMENTED_KINDS.has(event.kind)
+    deleted: newest && COMMENTED_KINDS.has(event.kind),
+    changedSubjects
   }
 }
 

@@ -55,4 +55,8 @@ describe("the testing entry", () => {
       expect.arrayContaining(["RECORDER_COMMANDS", "RECORDER_USAGE", "runRecorder", "scanRecordings", "shapeOf", "shapeProblems"])
     )
   })
+
+  test("exports what tells a line check among a double's requests, and a reply that confirms the line of one", () => {
+    expect(Object.keys(testing)).toEqual(expect.arrayContaining(["confirming", "isLineCheck"]))
+  })
 })

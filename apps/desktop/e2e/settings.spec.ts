@@ -411,7 +411,7 @@ test("the Usage section lists what the model calls used under each column, by ro
   const toolbar = await app.firstWindow()
   await expect(toolbar.getByRole("button", { name: "Settings" })).toBeVisible()
   // The calls are made for a client of the test's own, on the scripted provider and none other: a vector for every
-  // chunk of the sample workspace, and one question answered from it.
+  // chunk of the sample workspace, one question answered from it, and the one line of that answer checked.
   const client = await answeringCore(home, models)
   const { answerId } = await client.call("answer.ask", { question: USAGE_QUESTION })
   await expect.poll(async () => (await client.call("answer.get", { answerId })).state, { timeout: CORE_READY_MS }).toBe("cited")
@@ -422,7 +422,9 @@ test("the Usage section lists what the model calls used under each column, by ro
     const days: Used[] = usage.filter((day) => day.role === role)
     return days.length === 0 ? [] : [{ label, cells: cellsOf(days.reduce(added)) }]
   })
-  expect(rows.map(({ label }) => label)).toEqual(["Fast answers", "Embedding"])
+  expect(rows.map(({ label }) => label)).toEqual(["Fast answers", "Classifying", "Embedding"])
+  // The answer showed one line, which was checked once: a check sent twice would count two calls here and in the section alike.
+  expect(usage.filter(({ role }) => role === "classify").map(({ calls }) => calls)).toEqual([1])
   // What the answer's model used differs from column to column, so a number under another column's name is found.
   expect(new Set(rows[0].cells).size).toBe(rows[0].cells.length)
 

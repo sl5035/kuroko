@@ -25,6 +25,7 @@ describe("the settings table", () => {
   it("lists the product settings the core owns", () => {
     expect(SETTING_KEYS).toEqual([
       "answer.notes",
+      "answer.withdraw",
       "stt.provider",
       "stt.endpoints",
       "models.roles",
@@ -48,6 +49,14 @@ describe("the settings table", () => {
     expect(SETTING_CHANGES_SCHEMA.safeParse({ "models.endpoints": {} }).success).toBe(true)
   })
 
+  // It decides what a second model's opinion may take off the screen, so it is the command line's to turn on.
+  it("keeps the setting that lets a checked line be withdrawn from every window", () => {
+    expect(SETTINGS["answer.withdraw"].window).toBe(false)
+    expect(WINDOW_SETTING_KEYS).not.toContain("answer.withdraw")
+    expect(WINDOW_SETTING_CHANGES_SCHEMA.safeParse({ "answer.withdraw": true }).success).toBe(false)
+    expect(SETTING_CHANGES_SCHEMA.parse({ "answer.withdraw": true })).toStrictEqual({ "answer.withdraw": true })
+  })
+
   it.each(SETTING_KEYS)("gives %s a default that its own schema takes as it is", (key) => {
     expect(SETTINGS[key].schema.parse(SETTINGS[key].default)).toStrictEqual(SETTINGS[key].default)
   })
@@ -68,6 +77,21 @@ describe("the settings table", () => {
     ["no notes", null]
   ])("refuses %s", (_label, value) => {
     expect(SETTINGS["answer.notes"].schema.safeParse(value).success).toBe(false)
+  })
+
+  it("has the withdrawing of a checked line switched off at first, and takes on and off for it", () => {
+    const { schema } = SETTINGS["answer.withdraw"]
+
+    expect(SETTINGS["answer.withdraw"].default).toBe(false)
+    expect([true, false].map((value) => schema.parse(value))).toEqual([true, false])
+  })
+
+  it.each([
+    ["the word for on", "true"],
+    ["a number", 1],
+    ["no value", null]
+  ])("refuses %s as the setting that lets a checked line be withdrawn", (_label, value) => {
+    expect(SETTINGS["answer.withdraw"].schema.safeParse(value).success).toBe(false)
   })
 
   it("names the two speech-to-text providers", () => {
@@ -454,6 +478,7 @@ it("gives the settings, the changes to them and their keys their types", () => {
   type RoleModel = { provider: Provider; model: string; effort: "none" | "low" | "medium" | "high" } | null
   interface Expected {
     "answer.notes": string
+    "answer.withdraw": boolean
     "stt.provider": "assemblyai" | "deepgram" | null
     "stt.endpoints": { assemblyai?: string | undefined; deepgram?: string | undefined }
     "models.roles": { "answer.fast": RoleModel; "answer.deep": RoleModel; classify: RoleModel; extract: RoleModel }

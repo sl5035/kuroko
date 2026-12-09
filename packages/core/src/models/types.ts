@@ -104,7 +104,11 @@ export class ProviderError extends KurokoError {
 }
 
 /** What a caller sends for a role: the runner supplies the model and, unless the caller says otherwise, the effort. */
-export type RoleRequest = Omit<LlmRequest, "model" | "effort"> & { effort?: Effort }
+export type RoleRequest = Omit<LlmRequest, "model" | "effort"> & {
+  effort?: Effort
+  /** Whether the call is sent once: one that failed before it brought anything is then not tried again. */
+  once?: boolean
+}
 
 /** What the rest of the core calls to use a model. It applies the limits, the breaker and the meter to every call. */
 export interface ModelRunner {

@@ -53,6 +53,9 @@ const LOCAL_ENDPOINT_SCHEMA = ENDPOINT_SCHEMA.refine((address) => LOOPBACK_HOSTN
 export const SETTINGS = {
   // The user's background notes, which an answer may draw on.
   "answer.notes": { schema: z.string().max(4_000), default: "", window: true },
+  // Whether a line that the check of its claim finds against is taken off the screen, and a line that cites only excerpts
+  // found by meaning waits for that check. It decides what a second model's opinion may remove, so no window may change it.
+  "answer.withdraw": { schema: z.boolean(), default: false, window: false },
   // The provider a meeting's audio goes to; null is whichever has a key, AssemblyAI before Deepgram.
   "stt.provider": { schema: STT_PROVIDER_NAME_SCHEMA.nullable(), default: null, window: true },
   // An address to use in place of a provider's own, for a proxy or a test server. It decides where audio is sent,

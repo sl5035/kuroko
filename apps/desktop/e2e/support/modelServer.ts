@@ -10,12 +10,31 @@ interface SentExcerpt {
   text: string
 }
 
+/** A segment of the evidence a line check brought: the name a verdict points at it by, and its text. */
+interface SentSegment {
+  id: string
+  text: string
+}
+
 /**
  * A request the provider served, as a test asks after it: what a core sent, and what a text request was told. `said` is
  * the conversation so far that came with a question asked in a meeting, a line for each thing said, behind who said it.
  */
 type ServedRequest =
   | { kind: "text"; model: string; question: string; excerpts: SentExcerpt[]; said: string[]; reply: string }
+  // A line of an answer put to the provider: its one message whole, what that names, and every segment sent with it.
+  // `sent` is the text of everything the request brought, item by item: there a test looks for what no check may carry.
+  | {
+      kind: "check"
+      model: string
+      message: string
+      question: string
+      line: string
+      cites: number[]
+      segments: SentSegment[]
+      sent: string
+      reply: string
+    }
   | { kind: "embeddings"; model: string; dimensions: number; texts: string[] }
 
 export interface ScriptedModelServer {
@@ -26,10 +45,15 @@ export interface ScriptedModelServer {
   /** How many requests were refused because they came without the key. */
   refused(): number
   /**
-   * Keeps the reply to every text request back from now on, so that an answer stays in the making. `arrived` resolves
-   * once such a request has come, and `release` has the replies sent, the ones kept back first.
+   * Keeps the reply to every question back from now on, so that an answer stays in the making. `arrived` resolves once
+   * a question has come, and `release` has the replies sent, the ones kept back first. A line check is never kept back.
    */
   holdReplies(): { arrived: Promise<void>; release(): void }
+  /**
+   * Has the provider find against every line put to it from now on: it says that the first segment of an excerpt the
+   * line cites says otherwise. Until a test asks for this it finds against no line.
+   */
+  findAgainstLines(): void
 }
 
 /** What an embeddings request asks for: vectors of `dimensions` numbers for the texts, as base64 or as lists of numbers. */
@@ -66,6 +90,13 @@ const QUESTION = "\nQuestion: "
 const SAID_OPENING = "\n<conversation>\n"
 const SAID_CLOSING = "\n</conversation>"
 const LABEL_LINE = /^\[E(\d+)\] (.*)$/
+/** How the core names the reply it asks of a checker: a request for that reply is a line check, and any other is a question. */
+const CHECK_REPLY = "line_check"
+// How a line check writes a segment of an excerpt, and its one message: the question, the line, and the excerpts the line cites.
+const SEGMENT_LINE = /^\[(E\d+\.\d+)\] (.*)$/
+const CHECKED = { question: "Question: ", line: "Line: ", cites: "Cites: " }
+/** What a checker says of a line it finds nothing for or against. */
+const NOT_STATED = { support: [], against: [], verdict: "NOT_STATED" }
 const WORD = /[\p{L}\p{N}]+/gu
 const JSON_TYPE = { "content-type": "application/json" }
 const MESSAGE_ID = "msg_scripted"
@@ -117,6 +148,38 @@ function replyTo(question: string, excerpts: readonly SentExcerpt[]): string {
   return cited === undefined ? NOT_RECORDED : `${script.line} [E${cited.n}]`
 }
 
+/** What a line check asks, read out of its message and of the evidence it keeps in the provider's cache. */
+function checkOf(message: string, evidence: string): { question: string; line: string; cites: number[]; segments: SentSegment[] } {
+  const lines = message.split("\n")
+  const told = (opening: string): string => lines.find((line) => line.startsWith(opening))?.slice(opening.length) ?? ""
+  const segments = evidence.split("\n").flatMap((line) => {
+    const segment = SEGMENT_LINE.exec(line)
+    return segment === null ? [] : [{ id: segment[1], text: segment[2] }]
+  })
+  return {
+    question: told(CHECKED.question),
+    line: told(CHECKED.line),
+    cites: (told(CHECKED.cites).match(/\d+/g) ?? []).map(Number),
+    segments
+  }
+}
+
+/**
+ * A checker's reply on a line: SUPPORTED, pointing at each segment that holds part of it, when the excerpts the line
+ * cites hold all that its script takes from a source. Else NOT_STATED, as for a line no script wrote.
+ */
+function verdictOn(line: string, cited: readonly SentSegment[]): string {
+  const holds = SCRIPTS.find((script) => script.line === line)?.holds ?? []
+  const support = cited.filter(({ text }) => holds.some((said) => text.includes(said)))
+  const stated = holds.length > 0 && holds.every((said) => support.some(({ text }) => text.includes(said)))
+  return JSON.stringify(stated ? { support: support.map(({ id }) => id), against: [], verdict: "SUPPORTED" } : NOT_STATED)
+}
+
+/** A checker's reply that finds against a line: the first segment of an excerpt it cites says otherwise. With none sent, NOT_STATED. */
+function verdictAgainst(cited: readonly SentSegment[]): string {
+  return JSON.stringify(cited.length === 0 ? NOT_STATED : { support: [], against: [cited[0].id], verdict: "CONTRADICTED" })
+}
+
 /**
  * A reply as OpenAI streams one from its text endpoint: the events of a message with one part, whose text comes a
  * word at a time, and a last event with the finished response and its count of tokens, which here is a count of words.
@@ -160,12 +223,32 @@ function vectorOf(text: string, dimensions: number): number[] {
   return vector.map((weight) => weight / length)
 }
 
+/** A text request as this provider reads one: its message, what it keeps in the provider's cache, and whether it is a line check. */
+interface TextRequest {
+  model: string
+  message: string
+  cached: string
+  /** The text of every input item in the order sent: the instructions, each part of what is cached, and the message. */
+  sent: string
+  check: boolean
+}
+
 /** What a text request asks for, or undefined for a body that is not one as OpenAI's client sends it for a streamed reply. */
-function textRequest(body: unknown): { model: string; message: string } | undefined {
+function textRequest(body: unknown): TextRequest | undefined {
   if (!isRecord(body) || typeof body.model !== "string" || body.stream !== true || !Array.isArray(body.input)) return undefined
-  // The answer engine's one message comes last, after the instructions and what is kept in the provider's cache.
+  // The one message comes last, after the instructions and what is kept in the provider's cache.
   const last: unknown = body.input.at(-1)
-  return isRecord(last) && typeof last.content === "string" ? { model: body.model, message: last.content } : undefined
+  if (!isRecord(last) || typeof last.content !== "string") return undefined
+  // What is kept in the provider's cache comes as a list of parts: a line check has its segments there.
+  const textOf = (part: unknown): string => (isRecord(part) && typeof part.text === "string" ? part.text : "")
+  const parts = body.input.flatMap((item: unknown) => (isRecord(item) && Array.isArray(item.content) ? item.content : []))
+  const cached = parts.map(textOf).join("\n")
+  const sent = body.input.flatMap((item: unknown) => {
+    if (!isRecord(item)) return []
+    return typeof item.content === "string" ? [item.content] : Array.isArray(item.content) ? item.content.map(textOf) : []
+  })
+  const format = isRecord(body.text) && isRecord(body.text.format) ? body.text.format.name : undefined
+  return { model: body.model, message: last.content, cached, sent: sent.join("\n"), check: format === CHECK_REPLY }
 }
 
 /** What an embeddings request asks for, or undefined for a body that is not one. */
@@ -209,9 +292,8 @@ function refuse(response: ServerResponse, status: number, code: string, message:
 }
 
 /**
- * Plays OpenAI's part on a port of this Mac, for a core whose settings give it that address: the text endpoint
- * answers a question from the excerpts sent with it, and the embeddings endpoint makes vectors of words. It serves
- * a request that brings `key` and refuses any other, so no test reaches a real provider or uses a real key.
+ * Plays OpenAI's part on a port of this Mac: it answers a question from its excerpts and a line check from its segments, and
+ * makes vectors of words. It serves a request that brings `key` and refuses any other, so no test reaches a real provider.
  */
 export async function scriptedModelServer(key: string): Promise<{ models: ScriptedModelServer; close(): Promise<void> }> {
   const served: ServedRequest[] = []
@@ -220,10 +302,12 @@ export async function scriptedModelServer(key: string): Promise<{ models: Script
   let released: Promise<void> = Promise.resolve()
   let release = (): void => {}
   let arrived = (): void => {}
+  let findsAgainst = false
 
   async function reply(body: unknown, response: ServerResponse): Promise<void> {
     const asked = textRequest(body)
     if (asked === undefined) return refuse(response, 400, "invalid_request", "This is no request for a streamed reply.")
+    if (asked.check) return check(asked, response)
     const { question, excerpts, said } = evidenceOf(asked.message)
     const text = replyTo(question, excerpts)
     served.push({ kind: "text", model: asked.model, question, excerpts, said, reply: text })
@@ -232,6 +316,16 @@ export async function scriptedModelServer(key: string): Promise<{ models: Script
     // A core that went while its reply was kept back has nobody left to read it.
     if (response.destroyed) return
     response.writeHead(200, { "content-type": "text/event-stream" }).end(streamed(asked.model, asked.message, text))
+  }
+
+  /** Answers a line check at once, also while a test holds the replies: only an answer is kept in the making. */
+  function check({ model, message, cached, sent }: TextRequest, response: ServerResponse): void {
+    const { question, line, cites, segments } = checkOf(message, cached)
+    // The dot keeps excerpt 1 from taking the segments of excerpt 12.
+    const cited = segments.filter(({ id }) => cites.some((n) => id.startsWith(`E${n}.`)))
+    const text = findsAgainst ? verdictAgainst(cited) : verdictOn(line, cited)
+    served.push({ kind: "check", model, message, question, line, cites, segments, sent, reply: text })
+    response.writeHead(200, { "content-type": "text/event-stream" }).end(streamed(model, message, text))
   }
 
   function embed(body: unknown, response: ServerResponse): void {
@@ -268,6 +362,9 @@ export async function scriptedModelServer(key: string): Promise<{ models: Script
       holdReplies() {
         released = new Promise((resolve) => (release = resolve))
         return { arrived: new Promise((resolve) => (arrived = resolve)), release: () => release() }
+      },
+      findAgainstLines() {
+        findsAgainst = true
       }
     },
     close: () =>

@@ -733,7 +733,9 @@ describe("a core that reads its accounts in the background", () => {
       state: "cited",
       reason: null,
       text: "Theo Brandt rotates the keys [E1]",
-      timings: { retrievalMs: 35, firstTextMs: 480, firstLineMs: 515, totalMs: 650 },
+      lines: null,
+      checkVersion: null,
+      timings: { retrievalMs: 35, firstTextMs: 480, firstLineMs: 515, firstConfirmedMs: null, totalMs: 650 },
       citations: [],
       objects: [{ accountId, source: "linear", objectId: "a" }]
     })
@@ -1743,12 +1745,12 @@ describe("a core that reads of a removal while a meeting is live, behind twenty 
     await cutsDone()
     const afterTheCuts = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
 
-    // Before, the comment's excerpt went to the model under the item's key and title.
-    expect(before).toEqual({ answer: "cited", requests: 1, naming: 1 })
+    // Before, the comment's excerpt went to the model under the item's key and title, and so did the check of the answer's line.
+    expect(before).toEqual({ answer: "cited", requests: 2, naming: 2 })
     // With the removal stored the search finds nothing, so the model is asked nothing at all.
-    expect(inTheStretch).toEqual({ answer: "nothing_found", requests: 1, naming: 1, cuts: BACKLOG + 2 })
+    expect(inTheStretch).toEqual({ answer: "nothing_found", requests: 2, naming: 2, cuts: BACKLOG + 2 })
     // Cut again, the comment answers under its bare title: the request that carries it names the item no more.
-    expect(afterTheCuts).toEqual({ answer: "cited", requests: 2, naming: 1 })
+    expect(afterTheCuts).toEqual({ answer: "cited", requests: 4, naming: 2 })
     expect(await found(client, "wombat staging")).toEqual(["Comment"])
   })
 
@@ -1770,14 +1772,14 @@ describe("a core that reads of a removal while a meeting is live, behind twenty 
     await cutsDone()
     const afterTheEdit = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
 
-    // Before, the comment's excerpt went to the model under the item's key and title.
-    expect(before).toEqual({ answer: "cited", requests: 1, naming: 1 })
+    // Before, the comment's excerpt went to the model under the item's key and title, and so did the check of the answer's line.
+    expect(before).toEqual({ answer: "cited", requests: 2, naming: 2 })
     // With the removal stored the search finds nothing, so the model is asked nothing at all.
-    expect(inTheStretch).toEqual({ answer: "nothing_found", requests: 1, naming: 1, cuts: BACKLOG + 2 })
+    expect(inTheStretch).toEqual({ answer: "nothing_found", requests: 2, naming: 2, cuts: BACKLOG + 2 })
     // Cut again, the comment is out of sight with the item: there is still nothing to ask the model about.
-    expect(afterTheCuts).toEqual({ answer: "nothing_found", requests: 1, naming: 1 })
+    expect(afterTheCuts).toEqual({ answer: "nothing_found", requests: 2, naming: 2 })
     // The edit answers under its bare title: the request that carries it names the item no more.
-    expect(afterTheEdit).toEqual({ answer: "cited", requests: 2, naming: 1 })
+    expect(afterTheEdit).toEqual({ answer: "cited", requests: 4, naming: 2 })
     expect(await found(client, "wombat staging")).toEqual(["Comment"])
   })
 

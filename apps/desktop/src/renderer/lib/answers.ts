@@ -6,6 +6,7 @@ import { api, log } from "./api"
 import {
   answersReducer,
   askedFor,
+  isAnswerEvent,
   namesSources,
   NO_ANSWERS,
   shownAnswers,
@@ -105,14 +106,7 @@ export function useAnswers(meetingId: string | null): AnswersView {
         .forEach(read)
       return
     }
-    if (
-      said.event !== "answer.state" &&
-      said.event !== "answer.line" &&
-      said.event !== "answer.citations" &&
-      said.event !== "answer.done"
-    ) {
-      return
-    }
+    if (!isAnswerEvent(said)) return
     dispatch({ type: "said", said })
     // What the core has stored is what the answer came to, also where this window missed what led there.
     if (said.event === "answer.done" && unsettled(held.current).includes(said.params.answerId)) read(said.params.answerId)

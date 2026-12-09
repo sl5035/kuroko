@@ -47,7 +47,7 @@ export interface RoleLimits {
 export const ROLE_LIMITS: Readonly<Record<TextRole, RoleLimits>> = {
   "answer.fast": { firstTokenMs: 8_000, totalMs: 30_000 },
   "answer.deep": { firstTokenMs: 20_000, totalMs: 120_000 },
-  classify: { firstTokenMs: 5_000, totalMs: 20_000 },
+  classify: { firstTokenMs: 2_500, totalMs: 2_500 },
   extract: { firstTokenMs: 5_000, totalMs: 20_000 }
 }
 /** A reply that has begun and then brings no text for this long is cut off as stalled. */
@@ -112,8 +112,8 @@ const NOT_THE_MODELS: ReadonlySet<ProviderFailure> = new Set(["auth", "bad_reque
 const PLAIN_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/
 
 /**
- * Builds what the rest of the core calls to use a model. Every call is held to its limits and metered, a reply that stalls
- * is cut off, a call that failed before it brought anything is tried once more, and each role that replies has a breaker.
+ * Builds what the rest of the core calls to use a model. Every call is held to its limits and metered, a reply that stalls is cut off,
+ * a call that failed before it brought anything is tried once more unless it is to be sent once, and each role that replies has a breaker.
  */
 export function createModelRunner(deps: ModelRunnerDeps): ModelRunner {
   const { clock, logger, secrets, settings, catalog, providers } = deps
@@ -298,7 +298,7 @@ export function createModelRunner(deps: ModelRunnerDeps): ModelRunner {
         return
       } catch (err) {
         // Trying again is safe only while the reader has been handed nothing: a second reply would not go on from the first.
-        if (tries > 1 || yielded || !(err instanceof ProviderError) || !err.retryable) throw err
+        if (request.once === true || tries > 1 || yielded || !(err instanceof ProviderError) || !err.retryable) throw err
         const waitMs = retryWaitMs(role, err)
         if (waitMs === undefined) throw err
         failed = err
@@ -393,7 +393,7 @@ function nameOf({ provider, model }: RoleModel): string {
 }
 
 /** The request a provider is sent for a role's call. The effort is the caller's when it names one, and the model's own otherwise. */
-function providerRequest({ signal, effort, ...request }: RoleRequest, target: RoleModel, stop: AbortSignal): LlmRequest {
+function providerRequest({ signal, effort, once: _once, ...request }: RoleRequest, target: RoleModel, stop: AbortSignal): LlmRequest {
   // A reply may be cancelled while nobody is reading it, so the provider's request ends by the caller's signal as by the runner's.
   const ended = signal === undefined ? stop : AbortSignal.any([signal, stop])
   return { ...request, model: target.model, effort: effort ?? target.effort, signal: ended }

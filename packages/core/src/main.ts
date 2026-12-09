@@ -31,6 +31,7 @@ import { homePaths, prepareHome, type HomePaths } from "./platform/paths"
 import { clearStaleSocket, listenUnixSocket } from "./platform/unixSocket"
 import { createAnswers, tellAnswersChanged } from "./server/answers"
 import { createEmbeddingWork, followedBy } from "./server/embedding"
+import { tellFactsChanged } from "./server/facts"
 import { createHandlers } from "./server/handlers"
 import { createMeetingLog, type MeetingLog } from "./server/meetingLog"
 import { createRpcServer, type RpcServer } from "./server/rpc"
@@ -366,7 +367,8 @@ async function serve(parts: Parts): Promise<Core> {
         db,
         clock,
         random,
-        onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds)
+        onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds),
+        onFactsChanged: (subjectIds) => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
       }),
       ...truncationHandlers({ db }),
       ...onSchedule(

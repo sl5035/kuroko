@@ -1,0 +1,58 @@
+import fs from "node:fs"
+import path from "node:path"
+import { expect, test } from "vitest"
+import type { SourceEvent } from "../../src/connectors/contract"
+import { recomputeKey } from "../../src/ledger/facts"
+import { devHandlers } from "../../src/server/dev"
+import { insertClaim, type FactKey } from "../../src/store/claims"
+import { createTestPlatform } from "../../src/testing/index"
+import { at, message, MINUTE, openBench, removal } from "../ingest/support"
+import { said } from "../ledger/support"
+import { ownTempHome } from "../platform/support"
+import { insert } from "../store/migrations/support"
+import { believedOf } from "../store/timelineTables/support"
+import { eventOf, greetedPeer, listeningPeer, modelsOver, serveRpc } from "./support"
+
+/** A question the made-up chat settled: a subject of no account. */
+const TOPIC = "topic-rollout"
+const DECISION: FactKey = { subjectId: TOPIC, predicate: "decision" }
+const KICKOFF = message("m-kickoff", { text: "The rollout starts on Monday." })
+
+function lines(events: SourceEvent[]): string {
+  return events.map((event) => `${JSON.stringify(event)}\n`).join("")
+}
+
+test("dev.seed tells whoever asked to hear of it which subjects' facts a deletion it loaded changed", async () => {
+  const bench = openBench()
+  const folder = path.join(ownTempHome().home, "team")
+  fs.mkdirSync(folder)
+  fs.writeFileSync(path.join(folder, "chat.jsonl"), lines([KICKOFF]))
+  const { models } = modelsOver(bench)
+  const handlers = devHandlers({ ...bench, models, files: createTestPlatform().files, wake: () => {} })
+  const { socketPath } = await serveRpc(handlers, undefined, { devMethods: true })
+  const peer = await greetedPeer(socketPath)
+  // A folder's account is named after the folder.
+  const accountId = "fixture-team"
+  const first = await peer.request(1, "dev.seed", { path: folder })
+  // What a job that reads the message would have stored of it: that the rollout is decided for Monday.
+  insert(bench.db, "entity", { id: TOPIC, type: "topic", label: "When does the rollout start?", created_at: at(0) })
+  const kickoff = { accountId, source: "slack", objectId: "m-kickoff" }
+  insertClaim(bench.db, said({ key: DECISION, kind: "text", tier: 2, value: "monday", at: at(0), object: kickoff }))
+  recomputeKey(bench.db, DECISION, at(1))
+  const before = believedOf(bench.db, DECISION)
+  const listener = await listeningPeer(socketPath, ["facts.changed"])
+  fs.appendFileSync(path.join(folder, "chat.jsonl"), lines([removal("tombstone", KICKOFF, at(0, 30))]))
+  // A load takes what has happened by now, and the deletion is half a minute on.
+  bench.clock.advance(MINUTE)
+
+  const again = await peer.request(2, "dev.seed", { path: folder })
+
+  expect(first).toMatchObject({ result: { accountId, events: 1 } })
+  expect(before).toBe("monday[10-10T09:00,open)")
+  expect(again).toMatchObject({ result: { accountId, events: 2 } })
+  expect(await listener.nextJson()).toEqual(eventOf("facts.changed", { subjectIds: [TOPIC] }))
+  expect(believedOf(bench.db, DECISION)).toBe("")
+  expect(bench.db.all("SELECT id FROM entity")).toEqual([])
+  // The connection that asked for the load did not ask to hear of facts: it was sent its two answers and nothing else.
+  expect(peer.unread()).toEqual([])
+})

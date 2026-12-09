@@ -40,6 +40,10 @@ interface Scripted {
 // Made up, like every key in a test: it only makes the core take the stand-in for the model that checks a line.
 const MADE_UP_KEY = "made-up-key-of-the-line-checks"
 const NOT_STATED = JSON.stringify({ support: [], against: [], verdict: "NOT_STATED" })
+// Left to itself a stand-in calls every line it is asked about not stated, so one that is to be asked nothing fails each check.
+const ASKED_NOTHING: Reply = () => {
+  throw new Error("a stand-in that was to be asked nothing was asked to check a line")
+}
 // A good line and a wrong one that the stand-in calls supported, and a good and a wrong one that it calls contradicted.
 // The wrong line it supports names nobody but who its segment names: a reply that points past a name of its line is no support.
 const FOUR: readonly Scripted[] = [
@@ -123,15 +127,12 @@ function failing(id: string, times: number, failure: ProviderError["failure"], {
 }
 
 /**
- * What a test runs the command with in place of the providers: a stand-in for each, which makes every reply from its request, a clock
- * set after the workspace's end, and two folders that do not exist yet. With `replies` null, a call that reached a stand-in would fail.
+ * What a test runs the command with in place of the providers: a stand-in for each, which makes its reply to every check from the request,
+ * a clock set after the workspace's end, and two folders that do not exist yet. With `replies` null, a call that reached one would fail.
  */
 function standIns(replies: Reply | null = replying(), workspaceDir: string = SMALL_WORKSPACE_DIR) {
   const clock = new FakeClock(Date.parse(SMALL_WORLD.end) + 1)
-  const standIn = (name: Provider): ScriptedLlm => {
-    const llm = new ScriptedLlm({ clock, name })
-    return replies === null ? llm : llm.replyAlways(replies)
-  }
+  const standIn = (name: Provider): ScriptedLlm => new ScriptedLlm({ clock, name }).checkReplyAlways(replies ?? ASKED_NOTHING)
   const [openai, anthropic] = [standIn("openai"), standIn("anthropic")]
   const folder = ownTempFolder()
   const platform = createTestPlatform({ clock })
@@ -142,24 +143,6 @@ function standIns(replies: Reply | null = replying(), workspaceDir: string = SMA
     core: { platform, adapters: { openai: () => openai, anthropic: () => anthropic } }
   }
   return { openai, anthropic, seams, log: platform.logger, clock }
-}
-
-/**
- * What a run resolves to, awaited while its clock is moved by nothing at each turn of the event loop: no time passes, and a retry
- * whose provider asked for no wait goes out. The moving ends with the run, or with the test when the run does not end.
- */
-async function withoutPassingTime<T>(clock: FakeClock, run: Promise<T>): Promise<T> {
-  let over = false
-  const end = (): void => {
-    over = true
-  }
-  onTestFinished(end)
-  void run.then(end, end)
-  while (!over) {
-    clock.advance(0)
-    await clock.turn()
-  }
-  return run
 }
 
 type Folders = Pick<LineCheckSeams, "recordingDir" | "resultDir">
@@ -397,18 +380,15 @@ describe("recordLineChecks", () => {
     expect(keptNothing(seams)).toBe(true)
   })
 
-  // Every line has its verdict here: what voids the run is the failed call alone, which a replay would not go through as the run did.
-  test("keeps nothing of a run in which a call failed and the core's second try at it was answered: it names the line and the failure, and exits with 1", async () => {
-    // The provider asks for no wait before another try, so the core's second try goes out once the clock is moved by nothing.
-    const { openai, seams, clock } = standIns(failing("owner-good-2", 1, "rate_limited", { retryAfterMs: 0 }))
-    const { host, stdout, stderr } = fakeHost({ OPENAI_API_KEY: MADE_UP_KEY })
+  // A check is sent once: a provider that invites another try at once gets none, and its line is left as any failed call leaves it.
+  test("asks a line 1 time also when the provider limits its call and asks for no wait: it names the line and the failure, exits with 1 and keeps nothing", async () => {
+    const { openai, seams } = standIns(failing("owner-good-2", 1, "rate_limited", { retryAfterMs: 0 }))
+    const { host, stderr } = fakeHost({ OPENAI_API_KEY: MADE_UP_KEY })
 
-    expect(await withoutPassingTime(clock, recordLineChecks(host, seams))).toBe(1)
+    expect(await recordLineChecks(host, seams)).toBe(1)
 
-    expect(openai.requests).toHaveLength(121)
-    expect(stderr()).toBe(`${NOT_KEPT}  a call that failed: owner-good-2 (rate_limited)\n`)
-    expect(stdout()).toContain("\n  lines with no verdict    0\n")
-    expect(stdout()).not.toContain("wrote")
+    expect(openai.requests).toHaveLength(120)
+    expect(stderr()).toBe(`${NOT_KEPT}  left with no verdict: owner-good-2\n  a call that failed: owner-good-2 (rate_limited)\n`)
     expect(keptNothing(seams)).toBe(true)
   })
 

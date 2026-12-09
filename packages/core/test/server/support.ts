@@ -92,7 +92,7 @@ export const STORED_ANSWER: MethodResult<"answer.get"> = {
   error: null,
   lines: [],
   citations: [],
-  timings: { retrievalMs: 1, firstTextMs: null, firstLineMs: null, totalMs: 2 },
+  timings: { retrievalMs: 1, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 2 },
   verdict: null
 }
 

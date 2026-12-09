@@ -2,10 +2,22 @@ import { describe, expect, expectTypeOf, it } from "vitest"
 import { EVENT_NAME_SCHEMA, EVENT_NAMES, type EventName, type EventParams, EVENTS, isEventName, WINDOW_EVENTS } from "../src/events"
 import type { MeetingChannel, SessionState } from "../src/session"
 import { SETTING_KEYS, type SettingKey } from "../src/settings"
+import { ANSWER_LINE_REASONS, ANSWER_LINE_STATES } from "../src/shapes"
 
 type LegStatus = "ok" | "partial" | "off" | "timed_out" | "failed"
+type LineReason =
+  | "supported"
+  | "not_stated"
+  | "contradicted"
+  | "superseded"
+  | "unordered"
+  | "bad_pointer"
+  | "pointer_mismatch"
+  | "unavailable"
+  | "other_withdrawn"
+  | "record"
 
-const TIMINGS = { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, totalMs: 1_460 }
+const TIMINGS = { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, firstConfirmedMs: null, totalMs: 1_460 }
 const LEGS = { exact: "ok", keyword: "ok", vector: "ok" } as const
 const CITATION = {
   n: 1,
@@ -37,14 +49,26 @@ const SAMPLES: { [E in EventName]: EventParams<E> } = {
   "answer.state": { answerId: "01JE0ANSWER", state: "retrieving", question: "When does the rollout start?" },
   "answer.line": {
     answerId: "01JE0ANSWER",
-    line: { kind: "headline", text: "The rollout starts on Monday.", citations: [1], screenOnly: false, confirmed: false }
+    line: {
+      n: 1,
+      kind: "headline",
+      text: "The rollout starts on Monday.",
+      citations: [1],
+      screenOnly: false,
+      state: "checking",
+      reason: null,
+      confirmed: false
+    }
   },
+  "answer.check": { answerId: "01JE0ANSWER", n: 1, state: "confirmed", reason: "supported" },
   "answer.citations": { answerId: "01JE0ANSWER", citations: [CITATION] },
   "answer.done": { answerId: "01JE0ANSWER", outcome: "cited", timings: TIMINGS, legs: LEGS },
-  "answers.changed": { answerIds: ["01JE0ANSWER"] }
+  "answers.changed": { answerIds: ["01JE0ANSWER"] },
+  "facts.changed": { subjectIds: ["made-up-subject"] }
 }
-const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.citations", "answer.done"] as const
+const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.check", "answer.citations", "answer.done"] as const
 const ANSWER_LINE = SAMPLES["answer.line"].line
+const CHECK = SAMPLES["answer.check"]
 const DONE = SAMPLES["answer.done"]
 
 const STATE = SAMPLES["session.state"]
@@ -58,17 +82,23 @@ const ALL_EVENTS = [
   "meetings.changed",
   "sources.changed",
   ...ANSWER_EVENTS,
-  "answers.changed"
+  "answers.changed",
+  "facts.changed"
 ]
+// No window can ask for a fact, so no window is told that one changed.
+const KEPT_FROM_WINDOWS = ["facts.changed"]
 
 describe("the event table", () => {
   it("lists every event the core emits", () => {
     expect(EVENT_NAMES).toEqual(ALL_EVENTS)
   })
 
-  it("lets a window hear every one of them: none says more than a window may ask for", () => {
-    expect(WINDOW_EVENTS).toEqual(ALL_EVENTS)
-    expect(EVENT_NAMES.filter((name) => EVENTS[name].window)).toEqual(ALL_EVENTS)
+  it("lets a window hear every one of them but the one about facts: none says more than a window may ask for", () => {
+    const heard = ALL_EVENTS.filter((name) => !KEPT_FROM_WINDOWS.includes(name))
+
+    expect(WINDOW_EVENTS).toEqual(heard)
+    expect(EVENT_NAMES.filter((name) => EVENTS[name].window)).toEqual(heard)
+    expect(EVENT_NAMES.filter((name) => !EVENTS[name].window)).toEqual(KEPT_FROM_WINDOWS)
   })
 
   describe.each(EVENT_NAMES)("%s", (event) => {
@@ -218,10 +248,12 @@ describe("the event table", () => {
     expect(EVENTS[event].params.safeParse({ ...SAMPLES[event], answerId: "" }).success).toBe(false)
   })
 
-  it("answer.state tells of the two stages before an answer's first line, and of no other", () => {
+  it("answer.state tells of the two stages before an answer's first line and of the wait for its lines' checks, and of no other", () => {
     const { params } = EVENTS["answer.state"]
 
-    expect(params.parse({ answerId: "01JE0ANSWER", state: "generating" })).toStrictEqual({ answerId: "01JE0ANSWER", state: "generating" })
+    for (const state of ["generating", "checking"]) {
+      expect(params.parse({ answerId: "01JE0ANSWER", state })).toStrictEqual({ answerId: "01JE0ANSWER", state })
+    }
     for (const state of ["running", "done", "cited", ""]) expect(params.safeParse({ answerId: "01JE0ANSWER", state }).success).toBe(false)
   })
 
@@ -235,6 +267,10 @@ describe("the event table", () => {
   it.each([
     ["the first stage without its question", { answerId: "01JE0ANSWER", state: "retrieving" }],
     ["the question over again with the second stage", { answerId: "01JE0ANSWER", state: "generating", question: "When does it start?" }],
+    [
+      "the question over again with the wait for the checks",
+      { answerId: "01JE0ANSWER", state: "checking", question: "When does it start?" }
+    ],
     ["a question that is not a string", { answerId: "01JE0ANSWER", state: "retrieving", question: ["When does it start?"] }],
     ["the meeting beside the question: the answer is asked for by its id", { ...SAMPLES["answer.state"], meetingId: "made-up-meeting" }]
   ])("answer.state rejects %s", (_label, value) => {
@@ -245,18 +281,38 @@ describe("the event table", () => {
     const { params } = EVENTS["answer.line"]
     const lines = [
       { ...ANSWER_LINE, kind: "bullet", citations: [2, 5] },
-      { ...ANSWER_LINE, citations: [], screenOnly: true }
+      { ...ANSWER_LINE, citations: [], screenOnly: true, state: "not_confirmed", reason: "unavailable" }
     ]
 
     for (const line of lines) expect(params.parse({ answerId: "01JE0ANSWER", line })).toStrictEqual({ answerId: "01JE0ANSWER", line })
   })
 
-  it("answer.line says of a line whether what it claims was confirmed, as no line is until something checks that", () => {
+  it("answer.line says where the check of a line stands: under way with no reason yet, or what it came to and why", () => {
     const { params } = EVENTS["answer.line"]
+    const lines = [
+      ANSWER_LINE,
+      { ...ANSWER_LINE, citations: [], screenOnly: true, state: "not_confirmed", reason: "unavailable" },
+      { ...ANSWER_LINE, state: "confirmed", reason: "supported", confirmed: true },
+      { ...ANSWER_LINE, state: "confirmed", reason: "record", confirmed: true }
+    ]
 
-    for (const line of [ANSWER_LINE, { ...ANSWER_LINE, confirmed: true }]) {
-      expect(params.parse({ answerId: "01JE0ANSWER", line })).toStrictEqual({ answerId: "01JE0ANSWER", line })
-    }
+    for (const line of lines) expect(params.parse({ answerId: "01JE0ANSWER", line })).toStrictEqual({ answerId: "01JE0ANSWER", line })
+  })
+
+  it("answer.line knows four states of a line's check and ten reasons for them, the eight a check comes to first", () => {
+    expect(ANSWER_LINE_STATES).toEqual(["checking", "confirmed", "not_confirmed", "withdrawn"])
+    expect(ANSWER_LINE_REASONS).toEqual([
+      "supported",
+      "not_stated",
+      "contradicted",
+      "superseded",
+      "unordered",
+      "bad_pointer",
+      "pointer_mismatch",
+      "unavailable",
+      "other_withdrawn",
+      "record"
+    ])
   })
 
   it.each([
@@ -267,9 +323,49 @@ describe("the event table", () => {
     ["a line that does not say whether it rests on the screen", { ...ANSWER_LINE, screenOnly: undefined }],
     ["a line that does not say whether what it claims was confirmed", { ...ANSWER_LINE, confirmed: undefined }],
     ["a line with a link beside its text", { ...ANSWER_LINE, url: "https://made-up.example.test" }],
-    ["the text alone in place of the line", ANSWER_LINE.text]
+    ["the text alone in place of the line", ANSWER_LINE.text],
+    ["a line without its number", { ...ANSWER_LINE, n: undefined }],
+    ["a line numbered 0: the lines of an answer are numbered from 1", { ...ANSWER_LINE, n: 0 }],
+    ["a line numbered between two lines", { ...ANSWER_LINE, n: 1.5 }],
+    ["a line that does not say where its check stands", { ...ANSWER_LINE, state: undefined, reason: "not_stated" }],
+    ["a line in a state no check has", { ...ANSWER_LINE, state: "pending", reason: "not_stated" }],
+    ["a line that leaves its reason out", { ...ANSWER_LINE, state: "not_confirmed", reason: undefined }],
+    ["a line that is still checked and has a reason", { ...ANSWER_LINE, reason: "supported" }],
+    ["a line whose check is over and has no reason", { ...ANSWER_LINE, state: "confirmed", confirmed: true }],
+    ["a line with a reason no check gives", { ...ANSWER_LINE, state: "not_confirmed", reason: "late" }],
+    [
+      "a line told as confirmed that is in another state",
+      { ...ANSWER_LINE, state: "not_confirmed", reason: "not_stated", confirmed: true }
+    ],
+    ["a confirmed line that is not told as confirmed", { ...ANSWER_LINE, state: "confirmed", reason: "supported" }]
   ])("answer.line rejects %s", (_label, line) => {
     expect(EVENTS["answer.line"].params.safeParse({ answerId: "01JE0ANSWER", line }).success).toBe(false)
+  })
+
+  it("answer.check tells what the check of a line came to, by the line's number: any of the three ends a check has, each with its reason", () => {
+    const { params } = EVENTS["answer.check"]
+    const settled = [
+      CHECK,
+      { ...CHECK, n: 3, state: "not_confirmed", reason: "unavailable" },
+      { ...CHECK, state: "withdrawn", reason: "contradicted" },
+      { ...CHECK, n: 2, state: "withdrawn", reason: "other_withdrawn" }
+    ]
+
+    for (const check of settled) expect(params.parse(check)).toStrictEqual(check)
+  })
+
+  it.each([
+    ["a check that is still under way: the event is sent once it is over", { ...CHECK, state: "checking" }],
+    ["a check with no state", { ...CHECK, state: undefined }],
+    ["a check with no reason", { ...CHECK, reason: undefined }],
+    ["null in place of the reason, which only a line that is still checked has", { ...CHECK, reason: null }],
+    ["a reason no check gives", { ...CHECK, reason: "late" }],
+    ["a line numbered 0: the lines of an answer are numbered from 1", { ...CHECK, n: 0 }],
+    ["a line numbered between two lines", { ...CHECK, n: 1.5 }],
+    ["a check of no line", { ...CHECK, n: undefined }],
+    ["the line's text beside its number", { ...CHECK, text: "The rollout starts on Monday." }]
+  ])("answer.check rejects %s", (_label, params) => {
+    expect(EVENTS["answer.check"].params.safeParse(params).success).toBe(false)
   })
 
   it("answer.citations carries an excerpt with no link, which is null then", () => {
@@ -292,7 +388,7 @@ describe("the event table", () => {
 
   it("answer.done carries every way an answer can end: a reason with an abstention, an error with a failure, and neither otherwise", () => {
     const { params } = EVENTS["answer.done"]
-    const unreached = { retrievalMs: null, firstTextMs: null, firstLineMs: null, totalMs: 3 }
+    const unreached = { retrievalMs: null, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 3 }
     const ends = [
       { ...DONE, outcome: "partial" },
       { ...DONE, outcome: "conflicting", legs: { ...LEGS, vector: "timed_out" } },
@@ -305,6 +401,14 @@ describe("the event table", () => {
     ]
 
     for (const end of ends) expect(params.parse(end)).toStrictEqual(end)
+  })
+
+  it("answer.done says how long it took until a line was first confirmed, which is null for an answer in which no line ended confirmed", () => {
+    const { params } = EVENTS["answer.done"]
+    const confirmed = { ...DONE, timings: { ...TIMINGS, firstConfirmedMs: 1_300 } }
+
+    expect(params.parse(confirmed)).toStrictEqual(confirmed)
+    expect(params.parse(DONE)).toStrictEqual(DONE)
   })
 
   it.each([
@@ -320,8 +424,13 @@ describe("the event table", () => {
     ["a search with a leg left out", { ...DONE, legs: { exact: "ok", keyword: "ok" } }],
     ["a leg that ended in a way no leg can", { ...DONE, legs: { ...LEGS, vector: "skipped" } }],
     ["no timings", { ...DONE, timings: undefined }],
-    ["timings without the total", { ...DONE, timings: { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020 } }],
+    ["timings without the total", { ...DONE, timings: { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, firstConfirmedMs: null } }],
+    [
+      "timings without the time to the first confirmed line, which is null when there is none",
+      { ...DONE, timings: { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, totalMs: 1_460 } }
+    ],
     ["a timing that is text", { ...DONE, timings: { ...TIMINGS, totalMs: "1460" } }],
+    ["a time to the first confirmed line that is text", { ...DONE, timings: { ...TIMINGS, firstConfirmedMs: "1300" } }],
     ["the answer's lines: they came as they passed", { ...DONE, lines: [ANSWER_LINE] }]
   ])("answer.done rejects %s", (_label, params) => {
     expect(EVENTS["answer.done"].params.safeParse(params).success).toBe(false)
@@ -344,6 +453,26 @@ describe("the event table", () => {
     ["the answers themselves in place of their ids", { answerIds: [{ answerId: "01JE0ANSWER", lines: [] }] }]
   ])("answers.changed rejects %s", (_label, params) => {
     expect(EVENTS["answers.changed"].params.safeParse(params).success).toBe(false)
+  })
+
+  it("facts.changed names the subjects whose facts are no longer what a client read, one at least", () => {
+    const params = { subjectIds: ["made-up-subject", "another-subject"] }
+
+    expect(EVENTS["facts.changed"].params.parse(params)).toStrictEqual(params)
+  })
+
+  it.each([
+    ["no subject: an event is sent only for a subject whose facts changed", { subjectIds: [] }],
+    ["a subject named by nothing", { subjectIds: ["made-up-subject", ""] }],
+    ["a subject that is not named by a string", { subjectIds: [7] }],
+    ["one id in place of the list", { subjectIds: "made-up-subject" }],
+    ["no ids", {}],
+    ["which property changed: a client asks for the facts", { subjectIds: ["made-up-subject"], predicates: ["owner"] }],
+    ["the value a fact has now, which is what a source said", { subjectIds: ["made-up-subject"], value: "Theo Brandt" }],
+    ["why they changed, which would name a source", { subjectIds: ["made-up-subject"], accountId: "acct-work" }],
+    ["the facts themselves in place of their subjects' ids", { subjectIds: [{ subjectId: "made-up-subject", facts: [] }] }]
+  ])("facts.changed rejects %s", (_label, params) => {
+    expect(EVENTS["facts.changed"].params.safeParse(params).success).toBe(false)
   })
 
   it.each(EVENT_NAMES)("isEventName and the name schema know %s", (name) => {
@@ -370,9 +499,11 @@ describe("the event table", () => {
       | "sources.changed"
       | "answer.state"
       | "answer.line"
+      | "answer.check"
       | "answer.citations"
       | "answer.done"
       | "answers.changed"
+      | "facts.changed"
     >()
     expectTypeOf<EventParams<"core.status">>().toEqualTypeOf<{ status: "stopping" }>()
     expectTypeOf<EventParams<"settings.changed">>().toEqualTypeOf<{ keys: SettingKey[] }>()
@@ -399,12 +530,27 @@ describe("the event table", () => {
     expectTypeOf<EventParams<"sources.changed">>().toEqualTypeOf<{ accountIds: string[] }>()
     expectTypeOf<EventParams<"answer.state">>().toEqualTypeOf<{
       answerId: string
-      state: "retrieving" | "generating"
+      state: "retrieving" | "generating" | "checking"
       question?: string | undefined
     }>()
     expectTypeOf<EventParams<"answer.line">>().toEqualTypeOf<{
       answerId: string
-      line: { kind: "headline" | "bullet"; text: string; citations: number[]; screenOnly: boolean; confirmed: boolean }
+      line: {
+        n: number
+        kind: "headline" | "bullet"
+        text: string
+        citations: number[]
+        screenOnly: boolean
+        state: "checking" | "confirmed" | "not_confirmed" | "withdrawn"
+        reason: LineReason | null
+        confirmed: boolean
+      }
+    }>()
+    expectTypeOf<EventParams<"answer.check">>().toEqualTypeOf<{
+      answerId: string
+      n: number
+      state: "confirmed" | "not_confirmed" | "withdrawn"
+      reason: LineReason
     }>()
     expectTypeOf<EventParams<"answer.citations">["citations"][number]>().toEqualTypeOf<{
       n: number
@@ -419,9 +565,16 @@ describe("the event table", () => {
       outcome: "cited" | "partial" | "conflicting" | "not_recorded" | "failed" | "cancelled"
       reason?: "nothing_found" | "source_stale" | "model_said_so" | "needs_deep_search" | "unsupported" | undefined
       error?: "not_configured" | "rate_limited" | "provider_error" | "internal" | "interrupted" | undefined
-      timings: { retrievalMs: number | null; firstTextMs: number | null; firstLineMs: number | null; totalMs: number }
+      timings: {
+        retrievalMs: number | null
+        firstTextMs: number | null
+        firstLineMs: number | null
+        firstConfirmedMs: number | null
+        totalMs: number
+      }
       legs: { exact: LegStatus; keyword: LegStatus; vector: LegStatus } | null
     }>()
     expectTypeOf<EventParams<"answers.changed">>().toEqualTypeOf<{ answerIds: string[] }>()
+    expectTypeOf<EventParams<"facts.changed">>().toEqualTypeOf<{ subjectIds: string[] }>()
   })
 })

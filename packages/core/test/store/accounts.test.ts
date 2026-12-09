@@ -243,7 +243,7 @@ describe("deleteAccountRows", () => {
   test("takes the notes of which objects answers were cut from, and with each what its answer said: another account's answer keeps it", async () => {
     const bench = await twoAccounts()
     const text = "Note 0 is on herons [E1]"
-    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, totalMs: 1 }
+    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, firstConfirmedMs: null, totalMs: 1 }
     setAccountStatus(bench.db, ACCOUNT, "connected")
     for (const [id, accountId] of [
       ["answer-1", ACCOUNT],
@@ -252,7 +252,7 @@ describe("deleteAccountRows", () => {
     ] as const) {
       insertAnswer(bench.db, { id, meetingId: null, askedAt: at(0), trigger: "typed", question: "Which note?", promptVersion: "p" })
       const objects = [{ accountId, source: "gdrive", objectId: "note-0" }]
-      finishAnswer(bench.db, id, { state: "cited", reason: null, text, timings, citations: [], objects })
+      finishAnswer(bench.db, id, { state: "cited", reason: null, text, lines: null, checkVersion: null, timings, citations: [], objects })
     }
     setAccountStatus(bench.db, ACCOUNT, "disconnected")
 
@@ -267,9 +267,68 @@ describe("deleteAccountRows", () => {
     expect(bench.db.all("SELECT answer_id AS answerId FROM answer_object")).toEqual([{ answerId: "answer-3" }])
   })
 
+  test("takes what the checks of an answer's lines came to with what it said, and leaves the version they were checked under", async () => {
+    const bench = await twoAccounts()
+    const lines = [{ n: 1, kind: "headline", state: "confirmed", reason: "supported" }] as const
+    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, firstConfirmedMs: null, totalMs: 1 }
+    const checked = {
+      state: "cited",
+      reason: null,
+      text: "Note 0 is on herons [E1]",
+      lines,
+      checkVersion: "made-up-check-1",
+      timings
+    } as const
+    setAccountStatus(bench.db, ACCOUNT, "connected")
+    for (const [id, accountId] of [
+      ["answer-1", ACCOUNT],
+      ["answer-2", OTHER_ACCOUNT]
+    ] as const) {
+      insertAnswer(bench.db, { id, meetingId: null, askedAt: at(0), trigger: "typed", question: "Which note?", promptVersion: "p" })
+      finishAnswer(bench.db, id, { ...checked, citations: [], objects: [{ accountId, source: "gdrive", objectId: "note-0" }] })
+    }
+    setAccountStatus(bench.db, ACCOUNT, "disconnected")
+    const held = (): unknown[] => bench.db.all("SELECT id, text, lines_json, check_version FROM answer ORDER BY id")
+    const before = held()
+
+    deleteAccountRows(bench.db, ACCOUNT, "answer_object", { rows: 50 })
+
+    const kept = { id: "answer-2", text: checked.text, lines_json: JSON.stringify(lines), check_version: "made-up-check-1" }
+    expect(before).toEqual([{ ...kept, id: "answer-1" }, kept])
+    expect(held()).toEqual([{ id: "answer-1", text: null, lines_json: null, check_version: "made-up-check-1" }, kept])
+    expect(readAnswer(bench.db, "answer-1")).toMatchObject({ text: null, lines: null, checkVersion: "made-up-check-1" })
+  })
+
+  test("leaves an answer whose every line was taken away what the checks came to: it stored no text, and names no object of the account to lose that with", async () => {
+    const bench = await twoAccounts()
+    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, firstConfirmedMs: null, totalMs: 1 }
+    const objects = [{ accountId: ACCOUNT, source: "gdrive", objectId: "note-0" }]
+    const ended = { checkVersion: "made-up-check-1", timings, citations: [], objects }
+    const shown = [{ n: 1, kind: "headline", state: "confirmed", reason: "supported" }] as const
+    const withdrawn = [{ n: 1, kind: "headline", state: "withdrawn", reason: "contradicted" }] as const
+    setAccountStatus(bench.db, ACCOUNT, "connected")
+    for (const id of ["answer-shown", "answer-withdrawn"]) {
+      insertAnswer(bench.db, { id, meetingId: null, askedAt: at(0), trigger: "typed", question: "Which note?", promptVersion: "p" })
+    }
+    // The first answer is the contrast: it was sent the same note, stored a line, and loses it.
+    finishAnswer(bench.db, "answer-shown", { ...ended, state: "cited", reason: null, text: "Note 0 is on herons [E1]", lines: shown })
+    finishAnswer(bench.db, "answer-withdrawn", { ...ended, state: "not_recorded", reason: "unsupported", text: null, lines: withdrawn })
+    setAccountStatus(bench.db, ACCOUNT, "disconnected")
+    const named: string[] = []
+
+    const taken = deleteAccountRows(bench.db, ACCOUNT, "answer_object", { rows: 50 }, (answerId) => void named.push(answerId))
+
+    expect([taken, named]).toEqual([1, ["answer-shown"]])
+    expect(bench.db.all("SELECT id, text, lines_json, check_version FROM answer ORDER BY id")).toEqual([
+      { id: "answer-shown", text: null, lines_json: null, check_version: "made-up-check-1" },
+      { id: "answer-withdrawn", text: null, lines_json: JSON.stringify(withdrawn), check_version: "made-up-check-1" }
+    ])
+    expect(readAnswer(bench.db, "answer-withdrawn")).toMatchObject({ state: "not_recorded", text: null, lines: withdrawn })
+  })
+
   test("names each answer that lost what it said with those notes, once: not one that had nothing left to lose, and none with another table's rows", async () => {
     const bench = await twoAccounts()
-    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, totalMs: 1 }
+    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, firstConfirmedMs: null, totalMs: 1 }
     const ofTheAccount = (objectId: string) => ({ accountId: ACCOUNT, source: "gdrive", objectId })
     setAccountStatus(bench.db, ACCOUNT, "connected")
     for (const [id, objects] of [
@@ -282,6 +341,8 @@ describe("deleteAccountRows", () => {
         state: "cited",
         reason: null,
         text: "Note 0 is on herons [E1]",
+        lines: null,
+        checkVersion: null,
         timings,
         citations: [],
         objects: [...objects]

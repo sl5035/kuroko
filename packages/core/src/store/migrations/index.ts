@@ -15,6 +15,7 @@ import { SQL as ANSWER_TITLE_OBJECTS } from "./0013_answer_title_objects"
 import { SQL as DELETED_OBJECT_KEYS } from "./0014_deleted_object_keys"
 import { SQL as SWEEPS } from "./0015_sweeps"
 import { SQL as FACT_TIMELINE } from "./0016_fact_timeline"
+import { SQL as ANSWER_LINES } from "./0017_answer_lines"
 
 /** Every schema change, oldest first. The SQL is imported as text so the core bundles into one file. */
 export const MIGRATIONS: readonly Migration[] = [
@@ -33,5 +34,6 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 13, name: "answer_title_objects", sql: ANSWER_TITLE_OBJECTS },
   { version: 14, name: "deleted_object_keys", sql: DELETED_OBJECT_KEYS },
   { version: 15, name: "sweeps", sql: SWEEPS },
-  { version: 16, name: "fact_timeline", sql: FACT_TIMELINE }
+  { version: 16, name: "fact_timeline", sql: FACT_TIMELINE },
+  { version: 17, name: "answer_lines", sql: ANSWER_LINES }
 ]

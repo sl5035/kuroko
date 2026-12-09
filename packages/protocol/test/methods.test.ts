@@ -25,12 +25,13 @@ const JPEG_OPENING = [0xff, 0xd8, 0xff, 0xe0]
 const PNG = Buffer.from([...PNG_OPENING, 1, 2, 3, 4]).toString("base64")
 const JPEG = Buffer.from([...JPEG_OPENING, 1, 2]).toString("base64")
 const MOST_IMAGE_BYTES = 6 * 1024 * 1024
-const TIMINGS = { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, totalMs: 1_460 }
+const TIMINGS = { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, firstConfirmedMs: null, totalMs: 1_460 }
 /** Every setting as a core that was told nothing has it. */
 const SETTINGS_AS_NEW = SETTINGS_SCHEMA.parse(Object.fromEntries(SETTING_KEYS.map((key) => [key, SETTINGS[key].default])))
 // Every setting as a core has it once its user has changed each of them.
 const CHANGED: Settings = {
   "answer.notes": "I lead the billing team.\nI joined in March.",
+  "answer.withdraw": true,
   "stt.provider": "deepgram",
   "stt.endpoints": { deepgram: "ws://localhost:8765/v1/listen" },
   "models.roles": {
@@ -218,8 +219,26 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       reason: null,
       error: null,
       lines: [
-        { kind: "headline", text: "The rollout starts on Monday.", citations: [1], screenOnly: false, confirmed: false },
-        { kind: "bullet", text: "The deploy follows on Tuesday.", citations: [1, 2], screenOnly: false, confirmed: false }
+        {
+          n: 1,
+          kind: "headline",
+          text: "The rollout starts on Monday.",
+          citations: [1],
+          screenOnly: false,
+          state: "not_confirmed",
+          reason: "not_stated",
+          confirmed: false
+        },
+        {
+          n: 2,
+          kind: "bullet",
+          text: "The deploy follows on Tuesday.",
+          citations: [1, 2],
+          screenOnly: false,
+          state: "not_confirmed",
+          reason: "not_stated",
+          confirmed: false
+        }
       ],
       citations: [
         { n: 1, chunkId: "c0ffee", source: "slack" },
@@ -1401,6 +1420,8 @@ describe("the method table", () => {
   describe("answer.get", () => {
     const { result } = METHODS["answer.get"]
     const running = { ...STORED_ANSWER, state: "running", lines: [], citations: [], timings: null, verdict: null }
+    // The second line of the stored answer, taken back: it keeps its number and its kind, and loses what it said.
+    const withdrawn = { ...STORED_ANSWER.lines[1], text: "", citations: [], state: "withdrawn", reason: "contradicted" }
 
     it("accepts an answer in every state it can be stored in", () => {
       const ended = [
@@ -1416,16 +1437,52 @@ describe("the method table", () => {
       for (const answer of ended) expect(result.parse(answer)).toStrictEqual(answer)
     })
 
+    it("accepts the time until a line was first confirmed, which is null for an answer in which no line ended confirmed", () => {
+      const confirmed = { ...STORED_ANSWER, timings: { ...TIMINGS, firstConfirmedMs: 1_300 } }
+
+      expect(result.parse(confirmed)).toStrictEqual(confirmed)
+      expect(result.parse(STORED_ANSWER)).toStrictEqual(STORED_ANSWER)
+    })
+
     it("accepts a line that rests on the screen alone, and so cites no excerpt", () => {
-      const lines = [{ kind: "headline", text: "The dashboard shows two failed jobs.", citations: [], screenOnly: true, confirmed: false }]
+      const lines = [
+        {
+          n: 1,
+          kind: "headline",
+          text: "The dashboard shows two failed jobs.",
+          citations: [],
+          screenOnly: true,
+          state: "not_confirmed",
+          reason: "unavailable",
+          confirmed: false
+        }
+      ]
 
       expect(result.parse({ ...STORED_ANSWER, lines })).toStrictEqual({ ...STORED_ANSWER, lines })
     })
 
     it("accepts a line whose claim was confirmed, beside one whose claim was not", () => {
-      const lines = [{ ...STORED_ANSWER.lines[0], confirmed: true }, STORED_ANSWER.lines[1]]
+      const lines = [{ ...STORED_ANSWER.lines[0], state: "confirmed", reason: "supported", confirmed: true }, STORED_ANSWER.lines[1]]
 
       expect(result.parse({ ...STORED_ANSWER, lines })).toStrictEqual({ ...STORED_ANSWER, lines })
+    })
+
+    it("accepts a line that was withdrawn, under its number and with nothing of what it said: no text and no citation", () => {
+      for (const line of [withdrawn, { ...withdrawn, reason: "other_withdrawn" }]) {
+        const lines = [STORED_ANSWER.lines[0], line]
+
+        expect(result.parse({ ...STORED_ANSWER, lines })).toStrictEqual({ ...STORED_ANSWER, lines })
+      }
+    })
+
+    it.each([
+      ["its text", { text: "The deploy follows on Tuesday." }],
+      ["a citation", { citations: [2] }],
+      ["the word that it rests on the screen alone", { screenOnly: true }]
+    ])("rejects a line that was withdrawn and still has %s", (_what, kept) => {
+      const lines = [STORED_ANSWER.lines[0], { ...withdrawn, ...kept }]
+
+      expect(result.safeParse({ ...STORED_ANSWER, lines }).success).toBe(false)
     })
 
     it.each([
@@ -1451,7 +1508,14 @@ describe("the method table", () => {
       ],
       ["a citation without its chunk", { ...STORED_ANSWER, citations: [{ n: 1, source: "slack" }] }],
       ["a citation that carries the excerpt's text", { ...STORED_ANSWER, citations: [{ ...STORED_ANSWER.citations[0], text: "Monday." }] }],
-      ["timings without the total", { ...STORED_ANSWER, timings: { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020 } }],
+      [
+        "timings without the total",
+        { ...STORED_ANSWER, timings: { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, firstConfirmedMs: null } }
+      ],
+      [
+        "timings without the time to the first confirmed line, which is null when there is none",
+        { ...STORED_ANSWER, timings: { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, totalMs: 1_460 } }
+      ],
       ["a verdict that is neither of the two", { ...STORED_ANSWER, verdict: "unsure" }],
       ["the stored text in place of the lines", { ...STORED_ANSWER, lines: undefined, text: "The rollout starts on Monday. [E1]" }]
     ])("its result rejects %s", (_label, value) => {
@@ -2240,9 +2304,35 @@ describe("the method table", () => {
       state: "running" | "cited" | "partial" | "conflicting" | "not_recorded" | "failed" | "cancelled"
       reason: "nothing_found" | "source_stale" | "model_said_so" | "needs_deep_search" | "unsupported" | null
       error: "not_configured" | "rate_limited" | "provider_error" | "internal" | "interrupted" | null
-      lines: { kind: "headline" | "bullet"; text: string; citations: number[]; screenOnly: boolean; confirmed: boolean }[]
+      lines: {
+        n: number
+        kind: "headline" | "bullet"
+        text: string
+        citations: number[]
+        screenOnly: boolean
+        state: "checking" | "confirmed" | "not_confirmed" | "withdrawn"
+        reason:
+          | "supported"
+          | "not_stated"
+          | "contradicted"
+          | "superseded"
+          | "unordered"
+          | "bad_pointer"
+          | "pointer_mismatch"
+          | "unavailable"
+          | "other_withdrawn"
+          | "record"
+          | null
+        confirmed: boolean
+      }[]
       citations: { n: number; chunkId: string; source: string }[]
-      timings: { retrievalMs: number | null; firstTextMs: number | null; firstLineMs: number | null; totalMs: number } | null
+      timings: {
+        retrievalMs: number | null
+        firstTextMs: number | null
+        firstLineMs: number | null
+        firstConfirmedMs: number | null
+        totalMs: number
+      } | null
       verdict: "right" | "wrong" | null
     }>()
     expectTypeOf<MethodParams<"usage.summary">>().toEqualTypeOf<{ since?: string | undefined }>()

@@ -1,5 +1,15 @@
+import { ANSWER_LINE_REASONS, ANSWER_LINE_STATES } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
-import { newProgress, runFastPath, SearchFailedError, type FastPathRequest } from "../../src/answer/fastPath"
+import { CLAIM_REASONS, CLAIM_STATES } from "../../src/answer/claimCheck"
+import {
+  newProgress,
+  runFastPath,
+  SearchFailedError,
+  type FastPathHooks,
+  type FastPathRequest,
+  type HandedLine,
+  type SettledLine
+} from "../../src/answer/fastPath"
 import type { ReplyLine } from "../../src/answer/parse"
 import { FAST_PROMPT, fastNotes } from "../../src/answer/prompts/fast"
 import type { Retrieval } from "../../src/index/types"
@@ -7,6 +17,7 @@ import { ProviderError, type LlmImage } from "../../src/models/types"
 import { writeSetting } from "../../src/store/settings"
 import { MemoryLogger } from "../../src/testing/index"
 import { append, at, deriveQueued, document, issue, message, removal, type Bench } from "../ingest/support"
+import { eventLoopTurn } from "../server/support"
 import {
   chunkTitled,
   DESIGN_TITLE,
@@ -21,6 +32,7 @@ import {
   ScriptedRunner,
   seededBench,
   threw,
+  verdict,
   type ReplyStep,
   type SearchOptions
 } from "./support"
@@ -41,22 +53,40 @@ const CONVERSATION = "<conversation>\nThem: Is the billing migration on track?\n
 
 interface PlanOptions extends SearchOptions {
   runner?: ScriptedRunner
+  /** Called as the plan tells what the check of a line came to, once that is kept. */
+  onSettled?: (n: number) => void
 }
 
-/** The plan over a bench, a scripted runner and a search that answers with these chunks: it keeps what the plan tells and hands on. */
+/**
+ * The plan over a bench, a scripted runner and a search that answers with these chunks: it keeps what the plan tells and hands
+ * on. `lines` are the lines without their numbers and their checks, `handed` the same lines as they came.
+ */
 function planOver(bench: Bench, chunkIds: readonly string[], options: PlanOptions = {}) {
   const runner = options.runner ?? new ScriptedRunner(bench.clock)
   const logger = new MemoryLogger()
   const { retrieve, asked } = retrieverOf(bench, chunkIds, options)
   const states: string[] = []
   const lines: ReplyLine[] = []
+  const handed: HandedLine[] = []
+  const settled: [number, SettledLine][] = []
   const progress = newProgress()
   const controller = new AbortController()
   const seams = { db: bench.db, clock: bench.clock, logger, runner, retrieve }
-  const hooks = { state: (state: string) => void states.push(state), line: (line: ReplyLine) => void lines.push(line) }
+  const hooks: FastPathHooks = {
+    state: (state) => void states.push(state),
+    line(line) {
+      handed.push(line)
+      const { n: _n, state: _state, reason: _reason, ...asRead } = line
+      lines.push(asRead)
+    },
+    settled(n, line) {
+      settled.push([n, line])
+      options.onSettled?.(n)
+    }
+  }
   const start = (request: Partial<FastPathRequest> = {}) =>
     runFastPath(seams, { answerId: "answer-1", question: QUESTION, signal: controller.signal, ...request }, progress, hooks)
-  return { runner, logger, asked, states, lines, progress, controller, start }
+  return { runner, logger, asked, states, lines, handed, settled, progress, controller, start }
 }
 
 function idsOf(bench: Bench, titles: readonly string[]): string[] {
@@ -131,6 +161,15 @@ describe("a search that found nothing", () => {
 
     expect(plan.runner.calls).toEqual([])
     expect(plan.progress).toMatchObject({ legs, hits: 0 })
+  })
+
+  test("is taken at its word too where the setting lets a checked line be withdrawn, which has whatever a search found asked about: nothing was found, and no model is asked", async () => {
+    const bench = await seededBench()
+    writeSetting(bench.db, "answer.withdraw", true)
+    const plan = planOver(bench, [])
+
+    expect(await plan.start()).toEqual({ state: "not_recorded", reason: "nothing_found" })
+    expect(plan.runner.calls).toEqual([])
   })
 })
 
@@ -279,6 +318,39 @@ describe("the check of each hit before it is used", () => {
     expect(plan.states).toEqual(["retrieving"])
     expect(reads(bench)).toEqual([])
   })
+
+  test.each([
+    ["nothing found while the setting that lets a checked line be withdrawn is off, as it ships", false, "nothing_found"],
+    ["stale where the setting lets a checked line be withdrawn, which has whatever a search found asked about", true, "source_stale"]
+  ] as const)(
+    "that finds one changed among hits that search by meaning alone found ends the answer as %s: no model is asked",
+    async (_as, withdraw, reason) => {
+      const bench = await seededBench()
+      writeSetting(bench.db, "answer.withdraw", withdraw)
+      append(bench, [NEWER_ISSUE])
+      const plan = planOver(bench, idsOf(bench, ALL_TITLES), { foundBy: [["vector"], ["vector"], ["vector"]] })
+
+      const ending = await plan.start()
+
+      expect(ending).toEqual({ state: "not_recorded", reason })
+      expect(plan.progress).toMatchObject({ hits: 3, stale: 1, pack: null })
+      expect(plan.runner.calls).toEqual([])
+      expect(reads(bench)).toEqual([])
+    }
+  )
+
+  test("that leaves nothing ends the answer as stale where the setting lets a checked line be withdrawn too: a search whose one hit has changed did find something", async () => {
+    const bench = await seededBench()
+    writeSetting(bench.db, "answer.withdraw", true)
+    append(bench, [NEWER_ISSUE])
+    const plan = planOver(bench, idsOf(bench, [OWNER_TITLE]))
+
+    const ending = await plan.start()
+
+    expect(ending).toEqual({ state: "not_recorded", reason: "source_stale" })
+    expect(plan.progress).toMatchObject({ hits: 1, stale: 1, pack: null })
+    expect(plan.runner.calls).toEqual([])
+  })
 })
 
 describe("the request of the fast path", () => {
@@ -344,7 +416,11 @@ describe("the request of the fast path", () => {
   test("is sent only once a read of every chunk in the pack is on record, cited or not", async () => {
     const bench = await seededBench()
     const atTheCall: unknown[][] = []
-    const runner = new ScriptedRunner(bench.clock, { onCall: () => atTheCall.push(reads(bench)) })
+    const runner = new ScriptedRunner(bench.clock, {
+      onCall: (role) => {
+        if (role === "answer.fast") atTheCall.push(reads(bench))
+      }
+    })
     const plan = planOver(bench, idsOf(bench, ALL_TITLES), { runner })
     plan.runner.reply(said(`${HEADLINE}\n`), ended())
 
@@ -718,6 +794,16 @@ describe("a reply that is cut off", () => {
 
     expect(ending).toEqual({ state: "failed", reason: "provider_error" })
     expect(lines).toEqual([])
+  })
+
+  test("by its length after one whole side of a conflict ends the answer as failed too: that side waits for a second, so nothing of the reply was handed on", async () => {
+    const reply = "CONFLICT\n- Theo Brandt has it since 2026-10-10 [E1]\n- Maya Okafor is"
+
+    const { ending, lines, runner } = await answered([said(reply), ended("length")])
+
+    expect(ending).toEqual({ state: "failed", reason: "provider_error" })
+    expect(lines).toEqual([])
+    expect(runner.callsTo("classify")).toEqual([])
   })
 
   test("after it said NOT_RECORDED on a whole line still ends the answer as not recorded", async () => {
@@ -1120,6 +1206,112 @@ describe("a source that changes while the model is asked", () => {
 
     expect(ending).toEqual({ state: "not_recorded", reason: "unsupported" })
     expect(plan.progress).toMatchObject({ droppedStale: 0, dropped: { citation: 0, number: 0, name: 1, link: 0 } })
+  })
+})
+
+describe("the check of a line that was handed on", () => {
+  test("is under way as the line is handed on, under the line's number, and is told once, when it has settled: the plan ends only after that", async () => {
+    const bench = await seededBench()
+    const plan = planOver(bench, idsOf(bench, ALL_TITLES))
+    const whileChecked = pause()
+    plan.runner.reply(said(`${HEADLINE}\n`), ended())
+    plan.runner.check(whileChecked.step, said(verdict("NOT_STATED")), ended())
+    let over = false
+
+    const run = plan.start().finally(() => {
+      over = true
+    })
+    await whileChecked.reached
+    await eventLoopTurn()
+    const meanwhile = { handed: [...plan.handed], settled: [...plan.settled], over }
+    whileChecked.resume()
+    const ending = await run
+
+    expect(meanwhile).toEqual({ handed: [{ ...HEADLINE_LINE, n: 1, state: "checking", reason: null }], settled: [], over: false })
+    expect(plan.settled).toEqual([[1, { state: "not_confirmed", reason: "not_stated" }]])
+    expect(ending).toEqual({ state: "cited", reason: null })
+  })
+
+  test("is not made for a line that cites the screen alone: the line is handed on as one nothing checked, and nothing more is told of it", async () => {
+    const reply = "The dialog shows error 502 [S]\n- Theo Brandt owns the billing migration [E1][S]\n"
+
+    const { runner, handed, settled } = await answered([said(reply), ended()], { image: SCREEN })
+
+    expect(handed.map(({ n, state, reason }) => ({ n, state, reason }))).toEqual([
+      { n: 1, state: "not_confirmed", reason: "unavailable" },
+      { n: 2, state: "checking", reason: null }
+    ])
+    expect(settled).toEqual([[2, { state: "not_confirmed", reason: "not_stated" }]])
+    expect(runner.callsTo("classify")).toHaveLength(1)
+  })
+
+  test("is told to nobody when it comes back after the signal has aborted", async () => {
+    const bench = await seededBench()
+    const runner = new ScriptedRunner(bench.clock, { ignoresAbort: true })
+    const plan = planOver(bench, idsOf(bench, ALL_TITLES), { runner })
+    const whileChecked = pause()
+    runner.reply(said(`${HEADLINE}\n`), ended())
+    runner.check(whileChecked.step, said(verdict("NOT_STATED")), ended())
+
+    const run = plan.start()
+    await whileChecked.reached
+    await eventLoopTurn()
+    plan.controller.abort()
+    whileChecked.resume()
+    await Promise.allSettled([run])
+
+    expect(plan.handed).toHaveLength(1)
+    expect(plan.settled).toEqual([])
+  })
+
+  test("that could not be told fails the plan once every check is over, with what the telling threw: nothing is thrown into the background", async () => {
+    const bench = await seededBench()
+    const failure = new Error("made-up failure of whoever is told")
+    const plan = planOver(bench, idsOf(bench, ALL_TITLES), {
+      onSettled: (n) => {
+        if (n === 1) throw failure
+      }
+    })
+    const afterTheHeadline = pause()
+    plan.runner.reply(said(`${HEADLINE}\n`), afterTheHeadline.step, said(`${BULLET}\n`), ended())
+
+    const run = plan.start()
+    await afterTheHeadline.reached
+    await eventLoopTurn()
+    const meanwhile = plan.settled.map(([n]) => n)
+    afterTheHeadline.resume()
+
+    await expect(run).rejects.toBe(failure)
+    expect(meanwhile).toEqual([1])
+    expect(plan.lines).toEqual([HEADLINE_LINE, BULLET_LINE])
+    expect(plan.settled.map(([n]) => n)).toEqual([1, 2])
+  })
+
+  test("comes to nothing a client could not be told: its states are the protocol's after the one for a check under way, and its reasons the protocol's first eight", () => {
+    expect(ANSWER_LINE_STATES.slice(1)).toEqual(CLAIM_STATES)
+    expect(ANSWER_LINE_REASONS.slice(0, 8)).toEqual(CLAIM_REASONS)
+  })
+})
+
+describe("a line that is held for its check, where the setting lets a checked line be withdrawn", () => {
+  test("is handed on to nobody when its check comes back after the signal has aborted, and neither is the line that waited behind it", async () => {
+    const bench = await seededBench()
+    writeSetting(bench.db, "answer.withdraw", true)
+    const runner = new ScriptedRunner(bench.clock, { ignoresAbort: true })
+    const plan = planOver(bench, idsOf(bench, ALL_TITLES), { runner, foundBy: [["vector"], ["keyword"], ["keyword"]] })
+    const whileHeld = pause()
+    runner.reply(said("Theo Brandt owns the billing migration [E1]\n- The cap on webhook retries is 3 [E3]\n"), ended())
+    runner.check(whileHeld.step, said(verdict("SUPPORTED", ["E1.3"])), ended())
+
+    const run = plan.start()
+    await whileHeld.reached
+    await eventLoopTurn()
+    plan.controller.abort()
+    whileHeld.resume()
+    await Promise.allSettled([run])
+
+    expect(plan.handed).toEqual([])
+    expect(runner.callsTo("classify")).toHaveLength(1)
   })
 })
 

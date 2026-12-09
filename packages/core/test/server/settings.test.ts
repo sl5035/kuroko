@@ -239,6 +239,42 @@ describe("the speech-to-text settings", () => {
   })
 })
 
+describe("the setting that lets a checked line be withdrawn", () => {
+  const TURNED_ON = { "answer.withdraw": true }
+
+  test("is off in a core that was told nothing", async () => {
+    const { peer } = await serving()
+
+    expect(await peer.request(1, "settings.get", {})).toMatchObject({ result: { settings: { "answer.withdraw": false } } })
+  })
+
+  // It decides what a second model's opinion may take off the screen.
+  test("is not a window's to change: settings.update refuses it, and stores nothing", async () => {
+    const { bench, peer } = await serving()
+
+    const refusal = await peer.request(1, "settings.update", { changes: TURNED_ON })
+
+    expect(refusal).toEqual(
+      errorOf(1, "invalid_params", "settings.update params are invalid: changes: unrecognized_keys", {
+        details: { issues: [{ path: ["changes"], code: "unrecognized_keys" }] }
+      })
+    )
+    expect(storedRows(bench)).toEqual([])
+    expect(readSettings(bench.db, bench.logger)["answer.withdraw"]).toBe(false)
+  })
+
+  test("is turned on through settings.set, which stores it, answers with it, and has whoever asked to hear of it told that it changed", async () => {
+    const { bench, socketPath, peer } = await serving()
+    const other = await listener(socketPath)
+
+    expect(await peer.request(1, "settings.set", { changes: TURNED_ON })).toEqual(successOf(1, { settings: { ...AS_NEW, ...TURNED_ON } }))
+
+    expect(storedRows(bench)).toEqual([{ key: "answer.withdraw", value_json: "true" }])
+    expect(await peer.request(2, "settings.get", {})).toEqual(successOf(2, { settings: { ...AS_NEW, ...TURNED_ON } }))
+    expect(await other.nextJson()).toEqual({ jsonrpc: "2.0", method: "settings.changed", params: { keys: ["answer.withdraw"] } })
+  })
+})
+
 describe("settings.set", () => {
   // Such an address was stored once, and every call to its provider then failed as if a key were missing.
   test.each(["http://192.168.1.20:8787/v1", "http://proxy.example.test/v1"])(

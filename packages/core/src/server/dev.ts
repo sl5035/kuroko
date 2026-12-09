@@ -1,7 +1,7 @@
 import path from "node:path"
 import { RpcError, type MethodParams, type MethodResult } from "@kuroko/protocol"
+import { checkLine } from "../answer/checkLine"
 import { failedCheck } from "../answer/checks"
-import { buildClaimRequest, CLAIM_UNAVAILABLE, readClaimReply, settleClaim, type ClaimReply } from "../answer/claimCheck"
 import { failureCodeOf } from "../answer/engine"
 import { buildEvidencePack } from "../answer/evidence"
 import { cutFromLive } from "../answer/fastPath"
@@ -15,7 +15,7 @@ import { isoTime } from "../ingest/encoding"
 import { drain } from "../ingest/jobs"
 import { syncStream } from "../ingest/sync"
 import { NO_EMBEDDING_MODEL } from "../models/run"
-import { ProviderError, type ModelRunner, type RoleRequest } from "../models/types"
+import { ProviderError, type ModelRunner } from "../models/types"
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import { canonicalPath, type Files } from "../platform/files"
@@ -27,6 +27,7 @@ import { chunksHolding, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
 import { eventTimes } from "../store/events"
 import { tellAnswersChanged } from "./answers"
+import { tellFactsChanged } from "./facts"
 import type { ServiceHandlers } from "./rpc"
 
 export interface DevDependencies {
@@ -73,8 +74,10 @@ export function devHandlers({
       const streams = await workspaceStreams(connector)
       const account = fixtureAccount(db, clock, folder)
       const onAnswersErased = (answerIds: string[]): void => tellAnswersChanged(publish, answerIds)
+      const onFactsChanged = (subjectIds: string[]): void => tellFactsChanged(publish, subjectIds)
       try {
-        for (const stream of streams) await syncStream({ ...seams, onAnswersErased }, { account, connector, stream, signal })
+        for (const stream of streams)
+          await syncStream({ ...seams, onAnswersErased, onFactsChanged }, { account, connector, stream, signal })
         // A seed answers once everything it loaded can be searched, so neither a quiet period nor a retry delay is waited out.
         await drain(seams, derivationHandlers({ db, clock, models }), { ignoreDelays: true })
       } finally {
@@ -103,9 +106,8 @@ export function devHandlers({
       const excerpts = segmentPack(pack, eventTimes(db, seqs))
       // Written before the excerpts leave the Mac, as an answer's are: what was read is on record whatever comes of the request.
       recordReads(db, { at: isoTime(clock.now()), actor: READ_ACTOR, purposeRef: null, chunkIds })
-      const reply = await checkerReply(models, buildClaimRequest({ question, above: [], line, excerpts }))
       // What is measured is the checker, so a line it objects to is told as taken away, not as merely unconfirmed.
-      const settled = reply === undefined ? CLAIM_UNAVAILABLE : settleClaim(line, excerpts, reply, { withdraw: true })
+      const settled = await checkLine(models, { question, above: [], line, excerpts }, { withdraw: true })
       return { outcome: "settled", ...settled, chunks: chunkIds }
     }
   }
@@ -256,25 +258,4 @@ function packedChunks(db: Db, entries: readonly PackEntry[]): ChunkRow[] {
     throw new RpcError("invalid_params", "dev.checkLine was given a pack that names one chunk twice")
   }
   return chunks
-}
-
-/**
- * The checker's reply to a request, or undefined when there is none to read: the call failed, the reply was cut off, or it
- * is no verdict. Whatever else goes wrong is thrown on, as is the refusal of a role that no key serves.
- */
-async function checkerReply(models: ModelRunner, request: RoleRequest): Promise<ClaimReply | undefined> {
-  let text = ""
-  let complete = false
-  try {
-    for await (const event of models.stream("classify", request)) {
-      if (event.type === "text") text += event.text
-      else complete = event.stop === "complete"
-    }
-  } catch (err) {
-    // A call that failed is a check without a verdict, not a failure of the method: the meter keeps how the call ended.
-    if (err instanceof ProviderError) return undefined
-    throw err
-  }
-  // A reply that ran into its limit of tokens was cut off, and is not read even where what came of it parses.
-  return complete ? readClaimReply(text) : undefined
 }

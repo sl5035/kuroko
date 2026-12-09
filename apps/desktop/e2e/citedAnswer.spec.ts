@@ -44,6 +44,15 @@ const TRACKER = "linear.jsonl"
 const DESIGN = "document:billing-migration-design"
 const DESIGN_TITLE = "Billing migration design"
 const DOCUMENTS = "docs.jsonl"
+/** What the panel says behind a line whose check confirmed it, as the title of that word. */
+const CONFIRMED_WHY = "A second model found that this line's sources say it. That is its opinion, and no proof."
+/** What it says behind a line that stands though its check found against it, and under the lines of its answer. */
+const AGAINST_WHY = "A second model found that a source of this line says otherwise."
+const FOUND_AGAINST =
+  "Not confirmed: the check found that a source of a line says otherwise, or that something later replaced what it says. Read each such line with its source."
+/** What it says in the place of a line that was taken back for it, and of an answer whose first line went so. */
+const WITHDRAWN_WHY = "A second model found that a source of the line that was here says otherwise, so the line was taken back."
+const NOTHING_HELD_UP = "Not recorded · The model's answer did not hold up against its sources, so none of it is shown."
 
 /** How the shell says its core is doing, asked over the bridge. */
 function coreState(window: Page): Promise<string> {
@@ -86,6 +95,7 @@ test("a key typed into Settings has the core answer a question with its source, 
   await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
   const opened = await noBrowser(app)
   const sentAsText = () => models.requests().filter((request) => request.kind === "text")
+  const sentAsChecks = () => models.requests().flatMap((request) => (request.kind === "check" ? [request] : []))
   const sentToEmbed = () => models.requests().flatMap((request) => (request.kind === "embeddings" ? request.texts : []))
 
   // Where prompts are sent is no window's to say: a client of the test's own names the scripted provider, and loads the sources.
@@ -116,6 +126,14 @@ test("a key typed into Settings has the core answer a question with its source, 
   await expect(standing(panel, 0)).toHaveText("Cited")
   await expect(answers.first().getByText(OWNER_LINE)).toBeVisible()
   await expect(answers.first()).not.toContainText("[E1]")
+  // The line was shown first and then put to the provider's small model, which found that the issue says it: the panel
+  // says so behind the line, and has no line to say of that it is not confirmed.
+  const confirmed = answers.first().getByText("Confirmed", { exact: true })
+  await expect(confirmed).toBeVisible()
+  await expect(confirmed).toHaveAttribute("title", CONFIRMED_WHY)
+  // It is given green, which no line that is not confirmed is: the class is read here, and what is drawn is for the eye.
+  await expect(confirmed).toContainClass("text-emerald-300")
+  await expect(answers.first()).not.toContainText("Not confirmed")
   // The search that led to it went by meaning as well, which the panel would say if it had not.
   await expect(answers.first()).not.toContainText("Keyword search only")
   // The chip behind the line is the issue, under the title its source gives it, and opens where it is from.
@@ -131,11 +149,14 @@ test("a key typed into Settings has the core answer a question with its source, 
   expect(stored).toMatchObject({
     question: OWNER,
     state: "cited",
-    lines: [{ kind: "headline", text: OWNER_LINE, citations: [1], screenOnly: false }],
+    lines: [{ n: 1, kind: "headline", text: OWNER_LINE, citations: [1], screenOnly: false, state: "confirmed", reason: "supported" }],
     citations: [{ n: 1, source: "linear" }]
   })
   expect(sentAsText()).toMatchObject([{ question: OWNER, reply: `${OWNER_LINE} [E1]` }])
   expect(sentAsText()[0].excerpts[0].label).toContain(ISSUE_TITLE)
+  // The answer's one line was put to the provider once, by itself, with the question and the excerpt it cites.
+  expect(sentAsChecks()).toMatchObject([{ question: OWNER, line: OWNER_LINE, cites: [1] }])
+  expect(JSON.parse(sentAsChecks()[0].reply)).toMatchObject({ verdict: "SUPPORTED" })
   // Open has the shell hand the system the address the core has for that source, which is the tracker's, and no other.
   const issue = await first.call("search.open", { chunkId: stored.citations[0].chunkId })
   expect(issue.url).toMatch(/^https:.*\/issue\/ENG-101$/)
@@ -147,6 +168,7 @@ test("a key typed into Settings has the core answer a question with its source, 
   await expect(standing(panel, 1)).toHaveText("Not recorded · Nothing in your sources matches the question.")
   expect(sentToEmbed()).toContain(BUDGET)
   expect(sentAsText()).toHaveLength(1)
+  expect(sentAsChecks()).toHaveLength(1)
 
   // A core that is killed takes the answer it is working out with it, which the panel says of that answer at once.
   const firstPid = await coreProcessId(app)
@@ -171,6 +193,8 @@ test("a key typed into Settings has the core answer a question with its source, 
   await expect(standing(panel, 3)).toHaveText("Cited")
   await expect(answers.nth(3).getByText(OWNER_LINE)).toBeVisible()
   await expect(answers.nth(3).getByRole("list", { name: "Sources" }).getByRole("listitem")).toContainText([ISSUE_TITLE])
+  // The answer that went with the first core had shown no line, so nothing of it was checked: this one's line is the second.
+  expect(sentAsChecks()).toHaveLength(2)
   expect(await second.call("answer.get", { answerId: (await ids())[2] })).toMatchObject({
     state: "failed",
     error: "interrupted",
@@ -327,6 +351,73 @@ test("an answer whose lines are gone learns nothing more of its sources: one tha
   await expect(core.call("search.open", { chunkId })).rejects.toMatchObject({ code: "not_found" })
   await expect(answer).not.toContainText(ISSUE_TITLE)
   await expect(source.getByText("linear", { exact: true }).first()).toBeVisible()
+  core.close()
+  expect(loggedOf(home, ["Theo Brandt", "Maya Okafor"])).toEqual([])
+})
+
+test("a line the check finds against stays as not confirmed, and leaves a mark in its place once withdrawing is switched on", async ({
+  home,
+  launchApp,
+  models
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  const core = await answeringCore(home, models)
+  // From here on the provider's small model says of every line put to it that the excerpt it cites says otherwise.
+  models.findAgainstLines()
+
+  await toolbar.getByTitle("Answers and chat").click()
+  const panel = await windowAt(app, "#/chat")
+  const answers = panel.getByRole("article")
+  const stored = async (place: number) => {
+    const ids = await panel.evaluate<string[]>(`window.api.invoke("answers:ids")`)
+    return core.call("answer.get", { answerId: ids[place] })
+  }
+
+  // As Kuroko ships, a line that was shown stays: the answer ends as it would have, and the line is marked as not
+  // confirmed, with why behind the mark and under the lines. Nothing in the answer says that it is confirmed.
+  await ask(panel, OWNER)
+  await expect(standing(panel, 0)).toHaveText("Cited")
+  await expect(answers.first().getByText(OWNER_LINE)).toBeVisible()
+  const mark = answers.first().getByText("Not confirmed", { exact: true })
+  await expect(mark).toBeVisible()
+  await expect(mark).toHaveAttribute("title", AGAINST_WHY)
+  // It is given amber, plainly unlike the green of a line that is confirmed.
+  await expect(mark).toContainClass("text-amber-200")
+  await expect(answers.first().getByText("Confirmed", { exact: true })).toHaveCount(0)
+  await expect(answers.first().getByText(FOUND_AGAINST)).toBeVisible()
+  await panel.screenshot({ path: test.info().outputPath("line-not-confirmed.png"), animations: "disabled" })
+  expect(await stored(0)).toMatchObject({
+    state: "cited",
+    lines: [{ n: 1, text: OWNER_LINE, citations: [1], state: "not_confirmed", reason: "contradicted" }]
+  })
+
+  // Withdrawing is no window's to switch on: a client of the test's own does it, as the command line would. The same
+  // line is then taken back: its place says so and why, and holds nothing of what it said and no source of it.
+  await core.call("settings.set", { changes: { "answer.withdraw": true } })
+  await ask(panel, OWNER)
+  await expect(standing(panel, 1)).toHaveText(NOTHING_HELD_UP)
+  const taken = answers.nth(1)
+  await expect(taken.getByText("Withdrawn", { exact: true })).toBeVisible()
+  await expect(taken).toContainText(WITHDRAWN_WHY)
+  await expect(taken.getByText(OWNER_LINE)).toHaveCount(0)
+  await expect(taken).not.toContainText("Theo Brandt")
+  await expect(taken.getByRole("list", { name: "Sources" })).toHaveCount(0)
+  await expect(taken.getByText("Not confirmed", { exact: true })).toHaveCount(0)
+  await panel.screenshot({ path: test.info().outputPath("line-withdrawn.png"), animations: "disabled" })
+  expect(await stored(1)).toMatchObject({
+    state: "not_recorded",
+    reason: "unsupported",
+    lines: [{ n: 1, kind: "headline", text: "", citations: [], state: "withdrawn", reason: "contradicted" }],
+    citations: []
+  })
+  // The answer before it is as it was: the switch says what a check may take away from then on.
+  await expect(standing(panel, 0)).toHaveText("Cited")
+  await expect(answers.first().getByText(OWNER_LINE)).toBeVisible()
+  // Each of the two lines was put to the provider once, and found against by the excerpt it cites.
+  const verdicts = models.requests().flatMap((request) => (request.kind === "check" ? [JSON.parse(request.reply) as unknown] : []))
+  expect(verdicts).toMatchObject([{ verdict: "CONTRADICTED" }, { verdict: "CONTRADICTED" }])
   core.close()
   expect(loggedOf(home, ["Theo Brandt", "Maya Okafor"])).toEqual([])
 })

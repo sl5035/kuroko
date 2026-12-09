@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { claimIdOf, entityIdOf, episodeIdOf, identityIdOf, type ClaimName } from "../../src/ledger/ids"
+import { claimIdOf, entityIdOf, episodeIdOf, identityIdOf, principalIdOf, type ClaimName } from "../../src/ledger/ids"
 import type { NewClaim } from "../../src/store/claims"
 import { said } from "./support"
 
@@ -16,6 +16,14 @@ describe("a derived id", () => {
     )
     expect(claimIdOf(NAME)).toBe("81976d27112c59bcecaa3862d49fc43fcbe0cd8609397fd96cb7d6693b3b3ea9")
     expect(episodeIdOf(KEY, "theo", AT)).toBe("2fc96255d7db20ee7e999a978364107dbd975a6655b22f78cfddeefb4a671751")
+  })
+
+  test("of the person made for an identity is the hash of that identity's id, and another than the identity's own", () => {
+    const identity = identityIdOf("acct-work", "linear", "linear:user:u-theo")
+
+    expect(principalIdOf(identity)).toBe("b28fa4c47c6b1c0ee40d709675eb4f43abcb02644ce9fd88a42303cd44fe66c2")
+    expect(principalIdOf(identity)).not.toBe(identity)
+    expect(principalIdOf(identityIdOf("acct-work", "linear", "linear:user:u-maya"))).not.toBe(principalIdOf(identity))
   })
 
   test("is another for an entity and for an identity that three equal strings name", () => {

@@ -16,6 +16,11 @@ export function identityIdOf(accountId: string, source: string, externalId: stri
   return hashOf(["identity", accountId, source, externalId])
 }
 
+/** The id of the person who is made for an identity that no rule joins to anybody: the same however often the log is read again. */
+export function principalIdOf(identityId: string): string {
+  return hashOf(["principal", identityId])
+}
+
 /** What names a claim that code read from an object's own record. */
 export type ClaimName = Pick<
   NewClaim,
