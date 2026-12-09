@@ -25,8 +25,11 @@ export type ReplyStep = string | { pauseMs: number } | { fail: Error } | { end: 
 /** The steps of a reply, or what makes them from the request. Steps that run out without ending are followed by a plain end event. */
 export type ScriptedReply = ReplyStep[] | ((request: LlmRequest) => ReplyStep[])
 
-/** What a scripted embedding call does before it answers: wait on the clock, or fail instead of answering. */
-export type EmbedStep = { pauseMs: number } | { fail: Error }
+/**
+ * What a scripted embedding call does: wait on the clock, fail instead of answering, or answer with vectors of so many numbers
+ * in place of the length it was asked for.
+ */
+export type EmbedStep = { pauseMs: number } | { fail: Error } | { dimensions: number }
 
 /** Thrown by a scripted double for a call it cannot answer from its script; it names a place at most, never what was asked. */
 export class UnscriptedCallError extends KurokoError {}
@@ -76,7 +79,7 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
     return this
   }
 
-  /** Scripts what one embedding call does before it answers: the first that has nothing scripted yet. */
+  /** Scripts what one embedding call does: the first that has nothing scripted yet. */
   embedReply(steps: EmbedStep[]): this {
     this.embedSteps.push(steps)
     return this
@@ -91,11 +94,13 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
   async embed(request: EmbedRequest): Promise<{ vectors: Float32Array[]; inputTokens: number }> {
     this.seenEmbeds.push(request)
     this.refuseIfCancelled(request.signal)
+    let { dimensions } = request
     for (const step of this.embedSteps.shift() ?? []) {
       if ("fail" in step) throw step.fail
-      await this.pause(step.pauseMs, request.signal)
+      if ("dimensions" in step) dimensions = step.dimensions
+      else await this.pause(step.pauseMs, request.signal)
     }
-    return this.embedder.embed(request)
+    return this.embedder.embed({ ...request, dimensions })
   }
 
   private async *play(request: LlmRequest, call: number, scripted: ScriptedReply | undefined): AsyncGenerator<LlmEvent, void, void> {

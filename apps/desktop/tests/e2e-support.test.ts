@@ -1,11 +1,17 @@
 import { once } from "node:events"
 import fs from "node:fs"
+import http from "node:http"
 import os from "node:os"
 import path from "node:path"
 import vm from "node:vm"
+import { answerLinear } from "@kuroko/core/linear-stand-in"
+import { loadRecordedSource, type StagedReplies } from "@kuroko/core/testing"
+import { SETTINGS } from "@kuroko/protocol"
 import { describe, expect, it, onTestFinished } from "vitest"
 import { WebSocket } from "ws"
+import { openedWithStandInKey, sealedWithStandInKey } from "../e2e/support/keychain"
 import { launches } from "../e2e/support/launches"
+import { linearStandInServer } from "../e2e/support/linearServer"
 import { heardAs, toneWav, UNSANDBOXED_AUDIO_SERVICE } from "../e2e/support/microphone"
 import { scriptedModelServer } from "../e2e/support/modelServer"
 import { filesHolding } from "../e2e/support/scan"
@@ -279,6 +285,29 @@ describe("the search of a data folder for a key", () => {
   )
 })
 
+// A test of the whole app reads the vault's file as the shell sealed it, and writes one for the shell to find at its start.
+describe("the seal of Chromium's stand-in for the Keychain's key", () => {
+  // Longer than a block of the cipher, so that the blocks are chained and the last one is padded.
+  const TEXT = "made-up-key-for-this-test-0123456789"
+
+  it("begins with the version of the scheme, hides the text, and opens to the text it sealed", () => {
+    const sealed = sealedWithStandInKey(TEXT)
+
+    expect(sealed.subarray(0, "v10".length).toString()).toBe("v10")
+    expect(sealed.includes(TEXT)).toBe(false)
+    expect(openedWithStandInKey(sealed)).toBe(TEXT)
+  })
+
+  it("is the seal Chromium makes of the text with that key, worked out apart from this code, and opens it", () => {
+    // By OpenSSL from Chromium's constants: "v10", then AES-128-CBC with sixteen spaces for the IV, under the key that
+    // PBKDF2 with SHA-1 derives from "mock_password" and "saltysalt" in 1,003 rounds. A round trip cannot see a wrong constant.
+    const workedOut = Buffer.from("djEwWN+UQayC2BLoVeRlAqFkQL7vifh+8jflkvrrZKDAg0+Sb+slZm8ob+GCz1Gxes69", "base64")
+
+    expect(sealedWithStandInKey(TEXT)).toEqual(workedOut)
+    expect(openedWithStandInKey(workedOut)).toBe(TEXT)
+  })
+})
+
 // The provider a test of the whole app has its core ask in OpenAI's place, reached here on this Mac as a core reaches it.
 describe("the scripted model provider", () => {
   const KEY = "sk-made-up-key-for-this-test"
@@ -296,6 +325,32 @@ describe("the scripted model provider", () => {
     [
       "source: slack · title: #billing-migration, 2026-10-12 09:30 · date: 2026-10-12 · visibility: public",
       "Theo Brandt (2026-10-12 09:40): Picking up the backfill."
+    ]
+  ]
+  const CARD_FORM = "Who has the card form retry?"
+  /** What the card form's line takes from a source: the issue's title, who has it, who had it, and the day it changed hands. */
+  const CARD_FORM_WORDS = ["Retry the card form once", "Bram Osei", "Ada Lindqvist", "2026-10-06"]
+  /** Excerpts such as a search of the made-up Linear workspace brings. Only the second, the issue's, holds all four. */
+  const CARD_FORM_EXCERPTS = [
+    [
+      "source: linear · title: Checkout rewrite · date: 2026-10-03 · visibility: public",
+      "One payment step in place of three.\nThe card form, the retry and the receipt move to one page.\nStatus: In Progress · Lead: Ada Lindqvist"
+    ],
+    [
+      "source: linear · title: ENG-2 Retry the card form once · date: 2026-10-06 · visibility: public",
+      [
+        "Retry the card form once",
+        "A second try with the same card, before the form says that it failed.",
+        "Status: In Progress · Assignee: Bram Osei · Due date: none · Priority: High",
+        "History:",
+        "2026-10-03: priority No priority → High",
+        "2026-10-06: assignee Ada Lindqvist → Bram Osei",
+        "2026-10-06: status Todo → In Progress"
+      ].join("\n")
+    ],
+    [
+      "source: linear · title: Comment on ENG-2 Retry the card form once · date: 2026-10-06 · visibility: public",
+      "Deploy Notes (2026-10-06 12:05): Deployed to staging in build 4410."
     ]
   ]
 
@@ -385,6 +440,42 @@ describe("the scripted model provider", () => {
     expect(models.requests().map((request) => (request.kind === "text" ? request.excerpts.length : null))).toEqual([3, 2, 0])
   })
 
+  it("answers who has the card form retry from the excerpt that holds the issue's title, both names and the day", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+
+    const reply = await replyOf(await post(`${models.url}/responses`, asking(CARD_FORM, CARD_FORM_EXCERPTS)))
+
+    expect(reply).toBe("Bram Osei has the card form retry (since 2026-10-06; was Ada Lindqvist) [E2]")
+  })
+
+  it("says that nothing is recorded of the card form retry when any one of those four is in no excerpt", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+
+    const replies: string[] = []
+    for (const word of CARD_FORM_WORDS) {
+      const without = CARD_FORM_EXCERPTS.map((excerpt) => excerpt.map((part) => part.replaceAll(word, "")))
+      replies.push(await replyOf(await post(`${models.url}/responses`, asking(CARD_FORM, without))))
+    }
+
+    expect(replies).toEqual(["NOT_RECORDED", "NOT_RECORDED", "NOT_RECORDED", "NOT_RECORDED"])
+  })
+
+  it("answers each question from its own excerpts alone, the billing migration's as before", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+
+    const replies = [
+      await replyOf(await post(`${models.url}/responses`, asking(OWNER, EXCERPTS))),
+      await replyOf(await post(`${models.url}/responses`, asking(OWNER, CARD_FORM_EXCERPTS))),
+      await replyOf(await post(`${models.url}/responses`, asking(CARD_FORM, EXCERPTS)))
+    ]
+
+    expect(replies).toEqual([
+      "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor) [E2]",
+      "NOT_RECORDED",
+      "NOT_RECORDED"
+    ])
+  })
+
   it("refuses a request that comes without its key, and serves nothing of it", async () => {
     const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
     const embedding = { model: "embedding-made-up", input: ["the billing migration"], dimensions: 4 }
@@ -452,6 +543,91 @@ describe("the scripted model provider", () => {
     expect(await replyOf(await reply)).toContain("[E2]")
     // Once the replies are let go, the next one is not kept back.
     expect(await replyOf(await post(`${models.url}/responses`, asking(OWNER, EXCERPTS)))).toContain("[E2]")
+  })
+})
+
+/** The body of the first request a part of Linear's written responses keeps: one the connector sent, its query to the letter. */
+function firstBodyOf(part: StagedReplies | undefined): string {
+  const body = part?.exchanges?.[0]?.request.body
+  if (body === undefined) throw new Error("Linear's written responses keep no request in that part")
+  return body
+}
+
+// The server a test of the whole app has its core read in Linear's place, reached here on this Mac as a core reaches it.
+describe("the stand-in for Linear", () => {
+  const KEY = "made-up-key-for-this-test"
+  // Two requests of the connector's: whom the key acts as, and the first page of the issues' ids, which a server answering as the
+  // workspace stands afterwards, with one issue in the trash and another in the other team, answers otherwise.
+  const WRITTEN = loadRecordedSource("linear", "written")
+  const WHOM = firstBodyOf(WRITTEN.credential)
+  const ISSUE_IDS = firstBodyOf(WRITTEN.listing)
+
+  /** A request as the core's client for Linear sends one: a body of JSON, and the key as it is, with no `Bearer` before it. */
+  function post(url: string, body: string, authorization: string | null = KEY): Promise<Response> {
+    const headers = { "content-type": "application/json", ...(authorization === null ? {} : { authorization }) }
+    return fetch(url, { method: "POST", headers, body })
+  }
+
+  it("answers each request at Linear's address with the status, the headers and the body the made-up workspace gives that body, as a sync finds it", async () => {
+    const { linear } = await stoppedAfterTest(linearStandInServer(), ({ close }) => close())
+    // The last is a body Linear refuses.
+    const bodies = [WHOM, ISSUE_IDS, "{}"]
+    const given = bodies.map((body) => answerLinear(body, "before"))
+
+    const answered: { status: number; headers: Record<string, string>; body: string }[] = []
+    for (const body of bodies) {
+      const response = await post(`${linear.url}/graphql`, body)
+      answered.push({ status: response.status, headers: Object.fromEntries(response.headers), body: await response.text() })
+    }
+
+    expect(given.map(({ status }) => status)).toEqual([200, 200, 400])
+    expect(answerLinear(ISSUE_IDS, "after").body).not.toBe(answerLinear(ISSUE_IDS, "before").body)
+    expect(answered.map(({ status, body }) => ({ status, body }))).toEqual(given.map(({ status, body }) => ({ status, body })))
+    // Node's server adds headers of its own: the date, and how the connection is kept and the body is sent.
+    expect(answered.map(({ headers }) => headers)).toMatchObject(given.map(({ headers }) => headers))
+  })
+
+  it("gives an address on this Mac that a core takes in place of Linear's own", async () => {
+    const { linear } = await stoppedAfterTest(linearStandInServer(), ({ close }) => close())
+
+    expect(SETTINGS["sources.endpoints"].schema.safeParse({ linear: linear.url }).success).toBe(true)
+  })
+
+  it("answers any other request with a 404, and keeps none of them among the requests it answered", async () => {
+    const { linear } = await stoppedAfterTest(linearStandInServer(), ({ close }) => close())
+
+    const asked = await fetch(`${linear.url}/graphql`, { headers: { authorization: KEY } })
+    const elsewhere = await post(`${linear.url}/other`, "{}")
+
+    expect([asked.status, elsewhere.status]).toEqual([404, 404])
+    expect(linear.requests()).toEqual([])
+  })
+
+  it("keeps the key that each request it answered carried, in the order they came", async () => {
+    const { linear } = await stoppedAfterTest(linearStandInServer(), ({ close }) => close())
+
+    await post(`${linear.url}/graphql`, "{}", "made-up-key-of-one")
+    await post(`${linear.url}/graphql`, "no JSON", null)
+    await post(`${linear.url}/graphql`, "{}", "made-up-key-of-another")
+
+    expect(linear.requests()).toEqual([
+      { authorization: "made-up-key-of-one" },
+      { authorization: null },
+      { authorization: "made-up-key-of-another" }
+    ])
+  })
+
+  it("frees its port once it is closed, after a request as well", async () => {
+    const { linear, close } = await stoppedAfterTest(linearStandInServer(), ({ close }) => close())
+    await (await post(`${linear.url}/graphql`, "{}")).text()
+
+    await close()
+    const again = http.createServer()
+    onTestFinished(() => new Promise<void>((resolve) => again.close(() => resolve())))
+    again.listen(Number(new URL(linear.url).port), "localhost")
+    await once(again, "listening")
+
+    expect(again.listening).toBe(true)
   })
 })
 

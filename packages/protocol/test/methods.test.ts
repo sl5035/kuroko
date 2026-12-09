@@ -284,6 +284,10 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
   "dev.seed": {
     params: { path: "/made-up/workspaces/small" },
     result: { accountId: "fixture-small", streams: 5, events: 54, chunks: 33, rejected: 0, heldBack: 2 }
+  },
+  "dev.embedQuestion": {
+    params: { text: "How many quolls were counted?" },
+    result: { model: "text-embedding-3-small", dimensions: 512, ms: 412.31 }
   }
 }
 
@@ -344,7 +348,8 @@ describe("the method table", () => {
       ...SESSION_METHODS,
       "session.transcriptEvent",
       ...MEETINGS_METHODS,
-      "dev.seed"
+      "dev.seed",
+      "dev.embedQuestion"
     ])
   })
 
@@ -428,8 +433,8 @@ describe("the method table", () => {
     expect(METHODS["sources.sweepNow"].window).toBe(false)
   })
 
-  it("marks dev.seed as the one development method, which no window may call", () => {
-    expect(METHOD_NAMES.filter((name) => METHODS[name].dev)).toEqual(["dev.seed"])
+  it("marks the development methods, which no window may call", () => {
+    expect(METHOD_NAMES.filter((name) => METHODS[name].dev)).toEqual(["dev.seed", "dev.embedQuestion"])
     expect(METHOD_NAMES.filter((name) => METHODS[name].dev && METHODS[name].window)).toEqual([])
   })
 
@@ -1573,6 +1578,42 @@ describe("the method table", () => {
     })
   })
 
+  describe("dev.embedQuestion", () => {
+    const { params, result } = METHODS["dev.embedQuestion"]
+    const timed = { model: "text-embedding-3-small", dimensions: 512, ms: 412.31 }
+
+    it("takes a question of 1 to 1,000 characters", () => {
+      expect(params.parse({ text: "q" })).toStrictEqual({ text: "q" })
+      expect(params.parse({ text: "q".repeat(1_000) })).toStrictEqual({ text: "q".repeat(1_000) })
+    })
+
+    it.each([
+      ["no question", {}],
+      ["an empty question", { text: "" }],
+      ["a question of 1,001 characters", { text: "q".repeat(1_001) }],
+      ["a question that is not a string", { text: ["How many quolls were counted?"] }],
+      ["a model named beside the question: the one in use is timed", { text: "How many quolls?", model: "text-embedding-3-large" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("answers a time of nothing at all, as from a provider that answered at once", () => {
+      expect(result.parse({ ...timed, ms: 0 })).toStrictEqual({ ...timed, ms: 0 })
+    })
+
+    it.each([
+      ["a result without its model", { ...timed, model: undefined }],
+      ["a result that does not say how long the vector is", { ...timed, dimensions: undefined }],
+      ["a result without its time", { ...timed, ms: undefined }],
+      ["a negative time", { ...timed, ms: -0.01 }],
+      ["a time written as a string", { ...timed, ms: "412.31" }],
+      ["a fractional length of a vector", { ...timed, dimensions: 511.5 }],
+      ["the provider beside the model", { ...timed, provider: "openai" }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
   describe("session.start", () => {
     const { params, result } = METHODS["session.start"]
 
@@ -1840,6 +1881,7 @@ describe("the method table", () => {
       | "session.transcriptEvent"
       | (typeof MEETINGS_METHODS)[number]
       | "dev.seed"
+      | "dev.embedQuestion"
     >()
     expectTypeOf<MethodParams<"hello">>().toEqualTypeOf<{ client: string; protocolVersion: number }>()
     expectTypeOf<MethodResult<"hello">>().toEqualTypeOf<{
@@ -2030,6 +2072,8 @@ describe("the method table", () => {
       rejected: number
       heldBack: number
     }>()
+    expectTypeOf<MethodParams<"dev.embedQuestion">>().toEqualTypeOf<{ text: string }>()
+    expectTypeOf<MethodResult<"dev.embedQuestion">>().toEqualTypeOf<{ model: string; dimensions: number; ms: number }>()
   })
 
   it("gives the answer and usage methods their own parameter and result types", () => {

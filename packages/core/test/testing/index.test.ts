@@ -27,8 +27,10 @@ describe("the testing entry", () => {
     expect(Object.keys(testing)).toEqual(expect.arrayContaining(["ScriptedStt", "ScriptedSttStream"]))
   })
 
-  test("exports the doubles for the model providers", () => {
-    expect(Object.keys(testing)).toEqual(expect.arrayContaining(["HashEmbedder", "ScriptedLlm", "UnscriptedCallError", "hashEmbedding"]))
+  test("exports the doubles for the model providers, and the failure a provider's call ends in", () => {
+    expect(Object.keys(testing)).toEqual(
+      expect.arrayContaining(["HashEmbedder", "ProviderError", "ScriptedLlm", "UnscriptedCallError", "hashEmbedding"])
+    )
   })
 
   test("exports the stand-ins for a source", () => {

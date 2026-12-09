@@ -10,9 +10,9 @@ What works today:
 
 - **Meetings.** Listen captures your microphone and what your Mac plays, sends each to a speech-to-text provider on your own key (Deepgram or AssemblyAI), and shows the transcript. A meeting you keep can be searched afterwards; one you do not keep is erased when it ends.
 - **Answers.** A question you type is answered from what Kuroko's sources hold, on your own model key (OpenAI or Anthropic). Each line shows the sources it rests on, or the answer says that it is not recorded. While Kuroko listens, the Answer button answers the last thing the other side said. A question about your screen is answered from a picture of it. Nothing is answered unless you ask.
-- **Sources.** The meetings you keep and, for development, a made-up sample workspace.
+- **Sources.** The meetings you keep; Linear and GitHub, which you connect in Settings, Sources, with a key or token that can only read; and, for development, a made-up sample workspace.
 
-Not built yet: the connectors to Slack and documents, connecting Linear or GitHub from the app, the timeline of facts, answers that take several searches, and noticing a question by itself. Linear's connector and GitHub's are written, and neither has read a real workspace or repository ([docs/setup/linear.md](docs/setup/linear.md), [docs/setup/github.md](docs/setup/github.md)).
+Not built yet: the connectors to Slack and documents, the timeline of facts, answers that take several searches, and noticing a question by itself. Linear's connector and GitHub's are written from the services' documentation, and neither has read a real workspace or repository ([docs/setup/linear.md](docs/setup/linear.md), [docs/setup/github.md](docs/setup/github.md)).
 
 The OpenAI and Deepgram paths have been run by hand against the real services. The Anthropic and AssemblyAI paths have not: they are written from the providers' documentation. No automated test uses a real key.
 
@@ -34,7 +34,7 @@ pnpm build:local    # or build, sign and install /Applications/Kuroko.app
 
 `pnpm build:local` needs an Apple Development certificate in your keychain, which Xcode makes under Settings > Accounts > Manage Certificates.
 
-Open Settings from Kuroko's menu bar icon and paste one key for answers and one for speech-to-text. Then press Listen, or type a question. To give Kuroko something to answer from, load the sample workspace:
+Open Settings from Kuroko's menu bar icon and paste one key for answers and one for speech-to-text. Then press Listen, or type a question. To give Kuroko something to answer from, connect Linear or GitHub in Settings, Sources, or load the sample workspace:
 
 ```bash
 pnpm kuroko seed fixtures/workspaces/small

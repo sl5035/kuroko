@@ -1,5 +1,6 @@
 import path from "node:path"
-import { RpcError } from "@kuroko/protocol"
+import { type MethodResult, RpcError } from "@kuroko/protocol"
+import { failureCodeOf } from "../answer/engine"
 import { cursorSchema, type Batch, type Connector } from "../connectors/contract"
 import { createFixtureConnector } from "../connectors/fixture/index"
 import { forgetOtherFailures, itemKey } from "../ingest/append"
@@ -7,8 +8,10 @@ import { derivationHandlers } from "../ingest/derive"
 import { isoTime } from "../ingest/encoding"
 import { drain } from "../ingest/jobs"
 import { syncStream } from "../ingest/sync"
-import type { ModelRunner } from "../models/types"
+import { NO_EMBEDDING_MODEL } from "../models/run"
+import { ProviderError, type ModelRunner } from "../models/types"
 import type { Clock } from "../platform/clock"
+import { KurokoError } from "../platform/errors"
 import { canonicalPath, type Files } from "../platform/files"
 import type { Logger } from "../platform/logger"
 import type { Random } from "../platform/random"
@@ -22,7 +25,7 @@ export interface DevDependencies {
   clock: Clock
   random: Random
   logger: Logger
-  /** Says which embedding model is in use, so that the chunks a load cuts are queued for their vectors. */
+  /** Says which embedding model is in use, so that the chunks a load cuts are queued for their vectors, and embeds a timed question. */
   models: ModelRunner
   /** Opens the folder a client names, as the platform's `files` does. */
   files(root: string): Files
@@ -35,7 +38,15 @@ const SOURCE = "fixture"
 const END_OF_TIME = "9999-12-31T23:59:59.999Z"
 
 /** The development methods, which a core serves only when it was started to. */
-export function devHandlers({ db, clock, random, logger, models, files, wake }: DevDependencies): Pick<ServiceHandlers, "dev.seed"> {
+export function devHandlers({
+  db,
+  clock,
+  random,
+  logger,
+  models,
+  files,
+  wake
+}: DevDependencies): Pick<ServiceHandlers, "dev.seed" | "dev.embedQuestion"> {
   const seams = { db, clock, random, logger }
   return {
     async "dev.seed"(params, { publish, signal }) {
@@ -57,8 +68,35 @@ export function devHandlers({ db, clock, random, logger, models, files, wake }: 
       const { rejected, heldBack } = await settleLeftOut(seams, connector, account.id, streams, signal)
       await forgetGoneStreams(seams, account.id, streams)
       return { accountId: account.id, streams: streams.length, events, chunks, rejected, heldBack }
-    }
+    },
+    "dev.embedQuestion": ({ text }) => timedEmbedding({ clock, models }, text)
   }
+}
+
+/**
+ * Embeds a question in one try, so that its time is one request's and never a failed one's and a wait's besides. A provider's
+ * failure is refused with the code an answer that failed so is given, in the provider error's words, which name no text.
+ */
+async function timedEmbedding(
+  { clock, models }: { clock: Clock; models: ModelRunner },
+  text: string
+): Promise<MethodResult<"dev.embedQuestion">> {
+  // Read in the same turn as the call, so that the model named is the one the question is sent to.
+  const embedding = models.embedding()
+  if (embedding === null) throw new RpcError("not_configured", NO_EMBEDDING_MODEL)
+  const started = clock.monotonic()
+  let vectors: Float32Array[]
+  try {
+    vectors = await models.embed([text], "query", { once: true })
+  } catch (err) {
+    if (err instanceof ProviderError) throw new RpcError(failureCodeOf(err), err.message)
+    throw err
+  }
+  const ms = clock.monotonic() - started
+  const [vector] = vectors
+  // One text has one vector, as the provider's adapter makes sure: only the type cannot say so.
+  if (vector === undefined) throw new KurokoError("the embedding model gave the question no vector")
+  return { model: embedding.model, dimensions: vector.length, ms }
 }
 
 /**

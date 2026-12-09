@@ -2,7 +2,7 @@
 
 Kuroko reads the issues and pull requests of one GitHub owner's repositories with a fine-grained personal access token that you make at GitHub and hand to Kuroko. It reads, and never writes.
 
-**What was run.** The connector is written from GitHub's REST reference and is tested against responses written from it. It has **not yet been run against a real repository.** Nothing in the app connects GitHub yet either: the Sources section of Settings only lists, and no core may reach GitHub's address, so today nothing is read. This page says what connecting takes, and what Kuroko does once that is built.
+**What was run.** The connector is written from GitHub's REST reference and is tested against responses written from it. It has **not yet been run against a real repository.**
 
 ## Make a token at GitHub
 
@@ -32,8 +32,13 @@ What can stand in the way:
 
 ## Give the token to Kuroko
 
-- **In the app:** Settings, Sources, once connecting is built there. You then choose which of the repositories the token reaches are read.
-- **Until then** only the command line makes a GitHub account, and for development alone: `sources connect github` takes the token from the variable `KUROKO_SOURCE_GITHUB_TOKEN` ([command-line.md](../command-line.md)). The token is saved nowhere, its check cannot be made, and nothing is read.
+1. In Kuroko, open Settings and choose **Sources**.
+2. Under **Add a source**, choose **GitHub**, give the account a name if you like, paste the token and press **Add**.
+3. Kuroko asks GitHub about the token. Once the account's row says who the token acts as, it lists the repositories the token reaches: tick those Kuroko is to read, choose under **How far back** whether to read the last twelve months or everything, and press **Start reading**.
+
+Kuroko keeps the token on this Mac, sealed in its vault ([using-kuroko.md](../using-kuroko.md#getting-started)). **Remove…** in the account's row removes the account and everything read through it.
+
+For development, the command line connects an account too: `sources connect github` hands the token from the variable `KUROKO_SOURCE_GITHUB_TOKEN` to the core that serves the data folder, which holds it until it stops and saves it nowhere ([command-line.md](../command-line.md)).
 
 ## What Kuroko reads
 
@@ -69,9 +74,10 @@ Kuroko erases what GitHub says is deleted, and GitHub says so of an issue alone.
 - **The comments on a deleted issue leave search with it, and are not erased.** Their text stays in the database until you remove the account.
 - **A comment deleted at GitHub is hidden here within a day, and is not erased.** GitHub answers for a deleted comment as for one the token cannot see, so Kuroko cannot tell the two apart. Its text stays in the database until you remove the account.
 - **What a transferred issue leaves behind is hidden, not erased:** the issue, and each comment on it.
+- **What the daily listing finds can take longer.** The listing goes on later while GitHub cannot be asked, and is made again a day later when it fails. Where it finds more than 20 items and more than a fifth of one of a repository's three lists missing at once, Kuroko changes nothing and the account's row asks you ([using-kuroko.md](../using-kuroko.md#settings)).
 - **A repository that is deleted at GitHub, or that your token no longer reaches, is neither erased nor hidden.** GitHub answers for the two alike, and Kuroko removes nothing on an answer that can mean either. Its reads stop with an error, and with them the daily listing that would notice a deletion inside it. What was read of it stays in search and answers until you remove the account.
 - **What GitHub changes without moving the time of an item's last change stays here as it was read.** Kuroko takes an item for changed only when that time moves, so until it does, reading the item again replaces nothing. If GitHub leaves it standing when a review is edited or dismissed, or when someone leaves GitHub or changes their login, which has not been seen either way, the review as it was read and the earlier login stay in search and answers until the item next changes, or you remove the account. Kuroko's own record of a person, a login, goes only with the account.
-- **Removing the account erases everything read through it,** the people included (`sources remove`, [command-line.md](../command-line.md)).
+- **Removing the account erases everything read through it,** the people included: **Remove…** in its row, or `sources remove` ([command-line.md](../command-line.md)).
 
 ---
 

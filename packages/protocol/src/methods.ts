@@ -583,6 +583,15 @@ export const METHODS = {
     }),
     window: false,
     dev: true
+  },
+  // Embeds a question with the embedding model in use as a search by meaning does, but in one try and free of the search's
+  // time limits, and answers how long the provider took by the core's clock: for timing a model on a key.
+  "dev.embedQuestion": {
+    params: z.strictObject({ text: z.string().min(1).max(1_000) }),
+    // The length of the vector the provider gave, and the time unrounded.
+    result: z.strictObject({ model: z.string(), dimensions: COUNT_SCHEMA, ms: z.number().nonnegative() }),
+    window: false,
+    dev: true
   }
 } as const satisfies Record<string, MethodDefinition>
 

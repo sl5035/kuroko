@@ -255,6 +255,18 @@ describe("ScriptedLlm, embedding", () => {
     expect(llm.embedRequests).toHaveLength(2)
   })
 
+  test("answers one call with vectors of the length scripted for it in place of the one asked for, and the next as asked", async () => {
+    const { llm } = setup()
+    const texts = ["The rollout starts on Monday.", "Theo owns billing."]
+    llm.embedReply([{ dimensions: 8 }])
+
+    const embedded = await llm.embed({ ...EMBED, texts })
+
+    expect(embedded).toEqual({ vectors: texts.map((text) => hashEmbedding(text, 8)), inputTokens: 8 })
+    expect((await llm.embed(EMBED)).vectors.map((vector) => vector.length)).toEqual([16])
+    expect(llm.embedRequests.map(({ dimensions }) => dimensions)).toEqual([16, 16])
+  })
+
   test("holds a call at a pause until the test has moved the clock past it", async () => {
     const { clock, llm } = setup()
     llm.embedReply([{ pauseMs: 400 }])

@@ -80,18 +80,21 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   "meetings.list": () => ({ limit: 5, before: "2027-01-01T00:00:00.000Z" }),
   "meetings.get": ({ meetingId }) => ({ meetingId }),
   "meetings.delete": ({ meetingId }) => ({ meetingId }),
-  "dev.seed": () => ({ path: SMALL_WORKSPACE })
+  "dev.seed": () => ({ path: SMALL_WORKSPACE }),
+  "dev.embedQuestion": () => ({ text: "How many quolls were counted?" })
 }
 
 const STARTED: [method: MethodName, params: unknown] = ["session.start", { source: "transcript" }]
 
-// What has to have happened on a connection before a valid call of these can be answered: a session of its own to act on.
+// What has to have happened on a connection before a valid call of these can be answered: a session of its own to act on,
+// or a key for the model that embeds.
 const FIRST: Partial<Record<MethodName, [method: MethodName, params: unknown][]>> = {
   "session.pause": [STARTED],
   "session.resume": [STARTED, ["session.pause", {}]],
   "session.finish": [STARTED],
   "session.discard": [STARTED],
-  "session.transcriptEvent": [STARTED]
+  "session.transcriptEvent": [STARTED],
+  "dev.embedQuestion": [["secrets.set", { name: "openai.apiKey", value: "made-up-key-for-the-contract" }]]
 }
 
 // No method takes any of these.
@@ -223,7 +226,7 @@ describe("answer.ask, called on a core over its socket in each shape it takes", 
 
 describe("the protocol's development methods", () => {
   test("are only the ones this file expects, so a new one cannot slip past it unseen", () => {
-    expect(DEV_METHODS).toEqual(["dev.seed"])
+    expect(DEV_METHODS).toEqual(["dev.seed", "dev.embedQuestion"])
   })
 })
 

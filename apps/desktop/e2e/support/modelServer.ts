@@ -51,6 +51,11 @@ const SCRIPTS: ReadonlyArray<{ asks: RegExp; line: string; holds: readonly strin
     asks: /\bwho owns\b.*\bbilling migration\b/i,
     line: "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor)",
     holds: ["Theo Brandt", "Maya Okafor", "2026-10-10"]
+  },
+  {
+    asks: /\bwho\b.*\bcard form\b/i,
+    line: "Bram Osei has the card form retry (since 2026-10-06; was Ada Lindqvist)",
+    holds: ["Retry the card form once", "Bram Osei", "Ada Lindqvist", "2026-10-06"]
   }
 ]
 // How the answer engine writes its one message: the excerpts inside a wrapper, each under a numbered label line, then the question.

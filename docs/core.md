@@ -6,7 +6,7 @@ How the core (`packages/core`) and the protocol (`packages/protocol`) work today
 
 - **A data folder has one owner.** A core takes the folder's lock (`run/core.lock`) before it opens anything, and a second start fails with `HomeInUseError`. The socket accepting a connection is the signal that the core is ready.
 - **An event reaches only the connections subscribed to it at that moment** (`server/rpc.ts`). Nothing is kept for a client that is away, so after a reconnect a client subscribes and reads the state again.
-- **Development methods** (`dev: true`, today only `dev.seed`) are off unless a core is started with them. Any other core answers one exactly as a method that does not exist, and no window may call one.
+- **Development methods** (`dev: true`) are off unless a core is started with them. Any other core answers one exactly as a method that does not exist, and no window may call one. There are two. `dev.seed` loads a workspace folder. `dev.embedQuestion` embeds one question with the embedding model in use, as a search by meaning does, but in one try and free of the search's time limits: nothing cuts it at 900 ms, though the runner still ends a request at 20,000 ms. It answers the model, the vector's length and how long the call took by the core's clock. A core with no embedding model refuses it as `not_configured`, and a provider's failure is refused with the code an answer that failed so is given (`not_configured`, `rate_limited` or `provider_error`) and the provider error's words. `pnpm eval time-embeddings` times a model with it ([command-line.md](command-line.md)).
 
 ## The store and the event log
 
@@ -93,7 +93,7 @@ How the core (`packages/core`) and the protocol (`packages/protocol`) work today
 - **Code asks for a model role** (`answer.fast`, `answer.deep`, `classify`, `extract`, `embed`), never a model name.
 - A model given a role at the effort `none` needs a line in `THINKING_OFF` (`models/anthropic.ts`) or `TAKES_NONE` (`models/openai.ts`). Without one it is sent `low`, or left to think, and nothing warns of it.
 - `models/config.ts` picks what serves a role: what `models.roles` names, or else the catalog's choice for the first provider that has a key, OpenAI before Anthropic. A role whose provider has no key fails as `not_configured`. **Nothing falls back to another provider.**
-- Every call goes through the `ModelRunner` (`models/run.ts`). It holds a call to its time limits, tries it again once when nothing of it was handed on, keeps a breaker for each role, and meters every try into `model_call` with no content.
+- Every call goes through the `ModelRunner` (`models/run.ts`). It holds a call to its time limits, tries it again once when nothing of it was handed on, keeps a breaker for each role, and meters every try into `model_call` with no content. An embedding asked for with `once`, as `dev.embedQuestion` asks for its question, is not tried again.
 - A role's breaker opens with the third try in a row that failed or was too slow. For a minute the role's calls go to its backup with the same provider, which only `answer.fast` has. A role without one fails fast with no request sent (`breaker_open`).
 - Run by hand against the real services: the OpenAI adapter (answers and embeddings) and the Deepgram client. The hand run of the OpenAI adapter was on version 7.34.0 of the SDK, before the move to 7.71.0. Not run, and written from the providers' documentation: the Anthropic adapter and the AssemblyAI client. No automated test uses a real key.
 

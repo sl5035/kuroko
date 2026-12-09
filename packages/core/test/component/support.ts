@@ -38,6 +38,20 @@ export function ownConnection({ core, platform }: TestCore): Db {
   return db
 }
 
+/**
+ * How many vectors each index of a core holds in its two tables of the vector extension, which `health` does not read: it counts
+ * the core's note of which chunk has a vector.
+ */
+export function vectorsHeld({ core, platform }: TestCore): number[] {
+  const db = openDatabase({ file: core.paths.dbFile, logger: platform.logger })
+  try {
+    const tables = db.all<{ name: string }>("SELECT name FROM vector_index ORDER BY name").flatMap(({ name }) => [name, `${name}_full`])
+    return tables.map((table) => db.get<{ vectors: number }>(`SELECT count(*) AS vectors FROM ${table}`)?.vectors ?? -1)
+  } finally {
+    db.close()
+  }
+}
+
 /** Stops a core and leaves its folder where it is, for the next core to start on. */
 export async function stopped({ core, client }: TestCore): Promise<void> {
   await core.stop()

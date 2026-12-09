@@ -2,7 +2,7 @@ import { useId } from "react"
 import { t } from "@shared/i18n"
 import { useCoreCall, useCoreStatus } from "@/lib/core"
 import { useEvent, useRefreshWhileVisible } from "@/lib/hooks"
-import { failuresInWords, holdingsInWords, NO_SOURCE_IN_WORDS, offeredSources, sourceStateInWords, type Source } from "@/lib/sources"
+import { failuresInWords, holdingsInWords, offeredSources, sourceStateInWords, type Source } from "@/lib/sources"
 import { unreadOf } from "@/lib/unread"
 import { cn } from "@/lib/utils"
 import { SourceAccount, SourceStreams } from "./SettingsSourceAccount"
@@ -38,7 +38,7 @@ export function SettingsSources() {
         )}
       </p>
       <SettingsUnread unread={unread} retry={list.reload} />
-      {list.data && <Sources sources={list.data.accounts} adding={offered.length > 0} onChanged={list.changed} />}
+      {list.data && <Sources sources={list.data.accounts} onChanged={list.changed} />}
       {/* Drawn also while the list is not: the form holds what is typed into it, and the shell answers for a core that is away. */}
       {offered.length > 0 && <AddSource offered={offered} onAdded={list.changed} />}
     </div>
@@ -47,19 +47,13 @@ export function SettingsSources() {
 
 interface SourcesProps {
   sources: Source[]
-  /** Whether the form that adds a source stands under the list. */
-  adding: boolean
   onChanged: () => void
 }
 
 /** Each source the core lists, in the core's order, or how one is connected while there is none. */
-function Sources({ sources, adding, onChanged }: SourcesProps) {
+function Sources({ sources, onChanged }: SourcesProps) {
   if (sources.length === 0) {
-    return (
-      <p className="selectable max-w-prose text-body text-fg-3">
-        {adding ? t("No source is connected yet. Add one below.") : NO_SOURCE_IN_WORDS}
-      </p>
-    )
+    return <p className="selectable max-w-prose text-body text-fg-3">{t("No source is connected yet. Add one below.")}</p>
   }
   const now = new Date()
   return (

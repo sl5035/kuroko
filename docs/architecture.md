@@ -20,7 +20,7 @@ Kuroko is a meeting copilot that runs on one Mac for one person. It listens to a
  Shell       the Electron main process
     ▲▼         one protocol: JSON-RPC and audio frames on a private Unix socket
  Core        its own Node process   ◄── the same socket: kuroko command line, tests
-    ▼          HTTPS and WebSocket to the model and speech APIs, with the user's keys
+    ▼          HTTPS and WebSocket to the model, speech and source APIs, with the user's keys
 ```
 
 | Part | Runs as | Owns | Never does |
@@ -46,7 +46,7 @@ The core is a process of its own for four reasons:
 - **Errors are typed:** a stable code such as `not_configured`, and a message for a developer that never reaches a window.
 - **Events** reach only the connections that subscribed to them. Nothing is kept for a client that is away.
 - **Each method and event says whether a window may use it.** The shell forwards only those, after checking the parameters against the same schemas.
-- **Development methods,** such as loading the sample workspace, are served only by a core started with them switched on, never by a packaged app's core.
+- **Development methods,** such as loading the sample workspace or timing a question's embedding, are served only by a core started with them switched on, never by a packaged app's core.
 
 ## The core
 
@@ -55,6 +55,8 @@ The core is a process of its own for four reasons:
 The core reaches time, randomness, the network, its keys, its log and files outside the store only through `packages/core/src/platform`. Tests replace these seams and mock nothing else.
 
 - **Only `platform/` may read the clock, draw a random number, set a timer, call `fetch` or open a socket,** and only `main.ts` may build all the real seams. The lint enforces both rules.
+- **Outside `platform/` the core imports seven of Node's built-in modules and no other:** `crypto` without its random functions, `fs`, `os`, `path`, `sqlite`, `url` and `util`, which leave time, randomness, the network and other processes alone. Every other built-in is `platform/`'s, since a list of the dangerous ones would miss the next one Node adds.
+- **Besides `main.ts`, four files may each build one real seam,** whose builders the lint knows by name (`REAL_SEAMS` and `FOLDER_AND_SOCKET` in `eslint.config.js`): `client/index.ts` the connection to a core's socket; the evaluation's command line (`packages/evals/src/cli.ts`) the real clock, which a benchmark times its work on; the recorder's `testing/recorder/live.ts` the real HTTP seam, since a recording asks the source itself; and `testing/recorder/session.ts` what `live.ts` makes of it, to open a session with a source on an allow-list of its own. The evaluation's command line may also start the recorder's command, for `record` and `probe`.
 - **All outbound traffic passes the HTTP or WebSocket seam,** which refuses any host that is not on the allow-list and never follows a redirect.
 
 ### Store
@@ -66,7 +68,7 @@ One SQLite file holds everything Kuroko knows. The engine is the SQLite built in
 
 ### The knowledge path
 
-- **A connector turns a source's API into events and a cursor,** and never touches the store. Three exist today: the fixture connector, which reads a folder of made-up events such as the sample workspace in `fixtures/workspaces/small`; the Linear connector, which reads a workspace's people and each chosen team's issues, comments and projects in slices of time; and GitHub's, which reads a repository's issues, pull requests and comments by polling. Nothing in the app connects Linear or GitHub yet.
+- **A connector turns a source's API into events and a cursor,** and never touches the store. Three exist today: the fixture connector, which reads a folder of made-up events such as the sample workspace in `fixtures/workspaces/small`; the Linear connector, which reads a workspace's people and each chosen team's issues, comments and projects in slices of time; and GitHub's, which reads a repository's issues, pull requests and comments by polling. Settings, Sources connects an account of Linear or GitHub, and the fixture connector is for development.
 - **Ingest stores a batch's events, its cursor and each object's newest version in one transaction.** An event's identity is a hash of its account, source, kind, object and version, so storing it twice changes nothing.
 - **The log is append-only.** The database itself refuses any change to a stored event except erasing its content.
 - **Deletion is real.** When a source says that it deleted an object, the content of every version of it is erased, with its chunks, index entries and vectors, and the text of every stored answer whose model was sent an excerpt of it. GitHub says so of an issue alone: [setup/github.md](setup/github.md) says what is hidden there instead, and what stays. All of that goes as the deletion is stored, in one transaction, and so does every chunk that holds the object's words in its title, as every chunk of a thread it opened does and a comment made on it, with the text of every stored answer whose model was sent such a chunk. The comments on a deleted issue, pull request or document go out of sight in that transaction too, and keep their text in the log. From then on no search finds the object, and no request begun after that carries anything of it to a model. What else those chunks held, but such a comment, is found again once their units are cut, which is due at once. An object that goes out of sight leaves the search the same way, and keeps its content in the log.
@@ -140,7 +142,7 @@ The fast path is a fixed plan with no tools.
 | The speech-to-text provider you chose | The audio of each channel in use | While a session is live |
 | The answer model's provider | The instructions, your background notes, today's date, numbered excerpts, the question; in a meeting, its last two minutes of lines, 30 at most; a screenshot only when you ask about your screen | Each answer |
 | The embedding provider | The title and text of each chunk, and again when they change or the embedding model does: no chunk of an object its source has deleted or put out of sight exists to be sent by a request begun after that is stored; the query of each search by meaning | At indexing; each search by meaning, an answer's included |
-| Linear (`api.linear.app`) | Your API key and read-only queries, which name the teams you chose, the times read from and to, and the ids of items read again | Once a Linear account is connected and read: each stream every 2 minutes or less often, and a listing a day ([setup/linear.md](setup/linear.md)) |
+| Linear (`api.linear.app`) | Your API key and read-only queries, which name the teams you chose, the times read from and to, and the ids of items read again | Once a Linear account is connected and read: each stream every 2 minutes or less often, a listing a day, and a check of the key once a day and whenever one is asked for or the key is replaced ([setup/linear.md](setup/linear.md)) |
 | GitHub (`api.github.com`) | Your token and read-only requests, which name the repositories you chose by their ids, the times read from, and the ids of the items whose history is read or that are read again. Each request says that it comes from Kuroko (`user-agent: kuroko`) and names the version of GitHub's API. A check of the token also asks who it acts as and which repositories it reads, and tries whether it may read issues and pull requests on one repository: the first you chose, or the first GitHub lists while you have chosen none | Once a GitHub account is connected and read: each list every 2 minutes or less often, a listing a day, and a check of the token once a day and whenever one is asked for or the token is replaced ([setup/github.md](setup/github.md)) |
 | Your browser | The address of a source | When you click a citation |
 
@@ -149,6 +151,8 @@ An item of a connected source is a chunk like any other: its title and text go t
 ## Testing
 
 Every layer has an input that can be replayed exactly, so a regression can be caught without a person at a microphone.
+
+The test doubles come from `@kuroko/core/testing`: `createTestPlatform()` builds a platform of a `FakeClock`, a `MemoryLogger`, a `RecordedHttp` and `ScriptedSockets`, and `startTestCore()` starts a whole core on one, with a `ScriptedLlm` for each model provider, a `ScriptedStt` where the test hands one in, and a `ScriptedSource` where it hands in that source's entry.
 
 | Layer | What runs |
 |---|---|
@@ -165,7 +169,7 @@ Every layer has an input that can be replayed exactly, so a regression can be ca
 
 | Part | What it will add | Until then |
 |---|---|---|
-| **Real sources** | Connectors for Slack, Google, Notion and local folders | Kept meetings are the only way in through the app; the command line's `seed` loads made-up events. The core can connect an account, check its credential, take what it is to read and read it in the background, and Settings shows such an account with its controls. Settings adds one once this build has a source to offer, and until then one is connected from the command line, for development. Linear's connector and GitHub's exist |
+| **Real sources** | Connectors for Slack, Google, Notion and local folders | Kept meetings, and Linear and GitHub, which Settings connects; for development, the command line's `seed` loads made-up events |
 | **The fact timeline** | Dated facts drawn from events, such as who owns a task now and who did before | An answer rests on retrieved excerpts; the re-check is per object, not per fact |
 | **A check of meaning** | A model that checks whether each line says what its excerpt says | Code compares citations, numbers and names; every line is shown as unconfirmed |
 | **The slow path** | Search in several steps, for questions one retrieval cannot answer | The model can say it needs a deeper search, and the answer ends as not recorded |
@@ -177,7 +181,7 @@ Every layer has an input that can be replayed exactly, so a regression can be ca
 
 ## Known limits
 
-- **Only part of Kuroko has been run against the real services.** By hand on 2026-12-05 and 2026-12-06, with the installed app and the owner's keys, these worked: the OpenAI adapter (answers and embeddings), the Deepgram speech-to-text client, the real Keychain sealing the key vault across restarts, system audio capture, the question about the screen, and deleting meetings. The Anthropic adapter and the AssemblyAI client are written from documentation and have not been run against their providers. No automated test uses a real key. Not yet tried: echo with loudspeakers, a real call with another person, a meeting that is not kept.
+- **Only part of Kuroko has been run against the real services.** By hand on 2026-12-05 and 2026-12-06, with the installed app and the owner's keys, these worked: the OpenAI adapter (answers and embeddings), the Deepgram speech-to-text client, the real Keychain sealing the key vault across restarts, system audio capture, the question about the screen, and deleting meetings. The Anthropic adapter and the AssemblyAI client are written from documentation and have not been run against their providers, and Linear's connector and GitHub's have read no real workspace or repository. No automated test uses a real key. Not yet tried: echo with loudspeakers, a real call with another person, a meeting that is not kept.
 - **An embedding request is slow after a pause.** In that run it took 195 to 330 ms when another request had been made within about 15 seconds, 570 to 870 ms after 25 seconds or more without one, and from 400 ms to over 900 ms as the first request after a start. A new connection costs under 0.1 s, so the connection is not the cause.
 - **Mixed search is over its goal on a large store.** The goal is a 95th percentile of 50 ms. With 300,000 chunks mixed search is at 63 ms, and at 67 ms when limited to one source. The benchmark is run by hand, so no check guards these times, and it times a search whose question is already embedded.
 - **Search by meaning is unmeasured on real embeddings.** Its sign-bit first pass was checked with a stand-in embedder only. The retrieval scores come from 34 chunks whose vectors are made from word hashes, where keyword search alone finds more of the evidence than the two together (recall at five 0.84 against 0.82).

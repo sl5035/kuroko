@@ -46,7 +46,10 @@ export interface SeenRequest {
   signal: AbortSignal | null
 }
 
-/** Thrown for a request no unused recording answers; it names the method and the host, never the path. */
+/** Answers a request that no unused recording answers, as a stand-in server on this Mac would; undefined leaves it unanswered. */
+export type StandIn = (request: SeenRequest) => RecordedResponse | undefined
+
+/** Thrown for a request that no unused recording answers, nor the stand-in; it names the method and the host, never the path. */
 export class UnrecordedRequestError extends KurokoError {}
 
 /**
@@ -60,9 +63,13 @@ export class RecordedHttp implements Http {
   private readonly allowList: AllowList
   private readonly clock: Clock
   private readonly logger: Logger
+  private readonly standIn: StandIn | undefined
 
   /** The clock places a `retry-after` delay in time, as the real seam does, and is what a late response waits on. */
-  constructor(exchanges: Array<RecordedExchange | UnreachableExchange>, seams: { allowList: AllowList; clock: Clock; logger: Logger }) {
+  constructor(
+    exchanges: Array<RecordedExchange | UnreachableExchange>,
+    seams: { allowList: AllowList; clock: Clock; logger: Logger; standIn?: StandIn }
+  ) {
     this.unused = exchanges.map((exchange) => ({
       request: { ...exchange.request, method: exchange.request.method.toUpperCase(), url: new URL(exchange.request.url).href },
       response: exchange.response
@@ -74,6 +81,7 @@ export class RecordedHttp implements Http {
     this.allowList = seams.allowList
     this.clock = seams.clock
     this.logger = seams.logger
+    this.standIn = seams.standIn
   }
 
   // A property, not a method, so it still works when handed to a library as a bare function.
@@ -91,9 +99,10 @@ export class RecordedHttp implements Http {
       return recorded.method === asked.method && recorded.url === asked.url && (recorded.body === undefined || recorded.body === asked.body)
     })
     const [exchange] = index === -1 ? [] : this.unused.splice(index, 1)
-    if (exchange === undefined) throw new UnrecordedRequestError(`no unused recording answers ${asked.method} ${host}`)
-    if (exchange.response === "unreachable") throw new TypeError("fetch failed")
-    const { status, headers, body, afterMs, bodyAfterMs } = exchange.response
+    const played = exchange?.response ?? this.standIn?.(asked)
+    if (played === undefined) throw new UnrecordedRequestError(`no unused recording answers ${asked.method} ${host}`)
+    if (played === "unreachable") throw new TypeError("fetch failed")
+    const { status, headers, body, afterMs, bodyAfterMs } = played
     // The signal the caller named, itself: the request's own follows it only while the request is held, and nothing holds it
     // through a wait. Where the caller named none, the request's own is one that nothing aborts.
     const signal = asked.signal ?? request.signal
