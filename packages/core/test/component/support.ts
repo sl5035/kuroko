@@ -111,6 +111,24 @@ export function jobs(db: Db): { kind: string; key: string; status: string; attem
   return db.all("SELECT kind, key, status, attempts, run_at AS runAt FROM job ORDER BY kind, key, rowid")
 }
 
+/** The highest number the meter gave a model call so far: the rows written after it have higher ones. */
+export function lastCallRow(db: Db): number {
+  return db.get<{ rowid: number }>("SELECT coalesce(max(rowid), 0) AS rowid FROM model_call")?.rowid ?? 0
+}
+
+/** The model calls the meter kept after the one numbered `rowid`, with who each was for and what it was made for. */
+export function callsAfter(db: Db, rowid: number): { role: string; budget: string; purposeRef: string | null }[] {
+  return db.all("SELECT role, budget, purpose_ref AS purposeRef FROM model_call WHERE rowid > ? ORDER BY rowid", rowid)
+}
+
+/** The role and the class of each call of these that was made for this purpose, sorted: calls can end in any order. */
+export function callsFor(calls: ReturnType<typeof callsAfter>, purposeRef: string | null): string[] {
+  return calls
+    .filter((call) => call.purposeRef === purposeRef)
+    .map(({ role, budget }) => `${role} ${budget}`)
+    .sort()
+}
+
 /** A job of an account as the queue holds it while it waits, due so long after the test's start. */
 export function waiting(kind: "check" | "sync" | "refetch" | "sweep", key: string, dueAfterMs: number) {
   return { kind, key, status: "pending", attempts: 0, runAt: sinceStart(dueAfterMs) }

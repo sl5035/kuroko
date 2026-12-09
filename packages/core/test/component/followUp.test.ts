@@ -14,6 +14,7 @@ import { confirming, type ReplyStep, type TestCore } from "../../src/testing/ind
 import { message, removal } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
 import { clockAfter, eventLoopTurn, ownTestCore, recordTitled, SMALL_WORKSPACE } from "../server/support"
+import { callsAfter, callsFor, lastCallRow } from "./support"
 
 type AnswerEventName = (typeof ANSWER_EVENTS)[number]
 type Heard = { [E in AnswerEventName]: { name: E; params: EventParams<E> } }[AnswerEventName]
@@ -209,24 +210,6 @@ function deepCalls(db: Db, answerId: string): unknown[] {
 /** Every model call the meter keeps, in the order they ended. */
 function everyCall(db: Db): unknown[] {
   return db.all("SELECT * FROM model_call ORDER BY rowid")
-}
-
-/** The highest number the meter gave a model call so far: the rows written after it have higher ones. */
-function lastCallRow(db: Db): number {
-  return db.get<{ rowid: number }>("SELECT coalesce(max(rowid), 0) AS rowid FROM model_call")?.rowid ?? 0
-}
-
-/** The model calls the meter kept after the one numbered `rowid`, with who each was for and what it was made for. */
-function callsAfter(db: Db, rowid: number): { role: string; budget: string; purposeRef: string | null }[] {
-  return db.all("SELECT role, budget, purpose_ref AS purposeRef FROM model_call WHERE rowid > ? ORDER BY rowid", rowid)
-}
-
-/** The role and the class of each call of these that was made for this purpose, sorted: calls can end in any order. */
-function callsFor(calls: ReturnType<typeof callsAfter>, purposeRef: string | null): string[] {
-  return calls
-    .filter((call) => call.purposeRef === purposeRef)
-    .map(({ role, budget }) => `${role} ${budget}`)
-    .sort()
 }
 
 /** The fields of the answer's timing line. */

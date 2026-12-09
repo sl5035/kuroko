@@ -5,6 +5,7 @@ import { memorySecrets } from "../../src/platform/secrets"
 import { meetingCandidates, meetingChips, openDatabase, type ChipRecord, type Db } from "../../src/store/index"
 import { confirming, isLineCheck, type EmbedStep, type ReplyStep, type TestCore } from "../../src/testing/index"
 import { clockAfter, ownTestCore, SMALL_WORKSPACE } from "../server/support"
+import { callsAfter, callsFor, lastCallRow } from "./support"
 
 const KEY = "made-up-openai-key-0123456789"
 const CHUNKS = 34
@@ -179,24 +180,6 @@ function offered(chips: ChipsCore): string {
   const { chip } = SUGGESTION_STATE_SCHEMA.parse(chipsHeard(chips).at(-1)?.params)
   if (chip === null) throw new Error("no chip is showing")
   return chip.answerId
-}
-
-/** The highest number the meter gave a model call so far: the rows written after it have higher ones. */
-function lastCallRow({ db }: ChipsCore): number {
-  return db.get<{ rowid: number }>("SELECT coalesce(max(rowid), 0) AS rowid FROM model_call")?.rowid ?? 0
-}
-
-/** The model calls the meter kept after the one numbered `rowid`, with who each was for and what it was made for. */
-function callsAfter({ db }: ChipsCore, rowid: number): { role: string; budget: string; purposeRef: string | null }[] {
-  return db.all("SELECT role, budget, purpose_ref AS purposeRef FROM model_call WHERE rowid > ? ORDER BY rowid", rowid)
-}
-
-/** The role and the class of each call of these that was made for this purpose, sorted: calls can end in any order. */
-function callsFor(calls: ReturnType<typeof callsAfter>, purposeRef: string | null): string[] {
-  return calls
-    .filter((call) => call.purposeRef === purposeRef)
-    .map(({ role, budget }) => `${role} ${budget}`)
-    .sort()
 }
 
 /** How many embeddings of a question the stand-in was sent: a chunk is embedded as a document. */
@@ -488,10 +471,10 @@ describe("the cap on what Kuroko spends by itself, with chips on", () => {
     const { meetingId } = await theyAsk(chips)
     await until(chips, () => meetingCandidates(db, meetingId).length > 0)
     const held = { records: meetingCandidates(db, meetingId), requests: providers.openai.requests.length, answers: answersStored(chips) }
-    const before = { rowid: lastCallRow(chips), queries: queriesEmbedded(chips) }
+    const before = { rowid: lastCallRow(db), queries: queriesEmbedded(chips) }
     const pressed = await client.call("answer.ask", { meetingId })
     await until(chips, () => toldOf(chips, pressed.answerId).includes("answer.done"))
-    const since = callsAfter(chips, before.rowid)
+    const since = callsAfter(db, before.rowid)
 
     expect(atTheCap).toMatchObject({ unpromptedUsd: 5, paused: "over_cap" })
     expect(held).toEqual({
@@ -503,9 +486,7 @@ describe("the cap on what Kuroko spends by itself, with chips on", () => {
     })
     expect(answersStored(chips)).toEqual([{ id: pressed.answerId, state: "cited", trigger: "manual", shownAt: expect.any(String) }])
     expect(answerRequests(chips)).toHaveLength(1)
-    // A line's check can end before the answer's stream does: what the answer called is compared whatever the order.
-    const forTheAnswer = since.filter(({ purposeRef }) => purposeRef === pressed.answerId).map(({ role, budget }) => `${role} ${budget}`)
-    expect(forTheAnswer.sort()).toEqual(["answer.fast asked", "classify asked"])
+    expect(callsFor(since, pressed.answerId)).toEqual(["answer.fast asked", "classify asked"])
     expect(since.filter(({ role }) => role === "embed")).toEqual([{ role: "embed", budget: "asked", purposeRef: null }])
     expect(queriesEmbedded(chips) - before.queries).toBe(1)
     expect(chipsHeard(chips).filter(({ params }) => SUGGESTION_STATE_SCHEMA.parse(params).chip !== null)).toEqual([])
@@ -514,7 +495,7 @@ describe("the cap on what Kuroko spends by itself, with chips on", () => {
   test("settles the other side's question capped once the classifier's own call brings what Kuroko spent by itself to five dollars, preparing nothing, while Answer for that line still asks", async () => {
     // $4.98 spent: the verdict's 250,000 input tokens, at the classify model's ten cents a million, take it past five dollars.
     const chips = await chipsCore({ firstEmbedding: { inputTokens: 249_000_000 } })
-    const { client, providers } = chips
+    const { client, db, providers } = chips
     replying(chips, kickOffReply, [ASK_OWNER, { end: { inputTokens: 250_000 } }])
     providers.openai.checkReplyAlways(confirming)
     await allEmbedded(chips)
@@ -525,10 +506,10 @@ describe("the cap on what Kuroko spends by itself, with chips on", () => {
     const held = { chip: chipRecord(chips, meetingId), verdicts: verdictRequests(chips), answers: answerRequests(chips).length }
     const stored = answersStored(chips)
     const atTheCap = await client.call("usage.budget", {})
-    const before = { rowid: lastCallRow(chips), queries: queriesEmbedded(chips) }
+    const before = { rowid: lastCallRow(db), queries: queriesEmbedded(chips) }
     const pressed = await client.call("answer.ask", { meetingId })
     await until(chips, () => toldOf(chips, pressed.answerId).includes("answer.done"))
-    const since = callsAfter(chips, before.rowid)
+    const since = callsAfter(db, before.rowid)
 
     expect(underTheCap).toMatchObject({ unpromptedUsd: 4.98, paused: null })
     expect(held).toEqual({ chip: { answerId: null, chip: "capped", chipMs: null }, verdicts: 1, answers: 0 })
@@ -536,8 +517,7 @@ describe("the cap on what Kuroko spends by itself, with chips on", () => {
     expect(atTheCap).toMatchObject({ paused: "over_cap" })
     expect(answersStored(chips)).toEqual([{ id: pressed.answerId, state: "cited", trigger: "manual", shownAt: expect.any(String) }])
     expect(answerRequests(chips)).toHaveLength(1)
-    const forTheAnswer = since.filter(({ purposeRef }) => purposeRef === pressed.answerId).map(({ role, budget }) => `${role} ${budget}`)
-    expect(forTheAnswer.sort()).toEqual(["answer.fast asked", "classify asked"])
+    expect(callsFor(since, pressed.answerId)).toEqual(["answer.fast asked", "classify asked"])
     expect(since.filter(({ role }) => role === "embed")).toEqual([{ role: "embed", budget: "asked", purposeRef: null }])
     expect(queriesEmbedded(chips) - before.queries).toBe(1)
     expect(chipsHeard(chips).filter(({ params }) => SUGGESTION_STATE_SCHEMA.parse(params).chip !== null)).toEqual([])
@@ -545,7 +525,7 @@ describe("the cap on what Kuroko spends by itself, with chips on", () => {
 
   test("meters every call of a prepared answer as work Kuroko starts by itself, also once it is shown, and a question typed after it as asked", async () => {
     const chips = await chipsCore()
-    const { client, platform, providers } = chips
+    const { client, db, platform, providers } = chips
     replying(chips, twoLineReply)
     // The second line's check ends only once the clock moves, which it does after the chip the first line's check brought is opened.
     providers.openai
@@ -553,22 +533,22 @@ describe("the cap on what Kuroko spends by itself, with chips on", () => {
       .checkReply((request) => [{ pauseMs: 500 }, ...confirming(request)])
       .checkReplyAlways(confirming)
     await allEmbedded(chips)
-    const before = { rowid: lastCallRow(chips), queries: queriesEmbedded(chips) }
+    const before = { rowid: lastCallRow(db), queries: queriesEmbedded(chips) }
 
     const { meetingId } = await theyAsk(chips)
     await until(chips, () => chipsHeard(chips).length > 0)
     const answerId = offered(chips)
-    const atTheOpen = lastCallRow(chips)
+    const atTheOpen = lastCallRow(db)
     await client.call("suggestion.open", { answerId })
     await reach(chips, platform.clock.monotonic() + 500)
     await until(chips, () => toldOf(chips, answerId).includes("answer.done"))
-    const since = callsAfter(chips, before.rowid)
+    const since = callsAfter(db, before.rowid)
     const queries = queriesEmbedded(chips) - before.queries
     const askedBefore = (await client.call("usage.budget", {})).askedUsd
-    const beforeTyped = lastCallRow(chips)
+    const beforeTyped = lastCallRow(db)
     const typed = await client.call("answer.ask", { question: QUESTION })
     await until(chips, () => toldOf(chips, typed.answerId).includes("answer.done"))
-    const sinceTyped = callsAfter(chips, beforeTyped)
+    const sinceTyped = callsAfter(db, beforeTyped)
     const askedAfter = (await client.call("usage.budget", {})).askedUsd
 
     const candidateId = candidateIn(chips, meetingId)
@@ -580,7 +560,7 @@ describe("the cap on what Kuroko spends by itself, with chips on", () => {
     expect(queries).toBe(1)
     const at = (role: string, purposeRef: string): number => since.findIndex((call) => call.role === role && call.purposeRef === purposeRef)
     expect(at("classify", candidateId)).toBeLessThan(at("answer.fast", answerId))
-    expect(callsFor(callsAfter(chips, atTheOpen), answerId).filter((call) => call.startsWith("classify"))).toEqual(["classify unprompted"])
+    expect(callsFor(callsAfter(db, atTheOpen), answerId).filter((call) => call.startsWith("classify"))).toEqual(["classify unprompted"])
     expect(callsFor(sinceTyped, typed.answerId)).toEqual(["answer.fast asked", "classify asked", "classify asked"])
     expect(callsFor(sinceTyped, null).filter((call) => call !== "embed unprompted")).toEqual(["embed asked"])
     expect(askedBefore).toBe(0)

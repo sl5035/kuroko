@@ -34,6 +34,7 @@ import {
   removal,
   type Bench
 } from "../ingest/support"
+import { OPEN_STANDING } from "../live/questions/support"
 import { eventLoopTurn } from "../server/support"
 import {
   ALL_LEGS_OK,
@@ -4232,7 +4233,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
       budget: {
         standing(role) {
           asked.standing.push(role)
-          return { capUsd: 5, unpromptedUsd: 0, unpricedCalls: 0, paused: held[role] ?? null, nextLookAt: null }
+          return { ...OPEN_STANDING.standing(role), paused: held[role] ?? null }
         }
       }
     }
