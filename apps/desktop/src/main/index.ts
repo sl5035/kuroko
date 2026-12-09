@@ -95,9 +95,8 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     kill: (pid, signal) => void process.kill(pid, signal),
     logger
   })
-  // Before the meeting's controller, which hears of a ready core after this does: a core that is started again in a
-  // meeting has been sent its keys by the time it is asked to carry the meeting on.
-  handOverKeys({ vault, core, logger })
+  // The meeting's controller waits on this: a core is asked for a session only once its connection was sent the keys.
+  const keys = handOverKeys({ vault, core, logger })
   const capture = new CaptureManager({
     makeWindow: () => captureWindow(windows.createCapture()),
     makeChannel: captureChannel,
@@ -111,7 +110,8 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     capture,
     captureOptions: () => ({ source: settings.get().audioSource, deviceId: settings.get().audioDeviceId }),
     setTimer,
-    logger
+    logger,
+    keys
   })
   // The shell asks no model and holds no answer: of the answers of this run it keeps the ids, and where their sources are.
   const answers = new RunAnswers()

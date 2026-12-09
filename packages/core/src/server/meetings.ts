@@ -1,4 +1,5 @@
 import { type MethodResult, RpcError } from "@kuroko/protocol"
+import type { Logger } from "../platform/logger"
 import type { Db } from "../store/database"
 import { deleteMeeting, listMeetings, meetingLines, readMeeting, type MeetingSummary } from "../store/meetings"
 import { tellAnswersChanged } from "./answers"
@@ -9,6 +10,7 @@ import type { SessionStanding } from "./session"
 export interface MeetingsDependencies {
   db: Db
   meetingLog: MeetingLog
+  logger: Logger
   /** Where the session stands, which says which meeting is in session. */
   standing(): SessionStanding
 }
@@ -19,6 +21,7 @@ type Meeting = MethodResult<"meetings.get">["meeting"]
 export function meetingsHandlers({
   db,
   meetingLog,
+  logger,
   standing
 }: MeetingsDependencies): Pick<ServiceHandlers, "meetings.list" | "meetings.get" | "meetings.delete"> {
   return {
@@ -42,6 +45,7 @@ export function meetingsHandlers({
         return deleteMeeting(db, meetingId) ? answerIds : undefined
       })
       if (changedAnswers === undefined) throw noSuchMeeting()
+      logger.info("live", "meeting_deleted", { meetingId, answers: changedAnswers.length })
       afterResponse(() => {
         publish("meetings.changed", { meetingId })
         tellAnswersChanged(publish, changedAnswers)

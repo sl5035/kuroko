@@ -107,7 +107,7 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
     ...usageHandlers(dependencies),
     ...indexHandlers(dependencies),
     ...sessionHandlers(sessionService),
-    ...meetingsHandlers({ db, meetingLog, standing: sessionService.standing }),
+    ...meetingsHandlers({ db, meetingLog, logger, standing: sessionService.standing }),
     ...devHandlers(dependencies)
   }
 }

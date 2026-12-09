@@ -3,7 +3,7 @@ import path from "node:path"
 import { SECRET_NAMES, type SecretName } from "@kuroko/protocol"
 import { describe, expect, it, vi } from "vitest"
 import { keychainBox, type KeychainStorage } from "../src/main/vault/secretBox"
-import { Vault, VaultError } from "../src/main/vault/vault"
+import { Vault, VaultError, type VaultChange } from "../src/main/vault/vault"
 import { ownTempHome } from "./ownTestCore"
 
 const OPENAI_KEY = "sk-made-up-openai-key-for-the-vault"
@@ -13,19 +13,65 @@ const DEEPGRAM_KEY = "made-up-deepgram-key-for-the-vault"
 function standInStorage(overrides: Partial<KeychainStorage> = {}): KeychainStorage {
   const flipped = (bytes: Uint8Array): Buffer => Buffer.from(bytes.map((byte) => byte ^ 0x5a))
   return {
-    isEncryptionAvailable: () => true,
-    encryptString: (value) => flipped(Buffer.from(value)),
-    decryptString: (sealed) => flipped(sealed).toString(),
+    isAsyncEncryptionAvailable: () => Promise.resolve(true),
+    encryptStringAsync: (value) => Promise.resolve(flipped(Buffer.from(value))),
+    decryptStringAsync: (sealed) => Promise.resolve({ result: flipped(sealed).toString(), shouldReEncrypt: false }),
     ...overrides
   }
 }
 
-/** A vault on a file of the test's own, with what it reported and each name it told its listeners of. */
+/**
+ * A Keychain whose own key changes when the test says so: what it sealed before opens with `shouldReEncrypt: true`
+ * from then on. `holdSealOf(text)` makes the next seal of that text wait for `release()`, and resolves once it was asked for.
+ */
+function changingKeychain() {
+  const flipped = (bytes: Uint8Array): Buffer => Buffer.from(bytes.map((byte) => byte ^ 0x5a))
+  let generation = "a"
+  let held: { text: string; asked(): void; gate: Promise<void> } | null = null
+  let release = (): void => {}
+  const keychain = {
+    seals: 0,
+    fails: false,
+    isAsyncEncryptionAvailable: () => Promise.resolve(true),
+    async encryptStringAsync(text: string): Promise<Buffer> {
+      keychain.seals += 1
+      if (held?.text === text) {
+        const { asked, gate } = held
+        held = null
+        asked()
+        await gate
+      }
+      if (keychain.fails) throw new Error("made-up failure of the Keychain")
+      return Buffer.concat([Buffer.from(generation), flipped(Buffer.from(text))])
+    },
+    decryptStringAsync(sealed: Buffer): Promise<{ result: string; shouldReEncrypt: boolean }> {
+      return Promise.resolve({
+        result: flipped(sealed.subarray(1)).toString(),
+        shouldReEncrypt: sealed.subarray(0, 1).toString() !== generation
+      })
+    },
+    changeOwnKey(): void {
+      generation = "b"
+    },
+    holdSealOf(text: string): Promise<void> {
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return new Promise((resolve) => {
+        held = { text, asked: resolve, gate }
+      })
+    },
+    release: (): void => release()
+  }
+  return keychain
+}
+
+/** A vault on a file of the test's own, with what it reported and each change it told its listeners of. */
 function vaultOn(storage: KeychainStorage = standInStorage(), file = path.join(ownTempHome().home, "vault.json")) {
   const warn = vi.fn((_scope: string, _message: string, _data?: unknown) => {})
   const vault = new Vault(file, { box: keychainBox(storage), logger: { warn } })
-  const told: SecretName[] = []
-  vault.onChange((name) => told.push(name))
+  const told: VaultChange[] = []
+  vault.onChange((change) => told.push(change))
   return { vault, file, warn, told }
 }
 
@@ -34,42 +80,47 @@ function namesIn(file: string): string[] {
   return Object.keys(JSON.parse(fs.readFileSync(file, "utf8")) as object)
 }
 
+/** The sealed text the file holds under a name, as it is written in it. */
+function sealedIn(file: string, name: string): string | undefined {
+  return (JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, string | undefined>)[name]
+}
+
 describe("the vault", () => {
-  it("holds no key before one is saved, and makes no file to say so", () => {
+  it("holds no key before one is saved, and makes no file to say so", async () => {
     const { vault, file, warn } = vaultOn()
 
-    expect(vault.names()).toEqual([])
-    expect(SECRET_NAMES.map((name) => vault.open(name))).toEqual([null, null, null, null])
+    expect(await vault.names()).toEqual([])
+    expect(await Promise.all(SECRET_NAMES.map((name) => vault.open(name)))).toEqual([null, null, null, null])
     expect(fs.existsSync(file)).toBe(false)
     expect(warn).not.toHaveBeenCalled()
   })
 
-  it("saves a key sealed under its name, and opens it again", () => {
+  it("saves a key sealed under its name, and opens it again", async () => {
     const { vault, file, warn } = vaultOn()
 
-    vault.set("openai.apiKey", OPENAI_KEY)
+    await vault.set("openai.apiKey", OPENAI_KEY)
 
-    expect(vault.names()).toEqual(["openai.apiKey"])
-    expect(vault.open("openai.apiKey")).toBe(OPENAI_KEY)
-    expect(vault.open("deepgram.apiKey")).toBeNull()
+    expect(await vault.names()).toEqual(["openai.apiKey"])
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+    expect(await vault.open("deepgram.apiKey")).toBeNull()
     expect(namesIn(file)).toEqual(["openai.apiKey"])
     expect(fs.readFileSync(file, "utf8")).not.toContain(OPENAI_KEY)
     expect(warn).not.toHaveBeenCalled()
   })
 
-  it("is read from its file by the next vault on it, which is how a key outlasts the app", () => {
+  it("is read from its file by the next vault on it, which is how a key outlasts the app", async () => {
     const { vault, file } = vaultOn()
-    vault.set("deepgram.apiKey", DEEPGRAM_KEY)
+    await vault.set("deepgram.apiKey", DEEPGRAM_KEY)
 
-    expect(vaultOn(standInStorage(), file).vault.open("deepgram.apiKey")).toBe(DEEPGRAM_KEY)
+    expect(await vaultOn(standInStorage(), file).vault.open("deepgram.apiKey")).toBe(DEEPGRAM_KEY)
   })
 
-  it("keeps its file to the user alone, also where a write that was cut short left a file anyone could read", () => {
+  it("keeps its file to the user alone, also where a write that was cut short left a file anyone could read", async () => {
     const { vault, file } = vaultOn()
     fs.writeFileSync(`${file}.tmp`, "left behind", { mode: 0o644 })
     fs.chmodSync(`${file}.tmp`, 0o644)
 
-    vault.set("openai.apiKey", OPENAI_KEY)
+    await vault.set("openai.apiKey", OPENAI_KEY)
 
     expect(fs.statSync(file).mode & 0o777).toBe(0o600)
     expect(fs.existsSync(`${file}.tmp`)).toBe(false)
@@ -77,72 +128,202 @@ describe("the vault", () => {
     expect(fs.statSync(file).mode & 0o777).toBe(0o600)
   })
 
-  it("says the names in the protocol's order, whatever order the keys were saved in", () => {
+  it("says the names in the protocol's order, whatever order the keys were saved in", async () => {
     const { vault } = vaultOn()
 
-    for (const name of [...SECRET_NAMES].reverse()) vault.set(name, `made-up-key-of-${name}`)
+    for (const name of [...SECRET_NAMES].reverse()) await vault.set(name, `made-up-key-of-${name}`)
 
-    expect(vault.names()).toEqual(SECRET_NAMES)
+    expect(await vault.names()).toEqual(SECRET_NAMES)
   })
 
-  it("replaces the key saved under a name, and leaves every other key as it was", () => {
+  it("replaces the key saved under a name, and leaves every other key as it was", async () => {
     const { vault } = vaultOn()
-    vault.set("openai.apiKey", OPENAI_KEY)
-    vault.set("deepgram.apiKey", DEEPGRAM_KEY)
+    await vault.set("openai.apiKey", OPENAI_KEY)
+    await vault.set("deepgram.apiKey", DEEPGRAM_KEY)
 
-    vault.set("openai.apiKey", "sk-another-made-up-key")
+    await vault.set("openai.apiKey", "sk-another-made-up-key")
 
-    expect(vault.open("openai.apiKey")).toBe("sk-another-made-up-key")
-    expect(vault.open("deepgram.apiKey")).toBe(DEEPGRAM_KEY)
+    expect(await vault.open("openai.apiKey")).toBe("sk-another-made-up-key")
+    expect(await vault.open("deepgram.apiKey")).toBe(DEEPGRAM_KEY)
   })
 
-  it("removes the key saved under a name, and leaves every other key as it was", () => {
+  it("removes the key saved under a name, and leaves every other key as it was", async () => {
     const { vault, file } = vaultOn()
-    vault.set("openai.apiKey", OPENAI_KEY)
-    vault.set("deepgram.apiKey", DEEPGRAM_KEY)
+    await vault.set("openai.apiKey", OPENAI_KEY)
+    await vault.set("deepgram.apiKey", DEEPGRAM_KEY)
 
     vault.remove("openai.apiKey")
 
-    expect(vault.names()).toEqual(["deepgram.apiKey"])
-    expect(vault.open("openai.apiKey")).toBeNull()
-    expect(vault.open("deepgram.apiKey")).toBe(DEEPGRAM_KEY)
+    expect(await vault.names()).toEqual(["deepgram.apiKey"])
+    expect(await vault.open("openai.apiKey")).toBeNull()
+    expect(await vault.open("deepgram.apiKey")).toBe(DEEPGRAM_KEY)
     expect(namesIn(file)).toEqual(["deepgram.apiKey"])
   })
 
-  it("tells its listeners of each key saved or removed, once the file holds the change", () => {
-    const { vault, told } = vaultOn()
-    const heldWhenTold: SecretName[][] = []
-    vault.onChange(() => heldWhenTold.push(vault.names()))
+  it("tells its listeners of each key saved or removed, once the file holds the change, with the key that was saved", async () => {
+    const { vault, file, told } = vaultOn()
+    const heldWhenTold: string[][] = []
+    vault.onChange(() => heldWhenTold.push(namesIn(file)))
 
-    vault.set("openai.apiKey", OPENAI_KEY)
+    await vault.set("openai.apiKey", OPENAI_KEY)
     vault.remove("openai.apiKey")
     // Nothing was saved under this name. Whoever follows the vault is told all the same, and can pass on that none is.
     vault.remove("anthropic.apiKey")
 
-    expect(told).toEqual(["openai.apiKey", "openai.apiKey", "anthropic.apiKey"])
+    expect(told).toEqual([
+      { name: "openai.apiKey", value: OPENAI_KEY },
+      { name: "openai.apiKey", value: null },
+      { name: "anthropic.apiKey", value: null }
+    ])
     expect(heldWhenTold).toEqual([["openai.apiKey"], [], []])
+  })
+
+  // The Keychain takes its turn before the file is read, so a save that overlaps another finds the other's key there.
+  it("holds both of two keys that were saved at once", async () => {
+    let sealAsked = (): void => {}
+    let letSealGo = (): void => {}
+    const asked = new Promise<void>((resolve) => {
+      sealAsked = resolve
+    })
+    const held = new Promise<void>((resolve) => {
+      letSealGo = resolve
+    })
+    const seal = standInStorage().encryptStringAsync
+    // The seal of the first key waits until the test lets it go, and the test is told once it was asked for.
+    const storage = standInStorage({
+      async encryptStringAsync(value) {
+        if (value === OPENAI_KEY) {
+          sealAsked()
+          await held
+        }
+        return seal(value)
+      }
+    })
+    const { vault, file } = vaultOn(storage)
+
+    const first = vault.set("openai.apiKey", OPENAI_KEY)
+    await asked
+    await vault.set("deepgram.apiKey", DEEPGRAM_KEY)
+    letSealGo()
+    await first
+
+    expect(namesIn(file).sort()).toEqual(["deepgram.apiKey", "openai.apiKey"])
+  })
+})
+
+// A removal is made at once and a save once the Keychain has answered, so one asked for later can be made first.
+describe("a key whose name is changed again while the Keychain seals it", () => {
+  /** A vault with a save of `OPENAI_KEY` under way: its seal was asked for, and the Keychain holds it until `release()`. */
+  async function withSaveUnderWay() {
+    const keychain = changingKeychain()
+    const on = vaultOn(keychain)
+    const sealing = keychain.holdSealOf(OPENAI_KEY)
+    const saving = on.vault.set("openai.apiKey", OPENAI_KEY)
+    await sealing
+    return { keychain, ...on, saving }
+  }
+
+  it("is not saved once its name was removed, and nobody is told of it: the removal was asked for last", async () => {
+    const { keychain, vault, file, told, saving } = await withSaveUnderWay()
+
+    vault.remove("openai.apiKey")
+    keychain.release()
+    // To whoever asked for it the save went well: the key was removed after it, as it was asked.
+    await expect(saving).resolves.toBeUndefined()
+
+    expect(namesIn(file)).toEqual([])
+    expect(await vault.open("openai.apiKey")).toBeNull()
+    expect(told).toEqual([{ name: "openai.apiKey", value: null }])
+  })
+
+  it("is not saved over the key that was saved under its name after it", async () => {
+    const { keychain, vault, told, saving } = await withSaveUnderWay()
+
+    await vault.set("openai.apiKey", "sk-another-made-up-key")
+    keychain.release()
+    await expect(saving).resolves.toBeUndefined()
+
+    expect(await vault.open("openai.apiKey")).toBe("sk-another-made-up-key")
+    expect(told).toEqual([{ name: "openai.apiKey", value: "sk-another-made-up-key" }])
+  })
+
+  it("is saved over the key that was asked for before it, though that one reached the file meanwhile", async () => {
+    const keychain = changingKeychain()
+    const { vault, told } = vaultOn(keychain)
+    const sealing = keychain.holdSealOf(OPENAI_KEY)
+    const earlier = vault.set("openai.apiKey", "sk-another-made-up-key")
+    const saving = vault.set("openai.apiKey", OPENAI_KEY)
+    await sealing
+    await earlier
+    expect(await vault.open("openai.apiKey")).toBe("sk-another-made-up-key")
+
+    keychain.release()
+    await saving
+
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+    expect(told).toEqual([
+      { name: "openai.apiKey", value: "sk-another-made-up-key" },
+      { name: "openai.apiKey", value: OPENAI_KEY }
+    ])
+  })
+
+  // Only a change that was made counts: one that failed left the file as it was, and its failure was told to whoever asked.
+  it("is saved all the same when the key that was to replace it could not be sealed", async () => {
+    const { keychain, vault, told, saving } = await withSaveUnderWay()
+
+    keychain.fails = true
+    await expect(vault.set("openai.apiKey", "sk-another-made-up-key")).rejects.toThrow(VaultError)
+    keychain.fails = false
+    keychain.release()
+    await saving
+
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+    expect(told).toEqual([{ name: "openai.apiKey", value: OPENAI_KEY }])
+  })
+
+  it("is saved all the same when the removal of its name could not be written", async () => {
+    const { keychain, vault, file, told, saving } = await withSaveUnderWay()
+
+    // A folder lies where the vault writes beside its file, for as long as the removal is tried.
+    fs.mkdirSync(`${file}.tmp`)
+    expect(() => vault.remove("openai.apiKey")).toThrow(VaultError)
+    fs.rmdirSync(`${file}.tmp`)
+    keychain.release()
+    await saving
+
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+    expect(told).toEqual([{ name: "openai.apiKey", value: OPENAI_KEY }])
+  })
+
+  it("is saved all the same when the key that was to replace it was sealed and could not be written", async () => {
+    const { keychain, vault, file, told, saving } = await withSaveUnderWay()
+
+    // A folder lies where the vault writes beside its file, for as long as the second save is tried.
+    fs.mkdirSync(`${file}.tmp`)
+    await expect(vault.set("openai.apiKey", "sk-another-made-up-key")).rejects.toThrow(
+      /^The key was not saved: .*data folder \(EISDIR\)\. .* save it again\.$/
+    )
+    fs.rmdirSync(`${file}.tmp`)
+    keychain.release()
+    await saving
+
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+    expect(told).toEqual([{ name: "openai.apiKey", value: OPENAI_KEY }])
   })
 })
 
 describe("a vault whose Keychain cannot seal", () => {
   const CANNOT_SEAL: Array<[string, Partial<KeychainStorage>]> = [
-    ["says that it is unavailable", { isEncryptionAvailable: () => false }],
-    [
-      "fails as a key is sealed",
-      {
-        encryptString() {
-          throw new Error("made-up failure of the Keychain")
-        }
-      }
-    ]
+    ["says that it is unavailable", { isAsyncEncryptionAvailable: () => Promise.resolve(false) }],
+    ["fails as a key is sealed", { encryptStringAsync: () => Promise.reject(new Error("made-up failure of the Keychain")) }]
   ]
 
-  it.each(CANNOT_SEAL)("saves nothing when the Keychain %s, and says so in words for the user", (_how, broken) => {
+  it.each(CANNOT_SEAL)("saves nothing when the Keychain %s, and says so in words for the user", async (_how, broken) => {
     const { vault, file, warn, told } = vaultOn(standInStorage(broken))
 
     let failure: unknown
     try {
-      vault.set("openai.apiKey", OPENAI_KEY)
+      await vault.set("openai.apiKey", OPENAI_KEY)
     } catch (err) {
       failure = err
     }
@@ -151,71 +332,192 @@ describe("a vault whose Keychain cannot seal", () => {
     expect((failure as VaultError).message).toMatch(/^The key was not saved: .*Keychain.* save the key again\.$/)
     // Nothing in the clear, and nothing at all: neither the file nor the one written beside it.
     expect(fs.readdirSync(path.dirname(file)).filter((entry) => entry.startsWith(path.basename(file)))).toEqual([])
-    expect(vault.names()).toEqual([])
+    expect(await vault.names()).toEqual([])
     expect(told).toEqual([])
     expect(warn).toHaveBeenCalledWith("vault", "key not sealed", { name: "openai.apiKey", error: "Error" })
     expect(JSON.stringify([(failure as VaultError).message, warn.mock.calls])).not.toContain(OPENAI_KEY)
   })
 
-  it("keeps the key that was saved under the name before", () => {
+  it("keeps the key that was saved under the name before", async () => {
     const storage = standInStorage()
     const { vault } = vaultOn(storage)
-    vault.set("openai.apiKey", OPENAI_KEY)
-    storage.isEncryptionAvailable = () => false
+    await vault.set("openai.apiKey", OPENAI_KEY)
+    storage.isAsyncEncryptionAvailable = () => Promise.resolve(false)
 
-    expect(() => vault.set("openai.apiKey", "sk-another-made-up-key")).toThrow(VaultError)
+    await expect(vault.set("openai.apiKey", "sk-another-made-up-key")).rejects.toThrow(VaultError)
 
-    storage.isEncryptionAvailable = () => true
-    expect(vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+    storage.isAsyncEncryptionAvailable = () => Promise.resolve(true)
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
   })
 })
 
 describe("a key the vault cannot open", () => {
   const CANNOT_OPEN: Array<[string, Partial<KeychainStorage>]> = [
-    ["the Keychain is unavailable", { isEncryptionAvailable: () => false }],
+    ["the Keychain is unavailable", { isAsyncEncryptionAvailable: () => Promise.resolve(false) }],
     [
       "the Keychain no longer has what sealed it",
-      {
-        decryptString() {
-          throw new Error("made-up failure of the Keychain")
-        }
-      }
+      { decryptStringAsync: () => Promise.reject(new Error("made-up failure of the Keychain")) }
     ]
   ]
 
-  it.each(CANNOT_OPEN)("is as good as not set when %s, and is reported by its name alone", (_why, broken) => {
+  it.each(CANNOT_OPEN)("is as good as not set when %s, and is reported by its name alone", async (_why, broken) => {
     const { vault, file } = vaultOn()
-    vault.set("openai.apiKey", OPENAI_KEY)
+    await vault.set("openai.apiKey", OPENAI_KEY)
     const later = vaultOn(standInStorage(broken), file)
 
-    expect(later.vault.open("openai.apiKey")).toBeNull()
+    expect(await later.vault.open("openai.apiKey")).toBeNull()
     expect(later.warn.mock.calls).toEqual([["vault", "key not opened", { name: "openai.apiKey" }]])
     // The core is handed no such key, so it is not among the names that are set either.
-    expect(later.vault.names()).toEqual([])
+    expect(await later.vault.names()).toEqual([])
   })
 
-  it("leaves the keys beside it as they are: each opens, and is named as set", () => {
+  it("leaves the keys beside it as they are: each opens, and is named as set", async () => {
     const storage = standInStorage()
     const { vault, file, warn } = vaultOn(storage)
-    vault.set("deepgram.apiKey", DEEPGRAM_KEY)
+    await vault.set("deepgram.apiKey", DEEPGRAM_KEY)
     fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), "openai.apiKey": "enc:bm8gc3VjaCBzZWFs" }))
-    storage.decryptString = (sealed) => {
-      if (sealed.toString() === "no such seal") throw new Error("made-up failure of the Keychain")
-      return standInStorage().decryptString(sealed)
+    storage.decryptStringAsync = (sealed) => {
+      if (sealed.toString() === "no such seal") return Promise.reject(new Error("made-up failure of the Keychain"))
+      return standInStorage().decryptStringAsync(sealed)
     }
 
-    expect(vault.names()).toEqual(["deepgram.apiKey"])
-    expect(vault.open("deepgram.apiKey")).toBe(DEEPGRAM_KEY)
+    expect(await vault.names()).toEqual(["deepgram.apiKey"])
+    expect(await vault.open("deepgram.apiKey")).toBe(DEEPGRAM_KEY)
     expect(warn.mock.calls).toEqual([["vault", "key not opened", { name: "openai.apiKey" }]])
   })
 
-  it("is one the file holds under the name but that no vault sealed", () => {
+  it("is one the file holds under the name but that no vault sealed", async () => {
     const { vault, file, warn } = vaultOn()
     fs.writeFileSync(file, JSON.stringify({ "openai.apiKey": OPENAI_KEY }))
 
-    expect(vault.open("openai.apiKey")).toBeNull()
+    expect(await vault.open("openai.apiKey")).toBeNull()
     expect(warn.mock.calls).toEqual([["vault", "key not opened", { name: "openai.apiKey" }]])
-    expect(vault.names()).toEqual([])
+    expect(await vault.names()).toEqual([])
+  })
+})
+
+describe("a key the Keychain asks to have sealed again", () => {
+  /**
+   * A vault on a file whose keys the Keychain sealed before its own key changed: `openai.apiKey`, and those a test has beside it.
+   * Nothing it reported or told its listeners is of those saves, which an earlier vault made. `sealed()` is what the file holds as a key.
+   */
+  async function withOldSeal(beside: Array<[SecretName, string]> = []) {
+    const keychain = changingKeychain()
+    const { vault: earlier, file } = vaultOn(keychain)
+    await earlier.set("openai.apiKey", OPENAI_KEY)
+    for (const [name, key] of beside) await earlier.set(name, key)
+    keychain.changeOwnKey()
+    return { keychain, ...vaultOn(keychain, file), sealed: (name: SecretName = "openai.apiKey") => sealedIn(file, name) }
+  }
+
+  it("is sealed again as it is opened, and the file rewritten with the new seal", async () => {
+    const { keychain, vault, file, warn, told, sealed } = await withOldSeal()
+    const before = sealed()
+    const seals = keychain.seals
+
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+
+    expect(sealed()).not.toBe(before)
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+    expect(keychain.seals - seals).toBe(1)
+    // The key is the one it was, so nobody is told of a change.
+    expect(told).toEqual([])
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it("is not sealed a second time", async () => {
+    const { keychain, vault, sealed } = await withOldSeal()
+    const seals = keychain.seals
+    await vault.open("openai.apiKey")
+    const after = sealed()
+
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+
+    // One seal over the two openings: the first one's.
+    expect(keychain.seals - seals).toBe(1)
+    expect(sealed()).toBe(after)
+  })
+
+  it("leaves the keys beside it in the file as they were", async () => {
+    const { vault, file, sealed } = await withOldSeal([["deepgram.apiKey", DEEPGRAM_KEY]])
+    const before = sealed()
+    const beside = sealed("deepgram.apiKey")
+
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+
+    expect(sealed()).not.toBe(before)
+    expect(namesIn(file).sort()).toEqual(["deepgram.apiKey", "openai.apiKey"])
+    expect(sealed("deepgram.apiKey")).toBe(beside)
+  })
+
+  // A core that is ready is handed every key, so the vault opens them all at once, and each new seal is written by itself.
+  it("is sealed again once, as the key beside it is, when both are opened at once, and neither new seal is lost to the other", async () => {
+    const { keychain, vault, file, warn, told } = await withOldSeal([["deepgram.apiKey", DEEPGRAM_KEY]])
+    const seals = keychain.seals
+
+    expect(await vault.names()).toEqual(["openai.apiKey", "deepgram.apiKey"])
+
+    expect(keychain.seals - seals).toBe(2)
+    expect(namesIn(file).sort()).toEqual(["deepgram.apiKey", "openai.apiKey"])
+    // The file holds both new seals: each key opens as the one it was, and neither is sealed again for it.
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+    expect(await vault.open("deepgram.apiKey")).toBe(DEEPGRAM_KEY)
+    expect(keychain.seals - seals).toBe(2)
+    expect(told).toEqual([])
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it("is not written over the key that replaced it meanwhile", async () => {
+    const { keychain, vault, sealed } = await withOldSeal()
+    const sealing = keychain.holdSealOf(OPENAI_KEY)
+    const opening = vault.open("openai.apiKey")
+    await sealing
+
+    await vault.set("openai.apiKey", "sk-another-made-up-key")
+    const replaced = sealed()
+    keychain.release()
+
+    expect(await opening).toBe(OPENAI_KEY)
+    expect(sealed()).toBe(replaced)
+    expect(await vault.open("openai.apiKey")).toBe("sk-another-made-up-key")
+  })
+
+  it("stays removed when it was removed meanwhile", async () => {
+    const { keychain, vault, file } = await withOldSeal()
+    const sealing = keychain.holdSealOf(OPENAI_KEY)
+    const opening = vault.open("openai.apiKey")
+    await sealing
+
+    vault.remove("openai.apiKey")
+    keychain.release()
+
+    expect(await opening).toBe(OPENAI_KEY)
+    expect(namesIn(file)).toEqual([])
+    expect(await vault.open("openai.apiKey")).toBeNull()
+  })
+
+  it("still opens when it cannot be sealed again, and keeps the seal it had", async () => {
+    const { keychain, vault, warn, sealed } = await withOldSeal()
+    const before = sealed()
+    keychain.fails = true
+
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+
+    expect(sealed()).toBe(before)
+    expect(warn.mock.calls).toEqual([["vault", "key not sealed again", { name: "openai.apiKey", error: "Error" }]])
+  })
+
+  it("still opens when the file cannot be written, which is reported by the file system's code", async () => {
+    const { vault, file, warn, sealed } = await withOldSeal()
+    const before = sealed()
+    // A folder lies where the vault writes beside its file.
+    fs.mkdirSync(`${file}.tmp`)
+
+    expect(await vault.open("openai.apiKey")).toBe(OPENAI_KEY)
+
+    expect(sealed()).toBe(before)
+    expect(warn.mock.calls).toEqual([["vault", "key not sealed again", { name: "openai.apiKey", error: "EISDIR" }]])
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(OPENAI_KEY)
   })
 })
 
@@ -227,12 +529,12 @@ describe("a vault file that cannot be read", () => {
     ["holds a list", JSON.stringify(["enc:YQ=="]), "not_a_vault"]
   ]
 
-  it.each(UNREADABLE)("holds no key when it %s, and is reported without a word of what it holds", (_how, text, error) => {
+  it.each(UNREADABLE)("holds no key when it %s, and is reported without a word of what it holds", async (_how, text, error) => {
     const { vault, file, warn } = vaultOn()
     fs.writeFileSync(file, text)
 
-    expect(vault.names()).toEqual([])
-    expect(vault.open("openai.apiKey")).toBeNull()
+    expect(await vault.names()).toEqual([])
+    expect(await vault.open("openai.apiKey")).toBeNull()
 
     expect(warn.mock.calls).toEqual([
       ["vault", "file not read", { error }],
@@ -240,22 +542,22 @@ describe("a vault file that cannot be read", () => {
     ])
   })
 
-  it("holds no key when it is no file at all", () => {
+  it("holds no key when it is no file at all", async () => {
     const { vault, file, warn } = vaultOn()
     fs.mkdirSync(file)
 
-    expect(vault.names()).toEqual([])
+    expect(await vault.names()).toEqual([])
     expect(warn.mock.calls).toEqual([["vault", "file not read", { error: "EISDIR" }]])
   })
 
-  it("is replaced by the next key that is saved", () => {
+  it("is replaced by the next key that is saved", async () => {
     const { vault, file } = vaultOn()
     fs.writeFileSync(file, "not a vault")
 
-    vault.set("deepgram.apiKey", DEEPGRAM_KEY)
+    await vault.set("deepgram.apiKey", DEEPGRAM_KEY)
 
-    expect(vault.names()).toEqual(["deepgram.apiKey"])
-    expect(vault.open("deepgram.apiKey")).toBe(DEEPGRAM_KEY)
+    expect(await vault.names()).toEqual(["deepgram.apiKey"])
+    expect(await vault.open("deepgram.apiKey")).toBe(DEEPGRAM_KEY)
   })
 })
 
@@ -265,11 +567,13 @@ describe("a vault file that cannot be written", () => {
     return vaultOn(standInStorage(), path.join(ownTempHome().home, "no-such-folder", "vault.json"))
   }
 
-  it("fails the save in words for the user that name what went wrong, and tells nobody of a key", () => {
+  it("fails the save in words for the user that name what went wrong, and tells nobody of a key", async () => {
     const { vault, told } = unwritable()
 
-    expect(() => vault.set("openai.apiKey", OPENAI_KEY)).toThrow(VaultError)
-    expect(() => vault.set("openai.apiKey", OPENAI_KEY)).toThrow(/^The key was not saved: .*data folder \(ENOENT\)\. .* save it again\.$/)
+    await expect(vault.set("openai.apiKey", OPENAI_KEY)).rejects.toThrow(VaultError)
+    await expect(vault.set("openai.apiKey", OPENAI_KEY)).rejects.toThrow(
+      /^The key was not saved: .*data folder \(ENOENT\)\. .* save it again\.$/
+    )
 
     expect(told).toEqual([])
   })

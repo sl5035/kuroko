@@ -14,6 +14,7 @@ How the core (`packages/core`) and the protocol (`packages/protocol`) work today
 - **Write before you act.** An event is stored before it is acknowledged, and a transcript line before any client is told that it is final. The removal of an account is marked and queued before anything of it goes, and one that is cut short goes on after the next start.
 - **Nothing runs a rebuild by itself.** Only the command line's `rebuild index` calls `index.rebuild`, so chunks cut by an older chunker stay until then, or until a new event has their unit cut again.
 - **Live work never waits for background work.** Background work gives the event loop its turn after every job and every batch it stores, and no job is longer for a larger account. A core that stops calls off the job in flight by the signal every job is handed.
+- **On a move to another Electron, the core's tests are run once under it.** The unit tests run on the developer's Node and the app's core on Electron's, each with the SQLite built into it. From the repository's root, `node node_modules/electron/install.js` fetches the binary, and `ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/Electron.app/Contents/MacOS/Electron node_modules/vitest/vitest.mjs run --project core` runs the tests, with the output sent to a file.
 
 ## Deletion
 
@@ -36,7 +37,7 @@ How the core (`packages/core`) and the protocol (`packages/protocol`) work today
 - `models/config.ts` picks what serves a role: what `models.roles` names, or else the catalog's choice for the first provider that has a key, OpenAI before Anthropic. A role whose provider has no key fails as `not_configured`. **Nothing falls back to another provider.**
 - Every call goes through the `ModelRunner` (`models/run.ts`). It holds a call to its time limits, tries it again once when nothing of it was handed on, keeps a breaker for each role, and meters every try into `model_call` with no content.
 - A role's breaker opens with the third try in a row that failed or was too slow. For a minute the role's calls go to its backup with the same provider, which only `answer.fast` has. A role without one fails fast with no request sent (`breaker_open`).
-- Run by hand against the real services: the OpenAI adapter (answers and embeddings) and the Deepgram client. Not run, and written from the providers' documentation: the Anthropic adapter and the AssemblyAI client. No automated test uses a real key.
+- Run by hand against the real services: the OpenAI adapter (answers and embeddings) and the Deepgram client. The hand run of the OpenAI adapter was on version 7.34.0 of the SDK, before the move to 7.71.0. Not run, and written from the providers' documentation: the Anthropic adapter and the AssemblyAI client. No automated test uses a real key.
 
 ## Outbound requests
 
@@ -80,7 +81,7 @@ How the core (`packages/core`) and the protocol (`packages/protocol`) work today
 - **A transcript is rows of the database** (`meeting`, `meeting_segment`). A line of the system channel is stored the moment it is final. A line of the microphone is held a second for the echo filter (`live/echo.ts`), then stored with its verdict: an echo is kept in the meeting and out of everything else.
 - **A meeting that is kept is a source like any other.** `server/meetingLog.ts` appends each stored line that is no echo as a `transcript_segment` event, through `appendBatch`, under the account `meetings`. A line the log refuses stays owed: the job `meeting_catch_up` appends it a minute later, across restarts, until the log has it.
 - **A meeting that is not kept never reaches the log.** Its rows are deleted when it finishes, when its owner goes, when the core stops, or at the next start after a crash: before the store is opened when a migration is due (`main.ts`), so that the backup taken then does not hold them.
-- **Erasing a meeting appends a tombstone for each of its lines** and cuts their units again, in the transaction that deletes its rows (`session.discard`, `meetings.delete`). So its text has left the log, the chunks and the full-text index when the call is answered, which holds the event loop for about a third of a second for 2,400 lines. `meetings.delete` refuses the meeting in session.
+- **Erasing a meeting appends a tombstone for each of its lines** and cuts their units again, in the transaction that deletes its rows (`session.discard`, `meetings.delete`). So its text has left the log, the chunks and the full-text index when the call is answered, which holds the event loop for about a third of a second for 2,400 lines. `meetings.delete` refuses the meeting in session. For a meeting it erased it logs one line, `live` / `meeting_deleted`, with the meeting's id and how many answers changed with it.
 
 ## Settings and secrets
 

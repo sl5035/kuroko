@@ -35,23 +35,35 @@ export interface VaultDeps {
   logger: Pick<Logger, "warn">
 }
 
+/** A key that was saved under a name, or removed from it: `value` is the key, or null once none is saved. */
+export interface VaultChange {
+  name: SecretName
+  value: string | null
+}
+
 /**
  * The keys the user saved: one file of the data folder, each key in it sealed with the Keychain under its name. It
  * fails closed: a key that cannot be sealed is not saved, and one that cannot be opened is as good as not set.
  */
 export class Vault {
-  private readonly listeners: Array<(name: SecretName) => void> = []
+  private readonly listeners: Array<(change: VaultChange) => void> = []
+  // A save takes a turn of the Keychain and a removal none, so each change is numbered as it is asked for. `made` is
+  // the number of the newest one the file holds under a name: a save that was asked for before it writes nothing.
+  private asked = 0
+  private readonly made = new Map<SecretName, number>()
 
   constructor(
     private readonly file: string,
     private readonly deps: VaultDeps
   ) {}
 
-  /** Seals a key and saves it under a name. Throws VaultError, with nothing written, when it cannot be sealed or saved. */
-  set(name: SecretName, value: string): void {
+  /** Seals a key and saves it under a name. Rejects with VaultError, with nothing written, when it cannot be sealed or saved. */
+  async set(name: SecretName, value: string): Promise<void> {
+    this.asked += 1
+    const turn = this.asked
     let sealed: string
     try {
-      sealed = this.deps.box.encrypt(value)
+      sealed = await this.deps.box.encrypt(value)
     } catch (err) {
       this.deps.logger.warn(SCOPE, "key not sealed", { name, error: errorLabel(err) })
       throw new VaultError(
@@ -61,12 +73,17 @@ export class Vault {
         { cause: err }
       )
     }
+    // The file already holds a change of this name that was asked for after this save, and keeps it. To whoever asked
+    // for this one it went well: the key was saved first and then replaced or removed, in the order that was asked.
+    if ((this.made.get(name) ?? 0) > turn) return
+    // The file is read only once the key is sealed, and written in the same turn: of two saves at once neither is lost.
     this.write({ ...this.read(), [name]: sealed }, (code) =>
       t("The key was not saved: Kuroko could not write to its data folder ({code}). Check that you can write there, then save it again.", {
         code
       })
     )
-    this.changed(name)
+    this.made.set(name, turn)
+    this.changed({ name, value })
   }
 
   /** Removes the key saved under a name, if one is. Throws VaultError when the file cannot be written. */
@@ -80,37 +97,57 @@ export class Vault {
         }
       )
     )
-    this.changed(name)
+    this.asked += 1
+    this.made.set(name, this.asked)
+    this.changed({ name, value: null })
   }
 
   /** The names a key is saved under that opens, in the protocol's order: what the core holds once it was handed them. */
-  names(): SecretName[] {
+  async names(): Promise<SecretName[]> {
     const sealed = this.read()
-    return SECRET_NAMES.filter((name) => this.opened(name, sealed[name]) !== null)
+    const opened = await Promise.all(SECRET_NAMES.map((name) => this.opened(name, sealed[name])))
+    return SECRET_NAMES.filter((_name, index) => opened[index] !== null)
   }
 
   /** The key saved under a name, or null when none is, and when it cannot be opened: that is reported, by its name alone. */
-  open(name: SecretName): string | null {
+  open(name: SecretName): Promise<string | null> {
     return this.opened(name, this.read()[name])
   }
 
-  /** Hears of each key that was saved or removed, once the file holds the change. */
-  onChange(listener: (name: SecretName) => void): void {
+  /** Hears of each key that was saved or removed, once the file holds the change, with the key that was saved. */
+  onChange(listener: (change: VaultChange) => void): void {
     this.listeners.push(listener)
   }
 
-  private changed(name: SecretName): void {
-    for (const listener of this.listeners) listener(name)
+  private changed(change: VaultChange): void {
+    for (const listener of this.listeners) listener(change)
   }
 
-  private opened(name: SecretName, sealed: string | undefined): string | null {
+  private async opened(name: SecretName, sealed: string | undefined): Promise<string | null> {
     if (sealed === undefined) return null
     try {
-      return this.deps.box.decrypt(sealed)
+      const { plain, reseal } = await this.deps.box.decrypt(sealed)
+      if (reseal) await this.sealAgain(name, sealed, plain)
+      return plain
     } catch {
       // Why it would not open is the box's to say to a user. The log gets which key it was, and nothing of the key.
       this.deps.logger.warn(SCOPE, "key not opened", { name })
       return null
+    }
+  }
+
+  /**
+   * Seals a key again, which the Keychain asks for once its own key has changed, and puts the new seal in the file unless
+   * the file no longer holds the one that was opened. It never rejects: the old seal still opens, so a failure is only reported.
+   */
+  private async sealAgain(name: SecretName, sealed: string, plain: string): Promise<void> {
+    try {
+      const again = await this.deps.box.encrypt(plain)
+      // Read only now, and written in the same turn: a key that was replaced or removed meanwhile stays as the user left it.
+      const held = this.read()
+      if (held[name] === sealed) this.replace({ ...held, [name]: again })
+    } catch (err) {
+      this.deps.logger.warn(SCOPE, "key not sealed again", { name, error: errorLabel(err) })
     }
   }
 
@@ -127,19 +164,24 @@ export class Vault {
     return sealed ?? {}
   }
 
-  /**
-   * Replaces the file with one that holds these keys: written beside it and renamed, so the file is whole at every
-   * moment. Throws VaultError when it cannot, with the words `failed` has for the code of what went wrong.
-   */
+  /** Replaces the file. Throws VaultError when it cannot, with the words `failed` has for the code of what went wrong. */
   private write(sealed: SealedKeys, failed: (code: string) => string): void {
-    const beside = `${this.file}.tmp`
     try {
-      fs.writeFileSync(beside, `${JSON.stringify(sealed, null, 2)}\n`, { mode: 0o600 })
-      // A file takes that mode only when it is made: one a cut-short write left behind keeps the mode it had.
-      fs.chmodSync(beside, 0o600)
-      fs.renameSync(beside, this.file)
+      this.replace(sealed)
     } catch (err) {
       throw new VaultError(failed(errorLabel(err)), { cause: err })
     }
+  }
+
+  /**
+   * Replaces the file with one that holds these keys: written beside it and renamed, so the file is whole at every
+   * moment. Throws what the file system threw, whose code is all a log may hold of it.
+   */
+  private replace(sealed: SealedKeys): void {
+    const beside = `${this.file}.tmp`
+    fs.writeFileSync(beside, `${JSON.stringify(sealed, null, 2)}\n`, { mode: 0o600 })
+    // A file takes that mode only when it is made: one a cut-short write left behind keeps the mode it had.
+    fs.chmodSync(beside, 0o600)
+    fs.renameSync(beside, this.file)
   }
 }

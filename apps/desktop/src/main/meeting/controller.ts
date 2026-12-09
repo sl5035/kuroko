@@ -17,6 +17,7 @@ import type { MeetingEnd, MeetingNotice } from "../../shared/meeting"
 import type { CaptureManager, CaptureManagerStatus, CaptureOptions } from "../capture/manager"
 import type { Logger } from "../services/logger"
 import type { Supervisor } from "../supervisor/supervisor"
+import type { KeyHandOver } from "../vault/handOver"
 import { captureNotice } from "./notices"
 
 /**
@@ -57,6 +58,8 @@ export interface MeetingControllerDeps {
   /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
   setTimer(fn: () => void, ms: number): () => void
   logger: Pick<Logger, "info" | "warn" | "error">
+  /** The hand-over of the vault's keys: a core is asked for a session only once its connection was sent them. */
+  keys: Pick<KeyHandOver, "handedOver">
 }
 
 /** The meeting the shell runs: the core's session, or what is to become one again once the core is back. */
@@ -165,6 +168,8 @@ export class MeetingController {
     this.current = "starting"
     // Without its events the core could pause or end the session unheard, and the capture would run on.
     const subscribed = await followed.subscribed
+    // A core refuses a session it holds no key for, so it is asked only once this connection was sent the vault's keys.
+    await this.deps.keys.handedOver(client)
     // The user is told that a start which was given up did not happen, so a session it leads to after all is erased.
     const begunLate = (began: MethodResult<"session.start">): void => void this.endLate(client, began.meetingId, "session.discard")
     const answer = subscribed.ok ? await this.ask(client, "session.start", { keep, source: "audio" }, begunLate) : subscribed
@@ -437,6 +442,13 @@ export class MeetingController {
     this.carrying = client
     const followed = this.followed
     const subscribed = followed?.client === client ? await followed.subscribed : refused("unavailable")
+    // A core that has just started holds no key until it is sent them, and refusing the session would end the meeting.
+    await this.deps.keys.handedOver(client)
+    if (this.meeting !== meeting || this.current !== "waiting" || this.deps.core.client !== client) {
+      // The meeting was ended here, or the core went, while the keys were on their way: this core is asked nothing.
+      if (this.carrying === client) this.carrying = null
+      return
+    }
     const params = meeting.keep
       ? { keep: true, source: "audio" as const, continues: meeting.id }
       : { keep: false, source: "audio" as const }

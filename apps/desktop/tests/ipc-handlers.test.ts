@@ -16,6 +16,7 @@ vi.mock("electron", () => ({
 }))
 
 import { registerIpc } from "../src/main/bridge"
+import { vaultRequests } from "../src/main/bridge/vault"
 import { SettingsStore } from "../src/main/services/settings"
 import { keychainBox } from "../src/main/vault/secretBox"
 import { Vault } from "../src/main/vault/vault"
@@ -31,9 +32,9 @@ function standInKeychain() {
   const flipped = (bytes: Uint8Array): Buffer => Buffer.from(bytes.map((byte) => byte ^ 0x5a))
   const keychain = {
     available: true,
-    isEncryptionAvailable: () => keychain.available,
-    encryptString: (value: string) => flipped(Buffer.from(value)),
-    decryptString: (sealed: Buffer) => flipped(sealed).toString()
+    isAsyncEncryptionAvailable: () => Promise.resolve(keychain.available),
+    encryptStringAsync: (value: string) => Promise.resolve(flipped(Buffer.from(value))),
+    decryptStringAsync: (sealed: Buffer) => Promise.resolve({ result: flipped(sealed).toString(), shouldReEncrypt: false })
   }
   return keychain
 }
@@ -369,7 +370,7 @@ describe("a key a window sends", () => {
 
     expect(await invoke("vault:set", { name: "openai.apiKey", value: MADE_UP_KEY })).toStrictEqual({ ok: true })
 
-    expect(vault.open("openai.apiKey")).toBe(MADE_UP_KEY)
+    expect(await vault.open("openai.apiKey")).toBe(MADE_UP_KEY)
     expect(fs.readFileSync(vaultFile, "utf8")).not.toContain(MADE_UP_KEY)
   })
 
@@ -380,7 +381,7 @@ describe("a key a window sends", () => {
 
     expect(await invoke("vault:remove", { name: "openai.apiKey" })).toStrictEqual({ ok: true })
 
-    expect(vault.names()).toEqual(["deepgram.apiKey"])
+    expect(await vault.names()).toEqual(["deepgram.apiKey"])
   })
 
   // The protocol's own schemas of a key's name and of a key: the core would refuse the same.
@@ -412,7 +413,7 @@ describe("a key a window sends", () => {
 
     expect(await invoke("vault:set", { name: "anthropic.apiKey", value: "k".repeat(500) })).toStrictEqual({ ok: true })
 
-    expect(vault.open("anthropic.apiKey")).toBe("k".repeat(500))
+    expect(await vault.open("anthropic.apiKey")).toBe("k".repeat(500))
   })
 
   const NOT_A_NAME: Array<[string, unknown]> = [
@@ -429,7 +430,7 @@ describe("a key a window sends", () => {
     const reply = await invoke("vault:remove", input)
 
     expect(reply).toStrictEqual({ ok: false, message: expect.stringMatching(/^Kuroko can't tell which key to remove\./) })
-    expect(vault.names()).toEqual(["openai.apiKey"])
+    expect(await vault.names()).toEqual(["openai.apiKey"])
   })
 
   it("is not saved when the Keychain cannot seal it, and the window is answered with the vault's own words for that", async () => {
@@ -440,6 +441,32 @@ describe("a key a window sends", () => {
 
     expect(reply).toStrictEqual({ ok: false, message: expect.stringMatching(/^The key was not saved: .*Keychain/) })
     expect(fs.existsSync(vaultFile)).toBe(false)
+  })
+
+  it("is not removed when the vault cannot write its file, and the window is answered with the vault's own words for that", async () => {
+    const { invoke, vault, vaultFile } = bridge()
+    await invoke("vault:set", { name: "openai.apiKey", value: MADE_UP_KEY })
+    // A folder lies where the vault writes beside its file.
+    fs.mkdirSync(`${vaultFile}.tmp`)
+
+    const reply = await invoke("vault:remove", { name: "openai.apiKey" })
+
+    expect(reply).toStrictEqual({ ok: false, message: expect.stringMatching(/^The key was not removed: .*data folder \(EISDIR\)/) })
+    expect(await vault.names()).toEqual(["openai.apiKey"])
+  })
+
+  // Only the vault's own words are written for a user: any other failure's are a developer's, and no answer to a window.
+  it("has a failure the vault has no words for thrown on as it is, whether the key was to be saved or removed", async () => {
+    const failure = new TypeError("a made-up failure that is no VaultError")
+    const requests = vaultRequests({
+      set: () => Promise.reject(failure),
+      remove: () => {
+        throw failure
+      }
+    })
+
+    await expect(requests.set({ name: "openai.apiKey", value: MADE_UP_KEY })).rejects.toBe(failure)
+    expect(() => requests.remove({ name: "openai.apiKey" })).toThrow(failure)
   })
 
   it("is refused from a sender that is not one of the app's own top-level frames, whatever it asks of the vault", async () => {
@@ -453,7 +480,7 @@ describe("a key a window sends", () => {
     )
     await expect(fake.handlers.get("vault:remove")?.(stranger, { name: "deepgram.apiKey" })).rejects.toThrow("Untrusted IPC sender")
 
-    expect(vault.names()).toEqual(["deepgram.apiKey"])
+    expect(await vault.names()).toEqual(["deepgram.apiKey"])
   })
 
   // A window is told whether a key exists by the core, which the shell hands each one: no channel of the shell's says.
