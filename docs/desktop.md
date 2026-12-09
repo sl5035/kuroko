@@ -23,6 +23,7 @@ Paths below are relative to `apps/desktop`.
 The code is in `src/main/supervisor`.
 
 - The build bundles the core into one file, `out/main/core.js`. Once the app is ready, the shell starts it as an Electron utility process named `Kuroko Core` on the app's data folder.
+- `pnpm dev` runs the app from the source tree. With `--watch` it also rebuilds the shell as it changes: a change to the main process starts the app again, and one to the preload reloads its windows.
 - The core is ready when the shell has connected to the folder's socket and the core's answer to `hello` names the process the shell started. A core that is not ready within 120 seconds is killed, and that time includes copying and migrating its database.
 - When the core's process ends unasked, the shell starts it again after 1 second, then 2, 5 and 10 (`restartPolicy.ts`). The fifth exit within two minutes leaves the core stopped, and so do five starts in a row that are not ready in time. The tray and the settings window then say so and offer the logs, and only starting the app again tries once more.
 - Quitting signals the core's process to end, and kills it if it is still there 5 seconds later. The shell never asks over the connection, so it cannot stop a core that is not its own.
@@ -195,7 +196,7 @@ In a live meeting:
 
 ## Packaging and signing
 
-- **It is packaged for this Mac only** (`electron-builder.yml`): one signed app for Apple Silicon, with no installer and nothing published. `pnpm build:local` is the one way to package it, and packaging fails rather than leave the app unsigned.
+- **It is packaged for this Mac only** (`electron-builder.yml`): one signed app for Apple Silicon, with no installer and nothing published. `pnpm build:local` is the one way to package it, and packaging fails rather than leave the app unsigned. It refuses to run while Kuroko is running, and looks again before it replaces `/Applications/Kuroko.app`, since an app whose bundle is replaced while it runs carries on with files that are no longer there.
 - Fuses set in the binary stop it running as plain Node, taking Node options or Node's inspector from outside, or reading its source from anywhere but `app.asar`.
 - Electron checks the archive against the hash kept in `Info.plist` only where the main process reads it. A helper process checks nothing, and the core runs in one, so the shell reads the core's file itself before each start of the core. A file changed between that read and the helper's own is not caught.
 - No fuse stops Node loading compiled code from a folder that `NODE_COMPILE_CACHE` names, so the app's `Info.plist` has macOS set `NODE_DISABLE_COMPILE_CACHE`. macOS sets it for a start from Finder, `open` or login. The binary run directly is not covered.
