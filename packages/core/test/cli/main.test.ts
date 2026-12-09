@@ -100,8 +100,8 @@ const OTHER_SETTINGS_PRINTED = SETTING_KEYS.filter((key) => key !== "answer.note
   .map((key) => `${key}: ${JSON.stringify(SETTINGS[key].default)}\n`)
   .join("")
 const NO_KEY_SET = SECRET_NAMES.map((name) => `${name}: not set\n`).join("")
-const SMALL_ACCOUNT = 'fixture-small: fixture "small", connected, 54 events, 33 chunks, 0 failures'
-const SMALL_STREAMS = ["docs", "github", "linear", "meetings", "slack"].map(
+const SMALL_ACCOUNT = 'fixture-small: fixture "small", connected, 70 events, 34 chunks, 0 failures'
+const SMALL_STREAMS = ["docs", "github", "linear", "meetings", "people", "slack"].map(
   (stream) => `  ${stream}: last read at 2026-11-07T00:00:00.000Z`
 )
 // A hit and an account as a stand-in for a core answers with them, unless a test says otherwise.
@@ -597,7 +597,7 @@ describe("kuroko status", () => {
     // One job waits: the workspace holds a deletion, and the core empties its log file of it two seconds after the load.
     expect(STATUS_SCHEMA.parse(JSON.parse(host.stdout()))).toEqual({
       health: { ...HEALTHY, uptimeMs: 12, jobs: { pending: 1, running: 0, failed: 0 } },
-      sources: [expect.objectContaining({ accountId: "fixture-small", events: 54, chunks: 33 })]
+      sources: [expect.objectContaining({ accountId: "fixture-small", events: 70, chunks: 34 })]
     })
   })
 
@@ -733,9 +733,9 @@ describe("kuroko seed", () => {
 
     expect(await runCommand(["seed", SMALL_WORKSPACE, ...homeFlag(home)], host)).toBe(0)
 
-    expect(host.stdout()).toBe("seeded fixture-small: 5 streams, 54 events, 33 chunks\n")
+    expect(host.stdout()).toBe("seeded fixture-small: 6 streams, 70 events, 34 chunks\n")
     expect(host.stderr()).toBe("")
-    expect(await client.call("sources.list", {})).toMatchObject({ accounts: [{ accountId: "fixture-small", events: 54, chunks: 33 }] })
+    expect(await client.call("sources.list", {})).toMatchObject({ accounts: [{ accountId: "fixture-small", events: 70, chunks: 34 }] })
   })
 
   test("starts a core of its own when none is running, which serves the development methods, and leaves what it loaded", async () => {
@@ -747,7 +747,7 @@ describe("kuroko seed", () => {
     expect(await runCommand(["seed", SMALL_WORKSPACE, ...homeFlag(home)], seeding, platform())).toBe(0)
     expect(await runCommand(["sources", ...homeFlag(home)], listing, platform())).toBe(0)
 
-    expect(seeding.stdout()).toBe("seeded fixture-small: 5 streams, 54 events, 33 chunks\n")
+    expect(seeding.stdout()).toBe("seeded fixture-small: 6 streams, 70 events, 34 chunks\n")
     expect(listing.stdout()).toBe([SMALL_ACCOUNT, ...SMALL_STREAMS, ""].join("\n"))
     expect(fs.existsSync(paths.socket)).toBe(false)
   })
@@ -952,7 +952,8 @@ describe("kuroko search", () => {
     expect(await titles()).toHaveLength(10)
     expect(await titles("--limit", "3")).toEqual((await titles()).slice(0, 3))
     expect(await titles("--source", "linear")).toEqual([
-      "1. ENG-101 Migrate billing to the new ledger service (linear, 2026-11-05) [keyword]"
+      "1. Billing migration (linear, 2026-10-01) [keyword]",
+      "2. ENG-101 Migrate billing to the new ledger service (linear, 2026-11-05) [keyword]"
     ])
     expect(
       (await titles("--source", "linear", "--source", "gdrive", "--limit", "50")).map((line) => line.replace(/^.*\((\w+), .*$/, "$1"))
@@ -1533,7 +1534,7 @@ describe("kuroko sources", () => {
     expect(host.stdout()).toMatch(/^\{.*\}\n$/)
     expect(METHODS["sources.list"].result.parse(JSON.parse(host.stdout()))).toMatchObject({
       accounts: [
-        { accountId: "fixture-small", source: "fixture", label: "small", status: "connected", events: 54, chunks: 33, failures: 0 }
+        { accountId: "fixture-small", source: "fixture", label: "small", status: "connected", events: 70, chunks: 34, failures: 0 }
       ]
     })
   })
@@ -1547,10 +1548,10 @@ describe("kuroko rebuild index", () => {
 
     expect(await runCommand(["rebuild", "index", ...homeFlag(home)], host)).toBe(0)
 
-    expect(host.stdout()).toBe("rebuilt the index of fixture-small: 28 units, 33 chunks\n")
+    expect(host.stdout()).toBe("rebuilt the index of fixture-small: 29 units, 34 chunks\n")
     expect(host.stderr()).toBe("")
     expect(platform.logger.records.filter((record) => record.event === "index_rebuilt").map((record) => record.fields)).toEqual([
-      { accountId: "fixture-small", units: 28, chunks: 33, failed: 0, durationMs: 0 }
+      { accountId: "fixture-small", units: 29, chunks: 34, failed: 0, durationMs: 0 }
     ])
     expect(await client.call("search.query", { query: "webhook retries" })).toEqual(before)
   })
@@ -1564,7 +1565,7 @@ describe("kuroko rebuild index", () => {
     expect(await runCommand(["rebuild", "index", ...homeFlag(home)], rebuilding, platform())).toBe(0)
     expect(await runCommand(["search", "read-only window", "--limit", "1", ...homeFlag(home)], searching, platform())).toBe(0)
 
-    expect(rebuilding.stdout()).toBe("rebuilt the index of fixture-small: 28 units, 33 chunks\n")
+    expect(rebuilding.stdout()).toBe("rebuilt the index of fixture-small: 29 units, 34 chunks\n")
     expect(searching.stdout()).toMatch(/^1\. Billing sync, 2026-11-04 \(meeting, 2026-11-04\) \[keyword\]\n/)
     expect(fs.existsSync(paths.socket)).toBe(false)
   })

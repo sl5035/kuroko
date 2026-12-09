@@ -43,7 +43,7 @@ A key is never typed on the command line. A core the app did not start takes its
 
 - `status [--json]` prints the core's health, its background jobs, its session and its sources, whether a model that answers and one that embeds are set up, and how many chunks wait for their vector.
 - `serve [--dev]` runs a core in the foreground. `--dev` also serves the development methods.
-- `seed <folder>` loads a workspace folder such as `fixtures/workspaces/small` as a source. It needs a core that serves the development methods: the command's own, `serve --dev`, or the app's in a run from the source tree. A packaged app's core and plain `serve` refuse it.
+- `seed <folder>` loads a workspace folder such as `fixtures/workspaces/small` as a source. It needs a core that serves the development methods: the command's own, `serve --dev`, or the app's in a run from the source tree. A packaged app's core and plain `serve` refuse it. A line whose version the data folder already holds changes nothing there, so once a workspace's files have changed, load them into a new folder (`--home`).
 - `search "<query>" [--limit <n>] [--source <name>] [--json]` searches what the sources hold. `--limit` is 1 to 50, and `--source` may be repeated. Each hit names the legs that found it: `exact` for a key the query names, such as ENG-101, `keyword` for its words, `vector` for its meaning. The last line says whether search by meaning took part and reached every chunk.
 - `ask ["<question>"] [--meeting <id>] [--json]` prints the answer's lines as they arrive, then its numbered sources, or why nothing is recorded, and the timings.
   - `--meeting <id>` asks in that meeting, with its last lines as context. Alone, it answers the last thing the other side said there and prints that question first, or exits with 1 when they said nothing in the meeting's last two minutes.
@@ -70,7 +70,7 @@ A key is never typed on the command line. A core the app did not start takes its
 - It loads the workspace into a test core and asks the ten of its twelve questions that have an answer, through search in each question's own words. The other two are only counted.
 - It calls no model. Its vectors are made from word hashes, so the numbers say how the search behaves, not how a real embedding model would do.
 - `packages/evals/gates.json` gives each number a floor. `pnpm check` fails when one falls below it, or when the kept result is no longer what the suite measures.
-- The workspace has 33 chunks. The first pass of a search by meaning keeps a hundred, and each leg brings fifty hits to the fusion. So no number moves for a change to the first pass. In the search by all legs every hit of keyword search counts as found by meaning too, so its numbers show how the fusion orders what keyword search found, not what fusing two searches is worth. The result lists both limits as `cannotShow`.
+- The workspace has 34 chunks. The first pass of a search by meaning keeps a hundred, and each leg brings fifty hits to the fusion. So no number moves for a change to the first pass. In the search by all legs every hit of keyword search counts as found by meaning too, so its numbers show how the fusion orders what keyword search found, not what fusing two searches is worth. The result lists both limits as `cannotShow`.
 
 `pnpm eval bench-search [--chunks <n>]` times keyword search, search by meaning and both together over a temporary database of 300,000 made-up chunks, and writes `packages/evals/results/bench-search.json`. It takes several minutes and is run by hand.
 

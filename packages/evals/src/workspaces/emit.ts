@@ -1,4 +1,12 @@
-import { type EventKind, type PayloadOf, type SourceEvent, sourceEventSchema, type Visibility } from "@kuroko/core/events"
+import {
+  type EventKind,
+  type PayloadOf,
+  personRef,
+  type SourceEvent,
+  sourceEventSchema,
+  type StatusCategory,
+  type Visibility
+} from "@kuroko/core/events"
 import type {
   DocumentEdited,
   DocumentWritten,
@@ -7,6 +15,8 @@ import type {
   MessageDeleted,
   MessageEdited,
   MessagePosted,
+  PersonRenamed,
+  ProjectCreated,
   PullRequestCommented,
   PullRequestMerged,
   PullRequestOpened,
@@ -14,7 +24,7 @@ import type {
   TaskChanged,
   TaskCreated
 } from "../world/timeline"
-import type { Channel, Person, Question, World } from "../world/world"
+import { type Channel, PEOPLE_SOURCES, type PeopleSource, type Person, type Question, type TaskState, type World } from "../world/world"
 
 export const SOURCES = ["slack", "linear", "github", "gdrive", "meeting"] as const
 export type Source = (typeof SOURCES)[number]
@@ -27,6 +37,9 @@ export const STREAM_FILES: Readonly<Record<Source, string>> = {
   gdrive: "docs.jsonl",
   meeting: "meetings.jsonl"
 }
+
+/** The file that holds the people: one stream for every source that knows people. */
+export const PEOPLE_FILE = "people.jsonl"
 
 /** An object in one source's stream of events. */
 export interface ObjectRef {
@@ -42,8 +55,10 @@ export interface EmittedQuestion extends Omit<Question, "evidence" | "previousEv
 
 /** A world as its sources would report it. */
 export interface EmittedWorkspace {
-  /** Each source's events, in the order the source would deliver them. */
+  /** What happened in each source, in the order the source would deliver it; no person is among these. */
   events: Record<Source, SourceEvent[]>
+  /** Every person as each source knows them, a new handle as a later version, in the order they would be delivered. */
+  people: SourceEvent[]
   /** Where each thing in the world went, by the id the world knows it by. */
   objects: ReadonlyMap<string, ObjectRef>
   workspace: Pick<World, "name" | "description" | "start" | "end" | "people">
@@ -53,16 +68,22 @@ export interface EmittedWorkspace {
 type Envelope = Pick<SourceEvent, "source" | "objectId" | "sourceVersion" | "via" | "occurredAt" | "actorRef" | "visibility">
 type FieldChange = PayloadOf<"issue">["changes"][number]
 
-/** A task as the tracker shows it now: its assignee by name, and every change the tracker recorded. */
+/** A task as the tracker holds it now, and every change the tracker recorded. */
 interface Task {
   created: TaskCreated
-  fields: Record<TaskChanged["field"], string>
+  status: TaskState
+  /** A person's id. */
+  assignee: string
+  dueDate: string
   changes: FieldChange[]
 }
 
+/** GitHub's names for the states a pull request of the world is in, with the category each counts as; they have no ids. */
+const PULL_REQUEST_CATEGORIES = { open: "started", merged: "done" } as const satisfies Record<string, StatusCategory>
+
 interface PullRequest {
   opened: PullRequestOpened
-  state: "open" | "merged"
+  status: keyof typeof PULL_REQUEST_CATEGORIES
   changes: FieldChange[]
 }
 
@@ -76,6 +97,10 @@ interface Message {
 interface State {
   people: ReadonlyMap<string, Person>
   channels: ReadonlyMap<string, Channel>
+  /** The tracker's states, by name. */
+  states: ReadonlyMap<string, TaskState>
+  /** The world's first moment, from which every source knows its people. */
+  start: string
   objects: Map<string, ObjectRef>
   /** The id of the thing that went to each object, by the object's source and id. */
   taken: Map<string, string>
@@ -93,6 +118,8 @@ export function emitWorkspace(world: World): EmittedWorkspace {
   const state: State = {
     people: new Map(world.people.map((person) => [person.id, person])),
     channels: new Map(world.channels.map((channel) => [channel.id, channel])),
+    states: new Map(world.states.map((taskState) => [taskState.name, taskState])),
+    start: world.start,
     objects: new Map(),
     taken: new Map(),
     tasks: new Map(),
@@ -100,11 +127,13 @@ export function emitWorkspace(world: World): EmittedWorkspace {
     documents: new Map(),
     messages: new Map()
   }
-  const all = world.timeline.flatMap((happening) => eventsOf(state, happening))
+  const everyone = world.people.flatMap((person) => sourcesOf(person).map((source) => personVersion(state, person, source)))
+  const all = [...everyone, ...world.timeline.flatMap((happening) => eventsOf(state, happening))]
   all.forEach(assertFitsSchema)
   assertDistinctVersions(all)
+  const [people, things] = [all.filter((event) => event.kind === "person"), all.filter((event) => event.kind !== "person")]
   // The sort is stable, so events of the same moment stay in the order they happened.
-  const delivered = (source: Source): SourceEvent[] => all.filter((event) => event.source === source).sort(byOccurredAt)
+  const delivered = (source: Source): SourceEvent[] => things.filter((event) => event.source === source).sort(byOccurredAt)
   return {
     events: {
       slack: delivered("slack"),
@@ -113,13 +142,22 @@ export function emitWorkspace(world: World): EmittedWorkspace {
       gdrive: delivered("gdrive"),
       meeting: delivered("meeting")
     },
+    people: people.sort(byOccurredAt),
     objects: state.objects,
     workspace: {
       name: world.name,
       description: world.description,
       start: world.start,
       end: world.end,
-      people: world.people.map(({ id, name, aliases }) => ({ id, name, aliases }))
+      people: world.people.map(({ id, name, aliases, handle, login, email, ids }) => ({
+        id,
+        name,
+        aliases,
+        handle,
+        ...(login === undefined ? {} : { login }),
+        email,
+        ids
+      }))
     },
     questions: world.questions.map((question) => emittedQuestion(state, question))
   }
@@ -127,16 +165,26 @@ export function emitWorkspace(world: World): EmittedWorkspace {
 
 /** The files a workspace is kept in, by name, each as the exact text to write. */
 export function workspaceFiles(world: World): Record<string, string> {
-  const { events, workspace, questions } = emitWorkspace(world)
+  const { events, people, workspace, questions } = emitWorkspace(world)
   const files: Record<string, string> = {}
-  for (const source of SOURCES) files[STREAM_FILES[source]] = events[source].map((event) => `${JSON.stringify(event)}\n`).join("")
+  for (const source of SOURCES) files[STREAM_FILES[source]] = linesOf(events[source])
+  files[PEOPLE_FILE] = linesOf(people)
   files["workspace.json"] = `${formatJson(workspace)}\n`
   files["questions.json"] = `${formatJson(questions)}\n`
   return files
 }
 
+/** Events as a stream's file holds them: one to a line. */
+function linesOf(events: SourceEvent[]): string {
+  return events.map((event) => `${JSON.stringify(event)}\n`).join("")
+}
+
 function eventsOf(state: State, happening: Happening): SourceEvent[] {
   switch (happening.type) {
+    case "person.renamed":
+      return [personVersion(state, known(state.people, happening.by, "person"), happening.source, happening)]
+    case "project.created":
+      return projectCreated(state, happening)
     case "task.created":
       return taskCreated(state, happening)
     case "task.changed":
@@ -166,9 +214,55 @@ function eventsOf(state: State, happening: Happening): SourceEvent[] {
   }
 }
 
+/** A person as one source knows them: from the world's first moment on or, once that source renamed them, from then on. */
+function personVersion(state: State, person: Person, source: PeopleSource, renamed?: PersonRenamed): SourceEvent {
+  const at = renamed?.at ?? state.start
+  // GitHub shows a login inside an item and nothing more of the person: the login is the only name it gives them, and it
+  // gives no address it vouches for and no day they joined.
+  const loginOnly = source === "github"
+  const handle = renamed?.handle ?? (loginOnly ? (person.login ?? person.handle) : person.handle)
+  return {
+    source,
+    objectId: refOf(state, source, person.id),
+    sourceVersion: at,
+    via: "backfill",
+    occurredAt: at,
+    actorRef: null,
+    visibility: "public",
+    kind: "person",
+    op: "upsert",
+    payload: {
+      url: null,
+      createdAt: loginOnly ? null : state.start,
+      displayName: loginOnly ? handle : person.name,
+      handle,
+      email: loginOnly ? null : person.email,
+      bot: false
+    }
+  }
+}
+
+/** The project as the tracker reports it: a document whose one field is its state, under an id that begins "project:". */
+function projectCreated(state: State, happening: ProjectCreated): SourceEvent[] {
+  const objectId = `project:${happening.trackerId}`
+  place(state, happening.id, { source: "linear", objectId })
+  return [
+    upsert(envelope(state, "linear", objectId, happening, "public"), "document", {
+      url: `https://linear.example/project/${happening.id}`,
+      createdAt: happening.at,
+      authorName: nameOf(state, happening.by),
+      title: happening.name,
+      text: happening.description,
+      containerId: null,
+      fields: { status: happening.status },
+      statusCategory: happening.statusCategory
+    })
+  ]
+}
+
 function taskCreated(state: State, happening: TaskCreated): SourceEvent[] {
-  const fields = { status: happening.status, assignee: nameOf(state, happening.assignee), dueDate: happening.dueDate }
-  const task: Task = { created: happening, fields, changes: [] }
+  const { assignee, dueDate } = happening
+  const task: Task = { created: happening, status: known(state.states, happening.status, "state"), assignee, dueDate, changes: [] }
   place(state, happening.task, { source: "linear", objectId: issueId(happening.task) })
   state.tasks.set(happening.task, task)
   return [issueVersion(state, task, happening)]
@@ -176,17 +270,35 @@ function taskCreated(state: State, happening: TaskCreated): SourceEvent[] {
 
 function taskChanged(state: State, happening: TaskChanged): SourceEvent[] {
   const before = known(state.tasks, happening.task, "task")
-  const to = happening.field === "assignee" ? nameOf(state, happening.to) : happening.to
-  const change = { field: happening.field, from: before.fields[happening.field], to, at: happening.at, actorRef: happening.by }
-  const task: Task = { ...before, fields: { ...before.fields, [happening.field]: to }, changes: [...before.changes, change] }
+  const task: Task = { ...before, ...changed(state, before, happening) }
   state.tasks.set(happening.task, task)
   return [issueVersion(state, task, happening)]
 }
 
+/** What a change leaves of a task: the field's new value, and the change as the tracker records it, ids and categories beside the names. */
+function changed(state: State, before: Task, happening: TaskChanged): Partial<Task> {
+  const recorded = { at: happening.at, actorRef: refOf(state, "linear", happening.by) }
+  const after = (change: FieldChange): FieldChange[] => [...before.changes, change]
+  switch (happening.field) {
+    case "assignee": {
+      const [from, to] = [before.assignee, happening.to]
+      const refs = { fromRef: refOf(state, "linear", from), toRef: refOf(state, "linear", to) }
+      return { assignee: to, changes: after({ field: "assignee", from: nameOf(state, from), to: nameOf(state, to), ...recorded, ...refs }) }
+    }
+    case "status": {
+      const [from, to] = [before.status, known(state.states, happening.to, "state")]
+      const sides = { fromRef: from.id, toRef: to.id, fromCategory: from.category, toCategory: to.category }
+      return { status: to, changes: after({ field: "status", from: from.name, to: to.name, ...recorded, ...sides }) }
+    }
+    case "dueDate":
+      return { dueDate: happening.to, changes: after({ field: "dueDate", from: before.dueDate, to: happening.to, ...recorded }) }
+  }
+}
+
 /** The task as the tracker reports it after `cause`: every version carries the whole record of changes so far. */
 function issueVersion(state: State, task: Task, cause: TaskCreated | TaskChanged): SourceEvent {
-  const { created, fields, changes } = task
-  return upsert(envelope("linear", issueId(created.task), cause, "public"), "issue", {
+  const { created, status, assignee, dueDate, changes } = task
+  return upsert(envelope(state, "linear", issueId(created.task), cause, "public"), "issue", {
     url: `https://linear.example/issue/${created.task}`,
     createdAt: created.at,
     authorName: nameOf(state, created.by),
@@ -194,13 +306,15 @@ function issueVersion(state: State, task: Task, cause: TaskCreated | TaskChanged
     title: created.title,
     text: created.description,
     containerId: null,
-    fields,
-    changes
+    fields: { status: status.name, assignee: nameOf(state, assignee), dueDate },
+    changes,
+    refs: { assignee: [refOf(state, "linear", assignee)], status: status.id },
+    statusCategory: status.category
   })
 }
 
 function pullRequestOpened(state: State, happening: PullRequestOpened): SourceEvent[] {
-  const pullRequest: PullRequest = { opened: happening, state: "open", changes: [] }
+  const pullRequest: PullRequest = { opened: happening, status: "open", changes: [] }
   place(state, `#${happening.number}`, { source: "github", objectId: pullRequestId(happening) })
   state.pullRequests.set(happening.number, pullRequest)
   return [pullRequestVersion(state, pullRequest, happening)]
@@ -208,15 +322,17 @@ function pullRequestOpened(state: State, happening: PullRequestOpened): SourceEv
 
 function pullRequestMerged(state: State, happening: PullRequestMerged): SourceEvent[] {
   const before = known(state.pullRequests, happening.number, "pull request")
-  const change = { field: "state", from: before.state, to: "merged", at: happening.at, actorRef: happening.by }
-  const pullRequest: PullRequest = { ...before, state: "merged", changes: [...before.changes, change] }
+  const actorRef = refOf(state, "github", happening.by)
+  const categories = { fromCategory: PULL_REQUEST_CATEGORIES[before.status], toCategory: PULL_REQUEST_CATEGORIES.merged }
+  const change = { field: "status", from: before.status, to: "merged", at: happening.at, actorRef, ...categories }
+  const pullRequest: PullRequest = { ...before, status: "merged", changes: [...before.changes, change] }
   state.pullRequests.set(happening.number, pullRequest)
   return [pullRequestVersion(state, pullRequest, happening)]
 }
 
 function pullRequestVersion(state: State, pullRequest: PullRequest, cause: PullRequestOpened | PullRequestMerged): SourceEvent {
-  const { opened } = pullRequest
-  return upsert(envelope("github", pullRequestId(opened), cause, "public"), "pull_request", {
+  const { opened, status } = pullRequest
+  return upsert(envelope(state, "github", pullRequestId(opened), cause, "public"), "pull_request", {
     url: pullRequestUrl(opened),
     createdAt: opened.at,
     authorName: nameOf(state, opened.by),
@@ -224,8 +340,9 @@ function pullRequestVersion(state: State, pullRequest: PullRequest, cause: PullR
     title: opened.title,
     text: opened.description,
     containerId: opened.repository,
-    fields: { state: pullRequest.state, reviewer: nameOf(state, opened.reviewer) },
-    changes: pullRequest.changes
+    fields: { status, reviewer: nameOf(state, opened.reviewer) },
+    changes: pullRequest.changes,
+    statusCategory: PULL_REQUEST_CATEGORIES[status]
   })
 }
 
@@ -234,7 +351,7 @@ function pullRequestComment(state: State, happening: PullRequestReviewed | PullR
   const objectId = `comment:${happening.id}`
   place(state, happening.id, { source: "github", objectId })
   return [
-    upsert(envelope("github", objectId, happening, "public"), "comment", {
+    upsert(envelope(state, "github", objectId, happening, "public"), "comment", {
       url: `${pullRequestUrl(opened)}#${happening.id}`,
       createdAt: happening.at,
       authorName: nameOf(state, happening.by),
@@ -258,7 +375,7 @@ function documentEdited(state: State, happening: DocumentEdited): SourceEvent[] 
 function documentVersion(state: State, written: DocumentWritten, cause: DocumentWritten | DocumentEdited): SourceEvent {
   const author = nameOf(state, written.by)
   const sections = cause.sections.map((section) => `## ${section.heading}\n\n${section.text}`)
-  return upsert(envelope("gdrive", documentId(written), cause, "public"), "document", {
+  return upsert(envelope(state, "gdrive", documentId(written), cause, "public"), "document", {
     url: `https://gdrive.example/document/${written.id}`,
     createdAt: written.at,
     authorName: author,
@@ -286,19 +403,19 @@ function messagePosted(state: State, happening: MessagePosted): SourceEvent[] {
   }
   place(state, happening.id, { source: "slack", objectId: message.objectId })
   state.messages.set(happening.id, message)
-  return [upsert(envelope("slack", message.objectId, happening, message.visibility), "message", message.payload)]
+  return [upsert(envelope(state, "slack", message.objectId, happening, message.visibility), "message", message.payload)]
 }
 
 function messageEdited(state: State, happening: MessageEdited): SourceEvent[] {
   const before = known(state.messages, happening.message, "message")
   const message: Message = { ...before, payload: { ...before.payload, text: happening.text } }
   state.messages.set(happening.message, message)
-  return [upsert(envelope("slack", message.objectId, happening, message.visibility), "message", message.payload)]
+  return [upsert(envelope(state, "slack", message.objectId, happening, message.visibility), "message", message.payload)]
 }
 
 function messageDeleted(state: State, happening: MessageDeleted): SourceEvent[] {
   const { objectId, visibility } = known(state.messages, happening.message, "message")
-  return [{ ...envelope("slack", objectId, happening, visibility), kind: "message", op: "tombstone", payload: null }]
+  return [{ ...envelope(state, "slack", objectId, happening, visibility), kind: "message", op: "tombstone", payload: null }]
 }
 
 function meetingHeld(state: State, happening: MeetingHeld): SourceEvent[] {
@@ -307,7 +424,7 @@ function meetingHeld(state: State, happening: MeetingHeld): SourceEvent[] {
     // A line exists from the moment it is final, which is when its last word has been said.
     const spoken = { at: new Date(Date.parse(happening.at) + line.endMs).toISOString(), by: line.speaker }
     place(state, `${happening.id}/${seq}`, { source: "meeting", objectId })
-    return upsert(envelope("meeting", objectId, spoken, "private"), "transcript_segment", {
+    return upsert(envelope(state, "meeting", objectId, spoken, "private"), "transcript_segment", {
       url: null,
       createdAt: spoken.at,
       authorName: nameOf(state, line.speaker),
@@ -322,9 +439,13 @@ function meetingHeld(state: State, happening: MeetingHeld): SourceEvent[] {
   })
 }
 
-/** What every event says of the version it reports: the time it happened names the version, so later ones sort after earlier ones. */
-function envelope(source: Source, objectId: string, cause: { at: string; by: string }, visibility: Visibility): Envelope {
-  return { source, objectId, sourceVersion: cause.at, via: "backfill", occurredAt: cause.at, actorRef: cause.by, visibility }
+/**
+ * What every event says of the version it reports: the time it happened names the version, so later ones sort after earlier
+ * ones, and whoever did it is named by the id the source has for them; a meeting names nobody: its channel is the speaker.
+ */
+function envelope(state: State, source: Source, objectId: string, cause: { at: string; by: string }, visibility: Visibility): Envelope {
+  const actorRef = source === "meeting" ? null : refOf(state, source, cause.by)
+  return { source, objectId, sourceVersion: cause.at, via: "backfill", occurredAt: cause.at, actorRef, visibility }
 }
 
 function upsert<K extends EventKind>(common: Envelope, kind: K, payload: PayloadOf<K>): SourceEvent {
@@ -355,6 +476,18 @@ function slackTime(at: string): string {
 
 function nameOf(state: State, personId: string): string {
   return known(state.people, personId, "person").name
+}
+
+/** The sources that know a person, in the order the people's stream lists them. */
+function sourcesOf(person: Person): PeopleSource[] {
+  return PEOPLE_SOURCES.filter((source) => person.ids[source] !== undefined)
+}
+
+/** A person as a source names them, in the one form every event uses; throws for a person the source has no id for. */
+function refOf(state: State, source: PeopleSource, personId: string): string {
+  const id = known(state.people, personId, "person").ids[source]
+  if (id === undefined) throw new Error(`the world refers to the person ${JSON.stringify(personId)} in ${source}, which has no id for them`)
+  return personRef(source, id)
 }
 
 /**

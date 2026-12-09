@@ -42,7 +42,16 @@ const WORKSPACE_TEXT = [
   "backoff",
   "Okafor",
   "Whitlock",
+  "tallybrook.example",
+  "tbrandt",
+  // The people's handles, all but "sam", too short for a sample, and "ines", which a record that counts lines would hold.
+  "maya",
+  "theo",
+  "jonas",
+  "whit",
   "Migrate billing to the new ledger service",
+  // The project's title, which the title of the design document begins with: that sample would not find this one alone.
+  "Billing migration",
   "Billing migration design",
   "Invoice PDF export",
   "Add the ledger write path",
@@ -101,9 +110,9 @@ describe("a core that has loaded the small workspace", () => {
           .filter((line) => line !== "")
       )
 
-    expect(testCore.seeded).toEqual({ accountId: SMALL, streams: 5, events: lines.length, chunks: 33, rejected: 0, heldBack: 0 })
+    expect(testCore.seeded).toEqual({ accountId: SMALL, streams: 6, events: lines.length, chunks: 34, rejected: 0, heldBack: 0 })
     expect(lines.length).toBeGreaterThan(50)
-    expect(rowCounts(db)).toMatchObject({ source_account: 1, sync_stream: 5, source_event: lines.length, chunk: 33, job: 1 })
+    expect(rowCounts(db)).toMatchObject({ source_account: 1, sync_stream: 6, source_event: lines.length, chunk: 34, job: 1 })
     // The workspace holds a deletion. What it erased is still in the database's log file, which is emptied two seconds on.
     expect(db.all("SELECT kind FROM job")).toEqual([{ kind: TRUNCATE_LOG_JOB }])
     expect(await testCore.client.call("health", {})).toMatchObject({ jobs: { pending: 1, running: 0, failed: 0 } })
@@ -122,9 +131,13 @@ describe("a core that has loaded the small workspace", () => {
           source: "fixture",
           label: "small",
           status: "connected",
-          streams: ["docs", "github", "linear", "meetings", "slack"].map((stream) => ({ stream, lastOkAt: now, lastError: null })),
-          events: 54,
-          chunks: 33,
+          streams: ["docs", "github", "linear", "meetings", "people", "slack"].map((stream) => ({
+            stream,
+            lastOkAt: now,
+            lastError: null
+          })),
+          events: 70,
+          chunks: 34,
           failures: 0
         }
       ]
@@ -229,8 +242,8 @@ describe("a core that has loaded the small workspace", () => {
 
     const rebuilt = await testCore.client.call("index.rebuild", {})
 
-    expect(rebuilt).toEqual({ accounts: [{ accountId: SMALL, units: 28, chunks: 33, failed: 0 }] })
-    expect(db.all("SELECT kind, count(*) AS writes FROM chunk_write GROUP BY kind")).toEqual([{ kind: "update", writes: 33 }])
+    expect(rebuilt).toEqual({ accounts: [{ accountId: SMALL, units: 29, chunks: 34, failed: 0 }] })
+    expect(db.all("SELECT kind, count(*) AS writes FROM chunk_write GROUP BY kind")).toEqual([{ kind: "update", writes: 34 }])
     expect(db.all("SELECT * FROM chunk ORDER BY rowid")).toEqual(before.chunks)
     expect(await searches()).toEqual(before.found)
     db.exec("INSERT INTO chunk_fts(chunk_fts, rank) VALUES ('integrity-check', 1)")
@@ -273,8 +286,8 @@ describe("a core that has loaded the small workspace", () => {
       chunks: [expect.objectContaining({ text: expect.stringContaining("left it in the kitchen") })],
       found: 1
     })
-    expect(early.heldBack).toBe(54 - early.events)
-    expect(late).toMatchObject({ events: 54, chunks: 33, heldBack: 0 })
+    expect(early.heldBack).toBe(70 - early.events)
+    expect(late).toMatchObject({ events: 70, chunks: 34, heldBack: 0 })
     expect(holding()).toEqual([])
     expect(await found()).toBe(0)
     expect(db.all("SELECT op, payload_json AS payload FROM source_event WHERE object_id = ? ORDER BY seq", DELETED_MESSAGE)).toEqual([
@@ -332,7 +345,7 @@ describe("a core that has loaded the small workspace", () => {
     expect(stale).toEqual({ ...before, spans: [{ ...before.spans[0], current: false }] })
     expect(await ticket()).toMatchObject({ text: expect.stringContaining("It is all done."), spans: [{ objectId: TICKET, current: true }] })
     expect(readStream(db, { accountId: SMALL, stream: "linear" })?.cursor).toEqual(cursor)
-    expect(cursor).toMatchObject({ line: 8 })
+    expect(cursor).toMatchObject({ line: 9 })
   })
 
   test("goes on answering other calls while it loads: the load gives way after every batch and every job", async () => {
@@ -352,8 +365,8 @@ describe("a core that has loaded the small workspace", () => {
 
     expect(turnsHeld).toBe(1)
     expect(midway.accounts[0]?.events).toBeGreaterThan(0)
-    expect(midway.accounts[0]?.events).toBeLessThan(54)
-    expect(await seeding).toMatchObject({ events: 54, chunks: 33 })
+    expect(midway.accounts[0]?.events).toBeLessThan(70)
+    expect(await seeding).toMatchObject({ events: 70, chunks: 34 })
   })
 
   test("writes none of the workspace's text, and none of what was searched for, to its log", async () => {
@@ -368,7 +381,7 @@ describe("a core that has loaded the small workspace", () => {
 
     platform.logger.assertNoContent([...WORKSPACE_TEXT, "okapi-word"])
     expect(platform.logger.records.filter((record) => record.level === "warn" || record.level === "error")).toEqual([])
-    expect(platform.logger.records.filter((record) => record.scope === "ingest")).toHaveLength(10)
+    expect(platform.logger.records.filter((record) => record.scope === "ingest")).toHaveLength(12)
   })
 })
 

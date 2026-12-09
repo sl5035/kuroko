@@ -11,11 +11,11 @@ import { fakeHost, ownTempFolder } from "../support"
 vi.setConfig({ testTimeout: 120_000 })
 
 const METRICS = ["recallAt5", "recallAt10", "mrr"] as const
-// What the suite says a workspace of 33 chunks cannot show: a search by meaning keeps more chunks than that at both its steps.
-const FIRST_PASS_OF_33 = "what the first pass of a search by meaning drops: it keeps 100 chunks, and the workspace has 33"
-const FUSION_OF_33 =
+// What the suite says a workspace of 34 chunks cannot show: a search by meaning keeps more chunks than that at both its steps.
+const FIRST_PASS_OF_34 = "what the first pass of a search by meaning drops: it keeps 100 chunks, and the workspace has 34"
+const FUSION_OF_34 =
   "what fusing two searches that each found some chunks is worth: each leg brings 50 hits to the fusion, so search by meaning " +
-  "brings all 33 chunks, and every hit of keyword search counts as found by both"
+  "brings all 34 chunks, and every hit of keyword search counts as found by both"
 
 /** A copy of the small workspace in a folder of the test's own, with other questions in place of its own. */
 function workspaceAsking(questions: object[]): string {
@@ -48,8 +48,8 @@ describe("the retrieval suite, on the small workspace", () => {
     expect(result).toMatchObject({
       suite: "retrieval",
       workspace: "small",
-      chunks: 33,
-      cannotShow: [FIRST_PASS_OF_33, FUSION_OF_33],
+      chunks: 34,
+      cannotShow: [FIRST_PASS_OF_34, FUSION_OF_34],
       questions: { answerable: 10, unanswerable: 2 },
       legs: { keyword: "exact, keyword", vector: "vector", both: "exact, keyword, vector" }
     })
@@ -109,7 +109,7 @@ describe("the retrieval suite, on the small workspace", () => {
 
 describe("what the suite says a workspace cannot show", () => {
   test("names the first pass while that keeps every chunk, and the fusion while search by meaning brings every chunk to it", () => {
-    expect(cannotShowAt(33)).toEqual([FIRST_PASS_OF_33, FUSION_OF_33])
+    expect(cannotShowAt(34)).toEqual([FIRST_PASS_OF_34, FUSION_OF_34])
     // A leg brings 50 hits to the fusion and the first pass keeps 100 chunks: one chunk more than either, and that step leaves one out.
     expect([50, 51, 100, 101].map((chunks) => cannotShowAt(chunks).map((what) => what.split(":")[0]))).toEqual([
       ["what the first pass of a search by meaning drops", "what fusing two searches that each found some chunks is worth"],
@@ -211,10 +211,10 @@ describe("pnpm eval retrieval", () => {
         `^  ${legSet} +${result.scores[legSet].recallAt5.toFixed(3)} +${result.scores[legSet].recallAt10.toFixed(3)} +${result.scores[legSet].mrr.toFixed(3)}$`
       )
     expect(stdout().split("\n")).toEqual([
-      "retrieval on the small workspace: 10 questions with an answer, 33 chunks",
+      "retrieval on the small workspace: 10 questions with an answer, 34 chunks",
       "search by meaning uses vectors made from word hashes by the core's test double: no embedding model",
-      `this workspace cannot show ${FIRST_PASS_OF_33}`,
-      `this workspace cannot show ${FUSION_OF_33}`,
+      `this workspace cannot show ${FIRST_PASS_OF_34}`,
+      `this workspace cannot show ${FUSION_OF_34}`,
       expect.stringMatching(/^ +recall@5 +recall@10 +MRR$/),
       expect.stringMatching(row("keyword")),
       expect.stringMatching(row("vector")),
