@@ -1,31 +1,8 @@
 import { describe, expect, test } from "vitest"
-import { factLine } from "../../src/answer/factLine"
+import { factLine, recordLines, type RecordLine } from "../../src/answer/factLine"
 import { lineOf } from "../../src/answer/parse"
 import type { DatedFact } from "../../src/store/facts"
-
-/** A whole believed row, by default Theo Brandt's ownership of ENG-101 from a change its tracker recorded on 2026-10-10. */
-function stretch(change: Partial<DatedFact> = {}): DatedFact {
-  return {
-    subjectId: "entity-eng-101",
-    predicate: "owner",
-    episodeId: "owner-theo",
-    valueKind: "identity",
-    valueKey: "identity-theo",
-    valueText: "Theo Brandt",
-    valueCategory: null,
-    validFrom: "2026-10-10T09:30:00.000Z",
-    validTo: null,
-    closedBy: null,
-    status: "asserted",
-    tier: 1,
-    single: true,
-    recordedAt: "2026-12-06T09:00:00.000Z",
-    retractedAt: null,
-    retractReason: null,
-    basis: "recorded",
-    ...change
-  }
-}
+import { stretch } from "./support"
 
 /** The stretch `now` took the place of, as the fold leaves it: ended as `now` began, and naming it as what ended it. */
 function replacedBy(now: DatedFact, value: Partial<DatedFact>): DatedFact {
@@ -266,4 +243,228 @@ describe("factLine", () => {
       expect(lineOf(`${text} [E1]`, "headline")).toEqual({ kind: "headline", text, excerpts: [1], screen: false })
     }
   )
+})
+
+// The sample workspace's ENG-101 as the fold leaves it: made on 2026-10-01 with Maya Okafor, Todo and 2026-11-14, then each change its
+// tracker recorded. Each field's stretches are newest first, as the store gives them.
+const MADE = "2026-10-01T09:30:00.000Z"
+const HANDED_OVER = stretch({ validFrom: "2026-10-10T10:05:00.000Z" })
+const MADE_WITH_MAYA = replacedBy(HANDED_OVER, { ...MAYA_OKAFOR, episodeId: "owner-maya", validFrom: MADE })
+const REVIEWED = state({ validFrom: "2026-11-03T10:00:00.000Z" })
+const STARTED = replacedBy(REVIEWED, {
+  ...IN_PROGRESS,
+  episodeId: "status-doing",
+  validFrom: "2026-10-12T09:20:00.000Z",
+  basis: "recorded"
+})
+const STATES = [REVIEWED, STARTED, replacedBy(STARTED, { valueKey: "s-todo", valueText: "Todo", valueCategory: "todo", validFrom: MADE })]
+const MOVED = dueDate({ validFrom: "2026-11-05T09:10:00.000Z" })
+const DUE_DATES = [MOVED, replacedBy(MOVED, { ...NOVEMBER_14, episodeId: "due-14", validFrom: MADE })]
+
+/** The sample's ENG-101 in the order the store gives a subject's stretches, with these as its owner's. */
+function withOwners(...owners: DatedFact[]): DatedFact[] {
+  return [...DUE_DATES, ...owners, ...STATES]
+}
+
+/** What the sample's ENG-101 says of itself: three fields of two, three and two values, oldest first, each dated as a checker dates it. */
+const HISTORY_LINES: RecordLine[] = [
+  {
+    text: "owner: Maya Okafor, from when it was made until 2026-10-10",
+    values: ["Maya Okafor"],
+    at: "2026-10-01",
+    ownTime: true,
+    holds: false
+  },
+  { text: "owner: Theo Brandt, from 2026-10-10, holds today", values: ["Theo Brandt"], at: "2026-10-10", ownTime: true, holds: true },
+  { text: "status: Todo, from when it was made until 2026-10-12", values: ["Todo"], at: "2026-10-01", ownTime: true, holds: false },
+  { text: "status: In Progress, from 2026-10-12 until 2026-11-03", values: ["In Progress"], at: "2026-10-12", ownTime: true, holds: false },
+  { text: "status: In Review, from 2026-11-03, holds today", values: ["In Review"], at: "2026-11-03", ownTime: true, holds: true },
+  {
+    text: "due date: 2026-11-14, from when it was made until 2026-11-05",
+    values: ["2026-11-14"],
+    at: "2026-10-01",
+    ownTime: true,
+    holds: false
+  },
+  { text: "due date: 2026-11-21, from 2026-11-05, holds today", values: ["2026-11-21"], at: "2026-11-05", ownTime: true, holds: true }
+]
+const UNOWNED_LINES = HISTORY_LINES.filter(({ text }) => !text.startsWith("owner:"))
+
+// A pull request's state as a version of it showed: merged, where the source recorded no change.
+const MERGED = state({
+  episodeId: "status-merged",
+  valueKey: "merged",
+  valueText: "merged",
+  valueCategory: "done",
+  validFrom: "2026-10-12T15:00:00.000Z",
+  basis: "observed"
+})
+
+describe("recordLines", () => {
+  test("says each value a field held, oldest first, with the days of the changes its source recorded", () => {
+    expect(recordLines(withOwners(HANDED_OVER, MADE_WITH_MAYA))).toEqual(HISTORY_LINES)
+  })
+
+  test("puts the fields in their order, whatever order the fields' stretches come in, and says no decision", () => {
+    const decision = stretch({
+      predicate: "decision",
+      episodeId: "decision-dual-write",
+      valueKind: "text",
+      valueKey: "dual-write",
+      valueText: "Dual-write runs for two weeks"
+    })
+
+    expect(recordLines([...STATES, HANDED_OVER, MADE_WITH_MAYA, ...DUE_DATES])).toEqual(HISTORY_LINES)
+    expect(recordLines([HANDED_OVER, ...DUE_DATES, ...STATES, MADE_WITH_MAYA])).toEqual(HISTORY_LINES)
+    expect(recordLines([decision, ...withOwners(HANDED_OVER, MADE_WITH_MAYA)])).toEqual(HISTORY_LINES)
+  })
+
+  test("says nothing of a field it holds no stretch of", () => {
+    expect(recordLines([])).toEqual([])
+    expect(recordLines(STATES)).toEqual(HISTORY_LINES.filter(({ text }) => text.startsWith("status:")))
+  })
+
+  test("says the day of a change from its moment, in UTC: its last millisecond is that day, and the next is the day after", () => {
+    const handedOverAt = (validFrom: string): RecordLine[] => {
+      const theo = stretch({ validFrom })
+      return recordLines([theo, replacedBy(theo, MAYA_OKAFOR)])
+    }
+
+    expect(handedOverAt("2026-10-10T23:59:59.999Z")).toEqual([
+      {
+        text: "owner: Maya Okafor, from when it was made until 2026-10-10",
+        values: ["Maya Okafor"],
+        at: "2026-09-01",
+        ownTime: true,
+        holds: false
+      },
+      { text: "owner: Theo Brandt, from 2026-10-10, holds today", values: ["Theo Brandt"], at: "2026-10-10", ownTime: true, holds: true }
+    ])
+    expect(handedOverAt("2026-10-11T00:00:00.000Z").map(({ text, at }) => [text, at])).toEqual([
+      ["owner: Maya Okafor, from when it was made until 2026-10-11", "2026-09-01"],
+      ["owner: Theo Brandt, from 2026-10-11, holds today", "2026-10-11"]
+    ])
+  })
+
+  test("says no start for a value a version only showed, and dates it by that version", () => {
+    const closed = state({
+      episodeId: "status-closed",
+      valueKey: "closed",
+      valueText: "closed",
+      valueCategory: "done",
+      validFrom: "2026-10-12T09:20:00.000Z"
+    })
+    const shownOpen = replacedBy(closed, {
+      episodeId: "status-open",
+      valueKey: "open",
+      valueText: "open",
+      valueCategory: "started",
+      validFrom: "2026-10-05T08:00:00.000Z",
+      basis: "observed"
+    })
+
+    expect(recordLines([MERGED])).toEqual([
+      { text: "status: merged, holds today", values: ["merged"], at: "2026-10-12", ownTime: false, holds: true }
+    ])
+    expect(recordLines([closed, shownOpen])).toEqual([
+      { text: "status: open, until 2026-10-12", values: ["open"], at: "2026-10-05", ownTime: false, holds: false },
+      { text: "status: closed, from 2026-10-12, holds today", values: ["closed"], at: "2026-10-12", ownTime: true, holds: true }
+    ])
+  })
+
+  test("says no day for an end its source did not record", () => {
+    const opened = replacedBy(MERGED, {
+      episodeId: "status-open",
+      valueKey: "open",
+      valueText: "open",
+      valueCategory: "started",
+      validFrom: MADE
+    })
+
+    expect(recordLines([MERGED, opened])).toEqual([
+      {
+        text: "status: open, from when it was made, until a later change",
+        values: ["open"],
+        at: "2026-10-01",
+        ownTime: true,
+        holds: false
+      },
+      { text: "status: merged, holds today", values: ["merged"], at: "2026-10-12", ownTime: false, holds: true }
+    ])
+  })
+
+  test("says none in its field's word, as a value of its own", () => {
+    const nobody = stretch({ ...NONE, episodeId: "owner-nobody", validFrom: "2026-11-03T10:00:00.000Z" })
+    const stateless = state({ ...NONE, episodeId: "status-none", validFrom: MADE, basis: "created" })
+    const undated = dueDate({ ...NONE, episodeId: "due-none" })
+
+    expect(recordLines([undated, nobody, stateless])).toEqual([
+      { text: "owner: unassigned, from 2026-11-03, holds today", values: [], at: "2026-11-03", ownTime: true, holds: true },
+      { text: "status: not set, from when it was made, holds today", values: [], at: "2026-10-01", ownTime: true, holds: true },
+      { text: "due date: not set, from 2026-11-05, holds today", values: [], at: "2026-11-05", ownTime: true, holds: true }
+    ])
+    expect(recordLines([HANDED_OVER, { ...MADE_WITH_MAYA, ...NONE }]).map(({ text, values }) => [text, values])).toEqual([
+      ["owner: unassigned, from when it was made until 2026-10-10", []],
+      ["owner: Theo Brandt, from 2026-10-10, holds today", ["Theo Brandt"]]
+    ])
+  })
+
+  test("says of a field of several values at once only those that hold today", () => {
+    const tbrandt = stretch({
+      episodeId: "owner-tbrandt",
+      valueKey: "identity-tbrandt",
+      valueText: "tbrandt",
+      validFrom: "2026-11-02T08:00:00.000Z",
+      single: false
+    })
+    const maya = {
+      ...tbrandt,
+      episodeId: "owner-maya",
+      valueKey: "identity-maya",
+      valueText: "maya",
+      validFrom: "2026-10-20T08:00:00.000Z"
+    }
+
+    // Maya left as tbrandt came: the fold ends such a stretch without naming what followed it.
+    expect(recordLines([tbrandt, { ...maya, validTo: tbrandt.validFrom }])).toEqual([
+      { text: "owner: tbrandt, from 2026-11-02, holds today", values: ["tbrandt"], at: "2026-11-02", ownTime: true, holds: true }
+    ])
+    expect(recordLines([tbrandt, maya]).map(({ text }) => text)).toEqual([
+      "owner: maya, from 2026-10-20, holds today",
+      "owner: tbrandt, from 2026-11-02, holds today"
+    ])
+  })
+
+  test("says nothing of a field while a weaker source proposes a newer value, and never a disputed stretch", () => {
+    const proposal = stretch({
+      episodeId: "owner-jonas",
+      valueKey: "identity-jonas",
+      valueText: "Jonas Reiter",
+      validFrom: "2026-11-01T10:00:00.000Z",
+      status: "proposed",
+      tier: 2,
+      basis: "stated"
+    })
+    const disputed: DatedFact = { ...proposal, validFrom: "2026-09-15T10:00:00.000Z", validTo: HANDED_OVER.validFrom, status: "disputed" }
+
+    expect(recordLines(withOwners(proposal, HANDED_OVER, MADE_WITH_MAYA))).toEqual(UNOWNED_LINES)
+    expect(recordLines(withOwners(HANDED_OVER, disputed, MADE_WITH_MAYA))).toEqual(HISTORY_LINES)
+  })
+
+  test.each(["stated", "said"] as const)("says nothing of a field one of whose values rests on what another object %s", (basis) => {
+    expect(recordLines(withOwners({ ...HANDED_OVER, basis }, MADE_WITH_MAYA))).toEqual(UNOWNED_LINES)
+    expect(recordLines(withOwners(HANDED_OVER, { ...MADE_WITH_MAYA, basis }))).toEqual(UNOWNED_LINES)
+  })
+
+  test("says nothing of a field one of whose values has no words, now or before, nor of one named only in what cannot be seen", () => {
+    expect(recordLines(withOwners({ ...HANDED_OVER, valueText: "" }, MADE_WITH_MAYA))).toEqual(UNOWNED_LINES)
+    expect(recordLines(withOwners(HANDED_OVER, { ...MADE_WITH_MAYA, valueText: "" }))).toEqual(UNOWNED_LINES)
+    expect(recordLines(withOwners({ ...HANDED_OVER, valueText: " \u200b\n\t" }, MADE_WITH_MAYA))).toEqual(UNOWNED_LINES)
+  })
+
+  test("writes a source's words on one line, with nothing that cannot be seen", () => {
+    expect(recordLines([state({ valueText: "In\n Review\u200b" })])).toEqual([
+      { text: "status: In Review, from 2026-11-03, holds today", values: ["In Review"], at: "2026-11-03", ownTime: true, holds: true }
+    ])
+  })
 })

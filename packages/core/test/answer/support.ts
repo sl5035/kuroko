@@ -1,6 +1,7 @@
 import type { ClaimVerdict } from "../../src/answer/claimCheck"
 import { createAnswerEngine, type AnswerEngine, type AnswerEvent, type AnswerSink } from "../../src/answer/engine"
-import type { BringUpToDate } from "../../src/answer/entityRoute"
+import type { BringUpToDate, RecordSeams } from "../../src/answer/entityRoute"
+import type { DatedLine } from "../../src/answer/evidence"
 import type { EventTimes } from "../../src/answer/segments"
 import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
 import type { Retrieval, RetrievalLeg, Retrieve, RetrieveInput } from "../../src/index/types"
@@ -8,6 +9,7 @@ import { bringFactsUpToDate } from "../../src/ingest/facts"
 import { ProviderError, type LlmEvent, type ModelRunner, type RoleRequest } from "../../src/models/types"
 import type { ChunkRow } from "../../src/store/chunks"
 import type { Db } from "../../src/store/database"
+import type { DatedFact } from "../../src/store/facts"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 import { append, at, deriveQueued, document, issue, message, openBench, type Bench } from "../ingest/support"
 
@@ -123,6 +125,48 @@ export function upToDateOn(bench: Bench): BringUpToDate {
   return (subjectId) => bringFactsUpToDate(bench, subjectId)
 }
 
+/**
+ * Brings a subject up to date on the bench's own log once `ms` have passed on its clock, noting each subject it is asked for, in order;
+ * given alone, as a core hands it to its engine, and in the seams a core hands a record's reading.
+ */
+export function upToDateAfter(bench: Bench, ms = 0): { seams: RecordSeams; bringUpToDate: BringUpToDate; broughtUpToDate: string[] } {
+  const broughtUpToDate: string[] = []
+  const upToDate = upToDateOn(bench)
+  const bringUpToDate: BringUpToDate = (subjectId) => {
+    broughtUpToDate.push(subjectId)
+    bench.clock.advance(ms)
+    upToDate(subjectId)
+  }
+  return { seams: { db: bench.db, bringUpToDate }, bringUpToDate, broughtUpToDate }
+}
+
+/** What the ticket's record says once Maya Okafor has handed it to Theo Brandt and it is in review, each line with its day. */
+export const TRACKED_RECORD: readonly DatedLine[] = [
+  { text: "owner: Maya Okafor, from when it was made until 2026-12-01", at: "2026-11-20", ownTime: true },
+  { text: "owner: Theo Brandt, from 2026-12-01, holds today", at: "2026-12-01", ownTime: true },
+  { text: "status: In Progress, from when it was made until 2026-12-03", at: "2026-11-20", ownTime: true },
+  { text: "status: In Review, from 2026-12-03, holds today", at: "2026-12-03", ownTime: true },
+  { text: "due date: 2026-12-18, from when it was made, holds today", at: "2026-11-20", ownTime: true }
+]
+
+/** A message that names the ticket by its key. Its channel is not the kick-off's, posted the same minute: no window holds both. */
+export const MENTION_MESSAGE = message("m-mention", {
+  text: "Maya Okafor is rotating the signing keys before the audit, tracked in ENG-142."
+})
+export const MENTION_TITLE = "#launch, 2026-10-10 09:00"
+/** A question that names no key, so the ticket's record does not answer it: it is searched for, and the search answers with the mention. */
+export const ROTATION = "Who is rotating the signing keys?"
+/** A line that only the ticket's record states: its owner now, and since when, and who had it before. */
+export const RECORD_HEADLINE = "Theo Brandt is rotating the signing keys (since 2026-12-01; was Maya Okafor)"
+
+/** The tracked ticket's bench with the message that names the ticket by its key, cut into a window of its own. */
+export async function mentionBench(): Promise<Bench> {
+  const bench = await trackedBench()
+  append(bench, [MENTION_MESSAGE])
+  await deriveQueued(bench)
+  return bench
+}
+
 /** The id of the stored chunk with this title. */
 export function chunkTitled(db: Db, title: string): string {
   const chunk = db.get<{ id: string }>("SELECT id FROM chunk WHERE title = ?", title)
@@ -197,6 +241,30 @@ export const CHUNK_EVENT_TIMES: EventTimes = new Map([
   [2, "2026-10-01T09:52:00.000Z"],
   [3, "2026-10-20T11:30:00.000Z"]
 ])
+
+/** A whole believed row, by default Theo Brandt's ownership of ENG-101 from a change its tracker recorded on 2026-10-10. */
+export function stretch(change: Partial<DatedFact> = {}): DatedFact {
+  return {
+    subjectId: "entity-eng-101",
+    predicate: "owner",
+    episodeId: "owner-theo",
+    valueKind: "identity",
+    valueKey: "identity-theo",
+    valueText: "Theo Brandt",
+    valueCategory: null,
+    validFrom: "2026-10-10T09:30:00.000Z",
+    validTo: null,
+    closedBy: null,
+    status: "asserted",
+    tier: 1,
+    single: true,
+    recordedAt: "2026-12-06T09:00:00.000Z",
+    retractedAt: null,
+    retractReason: null,
+    basis: "recorded",
+    ...change
+  }
+}
 
 export interface SearchOptions {
   /** How each leg is said to have ended; every one of them well when omitted. */

@@ -10,7 +10,7 @@ export interface Segment {
   id: string
   /** One line of text in which every marker is harmless. */
   text: string
-  /** The store's time for it: an instant, or a calendar day (YYYY-MM-DD) for a line of an issue's history. */
+  /** The store's time for it: an instant, or a calendar day (YYYY-MM-DD) for a line of an issue's history or of a tracker's record. */
   at: string
   /** Whether `at` is when this very text was written or said: a message, a comment, a spoken line and a change record have such a time. */
   ownTime: boolean
@@ -51,22 +51,24 @@ export function segmentId(excerpt: number, segment: number): string {
 }
 
 /**
- * Cuts an excerpt into segments: the lines of each span of its chunk, as far as the pack kept them. It reads the chunk's
- * own text, which the spans index, and never the excerpt's: that one is escaped, and may be cut short.
+ * Cuts an excerpt into segments: the lines the pack kept of each span of its chunk, read from the chunk's own text, since the excerpt's is
+ * escaped and may be cut short. A tracker's record is cut at its own lines, each dated by the day its value began or a version showed it.
  */
 export function segmentExcerpt(excerpt: Excerpt, times: EventTimes): SegmentedExcerpt {
-  const { chunk, n, label } = excerpt
+  const { chunk, n, label, record } = excerpt
   // The pack cuts at a line end and trims off blank lines alone: what it kept of a chunk is that many of its first lines, each whole.
   const keptLines = excerpt.cut ? excerpt.text.split("\n").length : Infinity
-  const pieces = chunk.spans.flatMap((span) => {
-    const linesBefore = chunk.text.slice(0, span.start).split(PACK_LINE_END).length - 1
-    return chunk.text
-      .slice(span.start, span.end)
-      .split(PACK_LINE_END)
-      .filter((_line, index) => linesBefore + index < keptLines)
-      .flatMap((line) => line.split(OTHER_LINE_END))
-      .flatMap((line) => piecesOf(line, chunk, times.get(span.eventSeq)))
-  })
+  const pieces: Piece[] =
+    record?.map(({ text, at, ownTime }) => ({ text: harmless(text), at, ownTime })) ??
+    chunk.spans.flatMap((span) => {
+      const linesBefore = chunk.text.slice(0, span.start).split(PACK_LINE_END).length - 1
+      return chunk.text
+        .slice(span.start, span.end)
+        .split(PACK_LINE_END)
+        .filter((_line, index) => linesBefore + index < keptLines)
+        .flatMap((line) => line.split(OTHER_LINE_END))
+        .flatMap((line) => piecesOf(line, chunk, times.get(span.eventSeq)))
+    })
   const fitted = pieces.length > MAX_SEGMENTS ? [...pieces.slice(0, MAX_SEGMENTS - 1), joined(pieces.slice(MAX_SEGMENTS - 1))] : pieces
   return { n, label, segments: fitted.map((piece, index) => ({ id: segmentId(n, index + 1), ...piece })) }
 }

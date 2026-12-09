@@ -12,9 +12,9 @@ import { readSettings } from "../store/settings"
 import { checkLine } from "./checkLine"
 import { failedCheck, valuesAppear, type CheckName } from "./checks"
 import { CLAIM_UNAVAILABLE, type ClaimState, type SettledClaim } from "./claimCheck"
-import { recordedLine, type BringUpToDate } from "./entityRoute"
-import { buildEvidencePack, escapeWrapper, type EvidencePack } from "./evidence"
-import type { FactLine } from "./factLine"
+import { itemRecord, recordedLine, type BringUpToDate, type RecordSeams } from "./entityRoute"
+import { buildEvidencePack, escapeWrapper, type EvidencePack, type PackedRecord } from "./evidence"
+import { recordLines, type FactLine } from "./factLine"
 import { factQuestion } from "./factQuestion"
 import { createReplyReader, type ReplyLine, type ReplyPart, type ReplyWord } from "./parse"
 import { FAST_PROMPT, fastMessage, fastNotes } from "./prompts/fast"
@@ -74,7 +74,10 @@ export interface FastPathProgress {
   droppedHeld: number
   /** Lines that passed their checks and were never shown: the line they stand with was withdrawn, or was held and found against. */
   droppedWithdrawn: number
-  /** What reading the record for the question took, its facts brought up to date first; null for a question that is not asked of it. */
+  /**
+   * What reading the record took, each item brought up to date first: the question's, and the build of a pack whose excerpts name a
+   * key. Null where no key was looked up, neither the question's nor one a packed excerpt names.
+   */
   factsMs: number | null
   retrievalMs: number | null
   /** From the request being sent to the first piece of the reply. */
@@ -142,8 +145,8 @@ export function newProgress(): FastPathProgress {
 }
 
 /**
- * Answers a question by a fixed plan with no tools: a plain question about one issue from its record alone, any other by search, stopping
- * when a hit changed since it was cut or none can be asked about unless an image came, then one call of the model. Throws what they throw.
+ * Answers a question by a fixed plan with no tools: a plain question on one issue from its record, any other by search and the records of
+ * items its hits name, stopping when a hit changed or none can be asked about unless an image came, then one call. Throws what they throw.
  */
 export async function runFastPath(
   seams: FastPathSeams,
@@ -178,7 +181,7 @@ export async function runFastPath(
   const nothing: AbstainReason | undefined = chunks.length > 0 ? undefined : found ? "source_stale" : "nothing_found"
   // An image is something to answer from too, and only the model can read it: the question that brings one is still asked.
   if (nothing !== undefined && request.image === undefined) return { state: "not_recorded", reason: nothing }
-  const pack = buildEvidencePack(chunks)
+  const pack = packWithRecords(seams, chunks, progress)
   progress.pack = pack
   // Written before the excerpts leave the Mac: what was read is on record whatever comes of the request.
   const chunkIds = pack.excerpts.map((excerpt) => excerpt.chunk.id)
@@ -233,10 +236,48 @@ export function recordChunk(
 ): ChunkRow | "behind" | undefined {
   const chunks = ownUnitChunks(db, object)
   if (chunks.length === 0 || !chunks.every((chunk) => cutFromLive(db, chunk))) return "behind"
+  return chunks.findLast((chunk) => chunkSays(chunk, { text, values }))
+}
+
+/** Whether a chunk says every name, number and key of a text, as the checks in code hold a line to an excerpt, and each value. */
+export function chunkSays(chunk: ChunkRow, { text, values }: Pick<FactLine, "text" | "values">): boolean {
   const line: ReplyLine = { kind: "headline", text, excerpts: [1], screen: false }
-  return chunks.findLast(
-    (chunk) => failedCheck(line, buildEvidencePack([chunk]), false) === undefined && valuesAppear(values, [chunk.text])
-  )
+  return failedCheck(line, buildEvidencePack([chunk]), false) === undefined && valuesAppear(values, [chunk.text])
+}
+
+/**
+ * The tracker's record of the one item a key names, cited as the last of its chunks that says every value holding today, with the lines
+ * that chunk says. "behind" while the item has no chunk or one not cut from its live version; undefined where nothing holds or is said.
+ */
+export function packedRecord(seams: RecordSeams, key: string): PackedRecord | "behind" | undefined {
+  const record = itemRecord(seams, key)
+  if (record === undefined) return undefined
+  const lines = recordLines(record.facts)
+  const holding = lines.filter((line) => line.holds)
+  if (holding.length === 0) return undefined
+  const text = holding.map((line) => line.text).join("\n")
+  const chunk = recordChunk(seams.db, record.object, { text, values: holding.flatMap((line) => line.values) })
+  if (chunk === "behind" || chunk === undefined) return chunk
+  return {
+    chunk,
+    lines: lines.filter((line) => line.holds || chunkSays(chunk, line)).map(({ text, at, ownTime }) => ({ text, at, ownTime }))
+  }
+}
+
+/** Packs the chunks with the record of each item they name, each brought up to date first: an item whose text is behind gives none. */
+function packWithRecords(seams: FastPathSeams, chunks: readonly ChunkRow[], progress: FastPathProgress): EvidencePack {
+  let named = false
+  const packedAt = seams.clock.monotonic()
+  try {
+    return buildEvidencePack(chunks, (key) => {
+      named = true
+      const record = packedRecord(seams, key)
+      // A record adds to an answer and never ends one: the item's own chunk, where the search found it behind, ends it as stale.
+      return record === "behind" ? undefined : record
+    })
+  } finally {
+    if (named) progress.factsMs = (progress.factsMs ?? 0) + Math.round(seams.clock.monotonic() - packedAt)
+  }
 }
 
 /**
@@ -248,10 +289,13 @@ function grounded(hits: readonly RetrievedChunk[], legs: Retrieval["legs"]): boo
   return hits.length > 0 && legs.keyword !== "ok"
 }
 
-/** The numbers of the excerpts whose chunk no leg but the search by meaning found. */
+/** The numbers of the excerpts whose chunk no leg but the search by meaning found, and of the records only those name. */
 function byMeaningAlone({ hits }: Retrieval, pack: EvidencePack): Set<number> {
   const chunkIds = new Set(hits.filter((hit) => hit.legs.every((leg) => leg === "vector")).map((hit) => hit.chunkId))
-  return new Set(pack.excerpts.filter(({ chunk }) => chunkIds.has(chunk.id)).map(({ n }) => n))
+  const alone = new Set(pack.excerpts.filter(({ chunk, record }) => record === undefined && chunkIds.has(chunk.id)).map(({ n }) => n))
+  // A record carries its item's chunk whatever found that chunk: it was found as the excerpts that name its item were.
+  const records = pack.excerpts.filter(({ namedBy }) => namedBy !== undefined && namedBy.every((n) => alone.has(n)))
+  return new Set([...alone, ...records.map(({ n }) => n)])
 }
 
 /** Whether a search that found nothing can be taken at its word: a leg ended well, or none had anything to search with. */

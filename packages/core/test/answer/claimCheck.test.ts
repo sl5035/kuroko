@@ -17,11 +17,13 @@ import {
   type SettledClaim
 } from "../../src/answer/claimCheck"
 import { buildEvidencePack } from "../../src/answer/evidence"
+import { recordLines } from "../../src/answer/factLine"
 import type { ReplyLine } from "../../src/answer/parse"
 import { CHECK_PROMPT, checkMessage } from "../../src/answer/prompts/check"
-import { renderSegments, segmentPack, type SegmentedExcerpt } from "../../src/answer/segments"
+import { renderSegments, segmentPack, type Segment, type SegmentedExcerpt } from "../../src/answer/segments"
 import type { RoleRequest } from "../../src/models/types"
-import { CHANNEL_CHUNK, CHUNK_EVENT_TIMES, chunkOf, ISSUE_CHUNK } from "./support"
+import type { DatedFact } from "../../src/store/facts"
+import { CHANNEL_CHUNK, CHUNK_EVENT_TIMES, chunkOf, ISSUE_CHUNK, stretch } from "./support"
 
 /** Two made-up excerpts as a checker is sent them: a stretch of a channel, and an issue whose history replaces what was said there. */
 const EXCERPTS: SegmentedExcerpt[] = [
@@ -716,6 +718,125 @@ describe("a reply that says SUPERSEDED", () => {
       expect(settleClaim(lineOf(CURRENT_LINE, [1]), excerpts, reply, { withdraw: true })).toEqual({ state, reason })
     }
   )
+})
+
+describe("settleClaim against a record's lines", () => {
+  // ENG-101 as its tracker recorded it, each field's stretches newest first as the store gives them: made on 2026-10-01 with Maya Okafor
+  // and due 2026-11-14, then due 2026-11-21 from a change of 2026-10-20.
+  const MADE = "2026-10-01T09:30:00.000Z"
+  const MOVED = stretch({
+    predicate: "due_date",
+    episodeId: "due-21",
+    valueKind: "date",
+    valueKey: "2026-11-21",
+    valueText: "2026-11-21",
+    validFrom: "2026-10-20T11:30:00.000Z"
+  })
+  const DUE_DATES = [
+    MOVED,
+    stretch({
+      ...MOVED,
+      episodeId: "due-14",
+      valueKey: "2026-11-14",
+      valueText: "2026-11-14",
+      validFrom: MADE,
+      validTo: MOVED.validFrom,
+      closedBy: MOVED.episodeId,
+      basis: "created"
+    })
+  ]
+  const REPLACED: ClaimReply = { support: ["E1.1"], against: ["E2.2"], verdict: "SUPERSEDED" }
+
+  /**
+   * The channel and ENG-101's record, with Theo Brandt's ownership begun as `handedOver` says, cut as a check of a line is sent them: the
+   * record joins the pack because the channel names its key, so it is E2, cited as the issue's own chunk.
+   */
+  function sentWithRecord(handedOver: Partial<DatedFact>): SegmentedExcerpt[] {
+    const theo = stretch(handedOver)
+    const maya = stretch({
+      episodeId: "owner-maya",
+      valueKey: "identity-maya",
+      valueText: "Maya Okafor",
+      validFrom: MADE,
+      validTo: theo.validFrom,
+      closedBy: theo.episodeId,
+      basis: "created"
+    })
+    const lines = recordLines([theo, maya, ...DUE_DATES])
+    return segmentPack(
+      buildEvidencePack([CHANNEL_CHUNK], (key) => (key === "ENG-101" ? { chunk: ISSUE_CHUNK, lines } : undefined)),
+      CHUNK_EVENT_TIMES
+    )
+  }
+
+  function segmentNamed(excerpts: readonly SegmentedExcerpt[], id: string): Segment | undefined {
+    return excerpts.flatMap((excerpt) => excerpt.segments).find((segment) => segment.id === id)
+  }
+
+  test("upholds a line replaced by a record's line of a change the source recorded after what states the line", () => {
+    const sent = sentWithRecord({ validFrom: "2026-10-10T10:05:00.000Z" })
+
+    expect(segmentNamed(sent, "E1.1")).toMatchObject({ at: "2026-10-01T09:45:00.000Z", ownTime: true })
+    expect(sent[1]).toEqual({
+      n: 2,
+      label: "source: linear · record of the issue: ENG-101 Billing migration · visibility: public",
+      segments: [
+        { id: "E2.1", text: "owner: Maya Okafor, from when it was made until 2026-10-10", at: "2026-10-01", ownTime: true },
+        { id: "E2.2", text: "owner: Theo Brandt, from 2026-10-10, holds today", at: "2026-10-10", ownTime: true },
+        { id: "E2.3", text: "due date: 2026-11-14, from when it was made until 2026-10-20", at: "2026-10-01", ownTime: true },
+        { id: "E2.4", text: "due date: 2026-11-21, from 2026-10-20, holds today", at: "2026-10-20", ownTime: true }
+      ]
+    })
+    expect(settleClaim(lineOf(STALE_LINE, [1]), sent, REPLACED, { withdraw: true })).toEqual({ state: "withdrawn", reason: "superseded" })
+    expect(settleClaim(lineOf(STALE_LINE, [1]), sent, REPLACED, { withdraw: false })).toEqual({
+      state: "not_confirmed",
+      reason: "superseded"
+    })
+  })
+
+  test("upholds nothing against a record's line of a value a version only showed: the day it was shown is not the day it began", () => {
+    const sent = sentWithRecord({ validFrom: "2026-10-10T12:00:00.000Z", basis: "observed" })
+
+    expect(segmentNamed(sent, "E2.2")).toEqual({ id: "E2.2", text: "owner: Theo Brandt, holds today", at: "2026-10-10", ownTime: false })
+    expect(settleClaim(lineOf(STALE_LINE, [1]), sent, REPLACED, { withdraw: true })).toEqual({
+      state: "not_confirmed",
+      reason: "unordered"
+    })
+  })
+
+  test("upholds nothing against a record's line of a change recorded on the day of what states the line: that day is no later", () => {
+    const sent = sentWithRecord({ validFrom: "2026-10-01T15:00:00.000Z" })
+
+    expect(segmentNamed(sent, "E2.2")).toEqual({
+      id: "E2.2",
+      text: "owner: Theo Brandt, from 2026-10-01, holds today",
+      at: "2026-10-01",
+      ownTime: true
+    })
+    expect(settleClaim(lineOf(STALE_LINE, [1]), sent, REPLACED, { withdraw: true })).toEqual({
+      state: "not_confirmed",
+      reason: "unordered"
+    })
+  })
+
+  test("confirms a line that the record's lines state, value, day and value before, and not one with a day they do not hold", () => {
+    const sent = sentWithRecord({ validFrom: "2026-10-10T10:05:00.000Z" })
+    const stated: ClaimReply = { support: ["E2.1", "E2.2"], against: [], verdict: "SUPPORTED" }
+    const settled = (text: string): SettledClaim => settleClaim(lineOf(text, [2]), sent, stated, { withdraw: true })
+
+    expect([segmentNamed(sent, "E2.1"), segmentNamed(sent, "E2.2")]).toEqual([
+      { id: "E2.1", text: "owner: Maya Okafor, from when it was made until 2026-10-10", at: "2026-10-01", ownTime: true },
+      { id: "E2.2", text: "owner: Theo Brandt, from 2026-10-10, holds today", at: "2026-10-10", ownTime: true }
+    ])
+    expect(settled("Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor).")).toEqual({
+      state: "confirmed",
+      reason: "supported"
+    })
+    expect(settled("Theo Brandt owns the billing migration (since 2026-10-11; was Maya Okafor).")).toEqual({
+      state: "not_confirmed",
+      reason: "pointer_mismatch"
+    })
+  })
 })
 
 describe("the worked examples of the checker's instructions", () => {

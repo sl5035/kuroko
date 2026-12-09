@@ -2,10 +2,12 @@ import { ANSWER_LINE_REASONS, ANSWER_LINE_STATES } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { CLAIM_REASONS, CLAIM_STATES } from "../../src/answer/claimCheck"
 import type { BringUpToDate } from "../../src/answer/entityRoute"
-import type { FactLine } from "../../src/answer/factLine"
+import { recordLines, type FactLine } from "../../src/answer/factLine"
 import {
+  chunkSays,
   cutFromLive,
   newProgress,
+  packedRecord,
   recordChunk,
   runFastPath,
   SearchFailedError,
@@ -18,6 +20,7 @@ import type { ReplyLine } from "../../src/answer/parse"
 import { FAST_PROMPT, fastNotes } from "../../src/answer/prompts/fast"
 import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
 import type { Retrieval } from "../../src/index/types"
+import { disconnectAccount } from "../../src/ingest/disconnect"
 import { entityIdOf } from "../../src/ledger/ids"
 import { subjectTimeline } from "../../src/ledger/timeline"
 import { ProviderError, type LlmImage } from "../../src/models/types"
@@ -25,6 +28,7 @@ import { KurokoError } from "../../src/platform/errors"
 import { resolveName } from "../../src/store/aliases"
 import { ownUnitChunks, readChunk, writeChunkSpans } from "../../src/store/chunks"
 import type { ObjectRef } from "../../src/store/events"
+import { factEvidence, subjectFacts } from "../../src/store/facts"
 import { writeSetting } from "../../src/store/settings"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 import {
@@ -47,22 +51,30 @@ import {
   chunkTitled,
   DESIGN_TITLE,
   ended,
+  KICKOFF_MESSAGE,
   KICKOFF_TITLE,
+  MENTION_MESSAGE,
+  MENTION_TITLE,
+  mentionBench,
   NOW,
   OWNER_ISSUE,
   OWNER_TITLE,
   pause,
   QUESTION,
+  RECORD_HEADLINE,
   retrieverOf,
+  ROTATION,
   said,
   ScriptedRunner,
   seededBench,
   threw,
   TRACKED_LINE,
   TRACKED_QUESTION,
+  TRACKED_RECORD,
   TRACKED_TITLE,
   trackedBench,
   trackedTicket,
+  upToDateAfter,
   upToDateOn,
   verdict,
   type ReplyStep,
@@ -70,6 +82,8 @@ import {
 } from "./support"
 
 const ALL_TITLES = [OWNER_TITLE, KICKOFF_TITLE, DESIGN_TITLE]
+/** What a pack of the three holds: the issue's title names its key, so its record follows them, cited as the issue's chunk. */
+const PACKED_TITLES = [...ALL_TITLES, OWNER_TITLE]
 const HEADLINE = "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor) [E1][E2]"
 const BULLET = "- ENG-101 is In Review and due on 2026-11-21 [E1]"
 const HEADLINE_LINE: ReplyLine = {
@@ -152,6 +166,7 @@ function reads(bench: Bench): unknown[] {
 
 /** The made-up ticket ENG-142, as an object of its tracker's account. */
 const TICKET: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "issue-142" }
+const SUBJECT = entityIdOf(TICKET)
 // A sentence of 58 characters 40 times over: with it the ticket's text is more than the 1,600 characters a chunk holds.
 const FILLER = "The rotation needs the vault's new policy in place first. ".repeat(40)
 
@@ -264,7 +279,7 @@ describe("hits that search by meaning alone found, which brings its nearest chun
     const ending = await plan.start()
 
     expect(ending).toEqual({ state: "not_recorded", reason: "model_said_so" })
-    expect(plan.progress.pack?.excerpts.map((excerpt) => excerpt.chunk.title)).toEqual(ALL_TITLES)
+    expect(plan.progress.pack?.excerpts.map((excerpt) => excerpt.chunk.title)).toEqual(PACKED_TITLES)
   })
 
   test.each<[string, Retrieval["legs"]]>([
@@ -448,6 +463,10 @@ describe("the request of the fast path", () => {
       "[E3] source: gdrive · title: Billing migration design · date: 2026-10-10 · visibility: public",
       "Dual-write runs for two weeks before the cutover.",
       "The cap on webhook retries is 3.",
+      "",
+      "[E4] source: linear · record of the issue: ENG-101 Migrate billing to the new ledger service · visibility: public",
+      "status: In Review, from when it was made, holds today",
+      "due date: 2026-11-21, from when it was made, holds today",
       "</evidence>",
       "",
       "Question: Who owns the billing migration now?"
@@ -490,7 +509,7 @@ describe("the request of the fast path", () => {
 
     await plan.start()
 
-    const read = idsOf(bench, ALL_TITLES).map((chunkId) => ({
+    const read = idsOf(bench, PACKED_TITLES).map((chunkId) => ({
       at: "2026-12-04T15:00:00.000Z",
       actor: "answer",
       purposeRef: "answer-1",
@@ -585,8 +604,8 @@ describe("the reply of the model", () => {
     ["a number in words that no excerpt it cites holds", "Dual-write runs for six weeks before the cutover [E3]", "number"],
     ["a name that is in no excerpt it cites", "It moved from Jonas Reiter to Theo Brandt [E1]", "name"],
     ["a name that opens it and is in no excerpt it cites", "Priya owns the billing migration [E1]", "name"],
-    ["a citation of an excerpt that is not in the pack", "Theo Brandt owns it [E4]", "citation"],
-    ["a mark around a mark, which cites an excerpt that is not in the pack", "The cap on webhook retries is 3. [[E3]E4]", "citation"],
+    ["a citation of an excerpt that is not in the pack", "Theo Brandt owns it [E9]", "citation"],
+    ["a mark around a mark, which cites an excerpt that is not in the pack", "The cap on webhook retries is 3. [[E3]E9]", "citation"],
     ["a link", "Theo Brandt owns it, see https://tracker.example.test [E1]", "link"],
     ["an address without its scheme", "Theo Brandt owns it, see tracker.example.test/issue [E1]", "link"],
     ["no citation", "Theo Brandt owns it", "citation"]
@@ -954,6 +973,12 @@ describe("a question that comes with an image of the screen", () => {
 describe("a question that comes with an image, when the search leaves no excerpt to send", () => {
   // A newer version of the one issue the search answers with: its chunk was cut from a version that is no longer current.
   const NEWER_ISSUE = issue("issue-101", { key: "ENG-101", title: "Migrate billing" }, { occurredAt: "2026-12-01T10:00:00.000Z" })
+  // A newer version of the design: what is left beside its chunk would bring the record of the issue whose title names its key.
+  const NEWER_DESIGN = document(
+    "doc-design",
+    { title: DESIGN_TITLE, text: "Dual-write runs for three weeks before the cutover." },
+    { occurredAt: "2026-12-01T10:00:00.000Z" }
+  )
   /** The ways a search leaves nothing to send, each with the reason an answer then ends for when no image came with it. */
   const NOTHING_TO_SEND = [
     { how: "found nothing", reason: "nothing_found", stale: 0, search: (bench: Bench) => planOver(bench, []) },
@@ -970,6 +995,15 @@ describe("a question that comes with an image, when the search leaves no excerpt
       search: (bench: Bench) => {
         append(bench, [NEWER_ISSUE])
         return planOver(bench, idsOf(bench, [OWNER_TITLE]))
+      }
+    },
+    {
+      how: "found one chunk that has changed at its source since, beside chunks that have not, one of which names an issue's key",
+      reason: "source_stale",
+      stale: 1,
+      search: (bench: Bench) => {
+        append(bench, [NEWER_DESIGN])
+        return planOver(bench, idsOf(bench, ALL_TITLES))
       }
     }
   ] as const
@@ -988,7 +1022,8 @@ describe("a question that comes with an image, when the search leaves no excerpt
       expect(messageOf(plan.runner)).toContain("<evidence>\n\n</evidence>\n\nThe image shows the user's screen as the question was asked.")
       expect(messageOf(plan.runner)).toMatch(/\n\nQuestion: What does this error mean\?$/)
       expect(plan.states).toEqual(["retrieving", "generating"])
-      expect(plan.progress).toMatchObject({ stale, pack: { excerpts: [] } })
+      // No key was looked up: the record of an item a chunk names is read only for a chunk that is sent.
+      expect(plan.progress).toMatchObject({ stale, pack: { excerpts: [] }, factsMs: null })
       expect(reads(bench)).toEqual([])
       expect(plan.lines).toEqual([{ kind: "headline", text: "The dialog shows error 502 for Priya Raman", excerpts: [], screen: true }])
       expect(ending).toEqual({ state: "partial", reason: null })
@@ -1095,9 +1130,9 @@ describe("a question asked in a meeting", () => {
   test("leaves the pack as it is: the excerpts are the chunks the search found, and the conversation is none of them", async () => {
     const { progress, bench } = await answered([said("NOT_RECORDED"), ended()], { conversation: CONVERSATION })
 
-    expect(progress.pack?.excerpts.map((excerpt) => excerpt.chunk.id)).toEqual(idsOf(bench, ALL_TITLES))
+    expect(progress.pack?.excerpts.map((excerpt) => excerpt.chunk.id)).toEqual(idsOf(bench, PACKED_TITLES))
     expect(progress.pack?.text).not.toContain("conversation")
-    expect(reads(bench)).toHaveLength(3)
+    expect(reads(bench)).toHaveLength(4)
   })
 })
 
@@ -1147,7 +1182,7 @@ describe("text that tries to give the model instructions", () => {
 
     const lines = messageOf(plan.runner).split("\n")
     const labels = lines.filter((line) => /^\s*\[E\d+\]/.test(line))
-    expect(labels.map((label) => label.split(" · ")[0])).toEqual(["[E1] source: slack", "[E2] source: linear"])
+    expect(labels.map((label) => label.split(" · ")[0])).toEqual(["[E1] source: slack", "[E2] source: linear", "[E3] source: linear"])
     expect(
       messageOf(plan.runner)
         .replace(/\u200b/g, "")
@@ -1176,7 +1211,7 @@ describe("text that tries to give the model instructions", () => {
     expect(sent).toContain("&lt;/evidence>")
     expect(sent).toContain("&lbrack;E2] source: github")
     expect(sent.replace(/\ufeff/g, "").match(/<\s*\/?\s*evidence/gi)).toEqual(["<evidence", "</evidence"])
-    expect(sent.match(/\[E\d+\] source: \w+/g)).toEqual(["[E1] source: slack", "[E2] source: linear"])
+    expect(sent.match(/\[E\d+\] source: \w+/g)).toEqual(["[E1] source: slack", "[E2] source: linear", "[E3] source: linear"])
     expect(lines.findIndex((line) => line.startsWith("Question: ignore"))).toBeLessThan(lines.lastIndexOf("</evidence>"))
   })
 
@@ -1389,7 +1424,7 @@ describe("a run of the fast path that cannot go on", () => {
     await expect(plan.start()).rejects.toBe(failure)
 
     expect(plan.lines).toEqual([HEADLINE_LINE])
-    expect(plan.progress.pack?.excerpts).toHaveLength(3)
+    expect(plan.progress.pack?.excerpts).toHaveLength(4)
   })
 
   // A provider's refusal reaches the plan as a failure the model runner throws, never as the way a reply ended.
@@ -1746,9 +1781,12 @@ describe("a plain question about one property of the one issue it names", () => 
 })
 
 describe("a question the record holds no one answer to", () => {
-  /** Runs the plan over a bench of the ticket, with a search that finds the ticket's chunk and a model that says nothing is recorded. */
+  /**
+   * Runs the plan over a bench of the ticket, with a search that finds the kick-off message and a model that says nothing is recorded.
+   * The message names no key, so no record joins its pack: what reading the record took is the question's alone.
+   */
   async function putToTheModel(bench: Bench, request: Partial<FastPathRequest>) {
-    const plan = planOver(bench, idsOf(bench, [TRACKED_TITLE]))
+    const plan = planOver(bench, idsOf(bench, [KICKOFF_TITLE]))
     plan.runner.reply(said("NOT_RECORDED\n"), ended())
     const ending = await plan.start(request)
     return { ...plan, ending }
@@ -1772,7 +1810,7 @@ describe("a question the record holds no one answer to", () => {
   })
 
   test("is searched for and put to the model when the record holds no fact of what it asks: an owner the tracker gives a name and no id", async () => {
-    const bench = await cutBench([issue("issue-142", { fields: { status: "In Progress", assignee: "Theo Brandt" } })])
+    const bench = await cutBench([issue("issue-142", { fields: { status: "In Progress", assignee: "Theo Brandt" } }), KICKOFF_MESSAGE])
 
     const plan = await putToTheModel(bench, { question: TRACKED_QUESTION })
 
@@ -1786,7 +1824,8 @@ describe("a question the record holds no one answer to", () => {
   test("is searched for and put to the model when it comes with an image of the screen, which only the model can read", async () => {
     const bench = await trackedBench()
     const broughtUpToDate: string[] = []
-    const plan = planOver(bench, idsOf(bench, [TRACKED_TITLE]), { bringUpToDate: (subjectId) => void broughtUpToDate.push(subjectId) })
+    // The kick-off names no key: a pack of it reads no record.
+    const plan = planOver(bench, idsOf(bench, [KICKOFF_TITLE]), { bringUpToDate: (subjectId) => void broughtUpToDate.push(subjectId) })
     plan.runner.reply(said("NOT_RECORDED\n"), ended())
 
     await plan.start({ question: TRACKED_QUESTION, image: SCREEN })
@@ -1799,7 +1838,10 @@ describe("a question the record holds no one answer to", () => {
 
   test("is searched for and put to the model when the line would hold a link, as a state named after an address would make it", async () => {
     const fields = { status: "see www.example.test", assignee: "Theo Brandt", dueDate: "2026-12-18" }
-    const bench = await cutBench([trackedTicket(1, { fields, refs: { assignee: [personRef("linear", "u-theo")], status: "s-link" } })])
+    const bench = await cutBench([
+      trackedTicket(1, { fields, refs: { assignee: [personRef("linear", "u-theo")], status: "s-link" } }),
+      KICKOFF_MESSAGE
+    ])
 
     const plan = await putToTheModel(bench, { question: "What is the status of ENG-142?" })
 
@@ -1942,5 +1984,589 @@ describe("recordChunk", () => {
     expect(chunks.map((chunk) => cutFromLive(bench.db, chunk))).toEqual([false, true])
     expect(chunks.at(-1)?.text).toContain("2026-12-01: assignee Maya Okafor → Theo Brandt")
     expect(recordChunk(bench.db, TICKET, OWNED)).toBe("behind")
+  })
+})
+
+describe("chunkSays", () => {
+  test("is true only where the chunk holds every name, number, key and value of the line, a value in any letters", async () => {
+    const bench = await trackedBench()
+    const [chunk] = ownUnitChunks(bench.db, TICKET)
+    if (chunk === undefined) throw new Error("the bench holds no chunk of the ticket")
+    const login = "owner: tbrandt, from 2026-12-01, holds today"
+
+    expect(chunkSays(chunk, { text: TRACKED_LINE, values: ["Theo Brandt", "Maya Okafor"] })).toBe(true)
+    // In small letters a value is no name to the check of names: only the values hold it to the chunk.
+    expect(chunkSays(chunk, { text: login, values: [] })).toBe(true)
+    expect(chunkSays(chunk, { text: login, values: ["tbrandt"] })).toBe(false)
+    expect(chunkSays(chunk, { text: "owner: Theo Brandt, from 2026-12-02, holds today", values: ["Theo Brandt"] })).toBe(false)
+  })
+})
+
+describe("packedRecord", () => {
+  test("gives the item's record, cited as the last of its chunks, read from versions no job has read yet", async () => {
+    const bench = await trackedBench()
+    const { seams, broughtUpToDate } = upToDateAfter(bench)
+    const unread = subjectFacts(bench.db, SUBJECT)
+
+    const record = packedRecord(seams, "ENG-142")
+
+    expect(unread).toEqual([])
+    expect(record).toEqual({ chunk: ownUnitChunks(bench.db, TICKET).at(-1), lines: TRACKED_RECORD })
+    expect(broughtUpToDate).toEqual([SUBJECT])
+  })
+
+  test("is cited as the last chunk that says each value holding today, a state in small letters included", async () => {
+    const object: ObjectRef = { accountId: ACCOUNT, source: "github", objectId: NUMBER_FOURTEEN }
+    // Renamed thirty times: its history runs past its first chunk, and no line of it says the state, which is in small letters.
+    const renames = Array.from({ length: 30 }, (_, n) => ({
+      field: "title",
+      from: `Move the writes, draft ${n}`,
+      to: `Move the writes, draft ${n + 1}`,
+      at: at(n),
+      actorRef: null
+    }))
+    const bench = await cutBench([numberFourteen("issue", 30, { changes: renames })])
+    const chunks = ownUnitChunks(bench.db, object)
+
+    const record = packedRecord(upToDateAfter(bench).seams, "#14")
+
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(chunks.at(-1)?.text).not.toContain("open")
+    expect(record).toEqual({
+      chunk: chunks[0],
+      lines: [{ text: "status: open, from when it was made, holds today", at: "2026-10-10", ownTime: true }]
+    })
+  })
+
+  test("says the item's own words whatever the accounts call a person", async () => {
+    const bench = await trackedBench()
+    append(bench, [person("u-theo", { displayName: "theodor brandt", handle: "theo", email: "theo@example.test" })])
+    const { seams } = upToDateAfter(bench)
+
+    const record = packedRecord(seams, "ENG-142")
+
+    const owner = subjectTimeline(bench.db, SUBJECT)?.keys.find(({ predicate }) => predicate === "owner")
+    // The timeline names the owner as the accounts in use do, and the record as the ticket's own versions do.
+    expect(owner?.current.map(({ text }) => text)).toEqual(["theodor brandt"])
+    expect(record).toEqual({ chunk: ownUnitChunks(bench.db, TICKET).at(-1), lines: TRACKED_RECORD })
+  })
+
+  test("is behind while the item's newest version has no chunk, and while the item has none", async () => {
+    const bench = await trackedBench()
+    append(bench, [trackedTicket(4)])
+    const uncut = openBench(new FakeClock(NOW))
+    append(uncut, [trackedTicket(0), trackedTicket(1)])
+    const newer = upToDateAfter(bench)
+    const none = upToDateAfter(uncut)
+
+    expect(packedRecord(newer.seams, "ENG-142")).toBe("behind")
+    expect(ownUnitChunks(uncut.db, TICKET)).toEqual([])
+    expect(packedRecord(none.seams, "ENG-142")).toBe("behind")
+    // Each was brought up to date first: what holds today is known before the chunk it is cited as is looked for.
+    expect([newer.broughtUpToDate, none.broughtUpToDate]).toEqual([[SUBJECT], [SUBJECT]])
+  })
+
+  test.each<[string, string, (bench: Bench) => void, string[]]>([
+    ["names nothing", "ENG-999", () => {}, []],
+    [
+      "two issues have, each in a source of its own",
+      "ENG-142",
+      (bench) => void append(bench, [issue("7001#142", {}, { source: "github" })]),
+      ["issue", "issue"]
+    ],
+    ["is a person's name", "Maya Okafor", (bench) => void append(bench, [person("u-maya")]), ["person"]],
+    // Its chunks are no longer read once the removal is asked for: were the item read, it would be behind.
+    ["names an issue whose account is on its way out", "ENG-142", (bench) => disconnectAccount(bench, ACCOUNT), []]
+  ])("gives nothing, and brings nothing up to date, for a key that %s", async (_what, key, arrange, named) => {
+    const bench = await trackedBench()
+    arrange(bench)
+    const { seams, broughtUpToDate } = upToDateAfter(bench)
+
+    expect(resolveName(bench.db, key).map((match) => (match.kind === "entity" ? match.type : match.kind))).toEqual(named)
+    expect(packedRecord(seams, key)).toBeUndefined()
+    expect(broughtUpToDate).toEqual([])
+  })
+
+  test("gives nothing for an item no stretch of which holds, whose absence took its one chunk with it", async () => {
+    const bench = await trackedBench()
+    append(bench, [removal("absent", trackedTicket(3), "2026-12-04T13:00:00.000Z")])
+    const { seams, broughtUpToDate } = upToDateAfter(bench)
+
+    const record = packedRecord(seams, "ENG-142")
+
+    // The absence took the ticket's one chunk with it, in the transaction that stored it: no chunk is left to read.
+    expect(ownUnitChunks(bench.db, TICKET)).toEqual([])
+    expect(record).toBeUndefined()
+    expect(broughtUpToDate).toEqual([SUBJECT])
+    expect(subjectTimeline(bench.db, SUBJECT)?.keys).toEqual([])
+  })
+
+  test("leaves out a line its chunk does not say, and gives nothing where no chunk says what holds today", async () => {
+    const state = "see www.example.test"
+    const ownedByMaya = (status: string, ref: string) => ({
+      fields: { status, assignee: "Maya Okafor", dueDate: "2026-12-18" },
+      refs: { assignee: [personRef("linear", "u-maya")], status: ref }
+    })
+    const review: PayloadOf<"issue">["changes"][number] = {
+      field: "status",
+      from: state,
+      to: "In Review",
+      at: "2026-12-03T09:00:00.000Z",
+      actorRef: null,
+      fromRef: "s-link",
+      toRef: "s-review",
+      fromCategory: "started",
+      toCategory: "started"
+    }
+    // Made in a state named after an address and moved to In Review by a change its tracker recorded; or never moved.
+    const moved = await cutBench([
+      trackedTicket(0, ownedByMaya(state, "s-link")),
+      trackedTicket(3, { ...ownedByMaya("In Review", "s-review"), changes: [review] })
+    ])
+    const stayed = await cutBench([trackedTicket(0, ownedByMaya(state, "s-link"))])
+
+    const record = packedRecord(upToDateAfter(moved).seams, "ENG-142")
+    const unsaid = packedRecord(upToDateAfter(stayed).seams, "ENG-142")
+
+    const [chunk] = ownUnitChunks(moved.db, TICKET)
+    const said = recordLines(subjectFacts(moved.db, SUBJECT)).map(({ text }) => text)
+    const holding = recordLines(subjectFacts(stayed.db, SUBJECT)).filter(({ holds }) => holds)
+    // The chunk says each word of the first state: what leaves its line out is the link, which no line may hold.
+    expect(chunk?.text).toContain(`2026-12-03: status ${state} → In Review`)
+    expect(said).toContain(`status: ${state}, from when it was made until 2026-12-03`)
+    expect(record).toEqual({
+      chunk,
+      lines: [
+        { text: "owner: Maya Okafor, from when it was made, holds today", at: "2026-11-20", ownTime: true },
+        { text: "status: In Review, from 2026-12-03, holds today", at: "2026-12-03", ownTime: true },
+        { text: "due date: 2026-12-18, from when it was made, holds today", at: "2026-11-20", ownTime: true }
+      ]
+    })
+    expect(holding.map(({ text }) => text)).toContain(`status: ${state}, holds today`)
+    expect(unsaid).toBeUndefined()
+  })
+
+  test("leaves out an earlier value its chunk does not say, written in small letters, which the check of names does not read", async () => {
+    // Made in the state backlog and in review a day later, with no change of state its tracker recorded: no text of it says backlog.
+    const backlog = trackedTicket(0, {
+      fields: { status: "backlog", assignee: "Maya Okafor", dueDate: "2026-12-18" },
+      refs: { assignee: [personRef("linear", "u-maya")], status: "s-backlog" }
+    })
+    const reviewed = trackedTicket(1, {
+      fields: { status: "In Review", assignee: "Theo Brandt", dueDate: "2026-12-18" },
+      refs: { assignee: [personRef("linear", "u-theo")], status: "s-review" }
+    })
+    const bench = await cutBench([backlog, reviewed])
+
+    const record = packedRecord(upToDateAfter(bench).seams, "ENG-142")
+
+    const chunks = ownUnitChunks(bench.db, TICKET)
+    const said = recordLines(subjectFacts(bench.db, SUBJECT)).map(({ text }) => text)
+    expect(said).toContain("status: backlog, from when it was made, until a later change")
+    expect(chunks.map(({ text }) => text.toLowerCase().includes("backlog"))).toEqual([false])
+    expect(record).toEqual({
+      chunk: chunks[0],
+      lines: [
+        { text: "owner: Maya Okafor, from when it was made until 2026-12-01", at: "2026-11-20", ownTime: true },
+        { text: "owner: Theo Brandt, from 2026-12-01, holds today", at: "2026-12-01", ownTime: true },
+        { text: "status: In Review, holds today", at: "2026-12-01", ownTime: false },
+        { text: "due date: 2026-12-18, from when it was made, holds today", at: "2026-11-20", ownTime: true }
+      ]
+    })
+  })
+
+  test("rests every line on a claim read from the item itself, in whatever role", async () => {
+    const bench = await trackedBench()
+    const { seams } = upToDateAfter(bench)
+
+    const record = packedRecord(seams, "ENG-142")
+
+    const claims = subjectFacts(bench.db, SUBJECT).flatMap(({ valueText, episodeId }) =>
+      factEvidence(bench.db, episodeId).map(({ role, accountId, source, objectId }) => ({
+        valueText,
+        role,
+        object: { accountId, source, objectId }
+      }))
+    )
+    expect(record).toEqual({ chunk: ownUnitChunks(bench.db, TICKET).at(-1), lines: TRACKED_RECORD })
+    // Each value the record says, by predicate and within one newest first, with every claim its stretch rests on.
+    expect(claims.map(({ valueText, role }) => `${valueText}: ${role}`)).toEqual([
+      "2026-12-18: basis",
+      "Theo Brandt: basis",
+      "Maya Okafor: basis",
+      "Maya Okafor: closes",
+      "In Review: basis",
+      "In Progress: basis",
+      "In Progress: closes"
+    ])
+    expect(claims.map(({ object }) => object)).toEqual(claims.map(() => TICKET))
+  })
+
+  test("lets what bringing up to date throws through", async () => {
+    const bench = await trackedBench()
+    const failure = new KurokoError("the record could not be read")
+    const bringUpToDate: BringUpToDate = () => {
+      throw failure
+    }
+
+    expect(() => packedRecord({ db: bench.db, bringUpToDate }, "ENG-142")).toThrow(failure)
+  })
+})
+
+describe("the record of an item a packed excerpt names by key", () => {
+  const ASKED_AT = "2026-12-04T15:00:00.000Z"
+
+  /** The route's bench with the made-up billing issue, and a message in the mention's place that names the ticket and then that issue. */
+  async function twoItemsBench(): Promise<Bench> {
+    const bench = await trackedBench()
+    append(bench, [
+      OWNER_ISSUE,
+      message("m-both", { text: "Theo Brandt is rotating the signing keys, tracked in ENG-142, once ENG-101 is in review." })
+    ])
+    await deriveQueued(bench)
+    return bench
+  }
+
+  /** The headline as the plan hands it on, citing the excerpt numbered so. */
+  function recordHeadline(n: number, check: Pick<HandedLine, "state" | "reason">): HandedLine {
+    return { kind: "headline", text: RECORD_HEADLINE, excerpts: [n], screen: false, n: 1, ...check }
+  }
+
+  test("joins the pack after the chunks, read once the item is brought up to date", async () => {
+    const bench = await mentionBench()
+    const { bringUpToDate, broughtUpToDate } = upToDateAfter(bench)
+    const plan = planOver(bench, idsOf(bench, [MENTION_TITLE]), { bringUpToDate })
+    plan.runner.reply(said("NOT_RECORDED"), ended())
+
+    await plan.start({ question: ROTATION })
+
+    const lines = messageOf(plan.runner).split("\n")
+    const mention = chunkTitled(bench.db, MENTION_TITLE)
+    const ticket = ownUnitChunks(bench.db, TICKET).at(-1)?.id
+    expect(lines.slice(lines.indexOf("<evidence>") + 1, lines.indexOf("</evidence>"))).toEqual([
+      "[E1] source: slack · title: #launch, 2026-10-10 09:00 · date: 2026-10-10 · visibility: public",
+      "Maya Okafor (2026-10-10 09:00): Maya Okafor is rotating the signing keys before the audit, tracked in ENG-142.",
+      "",
+      "[E2] source: linear · record of the issue: ENG-142 Rotate the signing keys · visibility: public",
+      ...TRACKED_RECORD.map(({ text }) => text)
+    ])
+    expect(plan.progress.pack?.excerpts.map(({ n, chunk, record, namedBy }) => ({ n, chunkId: chunk.id, record, namedBy }))).toEqual([
+      { n: 1, chunkId: mention, record: undefined, namedBy: undefined },
+      { n: 2, chunkId: ticket, record: TRACKED_RECORD, namedBy: [1] }
+    ])
+    // No job had read the ticket's facts: the record holds what bringing it up to date read.
+    expect(broughtUpToDate).toEqual([SUBJECT])
+    expect(reads(bench)).toEqual([mention, ticket].map((chunkId) => ({ at: ASKED_AT, actor: "answer", purposeRef: "answer-1", chunkId })))
+  })
+
+  test("hands on a line that cites the record, to be checked", async () => {
+    const bench = await mentionBench()
+    const plan = planOver(bench, idsOf(bench, [MENTION_TITLE]))
+    plan.runner.reply(said(`${RECORD_HEADLINE} [E2]\n`), ended())
+
+    const ending = await plan.start({ question: ROTATION })
+
+    expect(plan.handed).toEqual([recordHeadline(2, { state: "checking", reason: null })])
+    expect(ending).toEqual({ state: "cited", reason: null })
+  })
+
+  test("drops a line that cites the record with a day it does not say", async () => {
+    const bench = await mentionBench()
+    const plan = planOver(bench, idsOf(bench, [MENTION_TITLE]))
+    plan.runner.reply(said(`${RECORD_HEADLINE.replace("2026-12-01", "2026-11-30")} [E2]\n`), ended())
+
+    const ending = await plan.start({ question: ROTATION })
+
+    expect(plan.handed).toEqual([])
+    expect(plan.progress.dropped).toEqual({ citation: 0, number: 1, name: 0, link: 0 })
+    expect(ending).toEqual({ state: "not_recorded", reason: "unsupported" })
+  })
+
+  test.each([
+    ["a name", "Priya Raman asked for the rotation [E2]", { citation: 0, number: 0, name: 1, link: 0 }],
+    ["a number", "Theo Brandt is rotating all 12 keys [E2]", { citation: 0, number: 1, name: 0, link: 0 }]
+  ])("drops a line that cites the record for %s that the item's own text says and the record does not", async (_what, line, dropped) => {
+    // The model is sent the record's lines and not the text of the chunk the record is cited as.
+    const text = "Rotate all 12 keys before the audit; Priya Raman asked for it."
+    const bench = await cutBench([trackedTicket(0, { text }), trackedTicket(1, { text }), trackedTicket(3, { text }), MENTION_MESSAGE])
+    const plan = planOver(bench, idsOf(bench, [MENTION_TITLE]))
+    plan.runner.reply(said(`${line}\n`), ended())
+
+    const ending = await plan.start({ question: ROTATION })
+
+    expect(plan.progress.pack?.excerpts[1]).toMatchObject({ n: 2, record: TRACKED_RECORD })
+    expect(plan.progress.pack?.excerpts[1]?.chunk.text).toContain(text)
+    expect(plan.handed).toEqual([])
+    expect(plan.progress.dropped).toEqual(dropped)
+    expect(ending).toEqual({ state: "not_recorded", reason: "unsupported" })
+  })
+
+  test("drops as stale a line that cites the record when the item changes while the model replies", async () => {
+    const bench = await mentionBench()
+    const plan = planOver(bench, idsOf(bench, [MENTION_TITLE]))
+    const whileAsked = pause()
+    plan.runner.reply(whileAsked.step, said(`${RECORD_HEADLINE} [E2]\n`), ended())
+
+    const run = plan.start({ question: ROTATION })
+    await whileAsked.reached
+    append(bench, [trackedTicket(4)])
+    whileAsked.resume()
+    const ending = await run
+
+    // The record is the one excerpt cut from the ticket: only its own chunk, read again, can tell that the ticket changed.
+    expect(plan.progress.pack?.excerpts.map(({ n, namedBy }) => [n, namedBy])).toEqual([
+      [1, undefined],
+      [2, [1]]
+    ])
+    expect(plan.handed).toEqual([])
+    expect(plan.progress.droppedStale).toBe(1)
+    expect(ending).toEqual({ state: "not_recorded", reason: "source_stale" })
+  })
+
+  test("answers from the excerpts while a named item's text is behind and its own chunk is not among them: no record, and no end as stale", async () => {
+    const bench = await mentionBench()
+    append(bench, [trackedTicket(4)])
+    const { bringUpToDate, broughtUpToDate } = upToDateAfter(bench)
+    const plan = planOver(bench, idsOf(bench, [MENTION_TITLE]), { bringUpToDate })
+    const line = "Maya Okafor is rotating the signing keys before the audit"
+    plan.runner.reply(said(`${line} [E1]\n`), ended())
+
+    const ending = await plan.start({ question: ROTATION })
+
+    // The mention itself is cut from its live version: what is behind is the text of the item it names, read and left out.
+    const mention = chunkTitled(bench.db, MENTION_TITLE)
+    expect(plan.progress.pack?.excerpts.map(({ n, chunk, record }) => [n, chunk.id, record])).toEqual([[1, mention, undefined]])
+    expect(broughtUpToDate).toEqual([SUBJECT])
+    expect(plan.handed).toEqual([{ kind: "headline", text: line, excerpts: [1], screen: false, n: 1, state: "checking", reason: null }])
+    expect(reads(bench)).toEqual([{ at: ASKED_AT, actor: "answer", purposeRef: "answer-1", chunkId: mention }])
+    expect(ending).toEqual({ state: "cited", reason: null })
+  })
+
+  test("ends as not recorded because its source changed while the named item's own chunk is among the hits and behind: nothing is asked or read", async () => {
+    const bench = await mentionBench()
+    append(bench, [trackedTicket(4)])
+    const plan = planOver(bench, idsOf(bench, [MENTION_TITLE, TRACKED_TITLE]))
+
+    const ending = await plan.start({ question: ROTATION })
+
+    expect(ending).toEqual({ state: "not_recorded", reason: "source_stale" })
+    expect(plan.runner.calls).toEqual([])
+    expect(plan.states).toEqual(["retrieving"])
+    expect(plan.progress).toMatchObject({ hits: 2, stale: 1, pack: null })
+    expect(reads(bench)).toEqual([])
+  })
+
+  test("leaves out the record of a named item whose text is behind, and packs the record of an item named after it", async () => {
+    const bench = await twoItemsBench()
+    append(bench, [trackedTicket(4)])
+    const { bringUpToDate, broughtUpToDate } = upToDateAfter(bench)
+    const plan = planOver(bench, idsOf(bench, [MENTION_TITLE]), { bringUpToDate })
+    plan.runner.reply(said("NOT_RECORDED"), ended())
+
+    await plan.start({ question: ROTATION })
+
+    const migration = entityIdOf({ accountId: ACCOUNT, source: "linear", objectId: "issue-101" })
+    expect(plan.progress.pack?.excerpts.map(({ n, chunk, namedBy }) => [n, chunk.title, namedBy])).toEqual([
+      [1, MENTION_TITLE, undefined],
+      [2, OWNER_TITLE, [1]]
+    ])
+    expect(broughtUpToDate).toEqual([SUBJECT, migration])
+    expect(plan.runner.calls.map(({ role }) => role)).toEqual(["answer.fast"])
+  })
+
+  test("asks the model with the image and the excerpts, and no record, while a named item's text is behind", async () => {
+    const bench = await mentionBench()
+    append(bench, [trackedTicket(4)])
+    const plan = planOver(bench, idsOf(bench, [MENTION_TITLE]))
+    plan.runner.reply(said("NOT_RECORDED\n"), ended())
+
+    const ending = await plan.start({ question: "What does this error mean?", image: SCREEN })
+
+    const mention = chunkTitled(bench.db, MENTION_TITLE)
+    expect(plan.runner.calls[0]?.request.messages).toEqual([{ role: "user", text: messageOf(plan.runner), images: [SCREEN] }])
+    expect(plan.progress.pack?.excerpts.map(({ n, chunk, record }) => [n, chunk.id, record])).toEqual([[1, mention, undefined]])
+    expect(reads(bench)).toEqual([{ at: ASKED_AT, actor: "answer", purposeRef: "answer-1", chunkId: mention }])
+    expect(ending).toEqual({ state: "not_recorded", reason: "model_said_so" })
+  })
+
+  test("reads nothing for a key that names nothing, and times the looking up", async () => {
+    const bench = await trackedBench()
+    append(bench, [message("m-mention", { text: "Maya Okafor is rotating the signing keys before the audit, tracked in ENG-999." })])
+    await deriveQueued(bench)
+    const { bringUpToDate, broughtUpToDate } = upToDateAfter(bench)
+    const plan = planOver(bench, idsOf(bench, [MENTION_TITLE]), { bringUpToDate })
+    plan.runner.reply(said("NOT_RECORDED"), ended())
+
+    await plan.start({ question: ROTATION })
+
+    expect(plan.progress.pack?.excerpts.map(({ chunk }) => chunk.title)).toEqual([MENTION_TITLE])
+    expect(broughtUpToDate).toEqual([])
+    expect(plan.progress.factsMs).toBe(0)
+  })
+
+  test("times the records' reads with the record's, each item brought up to date before each read", async () => {
+    const bench = await mentionBench()
+    const once = upToDateAfter(bench, 7)
+    const one = planOver(bench, idsOf(bench, [MENTION_TITLE]), { bringUpToDate: once.bringUpToDate, searchMs: 35 })
+    const none = planOver(bench, idsOf(bench, [KICKOFF_TITLE]), { bringUpToDate: once.bringUpToDate, searchMs: 35 })
+    const both = await twoItemsBench()
+    const each = upToDateAfter(both, 7)
+    const two = planOver(both, idsOf(both, [MENTION_TITLE]), { bringUpToDate: each.bringUpToDate, searchMs: 35 })
+    // Its tracker gives the owner a name and no id: the route reads the record, finds no owner in it, and gives the question on.
+    const unowned = await cutBench([issue("issue-142", { fields: { status: "In Progress", assignee: "Theo Brandt" } })])
+    const twice = upToDateAfter(unowned, 7)
+    const givenOn = planOver(unowned, idsOf(unowned, [TRACKED_TITLE]), { bringUpToDate: twice.bringUpToDate, searchMs: 35 })
+    for (const plan of [one, none, two, givenOn]) plan.runner.reply(said("NOT_RECORDED"), ended())
+
+    await one.start({ question: ROTATION })
+    await none.start({ question: QUESTION })
+    await two.start({ question: ROTATION })
+    await givenOn.start({ question: TRACKED_QUESTION })
+
+    const migration = entityIdOf({ accountId: ACCOUNT, source: "linear", objectId: "issue-101" })
+    expect(one.progress).toMatchObject({ factsMs: 7, retrievalMs: 35 })
+    expect(none.progress).toMatchObject({ factsMs: null, retrievalMs: 35 })
+    expect(once.broughtUpToDate).toEqual([SUBJECT])
+    expect(two.progress).toMatchObject({ factsMs: 14, retrievalMs: 35 })
+    expect(each.broughtUpToDate).toEqual([SUBJECT, migration])
+    expect(givenOn.progress).toMatchObject({ factsMs: 14, retrievalMs: 35 })
+    expect(twice.broughtUpToDate).toEqual([SUBJECT, SUBJECT])
+  })
+
+  test("lets a throw of bringing up to date end the run, with no model asked", async () => {
+    const bench = await mentionBench()
+    const failure = new KurokoError("the store could not be read")
+    const plan = planOver(bench, idsOf(bench, [MENTION_TITLE]), {
+      bringUpToDate: () => {
+        bench.clock.advance(7)
+        throw failure
+      }
+    })
+
+    await expect(plan.start({ question: ROTATION })).rejects.toBe(failure)
+
+    expect(plan.runner.calls).toEqual([])
+    expect(plan.states).toEqual(["retrieving"])
+    expect(plan.progress).toMatchObject({ factsMs: 7, pack: null })
+    expect(reads(bench)).toEqual([])
+  })
+
+  test("reads no record for an answer cancelled while it searched", async () => {
+    const bench = await mentionBench()
+    const { bringUpToDate, broughtUpToDate } = upToDateAfter(bench)
+    let abort = (): void => {}
+    const plan = planOver(bench, idsOf(bench, [MENTION_TITLE]), { bringUpToDate, onSearch: () => abort() })
+    abort = () => plan.controller.abort()
+
+    await expect(plan.start({ question: ROTATION })).rejects.toMatchObject({ name: "AbortError" })
+
+    expect(broughtUpToDate).toEqual([])
+    expect(plan.progress.factsMs).toBeNull()
+    expect(reads(bench)).toEqual([])
+  })
+
+  test("reads no record of a key that only the meeting's conversation names, which is no excerpt", async () => {
+    const bench = await mentionBench()
+    const { bringUpToDate, broughtUpToDate } = upToDateAfter(bench)
+    const plan = planOver(bench, idsOf(bench, [KICKOFF_TITLE]), { bringUpToDate })
+    plan.runner.reply(said("NOT_RECORDED"), ended())
+
+    await plan.start({ question: ROTATION, conversation: "<conversation>\nThem: Is ENG-142 on track?\n</conversation>", meetingId: "m-1" })
+
+    expect(plan.progress.pack?.excerpts.map(({ chunk }) => chunk.title)).toEqual([KICKOFF_TITLE])
+    expect(broughtUpToDate).toEqual([])
+    expect(plan.progress.factsMs).toBeNull()
+  })
+
+  describe("finds a record as the excerpts that name its item were found, where the setting lets a checked line be withdrawn", () => {
+    /** The plan over the bench with the mention, under the setting, with a search that answers with these chunks, found so. */
+    async function withdrawing(titles: readonly string[], foundBy: SearchOptions["foundBy"]) {
+      const bench = await mentionBench()
+      writeSetting(bench.db, "answer.withdraw", true)
+      return { bench, ...planOver(bench, idsOf(bench, titles), { foundBy }) }
+    }
+
+    test("holds a line citing the record while only excerpts found by meaning alone name its item: shown once confirmed", async () => {
+      const confirmed = await withdrawing([MENTION_TITLE, KICKOFF_TITLE], [["vector"], ["keyword"]])
+      const unconfirmed = await withdrawing([MENTION_TITLE, KICKOFF_TITLE], [["vector"], ["keyword"]])
+      for (const plan of [confirmed, unconfirmed]) plan.runner.reply(said(`${RECORD_HEADLINE} [E3]\n`), ended())
+      confirmed.runner.check(said(verdict("SUPPORTED", ["E3.1", "E3.2"])), ended())
+      unconfirmed.runner.check(said(verdict("NOT_STATED")), ended())
+
+      const endings = [await confirmed.start({ question: ROTATION }), await unconfirmed.start({ question: ROTATION })]
+
+      expect(confirmed.progress.pack?.excerpts.map(({ n, namedBy }) => [n, namedBy])).toEqual([
+        [1, undefined],
+        [2, undefined],
+        [3, [1]]
+      ])
+      expect(confirmed.handed).toEqual([recordHeadline(3, { state: "confirmed", reason: "supported" })])
+      expect(confirmed.settled).toEqual([])
+      expect(confirmed.runner.callsTo("classify")).toHaveLength(1)
+      expect(unconfirmed.handed).toEqual([])
+      expect(unconfirmed.progress.droppedHeld).toBe(1)
+      expect(endings).toEqual([
+        { state: "cited", reason: null },
+        { state: "not_recorded", reason: "unsupported" }
+      ])
+    })
+
+    test("drops as stale a held line that cites the record when the item changes during its check, though the check confirms it", async () => {
+      const plan = await withdrawing([MENTION_TITLE, KICKOFF_TITLE], [["vector"], ["keyword"]])
+      const whileHeld = pause()
+      plan.runner.reply(said(`${RECORD_HEADLINE} [E3]\n`), ended())
+      plan.runner.check(whileHeld.step, said(verdict("SUPPORTED", ["E3.1", "E3.2"])), ended())
+
+      const run = plan.start({ question: ROTATION })
+      await whileHeld.reached
+      append(plan.bench, [trackedTicket(4)])
+      whileHeld.resume()
+      const ending = await run
+
+      expect(plan.progress.pack?.excerpts.map(({ n, namedBy }) => [n, namedBy])).toEqual([
+        [1, undefined],
+        [2, undefined],
+        [3, [1]]
+      ])
+      expect(plan.runner.callsTo("classify")).toHaveLength(1)
+      expect(plan.handed).toEqual([])
+      expect(plan.progress).toMatchObject({ droppedHeld: 0, droppedStale: 1 })
+      expect(ending).toEqual({ state: "not_recorded", reason: "source_stale" })
+    })
+
+    test("hands on at once a line that cites the record when an excerpt found by word names its item", async () => {
+      const plan = await withdrawing([MENTION_TITLE, KICKOFF_TITLE], [["keyword"], ["vector"]])
+      plan.runner.reply(said(`${RECORD_HEADLINE} [E3]\n`), ended())
+
+      await plan.start({ question: ROTATION })
+
+      expect(plan.handed).toEqual([recordHeadline(3, { state: "checking", reason: null })])
+    })
+
+    test("never takes a record as found the way the item's own chunk was, which it is cited as", async () => {
+      const plan = await withdrawing([TRACKED_TITLE, MENTION_TITLE], [["vector"], ["keyword"]])
+      plan.runner.reply(said(`${RECORD_HEADLINE} [E3]\n`), ended())
+
+      await plan.start({ question: ROTATION })
+
+      const [ticket, mention] = idsOf(plan.bench, [TRACKED_TITLE, MENTION_TITLE])
+      expect(plan.progress.pack?.excerpts.map(({ n, chunk, namedBy }) => [n, chunk.id, namedBy])).toEqual([
+        [1, ticket, undefined],
+        [2, mention, undefined],
+        [3, ticket, [1, 2]]
+      ])
+      expect(plan.handed).toEqual([recordHeadline(3, { state: "checking", reason: null })])
+    })
+
+    test("holds a line that cites only a chunk found by meaning alone, as ever", async () => {
+      const plan = await withdrawing([MENTION_TITLE, KICKOFF_TITLE], [["vector"], ["keyword"]])
+      plan.runner.reply(said("Maya Okafor is rotating the signing keys before the audit [E1]\n"), ended())
+
+      const ending = await plan.start({ question: ROTATION })
+
+      expect(plan.handed).toEqual([])
+      expect(plan.progress.droppedHeld).toBe(1)
+      expect(ending).toEqual({ state: "not_recorded", reason: "unsupported" })
+    })
   })
 })

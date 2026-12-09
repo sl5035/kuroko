@@ -188,6 +188,15 @@ export function excerptTitled(request: LlmRequest, title: string): number {
   return Number(number)
 }
 
+/** The number the evidence a model was sent gives to the tracker's record of the issue or pull request with this title. */
+export function recordTitled(request: LlmRequest, title: string): number {
+  const named = [`record of the issue: ${title} `, `record of the pull request: ${title} `]
+  const label = request.messages[0]?.text.split("\n").find((line) => named.some((words) => line.includes(words)))
+  const number = /^\[E(\d+)\]/.exec(label ?? "")?.[1]
+  if (number === undefined) throw new Error(`the evidence holds no record of an item titled ${title}`)
+  return Number(number)
+}
+
 /** A model runner over a bench's store, built as a core builds its own, with a scripted stand-in for each provider. */
 export interface BenchModels {
   models: ModelRunner
