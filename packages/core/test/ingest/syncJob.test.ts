@@ -42,6 +42,7 @@ import {
   insertAccount,
   insertAnswer,
   insertManagedAccount,
+  markStreamBlocked,
   OTHER_IDENTITY,
   readAccountState,
   readAnswer,
@@ -51,6 +52,7 @@ import {
   saveCheckAnswer,
   saveCheckError,
   setAccountPaused,
+  streamBlockedBy,
   type AccountCheck,
   type AccountState,
   type CheckAnswer,
@@ -228,9 +230,22 @@ function reads({ db }: Bench): QueuedRead[] {
   )
 }
 
+/** The re-reads by id the queue holds, by stream, as `reads` gives the reads. */
+function rereads({ db }: Bench): QueuedRead[] {
+  return db.all<QueuedRead>(
+    `SELECT json_extract(payload_json, '$.stream') AS stream, status, attempts, run_at AS runAt FROM job
+     WHERE kind = 'refetch' ORDER BY key`
+  )
+}
+
 /** A read as the queue holds it while it waits for its time, so many milliseconds after the bench's clock started. */
 function waiting(stream: string, dueAfterMs: number, attempts = 0): QueuedRead {
   return { stream, status: "pending", attempts, runAt: after(dueAfterMs) }
+}
+
+/** How each item the account's streams could not read stands: its failures counted, and when it is next asked for by id. */
+function setAside({ db }: Bench): unknown[] {
+  return db.all("SELECT stream, object_id AS objectId, attempts, next_at AS nextAt FROM sync_failure ORDER BY stream, object_id")
 }
 
 /** The reads the tracker was asked for, in order: the stream of each, and the cursor it was handed. */
@@ -1073,6 +1088,123 @@ describe("the job that reads a stream", () => {
     logger.assertNoContent(["Zebrafinch", "vault"])
   })
 
+  test.each<[string, Error]>([
+    ["forbidden", new ForbiddenError()],
+    ["stream_gone", new StreamGoneError()]
+  ])("a run refused as %s marks the stream's block beside its error", async (code, fail) => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")], { fail, times: Infinity })
+    const desk = reading(tracker)
+    const { db } = desk.bench
+
+    const summary = await run(desk)
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect([readStream(db, ISSUES)?.lastError, streamBlockedBy(db, ISSUES)]).toEqual([code, code])
+  })
+
+  // A reply that did not fit, or a cursor that expired, says nothing of whether the stream may still be asked: neither marks it.
+  test.each<[string, SyncStep, RunOutcome["kind"], string | null]>([
+    ["blocked as schema_drift", { fail: new SchemaDriftError("data.issues.nodes.0.id") }, "blocked", "schema_drift"],
+    ["blocked as cursor_expired, in a read from the start", { fail: new CursorExpiredError() }, "blocked", "cursor_expired"],
+    ["limited", { fail: new RateLimitedError(null) }, "limited", null],
+    ["unavailable", { fail: new UnavailableError() }, "unavailable", null],
+    ["auth_failed", { fail: new AuthFailedError() }, "auth_failed", null]
+  ])("a run that ends %s marks no block", async (_end, step, kind, shown) => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields(step)
+    const desk = reading(tracker)
+    const { db } = desk.bench
+
+    const summary = await run(desk)
+
+    expect(summary).toEqual({ done: 1, failed: 0 })
+    expect(outcomes(desk.bench)).toEqual([kind])
+    expect([readStream(db, ISSUES)?.lastError ?? null, streamBlockedBy(db, ISSUES)]).toEqual([shown, null])
+  })
+
+  test("the block outlasts three unavailable runs and a limited one, which change the stream's error, and goes with the run that reaches the window's end", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker
+      .stream("issues")
+      .yields({ fail: new ForbiddenError() }, { fail: new UnavailableError(), times: 3 })
+      .yields({ fail: new RateLimitedError(null) }, [issue("a")])
+    const desk = reading(tracker)
+    const { db, clock } = desk.bench
+    const seen: unknown[] = []
+    const look = (): void => void seen.push([readStream(db, ISSUES)?.lastError, streamBlockedBy(db, ISSUES)])
+
+    await run(desk)
+    look()
+    // What the end of the account's next check asks for: the source is then away three times, and limits the fourth read.
+    queueStreams(desk.bench, OWN, ["issues"])
+    for (let away = 0; away < 4; away++) {
+      await run(desk, { ignoreDelays: true })
+      look()
+    }
+    const lastOkAt = readStream(db, ISSUES)?.lastOkAt
+    clock.advance(60_000)
+    await run(desk)
+    look()
+
+    expect(outcomes(desk.bench)).toEqual(["blocked", "unavailable", "unavailable", "unavailable", "limited", "current"])
+    // Read from the stream's error, the block would have ended with the fourth run, though no read had ended well.
+    expect(seen).toEqual([
+      ["forbidden", "forbidden"],
+      ["forbidden", "forbidden"],
+      ["forbidden", "forbidden"],
+      ["unavailable", "forbidden"],
+      [null, "forbidden"],
+      [null, null]
+    ])
+    expect([lastOkAt, readStream(db, ISSUES)?.lastOkAt]).toEqual([null, after(60_000)])
+  })
+
+  test("a failure thrown out of a read leaves the block as it was", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields({ fail: new ForbiddenError() }, { fail: new TypeError("made up") }, [issue("a")])
+    const desk = reading(tracker)
+    const { db } = desk.bench
+    await run(desk)
+    queueStreams(desk.bench, OWN, ["issues"])
+
+    const summary = await run(desk)
+
+    expect(summary).toEqual({ done: 0, failed: 1 })
+    expect([readStream(db, ISSUES)?.lastError, streamBlockedBy(db, ISSUES)]).toEqual(["TypeError", "forbidden"])
+  })
+
+  test("a run that reaches its window's end asks for the re-read of a stream that stood blocked, in its transaction, and of no other", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")])
+    tracker.stream("comments").yields([comment("c", { parentId: "a" })])
+    const desk = reading(tracker, ["comments", "issues"])
+    const { db } = desk.bench
+    // Marked as a refused run marks it, with no error beside: what is read is the block.
+    markStreamBlocked(db, ISSUES, { code: "forbidden", at: after(0) })
+    const refusedTracker = new ScriptedSource({ source: "linear" })
+    refusedTracker.stream("issues").yields([issue("a")])
+    const refused = reading(refusedTracker)
+    markStreamBlocked(refused.bench.db, ISSUES, { code: "forbidden", at: after(0) })
+    // Refuses the statement that makes a running job pending again, which alone names the time the job was asked for.
+    refused.bench.db.exec("CREATE TRIGGER refuse BEFORE UPDATE OF created_at ON job BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
+
+    const summaries = [await run(desk), await run(desk), await run(refused)]
+
+    expect(summaries).toEqual([
+      { done: 1, failed: 0 },
+      { done: 1, failed: 0 },
+      { done: 0, failed: 1 }
+    ])
+    expect(outcomes(desk.bench)).toEqual(["current", "current"])
+    // Due at once for the stream that stood blocked, and for no other stream that was read to its end.
+    expect(rereads(desk.bench)).toEqual([waiting("issues", 0)])
+    expect(streamBlockedBy(db, ISSUES)).toBeNull()
+    // Stored without the run's end, the request would leave a re-read of a stream that is blocked still.
+    expect(rereads(refused.bench)).toEqual([])
+    expect(streamBlockedBy(refused.bench.db, ISSUES)).toBe("forbidden")
+  })
+
   test("a cursor the source no longer takes is cleared, and the stream is read from its start at once, marked reconcile", async () => {
     const tracker = new ScriptedSource({ source: "linear" })
     tracker.stream("issues").yields([issue("a")])
@@ -1599,5 +1731,44 @@ describe("the job that reads a stream", () => {
       runRecord("current")
     ])
     logger.assertNoContent(["launch-codes", "channel:"])
+  })
+
+  test("a read of a connector that reads by id sets an item aside at its first failure for 600,000 ms, and asks at once for the stream's re-read", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker.stream("issues").yields([issue("a")])
+    const desk = reading(tracker)
+    const { clock } = desk.bench
+    await run(desk)
+    const withNoFailure = rereads(desk.bench)
+    tracker
+      .stream("issues")
+      .yields({ events: [issue("c")], failures: [{ source: "linear", kind: "issue", objectId: "b", reason: "item_unread" }] })
+    clock.advance(60_000)
+
+    await run(desk)
+
+    expect(withNoFailure).toEqual([])
+    // Asked for at once and not for the item's time: a request with a delay would put off a re-read that waits for an earlier item.
+    expect(setAside(desk.bench)).toEqual([{ stream: "issues", objectId: "b", attempts: 1, nextAt: after(60_000 + 600_000) }])
+    expect(rereads(desk.bench)).toEqual([waiting("issues", 60_000)])
+  })
+
+  test("a read of a connector that cannot read by id sets nothing aside at a first failure, and asks for no re-read", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    tracker
+      .stream("issues")
+      .yields({ events: [issue("a")], failures: [{ source: "linear", kind: "issue", objectId: "b", reason: "item_unread" }] })
+    const desk = reading(tracker)
+    const unable: ConnectorEntry<"fixture"> = {
+      ...tracker.entry,
+      build: (options) => ({ ...tracker.entry.build(options), fetch: undefined })
+    }
+
+    await runDue(desk.bench, syncHandlers({ ...desk.seams, connectors: { ...desk.seams.connectors, fixture: unable } }), { limit: 1 })
+
+    // Nothing can ask for it by id: the stream's next runs read it again, and it is set aside from its third failure.
+    expect(setAside(desk.bench)).toEqual([{ stream: "issues", objectId: "b", attempts: 1, nextAt: null }])
+    expect(rereads(desk.bench)).toEqual([])
+    expect(outcomes(desk.bench)).toEqual(["current"])
   })
 })

@@ -9,6 +9,7 @@ import {
   accountIsWell,
   accountStateInWords,
   candidateInWords,
+  confirmHeldSweeps,
   CONTROL_METHODS,
   credentialInWords,
   credentialReplyInWords,
@@ -20,6 +21,9 @@ import {
   sourceKind,
   streamFactsInWords,
   streamInWords,
+  SWEEP_HELD_IN_WORDS,
+  sweepFailureInWords,
+  sweepHeldInWords,
   type AccountControl,
   type Source
 } from "@/lib/sources"
@@ -35,6 +39,7 @@ const CONTROL_NAMES: Record<AccountControl, string> = {
   pause: t("Pause"),
   resume: t("Resume"),
   readAgain: t("Read again"),
+  confirmSweep: t("Ask about the missing items"),
   choose: t("Choose what to read…"),
   replace: t("Replace the credential…"),
   remove: t("Remove…")
@@ -50,7 +55,10 @@ interface SourceAccountProps {
   onChanged: () => void
 }
 
-/** An account the core runs: how it stands, who its credential acts as, what its check found, what was read, and its controls. */
+/**
+ * An account the core runs: how it stands, who its credential acts as, what its check found, what was read, the sweeps held back,
+ * and its controls.
+ */
 export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
   const heading = useId()
   const requests = useAccountAction(onChanged)
@@ -74,15 +82,23 @@ export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
   const candidate = candidateInWords(source)
   const replacement = replaced && credentialReplyInWords(replaced)
   const failures = failuresInWords(source.failures)
+  const offered = source.check?.answer?.containers ?? []
+  const heldSweeps = source.streams.map((stream) => sweepHeldInWords(stream, offered)).filter((words) => words !== null)
   const ask = (control: keyof typeof CONTROL_METHODS, done?: string): void =>
     void action.run(() => core.call(CONTROL_METHODS[control], { accountId }), done)
   const toggle = (opened: Opened): void => setOpen(open === opened ? null : opened)
-  // What pressing each control does. A read that was asked for changes nothing the core lists, so the row says that it was.
+  // What pressing each control does. A read that was asked for changes nothing the core lists, and the source's answers about
+  // the missing items come later, so the row says that each was asked for.
   const press: Record<AccountControl, () => void> = {
     check: () => ask("check"),
     pause: () => ask("pause"),
     resume: () => ask("resume"),
     readAgain: () => ask("readAgain", t("Asked to read again.")),
+    confirmSweep: () =>
+      void action.run(
+        () => confirmHeldSweeps((sweep) => core.call("sources.confirmSweep", sweep), source),
+        t("Asking the source about the missing items.")
+      ),
     choose: () => toggle("choose"),
     replace: () => toggle("replace"),
     remove: () => toggle("remove")
@@ -114,6 +130,11 @@ export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
       {source.configured && <p className="text-body text-fg-2">{holdingsInWords(source)}</p>}
       {failures && <p className="text-body text-amber-200">{failures}</p>}
       <SourceStreams source={source} now={now} />
+      {heldSweeps.length > 0 && (
+        <p role="alert" className="selectable max-w-prose text-body text-amber-200">
+          {[...heldSweeps, SWEEP_HELD_IN_WORDS].join(" ")}
+        </p>
+      )}
       <div className="flex flex-wrap gap-2">
         {buttons.map(({ control, off }) => (
           <Button key={control} size="sm" aria-expanded={expanded[control]} disabled={off || action.busy} onClick={press[control]}>
@@ -175,7 +196,10 @@ function RemoveAccount({ source, action, onKept }: RemoveAccountProps) {
   )
 }
 
-/** The streams of one source: when each was last read through, how its reading stands, and that its last run failed where it did. */
+/**
+ * The streams of one source: when each was last read through, how its reading stands, and that its last run, or its last look for
+ * deleted items, failed where one did.
+ */
 export function SourceStreams({ source, now }: { source: Source; now: Date }) {
   if (source.streams.length === 0) return null
   const offered = source.check?.answer?.containers ?? []
@@ -190,6 +214,7 @@ export function SourceStreams({ source, now }: { source: Source; now: Date }) {
       <tbody>
         {source.streams.map((stream) => {
           const failure = runFailureInWords(stream.lastError)
+          const sweepFailure = sweepFailureInWords(stream.sweepFailed)
           return (
             <tr key={stream.stream}>
               <RowName>{streamInWords(stream.stream, offered)}</RowName>
@@ -201,6 +226,7 @@ export function SourceStreams({ source, now }: { source: Source; now: Date }) {
                   </span>
                 ))}
                 {failure && <span className="ml-3 text-amber-200">{failure}</span>}
+                {sweepFailure && <span className="ml-3 text-amber-200">{sweepFailure}</span>}
               </Cell>
             </tr>
           )

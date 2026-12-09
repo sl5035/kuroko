@@ -12,6 +12,8 @@ export {
   countAccountRows,
   deleteAccount,
   deleteAccountRows,
+  dueFailures,
+  giveUpFailures,
   insertAccount,
   insertManagedAccount,
   isBeingRemoved,
@@ -21,6 +23,7 @@ export {
   listStreams,
   markStreamError,
   markStreamOk,
+  nextFailureAt,
   OTHER_IDENTITY,
   readAccount,
   readAccountState,
@@ -73,6 +76,7 @@ export {
 export { backupDatabase, pruneBackups, type BackupOptions, type PruneOptions } from "./backup"
 export {
   chunkedUnits,
+  countChunksNaming,
   deleteChunksFrom,
   deleteChunksNaming,
   meetingChunkRowids,
@@ -91,6 +95,7 @@ export {
   hasLaterVersion,
   insertEvent,
   liveComments,
+  liveCommentVersions,
   liveMessagesCreated,
   liveName,
   liveObject,
@@ -162,10 +167,13 @@ export {
   dropPassedLimits,
   endReconcile,
   limitedUntil,
+  markStreamBlocked,
   readStreamRun,
   restartUnavailableWaits,
   saveLimit,
   setAsideCounts,
+  streamBlockedBy,
+  type StreamBlock,
   type StreamRun
 } from "./streamRuns"
 export {
@@ -177,6 +185,34 @@ export {
   type SttUsageCount,
   type SttUsageRow
 } from "./sttUsage"
+export {
+  beginComparing,
+  beginListing,
+  beginSweep,
+  clearSweepItems,
+  compareStep,
+  confirmSweep,
+  endSweep,
+  endSweepReading,
+  forgetSweepItems,
+  giveUpSweep,
+  hasSweepItemsToRead,
+  planSweep,
+  putOffSweep,
+  readSweep,
+  setSweepDue,
+  storeListedPage,
+  streamsToReread,
+  sweepItemsToRead,
+  sweepsShown,
+  type HeldSweep,
+  type Sweep,
+  type SweepFailure,
+  type SweepFinding,
+  type SweepItem,
+  type SweepPhase,
+  type SweepShown
+} from "./sweeps"
 export {
   correctVectorTimes,
   countVectors,

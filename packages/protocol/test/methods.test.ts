@@ -44,7 +44,7 @@ const CHANGED: Settings = {
   "sources.endpoints": { fixture: "http://localhost:4010" }
 }
 // What a stream says of its reading while no job reads it.
-const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
+const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null }
 const MEETING = {
   meetingId: "made-up-meeting",
   title: "Cutover check-in",
@@ -163,7 +163,14 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
           candidate: null,
           streams: [
             { stream: "channel:launch", lastOkAt: TIME, lastError: null, ...NOT_RUN },
-            { stream: "channel:random", lastOkAt: null, lastError: "ECONNRESET", ...NOT_RUN }
+            {
+              stream: "channel:random",
+              lastOkAt: null,
+              lastError: "ECONNRESET",
+              ...NOT_RUN,
+              sweepFailed: { at: LATER, error: "stream_gone" }
+            },
+            { stream: "channel:design", lastOkAt: TIME, lastError: null, ...NOT_RUN, sweepHeld: { at: LATER, missing: 21, of: 25 } }
           ],
           events: 54,
           chunks: 33,
@@ -188,6 +195,8 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
   "sources.pause": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
   "sources.resume": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
   "sources.syncNow": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
+  "sources.sweepNow": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
+  "sources.confirmSweep": { params: { accountId: "01JE0ACCT00000000000000001", stream: "channel:design", at: LATER }, result: {} },
   "sources.remove": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
   "sources.replaceCredential": {
     params: { accountId: "01JE0ACCT00000000000000001", secrets: { token: "made-up-token-of-a-sample" } },
@@ -322,6 +331,8 @@ describe("the method table", () => {
       "sources.pause",
       "sources.resume",
       "sources.syncNow",
+      "sources.sweepNow",
+      "sources.confirmSweep",
       "sources.remove",
       "sources.replaceCredential",
       "answer.ask",
@@ -337,7 +348,7 @@ describe("the method table", () => {
     ])
   })
 
-  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, ask and follow an answer, see what the models used, read where the session stands and keep the meetings", () => {
+  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, ask and follow an answer, see what the models used, read where the session stands and keep the meetings", () => {
     const forWindows = [
       "health",
       "secrets.status",
@@ -351,6 +362,7 @@ describe("the method table", () => {
       "sources.pause",
       "sources.resume",
       "sources.syncNow",
+      "sources.confirmSweep",
       "answer.ask",
       "answer.cancel",
       "answer.feedback",
@@ -409,6 +421,11 @@ describe("the method table", () => {
   // The shell alone hears of a wake, and each call has every source read at once: a window has no say in when one is asked.
   it("keeps the method that says the Mac woke from windows", () => {
     expect(METHODS["system.resumed"].window).toBe(false)
+  })
+
+  // The command line asks for a sweep now, to see a deletion arrive; the app waits for each stream's daily one.
+  it("keeps the method that sweeps an account now from windows", () => {
+    expect(METHODS["sources.sweepNow"].window).toBe(false)
   })
 
   it("marks dev.seed as the one development method, which no window may call", () => {
@@ -835,6 +852,34 @@ describe("the method table", () => {
       expect(result.parse(account({ streams: [read, behind] }))).toStrictEqual(account({ streams: [read, behind] }))
     })
 
+    it("a stream's held sweep takes a time and two counts, and a given-up one a time and a code, and nothing else", () => {
+      const held = { at: TIME, missing: 21, of: 25 }
+      const failed = { at: LATER, error: "stream_gone" }
+      // A stream whose sweep is held can show the last one given up beside it: the day's sweep of a stream whose read is refused.
+      const taken = [
+        { ...STREAM, sweepHeld: held },
+        { ...STREAM, stream: "side", sweepFailed: failed },
+        { ...STREAM, stream: "both", sweepHeld: held, sweepFailed: failed }
+      ]
+      const refused: [string, object][] = [
+        ["a held sweep with a member more", { ...STREAM, sweepHeld: { ...held, judged: 25 } }],
+        ["a held sweep that missed fewer than no items", { ...STREAM, sweepHeld: { ...held, missing: -1 } }],
+        ["a held sweep that judged fewer than no items", { ...STREAM, sweepHeld: { ...held, of: -1 } }],
+        ["a held sweep whose time is none", { ...STREAM, sweepHeld: { ...held, at: "yesterday" } }],
+        ["a held sweep without its time", { ...STREAM, sweepHeld: { missing: 21, of: 25 } }],
+        ["a given-up sweep with a message beside its code", { ...STREAM, sweepFailed: { ...failed, message: "The source went away." } }],
+        ["a given-up sweep whose time is none", { ...STREAM, sweepFailed: { ...failed, at: "yesterday" } }],
+        ["a given-up sweep without its code", { ...STREAM, sweepFailed: { at: LATER } }],
+        ["a stream that does not say whether a sweep is held", { ...STREAM, sweepHeld: undefined }],
+        ["a stream that does not say whether a sweep was given up", { ...STREAM, sweepFailed: undefined }]
+      ]
+
+      expect(result.parse(account({ streams: taken }))).toStrictEqual(account({ streams: taken }))
+      expect(refused.map(([label, stream]) => [label, result.safeParse(account({ streams: [stream] })).success])).toEqual(
+        refused.map(([label]) => [label, false])
+      )
+    })
+
     it.each([
       ["a list in place of the object that holds the accounts", [ACCOUNT]],
       ["an account that is being removed", account({ status: "disconnected" })],
@@ -989,7 +1034,15 @@ describe("the method table", () => {
   })
 
   // The methods that are asked of one account and take its id alone.
-  describe.each(["sources.check", "sources.pause", "sources.resume", "sources.syncNow", "sources.remove"] as const)("%s", (method) => {
+  const OF_ONE_ACCOUNT = [
+    "sources.check",
+    "sources.pause",
+    "sources.resume",
+    "sources.syncNow",
+    "sources.sweepNow",
+    "sources.remove"
+  ] as const
+  describe.each(OF_ONE_ACCOUNT)("%s", (method) => {
     const { params, result } = METHODS[method]
     const accountId = "01JE0ACCT00000000000000001"
 
@@ -1013,6 +1066,37 @@ describe("the method table", () => {
       expect(result.safeParse({ accountId }).success).toBe(false)
       expect(result.safeParse({ checking: true }).success).toBe(false)
       expect(result.safeParse({ status: "connected" }).success).toBe(false)
+    })
+  })
+
+  describe("sources.confirmSweep", () => {
+    const { params, result } = METHODS["sources.confirmSweep"]
+    const confirmed = { accountId: "01JE0ACCT00000000000000001", stream: "issues:team-quoll", at: TIME }
+
+    it("a stream's name of 1,000 characters is taken and one of 1,001 is not", () => {
+      const named = (length: number) => ({ ...confirmed, stream: "s".repeat(length) })
+
+      expect(params.parse(named(1))).toStrictEqual(named(1))
+      expect(params.parse(named(1_000))).toStrictEqual(named(1_000))
+      expect(params.safeParse(named(1_001)).success).toBe(false)
+    })
+
+    it.each([
+      ["no account", { stream: confirmed.stream, at: TIME }],
+      ["an empty account id", { ...confirmed, accountId: "" }],
+      ["no stream", { accountId: confirmed.accountId, at: TIME }],
+      ["a stream named by nothing", { ...confirmed, stream: "" }],
+      ["no time: it names the sweep that waits", { accountId: confirmed.accountId, stream: confirmed.stream }],
+      ["a time that is none", { ...confirmed, at: "yesterday" }],
+      ["a time as a number", { ...confirmed, at: 1_772_442_000_000 }],
+      ["a member more", { ...confirmed, missing: 21 }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("answers with nothing: what came of it is in the list of accounts", () => {
+      expect(result.safeParse({ sweepHeld: null }).success).toBe(false)
+      expect(result.safeParse({ confirmed: true }).success).toBe(false)
     })
   })
 
@@ -1742,6 +1826,8 @@ describe("the method table", () => {
       | "sources.pause"
       | "sources.resume"
       | "sources.syncNow"
+      | "sources.sweepNow"
+      | "sources.confirmSweep"
       | "sources.remove"
       | "sources.replaceCredential"
       | "answer.ask"
@@ -1901,6 +1987,8 @@ describe("the method table", () => {
         nextRunAt: string | null
         limitedUntil: string | null
         setAside: number | null
+        sweepHeld: { at: string; missing: number; of: number } | null
+        sweepFailed: { at: string; error: string } | null
       }[]
       events: number
       chunks: number
@@ -1914,12 +2002,16 @@ describe("the method table", () => {
     expectTypeOf<MethodResult<"sources.check">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodParams<"sources.configure">>().toEqualTypeOf<{ accountId: string; containers: string[]; since: string | null }>()
     expectTypeOf<MethodResult<"sources.configure">>().toEqualTypeOf<Record<string, never>>()
-    expectTypeOf<MethodParams<"sources.pause" | "sources.resume" | "sources.syncNow" | "sources.remove">>().toEqualTypeOf<{
+    expectTypeOf<
+      MethodParams<"sources.pause" | "sources.resume" | "sources.syncNow" | "sources.sweepNow" | "sources.remove">
+    >().toEqualTypeOf<{
       accountId: string
     }>()
-    expectTypeOf<MethodResult<"sources.pause" | "sources.resume" | "sources.syncNow" | "sources.remove">>().toEqualTypeOf<
-      Record<string, never>
-    >()
+    expectTypeOf<
+      MethodResult<"sources.pause" | "sources.resume" | "sources.syncNow" | "sources.sweepNow" | "sources.remove">
+    >().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"sources.confirmSweep">>().toEqualTypeOf<{ accountId: string; stream: string; at: string }>()
+    expectTypeOf<MethodResult<"sources.confirmSweep">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodParams<"sources.replaceCredential">>().toEqualTypeOf<{
       accountId: string
       secrets: Partial<Record<SourceSecretSlot, string>>

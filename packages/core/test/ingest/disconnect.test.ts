@@ -60,6 +60,28 @@ function refuseDeletes(bench: Bench, table: (typeof EVERY_TABLE)[number] | "job"
   return { allow: () => bench.db.exec("DROP TRIGGER refuse_deletes") }
 }
 
+/** Stores, as an account's sweeps would, a sweep of each of so many streams, and so many ids gathered in the first of them. */
+function gathered(bench: Bench, accountId: string, { streams, ids }: { streams: number; ids: number }): void {
+  bench.db.transaction(() => {
+    for (let stream = 0; stream < streams; stream++) {
+      bench.db.run(
+        "INSERT INTO sweep (account_id, stream, phase, due_at, updated_at) VALUES (?, ?, 'idle', ?, ?)",
+        accountId,
+        `team-${stream}`,
+        at(0),
+        at(0)
+      )
+    }
+    for (let id = 0; id < ids; id++) {
+      bench.db.run(
+        "INSERT INTO sweep_item (account_id, stream, object_id, found) VALUES (?, 'team-0', ?, 'listed')",
+        accountId,
+        `issue-${id}`
+      )
+    }
+  })
+}
+
 /** Fills two accounts with events, chunks, a cursor, a failure and a limit each. */
 async function twoAccounts(): Promise<Bench> {
   const bench = openBench()
@@ -295,7 +317,10 @@ describe("the removal of an account, run to its end by the background work", () 
 describe("the steps of a removal", () => {
   const NOTES = 30
 
-  /** A bench whose account holds thirty short notes, each a chunk, and whose other account holds one; each has a limit. */
+  /**
+   * A bench whose account holds thirty short notes, each a chunk, and a sweep with an id it gathered, and whose other account
+   * holds one note; each has a limit.
+   */
   async function withNotes(): Promise<Bench> {
     const bench = openBench()
     connect(bench.db, OTHER_ACCOUNT)
@@ -305,11 +330,12 @@ describe("the steps of a removal", () => {
     append(bench, notes, { cursor: "page-2", failures: [{ source: "gdrive", kind: "document", objectId: "note-x", reason: "too_large" }] })
     append(bench, [document("note-kept", { text: "The quokka census is kept." })], { accountId: OTHER_ACCOUNT })
     for (const accountId of [ACCOUNT, OTHER_ACCOUNT]) saveLimit(bench.db, { accountId, resource: "core", until: at(60), at: at(0) })
+    gathered(bench, ACCOUNT, { streams: 1, ids: 1 })
     await deriveQueued(bench)
     return bench
   }
 
-  test("a step may take 8 chunks of 1,600 bytes in all, or 100 objects that answers name, 500 heads, 100 events of 1,000,000 bytes in all, 500 failures, 500 cursors or 500 limits, the tables in that order", () => {
+  test("a step may take 8 chunks of 1,600 bytes in all, or 100 objects that answers name, 500 heads, 100 events of 1,000,000 bytes in all, 500 failures, 500 cursors, 500 limits, 500 gathered ids or 500 sweeps, the tables in that order", () => {
     expect(REMOVAL_STEPS).toEqual([
       { table: "chunk", rows: 8, bytes: 1_600 },
       { table: "answer_object", rows: 100 },
@@ -317,8 +343,34 @@ describe("the steps of a removal", () => {
       { table: "source_event", rows: 100, bytes: 1_000_000 },
       { table: "sync_failure", rows: 500 },
       { table: "sync_stream", rows: 500 },
-      { table: "sync_limit", rows: 500 }
+      { table: "sync_limit", rows: 500 },
+      { table: "sweep_item", rows: 500 },
+      { table: "sweep", rows: 500 }
     ])
+  })
+
+  test("the ids an account's sweeps gathered go 500 to a step, then the sweeps, then the account", async () => {
+    const bench = openBench()
+    const handlers = disconnectHandlers(bench)
+    gathered(bench, ACCOUNT, { streams: 2, ids: 1_001 })
+    disconnectAccount(bench, ACCOUNT)
+    const left: number[][] = []
+    const there: boolean[] = []
+
+    for (let run = 0; run < 5; run++) {
+      await runDue(bench, handlers, { limit: 1 })
+      left.push(held(bench, ACCOUNT, ["sweep_item", "sweep"]))
+      there.push(readAccount(bench.db, ACCOUNT) !== undefined)
+    }
+
+    expect(left).toEqual([
+      [501, 2],
+      [1, 2],
+      [0, 2],
+      [0, 0],
+      [0, 0]
+    ])
+    expect(there).toEqual([true, true, true, true, false])
   })
 
   test("a step is bounded by the content it takes too: long chunks and large events go one to a run, however few rows that is", async () => {
@@ -356,8 +408,8 @@ describe("the steps of a removal", () => {
   test("each run takes rows of one table and no more than a step may, the tables in turn, and the last run the account and its request", async () => {
     const bench = await withNotes()
     const handlers = disconnectHandlers(bench)
-    // An answer that was cut from one of the notes: the note of that is a row of the account too, as its limit is.
-    const everyTable = [...ACCOUNT_TABLES, "answer_object", "sync_limit"]
+    // An answer that was cut from one of the notes: the note of that is a row of the account too, as its limit and its sweep are.
+    const everyTable = [...ACCOUNT_TABLES, "answer_object", "sync_limit", "sweep_item", "sweep"]
     insertAnswer(bench.db, {
       id: "answer-1",
       meetingId: null,
@@ -391,7 +443,7 @@ describe("the steps of a removal", () => {
       return tables.filter((table) => table.rows !== 0)
     })
     const most = new Map(REMOVAL_STEPS.map((step) => [step.table as string, step.rows]))
-    expect(left[0]).toEqual([NOTES, NOTES, NOTES, 1, 1, 1, 1])
+    expect(left[0]).toEqual([NOTES, NOTES, NOTES, 1, 1, 1, 1, 1, 1])
     expect(taken.filter((tables) => tables.length > 1)).toEqual([])
     expect(taken.flat().filter(({ table, rows: count }) => count < 1 || count > (most.get(table) ?? 0))).toEqual([])
     expect([...new Set(taken.flat().map(({ table }) => table))]).toEqual(REMOVAL_STEPS.map((step) => step.table))

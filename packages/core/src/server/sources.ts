@@ -15,7 +15,9 @@ import { CHECK_JOB, checkRequest, ownAccount, takeCandidate } from "../ingest/ch
 import { disconnectAccount } from "../ingest/disconnect"
 import { isoTime } from "../ingest/encoding"
 import { enqueue } from "../ingest/jobs"
+import { queueRefetches } from "../ingest/refetch"
 import { dropWaitingCheck, queueDailyCheck } from "../ingest/schedule"
+import { queueSweeps, SWEEP_EVERY_MS, sweepNow } from "../ingest/sweep"
 import { newId, type Random } from "../platform/random"
 import {
   countAccountRows,
@@ -33,6 +35,7 @@ import {
 import type { Db } from "../store/database"
 import { deleteAccountJobs, openJob, openStreamRunTimes } from "../store/jobs"
 import { limitedUntil, setAsideCounts } from "../store/streamRuns"
+import { confirmSweep, sweepsShown } from "../store/sweeps"
 import type { CallContext, ServiceHandlers } from "./rpc"
 
 export interface SourcesDependencies extends ConnectorSeams {
@@ -64,13 +67,15 @@ type SourcesHandlers = Pick<
   | "sources.pause"
   | "sources.resume"
   | "sources.syncNow"
+  | "sources.sweepNow"
+  | "sources.confirmSweep"
   | "sources.remove"
   | "sources.replaceCredential"
 >
 type Listed = MethodResult<"sources.list">["accounts"][number]
 
 // What is said of the reads of a stream that no job reads: one of an account the core does not run.
-const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
+const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null }
 const NOT_READ = { lastOkAt: null, lastError: null }
 // How an account the core does not run is listed, whatever it stores: its configuration has another shape, and nothing checks it.
 const UNMANAGED = {
@@ -87,6 +92,7 @@ const UNMANAGED = {
 const ANOTHER_HELD =
   "the account holds another secret there and a check has named who it acts as: offer the new one with sources.replaceCredential"
 const NOT_SET_UP = "the account is not set up to read anything yet: choose what it reads first"
+const PAUSED = "the account is paused: resume it first"
 
 /** The methods that report on the connected sources, and that connect, set up, pause and remove the accounts the core runs. */
 export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandlers {
@@ -118,10 +124,11 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
     const { containers, since } = accountConfigSchema.parse(config)
     const read = new Map(rows.map((row) => [row.stream, row]))
     const now = clock.now()
-    // Three lookups an account, whatever the number of its streams.
+    // Four lookups an account, whatever the number of its streams.
     const limited = limitedUntil(db, id, isoTime(now))
     const nextRuns = openStreamRunTimes(db, SYNC_JOB, id)
     const setAside = setAsideCounts(db, id)
+    const sweeps = sweepsShown(db, id)
     return {
       ...named,
       managed: true,
@@ -145,7 +152,9 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
           lagMs: lastOkAt === null ? null : Math.max(0, now - Date.parse(lastOkAt)),
           nextRunAt: nextRuns.get(syncRequest(id, stream).key) ?? null,
           limitedUntil: limited,
-          setAside: setAside.get(stream) ?? 0
+          setAside: setAside.get(stream) ?? 0,
+          sweepHeld: sweeps.get(stream)?.held ?? null,
+          sweepFailed: sweeps.get(stream)?.failed ?? null
         }
       }),
       ...counts
@@ -228,7 +237,11 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
         )
         // Every stream that was read before, chosen now or not: one that is chosen again later must not go on from where it was.
         if (earlier) for (const { stream } of listStreams(db, accountId)) restartStream(db, { accountId, stream }, isoTime(clock.now()))
-        if (now.account.status !== "paused") queueStreams(seams, accountId, streams)
+        if (now.account.status !== "paused") {
+          queueStreams(seams, accountId, streams)
+          queueSweeps(seams, accountId, streams)
+          queueRefetches(seams, accountId, streams)
+        }
       })
       // Once the choice is stored: a read that is under way read by what was chosen before, and its stream is read anew if still chosen.
       stopReads(accountId)
@@ -257,6 +270,8 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       db.transaction(() => {
         setAccountPaused(db, accountId, false)
         queueStreams(seams, accountId, state.streams)
+        queueSweeps(seams, accountId, state.streams)
+        queueRefetches(seams, accountId, state.streams)
         queueDailyCheck(seams, accountId)
       })
       wake()
@@ -266,10 +281,36 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
     "sources.syncNow"({ accountId }) {
       const { account, state } = own(accountId)
       if (!state.configured) throw new RpcError("conflict", NOT_SET_UP)
-      if (account.status === "paused") throw new RpcError("conflict", "the account is paused: resume it first")
+      if (account.status === "paused") throw new RpcError("conflict", PAUSED)
       // Nothing the listing says of the account changes by this, so nobody is told.
       db.transaction(() => queueStreams(seams, accountId, state.streams))
       wake()
+      return {}
+    },
+    "sources.sweepNow"({ accountId }) {
+      const { account, state } = own(accountId)
+      if (!state.configured) throw new RpcError("conflict", NOT_SET_UP)
+      if (account.status === "paused") throw new RpcError("conflict", PAUSED)
+      // Nothing the listing says of the account changes by this, so nobody is told.
+      db.transaction(() => sweepNow(seams, accountId, state.streams))
+      wake()
+      return {}
+    },
+    "sources.confirmSweep"({ accountId, stream, at }, context) {
+      const { account, state } = own(accountId)
+      if (!state.configured) throw new RpcError("conflict", NOT_SET_UP)
+      if (account.status === "paused") throw new RpcError("conflict", PAUSED)
+      const now = clock.now()
+      db.transaction(() => {
+        // The time names the sweep the list showed, so that a later one that took its place is not let go on by it.
+        const confirmed = { heldAt: at, dueAt: isoTime(now + SWEEP_EVERY_MS), at: isoTime(now) }
+        if (!state.streams.includes(stream) || !confirmSweep(db, { accountId, stream }, confirmed)) {
+          throw new RpcError("conflict", "no sweep of that stream and time waits to be confirmed: list the sources again")
+        }
+        queueRefetches(seams, accountId, state.streams)
+      })
+      wake()
+      changed(context, accountId)
       return {}
     },
     "sources.remove"({ accountId }, context) {

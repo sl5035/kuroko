@@ -241,8 +241,9 @@ describe("a core that is handed a secret of an account", () => {
 })
 
 describe("a core that checks an account and is told what it reads", () => {
-  // What the list says of a stream at the moment it was read to its end, beside its next poll: nothing holds it or is set aside.
-  const JUST_READ = { lagMs: 0, limitedUntil: null, setAside: 0 }
+  // What the list says of a stream at the moment it was read to its end, beside its next poll: nothing holds it or is set aside,
+  // and no sweep is held or was given up.
+  const JUST_READ = { lagMs: 0, limitedUntil: null, setAside: 0, sweepHeld: null, sweepFailed: null }
 
   /** The jobs a core's queue holds, as it stores them. */
   function queued(testCore: TestCore): unknown[] {
@@ -316,7 +317,7 @@ describe("a core that checks an account and is told what it reads", () => {
     })
     expect(toldOfTheCheck).toBe(4)
     // The check's job waits for the day after it ended. The read was taken as it was queued, found nothing new in a stream
-    // with nothing scripted, and waits under the same key for its next poll, a minute on.
+    // with nothing scripted, and waits under the same key for its next poll, a minute on; the stream's first sweep, a day on.
     expect(queued(testCore)).toEqual([
       nextCheck(accountId, "2025-01-02T00:00:03.000Z"),
       {
@@ -326,6 +327,14 @@ describe("a core that checks an account and is told what it reads", () => {
         status: "pending",
         attempts: 0,
         runAt: "2025-01-01T00:01:03.000Z"
+      },
+      {
+        kind: "sweep",
+        key: `${accountId}:issues`,
+        payload: `{"accountId":"${accountId}","stream":"issues"}`,
+        status: "pending",
+        attempts: 0,
+        runAt: "2025-01-02T00:00:03.000Z"
       }
     ])
     expect(await listed(client, accountId)).toEqual({
@@ -443,7 +452,7 @@ describe("a core that checks an account and is told what it reads", () => {
     })
     expect(platform.secrets.names()).toEqual([])
     // The stream was read with no secret held too, and waits for its next poll. This core's clock stands in 2025, before the
-    // first event of the folder, so the window of that read held none of them.
+    // first event of the folder, so the window of that read held none of them. Its sweep, which asks a folder nothing, waits a day.
     expect(queued(testCore)).toEqual([
       nextCheck(accountId, "2025-01-02T00:00:00.000Z"),
       {
@@ -453,6 +462,14 @@ describe("a core that checks an account and is told what it reads", () => {
         status: "pending",
         attempts: 0,
         runAt: "2025-01-01T00:01:00.000Z"
+      },
+      {
+        kind: "sweep",
+        key: `${accountId}:docs`,
+        payload: `{"accountId":"${accountId}","stream":"docs"}`,
+        status: "pending",
+        attempts: 0,
+        runAt: "2025-01-02T00:00:00.000Z"
       }
     ])
     expect(await listed(client, accountId)).toEqual({
@@ -596,8 +613,8 @@ describe("a core that is asked to remove an account", () => {
     platform.clock.advance(1_000)
     const checked = await secondChecked
     // The background work rests on the clock after each job, and the removal is the next it takes: one step for the row
-    // the first account's read left of its stream, and one for the account.
-    for (let step = 0; step < 2; step++) {
+    // the first account's read left of its stream, one for the row its stream's sweep was planned in, and one for the account.
+    for (let step = 0; step < 3; step++) {
       platform.clock.advance(0)
       await client.call("health", {})
     }
@@ -605,6 +622,7 @@ describe("a core that is asked to remove an account", () => {
     expect(queued).toEqual([
       { kind: "check", key: first, status: "pending" },
       { kind: "check", key: second, status: "running" },
+      { kind: "sweep", key: `${first}:issues`, status: "pending" },
       { kind: "sync", key: `${first}:issues`, status: "pending" }
     ])
     expect(meanwhile).toEqual({

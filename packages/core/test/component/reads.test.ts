@@ -1,5 +1,5 @@
-import { type Client, type EventParams, type MethodResult, RpcError } from "@kuroko/protocol"
-import { describe, expect, onTestFinished, test } from "vitest"
+import { type Client, type EventParams, RpcError } from "@kuroko/protocol"
+import { describe, expect, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { AuthFailedError, CursorExpiredError, ForbiddenError, RateLimitedError, UnavailableError } from "../../src/connectors/errors"
 import { CONNECTORS } from "../../src/connectors/registry"
@@ -7,28 +7,36 @@ import { enqueueDerivation } from "../../src/ingest/derive"
 import { isoTime } from "../../src/ingest/encoding"
 import type { RateProfile } from "../../src/platform/http"
 import { memorySecrets } from "../../src/platform/secrets"
-import { finishAnswer, insertAnswer, listStreams, openDatabase, type Db } from "../../src/store/index"
-import { FakeClock, ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
-import { afterMs, at, comment, HOUR, issue, message, removal, START } from "../ingest/support"
+import { finishAnswer, insertAnswer, listStreams, type Db } from "../../src/store/index"
+import { ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
+import { at, comment, HOUR, issue, message, removal, START } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
 import { checkEnded, eventLoopTurn, excerptTitled, ownTestCore, SMALL_WORKSPACE } from "../server/support"
+import {
+  caughtUp,
+  checked,
+  checkedAccount,
+  clockAtStart,
+  coreOver,
+  failedJobs,
+  fetched,
+  jobs,
+  type Listed,
+  ownConnection,
+  settled,
+  sinceStart,
+  stopped,
+  TOKEN,
+  until,
+  waiting,
+  withAccount
+} from "./support"
 
-type Listed = MethodResult<"sources.list">["accounts"][number]
-
-const TOKEN = "made-up-quoll-token"
 const OTHER_TOKEN = "made-up-numbat-token"
 // A time before every event the shared helpers make, for an account that is set to read nothing older.
 const JUNE = "2026-06-01T00:00:00.000Z"
-
-/** A clock set to the moment every test here starts its first core at. */
-function clockAtStart(): FakeClock {
-  return new FakeClock(START + HOUR)
-}
-
-/** The time so many milliseconds after the moment a test started its first core at. */
-function sinceStart(ms: number): string {
-  return afterMs(HOUR + ms)
-}
+// What the list says of a stream's sweep while none is held and none was given up.
+const NO_SWEEP = { sweepHeld: null, sweepFailed: null }
 
 /** A tracker that offers the given streams, for a core to be handed in the fixture's place. */
 function trackerOf(...streams: string[]): ScriptedSource {
@@ -37,87 +45,14 @@ function trackerOf(...streams: string[]): ScriptedSource {
   return tracker
 }
 
-/** A whole core that serves the development methods over a tracker, with a client that hears of changed accounts. */
-async function coreOver(tracker: ScriptedSource, clock: FakeClock, temp: TempHome = ownTempHome()): Promise<TestCore> {
-  const testCore = await ownTestCore({ devMethods: true, clock, connectors: { ...CONNECTORS, fixture: tracker.entry } }, temp)
-  await testCore.client.subscribe(["sources.changed"])
-  return testCore
-}
-
-/** A connection of the test's own to a core's database, which stays open when that core is stopped and another started on its folder. */
-function ownConnection({ core, platform }: TestCore): Db {
-  const db = openDatabase({ file: core.paths.dbFile, vecExtensionPath: null, logger: platform.logger })
-  onTestFinished(() => db.close())
-  return db
-}
-
-/** Stops a core and leaves its folder where it is, for the next core to start on. */
-async function stopped({ core, client }: TestCore): Promise<void> {
-  await core.stop()
-  await client.closed
-}
-
-/** Asks for a check of an account, and resolves with the account as it is listed once the check has ended. */
-async function checked(client: Client, accountId: string): Promise<Listed> {
-  const ended = checkEnded(client, accountId)
-  await client.call("sources.check", { accountId })
-  return ended
-}
-
-/** Connects an account of the tracker, hands the core its token and has it checked: its id, once that check has ended. */
-async function checkedAccount({ client }: TestCore): Promise<string> {
-  const { accountId } = await client.call("sources.connect", { source: "fixture" })
-  await client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
-  await checked(client, accountId)
-  return accountId
-}
-
-/** A core over a tracker with one account of it, checked and with its token held: what it reads is still to be chosen. */
-async function withAccount(tracker: ScriptedSource, clock: FakeClock, temp?: TempHome) {
-  const testCore = await coreOver(tracker, clock, temp)
-  return { testCore, client: testCore.client, db: ownConnection(testCore), accountId: await checkedAccount(testCore) }
-}
-
-/**
- * Gives the background work its turns with no time passing: it rests on the clock after each job, and takes one that is due at
- * each turn. For a source that is scripted, whose answers wait on nothing but the clock.
- */
-async function settled({ client, platform }: TestCore, turns = 4): Promise<void> {
-  for (let turn = 0; turn < turns; turn++) {
-    platform.clock.advance(0)
-    await client.call("health", {})
-  }
-}
-
-/** Gives the background work its turns, with no time passing, until `done` says so: a wait that never ends fails the test in words. */
-async function until(testCore: TestCore, done: () => boolean): Promise<void> {
-  for (let turns = 0; turns < 500; turns++) {
-    if (done()) return
-    await settled(testCore, 1)
-  }
-  throw new Error("what the test waits for did not come about")
-}
-
-/** Lets the background work take every job whose time has come, with no time passing: one that waits for a later time is left. */
-function caughtUp(testCore: TestCore, db: Db): Promise<void> {
-  const now = isoTime(testCore.platform.clock.now())
-  const dueOrUnderWay = "SELECT 1 FROM job WHERE status = 'running' OR (status = 'pending' AND run_at <= ?) LIMIT 1"
-  return until(testCore, () => db.get(dueOrUnderWay, now) === undefined)
-}
-
-/** Every job the queue holds, by kind and key and then in the order they were made. */
-function jobs(db: Db): { kind: string; key: string; status: string; attempts: number; runAt: string }[] {
-  return db.all("SELECT kind, key, status, attempts, run_at AS runAt FROM job ORDER BY kind, key, rowid")
-}
-
-/** A job of an account as the queue holds it while it waits, due so long after the test's start. */
-function waiting(kind: "check" | "sync", key: string, dueAfterMs: number) {
-  return { kind, key, status: "pending", attempts: 0, runAt: sinceStart(dueAfterMs) }
-}
-
 /** The reads the queue holds. Jobs of every other kind are left out: each item a read stores asks for one that cuts it. */
 function reads(db: Db) {
   return jobs(db).filter((job) => job.kind === "sync")
+}
+
+/** The re-reads by id the queue holds, as `reads` gives the reads. */
+function rereads(db: Db) {
+  return jobs(db).filter((job) => job.kind === "refetch")
 }
 
 /** So many batches of one issue each, the issues numbered from `first` on. */
@@ -171,9 +106,25 @@ async function midRead(tracker: ScriptedSource, containers: string[] = ["issues"
   return { ...account, clock }
 }
 
-/** The records a core's log holds of jobs whose run failed. */
-function failedJobs({ platform }: TestCore) {
-  return platform.logger.records.filter(({ event }) => event === "job_failed")
+/** How each run of a core's re-read by id that asked its source ended, in order. */
+function rereadOutcomes({ platform }: TestCore): unknown[] {
+  return platform.logger.records.flatMap((record) => (record.event === "refetch_run" ? [record.fields.outcome] : []))
+}
+
+/**
+ * A core whose account was set to read a tracker's issues, once the read has stored `a` and could not read `b`: `b` is set
+ * aside, to be read again by id, and the tracker answers it with the issue.
+ */
+async function withOneSetAside(tracker: ScriptedSource, temp?: TempHome) {
+  tracker
+    .stream("issues")
+    .yields({ events: [issue("a")], failures: [{ source: "linear", kind: "issue", objectId: "b", reason: "item_unread" }] })
+    .answers("b", issue("b"))
+  const clock = clockAtStart()
+  const account = await withAccount(tracker, clock, temp)
+  await account.client.call("sources.configure", { accountId: account.accountId, containers: ["issues"], since: null })
+  await caughtUp(account.testCore, account.db)
+  return { ...account, clock }
 }
 
 /** What would show that a read ended as a failure: the queue's records of failed jobs, and the error each stream of the account lists. */
@@ -237,18 +188,19 @@ describe("a core that checks its accounts each day and queues what they read", (
     await caughtUp(second, db)
 
     const check = waiting("check", accountId, 86_400_000)
+    const sweeps = [waiting("sweep", `${accountId}:comments`, 86_400_000), waiting("sweep", `${accountId}:issues`, 86_400_000)]
     // The first core read each stream to its end: each waits for its next poll, which a start has to bring forward.
     expect(left).toEqual({
-      jobs: [check, waiting("sync", `${accountId}:comments`, 60_000), waiting("sync", `${accountId}:issues`, 60_000)],
+      jobs: [check, ...sweeps, waiting("sync", `${accountId}:comments`, 60_000), waiting("sync", `${accountId}:issues`, 60_000)],
       asked: 2
     })
     // Each was taken at once, 59,000 ms before its poll, by a core that holds no secret: the source's connector was called, and
-    // the read went with nothing stored. The check that waits for its day keeps its time.
+    // the read went with nothing stored. The check and each stream's sweep, which wait for their day, keep their time.
     expect(asked(tracker).slice(2).sort()).toEqual([
       ["comments", null],
       ["issues", null]
     ])
-    expect(jobs(db)).toEqual([check])
+    expect(jobs(db)).toEqual([check, ...sweeps])
   })
 
   test("a secret that is set queues a read of each stream of its account, and of no other account's", async () => {
@@ -486,7 +438,11 @@ describe("a core that reads its accounts in the background", () => {
       events: 12,
       streams: [{ stream: "issues", lastOkAt: sinceStart(0), lastError: null }]
     })
-    expect(read.jobs).toEqual([waiting("check", accountId, 86_400_000), waiting("sync", `${accountId}:issues`, 60_000)])
+    expect(read.jobs).toEqual([
+      waiting("check", accountId, 86_400_000),
+      waiting("sweep", `${accountId}:issues`, 86_400_000),
+      waiting("sync", `${accountId}:issues`, 60_000)
+    ])
     expect([nearly, asked(tracker).length]).toEqual([3, 4])
     expect(asked(tracker).at(-1)).toEqual(["issues", 12])
   })
@@ -855,10 +811,12 @@ describe("a core that reads its accounts in the background", () => {
     expect((await client.call("health", {})).vectors).toEqual({ embedded: 5, waiting: 0 })
   })
 
-  // A comment's chunk is titled after the item the comment was made on: it names the item, and goes with it.
-  test("a comment on an item whose deletion is read while the comment's chunk waits for its vector is sent under no name of the item", async () => {
+  // A comment's chunk is titled after the item the comment was made on: it names the item, and goes with it. So does the comment,
+  // out of sight: what is sent of it is a version from after the deletion, which a later poll reads.
+  test("a comment on an item whose deletion is read while the comment's chunk waits for its vector goes with it unsent, and a later version is sent under no name of the item", async () => {
     const doomed = issue("a", { key: "OPS-7", title: "Zebrafinch quorum", text: "The zebrafinch quorum meets in the vault on Friday." })
     const note = comment("c", { parentId: "a", text: "The staging keys are done." })
+    const edited = comment("c", { parentId: "a", text: "The staging keys are done and checked." }, { occurredAt: at(31) })
     const tracker = trackerOf("issues")
     tracker.stream("issues").yields([issue("seed")])
     const clock = clockAtStart()
@@ -895,6 +853,12 @@ describe("a core that reads its accounts in the background", () => {
     await until(testCore, deleted)
     const whenDeleted = { sent: sent().filter((text) => /zebrafinch/i.test(text)), titled: titled() }
     await caughtUp(testCore, db)
+    const beforeTheEdit = sent()
+    // The next poll, a minute after the run that brought the deletion, brings the comment's edit.
+    tracker.stream("issues").yields([edited])
+    clock.advance(60_000)
+    await until(testCore, () => db.get("SELECT 1 FROM source_event WHERE object_id = 'c' AND source_version = ?", at(31)) !== undefined)
+    await caughtUp(testCore, db)
 
     // Both chunks were cut before the deletion was stored, the comment's under the item's key and title, and neither had been sent.
     expect(whenCut).toEqual({ sent: [], titled: ["Comment on OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum"], deleted: false })
@@ -902,9 +866,11 @@ describe("a core that reads its accounts in the background", () => {
     expect(whenDeleted).toEqual({ sent: [], titled: [] })
     expect(titled()).toEqual([])
     expect(sent().filter((text) => /zebrafinch|OPS-7/i.test(text))).toEqual([])
-    // The comment is sent once it is cut again, with the seed and the four other items of the run.
-    expect(sent().filter((text) => text.includes("The staging keys are done."))).toEqual([
-      "Comment\nPriya Raman (2026-10-10 09:00): The staging keys are done."
+    // Cut again, the comment stays out of sight with the item: the seed and the four other items of the run were sent, and no more.
+    expect(beforeTheEdit).toHaveLength(5)
+    // The comment as it was is never sent; its edit is, once it is cut.
+    expect(sent().filter((text) => text.includes("The staging keys are done"))).toEqual([
+      "Comment\nPriya Raman (2026-10-10 09:00): The staging keys are done and checked."
     ])
     expect(sent()).toHaveLength(6)
     expect((await client.call("health", {})).vectors).toEqual({ embedded: 6, waiting: 0 })
@@ -926,7 +892,7 @@ describe("a core that reads its accounts in the background", () => {
     clock.advance(1)
     await caughtUp(testCore, db)
 
-    const atItsEnd = { stream: "issues", lastOkAt: sinceStart(0), lastError: null, lagMs: 0, limitedUntil: null, setAside: 0 }
+    const atItsEnd = { stream: "issues", lastOkAt: sinceStart(0), lastError: null, lagMs: 0, limitedUntil: null, setAside: 0, ...NO_SWEEP }
     expect(read).toEqual([{ ...atItsEnd, nextRunAt: sinceStart(60_000) }])
     // 1 ms before its poll the stream was read 59,999 ms ago. At the poll it is read again, and stands a minute further.
     expect(nearly).toEqual([{ ...atItsEnd, lagMs: 59_999, nextRunAt: sinceStart(60_000) }])
@@ -950,7 +916,7 @@ describe("a core that reads its accounts in the background", () => {
     clock.advance(1)
     await caughtUp(testCore, db)
 
-    const held = { stream: "issues", lastOkAt: null, lastError: null, lagMs: null, setAside: 0 }
+    const held = { stream: "issues", lastOkAt: null, lastError: null, lagMs: null, setAside: 0, ...NO_SWEEP }
     // Seven batches are stored and the stream's end is still to come: until the limit's time nothing is asked, and at it the read goes on.
     expect(limited).toEqual([{ ...held, nextRunAt: sinceStart(600_000), limitedUntil: sinceStart(600_000) }])
     expect(nearly).toEqual(limited)
@@ -969,7 +935,16 @@ describe("a core that reads its accounts in the background", () => {
     await caughtUp(testCore, db)
 
     expect((await listed(client, accountId))?.streams).toEqual([
-      { stream: "issues", lastOkAt: null, lastError: "forbidden", lagMs: null, nextRunAt: null, limitedUntil: null, setAside: 0 }
+      {
+        stream: "issues",
+        lastOkAt: null,
+        lastError: "forbidden",
+        lagMs: null,
+        nextRunAt: null,
+        limitedUntil: null,
+        setAside: 0,
+        ...NO_SWEEP
+      }
     ])
   })
 })
@@ -1116,6 +1091,112 @@ describe("a core whose account is paused, removed, set up anew or offered a cred
   })
 })
 
+describe("a core that reads again by id what a read could not read", () => {
+  test("an item a read set aside is read again by id 600,000 ms later, and the list counts it until then", async () => {
+    const tracker = trackerOf("issues")
+    const { testCore, client, db, accountId, clock } = await withOneSetAside(tracker)
+    const setAside = await listed(client, accountId)
+    clock.advance(599_999)
+    await caughtUp(testCore, db)
+    const nearly = { fetched: fetched(tracker), account: await listed(client, accountId) }
+    clock.advance(1)
+    await caughtUp(testCore, db)
+
+    const counted = { events: 1, failures: 1, streams: [{ stream: "issues", setAside: 1 }] }
+    expect(setAside).toMatchObject(counted)
+    expect(nearly).toMatchObject({ fetched: [], account: counted })
+    expect(fetched(tracker)).toEqual([["b"]])
+    expect(await listed(client, accountId)).toMatchObject({ events: 2, failures: 0, streams: [{ stream: "issues", setAside: 0 }] })
+    expect(storedObjects(db)).toEqual(["a", "b"])
+    expect(rereads(db)).toEqual([])
+  })
+
+  test("a core that is handed its secret reads again by id what fell due while it held none", async () => {
+    const tracker = trackerOf("issues")
+    const temp = ownTempHome()
+    const first = await withOneSetAside(tracker, temp)
+    const { db, accountId, clock } = first
+    await stopped(first.testCore)
+    const left = rereads(db)
+    clock.advance(600_000)
+
+    const second = await coreOver(tracker, clock, temp)
+    await caughtUp(second, db)
+    const withNoSecret = { fetched: fetched(tracker), stored: storedObjects(db), rereads: rereads(db), outcomes: rereadOutcomes(second) }
+    const listedWithNoSecret = await listed(second.client, accountId)
+    await second.client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+    await caughtUp(second, db)
+
+    expect(left).toEqual([waiting("refetch", `${accountId}:issues`, 600_000)])
+    // The re-read the start asked for was taken and went: the tracker's connector was called, and asked for a secret nobody holds.
+    expect(withNoSecret).toEqual({ fetched: [["b"]], stored: ["a"], rereads: [], outcomes: ["secret_not_held"] })
+    expect(listedWithNoSecret).toMatchObject({ failures: 1, streams: [{ stream: "issues", setAside: 1 }] })
+    expect(fetched(tracker)).toEqual([["b"], ["b"]])
+    expect(storedObjects(db)).toEqual(["a", "b"])
+    expect(rereadOutcomes(second)).toEqual(["secret_not_held", "read"])
+    expect(await listed(second.client, accountId)).toMatchObject({ failures: 0, streams: [{ stream: "issues", setAside: 0 }] })
+  })
+
+  test("choosing what to read again while a read by id is under way calls it off, and the item is asked for again", async () => {
+    const tracker = trackerOf("issues")
+    tracker.stream("issues").fetches({ pauseMs: 5_000 })
+    const { testCore, client, db, accountId, clock } = await withOneSetAside(tracker)
+    clock.advance(600_000)
+    // The read by id waits on its source, and holds the core's one worker until the clock moves or something calls it off.
+    await until(testCore, () => fetched(tracker).length === 1)
+    await settled(testCore, 1)
+
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await until(testCore, () => fetched(tracker).length === 2)
+    await settled(testCore, 1)
+    clock.advance(5_000)
+    await caughtUp(testCore, db)
+
+    expect(fetched(tracker)).toEqual([["b"], ["b"]])
+    expect(rereadOutcomes(testCore)).toEqual(["stopped", "read"])
+    expect(failedJobs(testCore)).toEqual([])
+    expect(await listed(client, accountId)).toMatchObject({ events: 2, failures: 0, streams: [{ stream: "issues", setAside: 0 }] })
+  })
+
+  test("removing the account takes its re-read out of the queue", async () => {
+    const tracker = trackerOf("issues")
+    const { testCore, client, db, accountId, clock } = await withOneSetAside(tracker)
+    const before = rereads(db)
+
+    await client.call("sources.remove", { accountId })
+    const atTheRemoval = rereads(db)
+    await caughtUp(testCore, db)
+    clock.advance(600_000)
+    await caughtUp(testCore, db)
+
+    expect(before).toEqual([waiting("refetch", `${accountId}:issues`, 600_000)])
+    expect(atTheRemoval).toEqual([])
+    expect(db.all("SELECT id FROM source_account")).toEqual([])
+    expect(fetched(tracker)).toEqual([])
+    expect(failedJobs(testCore)).toEqual([])
+  })
+
+  test("a pause takes the re-read out of the queue, and a resume asks for it again", async () => {
+    const tracker = trackerOf("issues")
+    const { testCore, client, db, accountId, clock } = await withOneSetAside(tracker)
+
+    await client.call("sources.pause", { accountId })
+    const paused = rereads(db)
+    clock.advance(1_000)
+    await client.call("sources.resume", { accountId })
+    await caughtUp(testCore, db)
+    const resumed = rereads(db)
+    clock.advance(599_000)
+    await caughtUp(testCore, db)
+
+    expect(paused).toEqual([])
+    // Asked for at once by the resume, it found nothing due yet, and waits for the item's time.
+    expect(resumed).toEqual([waiting("refetch", `${accountId}:issues`, 600_000)])
+    expect(fetched(tracker)).toEqual([["b"]])
+    expect(storedObjects(db)).toEqual(["a", "b"])
+  })
+})
+
 describe("a core that is told the Mac woke", () => {
   test("a wake has every stream read again at once, and leaves a check where it is", async () => {
     const tracker = trackerOf("issues", "comments")
@@ -1130,17 +1211,19 @@ describe("a core that is told the Mac woke", () => {
     await caughtUp(testCore, db)
 
     const check = waiting("check", accountId, 86_400_000)
+    const sweeps = [waiting("sweep", `${accountId}:comments`, 86_400_000), waiting("sweep", `${accountId}:issues`, 86_400_000)]
     const polledFrom = (ms: number) => [
       waiting("sync", `${accountId}:comments`, ms + 60_000),
       waiting("sync", `${accountId}:issues`, ms + 60_000)
     ]
-    expect(read).toEqual({ asked: 2, jobs: [check, ...polledFrom(0)] })
-    // Each stream was asked for 50,000 ms before its poll, and stands a poll on from that read. Nobody asked for a check.
+    expect(read).toEqual({ asked: 2, jobs: [check, ...sweeps, ...polledFrom(0)] })
+    // Each stream was asked for 50,000 ms before its poll, and stands a poll on from that read. Nobody asked for a check, and
+    // each stream's sweep keeps its day.
     expect(asked(tracker).slice(2).sort()).toEqual([
       ["comments", null],
       ["issues", null]
     ])
-    expect(jobs(db)).toEqual([check, ...polledFrom(10_000)])
+    expect(jobs(db)).toEqual([check, ...sweeps, ...polledFrom(10_000)])
     expect(checksAsked(tracker)).toBe(1)
   })
 
@@ -1173,7 +1256,7 @@ describe("a core that is told the Mac woke", () => {
     clock.advance(1)
     await caughtUp(testCore, db)
 
-    const unread = { stream: "issues", lastOkAt: null, lastError: "unavailable", lagMs: null, limitedUntil: null, setAside: 0 }
+    const unread = { stream: "issues", lastOkAt: null, lastError: "unavailable", lagMs: null, limitedUntil: null, setAside: 0, ...NO_SWEEP }
     expect(away).toEqual({ asked: 3, stream: { ...unread, nextRunAt: sinceStart(360_000 + 1_800_000) }, runs: 3 })
     // Tried 10,000 ms into its wait of 30 minutes, the source was away once more: that is a first failure, tried again a minute on.
     expect(woken).toEqual({ asked: 4, stream: { ...unread, nextRunAt: sinceStart(370_000 + 60_000) }, runs: 1 })
@@ -1280,7 +1363,16 @@ describe("a core that is told the Mac woke", () => {
 
     const first = ["issues", null]
     const again = ["issues", from]
-    const unread = { stream: "issues", lastOkAt: null, lastError: code, lagMs: null, nextRunAt: null, limitedUntil: null, setAside: 0 }
+    const unread = {
+      stream: "issues",
+      lastOkAt: null,
+      lastError: code,
+      lagMs: null,
+      nextRunAt: null,
+      limitedUntil: null,
+      setAside: 0,
+      ...NO_SWEEP
+    }
     expect(left).toEqual({ asked: [first], stream: unread, checks: 1 })
     // The run that ended so asked for no next one, and no check queued the stream: the wake alone had it read, from its
     // start where the cursor had expired and from its cursor otherwise.
@@ -1444,6 +1536,8 @@ describe("a core that reads of a removal while a meeting is live, behind twenty 
   const QUESTION = "Is the wombat staging done?"
   const DOOMED = issue("a", { key: "OPS-7", title: "Zebrafinch quorum", text: "The zebrafinch quorum meets in the vault on Friday." })
   const NOTE = comment("c", { parentId: "a", text: "Wombat staging is done." })
+  // An edit of the comment after the item's removal at minute 30, which a deletion took the comment out of sight with: it is live again.
+  const EDITED = comment("c", { parentId: "a", text: "Wombat staging is done and checked." }, { occurredAt: at(31) })
   // A thread the tracker holds itself, so that one read brings its first message's removal behind twenty new issues. It is
   // cut in three chunks: each of the later two holds one long reply, under a title that opens as the first message does.
   const ROOT = message("m-root", { text: "Zebrafinch quorum meets in the vault.", createdAt: at(1) }, { source: "linear" })
@@ -1493,6 +1587,13 @@ describe("a core that reads of a removal while a meeting is live, behind twenty 
         tracker.stream("issues").yields([...batchesOf(BACKLOG).flat(), removal(op, of, at(30))])
         clock.advance(50_000)
         await until(testCore, () => db.get("SELECT 1 FROM source_event WHERE object_id = ? AND op = ?", of.objectId, op) !== undefined)
+      },
+      /** Has a later poll bring the events, and resolves once they are stored: no cut that poll asked for has run. */
+      async laterPollStored(events: SourceEvent[]): Promise<void> {
+        const stored = storedObjects(db).length + events.length
+        tracker.stream("issues").yields(events)
+        clock.advance(60_000)
+        await until(testCore, () => storedObjects(db).length === stored)
       },
       /** Lets the queue take every cut it holds, each after the 200 ms a live meeting has it rest. */
       async cutsDone(): Promise<void> {
@@ -1565,28 +1666,50 @@ describe("a core that reads of a removal while a meeting is live, behind twenty 
     }
   )
 
-  test.each(REMOVALS)(
-    "a comment on an item a read stores as %s is found no more under the item's key and title, and is found again under its bare title once it is cut",
-    async (_how, op) => {
-      const { client, db, cuts, removalStored, cutsDone } = await liveMeetingOver([DOOMED, NOTE])
-      const before = await found(client, "wombat staging")
+  test("a comment on an item a read stores as absent is found no more under the item's key and title, and is found again under its bare title once it is cut", async () => {
+    const { client, db, cuts, removalStored, cutsDone } = await liveMeetingOver([DOOMED, NOTE])
+    const before = await found(client, "wombat staging")
 
-      await removalStored(op, DOOMED)
-      const atOnce = {
-        found: await found(client, "wombat staging"),
-        named: await found(client, "OPS-7"),
-        holding: holding(db),
-        cuts: cuts()
-      }
-      await cutsDone()
-
-      expect(before).toEqual(["Comment on OPS-7 Zebrafinch quorum"])
-      // Two cuts more than the twenty: the item's own unit and the comment's.
-      expect(atOnce).toEqual({ found: [], named: [], holding: [], cuts: BACKLOG + 2 })
-      expect(await found(client, "wombat staging")).toEqual(["Comment"])
-      expect(holding(db)).toEqual([])
+    await removalStored("absent", DOOMED)
+    const atOnce = {
+      found: await found(client, "wombat staging"),
+      named: await found(client, "OPS-7"),
+      holding: holding(db),
+      cuts: cuts()
     }
-  )
+    await cutsDone()
+
+    expect(before).toEqual(["Comment on OPS-7 Zebrafinch quorum"])
+    // Two cuts more than the twenty: the item's own unit and the comment's.
+    expect(atOnce).toEqual({ found: [], named: [], holding: [], cuts: BACKLOG + 2 })
+    expect(await found(client, "wombat staging")).toEqual(["Comment"])
+    expect(holding(db)).toEqual([])
+  })
+
+  // A deletion takes the comment out of sight with the item: what is found under its bare title is a version read later.
+  test("a comment on an item a read stores as deleted goes out of sight with it and stays so once it is cut, and a later version is found under its bare title", async () => {
+    const { client, db, cuts, removalStored, cutsDone, laterPollStored } = await liveMeetingOver([DOOMED, NOTE])
+    const before = await found(client, "wombat staging")
+
+    await removalStored("tombstone", DOOMED)
+    const atOnce = {
+      found: await found(client, "wombat staging"),
+      named: await found(client, "OPS-7"),
+      holding: holding(db),
+      cuts: cuts()
+    }
+    await cutsDone()
+    const afterTheCuts = await found(client, "wombat staging")
+    await laterPollStored([EDITED])
+    await cutsDone()
+
+    expect(before).toEqual(["Comment on OPS-7 Zebrafinch quorum"])
+    // Two cuts more than the twenty: the item's own unit and the comment's.
+    expect(atOnce).toEqual({ found: [], named: [], holding: [], cuts: BACKLOG + 2 })
+    expect(afterTheCuts).toEqual([])
+    expect(await found(client, "wombat staging")).toEqual(["Comment"])
+    expect(holding(db)).toEqual([])
+  })
 
   test.each(REMOVALS)(
     "a later chunk of a thread whose first message a read stores as %s is found no more, and is found again under the oldest reply's words once the thread is cut",
@@ -1606,31 +1729,57 @@ describe("a core that reads of a removal while a meeting is live, behind twenty 
     }
   )
 
-  test.each(REMOVALS)(
-    "a question that a comment answers is not answered from it once a read stores the item it was made on as %s, and no request to the model names the item",
-    async (_how, op) => {
-      const { testCore, client, cuts, removalStored, cutsDone, ask } = await liveMeetingOver([DOOMED, NOTE], {
-        "openai.apiKey": "made-up-openai-key-0123456789"
-      })
-      const llm = testCore.providers.openai
-      llm.replyAlways((request) => [`Wombat staging is done [E${excerptTitled(request, "Comment")}]\n`, { end: USED }])
-      const naming = (): number => llm.requests.filter((request) => /zebrafinch|OPS-7/i.test(JSON.stringify(request))).length
-      const before = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
+  test("a question that a comment answers is not answered from it once a read stores the item it was made on as absent, and no request to the model names the item", async () => {
+    const { testCore, client, cuts, removalStored, cutsDone, ask } = await liveMeetingOver([DOOMED, NOTE], {
+      "openai.apiKey": "made-up-openai-key-0123456789"
+    })
+    const llm = testCore.providers.openai
+    llm.replyAlways((request) => [`Wombat staging is done [E${excerptTitled(request, "Comment")}]\n`, { end: USED }])
+    const naming = (): number => llm.requests.filter((request) => /zebrafinch|OPS-7/i.test(JSON.stringify(request))).length
+    const before = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
 
-      await removalStored(op, DOOMED)
-      const inTheStretch = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming(), cuts: cuts() }
-      await cutsDone()
-      const afterTheCuts = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
+    await removalStored("absent", DOOMED)
+    const inTheStretch = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming(), cuts: cuts() }
+    await cutsDone()
+    const afterTheCuts = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
 
-      // Before, the comment's excerpt went to the model under the item's key and title.
-      expect(before).toEqual({ answer: "cited", requests: 1, naming: 1 })
-      // With the removal stored the search finds nothing, so the model is asked nothing at all.
-      expect(inTheStretch).toEqual({ answer: "nothing_found", requests: 1, naming: 1, cuts: BACKLOG + 2 })
-      // Cut again, the comment answers under its bare title: the request that carries it names the item no more.
-      expect(afterTheCuts).toEqual({ answer: "cited", requests: 2, naming: 1 })
-      expect(await found(client, "wombat staging")).toEqual(["Comment"])
-    }
-  )
+    // Before, the comment's excerpt went to the model under the item's key and title.
+    expect(before).toEqual({ answer: "cited", requests: 1, naming: 1 })
+    // With the removal stored the search finds nothing, so the model is asked nothing at all.
+    expect(inTheStretch).toEqual({ answer: "nothing_found", requests: 1, naming: 1, cuts: BACKLOG + 2 })
+    // Cut again, the comment answers under its bare title: the request that carries it names the item no more.
+    expect(afterTheCuts).toEqual({ answer: "cited", requests: 2, naming: 1 })
+    expect(await found(client, "wombat staging")).toEqual(["Comment"])
+  })
+
+  // A deletion takes the comment out of sight with the item: what answers under its bare title is a version read later.
+  test("a question that a comment answers is not answered from it once a read stores the item it was made on as deleted, also after the cuts, and a later version of the comment answers under no name of the item", async () => {
+    const { testCore, client, cuts, removalStored, cutsDone, laterPollStored, ask } = await liveMeetingOver([DOOMED, NOTE], {
+      "openai.apiKey": "made-up-openai-key-0123456789"
+    })
+    const llm = testCore.providers.openai
+    llm.replyAlways((request) => [`Wombat staging is done [E${excerptTitled(request, "Comment")}]\n`, { end: USED }])
+    const naming = (): number => llm.requests.filter((request) => /zebrafinch|OPS-7/i.test(JSON.stringify(request))).length
+    const before = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
+
+    await removalStored("tombstone", DOOMED)
+    const inTheStretch = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming(), cuts: cuts() }
+    await cutsDone()
+    const afterTheCuts = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
+    await laterPollStored([EDITED])
+    await cutsDone()
+    const afterTheEdit = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
+
+    // Before, the comment's excerpt went to the model under the item's key and title.
+    expect(before).toEqual({ answer: "cited", requests: 1, naming: 1 })
+    // With the removal stored the search finds nothing, so the model is asked nothing at all.
+    expect(inTheStretch).toEqual({ answer: "nothing_found", requests: 1, naming: 1, cuts: BACKLOG + 2 })
+    // Cut again, the comment is out of sight with the item: there is still nothing to ask the model about.
+    expect(afterTheCuts).toEqual({ answer: "nothing_found", requests: 1, naming: 1 })
+    // The edit answers under its bare title: the request that carries it names the item no more.
+    expect(afterTheEdit).toEqual({ answer: "cited", requests: 2, naming: 1 })
+    expect(await found(client, "wombat staging")).toEqual(["Comment"])
+  })
 
   // The embedding provider is sent the title and text of chunks, by a job that is asked for as a chunk is cut. This core
   // embeds, and the item's chunk still waits for its vector as the read that follows stores the removal.

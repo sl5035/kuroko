@@ -6,6 +6,7 @@ import { openDatabase, type Db } from "../../src/store/database"
 import {
   insertEvent,
   liveComments,
+  liveCommentVersions,
   liveMessagesCreated,
   liveName,
   liveObject,
@@ -359,6 +360,23 @@ describe("the live set", () => {
       { eventId: "event-2", key: null, title: "Launch plan" },
       { eventId: "event-3", key: null, title: null },
       undefined
+    ])
+  })
+
+  test("liveCommentVersions gives the newest version of each live comment on an object, in the order of their ids, and none that is out of sight, deleted or on another object", () => {
+    const db = knowledgeDatabase()
+    put(db, { objectId: "issue-1", kind: "issue" })
+    for (const objectId of ["c2", "c10", "c1"]) put(db, { objectId, kind: "comment", parentId: "issue-1" })
+    put(db, { objectId: "c1", kind: "comment", parentId: "issue-1", createdAt: minute(4), visibility: "private" })
+    put(db, { objectId: "c3", kind: "comment", parentId: "issue-1", op: "absent" })
+    put(db, { objectId: "c4", kind: "comment", parentId: "issue-1", op: "tombstone" })
+    put(db, { objectId: "c5", kind: "comment", parentId: "issue-2" })
+    const version = { kind: "comment", op: "upsert", occurredAt: minute(0), visibility: "public" }
+
+    expect(liveCommentVersions(db, { accountId: ACCOUNT, source: SOURCE, objectId: "issue-1" })).toEqual([
+      { ...version, objectId: "c1", occurredAt: minute(4), sourceVersion: "v5", visibility: "private" },
+      { ...version, objectId: "c10", sourceVersion: "v3" },
+      { ...version, objectId: "c2", sourceVersion: "v2" }
     ])
   })
 })

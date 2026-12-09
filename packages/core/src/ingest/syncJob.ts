@@ -32,10 +32,12 @@ import {
   dropPassedLimits,
   endReconcile,
   limitedUntil,
+  markStreamBlocked,
   readStreamRun,
-  saveLimit
+  saveLimit,
+  streamBlockedBy
 } from "../store/streamRuns"
-import { connectorOf, SYNC_JOB, syncRequest, type ConnectorSeams } from "./accounts"
+import { connectorOf, refetchRequest, SYNC_JOB, syncRequest, type ConnectorSeams } from "./accounts"
 import { appendBatch } from "./append"
 import { OTHER_IDENTITY, storeCheckAnswer } from "./check"
 import { failureCode, isoTime } from "./encoding"
@@ -215,6 +217,8 @@ async function read(seams: SyncJobSeams, connector: Connector, ref: StreamRef, s
   const startedAt = clock.monotonic()
   // Fixed before the first request, so a source that never stops changing cannot keep the run going.
   const windowEnd = isoTime(clock.now())
+  // The cursor moves past an item that failed: only a read by id brings it back, so where there is one it is set aside at once.
+  const readsById = connector.fetch !== undefined
   const stored = { batches: 0, inserted: 0, failures: 0 }
   const ended = (outcome: RunOutcome): RunEnd => ({ outcome, ...stored })
   try {
@@ -222,11 +226,13 @@ async function read(seams: SyncJobSeams, connector: Connector, ref: StreamRef, s
       if (signal.aborted) return ended({ kind: "stopped" })
       const pausedUntil = pauseOf(batch)
       const marked = reconcile ? { ...batch, events: batch.events.map((event) => ({ ...event, via: "reconcile" as const })) } : batch
-      const appended = appendBatch({ db, clock, random }, { ...ref, batch: marked, windowEnd })
+      const appended = appendBatch({ db, clock, random }, { ...ref, batch: marked, windowEnd, holdAtFirstFailure: readsById })
       stored.batches += 1
       stored.inserted += appended.inserted
       stored.failures += appended.failures
       if (appended.erasedAnswers.length > 0) seams.onAnswersErased(appended.erasedAnswers)
+      // Asked for at once, as a request with a delay would put off a re-read that waits for an earlier item: it waits by itself.
+      if (readsById && appended.failures > 0) enqueue(seams, refetchRequest(ref.accountId, ref.stream))
       if (pausedUntil !== undefined) return ended({ kind: "paced", until: pausedUntil })
       if (stored.batches === RUN_BATCHES || clock.monotonic() - startedAt >= RUN_LIMIT_MS) return ended({ kind: "more" })
       // One batch, then the event loop gets its turn: a source read without a pause keeps no live work waiting.
@@ -270,6 +276,8 @@ function settle(seams: SyncJobSeams, ref: StreamRef, outcome: RunOutcome, pollSe
   clearUnavailableRuns(db, ref, at)
   switch (outcome.kind) {
     case "current":
+      // A re-read that found the stream blocked asked for nothing more: it is asked for in the run's transaction, before the block goes.
+      if (streamBlockedBy(db, ref) !== null) enqueue(seams, refetchRequest(ref.accountId, ref.stream))
       markStreamOk(db, ref, { windowEnd: outcome.windowEnd, at })
       endReconcile(db, ref)
       return pollSeconds * 1_000
@@ -292,6 +300,8 @@ function settle(seams: SyncJobSeams, ref: StreamRef, outcome: RunOutcome, pollSe
       // The read a check queues next begins at the start: the cursor that expired is of no use to it.
       if (outcome.code === "cursor_expired") restartStream(db, ref, at)
       markStreamError(db, ref, { error: outcome.code, at })
+      // The source refused the stream itself: nothing else asks it about the stream until a read reaches the window's end.
+      if (outcome.code === "forbidden" || outcome.code === "stream_gone") markStreamBlocked(db, ref, { code: outcome.code, at })
       return undefined
     case "cursor_expired":
       restartStream(db, ref, at)

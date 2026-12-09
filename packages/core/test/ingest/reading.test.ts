@@ -137,7 +137,8 @@ describe("appendReading", () => {
         last_error: null,
         updated_at: at(1),
         reconcile: 0,
-        unavailable_runs: 0
+        unavailable_runs: 0,
+        blocked_by: null
       }
     ])
     expect(rows(bench.db, "sync_stream")).toEqual(before)
@@ -967,5 +968,63 @@ describe("appendReading and an object that went out of sight", () => {
       ["upsert", back, content],
       [op, `${back}+${word}@${at(9)}`, false]
     ])
+  })
+})
+
+describe("the comments of a deleted object", () => {
+  const NOTE = comment("c1", { createdAt: at(1) })
+
+  test("a deletion a reading reports does the same, and the comment's text stays on disk", () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1"), NOTE])
+
+    expect(read(bench, { gone: [gone("deleted")], at: at(7) })).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
+
+    const name = `${at(0)}+deleted@${at(7)}`
+    expect(head(bench, "issue-1")).toMatchObject({ op: "tombstone", occurredAt: at(7), sourceVersion: name })
+    expect(log(bench)).toEqual([
+      ["upsert", at(0), false],
+      ["upsert", at(1), true],
+      ["tombstone", name, false],
+      ["absent", `${at(1)}+gone@${at(7)}`, false]
+    ])
+    expect(storedEvents(bench.db)[1]).toMatchObject({ objectId: "c1", payload: NOTE.payload })
+    expect(isLive(bench, "c1")).toBe(false)
+  })
+
+  test("an object a reading says is hidden keeps its comments", () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1"), NOTE])
+
+    read(bench, { gone: [gone("hidden")], at: at(7) })
+
+    expect(head(bench, "issue-1")).toMatchObject({ op: "absent" })
+    expect(isLive(bench, "c1")).toBe(true)
+  })
+
+  test("a reading that says an object the store never held is deleted writes nothing, and the comments held of it stay", () => {
+    const bench = openBench()
+    append(bench, [NOTE])
+
+    expect(read(bench, { gone: [gone("deleted")], at: at(7) })).toEqual(STORED_NOTHING)
+
+    expect(storedEvents(bench.db)).toHaveLength(1)
+    expect(isLive(bench, "c1")).toBe(true)
+  })
+
+  test("a comment hidden with its object comes back through a reading once the object is back", () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1"), NOTE])
+    read(bench, { gone: [gone("deleted")], at: at(5) })
+    append(bench, [issue("issue-1", { title: "Rotate the signing keys again" }, { occurredAt: at(6) })])
+    const fromABatch = append(bench, [NOTE])
+    const behindItsAbsence = isLive(bench, "c1")
+
+    expect(read(bench, { events: [NOTE], at: at(9) })).toMatchObject({ inserted: 1, duplicates: 0 })
+
+    expect(fromABatch).toMatchObject({ inserted: 0, duplicates: 1 })
+    expect(behindItsAbsence).toBe(false)
+    expect(head(bench, "c1")).toMatchObject({ op: "upsert", occurredAt: at(9), sourceVersion: `${at(1)}+back@${at(9)}` })
+    expect(isLive(bench, "c1")).toBe(true)
   })
 })

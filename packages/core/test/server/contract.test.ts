@@ -9,8 +9,10 @@ import {
 } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { CONNECTORS } from "../../src/connectors/registry"
+import { isoTime } from "../../src/ingest/encoding"
 import { MEETING_REST_MS } from "../../src/server/scheduler"
 import { ScriptedSource } from "../../src/testing/index"
+import { ownConnection } from "../component/support"
 import { checkEnded, clockAfter, connectPeer, greetedPeer, ownTestCore, type Peer, SMALL_WORKSPACE } from "./support"
 
 /** What a valid call may refer to in a core that has loaded the small workspace, held a meeting and connected an account. */
@@ -23,6 +25,8 @@ interface Loaded {
   answerId: string
   /** The id of an account the core connected itself, which holds its secret, has passed a check and is set to read `issues`. */
   accountId: string
+  /** When the sweep of that account's `issues` was held back, which names it. */
+  sweepHeldAt: string
 }
 
 // The secret the loaded core's account holds. A valid call hands over this very one: another is not always taken.
@@ -56,6 +60,8 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   "sources.pause": ({ accountId }) => ({ accountId }),
   "sources.resume": ({ accountId }) => ({ accountId }),
   "sources.syncNow": ({ accountId }) => ({ accountId }),
+  "sources.sweepNow": ({ accountId }) => ({ accountId }),
+  "sources.confirmSweep": ({ accountId, sweepHeldAt }) => ({ accountId, stream: "issues", at: sweepHeldAt }),
   "sources.remove": ({ accountId }) => ({ accountId }),
   "sources.replaceCredential": ({ accountId }) => ({ accountId, secrets: { token: "made-up-quoll-token-2" } }),
   "answer.ask": ({ meetingId }) => ({ question: "What did the okapi-word team decide about webhook retries?", meetingId }),
@@ -132,7 +138,14 @@ async function loadedCore() {
   await client.call("sources.check", { accountId })
   await checked
   await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
-  return { ...testCore, loaded: { chunkId: hit.chunkId, meetingId, answerId, accountId } }
+  // A sweep is held back a day after its stream was chosen at the soonest, so the one of `issues` is held back here by hand.
+  const sweepHeldAt = isoTime(testCore.platform.clock.now())
+  ownConnection(testCore).run(
+    "UPDATE sweep SET phase = 'held', held_at = ? WHERE account_id = ? AND stream = 'issues'",
+    sweepHeldAt,
+    accountId
+  )
+  return { ...testCore, loaded: { chunkId: hit.chunkId, meetingId, answerId, accountId, sweepHeldAt } }
 }
 
 describe("the protocol's method table", () => {
@@ -219,7 +232,7 @@ describe.each(DEV_METHODS)("%s, called on a core that does not serve the develop
     const { core, platform } = await ownTestCore()
     const peer = await greetedPeer(core.socketPath)
     const unknown = await peer.request(7, "quokka.method", { numbatKey: "wombat-value" })
-    const nothing = { chunkId: "none", meetingId: "none", answerId: "none", accountId: "none" }
+    const nothing = { chunkId: "none", meetingId: "none", answerId: "none", accountId: "none", sweepHeldAt: "none" }
 
     expect(await peer.request(7, method, VALID_PARAMS[method](nothing))).toEqual(unknown)
     expect(await peer.request(7, method, { numbatKey: "wombat-value" })).toEqual(unknown)

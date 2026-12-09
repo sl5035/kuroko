@@ -74,7 +74,7 @@ export type Command =
 /** What `kuroko sources <verb>` asks for of an account, or of a source to connect one of. */
 export type SourceAction =
   | { verb: "connect"; source: SourceName; label?: string; options?: unknown }
-  | { verb: "check" | "pause" | "resume" | "sync" | "remove"; accountId: string }
+  | { verb: "check" | "pause" | "resume" | "sync" | "sweep" | "remove"; accountId: string }
   | { verb: "configure"; accountId: string; containers: string[]; since: string | null }
 
 /** A command that asks a core something and prints the answer. */
@@ -130,6 +130,9 @@ const USAGE = `usage: kuroko <command> [options]
       choose what the account reads, of what its last check offered, and how far back; --container may be given more than once
   sources pause | resume | sync | remove <account> [--home <dir>] [--json]
       stop reading an account, read it again, read it now, or take it away with everything read through it
+  sources sweep <account> [--home <dir>] [--json]
+      compare now what Kuroko holds of each stream of the account with everything its source lists, as it does once a day:
+      what the source then says was deleted is erased, and what it does not show is hidden
   rebuild index [--home <dir>]
       derive the search index again from the event log, in place
   settings [--home <dir>] [--json]
@@ -165,9 +168,15 @@ const SET_WHAT = "settings set needs a key and a value"
 const SET_WHICH = `settings set needs the key of a setting: ${SETTING_KEYS.join(", ")}`
 const MEETINGS_A_PAGE = 200
 // The verbs of `sources` that take an account and nothing more. Each but `check` calls one method, and says one thing once it answered.
-const SOURCE_VERBS = ["check", "pause", "resume", "sync", "remove"] as const
-const SOURCE_CALLS = { pause: "sources.pause", resume: "sources.resume", sync: "sources.syncNow", remove: "sources.remove" } as const
-const SOURCE_DONE = { pause: "paused", resume: "resumed", sync: "queued a read of", remove: "removed" } as const
+const SOURCE_VERBS = ["check", "pause", "resume", "sync", "sweep", "remove"] as const
+const SOURCE_CALLS = {
+  pause: "sources.pause",
+  resume: "sources.resume",
+  sync: "sources.syncNow",
+  sweep: "sources.sweepNow",
+  remove: "sources.remove"
+} as const
+const SOURCE_DONE = { pause: "paused", resume: "resumed", sync: "queued a read of", sweep: "queued a sweep of", remove: "removed" } as const
 const SOURCES_WHAT = `sources takes one of: connect, configure, ${SOURCE_VERBS.join(", ")}`
 const CONNECT_WHAT = `sources connect needs a source: ${SOURCE_NAMES.join(", ")}`
 const SINCE_WHAT = "--since needs a date, as 2026-01-31, or a time, as 2026-01-31T09:00:00.000Z"

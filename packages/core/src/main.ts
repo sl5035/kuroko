@@ -9,9 +9,11 @@ import { CHECK_JOB, checkHandlers } from "./ingest/check"
 import { derivationHandlers } from "./ingest/derive"
 import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
 import { isoTime } from "./ingest/encoding"
+import { refetchHandlers } from "./ingest/refetch"
 import { onSchedule, queueDailyCheck, queueReads } from "./ingest/schedule"
 import { createSourceHosts } from "./ingest/sourceHosts"
-import { createAccountStops, syncHandlers } from "./ingest/syncJob"
+import { sweepHandlers } from "./ingest/sweep"
+import { createAccountStops, syncHandlers, type SyncJobSeams } from "./ingest/syncJob"
 import { TRUNCATE_LOG_JOB, truncateLogSoon, truncationHandlers } from "./ingest/truncate"
 import { STT_PROVIDERS } from "./live/stt/index"
 import { createAnthropicProvider } from "./models/anthropic"
@@ -338,6 +340,16 @@ async function serve(parts: Parts): Promise<Core> {
   // A check is called off only when its account is removed: it runs for a paused account, and an offer waits for it.
   const leaving = createAccountStops()
   const tellSourcesChanged = (accountId: string): void => rpc.publish("sources.changed", { accountIds: [accountId] })
+  // Shared by every job that asks a source about one of an account's streams, by its cursor, by its listing or by id:
+  // stopping the account's reads calls off each of them.
+  const readSeams: SyncJobSeams = {
+    ...accounts,
+    db,
+    random,
+    stops,
+    onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds),
+    onChanged: tellSourcesChanged
+  }
   const scheduler = createScheduler({
     db,
     clock,
@@ -361,14 +373,9 @@ async function serve(parts: Parts): Promise<Core> {
         { db, clock, random, leaving, hostsMayHaveChanged: () => sourceHosts.mayHaveChanged() },
         checkHandlers({ ...accounts, db, random, onChanged: tellSourcesChanged })
       ),
-      ...syncHandlers({
-        ...accounts,
-        db,
-        random,
-        stops,
-        onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds),
-        onChanged: tellSourcesChanged
-      }),
+      ...syncHandlers(readSeams),
+      ...refetchHandlers(readSeams),
+      ...sweepHandlers(readSeams),
       ...embedding.handlers,
       ...meetingLog.handlers
     }

@@ -100,7 +100,13 @@ const STREAM_SCHEMA = z.strictObject({
   // Until when the stream's source is asked nothing: it refused for asking too often, or Kuroko keeps a pace of its own.
   limitedUntil: TIME_SCHEMA.nullable(),
   // How many of its items are set aside to be read again by id; null for a stream no job reads.
-  setAside: COUNT_SCHEMA.nullable()
+  setAside: COUNT_SCHEMA.nullable(),
+  // A sweep of the stream that changed nothing and waits to be confirmed: since `at`, `missing` of the `of` items Kuroko
+  // holds of the stream were not among those its source lists. Null while no sweep waits.
+  sweepHeld: z.strictObject({ at: TIME_SCHEMA, missing: COUNT_SCHEMA, of: COUNT_SCHEMA }).nullable(),
+  // The last comparison with everything the source lists that was given up: when, and a short code, never a message. Null
+  // once a later one ended compared or held, and for a stream no job reads.
+  sweepFailed: z.strictObject({ at: TIME_SCHEMA, error: z.string() }).nullable()
 })
 
 const ACCOUNT_SCHEMA = z.strictObject({
@@ -351,6 +357,17 @@ export const METHODS = {
   "sources.pause": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
   "sources.resume": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
   "sources.syncNow": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  // Has every stream of the account compared now with everything its source lists, where that falls due daily. Answers at
+  // once; `conflict` as sources.syncNow does. Kept from windows: the command line asks, to see a deletion arrive.
+  "sources.sweepNow": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
+  // Lets the sweep of one stream that sources.list shows as held go on: each missing item is asked for by id, and the source's
+  // answer decides what becomes of it. `at` names the sweep as listed; `conflict` when no sweep of that time waits.
+  "sources.confirmSweep": {
+    params: z.strictObject({ accountId: ACCOUNT_ID_SCHEMA, stream: z.string().min(1).max(1_000), at: TIME_SCHEMA }),
+    result: NOTHING_SCHEMA,
+    window: true,
+    dev: false
+  },
   // Takes the account out of every listing at once, and everything read through it in the background. The shell drops
   // its credential from the vault, so this is kept from windows.
   "sources.remove": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },

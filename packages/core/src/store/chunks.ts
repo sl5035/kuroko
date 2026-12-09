@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { KurokoError } from "../platform/errors"
 import type { Db } from "./database"
 import type { ObjectRef, Visibility } from "./events"
 import { removeVectors, syncChunkVectors } from "./vectors"
@@ -197,6 +198,18 @@ export function deleteChunksFrom(db: Db, { accountId, source, unitKey }: UnitRef
     removeVectors(db, rowids)
     return rowids.length
   })
+}
+
+/** How many chunks name the object, in a span or as what its title was taken from: what a removal of it would take away. */
+export function countChunksNaming(db: Db, { accountId, source, objectId }: ObjectRef): number {
+  const counted = db.get<{ chunks: number }>(
+    "SELECT count(*) AS chunks FROM chunk_object WHERE account_id = ? AND source = ? AND object_id = ?",
+    accountId,
+    source,
+    objectId
+  )
+  if (counted === undefined) throw new KurokoError("counting the chunks that name an object returned no row")
+  return counted.chunks
 }
 
 /**

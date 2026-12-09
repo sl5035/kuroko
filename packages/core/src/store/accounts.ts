@@ -156,6 +156,8 @@ const CONTENT_OF = {
   answer_object: null,
   object_head: null,
   source_event: "payload_json",
+  sweep: null,
+  sweep_item: null,
   sync_failure: null,
   sync_limit: null,
   sync_stream: null
@@ -400,12 +402,13 @@ export function restartStream(db: Db, { accountId, stream }: StreamRef, at: stri
   )
 }
 
-/** Records a run that read its stream to the window's end, and clears the error of an earlier run. */
+/** Records a run that read its stream to the window's end, and clears the error of an earlier run and the block of a refused one. */
 export function markStreamOk(db: Db, { accountId, stream }: StreamRef, run: { windowEnd: string; at: string }): void {
   db.run(
     `INSERT INTO sync_stream (account_id, stream, window_end, last_ok_at, updated_at) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT (account_id, stream) DO UPDATE SET
-       window_end = excluded.window_end, last_ok_at = excluded.last_ok_at, last_error = NULL, updated_at = excluded.updated_at`,
+       window_end = excluded.window_end, last_ok_at = excluded.last_ok_at, last_error = NULL, blocked_by = NULL,
+       updated_at = excluded.updated_at`,
     accountId,
     stream,
     run.windowEnd,
@@ -454,6 +457,63 @@ export function listFailures(db: Db, { accountId, stream }: StreamRef, page: { a
     page.after?.objectId ?? "",
     page.limit
   )
+}
+
+/**
+ * The items of a stream that are set aside and whose time has come, the longest due first: at most `limit` of them, each
+ * of `source` and of one of `kinds`, which is what can be asked for by id.
+ */
+export function dueFailures(
+  db: Db,
+  { accountId, stream }: StreamRef,
+  due: { source: string; kinds: readonly string[]; now: string; limit: number }
+): FailedItem[] {
+  if (due.kinds.length === 0) return []
+  return db.all<FailedItem>(
+    `SELECT source, kind, object_id AS objectId FROM sync_failure
+     WHERE account_id = ? AND stream = ? AND next_at <= ? AND source = ? AND kind IN (${due.kinds.map(() => "?").join(", ")})
+     ORDER BY next_at, object_id LIMIT ?`,
+    accountId,
+    stream,
+    due.now,
+    due.source,
+    ...due.kinds,
+    due.limit
+  )
+}
+
+/** The earliest time planned for an item of a stream that is set aside, of `source` and of one of `kinds`; undefined when none is. */
+export function nextFailureAt(
+  db: Db,
+  { accountId, stream }: StreamRef,
+  asked: { source: string; kinds: readonly string[] }
+): string | undefined {
+  if (asked.kinds.length === 0) return undefined
+  const row = db.get<{ nextAt: string | null }>(
+    `SELECT min(next_at) AS nextAt FROM sync_failure
+     WHERE account_id = ? AND stream = ? AND next_at IS NOT NULL AND source = ? AND kind IN (${asked.kinds.map(() => "?").join(", ")})`,
+    accountId,
+    stream,
+    asked.source,
+    ...asked.kinds
+  )
+  return row?.nextAt ?? undefined
+}
+
+/**
+ * Plans no further try for the items of a stream that are set aside and can never be asked for by id: those of another
+ * source than `source`, and those of none of `kinds`. Returns how many there were.
+ */
+export function giveUpFailures(db: Db, { accountId, stream }: StreamRef, asked: { source: string; kinds: readonly string[] }): number {
+  return db.run(
+    `UPDATE sync_failure SET next_at = NULL
+     WHERE account_id = ? AND stream = ? AND next_at IS NOT NULL
+       AND (source <> ? OR kind NOT IN (${asked.kinds.map(() => "?").join(", ")}))`,
+    accountId,
+    stream,
+    asked.source,
+    ...asked.kinds
+  ).changes
 }
 
 /** Forgets an item's failures, for one that has been read after all. */
