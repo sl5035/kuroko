@@ -531,6 +531,62 @@ describe("a Deepgram stream whose provider could not read a message", () => {
   })
 })
 
+// A list the provider refuses leaves a stream listening for none of it, which nothing but the log shows.
+describe("what Deepgram makes of a change of key terms", () => {
+  test("is logged when it takes them: how many terms, and none of them", () => {
+    const { platform, socket } = streaming(["Priya Raman", "billing migration"])
+    socket.deliver(configured(["Priya Raman", "billing migration"]))
+
+    expect(platform.logger.records).toEqual([
+      { level: "info", scope: "stt", event: "keyterms_taken", fields: { provider: "deepgram", terms: 2 } }
+    ])
+    platform.logger.assertNoContent(["Priya Raman", "billing migration"])
+  })
+
+  test.each([
+    ["CONFIGURE_KEYTERM_LIMIT_EXCEEDED", "CONFIGURE_KEYTERM_LIMIT_EXCEEDED"],
+    ["CONFIGURE_KEYTERMS_NOT_SUPPORTED", "CONFIGURE_KEYTERMS_NOT_SUPPORTED"],
+    ["CONFIGURE_ALREADY_PENDING", "CONFIGURE_ALREADY_PENDING"],
+    ["CONFIGURE_INTERNAL_ERROR", "CONFIGURE_INTERNAL_ERROR"],
+    ["Priya Raman is not a term we take", "other"]
+  ])("is logged when it refuses them with %s, as %s: by a code of the provider's own list, or as another", (code, logged) => {
+    const { platform, socket } = streaming(["Priya Raman"])
+    socket.deliver(notConfigured(code))
+
+    expect(platform.logger.records).toEqual([
+      { level: "warn", scope: "stt", event: "keyterms_refused", fields: { provider: "deepgram", terms: 1, code: logged } }
+    ])
+    platform.logger.assertNoContent(["Priya Raman"])
+  })
+
+  test("is logged for a list cut to its half by that list's own count", () => {
+    const terms = Array.from({ length: 9 }, (_value, index) => `a long made-up name ${index}`)
+    const { platform, socket } = streaming(terms)
+    socket.deliver(notConfigured("CONFIGURE_KEYTERM_LIMIT_EXCEEDED"))
+    socket.deliver(configured(terms.slice(0, 4)))
+
+    expect(platform.logger.records).toEqual([
+      {
+        level: "warn",
+        scope: "stt",
+        event: "keyterms_refused",
+        fields: { provider: "deepgram", terms: 9, code: "CONFIGURE_KEYTERM_LIMIT_EXCEEDED" }
+      },
+      { level: "info", scope: "stt", event: "keyterms_taken", fields: { provider: "deepgram", terms: 4 } }
+    ])
+  })
+
+  test("is not logged for an answer that no change awaited, nor for an Error, which keeps a line of its own", () => {
+    const { platform, socket } = streaming(["Priya Raman"])
+    socket.deliver(SCHEMA_ERROR)
+    socket.deliver(configured(["Priya Raman"]))
+
+    expect(platform.logger.records).toEqual([
+      { level: "warn", scope: "stt", event: "provider_error", fields: { provider: "deepgram", configuring: true } }
+    ])
+  })
+})
+
 describe("finishing a Deepgram stream", () => {
   test("sends the audio that still waited, then CloseStream, hears the last words and closes when the provider sums up", async () => {
     const { stream, socket, heard } = streaming()

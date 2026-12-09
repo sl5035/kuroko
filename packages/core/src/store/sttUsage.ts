@@ -27,7 +27,7 @@ export interface SttUsage {
 }
 
 /** What a stream's row says anew each time it is brought up to date. */
-export type SttUsageCount = Pick<SttUsage, "openMs" | "audioMs" | "costUsd" | "closed">
+export type SttUsageCount = Pick<SttUsage, "openMs" | "audioMs" | "keyterms" | "costUsd" | "closed">
 
 /** What the streams opened at one provider on one day came to. */
 export interface SttUsageRow {
@@ -62,9 +62,10 @@ export function insertSttUsage(db: Db, usage: SttUsage): void {
 /** Brings a stream's row up to date. The meeting it names is left as it is: erased meanwhile, it stays unnamed. */
 export function updateSttUsage(db: Db, id: string, count: SttUsageCount): void {
   db.run(
-    "UPDATE stt_usage SET open_ms = ?, audio_ms = ?, cost_usd = ?, closed = ? WHERE id = ?",
+    "UPDATE stt_usage SET open_ms = ?, audio_ms = ?, keyterms = ?, cost_usd = ?, closed = ? WHERE id = ?",
     count.openMs,
     count.audioMs,
+    count.keyterms ? 1 : 0,
     count.costUsd,
     count.closed ? 1 : 0,
     id

@@ -220,6 +220,7 @@ test("the Keys, Models and Notes sections show what the core holds, and what is 
     "Keys",
     "Models",
     "Notes",
+    "Key terms",
     "Sources",
     "Meetings",
     "Usage",
@@ -492,6 +493,76 @@ test("the Usage section lists what a meeting's speech-to-text stream came to und
   }
   await expect(settings.getByText("No speech-to-text stream was opened in the last seven days.")).toHaveCount(0)
   await settings.screenshot({ path: test.info().outputPath("usage-speech.png") })
+  client.close()
+})
+
+test("the Key terms section starts switched off, and what is switched and saved in it is what the core then holds and what a meeting's stream is sent", async ({
+  home,
+  launchApp,
+  stt
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect(toolbar.getByRole("button", { name: "Settings" })).toBeVisible()
+  // Each meeting is run by a client of the test's own, which sends one frame of the other side's audio itself: the shell
+  // follows only a meeting it started, so no capture runs. The core holds no source, so the only terms are the user's own.
+  const client = await hearingCore(home, stt)
+  const samples = new Int16Array((FRAME_MS * AUDIO_SAMPLE_RATE_HZ) / 1_000)
+  const frame: AudioFrame = { channel: AUDIO_CHANNEL_SYSTEM, firstSample: 0, samples }
+  const meeting = async (): Promise<void> => {
+    const before = stt.heard().audioBytes
+    await client.call("session.start", { source: "audio", keep: false })
+    client.sendAudio(frame)
+    // A client says what a stream is to listen for before it sends the stream any audio, so the provider has it by now.
+    await expect.poll(() => stt.heard().audioBytes, { timeout: CORE_READY_MS }).toBe(before + 3_200)
+    await client.call("session.finish", {})
+  }
+  const asked = (): string[][][] => stt.streams().map((stream) => stream.keyterms)
+
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  await showSection(settings, "Key terms")
+  const toggle = settings.getByRole("switch", { name: "Send key terms" })
+  // As the app ships: off, and a meeting's stream is asked to listen for nothing.
+  await expect(toggle).toHaveAttribute("aria-checked", "false")
+  await expect(settings.getByText("Off: no name is sent.")).toBeVisible()
+  await meeting()
+  expect(asked()).toEqual([[]])
+
+  // What is typed is saved as a term to a line, each with no space around it and one between its words.
+  await settings.getByRole("textbox", { name: "Your own terms" }).fill("Tallybrook\n  Quoll   Ledger \n\nOkapi census")
+  await settings.getByRole("button", { name: "Save" }).click()
+  await expect(settings.getByText("Saved", { exact: true })).toBeVisible()
+  // Not to be switched on while a list cannot be saved: what is typed into Never send would not go with the switch.
+  const neverSend = settings.getByRole("textbox", { name: "Never send" })
+  const tooShort = "“Q” is too short to save: a term has at least 2 characters. Lengthen it or take it out."
+  await neverSend.fill("Q")
+  await expect(settings.getByRole("alert")).toHaveText(tooShort)
+  await expect(toggle).toBeDisabled()
+  // Switched on over a term that was typed into Never send and not saved: the term goes to the core with the switch, in
+  // the one call, so no stream can be opened meanwhile on the blocked terms the core held before.
+  await neverSend.fill("okapi")
+  await expect(settings.getByText("Not saved yet")).toBeVisible()
+  await toggle.click()
+  await expect(toggle).toHaveAttribute("aria-checked", "true")
+  await expect(settings.getByText("Saved", { exact: true })).toBeVisible()
+  expect((await client.call("settings.get", {})).settings).toMatchObject({
+    "stt.keyterms": true,
+    "stt.ownTerms": ["Tallybrook", "Quoll Ledger", "Okapi census"],
+    "stt.blockedTerms": ["okapi"]
+  })
+  await meeting()
+  // One list, at the stream's opening: the user's own terms without the one that holds a blocked word.
+  expect(asked()).toEqual([[], [["Tallybrook", "Quoll Ledger"]]])
+
+  // A list that cannot be saved never keeps the terms from being switched off.
+  await neverSend.fill("Q")
+  await expect(settings.getByRole("alert")).toHaveText(tooShort)
+  await expect(toggle).toBeEnabled()
+  await toggle.click()
+  await expect(toggle).toHaveAttribute("aria-checked", "false")
+  await meeting()
+  expect(asked()).toEqual([[], [["Tallybrook", "Quoll Ledger"]], []])
+  await settings.screenshot({ path: test.info().outputPath("key-terms.png") })
   client.close()
 })
 

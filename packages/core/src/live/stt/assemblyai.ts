@@ -59,9 +59,10 @@ export function createAssemblyAiProvider(options: CloudSttOptions): CloudSttProv
 }
 
 function assemblyAi(wire: Wire, options: CloudSttOptions, keyterms: string[]): Dialect<Message> {
-  // The provider takes new settings only once the session has begun, so key terms given before then wait here.
+  // The provider takes new settings only once the session has begun, so key terms given before then wait here. Those the stream
+  // is opened with wait too, and never ride the address: a list of names can outgrow what an address may hold.
   let began = false
-  let waiting: string[] | undefined
+  let waiting: string[] | undefined = keyterms.length > 0 ? allowed(keyterms) : undefined
 
   function begin(): void {
     began = true
@@ -71,7 +72,7 @@ function assemblyAi(wire: Wire, options: CloudSttOptions, keyterms: string[]): D
 
   return {
     provider: "assemblyai",
-    url: addressFor(options.url, allowed(keyterms)),
+    url: addressFor(options.url),
     headers: { Authorization: options.apiKey },
     audio: AUDIO,
     schema: MESSAGE_SCHEMA,
@@ -91,14 +92,13 @@ function assemblyAi(wire: Wire, options: CloudSttOptions, keyterms: string[]): D
   }
 }
 
-function addressFor(base: string | undefined, keyterms: string[]): string {
+function addressFor(base: string | undefined): string {
   const url = new URL(base ?? ADDRESS)
   url.searchParams.set("speech_model", MODEL)
   url.searchParams.set("sample_rate", String(AUDIO_SAMPLE_RATE_HZ))
   url.searchParams.set("encoding", "pcm_s16le")
   url.searchParams.set("inactivity_timeout", String(INACTIVITY_TIMEOUT_S))
   url.searchParams.set("language_codes", JSON.stringify(LANGUAGES))
-  if (keyterms.length > 0) url.searchParams.set("keyterms_prompt", JSON.stringify(keyterms))
   return url.href
 }
 

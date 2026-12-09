@@ -178,6 +178,102 @@ describe("the meter of speech-to-text streams", () => {
     expect(rows(db)).toMatchObject([{ open_ms: 30_000, audio_ms: 20_000, cost_usd: expect.closeTo(cost, 12) }])
   })
 
+  // Deepgram bills a stream given key terms and does not say for how much of it: the whole stream is priced with them.
+  test("marks a stream told of key terms after its opening from its next write on and not before, and prices its whole length with them", () => {
+    const { db, clock, logger, meter } = setup()
+    let sent = 0
+    const told = meter.open(metered({ channel: "system", sentSamples: () => sent }))
+    meter.open(metered({ channel: "microphone", sentSamples: () => sent }))
+    clock.advance(10_000)
+    sent = 320_000
+    told.keytermsSent()
+    const atOnce = rows(db)
+    clock.advance(19_999)
+    const tooSoon = rows(db)
+    clock.advance(1)
+    const first = rows(db)
+    clock.advance(30_000)
+
+    expect(atOnce).toMatchObject([
+      { keyterms: 0, open_ms: 0, audio_ms: 0 },
+      { keyterms: 0, open_ms: 0, audio_ms: 0 }
+    ])
+    expect(tooSoon).toEqual(atOnce)
+    expect(first).toMatchObject([
+      { channel: "system", keyterms: 1, open_ms: 30_000, audio_ms: 20_000, cost_usd: expect.closeTo(0.366 / 180, 12) },
+      { channel: "microphone", keyterms: 0, open_ms: 30_000, audio_ms: 20_000, cost_usd: expect.closeTo(0.0016, 12) }
+    ])
+    expect(rows(db)).toMatchObject([
+      { keyterms: 1, open_ms: 60_000, cost_usd: expect.closeTo(0.366 / 180, 12) },
+      { keyterms: 0, open_ms: 60_000, cost_usd: expect.closeTo(0.0016, 12) }
+    ])
+    expect(logger.records).toEqual([])
+  })
+
+  test("marks a stream told of key terms at its close when no write came between", () => {
+    const { db, clock, meter } = setup()
+    const tally = meter.open(metered())
+    clock.advance(1_000)
+    tally.keytermsSent()
+    const told = rows(db)
+
+    tally.close()
+
+    expect(told).toMatchObject([{ keyterms: 0, closed: 0 }])
+    expect(rows(db)).toMatchObject([{ keyterms: 1, open_ms: 1_000, closed: 1 }])
+  })
+
+  test("takes a stream told of key terms twice as told once, and writes nothing for one told after its close: no row changes, and no timer is left", () => {
+    const { db, clock, meter } = setup()
+    const twice = meter.open(metered({ channel: "system" }))
+    const late = meter.open(metered({ channel: "microphone" }))
+    twice.keytermsSent()
+    twice.keytermsSent()
+    clock.advance(1_000)
+    twice.close()
+    late.close()
+    const closed = rows(db)
+
+    late.keytermsSent()
+    late.close()
+    clock.advance(60_000)
+
+    expect(closed).toMatchObject([
+      { channel: "system", keyterms: 1, closed: 1 },
+      { channel: "microphone", keyterms: 0, closed: 1 }
+    ])
+    expect(rows(db)).toEqual(closed)
+    expect(clock.pendingTimers).toBe(0)
+  })
+
+  test("tries the mark of key terms again with the next write when the row could not be written", () => {
+    const { db, clock, logger, meter } = setup()
+    meter.open(metered()).keytermsSent()
+    db.exec(REFUSE_UPDATE)
+    clock.advance(30_000)
+    const afterRefusal = rows(db)
+    db.exec("DROP TRIGGER refuse_count")
+
+    clock.advance(30_000)
+
+    expect(afterRefusal).toMatchObject([{ keyterms: 0, open_ms: 0 }])
+    expect(rows(db)).toMatchObject([{ keyterms: 1, open_ms: 60_000 }])
+    expect(logger.records).toEqual([refusal("deepgram", "system")])
+  })
+
+  test("prices nothing more at AssemblyAI for key terms told after the opening: a stream open 30 s costs 0.0025 with them and without", () => {
+    const { db, clock, meter } = setup()
+    meter.open(metered({ provider: "assemblyai", channel: "system" })).keytermsSent()
+    meter.open(metered({ provider: "assemblyai", channel: "microphone" }))
+
+    clock.advance(30_000)
+
+    expect(rows(db)).toMatchObject([
+      { keyterms: 1, open_ms: 30_000, cost_usd: expect.closeTo(0.0025, 12) },
+      { keyterms: 0, open_ms: 30_000, cost_usd: expect.closeTo(0.0025, 12) }
+    ])
+  })
+
   test("writes what the stream came to when it is closed, and holds no timer from then on", () => {
     const { db, clock, logger, meter } = setup()
     let sent = 0

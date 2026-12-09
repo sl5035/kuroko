@@ -27,6 +27,7 @@ import { createAllowList } from "../../src/platform/http"
 import { seededRandom } from "../../src/platform/random"
 import { memorySecrets, type Secrets } from "../../src/platform/secrets"
 import { connectUnixSocket, listenUnixSocket } from "../../src/platform/unixSocket"
+import { createKeytermSource } from "../../src/server/keyterms"
 import { createMeetingLog } from "../../src/server/meetingLog"
 import { meetingsHandlers } from "../../src/server/meetings"
 import { createRpcServer, type RpcServer, type RpcServerOptions, type ServiceHandlers } from "../../src/server/rpc"
@@ -322,6 +323,7 @@ export function liveParts({ bench = openBench(), secrets: keys = {}, provider }:
   const sessionService = createSessionService({
     ...bench,
     sttProvider: stt.provider,
+    keyterms: createKeytermSource(bench),
     meetingLog,
     publish(event, params) {
       published.push({ event, params })

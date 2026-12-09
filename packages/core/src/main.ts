@@ -34,6 +34,7 @@ import { createAnswers, tellAnswersChanged } from "./server/answers"
 import { createEmbeddingWork, followedBy } from "./server/embedding"
 import { tellFactsChanged } from "./server/facts"
 import { createHandlers } from "./server/handlers"
+import { createKeytermSource } from "./server/keyterms"
 import { createMeetingLog, type MeetingLog } from "./server/meetingLog"
 import { createRpcServer, type RpcServer } from "./server/rpc"
 import { createScheduler } from "./server/scheduler"
@@ -272,7 +273,8 @@ function prepareMeetings(
 ) {
   const { clock, logger, random, secrets, allowList, sockets } = platform
   const stt = chooseStt({ db, clock, logger, secrets, allowList, sockets, providers: sttProviders })
-  const sessionService = createSessionService({ db, clock, random, logger, sttProvider: stt.provider, meetingLog, publish })
+  const keyterms = createKeytermSource({ db, clock, logger })
+  const sessionService = createSessionService({ db, clock, random, logger, sttProvider: stt.provider, keyterms, meetingLog, publish })
   // A process that died between storing a line and appending its event left the log a line short of a meeting it keeps.
   for (const meeting of unfinishedMeetings(db)) if (meeting.keep) meetingLog.catchUp(meeting.id)
   sessionService.session.recover()

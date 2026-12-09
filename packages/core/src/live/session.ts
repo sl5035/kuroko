@@ -17,6 +17,7 @@ import {
 } from "../store/meetings"
 import { closeSttUsageLeftOpen } from "../store/sttUsage"
 import { ECHO_HOLD_MS, EchoFilter, type EchoLine } from "./echo"
+import type { KeytermSource } from "./keyterms"
 import { SttError, type SttListener, type SttProvider, type SttProviderName, type SttSegment, type SttStream } from "./stt/types"
 import { createSttMeter, type SttTally } from "./sttMeter"
 
@@ -176,6 +177,11 @@ export interface LiveSessionDeps {
   logger: Logger
   /** The configured provider, or throws the RpcError `not_configured` that says which key or setting is missing. */
   sttProvider(): SttProvider
+  /**
+   * The names and terms a stream at this provider is to listen for now, the most important first, and none while the user has
+   * them switched off. What it throws is logged, and the stream goes on with the terms it has.
+   */
+  keyterms: KeytermSource
   /** Tells clients. What it throws is logged, and undoes nothing that was stored or decided. */
   emit(event: LiveEvent): void
   /** Hands the rest of the core a stored line of a meeting that is kept; never an echo. */
@@ -258,6 +264,10 @@ interface StreamRun {
   over: boolean
   /** The count kept of the stream for what it costs; null until its provider has opened it. */
   tally: SttTally | null
+  /** The key terms the stream was last given. */
+  keyterms: string[]
+  /** When the stream was last given key terms or asked whether they had changed, on the monotonic clock. */
+  keytermsAt: number
 }
 
 interface OpenStream extends StreamRun {
@@ -280,6 +290,8 @@ interface Channel {
   failures: number[]
   /** Whether a stream of the channel failed and none has been heard from since. */
   recovering: boolean
+  /** How many streams in a row the provider refused while they held key terms, with no turn ended on such a stream between them. */
+  keytermRefusals: number
   /** What a stream that ended unasked had said in progress and is neither stored nor said finished by a stream since; null when nothing. */
   cutOff: Line | null
 }
@@ -326,6 +338,10 @@ export const FAILURE_WINDOW_MS = 60_000
 export const STREAM_LIMIT_MARGIN_MS = 5 * 60_000
 /** How long a finish waits for the streams' last words. */
 export const FINISH_FLUSH_MS = 2_500
+/** How long a stream keeps the key terms it has before they are read again, at the next end of a turn. */
+export const KEYTERM_REFRESH_MS = 60_000
+/** A channel whose provider refuses this many streams in a row that held key terms goes on without them for the rest of the session. */
+export const MAX_KEYTERM_REFUSALS = 2
 
 const SCOPE = "live"
 const SAMPLES_PER_MS = AUDIO_SAMPLE_RATE_HZ / 1000
@@ -619,8 +635,13 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
         contained(() => {
           if (!counts()) return
           proven()
-          // A turn has just ended, so no word is cut in two by changing streams here.
-          if (channel.open === run && pastLimit(run, STREAM_LIMIT_MARGIN_MS)) replaceStream(live, channel)
+          const open = channel.open
+          if (open !== run) return
+          // A stream that ends a turn with its key terms was not refused for them.
+          if (open.keyterms.length > 0) channel.keytermRefusals = 0
+          // A turn has just ended, so no word is cut in two by changing streams here, and new key terms meet no word half said.
+          if (pastLimit(run, STREAM_LIMIT_MARGIN_MS)) replaceStream(live, channel)
+          else refreshKeyterms(live, channel, open)
         }),
       dropped: (samples) =>
         contained(() => {
@@ -645,8 +666,13 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
           // What was owed before it, and what it had said in progress beyond that, is kept until it is known how much of it
           // the next stream is sent: the rest would be lost with this one.
           channel.cutOff = owedWith(channel.cutOff, run.inProgress)
-          if (error !== undefined && decide(state, "streamFailed") === "retry") streamFailed(live, channel, error)
-          else keepCutOff(live, channel, Infinity)
+          if (error !== undefined && decide(state, "streamFailed") === "retry") {
+            // What a provider refuses of a stream may be its key terms: nothing else a stream is sent is the user's own text.
+            if (error.failure === "bad_request" && run.keyterms.length > 0) refusedWithKeyterms(live, channel)
+            streamFailed(live, channel, error)
+          } else {
+            keepCutOff(live, channel, Infinity)
+          }
         })
     }
   }
@@ -669,19 +695,25 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
       replayed: false,
       inProgress: null,
       over: false,
-      tally: null
+      tally: null,
+      keyterms: withoutKeyterms(channel) ? [] : (keytermsNow(live, provider.name) ?? []),
+      keytermsAt: openedAt
     }
     const listener = listenerFor(live, channel, run)
     try {
-      const stream = provider.open({ keyterms: [], listener })
+      const stream = provider.open({ keyterms: run.keyterms, listener })
       // Begun only once the provider has opened the stream: one that could not be opened is billed for nothing, and has no row.
       run.tally = meter.open({
         meetingId: live.meetingId,
         channel: channel.name,
         provider: provider.name,
-        keyterms: false,
+        keyterms: run.keyterms.length > 0,
         sentSamples: () => run.sent
       })
+      // How many and never which: a key term is a name.
+      if (run.keyterms.length > 0) {
+        logger.info(SCOPE, "keyterms_given", { meetingId: live.meetingId, channel: channel.name, terms: run.keyterms.length })
+      }
       return Object.assign(run, { stream })
     } catch (err) {
       // By its kind alone: what such an error says can quote the address or the key the stream was to be opened with.
@@ -689,6 +721,38 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
       streamFailed(live, channel, new SttError(provider.name, "bad_request"))
       return null
     }
+  }
+
+  /** The key terms a stream at a provider is to have now, or null when they could not be read. */
+  function keytermsNow(live: Session, provider: SttProviderName): string[] | null {
+    try {
+      return deps.keyterms(provider)
+    } catch (err) {
+      // The isolation boundary: a meeting is heard all the same, whether or not its key terms could be read.
+      logger.error(SCOPE, "keyterms_failed", { meetingId: live.meetingId, ...errorFields(err) })
+      return null
+    }
+  }
+
+  /** Reads the key terms again for a stream that has had its own for long enough, and replaces them when they are others. */
+  function refreshKeyterms(live: Session, channel: Channel, open: OpenStream): void {
+    const now = clock.monotonic()
+    if (live.provider === null || withoutKeyterms(channel) || now - open.keytermsAt < KEYTERM_REFRESH_MS) return
+    open.keytermsAt = now
+    const terms = keytermsNow(live, live.provider.name)
+    if (terms === null || sameTerms(terms, open.keyterms)) return
+    open.keyterms = terms
+    open.stream.updateKeyterms(terms)
+    // A provider can bill a stream for its key terms, and nothing says for how much of it: the whole stream counts as having them.
+    if (terms.length > 0) open.tally?.keytermsSent()
+    logger.info(SCOPE, "keyterms_given", { meetingId: live.meetingId, channel: channel.name, terms: terms.length })
+  }
+
+  /** Counts a stream its provider refused while it held key terms: from the second in a row the channel goes on without them. */
+  function refusedWithKeyterms(live: Session, channel: Channel): void {
+    channel.keytermRefusals += 1
+    if (channel.keytermRefusals !== MAX_KEYTERM_REFUSALS) return
+    logger.warn(SCOPE, "keyterms_dropped", { meetingId: live.meetingId, channel: channel.name })
   }
 
   function pastLimit(run: StreamRun, marginMs: number): boolean {
@@ -947,6 +1011,7 @@ function newChannel(name: MeetingChannel): Channel {
     stretch: newStretch(0),
     failures: [],
     recovering: false,
+    keytermRefusals: 0,
     cutOff: null
   }
 }
@@ -988,6 +1053,14 @@ function behindBy(channel: Channel, line: Line): number {
   // Only the audio it was sent takes the stream time: a stretch of the meeting it was sent nothing of takes it none.
   const heardBy = open.openedAt + sentBefore(open, line.endMs) / BACKLOG_RATE
   return Math.max(0, heardBy - line.heardAt)
+}
+
+function withoutKeyterms(channel: Channel): boolean {
+  return channel.keytermRefusals >= MAX_KEYTERM_REFUSALS
+}
+
+function sameTerms(terms: readonly string[], others: readonly string[]): boolean {
+  return terms.length === others.length && terms.every((term, index) => term === others[index])
 }
 
 function channelsOf(live: Session): Channel[] {

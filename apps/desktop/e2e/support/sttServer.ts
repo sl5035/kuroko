@@ -19,6 +19,8 @@ interface HeardStream {
   parameters: Record<string, string>
   /** What the stream was sent last, a second of it at 16 kHz at the most, measured at the rate the request gave. */
   lastSecond: Sound
+  /** Each list of key terms the stream was asked to listen for, in the order they came; none for a stream that was sent no list. */
+  keyterms: string[][]
 }
 
 export interface ScriptedSttServer {
@@ -35,6 +37,13 @@ export interface ScriptedSttServer {
   say(text: string, how: "partial" | "final"): void
 }
 
+/** The key terms a Configure message asks for: the texts of its list. */
+function keytermsOf(message: string): string[] {
+  const asked: unknown = JSON.parse(message)
+  const terms: unknown = typeof asked === "object" && asked !== null && "keyterms" in asked ? asked.keyterms : []
+  return Array.isArray(terms) ? terms.filter((term) => typeof term === "string") : []
+}
+
 /** One connection of a core's: a stream of one channel's audio. */
 interface Stream {
   socket: WebSocket
@@ -45,6 +54,7 @@ interface Stream {
   recent: Buffer
   /** Where the last finished line ended on the stream's own clock, in seconds. The next utterance begins after it. */
   saidToSeconds: number
+  keyterms: string[][]
 }
 
 /** Words as Deepgram says them, each timed on the stream's clock: in progress, or finished with the pause that ends a turn. */
@@ -80,10 +90,15 @@ function lastSecond(stream: Stream): Sound {
 
 function hear(stream: Stream, data: unknown, isBinary: boolean): number {
   if (!isBinary) {
-    // The one message of the client's that needs an answer: it asks for the stream to end.
-    if (String(data).includes('"CloseStream"')) {
+    const text = String(data)
+    // The two messages of the client's that need an answer: one asks for the stream to end, one changes its key terms.
+    if (text.includes('"CloseStream"')) {
       stream.socket.send(JSON.stringify({ type: "Metadata" }))
       stream.socket.close(1000)
+    } else if (text.includes('"Configure"')) {
+      const keyterms = keytermsOf(text)
+      stream.keyterms.push(keyterms)
+      stream.socket.send(JSON.stringify({ type: "ConfigureSuccess", keyterms }))
     }
     return 0
   }
@@ -101,8 +116,8 @@ function hear(stream: Stream, data: unknown, isBinary: boolean): number {
 }
 
 /**
- * Plays Deepgram's part on a socket of this Mac: it takes each stream's audio, says what the test has it say, and
- * ends a stream that asks to be ended. No test reaches a real provider or uses a real key.
+ * Plays Deepgram's part on a socket of this Mac: it takes each stream's audio and the key terms it is asked to listen for,
+ * says what the test has it say, and ends a stream that asks to be ended. No test reaches a real provider or uses a real key.
  */
 export async function scriptedSttServer(): Promise<{ stt: ScriptedSttServer; close(): Promise<void> }> {
   const server = new WebSocketServer({ host: "localhost", port: 0 })
@@ -114,7 +129,7 @@ export async function scriptedSttServer(): Promise<{ stt: ScriptedSttServer; clo
     heard.streams += 1
     const authorization = request.headers.authorization ?? null
     const parameters = Object.fromEntries(new URL(request.url ?? "/", "ws://localhost").searchParams)
-    const stream: Stream = { socket, authorization, parameters, audioBytes: 0, recent: Buffer.alloc(0), saidToSeconds: 0 }
+    const stream: Stream = { socket, authorization, parameters, audioBytes: 0, recent: Buffer.alloc(0), saidToSeconds: 0, keyterms: [] }
     open.add(stream)
     opened.push(stream)
     socket.on("close", () => open.delete(stream))
@@ -131,7 +146,8 @@ export async function scriptedSttServer(): Promise<{ stt: ScriptedSttServer; clo
         opened.map((stream) => ({
           authorization: stream.authorization,
           parameters: { ...stream.parameters },
-          lastSecond: lastSecond(stream)
+          lastSecond: lastSecond(stream),
+          keyterms: stream.keyterms.map((terms) => [...terms])
         })),
       say(text, how) {
         for (const stream of open) {
