@@ -331,8 +331,8 @@ export function removeVectors(db: Db, chunkRowids: readonly number[]): void {
 }
 
 /**
- * Removes every vector that belongs to no chunk any more, and returns how many there were. Such a vector is left when its
- * chunk went while the vector extension was not loaded. It reads every row id of every index once, so it is for a start.
+ * Removes every vector that belongs to no chunk any more, and returns how many there were. Such a vector is left when its chunk
+ * went in a migration or while the vector extension was not loaded. It reads every row id of every index once, so it is for a start.
  */
 export function removeOrphanVectors(db: Db): number {
   if (!db.vectorSearch) return 0

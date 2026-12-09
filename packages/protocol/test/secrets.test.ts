@@ -1,6 +1,21 @@
 import { expect, expectTypeOf, it } from "vitest"
 import { METHODS } from "../src/methods"
-import { SECRET_NAMES, SECRET_VALUE_SCHEMA, type SecretName } from "../src/secrets"
+import {
+  parseSourceSecretName,
+  SECRET_NAMES,
+  SECRET_VALUE_SCHEMA,
+  SOURCE_SECRET_NAME_PATTERN,
+  SOURCE_SECRET_SLOT_SCHEMA,
+  sourceSecretName,
+  type SecretName,
+  type SourceSecretName
+} from "../src/secrets"
+import { SOURCE_SECRET_SLOTS, type SourceSecretSlot } from "../src/sources"
+
+// An account's id as a core draws one: 26 characters of Crockford's base 32.
+const ID = "01JE0ACCT00000000000000001"
+// Every slot of every source, each once.
+const SLOTS = [...new Set(Object.values(SOURCE_SECRET_SLOTS).flat())]
 
 it("names the keys a core can be handed: two for answers and two for speech", () => {
   expect(SECRET_NAMES).toEqual(["openai.apiKey", "anthropic.apiKey", "assemblyai.apiKey", "deepgram.apiKey"])
@@ -65,4 +80,93 @@ it.each([
   ["a key with a line feed and a zero-width space in it", `made-up\n${String.fromCharCode(0x200b)}key`, ["invalid_format"]]
 ])("refuses %s, for one reason", (_label, value, codes) => {
   expect(SECRET_VALUE_SCHEMA.safeParse(value).error?.issues.map((issue) => issue.code)).toEqual(codes)
+})
+
+it("names a source's secret after its account and its slot, and reads both back", () => {
+  expect(ID).toHaveLength(26)
+  expect(sourceSecretName(ID, "token")).toBe("source.01JE0ACCT00000000000000001.token")
+  expect(SLOTS.map((slot) => sourceSecretName(ID, slot))).toEqual(SLOTS.map((slot) => `source.${ID}.${slot}`))
+  expect(SLOTS.map((slot) => parseSourceSecretName(sourceSecretName(ID, slot)))).toEqual(SLOTS.map((slot) => ({ accountId: ID, slot })))
+})
+
+// A key's name is never taken for a source's secret's, nor the other way round: the compiler keeps the two apart.
+it("gives the name a type of its own", () => {
+  expectTypeOf(sourceSecretName(ID, "token")).toEqualTypeOf<SourceSecretName>()
+  expectTypeOf<SourceSecretName>().toEqualTypeOf<`source.${string}.${SourceSecretSlot}`>()
+  expectTypeOf<SourceSecretName>().not.toExtend<SecretName>()
+  expectTypeOf<Extract<SecretName, SourceSecretName>>().toEqualTypeOf<never>()
+})
+
+it("takes an account id of 26 characters, not 25 and not 27", () => {
+  const names = [25, 26, 27].map((length) => `source.${"7".repeat(length)}.token`)
+
+  expect(names.map((name) => SOURCE_SECRET_NAME_PATTERN.test(name))).toEqual([false, true, false])
+  expect(names.map((name) => parseSourceSecretName(name)?.accountId.length)).toEqual([undefined, 26, undefined])
+})
+
+it.each([
+  ["in lower case", ID.toLowerCase()],
+  // The four letters Crockford's base 32 leaves out.
+  ["written with an I", `${ID.slice(0, 25)}I`],
+  ["written with an L", `${ID.slice(0, 25)}L`],
+  ["written with an O", `${ID.slice(0, 25)}O`],
+  ["written with a U", `${ID.slice(0, 25)}U`],
+  ["26 characters with a dot inside", `${ID.slice(0, 12)}.${ID.slice(13)}`],
+  ["the id of the account of kept meetings", "meetings"],
+  ["the id of the account of a loaded workspace", "fixture-small"],
+  ["empty", ""]
+])("takes no account id that is %s", (_label, accountId) => {
+  expect(SOURCE_SECRET_NAME_PATTERN.test(`source.${accountId}.token`)).toBe(false)
+  expect(parseSourceSecretName(`source.${accountId}.token`)).toBeUndefined()
+})
+
+it.each([
+  ["a slot no source has", `source.${ID}.madeUpSlot`],
+  ["no slot", `source.${ID}`],
+  ["an empty slot", `source.${ID}.`],
+  ["text after the slot", `source.${ID}.token.more`],
+  ["a line break after the name", `source.${ID}.token\n`],
+  ["a word before source", `my.source.${ID}.token`],
+  ["source in capitals", `SOURCE.${ID}.token`]
+])("is not the name of a source's secret: %s", (_label, name) => {
+  expect(SOURCE_SECRET_NAME_PATTERN.test(name)).toBe(false)
+  expect(parseSourceSecretName(name)).toBeUndefined()
+})
+
+// The pattern is a value others test names with: one that kept its place between two questions would answer every second one wrongly.
+it("answers the same for a name however often it is asked", () => {
+  const name = sourceSecretName(ID, "token")
+
+  expect([1, 2, 3].map(() => SOURCE_SECRET_NAME_PATTERN.test(name))).toEqual([true, true, true])
+  expect([1, 2, 3].map(() => parseSourceSecretName(name))).toEqual([1, 2, 3].map(() => ({ accountId: ID, slot: "token" })))
+})
+
+it("builds its slots from the list of sources, each once", () => {
+  const [, alternatives] = /\(([^()]*)\)\$$/.exec(SOURCE_SECRET_NAME_PATTERN.source) ?? []
+
+  expect(SLOTS.length).toBeGreaterThan(0)
+  expect(alternatives?.split("|")).toEqual(SLOTS)
+})
+
+it("is none of the names a key has", () => {
+  expect(SECRET_NAMES.filter((name) => SOURCE_SECRET_NAME_PATTERN.test(name))).toEqual([])
+  expect(SECRET_NAMES.map((name) => parseSourceSecretName(name))).toEqual(SECRET_NAMES.map(() => undefined))
+})
+
+// The two methods a key goes through know the names of keys alone: a source's secret is never handed over or reported as a key.
+it("leaves secrets.set and secrets.status refusing a source's secret", () => {
+  const name = sourceSecretName(ID, "token")
+  const { params } = METHODS["secrets.set"]
+  const { result } = METHODS["secrets.status"]
+
+  expect(params.safeParse({ name: "openai.apiKey", value: "k" }).success).toBe(true)
+  expect(params.safeParse({ name, value: "k" }).success).toBe(false)
+  expect(result.safeParse({ secrets: [{ name: "openai.apiKey", set: true }] }).success).toBe(true)
+  expect(result.safeParse({ secrets: [{ name, set: true }] }).success).toBe(false)
+})
+
+it("takes a slot some source has and no other", () => {
+  expect(SLOTS.map((slot) => SOURCE_SECRET_SLOT_SCHEMA.parse(slot))).toEqual(SLOTS)
+  expect(["Token", "token ", "", 7, null, undefined].filter((value) => SOURCE_SECRET_SLOT_SCHEMA.safeParse(value).success)).toEqual([])
+  expectTypeOf(SOURCE_SECRET_SLOT_SCHEMA.parse("token")).toEqualTypeOf<SourceSecretSlot>()
 })

@@ -3,7 +3,7 @@ import { createFixtureConnector } from "../../src/connectors/fixture/index"
 import { deriveUnit } from "../../src/ingest/derive"
 import { REBUILD_PAGE_SIZE, rebuildChunks } from "../../src/ingest/rebuild"
 import { syncStream } from "../../src/ingest/sync"
-import { unitKeyOf } from "../../src/ingest/units"
+import { hasUnit, unitKeyOf } from "../../src/ingest/units"
 import { searchKeyword } from "../../src/index/keyword"
 import { seededRandom } from "../../src/platform/random"
 import { readPlacement, writeChunk, type ChunkRow, type UnitRef } from "../../src/store"
@@ -18,8 +18,10 @@ import {
   deriveQueued,
   issue,
   message,
+  NEVER,
   openBench,
   OTHER_ACCOUNT,
+  person,
   rows,
   search,
   TurnHoldingClock,
@@ -33,7 +35,7 @@ const CHUNK = `id, account_id, source, unit_key, ordinal, unit_kind, title, text
 /** Loads what the small workspace holds by the bench's clock into the bench's account, and derives what that leaves stale. */
 async function load(bench: Bench): Promise<void> {
   const connector = createFixtureConnector({ files: createTestPlatform().files(SMALL_WORKSPACE) })
-  for (const stream of await connector.streams()) await syncStream(bench, { account: { id: ACCOUNT }, connector, stream })
+  for (const stream of await connector.streams()) await syncStream(bench, { account: { id: ACCOUNT }, connector, stream, signal: NEVER })
   await deriveQueued(bench)
 }
 
@@ -47,11 +49,13 @@ function chunkIds({ db }: Bench): string[] {
 
 /** The unit of every live object, as the heads alone tell them: no chunk and no queued job is asked. */
 function unitsOfTheLiveObjects({ db }: Bench): UnitRef[] {
-  const heads = db.all<{ source: string; objectId: string }>(
-    "SELECT source, object_id AS objectId FROM object_head WHERE account_id = ? AND op = 'upsert' ORDER BY source, object_id",
+  const heads = db.all<{ source: string; kind: string; objectId: string }>(
+    "SELECT source, kind, object_id AS objectId FROM object_head WHERE account_id = ? AND op = 'upsert' ORDER BY source, object_id",
     ACCOUNT
   )
-  return heads.map(({ source, objectId }) => {
+  // A person is stored and belongs to no unit.
+  const placed = heads.filter(({ kind }) => hasUnit(kind))
+  return placed.map(({ source, objectId }) => {
     const placement = readPlacement(db, { accountId: ACCOUNT, source, objectId })
     if (placement === undefined) throw new Error(`the live object ${objectId} has no placement`)
     return { accountId: ACCOUNT, source, unitKey: unitKeyOf(placement) }
@@ -74,7 +78,8 @@ const STRAY: ChunkRow = {
   url: null,
   ts: at(0),
   visibility: "public",
-  derivationId: "made-up-derivation"
+  derivationId: "made-up-derivation",
+  titleObjectId: null
 }
 
 interface ChunkWrite {
@@ -118,7 +123,7 @@ describe("the chunks of a store", () => {
     bench.db.run("DELETE FROM chunk")
     for (const unit of order(units)) deriveUnit(bench, unit)
 
-    expect(before).toHaveLength(33)
+    expect(before).toHaveLength(34)
     expect(new Set(units.map((unit) => unit.unitKey)).size).toBeGreaterThan(20)
     expect(chunks(bench)).toEqual(before)
     assertIndexInStep(bench.db)
@@ -139,7 +144,7 @@ describe("the chunks of a store", () => {
     for (const unit of unitsOfTheLiveObjects(grown)) deriveUnit(grown, unit)
 
     expect(midway).toBeGreaterThan(5)
-    expect(midway).toBeLessThan(33)
+    expect(midway).toBeLessThan(34)
     expect(chunks(grown, told)).toEqual(asItGrew)
   })
 })
@@ -159,7 +164,7 @@ describe("rebuildChunks", () => {
 
     const rebuilt = await rebuildChunks(bench, ACCOUNT)
 
-    expect(rebuilt).toEqual({ units: 28, chunks: 33, failed: 0 })
+    expect(rebuilt).toEqual({ units: 29, chunks: 34, failed: 0 })
     expect(rows(bench.db, "chunk")).toEqual(before)
     expect(writes().map((write) => write.kind)).toEqual(before.map(() => "update"))
     expect(
@@ -167,7 +172,7 @@ describe("rebuildChunks", () => {
         .map((write) => write.chunk)
         .sort()
     ).toEqual(chunkIds(bench))
-    expect(new Set(writes().map((write) => write.unit)).size).toBe(28)
+    expect(new Set(writes().map((write) => write.unit)).size).toBe(29)
     assertIndexInStep(bench.db)
   })
 
@@ -212,7 +217,7 @@ describe("rebuildChunks", () => {
     const rebuilt = await rebuildChunks(bench, ACCOUNT)
 
     expect([lost, found]).toEqual([2, [STRAY.text, STRAY.text]])
-    expect(rebuilt).toEqual({ units: 28, chunks: 33, failed: 0 })
+    expect(rebuilt).toEqual({ units: 29, chunks: 34, failed: 0 })
     expect(chunks(bench)).toEqual(before)
     expect(search(bench.db, "okapi")).toEqual([])
     assertIndexInStep(bench.db)
@@ -228,7 +233,7 @@ describe("rebuildChunks", () => {
     const kept = search(bench.db, "okapi")
     const other = await rebuildChunks(bench, OTHER_ACCOUNT)
 
-    expect(rebuilt).toMatchObject({ units: 28, chunks: 33 })
+    expect(rebuilt).toMatchObject({ units: 29, chunks: 34 })
     expect(kept).toEqual([STRAY.text])
     expect(other).toEqual({ units: 0, chunks: 0, failed: 0 })
     expect(writes().filter((write) => write.chunk === STRAY.id)).toEqual([
@@ -263,9 +268,9 @@ describe("rebuildChunks", () => {
       clock.release()
     }
 
-    expect(await rebuilding).toMatchObject({ units: 28 })
+    expect(await rebuilding).toMatchObject({ units: 29 })
     expect(before.length).toBeGreaterThan(20)
-    expect(steps.filter((step) => step.units === 1)).toHaveLength(28)
+    expect(steps.filter((step) => step.units === 1)).toHaveLength(29)
     expect(steps.filter((step) => step.units > 1)).toEqual([])
     expect(steps.filter((step) => JSON.stringify(step.hits) !== JSON.stringify(before))).toEqual([])
   })
@@ -306,6 +311,20 @@ describe("rebuildChunks", () => {
       { kind: "delete", unit: "zebra doc:document:never-written", chunk: "stray-last" }
     ])
     assertIndexInStep(bench.db)
+  })
+
+  test("passes over a person, which is no unit and no chunk: its row of the log and its head stay what they were", async () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1"), person("u-maya")])
+    await deriveQueued(bench)
+    const stored = () => (["source_event", "object_head", "chunk"] as const).map((table) => rows(bench.db, table))
+    const before = stored()
+
+    const rebuilt = await rebuildChunks(bench, ACCOUNT)
+
+    expect(rebuilt).toEqual({ units: 1, chunks: 1, failed: 0 })
+    expect(before.map((table) => table.length)).toEqual([2, 2, 1])
+    expect(stored()).toEqual(before)
   })
 
   test("a unit that cannot be derived fails alone: the rest is rebuilt, and the result and the log count it by its error's name", async () => {
@@ -350,7 +369,7 @@ describe("rebuildChunks", () => {
         level: "info",
         scope: "ingest",
         event: "index_rebuilt",
-        fields: { accountId: ACCOUNT, units: 28, chunks: 33, failed: 0, durationMs: 30 }
+        fields: { accountId: ACCOUNT, units: 29, chunks: 34, failed: 0, durationMs: 31 }
       }
     ])
     bench.logger.assertNoContent(["billing", "migration", "Okafor", "webhook", "ENG-101", "C01"])

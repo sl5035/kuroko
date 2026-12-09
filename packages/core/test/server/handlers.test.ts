@@ -1,12 +1,14 @@
 import { PROTOCOL_VERSION } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { createAnswerEngine } from "../../src/answer/engine"
+import { CONNECTORS } from "../../src/connectors/registry"
 import { createRetriever } from "../../src/index/retrieval"
 import { enqueue } from "../../src/ingest/jobs"
 import { CATALOG } from "../../src/models/catalog"
 import { createHandlers, type HandlerDependencies } from "../../src/server/handlers"
 import { leaseJob, openJob, queueUnit, recordJobFailure, writeChunk, writeSettings } from "../../src/store/index"
 import { createTestPlatform, fakeLoopDelay } from "../../src/testing/index"
+import { upToDateOn } from "../answer/support"
 import { chunkOf, embedded, openVectorBench, wordIndex } from "../index/support"
 import { at, HOUR, openBench, type Bench } from "../ingest/support"
 import { connectPeer, errorOf, greetedPeer, liveParts, modelsOver, serveRpc, STT_KEYS, successOf } from "./support"
@@ -27,6 +29,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
   const { secrets, stt, sessionService, meetingLog, relay } = liveParts({ bench, secrets: keys })
   const { models } = modelsOver(bench, [], secrets)
   const retrieve = createRetriever({ ...bench, models })
+  const { files, http, sockets } = createTestPlatform({ clock: bench.clock, logger: bench.logger })
   const dependencies: HandlerDependencies = {
     coreVersion: "9.8.7",
     pid: 4242,
@@ -41,11 +44,29 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     catalog: CATALOG,
     models,
     retrieve,
-    answers: createAnswerEngine({ ...bench, runner: models, retrieve, sink: () => {}, saidTo: (id) => sessionService.session.saidTo(id) }),
-    files: createTestPlatform().files,
+    answers: createAnswerEngine({
+      ...bench,
+      runner: models,
+      retrieve,
+      bringUpToDate: upToDateOn(bench),
+      sink: () => {},
+      saidTo: (id) => sessionService.session.saidTo(id)
+    }),
+    files,
+    connectors: CONNECTORS,
+    http,
+    sockets,
+    settings: () => ({ "sources.endpoints": {} }),
+    devMethods: true,
+    candidates: new Map(),
     startedAt: bench.clock.monotonic(),
     wake: () => {},
-    modelsMayHaveChanged: () => {},
+    configurationMayHaveChanged: () => {},
+    secretSet: () => {},
+    credentialsMayHaveChanged: () => {},
+    stopReads: () => {},
+    stopChecks: () => {},
+    resumed: () => {},
     stop: () => void stops.push("stop"),
     ...overrides
   }
@@ -264,5 +285,18 @@ describe("shutdown", () => {
     await peer.request(2, "health", {})
 
     expect(stops).toEqual([])
+  })
+})
+
+describe("system.resumed", () => {
+  test("tells that the Mac woke, once, and answers at once", async () => {
+    const wakes: string[] = []
+    const { socketPath } = await serveHandlers({ resumed: () => void wakes.push("woke") })
+    const peer = await greetedPeer(socketPath)
+
+    // Nothing here moves the clock or runs a job: an answer that waited for what the wake set going would never come.
+    expect(await peer.request(1, "system.resumed", {})).toEqual(successOf(1, {}))
+
+    expect(wakes).toEqual(["woke"])
   })
 })

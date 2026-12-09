@@ -1,40 +1,81 @@
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { ABSTAIN_REASON_SCHEMA, ANSWER_ERROR_SCHEMA, ANSWER_OUTCOMES, LEG_STATUS_SCHEMA } from "@kuroko/protocol"
+import {
+  ABSTAIN_REASON_SCHEMA,
+  ANSWER_ERROR_SCHEMA,
+  ANSWER_LINE_REASONS,
+  ANSWER_LINE_STATES,
+  ANSWER_OUTCOMES,
+  LEG_STATUS_SCHEMA
+} from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import type { AnswerLine, AnswerView } from "../src/renderer/lib/answerState"
 import {
   askerInWords,
+  checkInWords,
+  checkReasonInWords,
   endInWords,
   goneInWords,
   needsKey,
+  notConfirmedInWords,
   screenOnlyInWords,
   searchInWords,
   sourceOrigin,
   sourceTitle,
-  standingInWords,
-  unconfirmedInWords
+  standingInWords
 } from "../src/renderer/lib/answerText"
 import { screenQuestion } from "../src/shared/answers"
+import { interfaceSource } from "./shellSource"
 
 type Reason = NonNullable<AnswerView["reason"]>
 type AnswerError = NonNullable<AnswerView["error"]>
 type LegStatus = NonNullable<AnswerView["legs"]>["vector"]
+type LineState = AnswerLine["state"]
+type LineReason = NonNullable<AnswerLine["reason"]>
 
 const REASONS = ABSTAIN_REASON_SCHEMA.options
 const ERRORS = ANSWER_ERROR_SCHEMA.options
 const LEG_STATUSES = LEG_STATUS_SCHEMA.options
-const STATES = ["retrieving", "generating", ...ANSWER_OUTCOMES] as const
+const STATES = ["retrieving", "generating", "checking", ...ANSWER_OUTCOMES] as const
 
-const CITING: AnswerLine = { kind: "headline", text: "ENG-101 is In Review", citations: [1], screenOnly: false, confirmed: false }
-const OF_THE_SCREEN: AnswerLine = { kind: "bullet", text: "The dialog asks for a token", citations: [], screenOnly: true, confirmed: false }
+const CITING: AnswerLine = {
+  n: 1,
+  kind: "headline",
+  text: "ENG-101 is In Review",
+  citations: [1],
+  screenOnly: false,
+  state: "checking",
+  reason: null,
+  confirmed: false
+}
+const OF_THE_SCREEN: AnswerLine = {
+  n: 2,
+  kind: "bullet",
+  text: "The dialog asks for a token",
+  citations: [],
+  screenOnly: true,
+  state: "not_confirmed",
+  reason: "unavailable",
+  confirmed: false
+}
+const WITHDRAWN: AnswerLine = {
+  n: 3,
+  kind: "bullet",
+  text: "",
+  citations: [],
+  screenOnly: false,
+  state: "withdrawn",
+  reason: "contradicted",
+  confirmed: false
+}
 
 // Written out for each value the protocol's types allow: a value the protocol gains leaves a table short, which the
 // compiler refuses, and the lists it exports are held to the same tables below.
 const STANDING: Record<AnswerView["state"], string> = {
   retrieving: "Searching…",
   generating: "Writing…",
+  checking: "Checking…",
   cited: "Cited",
   partial: "Partial",
   conflicting: "Sources disagree",
@@ -56,6 +97,37 @@ const WHAT_FAILED: Record<AnswerError, string> = {
   internal: "Kuroko's core failed while it worked the answer out. Ask again: if it fails again, its log says more.",
   interrupted: "Kuroko's core stopped before the answer had ended. Ask again."
 }
+const CHECKS: Record<LineState, string> = {
+  checking: "Checking",
+  confirmed: "Confirmed",
+  not_confirmed: "Not confirmed",
+  withdrawn: "Withdrawn"
+}
+/** What the chip of a line Kuroko wrote from a tracker's record says in place of its state's word. */
+const RECORD = "From the record"
+const BEING_CHECKED = "A second model is being asked whether this line's sources say it."
+/** Why a line that stands is in its state. */
+const WHY: Record<LineReason, string> = {
+  supported: "A second model found that this line's sources say it. That is its opinion, and no proof.",
+  not_stated: "A second model did not find that this line's sources say it.",
+  contradicted: "A second model found that a source of this line says otherwise.",
+  superseded: "A second model found that something later in this line's sources replaced what it says.",
+  unordered: "A second model said that something later replaced what this line says, and the dates of its sources do not bear that out.",
+  bad_pointer: "A second model's answer on this line does not fit what it pointed at in the sources, so it does not count.",
+  pointer_mismatch: "What a second model pointed at does not hold every name and number of this line, so its answer does not count.",
+  unavailable: "No check of this line was made, or the check failed or came too late.",
+  other_withdrawn: "The line that was here was taken back with another line of this answer, which a second model's check found against.",
+  record: "Kuroko wrote this line from the record its source keeps: no model wrote it, and none was asked to check it."
+}
+/** Why a line went, where that is said in other words than of a line that stands. */
+const WHY_WITHDRAWN: Partial<Record<LineReason, string>> = {
+  contradicted: "A second model found that a source of the line that was here says otherwise, so the line was taken back.",
+  superseded: "A second model found that something later replaced what the line that was here said, so the line was taken back."
+}
+const NOT_CONFIRMED =
+  "Not confirmed: the check did not find that a line's sources say it, or could not be made. Read each such line with its source."
+const FOUND_AGAINST =
+  "Not confirmed: the check found that a source of a line says otherwise, or that something later replaced what it says. Read each such line with its source."
 const BY_KEYWORD_ALONE: Record<LegStatus, string | null> = {
   ok: null,
   partial: null,
@@ -126,6 +198,17 @@ describe("how an answer ended, beyond the words for it", () => {
     )
   })
 
+  // A line that was withdrawn keeps its place and says nothing, so it is no line the answer rests on.
+  it("says of a partial answer what the lines that stand rest on, whatever a withdrawn line rested on", () => {
+    expect(endInWords(ended({ state: "partial", lines: [WITHDRAWN, OF_THE_SCREEN] }))).toBe(
+      "It rests on your screen alone: no source was checked against it."
+    )
+    expect(endInWords(ended({ state: "partial", lines: [WITHDRAWN, CITING, OF_THE_SCREEN] }))).toBe(
+      "Only part of the reply passed its checks."
+    )
+    expect(endInWords(ended({ state: "partial", lines: [WITHDRAWN] }))).toBe("Only part of the reply passed its checks.")
+  })
+
   it("says in the place of an answer the core has no more that it went with the meeting it was asked in", () => {
     expect(goneInWords()).toBe("An answer that was here is no longer kept: the meeting it was asked in has been erased.")
   })
@@ -183,12 +266,112 @@ describe("what is drawn of a source", () => {
   })
 })
 
+describe("where the check of a line stands", () => {
+  const STATES_OF_A_LINE_THAT_STANDS = ["checking", "confirmed", "not_confirmed"] as const
+
+  it("is a word or two of its own for each state the protocol has: checking, confirmed, not confirmed, withdrawn", () => {
+    expect(Object.keys(CHECKS).sort()).toEqual([...ANSWER_LINE_STATES].sort())
+    for (const state of ANSWER_LINE_STATES) expect(checkInWords({ state, reason: null })).toBe(CHECKS[state])
+    expect(new Set(Object.values(CHECKS)).size).toBe(ANSWER_LINE_STATES.length)
+  })
+
+  // No model wrote or checked such a line, so its chip says where it came from: "Confirmed" would claim a check.
+  it("is words of its own for a line Kuroko wrote from a tracker's record, and the state's word for a confirmed line of any other reason", () => {
+    expect(checkInWords({ state: "confirmed", reason: "record" })).toBe(RECORD)
+    for (const reason of ANSWER_LINE_REASONS.filter((other) => other !== "record")) {
+      expect(checkInWords({ state: "confirmed", reason })).toBe(CHECKS.confirmed)
+    }
+    for (const state of ANSWER_LINE_STATES.filter((other) => other !== "confirmed")) {
+      expect(checkInWords({ state, reason: "record" })).toBe(CHECKS[state])
+    }
+    expect(Object.values(CHECKS)).not.toContain(RECORD)
+    expect(RECORD).not.toMatch(/verif/i)
+  })
+
+  it("is why, in a sentence of its own for each reason the protocol has, whatever state a line that stands is in", () => {
+    expect(Object.keys(WHY).sort()).toEqual([...ANSWER_LINE_REASONS].sort())
+    for (const reason of ANSWER_LINE_REASONS) {
+      for (const state of STATES_OF_A_LINE_THAT_STANDS) expect(checkReasonInWords({ state, reason })).toBe(WHY[reason])
+    }
+    expect(new Set(Object.values(WHY)).size).toBe(ANSWER_LINE_REASONS.length)
+  })
+
+  it("is that a second model is being asked, for a line whose check is under way and has no reason yet", () => {
+    expect(checkReasonInWords({ state: "checking", reason: null })).toBe(BEING_CHECKED)
+    expect(Object.values(WHY)).not.toContain(BEING_CHECKED)
+  })
+
+  // A withdrawn line has no text left: the sentence stands in its place, so it speaks of the line that was there.
+  it("speaks of the line that was there and says that it was taken back, for each reason a line is withdrawn for", () => {
+    for (const reason of ANSWER_LINE_REASONS) {
+      expect(checkReasonInWords({ state: "withdrawn", reason })).toBe(WHY_WITHDRAWN[reason] ?? WHY[reason])
+    }
+    for (const reason of ["contradicted", "superseded", "other_withdrawn"] as const) {
+      const words = checkReasonInWords({ state: "withdrawn", reason })
+      expect(words).toMatch(/the line that was here/i)
+      expect(words).toMatch(/taken back/)
+      expect(words).not.toMatch(/this line/)
+    }
+  })
+
+  // Confirmed is a second model's opinion. No word for a line's check promises more, and no text of the interface does.
+  it("never promises more than an opinion: the word that would is in no text of its own, in no text the interface lists, and nowhere in a window's code", () => {
+    const promisesMore = /verif/i
+    const own = [
+      ...Object.values(CHECKS),
+      ...Object.values(WHY),
+      ...Object.values(WHY_WITHDRAWN),
+      BEING_CHECKED,
+      NOT_CONFIRMED,
+      FOUND_AGAINST
+    ]
+    const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/shared/i18n/locales/en.json")
+    const listed = JSON.parse(fs.readFileSync(file, "utf8")) as string[]
+
+    for (const words of [...own, ...listed]) expect(words).not.toMatch(promisesMore)
+    // A text written straight into a component is in no list, so the code a window runs is read as well.
+    const written = interfaceSource().filter(({ text }) => promisesMore.test(text))
+    expect(written.map(({ name }) => name)).toEqual([])
+    expect("Verified").toMatch(promisesMore)
+  })
+})
+
 describe("what is said of the lines", () => {
-  // No core checks what a line claims yet, so every line is unconfirmed: a window says so under them.
-  it("is that they are unconfirmed as long as one of them is", () => {
-    expect(unconfirmedInWords([{ confirmed: true }, { confirmed: false }])).toMatch(/^Unconfirmed: /)
-    expect(unconfirmedInWords([{ confirmed: true }])).toBeNull()
-    expect(unconfirmedInWords([])).toBeNull()
+  const settled = (state: LineState, reason: LineReason): AnswerLine => ({ ...CITING, state, reason, confirmed: state === "confirmed" })
+  const under = (state: AnswerView["state"], lines: AnswerLine[]): string | null => notConfirmedInWords({ state, lines })
+  const CONFIRMED = settled("confirmed", "supported")
+  const NOT_STATED = settled("not_confirmed", "not_stated")
+
+  it("is that a line is not confirmed as long as one that cites a source is, whatever its check came to short of finding against it", () => {
+    expect(under("cited", [CONFIRMED, NOT_STATED])).toBe(NOT_CONFIRMED)
+    for (const reason of ["not_stated", "unordered", "bad_pointer", "pointer_mismatch", "unavailable"] as const) {
+      expect(under("cited", [settled("not_confirmed", reason)])).toBe(NOT_CONFIRMED)
+    }
+    expect(under("cited", [CONFIRMED, WITHDRAWN])).toBeNull()
+    expect(under("cited", [])).toBeNull()
+  })
+
+  it("is said once the answer has ended, however it ended, and not while it runs: what is being read then moves once", () => {
+    for (const state of ["retrieving", "generating", "checking"] as const) expect(under(state, [NOT_STATED])).toBeNull()
+    for (const state of ANSWER_OUTCOMES) expect(under(state, [NOT_STATED])).toBe(NOT_CONFIRMED)
+  })
+
+  it("says the most the check found: that a source says otherwise, or that something later replaced the line, of one that still stands", () => {
+    for (const reason of ["contradicted", "superseded"] as const) {
+      expect(under("cited", [settled("not_confirmed", reason)])).toBe(FOUND_AGAINST)
+      expect(under("cited", [NOT_STATED, settled("not_confirmed", reason), CONFIRMED, NOT_STATED])).toBe(FOUND_AGAINST)
+      expect(under("checking", [settled("not_confirmed", reason)])).toBeNull()
+      // A line that went for it says so in its own row: it is not said of a line beside it that was only not stated.
+      expect(under("cited", [CONFIRMED, { ...WITHDRAWN, reason }, NOT_STATED])).toBe(NOT_CONFIRMED)
+    }
+    // Nothing is left of a line that went for it to be read with a source.
+    expect(under("not_recorded", [WITHDRAWN])).toBeNull()
+  })
+
+  it("says nothing of a line that rests on the screen alone, which has no source to be read with", () => {
+    expect(under("partial", [OF_THE_SCREEN])).toBeNull()
+    expect(under("partial", [OF_THE_SCREEN, CONFIRMED])).toBeNull()
+    expect(under("partial", [OF_THE_SCREEN, NOT_STATED])).toBe(NOT_CONFIRMED)
   })
 
   it("is of a line that rests on the screen alone that nothing was checked against it", () => {
@@ -212,7 +395,13 @@ describe("every one of those texts", () => {
       endInWords(ended({ state: "partial", lines: [OF_THE_SCREEN] })),
       endInWords(ended({ state: "cited", lines: [] })),
       screenOnlyInWords(),
-      unconfirmedInWords([{ confirmed: false }]),
+      ...Object.values(CHECKS),
+      RECORD,
+      ...Object.values(WHY),
+      ...Object.values(WHY_WITHDRAWN),
+      BEING_CHECKED,
+      NOT_CONFIRMED,
+      FOUND_AGAINST,
       askerInWords({ heard: false }),
       askerInWords({ heard: true }),
       screenQuestion()

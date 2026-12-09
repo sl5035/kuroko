@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
 import { MEETINGS_ACCOUNT } from "../../src/server/meetingLog"
 import { appendMeetingLine, insertMeeting, meetingLines, readMeeting, setMeetingStatus, type Db } from "../../src/store/index"
+import type { MemoryLogger } from "../../src/testing/index"
 import { assertIndexInStep, at, deriveQueued, search, storedEvents } from "../ingest/support"
 import { errorOf, eventOf, greetedPeer, listeningPeer, type Peer, serveLive, successOf } from "./support"
 
@@ -38,6 +39,11 @@ async function held(peer: Peer, title = "Census review"): Promise<string> {
   })
   await peer.request("held", "session.finish", {})
   return (started as { result: { meetingId: string } }).result.meetingId
+}
+
+/** What a log holds of the meetings that were deleted. */
+function deletionsIn(log: MemoryLogger): unknown[] {
+  return log.records.filter((record) => record.event === "meeting_deleted")
 }
 
 describe("meetings.list", () => {
@@ -209,6 +215,18 @@ describe("meetings.delete", () => {
     expect(await other.nextJson()).toEqual(eventOf("meetings.changed", { meetingId }))
   })
 
+  test("logs the deletion by the meeting's id and the number of answers that changed with it", async () => {
+    const { bench, peer } = await serving()
+    const gone = await held(peer)
+    await held(peer, "Budget review")
+
+    await peer.request(1, "meetings.delete", { meetingId: gone })
+
+    expect(deletionsIn(bench.logger)).toEqual([
+      { level: "info", scope: "live", event: "meeting_deleted", fields: { meetingId: gone, answers: 0 } }
+    ])
+  })
+
   test("answers not_found for an id no meeting has, changes nothing and tells nobody", async () => {
     const { socketPath, bench, peer } = await serving()
     await held(peer)
@@ -218,12 +236,13 @@ describe("meetings.delete", () => {
     expect(await peer.request(1, "meetings.delete", { meetingId: "meeting-9" })).toEqual(errorOf(1, "not_found", NO_SUCH_MEETING))
 
     expect(storedEvents(bench.db)).toEqual(before)
+    expect(deletionsIn(bench.logger)).toEqual([])
     // Had an event been sent, it would have arrived here before this answer.
     expect(await listener.request(2, "session.get", {})).toEqual(successOf(2, { state: "idle", meetingId: null }))
   })
 
   test("refuses the meeting in session with conflict, live or paused, and leaves it and its lines as they are", async () => {
-    const { db, peer } = await serving()
+    const { bench, db, peer } = await serving()
     const started = await peer.request(1, "session.start", { source: "transcript" })
     const { meetingId } = (started as { result: { meetingId: string } }).result
     await peer.request(2, "session.transcriptEvent", { kind: "final", channel: "system", text: QUESTION, startMs: 5_000, endMs: 9_400 })
@@ -236,6 +255,7 @@ describe("meetings.delete", () => {
     expect(await peer.request(3, "meetings.delete", { meetingId })).toEqual(refusal)
     expect(readMeeting(db, meetingId)).toMatchObject({ status: "paused", lines: 1 })
     expect(meetingLines(db, meetingId).map((line) => line.text)).toEqual([QUESTION])
+    expect(deletionsIn(bench.logger)).toEqual([])
   })
 
   test("erases a meeting that was interrupted, which no session will carry on in after that", async () => {
@@ -265,6 +285,7 @@ describe("meetings.delete", () => {
 
     expect(readMeeting(db, meetingId)).toMatchObject({ lines: 2 })
     expect(storedEvents(bench.db).map((event) => event.op)).toEqual(["upsert", "upsert"])
+    expect(deletionsIn(bench.logger)).toEqual([])
   })
 })
 

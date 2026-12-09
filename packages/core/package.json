@@ -11,6 +11,7 @@
     "./client": "./src/client/index.ts",
     "./clock": "./src/platform/clock.ts",
     "./events": "./src/connectors/contract.ts",
+    "./linear-stand-in": "./src/testing/linearStandIn.ts",
     "./process": "./src/bin/core.ts",
     "./testing": "./src/testing/index.ts"
   },
@@ -28,6 +29,7 @@
   "devDependencies": {
     "@types/node": "catalog:",
     "@types/ws": "catalog:",
+    "graphql": "17.1.0",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

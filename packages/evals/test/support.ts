@@ -23,11 +23,11 @@ export interface FakeHost {
   stderr(): string
 }
 
-export function fakeHost(): FakeHost {
+export function fakeHost(env: Record<string, string | undefined> = {}): FakeHost {
   const stdout: string[] = []
   const stderr: string[] = []
   return {
-    host: { stdout: { write: (text) => stdout.push(text) }, stderr: { write: (text) => stderr.push(text) } },
+    host: { stdout: { write: (text) => stdout.push(text) }, stderr: { write: (text) => stderr.push(text) }, env },
     stdout: () => stdout.join(""),
     stderr: () => stderr.join("")
   }
@@ -60,17 +60,23 @@ export function dayOf(time: string): string {
 
 /** Whether `text` holds `phrase` as whole words, in any case; like the keyword index, a word is a run of letters and digits. */
 export function holds(text: string, phrase: string): boolean {
+  return wholeWords(phrase).test(text)
+}
+
+/** What finds `phrase` in a text where `holds` finds it, so that the stretch found can be replaced. */
+export function wholeWords(phrase: string): RegExp {
   const literal = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  return new RegExp(`(?<![A-Za-z0-9])${literal}(?![A-Za-z0-9])`, "i").test(text)
+  return new RegExp(`(?<![A-Za-z0-9])${literal}(?![A-Za-z0-9])`, "i")
 }
 
 /**
- * What one version of an object can be searched by: its title, when it has one, its text, and the fields a tracker shows
- * beside them, each by its name; nothing once it is removed.
+ * What one version of an object can be searched by: its title and its text, where it has them, and the fields a tracker
+ * shows beside them, each by its name; nothing once it is removed.
  */
 export function searchableText(event: SourceEvent): string {
   if (event.op !== "upsert") return ""
   const title = "title" in event.payload ? [event.payload.title] : []
-  const fields = "fields" in event.payload ? Object.entries(event.payload.fields).map(([name, value]) => `${name}: ${value}`) : []
-  return [...title, event.payload.text, ...fields].join("\n")
+  const text = "text" in event.payload ? [event.payload.text] : []
+  const fields = "fields" in event.payload ? Object.entries(event.payload.fields ?? {}).map(([name, value]) => `${name}: ${value}`) : []
+  return [...title, ...text, ...fields].join("\n")
 }

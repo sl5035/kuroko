@@ -165,13 +165,13 @@ export function nextUncaughtException(): Promise<unknown> {
 }
 
 /**
- * Starts one of this package's TypeScript files as a process of its own, the way the command line and the core are run.
- * Its environment holds the temporary directory and nothing else, so no key or data folder of the user's can reach it.
+ * Starts one of this package's TypeScript files as a process of its own, the way the command line and the core are run. Its environment is
+ * the temporary directory and, under Electron as Node, the variable that makes it Node too: no key or data folder of the user's reaches it.
  */
 export function startProcess(file: string, args: string[]): ChildProcessWithoutNullStreams {
   const child = spawn(process.execPath, ["--import", "tsx", path.resolve(PACKAGE_ROOT, file), ...args], {
     cwd: PACKAGE_ROOT,
-    env: { TMPDIR: os.tmpdir() }
+    env: { TMPDIR: os.tmpdir(), ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: "1" }) }
   })
   onTestFinished(() => void child.kill("SIGKILL"))
   return child

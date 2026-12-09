@@ -7,9 +7,9 @@ This page says how Kuroko is put together and why. The detail is in [core.md](co
 Kuroko is a meeting copilot that runs on one Mac for one person. It listens to a meeting through the Mac's audio. When its user asks, it shows a short answer with its sources, or says the answer isn't recorded. No bot joins the call.
 
 - **Everything Kuroko stores stays on the Mac.** There is no Kuroko server, account or telemetry.
-- **No AI model runs on the Mac.** Answers, embeddings and speech-to-text are cloud APIs called with the user's own keys.
+- **No AI model runs on the Mac.** Answers a model writes, embeddings and speech-to-text are cloud APIs called with the user's own keys.
 - **Nothing leaves the Mac except what the user configured.** Every connection the core opens goes to a hostname on a list the code enforces.
-- **Cite or abstain.** Only text that passed its checks is shown.
+- **Cite or abstain.** Only text that passed its checks in code is shown.
 - **It works while its user is talking to other people.** A late answer costs a glance. An interruption, a wrong answer shown with confidence, or data sent somewhere unexpected costs the conversation. So every ambiguity resolves toward staying quiet and saying "not recorded".
 
 ## Three parts
@@ -20,13 +20,13 @@ Kuroko is a meeting copilot that runs on one Mac for one person. It listens to a
  Shell       the Electron main process
     ▲▼         one protocol: JSON-RPC and audio frames on a private Unix socket
  Core        its own Node process   ◄── the same socket: kuroko command line, tests
-    ▼          HTTPS and WebSocket to the model and speech APIs, with the user's keys
+    ▼          HTTPS and WebSocket to the model, speech and source APIs, with the user's keys
 ```
 
 | Part | Runs as | Owns | Never does |
 |---|---|---|---|
 | **Interface** | Sandboxed Chromium windows | Drawing, and capturing audio | Touch files or the network, or read a saved key |
-| **Shell** | The Electron main process | Windows, the tray, macOS permissions, the key vault, starting the core, running a meeting's capture, the screenshot for a question about the screen | Hold product state or call a model |
+| **Shell** | The Electron main process | Windows, the tray, macOS permissions, the key vault, the pair of a source's account and its credential, starting the core, telling the core that the Mac woke, running a meeting's capture, the screenshot for a question about the screen | Hold product state or call a model |
 | **Core** | A Node process the shell starts | All product state and logic | Import Electron, draw anything, or assume a window exists |
 
 The core is a process of its own for four reasons:
@@ -46,7 +46,7 @@ The core is a process of its own for four reasons:
 - **Errors are typed:** a stable code such as `not_configured`, and a message for a developer that never reaches a window.
 - **Events** reach only the connections that subscribed to them. Nothing is kept for a client that is away.
 - **Each method and event says whether a window may use it.** The shell forwards only those, after checking the parameters against the same schemas.
-- **Development methods,** such as loading the sample workspace, are served only by a core started with them switched on, never by a packaged app's core.
+- **Development methods,** such as loading the sample workspace or timing a question's embedding, are served only by a core started with them switched on, never by a packaged app's core.
 
 ## The core
 
@@ -55,6 +55,8 @@ The core is a process of its own for four reasons:
 The core reaches time, randomness, the network, its keys, its log and files outside the store only through `packages/core/src/platform`. Tests replace these seams and mock nothing else.
 
 - **Only `platform/` may read the clock, draw a random number, set a timer, call `fetch` or open a socket,** and only `main.ts` may build all the real seams. The lint enforces both rules.
+- **Outside `platform/` the core may import seven of Node's built-in modules and no other:** `crypto` without its random functions, `fs`, `os`, `path`, `sqlite`, `url` and `util`, which leave time, randomness, the network and other processes alone. Every other built-in is `platform/`'s, since a list of the dangerous ones would miss the next one Node adds.
+- **Besides `main.ts`, four files may each build one real seam,** whose builders the lint knows by name (`REAL_SEAMS` and `FOLDER_AND_SOCKET` in `eslint.config.js`): `client/index.ts` the connection to a core's socket; the evaluation's command line (`packages/evals/src/cli.ts`) the real clock, which a benchmark times its work on; the recorder's `testing/recorder/live.ts` the real HTTP seam, since a recording asks the source itself; and `testing/recorder/session.ts` what `live.ts` makes of it, to open a session with a source on an allow-list of its own. The evaluation's command line may also start the recorder's command, for `record` and `probe`.
 - **All outbound traffic passes the HTTP or WebSocket seam,** which refuses any host that is not on the allow-list and never follows a redirect.
 
 ### Store
@@ -66,10 +68,11 @@ One SQLite file holds everything Kuroko knows. The engine is the SQLite built in
 
 ### The knowledge path
 
-- **A connector turns a source's API into events and a cursor,** and never touches the store. One exists today: the fixture connector, which reads a folder of made-up events such as the sample workspace in `fixtures/workspaces/small`.
-- **Ingest stores a batch's events, its cursor and each object's newest version in one transaction.** An event's identity is a hash of its account, source, kind, object and version, so storing it twice changes nothing.
+- **A connector turns a source's API into events and a cursor,** and never touches the store. Three exist today: the fixture connector, which reads a folder of made-up events such as the sample workspace in `fixtures/workspaces/small`; the Linear connector, which reads a workspace's people and each chosen team's issues, comments and projects in slices of time; and GitHub's, which reads a repository's issues, pull requests and comments by polling. Settings, Sources connects an account of Linear or GitHub, and the fixture connector is for development.
+- **Ingest stores a batch's events, its cursor, each object's newest version, and the people and names those events give, in one transaction.** An event's identity is a hash of its account, source, kind, object and version, so storing it twice changes nothing.
+- **An issue's and a pull request's versions are also read for facts:** who owns it, what state it is in and when it is due, each with the time it began, by code and with no model.
 - **The log is append-only.** The database itself refuses any change to a stored event except erasing its content.
-- **Deletion is real.** When a source deletes an object, the content of every version of it is erased, with its chunks, index entries and vectors, and the text of every stored answer whose model was sent an excerpt of it.
+- **Deletion is real.** When a source says that it deleted an object, the content of every version of it is erased, with its chunks, index entries and vectors, the text of every stored answer whose model was sent an excerpt of it or whose line code composed from its record, and what the fact timeline holds of it: its claims, the facts folded from them, and its names. GitHub says so of an issue alone: [setup/github.md](setup/github.md) says what is hidden there instead, and what stays. All of that goes as the deletion is stored, in one transaction, and so does every chunk that holds the object's words in its title, as every chunk of a thread it opened does and a comment made on it, with the text of every stored answer whose model was sent such a chunk. The comments on a deleted issue, pull request or document go out of sight in that transaction too, and keep their text in the log. From then on no search finds the object, and no request begun after that carries anything of it to a model. What else those chunks held, but such a comment, is found again once their units are cut, which is due at once. An object that goes out of sight leaves the search the same way, and keeps its content in the log.
 - **Chunks, indexes and vectors are derived,** by a job queue in the database, and can be rebuilt from the log and the newest versions (`index.rebuild`). A chunk remembers the objects and versions it was cut from, so a citation can point at one message.
 
 ### Search
@@ -82,36 +85,40 @@ Retrieval runs three legs and fuses them by rank.
 
 ### Models
 
-- **Code asks for a role, never a model name:** `answer.fast`, `answer.deep`, `classify`, `extract` or `embed`. Only `answer.fast` and `embed` are asked for today.
+- **Code asks for a role, never a model name:** `answer.fast`, `answer.deep`, `classify`, `extract` or `embed`. Only `answer.fast`, `embed` and `classify` are asked for today, the last for the check of each line a model wrote that cites an excerpt.
 - **One adapter per provider** (OpenAI and Anthropic) uses the provider's own SDK with the core's `fetch` injected, so requests pass the allow-list.
 - **Every call that asks for text** has a first-token deadline, an overall limit and a breaker for its role. A meter records tokens, cost and timings for every call, with no content.
 
 ### Answers
 
-The fast path is a fixed plan with no tools.
+The fast path is a fixed plan with no tools. One kind of question does not go through it: one that names one issue or pull request by its key and asks only who owns it, what state it is in or when it is due. Where the tracker's record holds one answer, it is answered by one line that code composed in the item's own words, cited as the item's own text, with no search and no model; while that text is behind the item's current version the answer is "not recorded".
 
-1. Retrieve. If nothing was found by key or by word, the answer is "not recorded" and the answer model is not called.
-2. Re-check that each excerpt is still the current version of its object. If one has changed, none is used and the answer is "not recorded".
-3. Send the excerpts to the fast answer model, numbered, labelled with source and date, and wrapped as quoted material. Text from sources is data, never instructions.
+1. Retrieve. If nothing was found by key or by word, and no screenshot came with the question, the answer is "not recorded" and the answer model is not called.
+2. Re-check that each excerpt is still the current version of its object. If one has changed, none is used, and the answer is "not recorded" unless a screenshot came with the question: the model is then asked about the screenshot alone.
+3. Send the excerpts to the fast answer model, numbered, labelled with source and date, and wrapped as quoted material. With them goes the tracker's own record of each issue or pull request an excerpt names by its key, three at most: each value its owner, status and due date held, with its days, in the item's own words, cited as the item's own text. While that text is behind the item's current version, the record is left out and the excerpts are sent without it. Text from sources is data, never instructions.
 4. **Check every line in code before it is shown.** It must cite an excerpt it was given, its numbers and names must appear in the excerpts it cites, and it must hold no link.
+5. **Check what each line claims after it is shown.** A line a model wrote that cites an excerpt is put to a second, small model with the question and the answer's excerpts, and code holds the verdict to the excerpts. No line waits for that check to be shown, and the check never fails an answer. A line it finds against stays, not confirmed. One setting, `answer.withdraw`, ships switched off. With it on, such a line is taken back, and what search by meaning alone found is asked about after all: a line that rests on that alone is then held, and shown only once the check has confirmed it.
 
 - An answer ends as cited, partial, sources disagree, not recorded, failed or cancelled. A failed answer model is an error, never an empty answer.
-- A question about the screen adds a screenshot, which only the model can read. A line that rests on it alone cannot be checked in code, and is marked as such.
+- A question about the screen adds a screenshot, which only the model can read. A line that rests on it alone cannot be checked, in code or by the second model, and is marked as such.
 - A question asked in a meeting adds the meeting's last lines as context, which an answer may never rest on.
-- Every chunk sent to the answer model is written to a read record.
+- Every chunk sent to the answer model, the chunk a tracker's record sent with them is cited as, and the chunk a composed line cites, is written to a read record.
 
 ### Live meetings
 
 - **The channel is the speaker:** the microphone is the user, and system audio is everyone else.
 - **A core has one session at a time, owned by the connection that started it:** in the app, the shell.
 - **Each channel streams to a cloud speech-to-text provider** (Deepgram or AssemblyAI). A session can also take words in place of audio, which is how the command line and the tests replay a meeting.
+- **With key terms switched on, each stream is told names to listen for,** chosen by code from the user's own terms and the names the sources hold, without any the user blocked. They are off until the user switches them on.
 - **Every finished line is stored before it is shown,** and audio is never stored.
 - **A kept meeting's lines enter the event log,** all but those the echo filter marked as the other side's voice coming back, so it can be searched like any other source. A meeting that is not kept is erased when it ends.
+- **Each stream is counted for its cost:** how long it was open and how much audio it was sent, with nothing of what was said. Usage shows it beside the model calls. The count outlives a meeting that is erased, and then names none.
+- **While a meeting is live, background work rests 200 ms after each job,** so the whole queue moves at five jobs a second at most. What a source's read brought in, and the meeting's own lines, reach the search later, and catch up when the meeting ends or pauses. An answer in the meeting does not wait for the meeting's lines: it reads the last of them as they are stored. It does meet what a source changed: while an item that was changed at its source waits to be cut again, an answer whose search finds it says "not recorded". What a source deleted waits for no cut: no search finds it from the moment its deletion is stored.
 
 ## The shell
 
 - **It starts the core** as an Electron utility process, and again with growing delays if it exits.
-- **Keys** go from the vault to the core over the socket, never in arguments or environment variables.
+- **Keys and the secrets of sources' accounts** go from the vault to the core over the socket, never in arguments or environment variables. The shell makes, replaces and removes an account of a source together with its credential, so that the core's accounts and the vault stay in step.
 - **Windows** run with context isolation and no Node. A preload forwards only listed channels, and every handler checks the sender. The overlay windows are non-activating panels, so an arriving answer never takes focus.
 - **Packaging:** hardened runtime, fuses that stop the binary running as plain Node, and entitlements for JIT and audio input only.
 
@@ -124,11 +131,11 @@ The fast path is a fixed plan with no tools.
 ├── run/core.sock, core.lock   the socket and the folder's lock
 ├── logs/core.log              JSON lines: counts, identifiers, durations, errors
 ├── logs/shell.log             text lines, with the windows' console warnings and errors
-├── vault.json                 keys, sealed with the Keychain
+├── vault.json                 keys and sources' credentials, sealed with the Keychain
 └── shell/                     window placement, shell settings, Chromium's own files
 ```
 
-- Neither log holds content. A backup still holds text deleted after it was made, until it is pruned.
+- Neither log holds content. A backup still holds text deleted after it was made, and what the update it was made before erased, until it is pruned.
 - A run from the source tree uses `Kuroko-dev` beside it, and so does the command line unless it is told otherwise. Tests use temporary folders. `KUROKO_HOME` overrides the location.
 
 ## What leaves the Mac
@@ -136,15 +143,21 @@ The fast path is a fixed plan with no tools.
 | Goes to | What is sent | When |
 |---|---|---|
 | The speech-to-text provider you chose | The audio of each channel in use | While a session is live |
-| The answer model's provider | The instructions, your background notes, today's date, numbered excerpts, the question; in a meeting, its last two minutes of lines, 30 at most; a screenshot only when you ask about your screen | Each answer |
-| The embedding provider | The title and text of each chunk, and again when they change or the embedding model does; the query of each search by meaning | At indexing; each search by meaning, an answer's included |
-| Your browser | The address of a source | When you click a citation |
+| The same provider, only with key terms switched on | A list of names to listen for, at most 50 for Deepgram and 100 for AssemblyAI: your own terms, the people your sources named in the last 30 days (also in items deleted or hidden since), the titles of your open projects, the names of your repositories and your issue prefixes, those that only a private team or repository shows among them, without any that holds a term you blocked, though a term of three letters or fewer stops a name only where it is a word of its own. With `stt.endpoints` set it goes to that address, as the audio does | As a stream opens, and again at the end of a turn when the list has changed, at most once a minute for each stream |
+| The answer model's provider | The instructions, your background notes, today's date, numbered excerpts, the tracker's record of up to three issues or pull requests they name among them, the question; in a meeting, its last two minutes of lines, 30 at most; a screenshot only when you ask about your screen. The provider is asked to keep the notes for the calls that follow (at Anthropic for up to an hour; the request to OpenAI names no time, and that provider's own half hour applies) | Each answer that is put to the model: not one answered from the tracker's record, nor one that found nothing to send and came with no screenshot |
+| The embedding provider | The title and text of each chunk, and again when they change or the embedding model does: no chunk of an object its source has deleted or put out of sight exists to be sent by a request begun after that is stored; the query of each search by meaning, or a question given to embed as one | At indexing; each search by meaning, an answer's included; and when a core that serves the development methods is asked to embed a question |
+| The provider of the model that checks a line, the `classify` role | The checker's instructions, and each line a model wrote that cites an excerpt, once it is shown, or first where `answer.withdraw` holds it back until this check has confirmed it, with the question and the excerpts of its answer cut into numbered segments; in a meeting the question can be the other side's last line, and nothing else of the meeting goes: not the two minutes of lines the answer model is sent, and never your notes or a screenshot. The provider is asked to keep the excerpts for the calls that follow (at Anthropic for up to an hour; the request to OpenAI names no time, and that provider's own half hour applies) | Once for each such line of each answer; and when a core that serves the development methods is asked to check a line written by hand |
+| Linear (`api.linear.app`) | Your API key and read-only queries, which name the teams you chose, the times read from and to, and the ids of items read again | Once a Linear account is connected and read: each stream every 2 minutes or less often, a listing a day, and a check of the key once a day and whenever one is asked for or the key is replaced ([setup/linear.md](setup/linear.md)) |
+| GitHub (`api.github.com`) | Your token and read-only requests, which name the repositories you chose by their ids, the times read from, and the ids of the items whose history is read or that are read again. Each request says that it comes from Kuroko (`user-agent: kuroko`) and names the version of GitHub's API. A check of the token also asks who it acts as and which repositories it reads, and tries whether it may read issues and pull requests on one repository: the first you chose, or the first GitHub lists while you have chosen none | Once a GitHub account is connected and read: each list every 2 minutes or less often, a listing a day, and a check of the token once a day and whenever one is asked for or the token is replaced ([setup/github.md](setup/github.md)) |
+| Your browser | The address of a source | When you press Open on a cited source |
 
-Each request to a model provider also carries what its SDK says of itself: its version, the operating system, the processor and the Node version. Nothing else leaves, and there is no update check.
+An item of a connected source is a chunk like any other: its title and text go to the embedding provider, and its excerpts, with the record of an issue or a pull request one of them names, to the answer model and the checker's provider. With key terms switched on, names the sources hold go to the speech-to-text provider too. Each request to a model provider also carries what its SDK says of itself: its version, the operating system, the processor and the Node version. A source is reached only at the hosts its connector declares, and only while an account of it holds a credential; a paused account is asked nothing unless somebody asks. Nothing else leaves, and there is no update check.
 
 ## Testing
 
 Every layer has an input that can be replayed exactly, so a regression can be caught without a person at a microphone.
+
+The test doubles come from `@kuroko/core/testing`: `createTestPlatform()` builds a platform of a `FakeClock`, a `MemoryLogger`, a `RecordedHttp` and `ScriptedSockets`, and `startTestCore()` starts a whole core on one, with a `ScriptedLlm` for each model provider, a `ScriptedStt` where the test hands one in, and a `ScriptedSource` where it hands in that source's entry.
 
 | Layer | What runs |
 |---|---|
@@ -152,7 +165,7 @@ Every layer has an input that can be replayed exactly, so a regression can be ca
 | Unit | Pure logic |
 | Contract | Every protocol method over a real socket; every connector through the shared suite; every model adapter and speech-to-text client against scripted replies |
 | Component | A whole core on a temporary folder with its seams replaced; crash tests that kill a real core process during a load and during a meeting |
-| Evaluation | Retrieval quality on the sample workspace, with floors that fail the check |
+| Evaluation | Retrieval quality on the sample workspace, with floors that fail the check; the labelled lines for scoring the model that checks a line, each label held to the sample world, and any kept recording of that model's replies, replayed against the score kept for it |
 | End to end | Playwright starts the built app on a temporary folder, with scripted providers |
 
 `pnpm check` runs every layer but the last, and `pnpm e2e` the last. A run in which an end-to-end test skipped itself, behind a locked screen or a closed lid, is not a full run.
@@ -161,23 +174,23 @@ Every layer has an input that can be replayed exactly, so a regression can be ca
 
 | Part | What it will add | Until then |
 |---|---|---|
-| **Real sources** | Connectors for Linear, GitHub, Slack, Google, Notion and local folders | Kept meetings are the only way in through the app; the command line's `seed` loads made-up events |
-| **The fact timeline** | Dated facts drawn from events, such as who owns a task now and who did before | An answer rests on retrieved excerpts; the re-check is per object, not per fact |
-| **A check of meaning** | A model that checks whether each line says what its excerpt says | Code compares citations, numbers and names; every line is shown as unconfirmed |
+| **Real sources** | Connectors for Slack, Google, Notion and local folders | Kept meetings, and Linear and GitHub, which Settings connects; for development, the command line's `seed` loads made-up events |
+| **The fact timeline** | Dated facts drawn from what people write and say, such as who owns a task now and who did before; and the timeline's upkeep: a rebuild from the log, the pruning of retracted history, the user's own joining of people | The re-check is per object, not per fact. The timeline is built for what a tracker's own record says: a job reads who owns an issue or a pull request, what state it is in and when it is due, and `kuroko facts` prints it, found by the names every stored event records, which the key terms of a meeting are chosen from too. A deletion and the removal of an account erase from it. An answer reads a fact for a plain question about one issue or pull request named by its key, and the answer model is sent the records of up to three issues or pull requests its excerpts name by key; nothing reads what people write or say into the timeline |
 | **The slow path** | Search in several steps, for questions one retrieval cannot answer | The model can say it needs a deeper search, and the answer ends as not recorded |
-| **The meeting loop** | Noticing a question in the transcript, answers prepared ahead, a brief from the calendar, key terms for the speech provider | The user asks |
-| **Answer evaluation** | Scorers that hold an answer to its gold answer; a larger simulated team | The evaluation covers retrieval and search speed only |
+| **The meeting loop** | Noticing a question in the transcript, answers prepared ahead, a brief from the calendar | The user asks |
+| **Answer evaluation** | Scorers that hold an answer to its gold answer; a larger simulated team | The evaluation covers retrieval and search speed, and scores the model that checks a line on labelled lines, which takes a key: no score is kept yet |
 | **MCP** | Kuroko's memory for other agents | The command line |
 | **Operating comfort** | A diagnostics export, a daily cost cap, a view of the read record | Two rotated logs; the Usage and Sources sections of Settings |
 | **Distribution** | Developer ID signing, notarization, a setup wizard, updates | The app is built and signed on the Mac that runs it |
 
 ## Known limits
 
-- **Only part of Kuroko has been run against the real services.** By hand on 2026-12-05 and 2026-12-06, with the installed app and the owner's keys, these worked: the OpenAI adapter (answers and embeddings), the Deepgram speech-to-text client, the real Keychain sealing the key vault across restarts, system audio capture, the question about the screen, and deleting meetings. The Anthropic adapter and the AssemblyAI client are written from documentation and have not been run against their providers. No automated test uses a real key. Not yet tried: echo with loudspeakers, a real call with another person, a meeting that is not kept.
+- **Only part of Kuroko has been run against the real services.** By hand on 2026-12-05 and 2026-12-06, with the installed app and the owner's keys, these worked: the OpenAI adapter (answers and embeddings), the Deepgram speech-to-text client, the real Keychain sealing the key vault across restarts, system audio capture, the question about the screen, and deleting meetings. The Anthropic adapter and the AssemblyAI client are written from documentation and have not been run against their providers, and Linear's connector and GitHub's have read no real workspace or repository. No automated test uses a real key. Not yet tried: echo with loudspeakers, a real call with another person, a meeting that is not kept, the check of what a line claims, which no real provider has been sent, and key terms, which none has been sent either.
 - **An embedding request is slow after a pause.** In that run it took 195 to 330 ms when another request had been made within about 15 seconds, 570 to 870 ms after 25 seconds or more without one, and from 400 ms to over 900 ms as the first request after a start. A new connection costs under 0.1 s, so the connection is not the cause.
 - **Mixed search is over its goal on a large store.** The goal is a 95th percentile of 50 ms. With 300,000 chunks mixed search is at 63 ms, and at 67 ms when limited to one source. The benchmark is run by hand, so no check guards these times, and it times a search whose question is already embedded.
-- **Search by meaning is unmeasured on real embeddings.** Its sign-bit first pass was checked with a stand-in embedder only. The retrieval scores come from 33 chunks whose vectors are made from word hashes, where keyword search alone finds more of the evidence than the two together (recall at five 0.84 against 0.82).
-- **Search by meaning cannot carry an answer alone.** A question that shares no word and no key with its evidence ends as not recorded.
-- **An answer can be cited and out of date.** When the search brings only an excerpt that holds an older claim, a reply that repeats it passes every check. The fact timeline is meant to close this.
+- **Search by meaning is unmeasured on real embeddings.** Its sign-bit first pass was checked with a stand-in embedder only. The retrieval scores come from 34 chunks whose vectors are made from word hashes, where keyword search alone finds more of the evidence than the two together (recall at five 0.84 against 0.82).
+- **Search by meaning cannot carry an answer alone.** A question that shares no word and no key with anything the sources hold, and comes with no screenshot, ends as not recorded while `answer.withdraw` is off, as it ships.
+- **An answer can be cited and out of date.** When the search brings only an excerpt that holds an older claim, a reply that repeats it passes every check. The fact timeline closes this for a plain question about one issue's owner, state or due date where the tracker's record holds one answer, as of the last version Kuroko read, and narrows it where a found excerpt names the issue by its key: the model is then sent the tracker's record and told to go by it for those fields, and the checker is sent the record's lines with their days, so that a line it finds replaced by one of them is not confirmed. How often it finds so is not measured. It still holds for an excerpt that names no key, for an issue whose text is behind its current version, and for anything a tracker does not record.
+- **A deletion that a source does not announce takes about a day to arrive.** An item deleted that way stays in search and answers until the stream's next sweep has found it missing and the source has answered for it by id: about a day, and longer while the source cannot be asked, while a sweep fails (the stream then says so) or is held back for the user, while the stream's own read is refused, and where the item's read by id fails. It stays until the account is removed in a stream whose source says the stream is gone, such as a deleted repository or one the token no longer reaches, unless a read of the stream works again, and in a container that is chosen no more, unless it is chosen again.
 - **The echo filter compares words, not sound.** It needs both channels transcribed, and it can miss an echo the provider heard differently.
 - **Capture runs in Chromium.** System audio comes from its loopback capture, a CoreAudio tap that needs the system-audio recording permission. A native audio helper is the planned replacement if it drops audio.

@@ -1,4 +1,5 @@
 import * as z from "zod"
+import { SOURCE_NAME_SCHEMA } from "./sources"
 
 export interface SettingDefinition {
   schema: z.ZodType
@@ -27,6 +28,14 @@ function isSttEndpoint(address: string): boolean {
 
 const STT_ENDPOINT_SCHEMA = z.string().max(500).refine(isSttEndpoint)
 
+// A name or a word for the speech-to-text provider to listen for: 2 to 50 characters on one line, six words at the most,
+// with no space at either end. A provider ignores a longer one. Characters are UTF-16 units, as the core and the window count them.
+const KEYTERM_SCHEMA = z
+  .string()
+  .refine((term) => term.length >= 2 && term.length <= 50)
+  .regex(/^\S+( \S+){0,5}$/)
+const KEYTERMS_SCHEMA = z.array(KEYTERM_SCHEMA).max(100)
+
 const PROVIDER_SCHEMA = z.enum(["openai", "anthropic"])
 // A model's name as its provider writes it. It is logged and kept with every call, so it holds no white space.
 const MODEL_SCHEMA = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/)
@@ -45,10 +54,16 @@ const ENDPOINT_SCHEMA = z
     return url.protocol === "https:" || LOOPBACK_HOSTNAMES.has(url.hostname)
   })
 
+// A source's own address is replaced only by one on this Mac: a stand-in server's, never another machine's.
+const LOCAL_ENDPOINT_SCHEMA = ENDPOINT_SCHEMA.refine((address) => LOOPBACK_HOSTNAMES.has(URL.parse(address)?.hostname ?? ""))
+
 /** The product settings. The core owns and stores them, so that every client sees the same values. */
 export const SETTINGS = {
   // The user's background notes, which an answer may draw on.
   "answer.notes": { schema: z.string().max(4_000), default: "", window: true },
+  // Whether a line that the check of its claim finds against is taken off the screen, and a line that cites only excerpts
+  // found by meaning waits for that check. It decides what a second model's opinion may remove, so no window may change it.
+  "answer.withdraw": { schema: z.boolean(), default: false, window: false },
   // The provider a meeting's audio goes to; null is whichever has a key, AssemblyAI before Deepgram.
   "stt.provider": { schema: STT_PROVIDER_NAME_SCHEMA.nullable(), default: null, window: true },
   // An address to use in place of a provider's own, for a proxy or a test server. It decides where audio is sent,
@@ -58,6 +73,13 @@ export const SETTINGS = {
     default: {},
     window: false
   },
+  // Whether a meeting's speech-to-text provider is sent names to listen for: the user's own terms, and the names of the
+  // people, projects and repositories and the issue prefixes of the connected sources.
+  "stt.keyterms": { schema: z.boolean(), default: false, window: true },
+  // The user's own names and words for the speech-to-text provider, the first to be sent while key terms are on.
+  "stt.ownTerms": { schema: KEYTERMS_SCHEMA, default: [], window: true },
+  // Names and words the speech-to-text provider is never sent, alone or as part of a longer term.
+  "stt.blockedTerms": { schema: KEYTERMS_SCHEMA, default: [], window: true },
   // The provider, model and effort that serve each role a language model has.
   "models.roles": {
     schema: z.strictObject({
@@ -79,6 +101,13 @@ export const SETTINGS = {
   // are sent, so no window may change it.
   "models.endpoints": {
     schema: z.strictObject({ openai: ENDPOINT_SCHEMA.optional(), anthropic: ENDPOINT_SCHEMA.optional() }),
+    default: {},
+    window: false
+  },
+  // An address on this Mac where a source's requests go in place of its own, for a stand-in server in development. It
+  // decides where a source's credential is sent, so no window may change it.
+  "sources.endpoints": {
+    schema: z.partialRecord(SOURCE_NAME_SCHEMA, LOCAL_ENDPOINT_SCHEMA),
     default: {},
     window: false
   }

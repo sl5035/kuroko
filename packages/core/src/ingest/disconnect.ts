@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { removeTimelineStep } from "../ledger/removal"
 import type { Clock } from "../platform/clock"
 import type { Random } from "../platform/random"
 import {
@@ -11,7 +12,8 @@ import {
   type RowLimit
 } from "../store/accounts"
 import type { Db } from "../store/database"
-import { deleteJobs } from "../store/jobs"
+import { deleteFailedJobsOf, deleteJobs } from "../store/jobs"
+import { isoTime } from "./encoding"
 import { enqueue, type JobHandlers, type JobRequest } from "./jobs"
 import { truncateLogSoon } from "./truncate"
 
@@ -28,7 +30,10 @@ export const REMOVAL_STEPS: readonly ({ table: AccountTable } & RowLimit)[] = [
   { table: "object_head", rows: 500 },
   { table: "source_event", rows: 100, bytes: 1_000_000 },
   { table: "sync_failure", rows: 500 },
-  { table: "sync_stream", rows: 500 }
+  { table: "sync_stream", rows: 500 },
+  { table: "sync_limit", rows: 500 },
+  { table: "sweep_item", rows: 500 },
+  { table: "sweep", rows: 500 }
 ]
 
 const REQUEST_SCHEMA = z.strictObject({ accountId: z.string() })
@@ -39,6 +44,8 @@ export interface RemovalSeams {
   random: Random
   /** Told the ids of the answers that lost what they said to a step of a removal, once the step is stored; never of none. */
   onAnswersErased?(answerIds: string[]): void
+  /** Told the ids of the subjects whose facts a step of a removal changed, once the step is stored; never of none. */
+  onFactsChanged?(subjectIds: string[]): void
 }
 
 /**
@@ -65,10 +72,12 @@ export function disconnectHandlers(seams: RemovalSeams): JobHandlers {
   return {
     [DISCONNECT_JOB]: (payload) => {
       const { accountId } = REQUEST_SCHEMA.parse(payload)
-      const { gone, erasedAnswers } = removeStep(seams, accountId)
-      // Asked for again while rows are left: the queue gives the other jobs, and the event loop, their turn before the next step.
+      const { gone, erasedAnswers, changedSubjects } = removeStep(seams, accountId)
+      // Asked for again while rows are left: the event loop gets its turn before the next step. In a core these steps, a due
+      // check and the log's emptying are taken before every other kind of job, so no read and no cut runs until the account is gone.
       if (!gone) enqueue(seams, requestFor(accountId))
       if (erasedAnswers.length > 0) seams.onAnswersErased?.(erasedAnswers)
+      if (changedSubjects.length > 0) seams.onFactsChanged?.(changedSubjects)
     }
   }
 }
@@ -78,15 +87,21 @@ function requestFor(accountId: string): JobRequest {
 }
 
 /**
- * Takes away the next rows of an account, or the account itself once it holds none. Says whether the account is gone, and
- * which answers lost what they said with those rows.
+ * Takes away the next rows of an account, or the account itself once it holds none. Says whether the account is gone, which
+ * answers lost what they said with those rows, and which subjects' facts changed with them.
  */
-function removeStep(seams: RemovalSeams, accountId: string): { gone: boolean; erasedAnswers: string[] } {
-  const { db } = seams
+function removeStep(seams: RemovalSeams, accountId: string): { gone: boolean; erasedAnswers: string[]; changedSubjects: string[] } {
+  const { db, clock } = seams
   const erasedAnswers: string[] = []
+  const changedSubjects: string[] = []
   const gone = db.transaction(() => {
     // The mark is what lets the log give up its rows. A request that was queued without it sets it here.
     setAccountStatus(db, accountId, "disconnected")
+    // Before the account's own row can go: that row would take the entities and claims with it, through which the
+    // names, the people and the facts of other subjects are found.
+    const timeline = removeTimelineStep(db, accountId, isoTime(clock.now()))
+    changedSubjects.push(...timeline.subjectIds)
+    if (timeline.taken) return false
     for (const { table, ...limit } of REMOVAL_STEPS) {
       if (deleteAccountRows(db, accountId, table, limit, (answerId) => erasedAnswers.push(answerId)) > 0) return false
     }
@@ -94,7 +109,9 @@ function removeStep(seams: RemovalSeams, accountId: string): { gone: boolean; er
     if (deleteAccount(db, accountId)) truncateLogSoon(seams)
     // The request goes with the account: one left behind could remove an account made later under the same id.
     deleteJobs(db, DISCONNECT_JOB, accountId)
+    // So does what the queue gave up of the account, a cut or a reading: such a request names it and one of its objects for good.
+    deleteFailedJobsOf(db, accountId)
     return true
   })
-  return { gone, erasedAnswers }
+  return { gone, erasedAnswers, changedSubjects }
 }

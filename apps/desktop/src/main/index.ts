@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, safeStorage, session as electronSession, shell, webContents } from "electron"
+import { app, BrowserWindow, dialog, powerMonitor, safeStorage, session as electronSession, shell, webContents } from "electron"
 import path from "node:path"
 import { RunAnswers } from "./answers/runAnswers"
 import { screenQuestions, ScreenReplies } from "./answers/screen"
@@ -14,6 +14,7 @@ import { installPermissionHandlers } from "./permissions"
 import { Logger } from "./services/logger"
 import { captureScreen } from "./services/capture"
 import { SettingsStore } from "./services/settings"
+import { sourceAccounts } from "./sources/accounts"
 import { t } from "../shared/i18n"
 import { handOverKeys } from "./vault/handOver"
 import { keychainBox } from "./vault/secretBox"
@@ -23,6 +24,7 @@ import { finishBeforeQuit } from "./quit"
 import { coreSupervisor } from "./supervisor"
 import { setTimer } from "./timer"
 import { createTray } from "./tray"
+import { tellCoreOfWakes } from "./wake"
 import { appPage, capturePage } from "./windows/page"
 import { PlacementStore } from "./windows/placement"
 import { WindowManager } from "./windows/WindowManager"
@@ -95,9 +97,10 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     kill: (pid, signal) => void process.kill(pid, signal),
     logger
   })
-  // Before the meeting's controller, which hears of a ready core after this does: a core that is started again in a
-  // meeting has been sent its keys by the time it is asked to carry the meeting on.
-  handOverKeys({ vault, core, logger })
+  // The meeting's controller waits on this: a core is asked for a session only once its connection was sent the keys.
+  const keys = handOverKeys({ vault, core, logger })
+  // An account of a source and its credential are the shell's to make, replace and remove together.
+  const sources = sourceAccounts({ vault, core, setTimer, logger })
   const capture = new CaptureManager({
     makeWindow: () => captureWindow(windows.createCapture()),
     makeChannel: captureChannel,
@@ -111,7 +114,8 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     capture,
     captureOptions: () => ({ source: settings.get().audioSource, deviceId: settings.get().audioDeviceId }),
     setTimer,
-    logger
+    logger,
+    keys
   })
   // The shell asks no model and holds no answer: of the answers of this run it keeps the ids, and where their sources are.
   const answers = new RunAnswers()
@@ -142,6 +146,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   const onReady = (): void => {
     app.dock?.hide()
     core.start()
+    tellCoreOfWakes({ power: powerMonitor, core, logger })
     installPermissionHandlers({
       session: electronSession.defaultSession,
       windows,
@@ -163,7 +168,8 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       screenReplies,
       openSource,
       capture,
-      vault
+      vault,
+      sources
     })
     instrument({ logger, settings, windows })
     applySettings()

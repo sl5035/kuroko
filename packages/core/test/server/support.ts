@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import {
+  type Client,
   type ErrorCode,
   type EventName,
   JSON_RPC_ERROR_NUMBERS,
@@ -26,6 +27,7 @@ import { createAllowList } from "../../src/platform/http"
 import { seededRandom } from "../../src/platform/random"
 import { memorySecrets, type Secrets } from "../../src/platform/secrets"
 import { connectUnixSocket, listenUnixSocket } from "../../src/platform/unixSocket"
+import { createKeytermSource } from "../../src/server/keyterms"
 import { createMeetingLog } from "../../src/server/meetingLog"
 import { meetingsHandlers } from "../../src/server/meetings"
 import { createRpcServer, type RpcServer, type RpcServerOptions, type ServiceHandlers } from "../../src/server/rpc"
@@ -91,7 +93,7 @@ export const STORED_ANSWER: MethodResult<"answer.get"> = {
   error: null,
   lines: [],
   citations: [],
-  timings: { retrievalMs: 1, firstTextMs: null, firstLineMs: null, totalMs: 2 },
+  timings: { retrievalMs: 1, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 2 },
   verdict: null
 }
 
@@ -137,6 +139,7 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   hello: () => ({ protocolVersion: PROTOCOL_VERSION, coreVersion: HEALTH.coreVersion, capabilities: [], pid: 4242 }),
   health: () => HEALTH,
   shutdown: () => ({}),
+  "system.resumed": () => ({}),
   "secrets.set": () => ({}),
   "secrets.status": () => ({ secrets: [] }),
   "settings.get": () => ({ settings: SETTINGS_AS_NEW }),
@@ -145,11 +148,23 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "search.query": () => ({ hits: [], legs: KEYWORD_LEGS }),
   "search.open": () => OPENED,
   "sources.list": () => ({ accounts: [] }),
+  "sources.connect": () => ({ accountId: "account-stand-in" }),
+  "sources.setSecret": () => ({}),
+  "sources.check": () => ({}),
+  "sources.configure": () => ({}),
+  "sources.pause": () => ({}),
+  "sources.resume": () => ({}),
+  "sources.syncNow": () => ({}),
+  "sources.sweepNow": () => ({}),
+  "sources.confirmSweep": () => ({}),
+  "sources.remove": () => ({}),
+  "sources.replaceCredential": () => ({ offerId: "offer-stand-in" }),
+  "facts.get": () => ({ subject: null, facts: [] }),
   "answer.ask": () => ({ answerId: STORED_ANSWER.answerId }),
   "answer.cancel": () => ({ cancelled: false }),
   "answer.feedback": () => ({}),
   "answer.get": () => STORED_ANSWER,
-  "usage.summary": () => ({ usage: [] }),
+  "usage.summary": () => ({ usage: [], speech: [] }),
   "index.rebuild": () => ({ accounts: [] }),
   "session.start": () => ({ meetingId: MEETING.meetingId }),
   "session.pause": () => ({}),
@@ -161,7 +176,9 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "meetings.list": () => ({ meetings: [] }),
   "meetings.get": () => ({ meeting: MEETING, lines: [] }),
   "meetings.delete": () => ({}),
-  "dev.seed": () => SEEDED
+  "dev.seed": () => SEEDED,
+  "dev.embedQuestion": () => ({ model: "text-embedding-3-small", dimensions: 512, ms: 0 }),
+  "dev.checkLine": () => ({ outcome: "dropped", check: "citation", chunks: ["made-up-chunk"] })
 }
 
 /** The number the evidence a model was sent gives to the excerpt with this title: the number a reply cites it by. */
@@ -169,6 +186,15 @@ export function excerptTitled(request: LlmRequest, title: string): number {
   const label = request.messages[0]?.text.split("\n").find((line) => line.includes(`title: ${title} `))
   const number = /^\[E(\d+)\]/.exec(label ?? "")?.[1]
   if (number === undefined) throw new Error(`the evidence holds no excerpt titled ${title}`)
+  return Number(number)
+}
+
+/** The number the evidence a model was sent gives to the tracker's record of the issue or pull request with this title. */
+export function recordTitled(request: LlmRequest, title: string): number {
+  const named = [`record of the issue: ${title} `, `record of the pull request: ${title} `]
+  const label = request.messages[0]?.text.split("\n").find((line) => named.some((words) => line.includes(words)))
+  const number = /^\[E(\d+)\]/.exec(label ?? "")?.[1]
+  if (number === undefined) throw new Error(`the evidence holds no record of an item titled ${title}`)
   return Number(number)
 }
 
@@ -297,6 +323,7 @@ export function liveParts({ bench = openBench(), secrets: keys = {}, provider }:
   const sessionService = createSessionService({
     ...bench,
     sttProvider: stt.provider,
+    keyterms: createKeytermSource(bench),
     meetingLog,
     publish(event, params) {
       published.push({ event, params })
@@ -315,7 +342,7 @@ export async function serveLive(options: LiveOptions = {}) {
   const { bench, meetingLog, sessionService } = parts
   const handlers = {
     ...sessionHandlers(sessionService),
-    ...meetingsHandlers({ db: bench.db, meetingLog, standing: sessionService.standing })
+    ...meetingsHandlers({ db: bench.db, meetingLog, logger: bench.logger, standing: sessionService.standing })
   }
   const { rpc, socketPath, logger } = await serveRpc(handlers, (connectionId, frame) => sessionService.session.audio(connectionId, frame))
   parts.relay.publish = rpc.publish
@@ -346,6 +373,25 @@ function onlyProvider(provider: SttProvider): SttProviderTable {
  */
 export function ownTestCore(options?: TestCoreOptions, temp: TempHome = ownTempHome()): Promise<TestCore> {
   return stoppedAfterTest(startTestCore(options, temp))
+}
+
+/**
+ * Resolves with an account as a whole core lists it once no check of it is under way, looking again at each `sources.changed`
+ * the client hears. The client has asked to hear them, and the check is asked for after this is called.
+ */
+export function checkEnded(client: Client, accountId: string): Promise<MethodResult<"sources.list">["accounts"][number]> {
+  return new Promise((resolve, reject) => {
+    const stop = client.on("sources.changed", ({ accountIds }) => {
+      if (!accountIds.includes(accountId)) return
+      // The check job tells as the last thing it does, so the first listing after its event names no check under way.
+      void client.call("sources.list", {}).then(({ accounts }) => {
+        const account = accounts.find((listed) => listed.accountId === accountId)
+        if (account === undefined || account.checking) return
+        stop()
+        resolve(account)
+      }, reject)
+    })
+  })
 }
 
 /** Connects without saying hello; the connection is closed when the test finishes. */

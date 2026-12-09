@@ -1,10 +1,32 @@
-import type { Batch, Connector, Cursor, ItemFailure, PayloadOf, SourceEvent, SyncWindow } from "../../src/connectors/contract"
+import { sourceSecretName, type Settings } from "@kuroko/protocol"
+import {
+  personRef,
+  type Batch,
+  type CheckResult,
+  type Connector,
+  type Cursor,
+  type ItemFailure,
+  type PayloadOf,
+  type SourceEvent,
+  type SyncWindow
+} from "../../src/connectors/contract"
+import { CONNECTORS, type ConnectorRegistry } from "../../src/connectors/registry"
 import { appendBatch, type AppendResult } from "../../src/ingest/append"
 import { derivationHandlers } from "../../src/ingest/derive"
 import { drain, type RunSummary } from "../../src/ingest/jobs"
 import { seededRandom, type Random } from "../../src/platform/random"
-import { insertAccount, openStore, type Db, type SourceAccount } from "../../src/store"
-import { FakeClock, MemoryLogger } from "../../src/testing/index"
+import {
+  insertAccount,
+  insertManagedAccount,
+  openStore,
+  saveAccountConfig,
+  saveCheckAnswer,
+  type AccountIdentity,
+  type AccountTable,
+  type Db,
+  type SourceAccount
+} from "../../src/store"
+import { createTestPlatform, FakeClock, MemoryLogger, type ScriptedSource, type TestPlatform } from "../../src/testing/index"
 import { ownTempHome } from "../platform/support"
 import { closing } from "../store/support"
 
@@ -17,6 +39,16 @@ export const HOUR = 60 * MINUTE
 export const ACCOUNT = "acct-work"
 export const OTHER_ACCOUNT = "acct-side"
 export const STREAM = "channel:launch"
+/** The account a tracker bench has of its tracker, under an id of the form a core draws: a source's secret is named after such an id. */
+export const TRACKER_ACCOUNT = "01JE0ACCT0000000000000000A"
+export const TRACKER_TOKEN = "made-up-token"
+/** Who a scripted source that goes by `linear`, as the events `issue` and `comment` make do, says a credential acts as. */
+export const SCRIPTED_PERSON: AccountIdentity = { ref: personRef("linear", "scripted"), name: "Scripted Person" }
+
+/** What a made-up connector says of a credential when it takes none: nothing is wrong, and there is nothing to choose. */
+export const NOTHING_TO_CHECK: CheckResult = { problem: null, identity: null, missing: [], containers: [], expiresAt: null }
+/** A signal nothing aborts. */
+export const NEVER = new AbortController().signal
 
 /** A migrated database in a temporary folder of the current test's own, with the seams ingest is handed. */
 export interface Bench {
@@ -24,6 +56,16 @@ export interface Bench {
   clock: FakeClock
   random: Random
   logger: MemoryLogger
+}
+
+/** What a job that asks a bench's tracker is built from: a platform of doubles, the database, the tracker's registry and no address set. */
+export type TrackerSeams = TestPlatform & { db: Db; connectors: ConnectorRegistry; settings(): Pick<Settings, "sources.endpoints"> }
+
+/** A bench with a tracker in the fixture's place, and an account of it that the core runs. */
+export interface TrackerBench extends Bench {
+  tracker: ScriptedSource
+  /** On the bench's own clock, random source and log: an id drawn through the one or the other comes from one sequence. */
+  seams: TrackerSeams
 }
 
 type Envelope = Partial<Pick<SourceEvent, "source" | "sourceVersion" | "via" | "occurredAt" | "actorRef" | "visibility">>
@@ -73,9 +115,45 @@ export function connect(db: Db, id: string): SourceAccount {
   return account
 }
 
+/**
+ * Opens a bench an hour after the start, so after the events the shared helpers make, with the tracker in the fixture's place
+ * and TRACKER_ACCOUNT as an account of it that the core runs, set up to read the named streams.
+ */
+export function openTrackerBench(
+  tracker: ScriptedSource,
+  streams: readonly string[] = ["issues"],
+  clock: FakeClock = new FakeClock(START + HOUR)
+): TrackerBench {
+  const bench = openBench(clock)
+  const platform = createTestPlatform({ clock, random: bench.random, logger: bench.logger })
+  const connectors = { ...CONNECTORS, fixture: tracker.entry }
+  const seams = { ...platform, db: bench.db, connectors, settings: () => ({ "sources.endpoints": {} }) }
+  const opened = { ...bench, tracker, seams }
+  connectTracker(opened, TRACKER_ACCOUNT, streams)
+  return opened
+}
+
+/**
+ * Stores an account of the bench's tracker as one the core connected itself: checked at the start, when the tracker named
+ * SCRIPTED_PERSON and offered the named streams, set up to read each of those, and with its token held.
+ */
+export function connectTracker({ db, seams }: TrackerBench, id: string, streams: readonly string[]): void {
+  const config = { containers: [...streams], since: null, options: {} }
+  const containers = streams.map((stream) => ({ id: stream, name: stream, visibility: "public" as const }))
+  insertManagedAccount(db, { id, source: "fixture", label: "The tracker", config, status: "connected", createdAt: at(0) })
+  saveCheckAnswer(db, id, { at: at(0), identity: SCRIPTED_PERSON, answer: { problem: null, missing: [], containers, expiresAt: null } })
+  saveAccountConfig(db, id, config, streams)
+  seams.secrets.set(sourceSecretName(id, "token"), TRACKER_TOKEN)
+}
+
 /** The time so many minutes, and seconds, after the start. */
 export function at(minutes: number, seconds = 0): string {
   return new Date(START + minutes * MINUTE + seconds * SECOND).toISOString()
+}
+
+/** The time so many milliseconds after the start, for a limit that is counted in them. */
+export function afterMs(ms: number): string {
+  return new Date(START + ms).toISOString()
 }
 
 function upsert(
@@ -85,7 +163,7 @@ function upsert(
   payload: NonNullable<SourceEvent["payload"]>,
   envelope: Envelope
 ) {
-  const occurredAt = envelope.occurredAt ?? payload.createdAt
+  const occurredAt = envelope.occurredAt ?? payload.createdAt ?? at(0)
   const event: SourceEvent = {
     source,
     objectId,
@@ -133,6 +211,31 @@ export function issue(objectId: string, payload: Partial<PayloadOf<"issue">> = {
   return upsert("linear", "issue", objectId, whole, envelope)
 }
 
+/** The id the made-up code host's connector gives number 14 of its repository 7001, as an issue and as a pull request. */
+export const NUMBER_FOURTEEN = "7001#14"
+
+/**
+ * Number 14 of the made-up code host at a minute, as its connector writes it: an issue until its source makes it a pull
+ * request, which keeps the number and so the id. Each says a text of its own.
+ */
+export function numberFourteen(kind: "issue" | "pull_request", minute: number, payload: Partial<PayloadOf<"issue">> = {}): SourceEvent {
+  const whole: PayloadOf<"issue"> = {
+    url: null,
+    createdAt: at(0),
+    authorName: "Theo Brandt",
+    key: "#14",
+    title: "Move the writes to the ledger",
+    text: kind === "issue" ? "The old path stays readable until the cutover." : "The branch that moves the writes, ready for review.",
+    containerId: "tallybrook/ledger-service",
+    fields: { status: "open", assignee: null },
+    refs: { assignee: [] },
+    statusCategory: "started",
+    changes: [],
+    ...payload
+  }
+  return upsert("github", kind, NUMBER_FOURTEEN, whole, { occurredAt: at(minute) })
+}
+
 export function comment(objectId: string, payload: Partial<PayloadOf<"comment">> = {}, envelope: Envelope = {}): SourceEvent {
   const whole: PayloadOf<"comment"> = {
     url: `https://tracker.example.test/comment/${objectId}`,
@@ -156,6 +259,20 @@ export function document(objectId: string, payload: Partial<PayloadOf<"document"
     ...payload
   }
   return upsert("gdrive", "document", objectId, whole, envelope)
+}
+
+/** Someone the made-up tracker calls `id`, as the event of their own: its id is the one every event names that person by. */
+export function person(id: string, payload: Partial<PayloadOf<"person">> = {}, envelope: Envelope = {}): SourceEvent {
+  const whole: PayloadOf<"person"> = {
+    url: `https://tracker.example.test/people/${id}`,
+    createdAt: at(0),
+    displayName: "Maya Okafor",
+    handle: "maya",
+    email: "maya@example.test",
+    bot: false,
+    ...payload
+  }
+  return upsert("linear", "person", personRef(envelope.source ?? "linear", id), whole, envelope)
 }
 
 /** One final line of the made-up meeting `meeting-1`, numbered `seq` and starting five seconds after the line before it. */
@@ -196,10 +313,11 @@ export function removal(op: "tombstone" | "absent", of: SourceEvent, occurredAt:
 export function append(
   bench: Bench,
   events: SourceEvent[],
-  rest: { stream?: string; cursor?: Cursor; failures?: ItemFailure[]; accountId?: string } = {}
+  rest: { stream?: string; cursor?: Cursor; failures?: ItemFailure[]; accountId?: string; holdAtFirstFailure?: boolean } = {}
 ): AppendResult {
+  const { accountId = ACCOUNT, stream = STREAM, holdAtFirstFailure } = rest
   const batch: Batch = { events, cursor: rest.cursor ?? null, failures: rest.failures ?? [] }
-  return appendBatch(bench, { accountId: rest.accountId ?? ACCOUNT, stream: rest.stream ?? STREAM, batch, windowEnd: at(0) })
+  return appendBatch(bench, { accountId, stream, batch, windowEnd: at(0), holdAtFirstFailure })
 }
 
 /** Derives every unit that is queued, without waiting out the quiet period of message units. */
@@ -212,14 +330,15 @@ export function deriveQueued(bench: Bench): Promise<RunSummary> {
  * While `state.failure` is set, a run throws its error once it has yielded that many pages.
  */
 export function pagedConnector(pages: SourceEvent[][], failure: { after: number; error: Error } | null = null) {
-  const calls: { stream: string; cursor: Cursor | null; window: SyncWindow }[] = []
+  const calls: { stream: string; cursor: Cursor | null; window: SyncWindow; signal: AbortSignal }[] = []
   const state = { failure }
   const connector: Connector = {
     source: "fixture",
-    capabilities: { incremental: true, fidelity: "upsert", push: false },
+    capabilities: { incremental: true, fidelity: "upsert", push: false, listed: [], pollSeconds: 60 },
+    check: () => Promise.resolve(NOTHING_TO_CHECK),
     streams: () => Promise.resolve([STREAM]),
-    async *sync(stream, cursor, window) {
-      calls.push({ stream, cursor, window })
+    async *sync(stream, cursor, window, signal) {
+      calls.push({ stream, cursor, window, signal })
       let read = 0
       for (let page = typeof cursor === "number" ? cursor : 0; page < pages.length; page++) {
         if (state.failure !== null && read === state.failure.after) throw state.failure.error
@@ -299,9 +418,6 @@ export function queuedUnits(db: Db): QueuedJob[] {
 }
 
 /** Every row of a table, for comparing what a call left behind. */
-export function rows(
-  db: Db,
-  table: "source_event" | "object_head" | "chunk" | "job" | "sync_stream" | "sync_failure" | "source_account" | "answer_object"
-) {
+export function rows(db: Db, table: AccountTable | "job" | "source_account") {
   return db.all(`SELECT * FROM ${table} ORDER BY rowid`)
 }

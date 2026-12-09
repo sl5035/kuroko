@@ -1,8 +1,9 @@
+import { namedKeys } from "../index/keyword"
 import type { ChunkRow } from "../store/chunks"
 import type { Visibility } from "../store/events"
 import { UNSEEN } from "./parse"
 
-/** A chunk as a model is given it. */
+/** A chunk as a model is given it, or a tracker's record of an item, cited as one of the item's chunks. */
 export interface Excerpt {
   /** Its number in the pack: a reply cites it as [E1], [E2] and so on. */
   n: number
@@ -13,7 +14,30 @@ export interface Excerpt {
   text: string
   /** Whether the pack had no room for all of the chunk's text. */
   cut: boolean
+  /** For a tracker's record of an issue or a pull request, its lines with when each is dated; absent for a chunk's own text. */
+  record?: readonly DatedLine[]
+  /** For a tracker's record, the numbers of the chunk excerpts that name its item by key: it was found as they were. */
+  namedBy?: readonly number[]
 }
+
+/** A line of a tracker's record, and when a checker dates it. */
+export interface DatedLine {
+  text: string
+  /** The day the value it says began, as YYYY-MM-DD, or the day a version first showed it. */
+  at: string
+  /** Whether `at` is when the value began: a change the source recorded, or the making of the item. */
+  ownTime: boolean
+}
+
+/** What a tracker's record of one item brings to a pack: the item's own chunk it is cited as, and its lines. */
+export interface PackedRecord {
+  /** The chunk of the item's own text that says every line: the record is cited as that chunk, and as the event it was cut from. */
+  chunk: ChunkRow
+  lines: readonly DatedLine[]
+}
+
+/** Gives the record of the item a key names, or undefined where none is to join the pack. */
+export type RecordOf = (key: string) => PackedRecord | undefined
 
 /** What an answer may rest on. */
 export interface EvidencePack {
@@ -23,6 +47,8 @@ export interface EvidencePack {
 }
 
 export const MAX_EXCERPTS = 8
+/** The most excerpts of a pack that are a tracker's record of an item rather than a chunk's text. */
+export const MAX_RECORDS = 3
 /** The most characters the excerpts take together, their label lines included. */
 export const MAX_PACK_CHARS = 8_000
 
@@ -51,20 +77,58 @@ export function escapeWrapper(text: string): string {
   return text.replace(UNSEEN, "").replace(MARKER, "&lt;")
 }
 
+/** A notice, then a body inside the evidence wrapper: what a model is sent of quoted material. */
+export function wrapEvidence(notice: string, body: string): string {
+  return [notice, OPENING, body, CLOSING].join("\n")
+}
+
 /**
- * Packs chunks as numbered excerpts, in the order given, until there are eight or the room is used up. The chunk that
- * no longer fits is cut at a line break and is the last: the pack is the top of the list, as far as the room reaches.
+ * Packs chunks as numbered excerpts, in the order given, until there are eight or the room is used up: the chunk that no longer fits is
+ * cut at a line break and is the last. After them, three at most, the record `recordOf` gives of each item an excerpt names by key.
  */
-export function buildEvidencePack(chunks: readonly ChunkRow[]): EvidencePack {
+export function buildEvidencePack(chunks: readonly ChunkRow[], recordOf: RecordOf = () => undefined): EvidencePack {
   const excerpts: Excerpt[] = []
+  const records: JoinedRecord[] = []
+  // Each key asked for, in small letters, and the record it joined as: a key is asked for once, however it is written.
+  const given = new Map<string, JoinedRecord | undefined>()
+  const room = (): number => {
+    const packed = [...excerpts, ...records.map(({ excerpt }) => excerpt)]
+    return MAX_PACK_CHARS - body(packed).length - (packed.length === 0 ? 0 : SEPARATOR.length)
+  }
+  const full = (): boolean => excerpts.length + records.length === MAX_EXCERPTS
+  const join = (record: PackedRecord | undefined): JoinedRecord | undefined => {
+    if (record === undefined) return undefined
+    // Two keys can name one item, as its key before a move does: it joins once.
+    const joined = records.find(({ excerpt }) => excerpt.chunk.id === record.chunk.id)
+    if (joined !== undefined) return joined
+    // Numbered for now as the last of the eight: one digit, as every number of a pack is, so its room is what it will take.
+    const excerpt = recordExcerpt(record, MAX_EXCERPTS, room())
+    if (excerpt === undefined) return undefined
+    const added: JoinedRecord = { excerpt, namedBy: [] }
+    records.push(added)
+    return added
+  }
   for (const chunk of chunks) {
-    const used = body(excerpts).length + (excerpts.length === 0 ? 0 : SEPARATOR.length)
-    const excerpt = excerptOf(chunk, excerpts.length + 1, MAX_PACK_CHARS - used)
+    if (full()) break
+    const excerpt = excerptOf(chunk, excerpts.length + 1, room())
     if (excerpt === undefined) break
     excerpts.push(excerpt)
-    if (excerpt.cut || excerpts.length === MAX_EXCERPTS) break
+    if (excerpt.cut) break
+    for (const key of namedKeys(`${chunk.title}\n${excerpt.text}`)) {
+      const folded = key.toLowerCase()
+      if (!given.has(folded) && records.length < MAX_RECORDS && !full()) given.set(folded, join(recordOf(key)))
+      const record = given.get(folded)
+      if (record !== undefined && !record.namedBy.includes(excerpt.n)) record.namedBy.push(excerpt.n)
+    }
   }
-  return { excerpts, text: [NOTICE, OPENING, body(excerpts), CLOSING].join("\n") }
+  const numbered = [...excerpts, ...records.map(({ excerpt, namedBy }, index) => ({ ...excerpt, n: excerpts.length + index + 1, namedBy }))]
+  return { excerpts: numbered, text: wrapEvidence(NOTICE, body(numbered)) }
+}
+
+/** A record as it joins a pack: its excerpt, and the numbers of the chunk excerpts that name its item. */
+interface JoinedRecord {
+  excerpt: Excerpt
+  namedBy: number[]
 }
 
 function body(excerpts: readonly Excerpt[]): string {
@@ -86,6 +150,18 @@ function excerptOf(chunk: ChunkRow, n: number, room: number): Excerpt | undefine
   const end = text.lastIndexOf("\n", room - block({ n, label, text: "" }).length)
   const kept = end <= 0 ? "" : text.slice(0, end).trimEnd()
   return kept === "" ? undefined : { n, chunk, label, text: kept, cut: true }
+}
+
+/** A tracker's record as an excerpt that takes at most `room` characters, or undefined when it does not fit whole. */
+function recordExcerpt({ chunk, lines }: PackedRecord, n: number, room: number): Excerpt | undefined {
+  const { source, title, unitKind, visibility } = chunk
+  const label = [
+    `source: ${oneLine(source)}`,
+    `record of the ${unitKind === "pull_request" ? "pull request" : "issue"}: ${oneLine(title)}`,
+    `visibility: ${VISIBILITY_WORDS[visibility]}`
+  ].join(FIELD_SEPARATOR)
+  const excerpt: Excerpt = { n, chunk, label, text: lines.map((line) => escapeWrapper(line.text)).join("\n"), cut: false, record: lines }
+  return block(excerpt).length <= room ? excerpt : undefined
 }
 
 function labelOf({ source, title, ts, visibility }: ChunkRow, cut: boolean): string {

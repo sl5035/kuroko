@@ -5,7 +5,8 @@ import { createTestPlatform, type ScriptedSocket } from "../../../src/testing/in
 import { CountingClock } from "../../platform/support"
 import { audio, audioOf, hasSettled, kindsOf, listening, settle, speak, textsOf } from "./support"
 
-// Every message the provider sends in these tests is written the way its documentation showed it on 2026-12-04.
+// Every message the provider sends in these tests is written the way its documentation showed it on 2026-12-04,
+// and its Error message the way the page on Configure showed it on 2026-12-06.
 const KEY = "made-up-deepgram-key-71c04e"
 const HOST = "api.deepgram.com"
 const REQUEST_ID = "9d2f6b1c-4a7e-4c58-b3a1-0e5d8f2a6c47"
@@ -19,6 +20,13 @@ const METADATA = JSON.stringify({
   channels: 1
 })
 const UTTERANCE_END = JSON.stringify({ type: "UtteranceEnd", channel: [0, 1], last_word_end: 3.18 })
+// What the provider answers a message it could not read with. Its words quote what it was sent: here, a key term.
+const SCHEMA_ERROR = JSON.stringify({
+  type: "Error",
+  variant: "SchemaError",
+  description: "Could not deserialize last text message: unknown field `keyterm`, expected one of `features`, `keyterms`",
+  message: '{"type": "Configure", "keyterm": ["Priya Raman"]}'
+})
 
 // A word as the provider times it, in seconds that are seldom round, and the milliseconds the listener should hear for it.
 type Word = [word: string, punctuated: string, startSeconds: number, endSeconds: number, startMs: number, endMs: number]
@@ -471,6 +479,111 @@ describe("the key terms of a Deepgram stream", () => {
 
     expect(askedAfterTheRefusal).toEqual([["Priya Raman", "Tomas Lindqvist"]])
     expect(asked(socket)).toEqual([["Priya Raman", "Tomas Lindqvist"], ["billing migration"]])
+  })
+})
+
+describe("a Deepgram stream whose provider could not read a message", () => {
+  test("takes the provider's Error as a message it knows: the stream stays open and goes on hearing", () => {
+    const { stream, socket, heard } = streaming()
+    socket.deliver(SCHEMA_ERROR)
+    socket.deliver(results(WHO_OWNS, "interim"))
+
+    expect(stream.counts()).toEqual({ droppedSamples: 0, skippedMessages: 0 })
+    expect(socket.state).toBe("open")
+    expect(heard).toEqual([["partial", segment(WHO_OWNS)]])
+  })
+
+  test("lets the next change of key terms go once an Error answered the one before", () => {
+    const { stream, socket } = streaming(["Priya Raman"])
+    socket.deliver(SCHEMA_ERROR)
+    stream.updateKeyterms(["billing migration"])
+
+    expect(asked(socket)).toEqual([["Priya Raman"], ["billing migration"]])
+  })
+
+  test("sends the list that waited, and never asks the refused one again, whole or cut to its first half", () => {
+    const { stream, socket } = streaming(["Priya Raman", "Tomas Lindqvist"])
+    stream.updateKeyterms(["billing migration", "PLAT-2291"])
+    const askedAtFirst = asked(socket)
+    socket.deliver(SCHEMA_ERROR)
+    const askedAfterOneError = asked(socket)
+    socket.deliver(SCHEMA_ERROR)
+
+    expect(askedAtFirst).toEqual([["Priya Raman", "Tomas Lindqvist"]])
+    expect(askedAfterOneError).toEqual([
+      ["Priya Raman", "Tomas Lindqvist"],
+      ["billing migration", "PLAT-2291"]
+    ])
+    // Nothing waits at the second Error, which is when a list over the provider's limit is cut and asked again.
+    expect(asked(socket)).toEqual(askedAfterOneError)
+  })
+
+  test("says in the log that the provider refused a message, and none of its words", () => {
+    const { platform, socket } = streaming(["Priya Raman"])
+    socket.deliver(SCHEMA_ERROR)
+    socket.deliver(SCHEMA_ERROR)
+
+    expect(platform.logger.records.filter((record) => record.event === "provider_error")).toEqual([
+      { level: "warn", scope: "stt", event: "provider_error", fields: { provider: "deepgram", configuring: true } },
+      { level: "warn", scope: "stt", event: "provider_error", fields: { provider: "deepgram", configuring: false } }
+    ])
+    platform.logger.assertNoContent(["Priya Raman", "SchemaError", "deserialize"])
+  })
+})
+
+// A list the provider refuses leaves a stream listening for none of it, which nothing but the log shows.
+describe("what Deepgram makes of a change of key terms", () => {
+  test("is logged when it takes them: how many terms, and none of them", () => {
+    const { platform, socket } = streaming(["Priya Raman", "billing migration"])
+    socket.deliver(configured(["Priya Raman", "billing migration"]))
+
+    expect(platform.logger.records).toEqual([
+      { level: "info", scope: "stt", event: "keyterms_taken", fields: { provider: "deepgram", terms: 2 } }
+    ])
+    platform.logger.assertNoContent(["Priya Raman", "billing migration"])
+  })
+
+  test.each([
+    ["CONFIGURE_KEYTERM_LIMIT_EXCEEDED", "CONFIGURE_KEYTERM_LIMIT_EXCEEDED"],
+    ["CONFIGURE_KEYTERMS_NOT_SUPPORTED", "CONFIGURE_KEYTERMS_NOT_SUPPORTED"],
+    ["CONFIGURE_ALREADY_PENDING", "CONFIGURE_ALREADY_PENDING"],
+    ["CONFIGURE_INTERNAL_ERROR", "CONFIGURE_INTERNAL_ERROR"],
+    ["Priya Raman is not a term we take", "other"]
+  ])("is logged when it refuses them with %s, as %s: by a code of the provider's own list, or as another", (code, logged) => {
+    const { platform, socket } = streaming(["Priya Raman"])
+    socket.deliver(notConfigured(code))
+
+    expect(platform.logger.records).toEqual([
+      { level: "warn", scope: "stt", event: "keyterms_refused", fields: { provider: "deepgram", terms: 1, code: logged } }
+    ])
+    platform.logger.assertNoContent(["Priya Raman"])
+  })
+
+  test("is logged for a list cut to its half by that list's own count", () => {
+    const terms = Array.from({ length: 9 }, (_value, index) => `a long made-up name ${index}`)
+    const { platform, socket } = streaming(terms)
+    socket.deliver(notConfigured("CONFIGURE_KEYTERM_LIMIT_EXCEEDED"))
+    socket.deliver(configured(terms.slice(0, 4)))
+
+    expect(platform.logger.records).toEqual([
+      {
+        level: "warn",
+        scope: "stt",
+        event: "keyterms_refused",
+        fields: { provider: "deepgram", terms: 9, code: "CONFIGURE_KEYTERM_LIMIT_EXCEEDED" }
+      },
+      { level: "info", scope: "stt", event: "keyterms_taken", fields: { provider: "deepgram", terms: 4 } }
+    ])
+  })
+
+  test("is not logged for an answer that no change awaited, nor for an Error, which keeps a line of its own", () => {
+    const { platform, socket } = streaming(["Priya Raman"])
+    socket.deliver(SCHEMA_ERROR)
+    socket.deliver(configured(["Priya Raman"]))
+
+    expect(platform.logger.records).toEqual([
+      { level: "warn", scope: "stt", event: "provider_error", fields: { provider: "deepgram", configuring: true } }
+    ])
   })
 })
 

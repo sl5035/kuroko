@@ -39,7 +39,9 @@ export function SettingsModels() {
       <p className="max-w-prose text-body text-fg-2">{MODEL_CHOICES_IN_WORDS}</p>
       {holdsKeyFor("answers", heldKeys(keys.data)) === false && (
         <p className="max-w-prose text-body text-amber-200">
-          {t("No key for a model that answers is set yet, so Kuroko can't answer. Add one under Keys.")}
+          {t(
+            "No key for a model that answers is set yet, so Kuroko answers only a plain question about one issue, from the record. Add one under Keys."
+          )}
         </p>
       )}
       <SettingsUnread unread={unread} retry={settings.reload} />

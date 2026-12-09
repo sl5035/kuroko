@@ -2,10 +2,10 @@
   "suite": "retrieval",
   "workspace": "small",
   "embedding": "vectors made from word hashes by the core's test double: no embedding model",
-  "chunks": 33,
+  "chunks": 34,
   "cannotShow": [
-    "what the first pass of a search by meaning drops: it keeps 100 chunks, and the workspace has 33",
-    "what fusing two searches that each found some chunks is worth: each leg brings 50 hits to the fusion, so search by meaning brings all 33 chunks, and every hit of keyword search counts as found by both"
+    "what the first pass of a search by meaning drops: it keeps 100 chunks, and the workspace has 34",
+    "what fusing two searches that each found some chunks is worth: each leg brings 50 hits to the fusion, so search by meaning brings all 34 chunks, and every hit of keyword search counts as found by both"
   ],
   "questions": {
     "answerable": 10,

@@ -4,17 +4,23 @@ import { createRetriever } from "../../src/index/retrieval"
 import type { LlmRequest, ProviderName } from "../../src/models/types"
 import { answerHandlers, createAnswers } from "../../src/server/answers"
 import type { RpcServer } from "../../src/server/rpc"
+import { settingsHandlers } from "../../src/server/settings"
 import { appendMeetingLine, insertMeeting, readAnswer, type Db, type MeetingChannel } from "../../src/store/index"
-import { chunkTitled, DESIGN_TITLE, KICKOFF_TITLE, OWNER_TITLE, QUESTION, seededBench } from "../answer/support"
+import { confirming, isLineCheck } from "../../src/testing/index"
+import { chunkTitled, DESIGN_TITLE, KICKOFF_TITLE, OWNER_TITLE, QUESTION, seededBench, upToDateOn, verdict } from "../answer/support"
 import { errorOf, excerptTitled, greetedPeer, KEYWORD_LEGS, modelsOver, type Peer, requestOf, serveRpc, successOf } from "./support"
 
 const ASKED_AT = "2026-12-04T15:00:00.000Z"
-const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.citations", "answer.done"]
+const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.check", "answer.citations", "answer.done"]
 const HEADLINE = "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor)"
 const BULLET = "ENG-101 is In Review"
 // On a clock that stands still, every stage of an answer takes no time at all.
-const NO_TIME = { retrievalMs: 0, firstTextMs: 0, firstLineMs: 0, totalMs: 0 }
+const NO_TIME = { retrievalMs: 0, firstTextMs: 0, firstLineMs: 0, firstConfirmedMs: null, totalMs: 0 }
 const NO_ANSWER = "no answer has that id"
+// What a line says of its check as it is told, while the check is under way, and what it says of a check that found it not
+// stated, which is what the stand-in answers a check nobody scripted.
+const CHECKING = { state: "checking", reason: null }
+const NOT_STATED = { state: "not_confirmed", reason: "not_stated" }
 
 interface Told {
   method: string
@@ -22,8 +28,8 @@ interface Told {
 }
 
 /**
- * The answer methods on a socket, over a store that holds a made-up billing migration, with the scripted stand-in as
- * the model that answers when the core holds its key. The connection has asked to hear every answer event.
+ * The answer methods and the settings methods on a socket, over a store that holds a made-up billing migration, with the scripted
+ * stand-in as the model that answers when the core holds its key. The connection has asked to hear every answer event.
  */
 async function answering(keys: ProviderName[] = ["openai"]) {
   const bench = await seededBench()
@@ -33,8 +39,16 @@ async function answering(keys: ProviderName[] = ["openai"]) {
   let publish: RpcServer["publish"] = () => {}
   // No session runs here: a meeting these tests ask in holds the lines they store, and nothing was heard beyond them.
   const saidTo = (): undefined => undefined
-  const answers = createAnswers({ ...bench, runner: models, retrieve, saidTo, publish: (event, params) => publish(event, params) })
-  const { rpc, socketPath, logger } = await serveRpc(answerHandlers({ ...bench, answers }))
+  const answers = createAnswers({
+    ...bench,
+    runner: models,
+    retrieve,
+    bringUpToDate: upToDateOn(bench),
+    saidTo,
+    publish: (event, params) => publish(event, params)
+  })
+  const settings = settingsHandlers({ ...bench, configurationMayHaveChanged: () => {} })
+  const { rpc, socketPath, logger } = await serveRpc({ ...answerHandlers({ ...bench, answers }), ...settings })
   publish = rpc.publish
   const peer = await greetedPeer(socketPath)
   await peer.request("listen", "events.subscribe", { topics: ANSWER_EVENTS })
@@ -52,6 +66,13 @@ function numberOf(llm: { requests: readonly LlmRequest[] }, title: string): numb
 function ownerReply(request: LlmRequest): string[] {
   const ticket = `[E${excerptTitled(request, OWNER_TITLE)}]`
   return [`${HEADLINE} ${ticket}\n`, `- ${BULLET} ${ticket}\n`]
+}
+
+/** A checker's reply that the first segment of the excerpt a line cites says otherwise than the line. */
+function contradicting(request: LlmRequest): string[] {
+  const cited = /^Cites: (E\d+)$/m.exec(request.messages.at(-1)?.text ?? "")?.[1]
+  if (cited === undefined) throw new Error("the check is of no line that cites exactly one excerpt")
+  return [verdict("CONTRADICTED", [], [`${cited}.1`])]
 }
 
 function ask(peer: Peer, question: string = QUESTION): Promise<string> {
@@ -85,7 +106,7 @@ describe("answer.ask", () => {
     const told = await toldUntilDone(peer)
 
     const n = numberOf(llm, OWNER_TITLE)
-    const line = { citations: [n], screenOnly: false, confirmed: false }
+    const line = { citations: [n], screenOnly: false, ...CHECKING, confirmed: false }
     expect(told).toEqual([
       { method: "answer.state", params: { answerId, state: "retrieving", question: QUESTION } },
       { method: "answer.state", params: { answerId, state: "generating" } },
@@ -105,12 +126,87 @@ describe("answer.ask", () => {
           ]
         }
       },
-      { method: "answer.line", params: { answerId, line: { kind: "headline", text: HEADLINE, ...line } } },
-      { method: "answer.line", params: { answerId, line: { kind: "bullet", text: BULLET, ...line } } },
+      { method: "answer.line", params: { answerId, line: { n: 1, kind: "headline", text: HEADLINE, ...line } } },
+      { method: "answer.line", params: { answerId, line: { n: 2, kind: "bullet", text: BULLET, ...line } } },
+      { method: "answer.state", params: { answerId, state: "checking" } },
+      { method: "answer.check", params: { answerId, n: 1, ...NOT_STATED } },
+      { method: "answer.check", params: { answerId, n: 2, ...NOT_STATED } },
       { method: "answer.done", params: { answerId, outcome: "cited", timings: NO_TIME, legs: KEYWORD_LEGS } }
     ])
     expect(answerId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/)
-    expect(llm.requests).toHaveLength(1)
+    // The question was put once, and each of the two lines to the checker.
+    expect(llm.requests.map(isLineCheck)).toEqual([false, true, true])
+  })
+
+  test("tells that the answer waits for its lines' checks when the reply has ended before them, and then what each check came to, before the end", async () => {
+    const { bench, llm, peer } = await answering()
+    llm.reply(ownerReply).checkReplyAlways((request) => [{ pauseMs: 1_000 }, ...confirming(request)])
+
+    const answerId = await ask(peer)
+    const whileChecked: Told[] = []
+    while (whileChecked.at(-1)?.params.state !== "checking") whileChecked.push((await peer.nextJson()) as Told)
+    bench.clock.advance(1_000)
+    const afterwards = await toldUntilDone(peer)
+
+    expect(whileChecked.map((event) => event.method)).toEqual([
+      "answer.state",
+      "answer.state",
+      "answer.citations",
+      "answer.line",
+      "answer.line",
+      "answer.state"
+    ])
+    expect(afterwards).toEqual([
+      { method: "answer.check", params: { answerId, n: 1, state: "confirmed", reason: "supported" } },
+      { method: "answer.check", params: { answerId, n: 2, state: "confirmed", reason: "supported" } },
+      {
+        method: "answer.done",
+        params: { answerId, outcome: "cited", timings: { ...NO_TIME, firstConfirmedMs: 1_000, totalMs: 1_000 }, legs: KEYWORD_LEGS }
+      }
+    ])
+  })
+
+  test("tells a line that its check finds against as withdrawn, once settings.set has turned that on: answer.get then reads the line back under its number, with nothing of what it said or cited", async () => {
+    const { bench, llm, peer } = await answering()
+    await peer.request("setting", "settings.set", { changes: { "answer.withdraw": true } })
+    llm.reply((request) => [
+      `${HEADLINE} [E${excerptTitled(request, OWNER_TITLE)}]\n`,
+      `- The cap on webhook retries is 3 [E${excerptTitled(request, DESIGN_TITLE)}]\n`
+    ])
+    llm.checkReply(confirming).checkReply(contradicting)
+
+    const answerId = await ask(peer)
+    const told = (await toldUntilDone(peer)).filter((event) => event.method !== "answer.state")
+    const read = await peer.request(2, "answer.get", { answerId })
+
+    const ticket = numberOf(llm, OWNER_TITLE)
+    const confirmed = { citations: [ticket], screenOnly: false, state: "confirmed", reason: "supported", confirmed: true }
+    const withdrawn = { text: "", citations: [], screenOnly: false, state: "withdrawn", reason: "contradicted", confirmed: false }
+    expect(told.map((event) => event.method)).toEqual([
+      "answer.citations",
+      "answer.line",
+      "answer.citations",
+      "answer.line",
+      "answer.check",
+      "answer.check",
+      "answer.done"
+    ])
+    expect(told.slice(4)).toEqual([
+      { method: "answer.check", params: { answerId, n: 1, state: "confirmed", reason: "supported" } },
+      { method: "answer.check", params: { answerId, n: 2, state: "withdrawn", reason: "contradicted" } },
+      { method: "answer.done", params: { answerId, outcome: "cited", timings: { ...NO_TIME, firstConfirmedMs: 0 }, legs: KEYWORD_LEGS } }
+    ])
+    expect(read).toMatchObject({
+      result: {
+        state: "cited",
+        lines: [
+          { n: 1, kind: "headline", text: HEADLINE, ...confirmed },
+          { n: 2, kind: "bullet", ...withdrawn }
+        ],
+        citations: [{ n: ticket, chunkId: chunkTitled(bench.db, OWNER_TITLE), source: "linear" }]
+      }
+    })
+    expect(JSON.stringify(read)).not.toContain("webhook retries")
   })
 
   test("stores the question as typed by the user, under the id it answered with", async () => {
@@ -135,8 +231,8 @@ describe("answer.ask", () => {
 
     const citations = [numberOf(llm, DESIGN_TITLE)]
     expect(told.filter((event) => event.method === "answer.line").map((event) => event.params.line)).toEqual([
-      { kind: "bullet", text: "Dual-write runs for two weeks", citations, screenOnly: false, confirmed: false },
-      { kind: "bullet", text: "The cap on webhook retries is 3", citations, screenOnly: false, confirmed: false }
+      { n: 1, kind: "bullet", text: "Dual-write runs for two weeks", citations, screenOnly: false, ...CHECKING, confirmed: false },
+      { n: 2, kind: "bullet", text: "The cap on webhook retries is 3", citations, screenOnly: false, ...CHECKING, confirmed: false }
     ])
     expect(told.at(-1)?.params).toMatchObject({ outcome: "conflicting" })
   })
@@ -154,7 +250,7 @@ describe("answer.ask", () => {
           answerId,
           outcome: "not_recorded",
           reason: "nothing_found",
-          timings: { retrievalMs: 0, firstTextMs: null, firstLineMs: null, totalMs: 0 },
+          timings: { retrievalMs: 0, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 0 },
           legs: KEYWORD_LEGS
         }
       }
@@ -183,7 +279,7 @@ describe("answer.ask", () => {
         answerId,
         outcome: "failed",
         error: "not_configured",
-        timings: { retrievalMs: 0, firstTextMs: null, firstLineMs: null, totalMs: 0 },
+        timings: { retrievalMs: 0, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 0 },
         legs: KEYWORD_LEGS
       }
     })
@@ -344,7 +440,8 @@ describe("answer.ask with the meeting the question is asked in", () => {
 
     expect(refusal).toMatchObject({ error: { data: { code: "invalid_params", messageKey: NO_QUESTION_HEARD } } })
     expect(JSON.stringify(refusal)).not.toMatch(/Whitlock|billing|track/i)
-    expect(llm.requests.map((request) => request.messages[0]?.text.includes(`You: ${SAYS_SO}`))).toEqual([true, true])
+    // Each answer's own request holds the conversation. The checks of the first answer's two lines, sent between them, hold none of it.
+    expect(llm.requests.map((request) => request.messages[0]?.text.includes(`You: ${SAYS_SO}`))).toEqual([true, false, false, true])
     for (const log of logs) log.assertNoContent([...SPOKEN, QUESTION, "conversation", "Brandt", "Okafor", "ENG-101"])
   })
 })
@@ -354,12 +451,18 @@ describe("answer.cancel", () => {
     const { bench, llm, peer } = await answering()
     llm.reply((request) => [...ownerReply(request).slice(0, 1), { pauseMs: 60_000 }])
     const answerId = await ask(peer)
-    const shown = [await peer.nextJson(), await peer.nextJson(), await peer.nextJson(), await peer.nextJson()]
+    const shown = [await peer.nextJson(), await peer.nextJson(), await peer.nextJson(), await peer.nextJson(), await peer.nextJson()]
 
     peer.sendJson(requestOf(2, "answer.cancel", { answerId }))
     const [end, answer] = [await peer.nextJson(), await peer.nextJson()]
 
-    expect(shown.map((event) => (event as Told).method)).toEqual(["answer.state", "answer.state", "answer.citations", "answer.line"])
+    expect(shown.map((event) => (event as Told).method)).toEqual([
+      "answer.state",
+      "answer.state",
+      "answer.citations",
+      "answer.line",
+      "answer.check"
+    ])
     expect(end).toMatchObject({ method: "answer.done", params: { answerId, outcome: "cancelled", legs: KEYWORD_LEGS } })
     expect(answer).toEqual(successOf(2, { cancelled: true }))
     expect(readAnswer(bench.db, answerId)).toMatchObject({ state: "cancelled", text: `${HEADLINE} [E${numberOf(llm, OWNER_TITLE)}]` })
@@ -383,8 +486,8 @@ describe("a core's answers", () => {
     llm.replyAlways((request) => [...ownerReply(request).slice(0, 1), { pauseMs: 60_000 }])
     const first = answers.ask({ question: QUESTION, trigger: "typed" })
     const second = answers.ask({ question: QUESTION, trigger: "typed" })
-    // Each is told of four times before its reply pauses: its two stages, its source and its first line.
-    for (let events = 0; events < 8; events++) await peer.nextJson()
+    // Each is told of five times while its reply pauses: its two stages, its source, its first line and what that line's check came to.
+    for (let events = 0; events < 10; events++) await peer.nextJson()
 
     answers.cancelAll()
     const ends = [await peer.nextJson(), await peer.nextJson()]
@@ -446,14 +549,33 @@ describe("answer.get", () => {
         reason: null,
         error: null,
         lines: [
-          { kind: "headline", text: HEADLINE, citations: [n], screenOnly: false, confirmed: false },
-          { kind: "bullet", text: BULLET, citations: [n], screenOnly: false, confirmed: false }
+          { n: 1, kind: "headline", text: HEADLINE, citations: [n], screenOnly: false, ...NOT_STATED, confirmed: false },
+          { n: 2, kind: "bullet", text: BULLET, citations: [n], screenOnly: false, ...NOT_STATED, confirmed: false }
         ],
         citations: [{ n, chunkId: chunkTitled(bench.db, OWNER_TITLE), source: "linear" }],
         timings: NO_TIME,
         verdict: "right"
       })
     )
+  })
+
+  test("answers with what the check of each line came to, under the line's number: a line the checker found stated is confirmed", async () => {
+    const { llm, peer } = await answering()
+    llm.reply(ownerReply).checkReplyAlways(confirming)
+    const answerId = await ask(peer)
+    await toldUntilDone(peer)
+    const n = numberOf(llm, OWNER_TITLE)
+
+    const confirmed = { citations: [n], screenOnly: false, state: "confirmed", reason: "supported", confirmed: true }
+    expect(await peer.request(2, "answer.get", { answerId })).toMatchObject({
+      result: {
+        state: "cited",
+        lines: [
+          { n: 1, kind: "headline", text: HEADLINE, ...confirmed },
+          { n: 2, kind: "bullet", text: BULLET, ...confirmed }
+        ]
+      }
+    })
   })
 
   test("answers with the reason of an answer that found nothing, and with the error of one that failed", async () => {
@@ -476,7 +598,7 @@ describe("answer.get", () => {
     const { llm, peer } = await answering()
     llm.reply((request) => [...ownerReply(request).slice(0, 1), { pauseMs: 60_000 }])
     const answerId = await ask(peer)
-    for (let events = 0; events < 4; events++) await peer.nextJson()
+    for (let events = 0; events < 5; events++) await peer.nextJson()
 
     expect(await peer.request(2, "answer.get", { answerId })).toMatchObject({
       result: { state: "running", reason: null, error: null, lines: [], citations: [], timings: null, verdict: null }

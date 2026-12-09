@@ -423,7 +423,8 @@ describe("the request Anthropic is sent", () => {
     const requests = await sent(setup([streamed(MESSAGES, reply(PIECES))]))
 
     expect(requests.map((request) => request.headers.authorization)).toEqual([`Bearer ${API_KEY}`])
-    expect(requests).toEqual(unset)
+    // The SDK hands each request a signal of its own: everything else of the two is the same.
+    expect(requests).toEqual(unset.map((request) => ({ ...request, signal: expect.any(AbortSignal) })))
   })
 
   test("goes to the address the adapter was given in place of Anthropic's own", async () => {
@@ -712,7 +713,8 @@ describe("what the Anthropic adapter leaves to the model runner and to the Http 
     await eventsOf(provider.stream({ ...ASK, cachedContext: BRIEF }))
 
     expect(http.requests).toHaveLength(2)
-    expect(http.requests[1]).toEqual(http.requests[0])
+    // The SDK hands each request a signal of its own: everything else of the two is the same.
+    expect(http.requests[1]).toEqual({ ...http.requests[0], signal: expect.any(AbortSignal) })
   })
 
   test("sends every request through the fetch it was handed: a host that is not on the allow-list is never reached", async () => {

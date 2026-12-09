@@ -1,24 +1,47 @@
-import { METHODS, type EventParams, type MethodResult } from "@kuroko/protocol"
+import { METHODS, WINDOW_EVENTS, type EventParams, type MethodResult } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import {
   answersReducer,
   askedFor,
+  isAnswerEvent,
   MOST_QUESTION_CHARACTERS,
   namesSources,
   NO_ANSWERS,
   shownAnswers,
+  standingSources,
   unsettled,
   type AnswerAction,
   type AnswerEvent,
   type AnswerLine,
   type AnswerView
 } from "../src/renderer/lib/answerState"
+import type { CoreEvent } from "../src/shared/ipc"
 import type { CoreState } from "../src/shared/types"
 
 const QUESTION = "What is the status of ENG-101?"
-const HEADLINE: AnswerLine = { kind: "headline", text: "ENG-101 is In Review", citations: [1], screenOnly: false, confirmed: false }
-const BULLET: AnswerLine = { kind: "bullet", text: "It was In Progress before", citations: [1, 2], screenOnly: false, confirmed: false }
-const TIMINGS = { retrievalMs: 12, firstTextMs: 300, firstLineMs: 420, totalMs: 900 }
+const HEADLINE: AnswerLine = {
+  n: 1,
+  kind: "headline",
+  text: "ENG-101 is In Review",
+  citations: [1],
+  screenOnly: false,
+  state: "checking",
+  reason: null,
+  confirmed: false
+}
+const BULLET: AnswerLine = {
+  n: 2,
+  kind: "bullet",
+  text: "It was In Progress before",
+  citations: [1, 2],
+  screenOnly: false,
+  state: "checking",
+  reason: null,
+  confirmed: false
+}
+/** A line as an answer holds it once the answer has ended with no word of that line's check: no check of it counts. */
+const unchecked = (told: AnswerLine): AnswerLine => ({ ...told, state: "not_confirmed", reason: "unavailable" })
+const TIMINGS = { retrievalMs: 12, firstTextMs: 300, firstLineMs: 420, firstConfirmedMs: null, totalMs: 900 }
 const LEGS = { exact: "ok", keyword: "ok", vector: "off" } as const
 const TICKET = {
   n: 1,
@@ -46,12 +69,14 @@ const asked = (answerId: string, question: string | null = QUESTION, aboutScreen
 /** The core was left to take the question from a meeting: the window that asked has no words for it. */
 const askedForWhatWasHeard = (answerId: string): AnswerAction => asked(answerId, null, false, true)
 const said = (said: AnswerEvent): AnswerAction => ({ type: "said", said })
-const state = (answerId: string, to: "retrieving" | "generating"): AnswerAction =>
+const state = (answerId: string, to: "retrieving" | "generating" | "checking"): AnswerAction =>
   said({ event: "answer.state", params: { answerId, state: to } })
 /** The first thing the core says of an answer: that its search runs, and the question it is for. */
 const began = (answerId: string, question: string): AnswerAction =>
   said({ event: "answer.state", params: { answerId, state: "retrieving", question } })
 const line = (answerId: string, sent: AnswerLine): AnswerAction => said({ event: "answer.line", params: { answerId, line: sent } })
+const check = (answerId: string, n: number, came: Pick<EventParams<"answer.check">, "state" | "reason">): AnswerAction =>
+  said({ event: "answer.check", params: { answerId, n, ...came } })
 const cited = (answerId: string, citations: EventParams<"answer.citations">["citations"]): AnswerAction =>
   said({ event: "answer.citations", params: { answerId, citations } })
 const done = (answerId: string, end: Partial<EventParams<"answer.done">> = {}): AnswerAction =>
@@ -149,6 +174,22 @@ describe("an answer a window asked for", () => {
     expect(shown(asked("a1"), state("a1", "retrieving"), line("a1", HEADLINE))[0].state).toBe("generating")
   })
 
+  // The reply is over by then, and the core waits for what the checks of its lines come to: the answer still runs.
+  it("is checking once the core says that it waits for its lines' checks, and ends when the core says how", () => {
+    const checking = [asked("a1"), state("a1", "generating"), line("a1", HEADLINE), state("a1", "checking")]
+
+    expect(shown(...checking)[0]).toMatchObject({ state: "checking", lines: [HEADLINE], stored: false })
+    expect(unsettled(after(...checking))).toEqual(["a1"])
+    expect(shown(...checking, done("a1"))[0]).toMatchObject({ state: "cited", lines: [unchecked(HEADLINE)] })
+  })
+
+  // A line can wait for a check of its own, and then comes while the answer waits for its checks.
+  it("takes a line that comes while it is checking, and stays checking", () => {
+    const [answer] = shown(asked("a1"), state("a1", "generating"), line("a1", HEADLINE), state("a1", "checking"), line("a1", BULLET))
+
+    expect(answer).toMatchObject({ state: "checking", lines: [HEADLINE, BULLET] })
+  })
+
   it("ends as the core says: with the reason when nothing is recorded, and with what failed when it failed", () => {
     expect(shown(asked("a1"), line("a1", HEADLINE), done("a1"))[0]).toMatchObject({ state: "cited", reason: null, error: null })
     expect(shown(asked("a1"), done("a1", { outcome: "not_recorded", reason: "nothing_found" }))[0]).toMatchObject({
@@ -178,7 +219,7 @@ describe("an answer a window asked for", () => {
       done("a1", { outcome: "failed", error: "provider_error" })
     )
 
-    expect(answer).toMatchObject({ state: "failed", error: "provider_error", reason: null, lines: [HEADLINE], stored: false })
+    expect(answer).toMatchObject({ state: "failed", error: "provider_error", reason: null, lines: [unchecked(HEADLINE)], stored: false })
     expect(unsettled(after(asked("a1"), done("a1", { outcome: "failed", error: "provider_error" })))).toEqual(["a1"])
   })
 
@@ -187,13 +228,13 @@ describe("an answer a window asked for", () => {
     const late = shown(asked("a1"), state("a1", "generating"), line("a1", HEADLINE), done("a1", { outcome: "cancelled" }))[0]
 
     expect(early).toMatchObject({ state: "cancelled", reason: null, error: null, lines: [], legs: null })
-    expect(late).toMatchObject({ state: "cancelled", lines: [HEADLINE], legs: LEGS })
+    expect(late).toMatchObject({ state: "cancelled", lines: [unchecked(HEADLINE)], legs: LEGS })
   })
 
   it("takes nothing more once it has ended: a line or a state that comes after its end was overtaken", () => {
     const [answer] = shown(asked("a1"), line("a1", HEADLINE), done("a1"), line("a1", BULLET), state("a1", "generating"))
 
-    expect(answer.lines).toEqual([HEADLINE])
+    expect(answer.lines).toEqual([unchecked(HEADLINE)])
     expect(answer.state).toBe("cited")
   })
 
@@ -201,7 +242,7 @@ describe("an answer a window asked for", () => {
   it("has everything the core said of it before the window was told its id, its end too", () => {
     const [answer] = shown(state("a1", "generating"), cited("a1", [TICKET]), line("a1", HEADLINE), done("a1"), asked("a1"))
 
-    expect(answer).toMatchObject({ question: QUESTION, state: "cited", lines: [HEADLINE] })
+    expect(answer).toMatchObject({ question: QUESTION, state: "cited", lines: [unchecked(HEADLINE)] })
     expect(answer.sources).toHaveLength(1)
   })
 
@@ -209,6 +250,129 @@ describe("an answer a window asked for", () => {
     expect(shown(asked("a1", QUESTION, true))[0].aboutScreen).toBe(true)
     expect(shown(state("a1", "generating"), asked("a1", QUESTION, true))[0].aboutScreen).toBe(true)
     expect(shown(asked("a1"))[0].aboutScreen).toBe(false)
+  })
+})
+
+describe("what the core says of an answer as it works one out", () => {
+  // A window follows an answer by these alone: one the protocol gains for an answer fails here until a window takes it up.
+  it("is every event the protocol has for an answer that a window may hear, the word of a settled check among them, and no other", () => {
+    const ofAnAnswer = WINDOW_EVENTS.filter((name) => name.startsWith("answer."))
+
+    expect(ofAnAnswer).toEqual(["answer.state", "answer.line", "answer.check", "answer.citations", "answer.done"])
+    for (const event of WINDOW_EVENTS) expect(isAnswerEvent({ event } as CoreEvent)).toBe(ofAnAnswer.includes(event))
+  })
+})
+
+describe("what the check of a line came to", () => {
+  const SUPPORTED = { state: "confirmed", reason: "supported" } as const
+  const NOT_STATED = { state: "not_confirmed", reason: "not_stated" } as const
+  const CONTRADICTED = { state: "withdrawn", reason: "contradicted" } as const
+  const WENT_ALONG = { state: "withdrawn", reason: "other_withdrawn" } as const
+  /** What a withdrawn line leaves: its number and its kind, and nothing of what it said. */
+  const withdrawn = (told: AnswerLine, reason: "contradicted" | "other_withdrawn"): AnswerLine => ({
+    ...told,
+    text: "",
+    citations: [],
+    screenOnly: false,
+    state: "withdrawn",
+    reason,
+    confirmed: false
+  })
+  const both = [asked("a1"), state("a1", "generating"), cited("a1", [TICKET, MEETING]), line("a1", HEADLINE), line("a1", BULLET)]
+
+  it("is taken by the line's number, as the line's state and reason, and leaves every other line as it was", () => {
+    const [answer] = shown(...both, check("a1", 2, SUPPORTED))
+
+    expect(answer.lines).toEqual([HEADLINE, { ...BULLET, state: "confirmed", reason: "supported", confirmed: true }])
+    expect(shown(...both, check("a1", 1, NOT_STATED))[0].lines).toEqual([
+      { ...HEADLINE, state: "not_confirmed", reason: "not_stated", confirmed: false },
+      BULLET
+    ])
+  })
+
+  // The core says what an answer is doing: a check that settles while the reply still comes leaves it writing.
+  it("leaves where the answer stands to the core: writing while the reply comes, checking once the core says so", () => {
+    expect(shown(...both, check("a1", 1, SUPPORTED))[0].state).toBe("generating")
+    expect(shown(...both, state("a1", "checking"), check("a1", 1, SUPPORTED))[0].state).toBe("checking")
+    expect(unsettled(after(...both, state("a1", "checking"), check("a1", 1, SUPPORTED), check("a1", 2, SUPPORTED)))).toEqual(["a1"])
+  })
+
+  it("takes a withdrawn line's text, what it cited and its screen mark away, and keeps its number and its kind in its place", () => {
+    const ofTheScreen: AnswerLine = { ...BULLET, citations: [], screenOnly: true, state: "not_confirmed", reason: "unavailable" }
+
+    expect(shown(...both, check("a1", 2, CONTRADICTED))[0].lines).toEqual([
+      HEADLINE,
+      { n: 2, kind: "bullet", text: "", citations: [], screenOnly: false, state: "withdrawn", reason: "contradicted", confirmed: false }
+    ])
+    // A line that had been confirmed goes with its headline all the same, and is confirmed no more.
+    const headlineGone = shown(...both, check("a1", 2, SUPPORTED), check("a1", 1, CONTRADICTED), check("a1", 2, WENT_ALONG))[0]
+    expect(headlineGone.lines).toEqual([withdrawn(HEADLINE, "contradicted"), withdrawn(BULLET, "other_withdrawn")])
+    expect(shown(asked("a1"), line("a1", HEADLINE), line("a1", ofTheScreen), check("a1", 2, WENT_ALONG))[0].lines[1]).toEqual(
+      withdrawn(BULLET, "other_withdrawn")
+    )
+  })
+
+  it("is dropped for a line this window was never told: one made since holds no such line", () => {
+    const held = after(asked("a1"), state("a1", "generating"), line("a1", BULLET))
+
+    const told = answersReducer(held, check("a1", 1, CONTRADICTED))
+
+    expect(told[0].lines).toEqual([BULLET])
+    expect(told).toEqual(held)
+  })
+
+  it("is taken no more once the answer has ended: what comes after was overtaken", () => {
+    const ended = after(...both, check("a1", 1, SUPPORTED), check("a1", 2, NOT_STATED), done("a1"))
+
+    expect(answersReducer(ended, check("a1", 1, CONTRADICTED))).toEqual(ended)
+  })
+
+  // The core tells what became of every check before it tells the end. A window that missed one shows no line as
+  // still being checked under an answer that has ended: nothing would ever take the word back.
+  it("is that no check counts, for a line still being checked when the answer ends or its core goes, and for no other line", () => {
+    const settled = { ...HEADLINE, state: "confirmed", reason: "supported", confirmed: true }
+
+    expect(shown(...both, check("a1", 1, SUPPORTED), done("a1"))[0].lines).toEqual([settled, unchecked(BULLET)])
+    expect(shown(...both, check("a1", 1, SUPPORTED), done("a1", { outcome: "cancelled" }))[0].lines).toEqual([settled, unchecked(BULLET)])
+    expect(shown(...both, state("a1", "checking"), check("a1", 1, SUPPORTED), coreIs("restarting"))[0]).toMatchObject({
+      state: "failed",
+      error: "interrupted",
+      lines: [settled, unchecked(BULLET)]
+    })
+    expect(shown(...both, check("a1", 2, CONTRADICTED), done("a1"))[0].lines).toEqual([
+      unchecked(HEADLINE),
+      withdrawn(BULLET, "contradicted")
+    ])
+  })
+
+  it("leaves the sources an answer shows as the window was told them, the very list, while no line is withdrawn", () => {
+    const [answer] = shown(...both, check("a1", 1, SUPPORTED), check("a1", 2, NOT_STATED))
+    const [underWay] = shown(asked("a1"), state("a1", "generating"), cited("a1", [TICKET, MEETING]), line("a1", HEADLINE))
+
+    expect(standingSources(answer)).toBe(answer.sources)
+    expect(standingSources(answer)).toEqual([TICKET_KEPT, MEETING_KEPT])
+    // The core tells a source before the line that cites it: one that no line cites yet is shown all the same.
+    expect(standingSources(underWay)).toBe(underWay.sources)
+    expect(standingSources(underWay)).toEqual([TICKET_KEPT, MEETING_KEPT])
+  })
+
+  // The core tells an answer's sources once, and what only a withdrawn line rested on is no source of what is left.
+  it("takes what only a withdrawn line cited out of the sources an answer shows, and a line that comes later brings it back", () => {
+    expect(standingSources(shown(...both, check("a1", 2, CONTRADICTED))[0])).toEqual([TICKET_KEPT])
+    const headlineGone = shown(...both, check("a1", 1, CONTRADICTED), check("a1", 2, WENT_ALONG))[0]
+    expect(standingSources(headlineGone)).toEqual([])
+    // What the window was told is kept, since the core does not tell a source twice.
+    expect(headlineGone.sources).toEqual([TICKET_KEPT, MEETING_KEPT])
+    const third: AnswerLine = { ...BULLET, n: 3, citations: [2] }
+    expect(standingSources(shown(...both, check("a1", 2, CONTRADICTED), line("a1", third))[0])).toEqual([TICKET_KEPT, MEETING_KEPT])
+  })
+
+  it("shows of an answer read back with a withdrawn line the sources the core stored, which are the standing lines' already", () => {
+    const lines = [{ ...HEADLINE, state: "confirmed", reason: "supported", confirmed: true } as const, withdrawn(BULLET, "contradicted")]
+    const [answer] = shown(asked("a1"), stored("a1", { lines, citations: [{ n: 1, chunkId: "c1", source: "linear" }] }))
+
+    expect(answer.lines).toEqual(lines)
+    expect(standingSources(answer)).toEqual([TICKET_STORED])
   })
 })
 
@@ -227,14 +391,14 @@ describe("an answer to what was heard in a meeting, whose question the core took
   it("shows the question the core took when the core said it before the window was told the answer's id", () => {
     expect(shown(began("a1", HEARD), askedForWhatWasHeard("a1"))).toMatchObject([{ question: HEARD, heard: true }])
     expect(shown(began("a1", HEARD), line("a1", HEADLINE), done("a1"), askedForWhatWasHeard("a1"))).toMatchObject([
-      { question: HEARD, heard: true, state: "cited", lines: [HEADLINE] }
+      { question: HEARD, heard: true, state: "cited", lines: [unchecked(HEADLINE)] }
     ])
   })
 
   it("keeps its question and that it was heard through everything the core says of it afterwards, and once it is read back", () => {
     const run = [askedForWhatWasHeard("a1"), began("a1", HEARD), state("a1", "generating"), line("a1", HEADLINE), done("a1")]
 
-    expect(shown(...run)).toMatchObject([{ question: HEARD, heard: true, state: "cited", lines: [HEADLINE] }])
+    expect(shown(...run)).toMatchObject([{ question: HEARD, heard: true, state: "cited", lines: [unchecked(HEADLINE)] }])
     expect(shown(...run, stored("a1", { question: HEARD }))).toMatchObject([{ question: HEARD, heard: true, stored: true }])
   })
 
@@ -411,7 +575,7 @@ describe("an answer read back from the core", () => {
   it("stays ended when it is read back as still running, and is asked for again: its end could not be stored, or was heard first", () => {
     const held = after(asked("a1"), line("a1", HEADLINE), done("a1"), storedRunning("a1"))
 
-    expect(shownAnswers(held)[0]).toMatchObject({ state: "cited", lines: [HEADLINE], stored: false })
+    expect(shownAnswers(held)[0]).toMatchObject({ state: "cited", lines: [unchecked(HEADLINE)], stored: false })
     expect(unsettled(held)).toEqual(["a1"])
   })
 
@@ -582,8 +746,11 @@ describe("what the core says a cited piece of text is", () => {
 })
 
 describe("a core whose process has gone", () => {
+  /** The line of the answer that had ended before its core went, as its check left it. */
+  const CONFIRMED: AnswerLine = { ...HEADLINE, state: "confirmed", reason: "supported", confirmed: true }
   const midAnswer: AnswerAction[] = [
     asked("a1"),
+    line("a1", CONFIRMED),
     done("a1"),
     asked("a2"),
     state("a2", "retrieving"),
@@ -598,8 +765,18 @@ describe("a core whose process has gone", () => {
     (gone) => {
       const held = shown(...midAnswer, coreIs(gone))
 
-      expect(held[0]).toMatchObject({ state: "cited", error: null })
-      expect(held[1]).toMatchObject({ state: "failed", error: "interrupted", lines: [HEADLINE], stored: false })
+      // Only a line of what was being worked out loses its check: the one of the answer that had ended stays confirmed.
+      expect(held[0]).toMatchObject({ state: "cited", error: null, lines: [CONFIRMED] })
+      expect(held[1]).toMatchObject({ state: "failed", error: "interrupted", lines: [unchecked(HEADLINE)], stored: false })
+    }
+  )
+
+  it.each(["restarting", "failed", "stopped"] as const)(
+    "ends an answer that waited for its lines' checks as interrupted too, with the lines it had (%s)",
+    (gone) => {
+      const [, answer] = shown(...midAnswer, state("a2", "checking"), coreIs(gone))
+
+      expect(answer).toMatchObject({ state: "failed", error: "interrupted", lines: [unchecked(HEADLINE)], stored: false })
     }
   )
 
@@ -613,7 +790,7 @@ describe("a core whose process has gone", () => {
   it("takes with it what a window hears of its answer afterwards, and the answer is then what the next core has stored of it", () => {
     const interrupted = after(...midAnswer, coreIs("restarting"), line("a2", BULLET), state("a2", "generating"))
 
-    expect(shownAnswers(interrupted)[1]).toMatchObject({ state: "failed", error: "interrupted", lines: [HEADLINE] })
+    expect(shownAnswers(interrupted)[1]).toMatchObject({ state: "failed", error: "interrupted", lines: [unchecked(HEADLINE)] })
     // The core is asked for the answers a window does not hold as stored, which the interrupted one is among.
     expect(unsettled(interrupted)).toEqual(["a1", "a2"])
     const restarted = [coreIs("starting"), coreIs("ready"), stored("a1"), storedInterrupted("a2")].reduce(answersReducer, interrupted)

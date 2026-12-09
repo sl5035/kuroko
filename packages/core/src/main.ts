@@ -2,10 +2,20 @@ import path from "node:path"
 import { type Client, RpcError } from "@kuroko/protocol"
 import packageJson from "../package.json"
 import { connectCore } from "./client/index"
+import { CONNECTORS, type ConnectorRegistry } from "./connectors/registry"
 import { createRetriever } from "./index/retrieval"
+import type { Candidates } from "./ingest/accounts"
+import { CHECK_JOB, checkHandlers } from "./ingest/check"
 import { derivationHandlers } from "./ingest/derive"
-import { disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
-import { truncationHandlers } from "./ingest/truncate"
+import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
+import { isoTime } from "./ingest/encoding"
+import { bringFactsUpToDate, enqueueFactsOwed, factDerivationHandlers } from "./ingest/facts"
+import { refetchHandlers } from "./ingest/refetch"
+import { onSchedule, queueDailyCheck, queueReads } from "./ingest/schedule"
+import { createSourceHosts } from "./ingest/sourceHosts"
+import { sweepHandlers } from "./ingest/sweep"
+import { createAccountStops, syncHandlers, type SyncJobSeams } from "./ingest/syncJob"
+import { TRUNCATE_LOG_JOB, truncateLogSoon, truncationHandlers } from "./ingest/truncate"
 import { STT_PROVIDERS } from "./live/stt/index"
 import { createAnthropicProvider } from "./models/anthropic"
 import { withCassette, type Cassette } from "./models/cassette"
@@ -22,7 +32,9 @@ import { homePaths, prepareHome, type HomePaths } from "./platform/paths"
 import { clearStaleSocket, listenUnixSocket } from "./platform/unixSocket"
 import { createAnswers, tellAnswersChanged } from "./server/answers"
 import { createEmbeddingWork, followedBy } from "./server/embedding"
+import { tellFactsChanged } from "./server/facts"
 import { createHandlers } from "./server/handlers"
+import { createKeytermSource } from "./server/keyterms"
 import { createMeetingLog, type MeetingLog } from "./server/meetingLog"
 import { createRpcServer, type RpcServer } from "./server/rpc"
 import { createScheduler } from "./server/scheduler"
@@ -31,11 +43,13 @@ import { chooseStt, type SttProviderTable } from "./server/stt"
 import {
   correctVectorTimes,
   failRunningAnswers,
+  listAccounts,
   MIGRATIONS,
   openDatabase,
   openStore,
   readSettings,
   removeOrphanVectors,
+  restartUnavailableWaits,
   schemaVersion,
   unfinishedMeetings,
   type Db
@@ -57,6 +71,8 @@ export interface StartCoreOptions {
   sttProviders?: SttProviderTable
   /** What builds each model provider's client, in place of the adapters that reach the providers; a test puts its doubles here. */
   adapters?: ProviderAdapters
+  /** What builds each source's connector, in place of the registry of the real ones; a test puts a scripted source here. */
+  connectors?: ConnectorRegistry
   /**
    * Has every call to a model provider recorded, or answered from a recording with no provider reached. A recording holds
    * prompts and replies whole: it is for tests and evaluation runs over made-up data, and neither the app nor the command line sets it.
@@ -85,6 +101,7 @@ interface Parts {
   devMethods: boolean
   sttProviders: SttProviderTable
   adapters: ProviderAdapters
+  connectors: ConnectorRegistry
 }
 
 export interface UseCoreOptions extends StartCoreOptions {
@@ -107,15 +124,17 @@ const HANDOVER_TRIES = 50
 const HANDOVER_WAIT_MS = 100
 
 /**
- * Runs `use` against the core serving a data folder or, when none is, against one started here for the length of the call.
- * A core that is just starting or stopping there is waited for: `use` then runs again from its start, so once it has done what
- * cannot be done twice it must let no `unavailable` out. `use` is handed the caller's own clock beside the client, to time by.
+ * Runs `use` against the core serving a data folder or one started here for the call, handing it the caller's clock and which of the two.
+ * A core starting or stopping there is waited for and `use` runs again: past what cannot be done twice it must let no `unavailable` out.
  */
-export async function withCore<T>(options: UseCoreOptions, use: (client: Client, clock: Clock) => Promise<T>): Promise<T> {
+export async function withCore<T>(
+  options: UseCoreOptions,
+  use: (client: Client, clock: Clock, started: boolean) => Promise<T>
+): Promise<T> {
   const clock = options.platform?.clock ?? systemClock()
   for (let tries = 1; ; tries++) {
     try {
-      return await useOrStart(options, (client) => use(client, clock))
+      return await useOrStart(options, (client, started) => use(client, clock, started))
     } catch (err) {
       // A use that was told to end has lost its connection to that, and not to a core that will serve again.
       if (tries === HANDOVER_TRIES || options.signal?.aborted === true || !isHandover(err)) throw err
@@ -124,13 +143,16 @@ export async function withCore<T>(options: UseCoreOptions, use: (client: Client,
   }
 }
 
-async function useOrStart<T>({ client, signal, ...start }: UseCoreOptions, use: (client: Client) => Promise<T>): Promise<T> {
+async function useOrStart<T>(
+  { client, signal, ...start }: UseCoreOptions,
+  use: (client: Client, started: boolean) => Promise<T>
+): Promise<T> {
   signal?.throwIfAborted()
   const served = await connectIfServed(homePaths(path.resolve(start.home)).socket, client)
-  if (served !== undefined) return closingAfter(served, use, signal)
+  if (served !== undefined) return closingAfter(served, (found) => use(found, false), signal)
   const core = await startCore(start)
   try {
-    return await closingAfter(await connectCore({ socketPath: core.socketPath, client }), use, signal)
+    return await closingAfter(await connectCore({ socketPath: core.socketPath, client }), (own) => use(own, true), signal)
   } finally {
     await core.stop()
   }
@@ -197,7 +219,14 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
   try {
     eraseUnkeptBeforeCopy(paths, platform.logger)
     db = openStore({ paths, clock: platform.clock, logger: platform.logger, vecExtensionPath: options.vecExtensionPath })
-    const { coreVersion = packageJson.version, devMethods = false, sttProviders = STT_PROVIDERS, adapters = ADAPTERS, cassette } = options
+    const {
+      coreVersion = packageJson.version,
+      devMethods = false,
+      sttProviders = STT_PROVIDERS,
+      adapters = ADAPTERS,
+      connectors = CONNECTORS,
+      cassette
+    } = options
     return await serve({
       paths,
       lock,
@@ -207,7 +236,8 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       coreVersion,
       devMethods,
       sttProviders,
-      adapters: withCassette(adapters, cassette)
+      adapters: withCassette(adapters, cassette),
+      connectors
     })
   } catch (err) {
     db?.close()
@@ -243,7 +273,8 @@ function prepareMeetings(
 ) {
   const { clock, logger, random, secrets, allowList, sockets } = platform
   const stt = chooseStt({ db, clock, logger, secrets, allowList, sockets, providers: sttProviders })
-  const sessionService = createSessionService({ db, clock, random, logger, sttProvider: stt.provider, meetingLog, publish })
+  const keyterms = createKeytermSource({ db, clock, logger })
+  const sessionService = createSessionService({ db, clock, random, logger, sttProvider: stt.provider, keyterms, meetingLog, publish })
   // A process that died between storing a line and appending its event left the log a line short of a meeting it keeps.
   for (const meeting of unfinishedMeetings(db)) if (meeting.keep) meetingLog.catchUp(meeting.id)
   sessionService.session.recover()
@@ -251,7 +282,8 @@ function prepareMeetings(
 }
 
 /** Puts an open store on the socket, and returns the handle that takes it all down again. */
-async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMethods, sttProviders, adapters }: Parts): Promise<Core> {
+async function serve(parts: Parts): Promise<Core> {
+  const { paths, lock, platform, db, startedAt, coreVersion, devMethods, sttProviders, adapters, connectors } = parts
   const { clock, logger, random, secrets } = platform
   const uptimeMs = (): number => Math.round(clock.monotonic() - startedAt)
   let follow: (stop: Promise<void>) => void = () => {}
@@ -291,20 +323,71 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
     wake: () => scheduler.wake(),
     endAnswers: (meetingId) => answers.cancelAskedIn(meetingId)
   })
+  const candidates: Candidates = new Map()
+  // What an account's connector is built from, and how each credential offered in an account's place stands: the methods
+  // and the check job share both, so that they reach a source the same way and each sees what the other made of an offer.
+  const accounts = {
+    connectors,
+    secrets,
+    files: (root: string) => platform.files(root),
+    http: platform.http,
+    sockets: platform.sockets,
+    clock,
+    logger,
+    settings,
+    candidates
+  }
+  // A part of the list of their own: a host a source shares with a model provider, or with a session's speech-to-text,
+  // stays when the source's last credential goes.
+  const sourceHosts = createSourceHosts({ db, connectors, secrets, settings, allowList: platform.allowList.part() })
+  const stops = createAccountStops()
+  // A check is called off only when its account is removed: it runs for a paused account, and an offer waits for it.
+  const leaving = createAccountStops()
+  const tellSourcesChanged = (accountId: string): void => rpc.publish("sources.changed", { accountIds: [accountId] })
+  // Shared by every job that asks a source about one of an account's streams, by its cursor, by its listing or by id:
+  // stopping the account's reads calls off each of them.
+  const readSeams: SyncJobSeams = {
+    ...accounts,
+    db,
+    random,
+    stops,
+    onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds),
+    onFactsChanged: (subjectIds) => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds),
+    onChanged: tellSourcesChanged
+  }
   const scheduler = createScheduler({
     db,
     clock,
     logger,
+    // Somebody waits for a check, and what a removal or an erasure takes away was asked to go, from the log file too: each is
+    // short, and reads and cuts are many.
+    first: [CHECK_JOB, DISCONNECT_JOB, TRUNCATE_LOG_JOB],
+    // Live alone: a paused meeting hears nothing, and one left paused must not hold a first read to five jobs a second.
+    inMeeting: () => meetings.sessionService.standing().state === "live",
     handlers: {
       // A unit that was cut again may hold chunks that wait for their vectors.
       ...followedBy(derivationHandlers({ db, clock, models }), embedding.chunksMayWait),
+      ...factDerivationHandlers({
+        db,
+        clock,
+        logger,
+        onFactsChanged: (subjectIds) => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
+      }),
       ...disconnectHandlers({
         db,
         clock,
         random,
-        onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds)
+        onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds),
+        onFactsChanged: (subjectIds) => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
       }),
-      ...truncationHandlers({ db, clock, random }),
+      ...truncationHandlers({ db }),
+      ...onSchedule(
+        { db, clock, random, leaving, hostsMayHaveChanged: () => sourceHosts.mayHaveChanged() },
+        checkHandlers({ ...accounts, db, random, onChanged: tellSourcesChanged })
+      ),
+      ...syncHandlers(readSeams),
+      ...refetchHandlers(readSeams),
+      ...sweepHandlers(readSeams),
       ...embedding.handlers,
       ...meetingLog.handlers
     }
@@ -314,12 +397,22 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
     ...seams,
     runner: models,
     retrieve,
+    bringUpToDate(subjectId) {
+      const onFactsChanged = (subjectIds: string[]): void => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
+      bringFactsUpToDate({ db, clock, logger, onFactsChanged }, subjectId)
+    },
     saidTo: (meetingId) => meetings.sessionService.session.saidTo(meetingId),
     publish: (event, params) => rpc.publish(event, params)
   })
   // Before the socket listens: a start that cannot queue what it has to finish must not come to serve at all.
   resumeRemovals({ db, clock, random })
-  settleWhatADeadCoreLeft(db, logger)
+  // A source's secret that the core holds as it starts has that source's hosts allowed before any job asks for them.
+  sourceHosts.mayHaveChanged()
+  // Every stream that is read is read at a start, and each account's daily check is asked for where none waits.
+  queueReads({ db, clock, random })
+  for (const account of listAccounts(db)) queueDailyCheck({ db, clock, random }, account.id)
+  enqueueFactsOwed({ db, clock, random })
+  settleWhatADeadCoreLeft(seams)
   const meetings = prepareMeetings({ platform, db, sttProviders }, meetingLog, (event, params) => rpc.publish(event, params))
   embedding.modelMayHaveChanged()
   const handlers = createHandlers({
@@ -328,18 +421,34 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
     ...meetings,
     pid: process.pid,
     loopDelay: platform.loopDelay,
-    secrets,
     catalog: CATALOG,
     models,
     retrieve,
     answers,
-    files: (root) => platform.files(root),
+    ...accounts,
+    devMethods,
     startedAt,
     wake() {
       embedding.chunksMayWait()
       scheduler.wake()
     },
-    modelsMayHaveChanged() {
+    stopReads: (accountId) => stops.stop(accountId),
+    stopChecks: (accountId) => leaving.stop(accountId),
+    credentialsMayHaveChanged: () => sourceHosts.mayHaveChanged(),
+    secretSet(accountId) {
+      sourceHosts.mayHaveChanged()
+      queueReads({ db, clock, random }, accountId)
+      queueDailyCheck({ db, clock, random }, accountId)
+    },
+    resumed() {
+      // A source that was away before the sleep is tried as after its first failure: the network the Mac wakes to is another.
+      restartUnavailableWaits(db, isoTime(clock.now()))
+      queueReads({ db, clock, random })
+      scheduler.wake()
+    },
+    configurationMayHaveChanged() {
+      // Where a source is reached is a setting too.
+      sourceHosts.mayHaveChanged()
       providers.mayHaveChanged()
       embedding.modelMayHaveChanged()
       scheduler.wake()
@@ -391,13 +500,18 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
 }
 
 /**
- * Puts right what only a start can tell was left half done: an answer still marked as running has nobody working it out, and
- * while the vector extension was not loaded a chunk that went left its vector behind, and one that took another time the old time.
+ * Puts right what only a start can tell was left half done: an answer still marked as running has nobody working it out, a chunk that
+ * went in a migration or without the vector extension left its vector behind, and one that took another time without it the old time.
  */
-function settleWhatADeadCoreLeft(db: Db, logger: Platform["logger"]): void {
+function settleWhatADeadCoreLeft({ db, clock, random, logger }: Pick<Platform, "clock" | "random" | "logger"> & { db: Db }): void {
   const answers = failRunningAnswers(db, INTERRUPTED)
   if (answers > 0) logger.info("answer", "interrupted", { answers })
-  const vectors = removeOrphanVectors(db)
+  const vectors = db.transaction(() => {
+    const removed = removeOrphanVectors(db)
+    // A vector is made of what its chunk said, and the chunk may have gone with a deletion: the log file is emptied as after any erasure.
+    if (removed > 0) truncateLogSoon({ db, clock, random })
+    return removed
+  })
   if (vectors > 0) logger.info("store", "orphan_vectors_removed", { vectors })
   const times = correctVectorTimes(db)
   if (times > 0) logger.info("store", "vector_times_corrected", { vectors: times })

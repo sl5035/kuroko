@@ -33,7 +33,7 @@ export interface NewEvent extends ObjectRef {
   payloadJson: string | null
 }
 
-/** The newest version of an object. After a removal it keeps what placed the object, so the unit it was in can be found. */
+/** The newest version of an object. After a removal it keeps the object's kind and what placed it, so the unit it was in can be found. */
 export interface ObjectHead extends ObjectRef {
   kind: string
   latestSeq: number
@@ -44,6 +44,29 @@ export interface ObjectHead extends ObjectRef {
   parentId: string | null
   containerId: string | null
   key: string | null
+  /** The stream the newest version was read in; null for an object stored before streams were recorded. */
+  stream: string | null
+}
+
+/** The newest version of an object, as much of it as a removal written for the object is named and timed after. */
+export interface NewestVersion {
+  kind: string
+  op: EventOp
+  occurredAt: string
+  sourceVersion: string
+  visibility: Visibility
+}
+
+/** A version of an object whose content the log holds, with what its event said beside the content. */
+export interface KeptVersion extends VersionRef {
+  /** What names the version among all events, and its place in the log. */
+  eventId: string
+  eventSeq: number
+  kind: string
+  via: string
+  actorRef: string | null
+  visibility: Visibility
+  payloadJson: string
 }
 
 /** Where a live object sits among the others: everything that decides which unit it belongs to. */
@@ -85,7 +108,7 @@ export interface ObjectName {
 type Flagged<T extends Placement> = Omit<T, "hasReplies"> & { hasReplies: number }
 
 const HEAD_COLUMNS = `account_id AS accountId, source, object_id AS objectId, kind, latest_seq AS latestSeq, op, occurred_at AS occurredAt,
-  source_version AS sourceVersion, created_at AS createdAt, parent_id AS parentId, container_id AS containerId, key`
+  source_version AS sourceVersion, created_at AS createdAt, parent_id AS parentId, container_id AS containerId, key, stream`
 
 // The sequence number is read only for transcript lines, so a large document's content is never parsed to place it.
 const PLACEMENT_COLUMNS = `h.kind, h.object_id AS objectId, h.parent_id AS parentId, h.container_id AS containerId,
@@ -185,6 +208,46 @@ export function hasLaterVersion(db: Db, { accountId, source, objectId }: ObjectR
   return later !== undefined
 }
 
+/**
+ * Whether the log holds a version with content of an object under a kind that is none of the given ones. A version that a
+ * deletion emptied still says its kind, and counts; a removal names a kind and has no content, and does not.
+ */
+export function hasContentOfAnotherKind(db: Db, { accountId, source, objectId }: ObjectRef, kinds: readonly string[]): boolean {
+  const other = db.get(
+    `SELECT 1 AS found FROM source_event
+     WHERE account_id = ? AND source = ? AND object_id = ? AND op = 'upsert' AND kind NOT IN (${kinds.map(() => "?").join(", ")}) LIMIT 1`,
+    accountId,
+    source,
+    objectId,
+    ...kinds
+  )
+  return other !== undefined
+}
+
+/** When each of the events named happened, by its place in the log; an event the log does not hold has no entry. */
+export function eventTimes(db: Db, seqs: readonly number[]): Map<number, string> {
+  if (seqs.length === 0) return new Map()
+  const rows = db.all<{ seq: number; occurredAt: string }>(
+    "SELECT seq, occurred_at AS occurredAt FROM source_event WHERE seq IN (SELECT value FROM json_each(?))",
+    JSON.stringify([...new Set(seqs)])
+  )
+  return new Map(rows.map(({ seq, occurredAt }) => [seq, occurredAt]))
+}
+
+/** The versions of an object whose content the log still holds, oldest first: after a deletion, those newer than it. */
+export function keptVersions(db: Db, { accountId, source, objectId }: ObjectRef): KeptVersion[] {
+  return db.all<KeptVersion>(
+    `SELECT event_id AS eventId, seq AS eventSeq, kind, source_version AS sourceVersion, via, occurred_at AS occurredAt,
+       actor_ref AS actorRef, visibility, payload_json AS payloadJson
+     FROM source_event
+     WHERE account_id = ? AND source = ? AND object_id = ? AND payload_json IS NOT NULL
+     ORDER BY occurred_at, source_version`,
+    accountId,
+    source,
+    objectId
+  )
+}
+
 export function readHead(db: Db, { accountId, source, objectId }: ObjectRef): ObjectHead | undefined {
   return db.get<ObjectHead>(
     `SELECT ${HEAD_COLUMNS} FROM object_head WHERE account_id = ? AND source = ? AND object_id = ?`,
@@ -198,8 +261,8 @@ export function readHead(db: Db, { accountId, source, objectId }: ObjectRef): Ob
 export function writeHead(db: Db, head: ObjectHead): void {
   db.run(
     `INSERT OR REPLACE INTO object_head (account_id, source, object_id, kind, latest_seq, op, occurred_at, source_version,
-       created_at, parent_id, container_id, key)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       created_at, parent_id, container_id, key, stream)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     head.accountId,
     head.source,
     head.objectId,
@@ -211,7 +274,19 @@ export function writeHead(db: Db, head: ObjectHead): void {
     head.createdAt,
     head.parentId,
     head.containerId,
-    head.key
+    head.key,
+    head.stream
+  )
+}
+
+/** The newest version of an object, live or not, or undefined for an object never seen. */
+export function newestVersion(db: Db, { accountId, source, objectId }: ObjectRef): NewestVersion | undefined {
+  return db.get<NewestVersion>(
+    `SELECT h.kind, h.op, h.occurred_at AS occurredAt, h.source_version AS sourceVersion, e.visibility
+     FROM object_head h JOIN source_event e ON e.seq = h.latest_seq WHERE h.account_id = ? AND h.source = ? AND h.object_id = ?`,
+    accountId,
+    source,
+    objectId
   )
 }
 
@@ -316,6 +391,19 @@ export function liveComments(db: Db, { accountId, source, objectId }: ObjectRef)
   return db
     .all<Flagged<Placement>>(`SELECT ${PLACEMENT_COLUMNS} ${LIVE} AND h.parent_id = ? AND h.kind = 'comment'`, accountId, source, objectId)
     .map(unflag)
+}
+
+/** The newest version of each live comment on an object, with the comment's id, in the order of the ids. */
+export function liveCommentVersions(db: Db, { accountId, source, objectId }: ObjectRef): (NewestVersion & Pick<ObjectRef, "objectId">)[] {
+  const comments = db.all<NewestVersion & Pick<ObjectRef, "objectId">>(
+    `SELECT h.object_id AS objectId, h.kind, h.op, h.occurred_at AS occurredAt, h.source_version AS sourceVersion, e.visibility
+     ${LIVE} AND h.parent_id = ? AND h.kind = 'comment'`,
+    accountId,
+    source,
+    objectId
+  )
+  // Sorted here: asked to sort by the id, the engine may walk every head of the source in that order to find the few.
+  return comments.sort((one, other) => (sortsAfter(one.objectId, other.objectId) ? 1 : -1))
 }
 
 // SQLite has no boolean: EXISTS answers 0 or 1.

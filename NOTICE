@@ -6,3 +6,9 @@ This product includes software from meetingly-ai
 fb2baa9a388efd6addf0b310d090e081c7de19cc, licensed under the Apache
 License, Version 2.0. The desktop app in apps/desktop started as that
 code and has been modified since.
+
+The tests of packages/core include Linear's published GraphQL schema
+(https://github.com/linear/linear, packages/sdk/src/schema.graphql, as of
+@linear/sdk 104.1.0, fetched 2026-12-06), licensed under the MIT License,
+whose text is beside it in packages/core/test/connectors/linear/vendor.
+The queries Kuroko sends are checked against it; it is no part of the app.

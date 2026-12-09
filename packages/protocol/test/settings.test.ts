@@ -14,6 +14,7 @@ import {
   WINDOW_SETTING_KEYS,
   type WindowSettingKey
 } from "../src/settings"
+import { SOURCE_NAMES, type SourceName } from "../src/sources"
 
 const DEFAULTS = Object.fromEntries(SETTING_KEYS.map((key) => [key, SETTINGS[key].default]))
 
@@ -22,13 +23,35 @@ const WOMBAT = { provider: "openai", model: "made-up-wombat-2", effort: "low" }
 
 describe("the settings table", () => {
   it("lists the product settings the core owns", () => {
-    expect(SETTING_KEYS).toEqual(["answer.notes", "stt.provider", "stt.endpoints", "models.roles", "models.embedding", "models.endpoints"])
+    expect(SETTING_KEYS).toEqual([
+      "answer.notes",
+      "answer.withdraw",
+      "stt.provider",
+      "stt.endpoints",
+      "stt.keyterms",
+      "stt.ownTerms",
+      "stt.blockedTerms",
+      "models.roles",
+      "models.embedding",
+      "models.endpoints",
+      "sources.endpoints"
+    ])
   })
 
   // The addresses decide where a meeting's audio is sent, so they are the shell's and the command line's to set.
-  it("lets a window change the notes for answers, the speech-to-text provider and which models are used, and nothing else", () => {
-    expect(WINDOW_SETTING_KEYS).toEqual(["answer.notes", "stt.provider", "models.roles", "models.embedding"])
-    expect(SETTING_KEYS.filter((key) => SETTINGS[key].window)).toEqual(["answer.notes", "stt.provider", "models.roles", "models.embedding"])
+  it("lets a window change the notes for answers, the speech-to-text provider, the key terms and which models are used, and nothing else", () => {
+    const changeable = [
+      "answer.notes",
+      "stt.provider",
+      "stt.keyterms",
+      "stt.ownTerms",
+      "stt.blockedTerms",
+      "models.roles",
+      "models.embedding"
+    ]
+
+    expect(WINDOW_SETTING_KEYS).toEqual(changeable)
+    expect(SETTING_KEYS.filter((key) => SETTINGS[key].window)).toEqual(changeable)
     expect(SETTINGS["stt.endpoints"].window).toBe(false)
   })
 
@@ -37,6 +60,14 @@ describe("the settings table", () => {
     expect(SETTINGS["models.endpoints"].window).toBe(false)
     expect(WINDOW_SETTING_CHANGES_SCHEMA.safeParse({ "models.endpoints": {} }).success).toBe(false)
     expect(SETTING_CHANGES_SCHEMA.safeParse({ "models.endpoints": {} }).success).toBe(true)
+  })
+
+  // It decides what a second model's opinion may take off the screen, so it is the command line's to turn on.
+  it("keeps the setting that lets a checked line be withdrawn from every window", () => {
+    expect(SETTINGS["answer.withdraw"].window).toBe(false)
+    expect(WINDOW_SETTING_KEYS).not.toContain("answer.withdraw")
+    expect(WINDOW_SETTING_CHANGES_SCHEMA.safeParse({ "answer.withdraw": true }).success).toBe(false)
+    expect(SETTING_CHANGES_SCHEMA.parse({ "answer.withdraw": true })).toStrictEqual({ "answer.withdraw": true })
   })
 
   it.each(SETTING_KEYS)("gives %s a default that its own schema takes as it is", (key) => {
@@ -59,6 +90,21 @@ describe("the settings table", () => {
     ["no notes", null]
   ])("refuses %s", (_label, value) => {
     expect(SETTINGS["answer.notes"].schema.safeParse(value).success).toBe(false)
+  })
+
+  it("has the withdrawing of a checked line switched off at first, and takes on and off for it", () => {
+    const { schema } = SETTINGS["answer.withdraw"]
+
+    expect(SETTINGS["answer.withdraw"].default).toBe(false)
+    expect([true, false].map((value) => schema.parse(value))).toEqual([true, false])
+  })
+
+  it.each([
+    ["the word for on", "true"],
+    ["a number", 1],
+    ["no value", null]
+  ])("refuses %s as the setting that lets a checked line be withdrawn", (_label, value) => {
+    expect(SETTINGS["answer.withdraw"].schema.safeParse(value).success).toBe(false)
   })
 
   it("names the two speech-to-text providers", () => {
@@ -123,6 +169,33 @@ describe("the settings table", () => {
     expect(SETTINGS["stt.endpoints"].schema.safeParse(value).success).toBe(false)
   })
 
+  it("has key terms switched off at first, with no term of the user's own and none blocked", () => {
+    expect(SETTINGS["stt.keyterms"].default).toBe(false)
+    expect(SETTINGS["stt.ownTerms"].default).toEqual([])
+    expect(SETTINGS["stt.blockedTerms"].default).toEqual([])
+  })
+
+  it("takes true and false for the switch of key terms", () => {
+    const { schema } = SETTINGS["stt.keyterms"]
+
+    expect([true, false].map((value) => schema.parse(value))).toEqual([true, false])
+  })
+
+  it.each([
+    ["the word for on", "true"],
+    ["a number", 1],
+    ["null", null],
+    ["no value at all", undefined]
+  ])("refuses %s as the switch of key terms", (_label, value) => {
+    expect(SETTINGS["stt.keyterms"].schema.safeParse(value).success).toBe(false)
+  })
+
+  it("lets a window change all three settings of key terms", () => {
+    const changes = { "stt.keyterms": true, "stt.ownTerms": ["Tallybrook"], "stt.blockedTerms": ["Project Quoll"] }
+
+    expect(WINDOW_SETTING_CHANGES_SCHEMA.parse(changes)).toStrictEqual(changes)
+  })
+
   it.each(SETTING_KEYS)("isSettingKey and the key schema know %s", (key) => {
     expect(isSettingKey(key)).toBe(true)
     expect(SETTING_KEY_SCHEMA.parse(key)).toBe(key)
@@ -144,6 +217,65 @@ describe("the settings table", () => {
   ])("isSettingKey and the key schema do not know %j", (key) => {
     expect(isSettingKey(key)).toBe(false)
     expect(SETTING_KEY_SCHEMA.safeParse(key).success).toBe(false)
+  })
+})
+
+describe.each(["stt.ownTerms", "stt.blockedTerms"] as const)("a list of key terms, %s,", (key) => {
+  const { schema } = SETTINGS[key]
+  const listOf = (count: number): string[] => Array.from({ length: count }, (_term, index) => `made-up term ${index + 1}`)
+
+  it("takes a term of 2 characters and one of 50, and refuses one of 1 and one of 51", () => {
+    const terms = ["QA", "q".repeat(50)]
+
+    expect(schema.parse(terms)).toStrictEqual(terms)
+    expect(schema.safeParse(["Q"]).success).toBe(false)
+    expect(schema.safeParse(["q".repeat(51)]).success).toBe(false)
+  })
+
+  // The character is one code point and two UTF-16 units, so these terms are 2, 50 and 51 units long and 1, 49 and 50 code points.
+  it("counts a term's length in UTF-16 units, as the window and the choice of terms count it", () => {
+    const beyondTheBasicPlane = "\u{20BB7}"
+    const terms = [beyondTheBasicPlane, `${"q".repeat(48)}${beyondTheBasicPlane}`]
+
+    expect(schema.parse(terms)).toStrictEqual(terms)
+    expect(schema.safeParse([`${"q".repeat(49)}${beyondTheBasicPlane}`]).success).toBe(false)
+  })
+
+  // The seven words are 33 characters, so it is their number that refuses the term and not its length.
+  it("takes a term of six words and refuses one of seven", () => {
+    expect(schema.parse(["one two three four five six"])).toStrictEqual(["one two three four five six"])
+    expect(schema.safeParse(["one two three four five six seven"]).success).toBe(false)
+  })
+
+  it("takes names as they are written, and the same one twice", () => {
+    const terms = ["Tallybrook", "Maya Okafor", "ledger-service", "Inès Calder", "#214", "Tallybrook"]
+
+    expect(schema.parse(terms)).toStrictEqual(terms)
+  })
+
+  it.each([
+    ["a term with a space before it", [" Tallybrook"]],
+    ["a term with a space after it", ["Tallybrook "]],
+    ["a term with two spaces between its words", ["Maya  Okafor"]],
+    ["a term of two spaces and nothing else", ["  "]],
+    ["a term with a tab in it", ["Maya\tOkafor"]],
+    ["a term with a line break in it", ["Maya\nOkafor"]],
+    ["a term that ends in a line break", ["Tallybrook\n"]],
+    ["a term with a no-break space between its words", ["Maya\u00a0Okafor"]],
+    ["an empty term", [""]],
+    ["a term that is a number", [42]],
+    ["null in place of a term", [null]],
+    ["one term in place of a list", "Tallybrook"],
+    ["null in place of a list", null],
+    ["no value at all", undefined]
+  ])("refuses %s", (_label, value) => {
+    expect(schema.safeParse(value).success).toBe(false)
+  })
+
+  it("takes a list of 100 terms and refuses one of 101, and takes the empty list", () => {
+    expect(schema.parse(listOf(100))).toHaveLength(100)
+    expect(schema.safeParse(listOf(101)).success).toBe(false)
+    expect(schema.parse([])).toStrictEqual([])
   })
 })
 
@@ -309,6 +441,79 @@ describe("the providers' endpoints", () => {
   })
 })
 
+describe("the sources' endpoints", () => {
+  const { schema } = SETTINGS["sources.endpoints"]
+
+  it("start with none, so that each source is reached at its own address, and have a place for every source the protocol names and for no other", () => {
+    expect(SETTINGS["sources.endpoints"].default).toEqual({})
+    expect(schema.keyType.options).toEqual(SOURCE_NAMES)
+    expect(schema.safeParse({ "made-up-source": "http://localhost:4010" }).success).toBe(false)
+  })
+
+  // Where a source's requests go decides who is handed its credential, so that is not a window's to change.
+  it("are kept from every window", () => {
+    expect(SETTINGS["sources.endpoints"].window).toBe(false)
+    expect(WINDOW_SETTING_CHANGES_SCHEMA.safeParse({ "sources.endpoints": {} }).success).toBe(false)
+    expect(SETTING_CHANGES_SCHEMA.safeParse({ "sources.endpoints": {} }).success).toBe(true)
+  })
+
+  it.each([
+    "http://localhost:4010",
+    "http://127.0.0.1:4010/graphql",
+    "http://[::1]:4010",
+    "https://localhost:4443/v1",
+    "http://LOCALHOST:4010",
+    "http://localhost"
+  ])("take %s, which is on this Mac", (address) => {
+    expect(schema.parse({ fixture: address })).toStrictEqual({ fixture: address })
+  })
+
+  // A source's credential goes with its requests, so an address on another machine is refused though it is encrypted.
+  it.each([
+    "https://api.example.test",
+    "http://192.168.1.20:4010",
+    "https://192.168.1.20:4443",
+    "http://localhost.example.test:4010",
+    "https://localhost.example.test:4443",
+    "http://0.0.0.0:4010",
+    "https://0.0.0.0:4443",
+    "http://[::ffff:127.0.0.1]:4010",
+    "https://[::ffff:127.0.0.1]:4443"
+  ])("refuse %s, which is not this Mac's own", (address) => {
+    expect(schema.safeParse({ fixture: address }).success).toBe(false)
+  })
+
+  // The rule is one of this Mac's three names, whole, and it judges by the names alone: what ends, begins or holds one
+  // may be another machine's. Each is written with https, so that nothing but that rule refuses it.
+  it.each([
+    "https://notlocalhost:4443",
+    "https://stand-in.localhost:4443",
+    "https://localhost.:4443",
+    "https://127.0.0.1.example.test:4443",
+    "https://127.0.0.2:4443",
+    "https://[::1:2]:4443",
+    "https://[::]:4443"
+  ])("refuse %s, which only looks like one of this Mac's three names", (address) => {
+    expect(schema.safeParse({ fixture: address }).success).toBe(false)
+  })
+
+  it.each([
+    ["an address on this Mac with a user name and a password in it", { fixture: "http://made-up-user:made-up-key@localhost:4010" }],
+    ["a socket's address", { fixture: "ws://localhost:4010" }],
+    ["a host with no scheme", { fixture: "localhost:4010" }],
+    ["an empty address", { fixture: "" }],
+    ["null in place of an address", { fixture: null }],
+    ["one address in the place of the whole setting", "http://localhost:4010"]
+  ])("refuse %s", (_label, value) => {
+    expect(schema.safeParse(value).success).toBe(false)
+  })
+
+  it("take an address of 500 characters and refuse one of 501", () => {
+    expect(schema.safeParse({ fixture: `http://localhost:4010/${"p".repeat(478)}` }).success).toBe(true)
+    expect(schema.safeParse({ fixture: `http://localhost:4010/${"p".repeat(479)}` }).success).toBe(false)
+  })
+})
+
 describe("the schema of every setting with its value", () => {
   it("takes the defaults, which are every setting", () => {
     expect(SETTINGS_SCHEMA.parse(DEFAULTS)).toStrictEqual(DEFAULTS)
@@ -372,15 +577,22 @@ it("gives the settings, the changes to them and their keys their types", () => {
   type RoleModel = { provider: Provider; model: string; effort: "none" | "low" | "medium" | "high" } | null
   interface Expected {
     "answer.notes": string
+    "answer.withdraw": boolean
     "stt.provider": "assemblyai" | "deepgram" | null
     "stt.endpoints": { assemblyai?: string | undefined; deepgram?: string | undefined }
+    "stt.keyterms": boolean
+    "stt.ownTerms": string[]
+    "stt.blockedTerms": string[]
     "models.roles": { "answer.fast": RoleModel; "answer.deep": RoleModel; classify: RoleModel; extract: RoleModel }
     "models.embedding": { provider: Provider; model: string; dimensions: number } | null
     "models.endpoints": { openai?: string; anthropic?: string }
+    "sources.endpoints": Partial<Record<SourceName, string>>
   }
 
   expectTypeOf<SettingKey>().toEqualTypeOf<keyof Expected>()
-  expectTypeOf<WindowSettingKey>().toEqualTypeOf<"answer.notes" | "stt.provider" | "models.roles" | "models.embedding">()
+  expectTypeOf<WindowSettingKey>().toEqualTypeOf<
+    "answer.notes" | "stt.provider" | "stt.keyterms" | "stt.ownTerms" | "stt.blockedTerms" | "models.roles" | "models.embedding"
+  >()
   expectTypeOf<Settings>().toEqualTypeOf<Expected>()
   expectTypeOf<SettingChanges>().toEqualTypeOf<Partial<Expected>>()
 })

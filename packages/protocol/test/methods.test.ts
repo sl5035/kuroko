@@ -13,6 +13,7 @@ import {
   WINDOW_SETTING_KEYS,
   type WindowSettingKey
 } from "../src/settings"
+import { SOURCE_NAMES, SOURCE_SECRET_SLOTS, type SourceName, type SourceSecretSlot } from "../src/sources"
 
 type LegStatus = "ok" | "partial" | "off" | "timed_out" | "failed"
 
@@ -24,14 +25,18 @@ const JPEG_OPENING = [0xff, 0xd8, 0xff, 0xe0]
 const PNG = Buffer.from([...PNG_OPENING, 1, 2, 3, 4]).toString("base64")
 const JPEG = Buffer.from([...JPEG_OPENING, 1, 2]).toString("base64")
 const MOST_IMAGE_BYTES = 6 * 1024 * 1024
-const TIMINGS = { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, totalMs: 1_460 }
+const TIMINGS = { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, firstConfirmedMs: null, totalMs: 1_460 }
 /** Every setting as a core that was told nothing has it. */
 const SETTINGS_AS_NEW = SETTINGS_SCHEMA.parse(Object.fromEntries(SETTING_KEYS.map((key) => [key, SETTINGS[key].default])))
 // Every setting as a core has it once its user has changed each of them.
 const CHANGED: Settings = {
   "answer.notes": "I lead the billing team.\nI joined in March.",
+  "answer.withdraw": true,
   "stt.provider": "deepgram",
   "stt.endpoints": { deepgram: "ws://localhost:8765/v1/listen" },
+  "stt.keyterms": true,
+  "stt.ownTerms": ["Tallybrook", "ledger-service"],
+  "stt.blockedTerms": ["Project Quoll"],
   "models.roles": {
     "answer.fast": { provider: "openai", model: "made-up-wombat-2", effort: "low" },
     "answer.deep": null,
@@ -39,8 +44,11 @@ const CHANGED: Settings = {
     extract: { provider: "anthropic", model: "made-up-quoll-1", effort: "none" }
   },
   "models.embedding": { provider: "openai", model: "made-up-numbat-embedding", dimensions: 512 },
-  "models.endpoints": { anthropic: "http://localhost:8787" }
+  "models.endpoints": { anthropic: "http://localhost:8787" },
+  "sources.endpoints": { fixture: "http://localhost:4010" }
 }
+// What a stream says of its reading while no job reads it.
+const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null }
 const MEETING = {
   meetingId: "made-up-meeting",
   title: "Cutover check-in",
@@ -49,6 +57,25 @@ const MEETING = {
   status: "finished",
   keep: true,
   lines: 2
+} as const
+// The two stretches of an issue that changed hands, as its timeline shows them: who owns it now, and who did since it was made.
+const OWNS_NOW = {
+  status: "asserted",
+  valueKind: "identity",
+  valueKey: "made-up-identity-theo",
+  text: "Theo Brandt",
+  category: null,
+  validFrom: LATER,
+  validTo: null,
+  basis: "recorded"
+} as const
+const OWNED_BEFORE = {
+  ...OWNS_NOW,
+  valueKey: "made-up-identity-maya",
+  text: "Maya Okafor",
+  validFrom: TIME,
+  validTo: LATER,
+  basis: "created"
 } as const
 
 // One valid call of every method; its type makes the compiler ask for a sample whenever a method is added.
@@ -74,6 +101,7 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
     }
   },
   shutdown: { params: {}, result: {} },
+  "system.resumed": { params: {}, result: {} },
   "events.subscribe": { params: { topics: ["core.status"] }, result: { topics: ["core.status"] } },
   "events.unsubscribe": { params: { topics: ["core.status"] }, result: { topics: [] } },
   "secrets.set": { params: { name: "openai.apiKey", value: "sk-made-up-key-of-a-sample" }, result: {} },
@@ -131,19 +159,77 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
     result: {
       accounts: [
         {
-          accountId: "acct-work",
+          accountId: "01JE0ACCT00000000000000001",
           source: "slack",
           label: "A made-up workspace",
           status: "connected",
+          managed: true,
+          configured: true,
+          containers: ["C-launch", "C-random"],
+          since: TIME,
+          identity: { ref: "slack:user:U-maya", name: "Maya Okafor" },
+          checking: false,
+          check: {
+            at: LATER,
+            error: null,
+            answer: {
+              problem: null,
+              missing: [],
+              containers: [
+                { id: "C-launch", name: "launch", visibility: "public" },
+                { id: "C-random", name: "random", visibility: "private" }
+              ],
+              expiresAt: "2027-03-02T09:00:00.000Z"
+            }
+          },
+          secrets: [{ slot: "token", held: true }],
+          candidate: null,
           streams: [
-            { stream: "channel:launch", lastOkAt: TIME, lastError: null },
-            { stream: "channel:random", lastOkAt: null, lastError: "ECONNRESET" }
+            { stream: "channel:launch", lastOkAt: TIME, lastError: null, ...NOT_RUN },
+            {
+              stream: "channel:random",
+              lastOkAt: null,
+              lastError: "ECONNRESET",
+              ...NOT_RUN,
+              sweepFailed: { at: LATER, error: "stream_gone" }
+            },
+            { stream: "channel:design", lastOkAt: TIME, lastError: null, ...NOT_RUN, sweepHeld: { at: LATER, missing: 21, of: 25 } }
           ],
           events: 54,
           chunks: 33,
           failures: 1
         }
       ]
+    }
+  },
+  "sources.connect": {
+    params: { source: "fixture", label: "The sample workspace", options: { path: "/made-up/workspaces/small", batchSize: 20 } },
+    result: { accountId: "01JE0ACCT00000000000000001" }
+  },
+  "sources.setSecret": {
+    params: { accountId: "01JE0ACCT00000000000000001", slot: "token", value: "made-up-token-of-a-sample" },
+    result: {}
+  },
+  "sources.check": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
+  "sources.configure": {
+    params: { accountId: "01JE0ACCT00000000000000001", containers: ["C-launch", "C-random"], since: TIME },
+    result: {}
+  },
+  "sources.pause": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
+  "sources.resume": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
+  "sources.syncNow": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
+  "sources.sweepNow": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
+  "sources.confirmSweep": { params: { accountId: "01JE0ACCT00000000000000001", stream: "channel:design", at: LATER }, result: {} },
+  "sources.remove": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
+  "sources.replaceCredential": {
+    params: { accountId: "01JE0ACCT00000000000000001", secrets: { token: "made-up-token-of-a-sample" } },
+    result: { offerId: "01JE0FFER00000000000000001" }
+  },
+  "facts.get": {
+    params: { key: "ENG-101" },
+    result: {
+      subject: { id: "made-up-entity", type: "issue", label: "ENG-101", source: "linear" },
+      facts: [{ predicate: "owner", single: true, current: [OWNS_NOW], replaced: OWNED_BEFORE, history: [OWNS_NOW, OWNED_BEFORE] }]
     }
   },
   "answer.ask": {
@@ -162,8 +248,26 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       reason: null,
       error: null,
       lines: [
-        { kind: "headline", text: "The rollout starts on Monday.", citations: [1], screenOnly: false, confirmed: false },
-        { kind: "bullet", text: "The deploy follows on Tuesday.", citations: [1, 2], screenOnly: false, confirmed: false }
+        {
+          n: 1,
+          kind: "headline",
+          text: "The rollout starts on Monday.",
+          citations: [1],
+          screenOnly: false,
+          state: "not_confirmed",
+          reason: "not_stated",
+          confirmed: false
+        },
+        {
+          n: 2,
+          kind: "bullet",
+          text: "The deploy follows on Tuesday.",
+          citations: [1, 2],
+          screenOnly: false,
+          state: "not_confirmed",
+          reason: "not_stated",
+          confirmed: false
+        }
       ],
       citations: [
         { n: 1, chunkId: "c0ffee", source: "slack" },
@@ -179,6 +283,10 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       usage: [
         { day: "2026-03-02", role: "answer.fast", calls: 3, inputTokens: 2_700, cachedTokens: 900, outputTokens: 120, costUsd: 0.0049 },
         { day: "2026-03-02", role: "embed", calls: 2, inputTokens: 410, cachedTokens: 0, outputTokens: 0, costUsd: null }
+      ],
+      speech: [
+        { day: "2026-03-02", provider: "assemblyai", streams: 1, openMs: 60_000, audioMs: 45_000, costUsd: null },
+        { day: "2026-03-02", provider: "deepgram", streams: 2, openMs: 3_600_000, audioMs: 3_540_000, costUsd: 0.2832 }
       ]
     }
   },
@@ -224,12 +332,25 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
   "dev.seed": {
     params: { path: "/made-up/workspaces/small" },
     result: { accountId: "fixture-small", streams: 5, events: 54, chunks: 33, rejected: 0, heldBack: 2 }
+  },
+  "dev.embedQuestion": {
+    params: { text: "How many quolls were counted?" },
+    result: { model: "text-embedding-3-small", dimensions: 512, ms: 412.31 }
+  },
+  "dev.checkLine": {
+    params: {
+      question: "When does the rollout start?",
+      line: { text: "The rollout starts on Monday.", cites: [1] },
+      pack: [{ source: "slack", objectId: "m1" }]
+    },
+    result: { outcome: "settled", state: "confirmed", reason: "supported", chunks: ["c0ffee"] }
   }
 }
 
 const HIT = SAMPLES["search.query"].result.hits[0]
 const OPENED = SAMPLES["search.open"].result
 const ACCOUNT = SAMPLES["sources.list"].result.accounts[0]
+const FACTS = SAMPLES["facts.get"].result
 const SAID = SAMPLES["session.transcriptEvent"].params
 const LINE = SAMPLES["meetings.get"].result.lines[0]
 const SESSION_METHODS = ["session.start", "session.pause", "session.resume", "session.finish", "session.discard", "session.get"] as const
@@ -237,6 +358,7 @@ const MEETINGS_METHODS = ["meetings.list", "meetings.get", "meetings.delete"] as
 const ALL_LEGS_OK = { exact: "ok", keyword: "ok", vector: "ok" }
 const STORED_ANSWER = SAMPLES["answer.get"].result
 const USED = SAMPLES["usage.summary"].result.usage[0]
+const STREAMED = SAMPLES["usage.summary"].result.speech[1]
 
 const NOT_OBJECTS = [
   ["nothing", undefined],
@@ -252,6 +374,7 @@ describe("the method table", () => {
       "hello",
       "health",
       "shutdown",
+      "system.resumed",
       "events.subscribe",
       "events.unsubscribe",
       "secrets.set",
@@ -262,6 +385,18 @@ describe("the method table", () => {
       "search.query",
       "search.open",
       "sources.list",
+      "sources.connect",
+      "sources.setSecret",
+      "sources.check",
+      "sources.configure",
+      "sources.pause",
+      "sources.resume",
+      "sources.syncNow",
+      "sources.sweepNow",
+      "sources.confirmSweep",
+      "sources.remove",
+      "sources.replaceCredential",
+      "facts.get",
       "answer.ask",
       "answer.cancel",
       "answer.feedback",
@@ -271,11 +406,13 @@ describe("the method table", () => {
       ...SESSION_METHODS,
       "session.transcriptEvent",
       ...MEETINGS_METHODS,
-      "dev.seed"
+      "dev.seed",
+      "dev.embedQuestion",
+      "dev.checkLine"
     ])
   })
 
-  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, ask and follow an answer, see what the models used, read where the session stands and keep the meetings", () => {
+  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, ask and follow an answer, see what the models used, read where the session stands and keep the meetings", () => {
     const forWindows = [
       "health",
       "secrets.status",
@@ -284,6 +421,12 @@ describe("the method table", () => {
       "search.query",
       "search.open",
       "sources.list",
+      "sources.check",
+      "sources.configure",
+      "sources.pause",
+      "sources.resume",
+      "sources.syncNow",
+      "sources.confirmSweep",
       "answer.ask",
       "answer.cancel",
       "answer.feedback",
@@ -321,8 +464,41 @@ describe("the method table", () => {
     expect(METHODS["settings.set"].window).toBe(false)
   })
 
-  it("marks dev.seed as the one development method, which no window may call", () => {
-    expect(METHOD_NAMES.filter((name) => METHODS[name].dev)).toEqual(["dev.seed"])
+  // The shell makes the account, seals its credential and hands that to the core: a window names neither a secret nor an account to make.
+  it.each(["sources.connect", "sources.setSecret"] as const)(
+    "keeps %s from windows, as one of the two methods that pair an account with its credential",
+    (method) => {
+      expect(METHODS[method].window).toBe(false)
+    }
+  )
+
+  // The shell drops the account's credential from the vault as the account goes: a window asks the shell, never the core.
+  it("keeps the method that removes an account from windows", () => {
+    expect(METHODS["sources.remove"].window).toBe(false)
+  })
+
+  // A credential reaches the core from the shell, which seals it only once the core has taken it: a window asks the shell.
+  it("keeps the method that offers a new credential from windows", () => {
+    expect(METHODS["sources.replaceCredential"].window).toBe(false)
+  })
+
+  // The shell alone hears of a wake, and each call has every source read at once: a window has no say in when one is asked.
+  it("keeps the method that says the Mac woke from windows", () => {
+    expect(METHODS["system.resumed"].window).toBe(false)
+  })
+
+  // The command line asks for a sweep now, to see a deletion arrive; the app waits for each stream's daily one.
+  it("keeps the method that sweeps an account now from windows", () => {
+    expect(METHODS["sources.sweepNow"].window).toBe(false)
+  })
+
+  // No window shows the timeline, and a method no window needs is none it may call: the command line reads the facts.
+  it("keeps the method that reads the fact timeline from windows", () => {
+    expect(METHODS["facts.get"].window).toBe(false)
+  })
+
+  it("marks the development methods, which no window may call", () => {
+    expect(METHOD_NAMES.filter((name) => METHODS[name].dev)).toEqual(["dev.seed", "dev.embedQuestion", "dev.checkLine"])
     expect(METHOD_NAMES.filter((name) => METHODS[name].dev && METHODS[name].window)).toEqual([])
   })
 
@@ -415,6 +591,17 @@ describe("the method table", () => {
     const quiet = { ...SAMPLES.health.result, sttProvider: null, session: "idle" }
 
     expect(METHODS.health.result.parse(quiet)).toStrictEqual(quiet)
+  })
+
+  describe("system.resumed", () => {
+    // A wake is all the call says: when it came is the core's own clock to say, and nothing tells a core of a sleep.
+    it.each([
+      ["what kind of signal it is", { kind: "wake" }],
+      ["when the Mac woke", { at: "2026-03-02T09:00:00.000Z" }],
+      ["how long the Mac slept", { sleptMs: 28_800_000 }]
+    ])("refuses any parameter: %s", (_label, value) => {
+      expect(METHODS["system.resumed"].params.safeParse(value).success).toBe(false)
+    })
   })
 
   describe.each(["events.subscribe", "events.unsubscribe"] as const)("%s", (method) => {
@@ -683,6 +870,11 @@ describe("the method table", () => {
 
   describe("sources.list", () => {
     const { result } = METHODS["sources.list"]
+    const STREAM = { stream: "main", lastOkAt: null, lastError: null, ...NOT_RUN }
+    const ANSWER = { problem: null, missing: [], containers: [{ id: "C-launch", name: "launch", visibility: "public" }], expiresAt: null }
+    const CHECK = { at: TIME, error: null, answer: ANSWER }
+    const OFFER = { offerId: "01JE0FFER00000000000000001", state: "checking", problem: null }
+    const account = (changed: object) => ({ accounts: [{ ...ACCOUNT, ...changed }] })
 
     it("accepts no accounts, and an account that is paused or in error with no stream read yet", () => {
       const idle = [
@@ -694,22 +886,534 @@ describe("the method table", () => {
       expect(result.parse({ accounts: idle })).toStrictEqual({ accounts: idle })
     })
 
+    it("accepts an account the core does not run, and one whose check could not be made before any was answered", () => {
+      const nothingChosen = { configured: false, containers: [], since: null, identity: null }
+      const anothers = { ...ACCOUNT, ...nothingChosen, accountId: "meetings", managed: false, check: null, secrets: [] }
+      const unasked = { ...ACCOUNT, ...nothingChosen, checking: true, check: { at: TIME, error: "unavailable", answer: null }, streams: [] }
+
+      expect(result.parse({ accounts: [anothers, unasked] })).toStrictEqual({ accounts: [anothers, unasked] })
+    })
+
+    it("accepts an answer with each problem, and a candidate in each state under its offer's id", () => {
+      const refused = { ...ANSWER, problem: "auth_failed", containers: [] }
+      const lacking = { ...ANSWER, problem: "forbidden", missing: ["issues:read", "comments:read"], expiresAt: LATER }
+      const accounts = [
+        { ...ACCOUNT, check: { ...CHECK, answer: refused }, candidate: OFFER },
+        // The answer of an earlier check stays beside the reason a later one could not be made.
+        { ...ACCOUNT, check: { ...CHECK, error: "rate_limited", answer: lacking }, candidate: { ...OFFER, state: "accepted" } },
+        { ...ACCOUNT, candidate: { offerId: "01JE0FFER00000000000000002", state: "refused", problem: "other_identity" } }
+      ]
+
+      expect(result.parse({ accounts })).toStrictEqual({ accounts })
+    })
+
+    it("accepts a container of each visibility, and a secret that is not held", () => {
+      const containers = ["public", "private", "dm"].map((visibility) => ({ id: `C-${visibility}`, name: visibility, visibility }))
+      const offered = { ...ACCOUNT, check: { ...CHECK, answer: { ...ANSWER, containers } }, secrets: [{ slot: "token", held: false }] }
+
+      expect(result.parse({ accounts: [offered] })).toStrictEqual({ accounts: [offered] })
+    })
+
+    it("accepts a stream that says how far behind it is, when it is read next, until when it is limited and what is set aside", () => {
+      const read = { ...STREAM, lastOkAt: TIME, lagMs: 0, nextRunAt: LATER, limitedUntil: LATER, setAside: 3 }
+      const behind = { ...STREAM, stream: "side", lagMs: 86_400_000, setAside: 0 }
+
+      expect(result.parse(account({ streams: [read, behind] }))).toStrictEqual(account({ streams: [read, behind] }))
+    })
+
+    it("a stream's held sweep takes a time and two counts, and a given-up one a time and a code, and nothing else", () => {
+      const held = { at: TIME, missing: 21, of: 25 }
+      const failed = { at: LATER, error: "stream_gone" }
+      // A stream whose sweep is held can show the last one given up beside it: the day's sweep of a stream whose read is refused.
+      const taken = [
+        { ...STREAM, sweepHeld: held },
+        { ...STREAM, stream: "side", sweepFailed: failed },
+        { ...STREAM, stream: "both", sweepHeld: held, sweepFailed: failed }
+      ]
+      const refused: [string, object][] = [
+        ["a held sweep with a member more", { ...STREAM, sweepHeld: { ...held, judged: 25 } }],
+        ["a held sweep that missed fewer than no items", { ...STREAM, sweepHeld: { ...held, missing: -1 } }],
+        ["a held sweep that judged fewer than no items", { ...STREAM, sweepHeld: { ...held, of: -1 } }],
+        ["a held sweep whose time is none", { ...STREAM, sweepHeld: { ...held, at: "yesterday" } }],
+        ["a held sweep without its time", { ...STREAM, sweepHeld: { missing: 21, of: 25 } }],
+        ["a given-up sweep with a message beside its code", { ...STREAM, sweepFailed: { ...failed, message: "The source went away." } }],
+        ["a given-up sweep whose time is none", { ...STREAM, sweepFailed: { ...failed, at: "yesterday" } }],
+        ["a given-up sweep without its code", { ...STREAM, sweepFailed: { at: LATER } }],
+        ["a stream that does not say whether a sweep is held", { ...STREAM, sweepHeld: undefined }],
+        ["a stream that does not say whether a sweep was given up", { ...STREAM, sweepFailed: undefined }]
+      ]
+
+      expect(result.parse(account({ streams: taken }))).toStrictEqual(account({ streams: taken }))
+      expect(refused.map(([label, stream]) => [label, result.safeParse(account({ streams: [stream] })).success])).toEqual(
+        refused.map(([label]) => [label, false])
+      )
+    })
+
     it.each([
       ["a list in place of the object that holds the accounts", [ACCOUNT]],
-      ["an account that is being removed", { accounts: [{ ...ACCOUNT, status: "disconnected" }] }],
-      ["an account with an unknown key", { accounts: [{ ...ACCOUNT, config: { path: "/made-up" } }] }],
-      ["an account without its count of failures", { accounts: [{ ...ACCOUNT, failures: undefined }] }],
-      ["an account with a negative count", { accounts: [{ ...ACCOUNT, events: -1 }] }],
+      ["an account that is being removed", account({ status: "disconnected" })],
+      ["an account with an unknown key", account({ config: { path: "/made-up" } })],
+      ["an account without its count of failures", account({ failures: undefined })],
+      ["an account with a negative count", account({ events: -1 })],
+      ["an account that does not say whether the core runs it", account({ managed: undefined })],
+      ["an account that does not say whether what it reads was chosen", account({ configured: undefined })],
+      ["a container chosen by something other than its id", account({ containers: [{ id: "C-launch" }] })],
+      ["a time nothing older than which is read that is a date alone", account({ since: "2026-01-01" })],
+      ["no word on how far back the account reads, which is null when it reads everything", account({ since: undefined })],
+      ["an identity without the name to show", account({ identity: { ref: "slack:user:U-maya" } })],
+      ["an identity that is its name alone", account({ identity: "Maya Okafor" })],
+      ["a word in place of whether a check is under way", account({ checking: "soon" })],
+      ["no word on the last check, which is null until one has ended", account({ check: undefined })],
+      ["a check that does not say when it ended", account({ check: { ...CHECK, at: undefined } })],
+      ["a check whose time is not in the fixed form", account({ check: { ...CHECK, at: "2026-03-02 09:00" } })],
+      ["a check with a message beside its code", account({ check: { ...CHECK, message: "The source went away." } })],
       [
-        "a stream with an unknown key",
-        { accounts: [{ ...ACCOUNT, streams: [{ stream: "main", lastOkAt: null, lastError: null, cursor: 7 }] }] }
+        "a check whose answer has a problem no source answers with",
+        account({ check: { ...CHECK, answer: { ...ANSWER, problem: "unavailable" } } })
       ],
       [
-        "a stream whose last good run is not a time",
-        { accounts: [{ ...ACCOUNT, streams: [{ stream: "main", lastOkAt: "now", lastError: null }] }] }
-      ]
+        "an offered container whose visibility is none of the three",
+        account({ check: { ...CHECK, answer: { ...ANSWER, containers: [{ id: "C-launch", name: "launch", visibility: "internal" }] } } })
+      ],
+      [
+        "an offered container with an unknown key",
+        account({
+          check: { ...CHECK, answer: { ...ANSWER, containers: [{ id: "C-launch", name: "launch", visibility: "dm", kind: "channel" }] } }
+        })
+      ],
+      [
+        "an answer that names who the credential acts as: that is the account's",
+        account({ check: { ...CHECK, answer: { ...ANSWER, identity: null } } })
+      ],
+      ["an answer whose expiry is not a time", account({ check: { ...CHECK, answer: { ...ANSWER, expiresAt: "2027-01-01" } } })],
+      ["a secret held as a word and not as a flag", account({ secrets: [{ slot: "token", held: "yes" }] })],
+      ["a secret beside the word on whether it is held", account({ secrets: [{ slot: "token", held: true, value: "made-up-token" }] })],
+      ["the slots that are held, by name alone", account({ secrets: ["token"] })],
+      ["no word on a candidate, which is null when none was offered", account({ candidate: undefined })],
+      ["a candidate in a state no offer has", account({ candidate: { ...OFFER, state: "pending" } })],
+      ["a candidate without the id of its offer", account({ candidate: { state: "checking", problem: null } })],
+      [
+        "a candidate that does not say why it was refused, which is null for one that was not",
+        account({ candidate: { ...OFFER, problem: undefined } })
+      ],
+      ["a candidate that carries what was offered", account({ candidate: { ...OFFER, secrets: { token: "made-up-token" } } })],
+      ["a stream with an unknown key", account({ streams: [{ ...STREAM, cursor: 7 }] })],
+      ["a stream whose last good run is not a time", account({ streams: [{ ...STREAM, lastOkAt: "now" }] })],
+      [
+        "a stream that does not say how far behind it is, which is null while no job reads it",
+        account({ streams: [{ ...STREAM, lagMs: undefined }] })
+      ],
+      ["a stream that is less than nothing behind", account({ streams: [{ ...STREAM, lagMs: -1 }] })],
+      ["a stream that is a part of a millisecond behind", account({ streams: [{ ...STREAM, lagMs: 0.5 }] })],
+      ["a stream whose next run is not a time", account({ streams: [{ ...STREAM, nextRunAt: "soon" }] })],
+      ["a stream that is limited until a time in another form", account({ streams: [{ ...STREAM, limitedUntil: 1_772_442_000_000 }] })],
+      ["a stream with fewer than no items set aside", account({ streams: [{ ...STREAM, setAside: -1 }] })]
     ])("its result rejects %s", (_label, value) => {
       expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("sources.connect", () => {
+    const { params, result } = METHODS["sources.connect"]
+
+    it.each(SOURCE_NAMES)("takes the source %s alone, and then neither a name for the account nor an option", (source) => {
+      expect(params.parse({ source })).toStrictEqual({ source })
+    })
+
+    it("takes a label of 1 to 100 characters, and options of any shape: the source's own schema judges them", () => {
+      const [source] = SOURCE_NAMES
+
+      expect(params.parse({ source, label: "W" })).toStrictEqual({ source, label: "W" })
+      expect(params.parse({ source, label: "W".repeat(100) })).toStrictEqual({ source, label: "W".repeat(100) })
+      for (const options of [{}, { path: "/made-up" }, { nested: { deep: [1, null] } }, "text", 7, null, []]) {
+        expect(params.parse({ source, options })).toStrictEqual({ source, options })
+      }
+    })
+
+    it.each([
+      ["no source", { label: "Work" }],
+      ["a source the protocol does not name", { source: "quollbase" }],
+      ["the source of kept meetings, which no account is connected to", { source: "meeting" }],
+      ["a source in other letter case", { source: "Fixture" }],
+      ["a list of sources", { source: [...SOURCE_NAMES] }],
+      ["an empty label", { source: "fixture", label: "" }],
+      ["a label of 101 characters", { source: "fixture", label: "W".repeat(101) }],
+      ["a label that is not a string", { source: "fixture", label: 7 }],
+      ["null in place of a label", { source: "fixture", label: null }],
+      ["an unknown key", { source: "fixture", secret: "made-up-token" }],
+      ["a credential beside the source: that is handed over by a method of its own", { source: "fixture", token: "made-up-token" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it.each([
+      ["no account", {}],
+      ["an account named by nothing", { accountId: "" }],
+      ["an account that is not named by a string", { accountId: 7 }],
+      ["the account itself beside its id: a client asks for the list", { accountId: "01JE0ACCT00000000000000001", label: "Work" }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("sources.setSecret", () => {
+    const { params, result } = METHODS["sources.setSecret"]
+    const accountId = "01JE0ACCT00000000000000001"
+    const slot = "token"
+    const value = "made-up-token"
+
+    it.each(Object.values(SOURCE_SECRET_SLOTS).flat())("takes a secret for the slot %s", (named) => {
+      expect(params.parse({ accountId, slot: named, value })).toStrictEqual({ accountId, slot: named, value })
+    })
+
+    it("takes an account id of 1 to 100 characters and a secret of 1 to 500, held to what a key may be", () => {
+      expect(params.parse({ accountId: "a", slot, value: "k" })).toStrictEqual({ accountId: "a", slot, value: "k" })
+      expect(params.parse({ accountId: "a".repeat(100), slot, value })).toStrictEqual({ accountId: "a".repeat(100), slot, value })
+      expect(params.parse({ accountId, slot, value: "k".repeat(500) })).toStrictEqual({ accountId, slot, value: "k".repeat(500) })
+    })
+
+    it.each([
+      ["no account", { slot, value }],
+      ["an empty account id", { accountId: "", slot, value }],
+      ["an account id of 101 characters", { accountId: "a".repeat(101), slot, value }],
+      ["an account id that is not a string", { accountId: 7, slot, value }],
+      ["no slot", { accountId, value }],
+      // Whichever slot a source takes one day, it is not this one.
+      ["a slot no source has", { accountId, slot: "madeUpSlot", value }],
+      ["a slot in other letter case", { accountId, slot: "Token", value }],
+      ["the whole name the secret is kept under in place of its slot", { accountId, slot: `source.${accountId}.token`, value }],
+      ["no value", { accountId, slot }],
+      ["null in place of the value: a secret is forgotten with its account", { accountId, slot, value: null }],
+      ["an empty value", { accountId, slot, value: "" }],
+      ["a value that is spaces alone", { accountId, slot, value: "   " }],
+      ["a value of 501 characters", { accountId, slot, value: "k".repeat(501) }],
+      ["a value with a line feed in it", { accountId, slot, value: "made-up\ntoken" }],
+      ["a value that is a number", { accountId, slot, value: 7 }],
+      ["the secrets of several slots at once", { accountId, secrets: { token: value } }],
+      ["the name of a key beside the account", { accountId, slot, value, name: "openai.apiKey" }]
+    ])("rejects %s", (_label, given) => {
+      expect(params.safeParse(given).success).toBe(false)
+    })
+
+    it("answers with nothing: a result has no room for a secret", () => {
+      expect(result.safeParse({ slot, value }).success).toBe(false)
+      expect(result.safeParse({ value }).success).toBe(false)
+      expect(result.safeParse({ held: true }).success).toBe(false)
+    })
+  })
+
+  // The methods that are asked of one account and take its id alone.
+  const OF_ONE_ACCOUNT = [
+    "sources.check",
+    "sources.pause",
+    "sources.resume",
+    "sources.syncNow",
+    "sources.sweepNow",
+    "sources.remove"
+  ] as const
+  describe.each(OF_ONE_ACCOUNT)("%s", (method) => {
+    const { params, result } = METHODS[method]
+    const accountId = "01JE0ACCT00000000000000001"
+
+    it("takes an account id of 1 to 100 characters", () => {
+      expect(params.parse({ accountId: "a" })).toStrictEqual({ accountId: "a" })
+      expect(params.parse({ accountId: "a".repeat(100) })).toStrictEqual({ accountId: "a".repeat(100) })
+    })
+
+    it.each([
+      ["no account", {}],
+      ["an empty account id", { accountId: "" }],
+      ["an account id of 101 characters", { accountId: "a".repeat(101) }],
+      ["an account id that is not a string", { accountId: 7 }],
+      ["a list of accounts", { accountId: [accountId] }],
+      ["the account under another name", { id: accountId }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("answers with nothing: what came of it is in the list of accounts", () => {
+      expect(result.safeParse({ accountId }).success).toBe(false)
+      expect(result.safeParse({ checking: true }).success).toBe(false)
+      expect(result.safeParse({ status: "connected" }).success).toBe(false)
+    })
+  })
+
+  describe("sources.confirmSweep", () => {
+    const { params, result } = METHODS["sources.confirmSweep"]
+    const confirmed = { accountId: "01JE0ACCT00000000000000001", stream: "issues:team-quoll", at: TIME }
+
+    it("a stream's name of 1,000 characters is taken and one of 1,001 is not", () => {
+      const named = (length: number) => ({ ...confirmed, stream: "s".repeat(length) })
+
+      expect(params.parse(named(1))).toStrictEqual(named(1))
+      expect(params.parse(named(1_000))).toStrictEqual(named(1_000))
+      expect(params.safeParse(named(1_001)).success).toBe(false)
+    })
+
+    it.each([
+      ["no account", { stream: confirmed.stream, at: TIME }],
+      ["an empty account id", { ...confirmed, accountId: "" }],
+      ["no stream", { accountId: confirmed.accountId, at: TIME }],
+      ["a stream named by nothing", { ...confirmed, stream: "" }],
+      ["no time: it names the sweep that waits", { accountId: confirmed.accountId, stream: confirmed.stream }],
+      ["a time that is none", { ...confirmed, at: "yesterday" }],
+      ["a time as a number", { ...confirmed, at: 1_772_442_000_000 }],
+      ["a member more", { ...confirmed, missing: 21 }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("answers with nothing: what came of it is in the list of accounts", () => {
+      expect(result.safeParse({ sweepHeld: null }).success).toBe(false)
+      expect(result.safeParse({ confirmed: true }).success).toBe(false)
+    })
+  })
+
+  describe("sources.configure", () => {
+    const { params, result } = METHODS["sources.configure"]
+    const accountId = "01JE0ACCT00000000000000001"
+    const chosen = { accountId, containers: ["C-launch"], since: TIME }
+    const numbered = (count: number): string[] => Array.from({ length: count }, (_, place) => `C-${place}`)
+
+    it("takes no container at all, which is nothing chosen, and null for how far back, which reads everything", () => {
+      const nothing = { accountId, containers: [], since: null }
+
+      expect(params.parse(nothing)).toStrictEqual(nothing)
+    })
+
+    it("takes an account id of 1 to 100 characters, a container id of 1 to 500, and 5,000 containers", () => {
+      const ends = { accountId: "a", containers: ["C", "C".repeat(500)], since: LATER }
+      const most = { accountId: "a".repeat(100), containers: numbered(5_000), since: null }
+
+      expect(params.parse(ends)).toStrictEqual(ends)
+      expect(params.parse(most)).toStrictEqual(most)
+    })
+
+    it.each([
+      ["the 29th of February of a year that has one", "2028-02-29T00:00:00.000Z"],
+      ["the last millisecond of a day", "2026-03-02T23:59:59.999Z"]
+    ])("takes %s for how far back", (_label, since) => {
+      expect(params.parse({ ...chosen, since })).toStrictEqual({ ...chosen, since })
+    })
+
+    // Each has the form of a time and names none: read leniently, the 30th of February is the 2nd of March and a thirteenth month nothing.
+    it.each([
+      ["a day its month lacks", "2026-02-30T00:00:00.000Z"],
+      ["the 29th of February of a year that has none", "2027-02-29T00:00:00.000Z"],
+      ["an hour 24", "2026-03-02T24:00:00.000Z"],
+      ["a thirteenth month", "2026-13-02T09:00:00.000Z"]
+    ])("rejects %s for how far back, as a time that does not exist and for that alone", (_label, since) => {
+      expect(params.safeParse({ ...chosen, since }).error?.issues).toMatchObject([{ path: ["since"], code: "custom" }])
+    })
+
+    it("rejects a time in another form for its form alone: it is not also said not to exist", () => {
+      const { error } = params.safeParse({ ...chosen, since: "2026-03-02" })
+
+      expect(error?.issues).toMatchObject([{ path: ["since"], code: "invalid_format" }])
+    })
+
+    it.each([
+      ["no account", { containers: ["C-launch"], since: TIME }],
+      ["an empty account id", { ...chosen, accountId: "" }],
+      ["an account id of 101 characters", { ...chosen, accountId: "a".repeat(101) }],
+      ["no containers, which is an empty list when nothing is chosen", { accountId, since: TIME }],
+      ["containers that are no list", { ...chosen, containers: "C-launch" }],
+      ["null in place of the containers", { ...chosen, containers: null }],
+      ["a container that is empty", { ...chosen, containers: ["C-launch", ""] }],
+      ["a container of 501 characters", { ...chosen, containers: ["C".repeat(501)] }],
+      ["a container that is not named by a string", { ...chosen, containers: [7] }],
+      [
+        "a container as a check offers it, and not by its id alone",
+        { ...chosen, containers: [{ id: "C-launch", name: "launch", visibility: "public" }] }
+      ],
+      ["5,001 containers", { ...chosen, containers: numbered(5_001) }],
+      ["no word on how far back, which is null to read everything", { accountId, containers: ["C-launch"] }],
+      ["a time that is a date and no time", { ...chosen, since: "2026-03-02" }],
+      ["a time in another form", { ...chosen, since: "2026-03-02 09:00" }],
+      ["a time counted in milliseconds", { ...chosen, since: 1_772_442_000_000 }],
+      ["the source's own options, which are given when the account is connected", { ...chosen, options: {} }],
+      ["the streams to read in place of the containers", { accountId, streams: ["channel:launch"], since: TIME }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("answers with nothing: what the account then reads is in the list of accounts", () => {
+      expect(result.safeParse({ streams: ["channel:launch"] }).success).toBe(false)
+      expect(result.safeParse({ configured: true }).success).toBe(false)
+    })
+  })
+
+  describe("sources.replaceCredential", () => {
+    const { params, result } = METHODS["sources.replaceCredential"]
+    const accountId = "01JE0ACCT00000000000000001"
+    const offerId = "01JE0FFER00000000000000001"
+    const value = "made-up-token"
+    const SLOTS = [...new Set(Object.values(SOURCE_SECRET_SLOTS).flat())]
+
+    it.each(SLOTS)("takes a secret offered for the slot %s alone", (slot) => {
+      expect(params.parse({ accountId, secrets: { [slot]: value } })).toStrictEqual({ accountId, secrets: { [slot]: value } })
+    })
+
+    // A credential of several secrets is offered, and checked, as one.
+    it("takes a secret for every slot there is at once", () => {
+      const secrets = Object.fromEntries(SLOTS.map((slot) => [slot, `${value}-${slot}`]))
+
+      expect(params.parse({ accountId, secrets })).toStrictEqual({ accountId, secrets })
+    })
+
+    it("takes an account id of 1 to 100 characters and a secret of 1 to 500, held to what a key may be", () => {
+      const shortest = { accountId: "a", secrets: { token: "k" } }
+      const longest = { accountId: "a".repeat(100), secrets: { token: "k".repeat(500) } }
+
+      expect(params.parse(shortest)).toStrictEqual(shortest)
+      expect(params.parse(longest)).toStrictEqual(longest)
+    })
+
+    it.each([
+      ["no account", { secrets: { token: value } }],
+      ["an empty account id", { accountId: "", secrets: { token: value } }],
+      ["an account id of 101 characters", { accountId: "a".repeat(101), secrets: { token: value } }],
+      ["an account id that is not a string", { accountId: 7, secrets: { token: value } }],
+      ["no secret at all", { accountId, secrets: {} }],
+      ["no word on the secrets", { accountId }],
+      ["null in place of the secrets", { accountId, secrets: null }],
+      // Whichever slot a source takes one day, it is not this one.
+      ["a slot no source has", { accountId, secrets: { madeUpSlot: value } }],
+      ["a slot no source has beside one a source has", { accountId, secrets: { token: value, madeUpSlot: value } }],
+      ["a slot in other letter case", { accountId, secrets: { Token: value } }],
+      ["the whole name a secret is kept under in place of its slot", { accountId, secrets: { [`source.${accountId}.token`]: value } }],
+      ["the secrets as a list", { accountId, secrets: [value] }],
+      ["the secrets as a list of slots and values", { accountId, secrets: [{ slot: "token", value }] }],
+      ["one secret as sources.setSecret takes it", { accountId, slot: "token", value }],
+      ["null in place of a value: an offer has nothing forgotten", { accountId, secrets: { token: null } }],
+      ["an empty value", { accountId, secrets: { token: "" } }],
+      ["a value that is spaces alone", { accountId, secrets: { token: "   " } }],
+      ["a value of 501 characters", { accountId, secrets: { token: "k".repeat(501) } }],
+      ["a value with a line feed in it", { accountId, secrets: { token: "made-up\ntoken" } }],
+      ["a value that is a number", { accountId, secrets: { token: 7 } }],
+      ["the id of an offer made before", { accountId, secrets: { token: value }, offerId }]
+    ])("rejects %s", (_label, given) => {
+      expect(params.safeParse(given).success).toBe(false)
+    })
+
+    it.each([
+      ["an answer without the id of the offer", {}],
+      ["an id that is not a string", { offerId: 7 }],
+      ["null in place of the id", { offerId: null }],
+      ["the account in place of the offer", { accountId }],
+      ["how the offer stands beside its id: that is in the list of accounts", { offerId, state: "checking" }],
+      ["what was offered beside its id: a result has no room for a secret", { offerId, secrets: { token: value } }]
+    ])("its result rejects %s", (_label, given) => {
+      expect(result.safeParse(given).success).toBe(false)
+    })
+  })
+
+  describe("facts.get", () => {
+    const { params, result } = METHODS["facts.get"]
+    const [OWNER] = FACTS.facts
+    /** The sample's answer with one member of its owner's current stretch changed. */
+    const withStretch = (changed: object): object => ({ ...FACTS, facts: [{ ...OWNER, current: [{ ...OWNS_NOW, ...changed }] }] })
+    /** The sample's answer with one member of its one property changed. */
+    const withProperty = (changed: object): object => ({ ...FACTS, facts: [{ ...OWNER, ...changed }] })
+
+    it("takes a key of 1 to 200 characters", () => {
+      expect(params.parse({ key: "E" })).toStrictEqual({ key: "E" })
+      expect(params.parse({ key: "k".repeat(200) })).toStrictEqual({ key: "k".repeat(200) })
+    })
+
+    it.each([
+      ["no key", {}],
+      ["an empty key", { key: "" }],
+      ["a key of 201 characters", { key: "k".repeat(201) }],
+      ["a key that is not a string", { key: 101 }],
+      ["a subject's id in place of the key", { subjectId: "made-up-entity" }],
+      ["a subject's id beside the key", { key: "ENG-101", subjectId: "made-up-entity" }]
+    ])("rejects %s", (_label, given) => {
+      expect(params.safeParse(given).success).toBe(false)
+    })
+
+    it("answers a name that names no one thing with no subject and no facts", () => {
+      expect(result.parse({ subject: null, facts: [] })).toStrictEqual({ subject: null, facts: [] })
+    })
+
+    it.each(["issue", "pull_request", "document", "project", "repository", "channel", "topic"])(
+      "accepts a subject that is a %s",
+      (type) => {
+        const answered = { ...FACTS, subject: { ...FACTS.subject, type } }
+
+        expect(result.parse(answered)).toStrictEqual(answered)
+      }
+    )
+
+    it("accepts a subject of no source, as a topic is, and one the timeline holds no fact of", () => {
+      const answered = { subject: { ...FACTS.subject, type: "topic", source: null }, facts: [] }
+
+      expect(result.parse(answered)).toStrictEqual(answered)
+    })
+
+    it("accepts a property that holds several values: each as current, and none as replaced", () => {
+      const beside = { ...OWNS_NOW, valueKey: "made-up-identity-ines", text: "Ines Calder" }
+      const answered = withProperty({ single: false, current: [OWNS_NOW, beside], replaced: null, history: [OWNS_NOW, beside] })
+
+      expect(result.parse(answered)).toStrictEqual(answered)
+    })
+
+    it("accepts a property of which nothing is asserted now: no current stretch, and its history", () => {
+      const answered = withProperty({ current: [], replaced: null, history: [OWNED_BEFORE] })
+
+      expect(result.parse(answered)).toStrictEqual(answered)
+    })
+
+    it.each([
+      ["only proposed", { status: "proposed" }],
+      ["disputed", { status: "disputed" }],
+      ["of no value: nobody owns the issue", { valueKind: "none", valueKey: "", text: "" }],
+      ["a state, with its category", { valueKind: "category", valueKey: "s-doing", text: "In Progress", category: "started" }],
+      ["a day", { valueKind: "date", valueKey: "2026-11-21", text: "2026-11-21" }],
+      ["a text", { valueKind: "text", valueKey: "cap retries at 3", text: "Cap retries at 3." }],
+      ["dated from the making of its item", { basis: "created" }],
+      ["dated by a version that shows it", { basis: "observed" }],
+      ["dated by what a text stated", { basis: "stated" }],
+      ["dated by what was said", { basis: "said" }]
+    ])("accepts a stretch that is %s", (_label, changed) => {
+      const answered = withStretch(changed)
+
+      expect(result.parse(answered)).toStrictEqual(answered)
+    })
+
+    it.each([
+      ["facts without their subject", { facts: FACTS.facts }],
+      ["a subject without its facts", { subject: FACTS.subject }],
+      ["a subject of a kind the timeline has none of", { ...FACTS, subject: { ...FACTS.subject, type: "person" } }],
+      ["a subject with the account it is of", { ...FACTS, subject: { ...FACTS.subject, accountId: "acct-work" } }],
+      [
+        "a subject that does not say its source: one of no source says null",
+        { ...FACTS, subject: { ...FACTS.subject, source: undefined } }
+      ],
+      ["a subject without its label", { ...FACTS, subject: { ...FACTS.subject, label: undefined } }],
+      ["a subject whose id is not a string", { ...FACTS, subject: { ...FACTS.subject, id: 7 } }],
+      ["a property without its name", withProperty({ predicate: undefined })],
+      ["a property that does not say whether it holds one value at a time", withProperty({ single: undefined })],
+      ["a property with one stretch in place of the list of what is asserted now", withProperty({ current: OWNS_NOW })],
+      ["a property that does not say what its value replaced: one that replaced nothing says null", withProperty({ replaced: undefined })],
+      ["a property without its history", withProperty({ history: undefined })],
+      ["a property that names its subject", withProperty({ subjectId: "made-up-entity" })],
+      ["a stretch of an unknown status", withStretch({ status: "retracted" })],
+      ["a stretch of an unknown kind of value", withStretch({ valueKind: "number" })],
+      ["a stretch whose beginning is known in an unknown way", withStretch({ basis: "guessed" })],
+      ["a stretch without the key of its value: one of no value says the empty text", withStretch({ valueKey: undefined })],
+      ["a stretch without its text", withStretch({ text: undefined })],
+      ["a stretch that does not say its category: a value that has none says null", withStretch({ category: undefined })],
+      ["a stretch that begins on a day and at no moment", withStretch({ validFrom: "2026-10-10" })],
+      ["a stretch that does not say when it begins", withStretch({ validFrom: undefined })],
+      ["a stretch that begins at no time: null is for an end alone", withStretch({ validFrom: null })],
+      ["a stretch that ends on a day and at no moment", withStretch({ validTo: "2026-10-10" })],
+      ["a stretch that does not say when it ends: an open one says null", withStretch({ validTo: undefined })],
+      ["a stretch that names its place in the timeline's table", withStretch({ episodeId: "made-up-hash" })],
+      ["what the value replaced as something other than a stretch", withProperty({ replaced: { ...OWNED_BEFORE, basis: "guessed" } })],
+      ["a history that holds something other than a stretch", withProperty({ history: [{ ...OWNS_NOW, status: "retracted" }] })]
+    ])("its result rejects %s", (_label, given) => {
+      expect(result.safeParse(given).success).toBe(false)
     })
   })
 
@@ -861,6 +1565,8 @@ describe("the method table", () => {
   describe("answer.get", () => {
     const { result } = METHODS["answer.get"]
     const running = { ...STORED_ANSWER, state: "running", lines: [], citations: [], timings: null, verdict: null }
+    // The second line of the stored answer, taken back: it keeps its number and its kind, and loses what it said.
+    const withdrawn = { ...STORED_ANSWER.lines[1], text: "", citations: [], state: "withdrawn", reason: "contradicted" }
 
     it("accepts an answer in every state it can be stored in", () => {
       const ended = [
@@ -876,16 +1582,52 @@ describe("the method table", () => {
       for (const answer of ended) expect(result.parse(answer)).toStrictEqual(answer)
     })
 
+    it("accepts the time until a line was first confirmed, which is null for an answer in which no line ended confirmed", () => {
+      const confirmed = { ...STORED_ANSWER, timings: { ...TIMINGS, firstConfirmedMs: 1_300 } }
+
+      expect(result.parse(confirmed)).toStrictEqual(confirmed)
+      expect(result.parse(STORED_ANSWER)).toStrictEqual(STORED_ANSWER)
+    })
+
     it("accepts a line that rests on the screen alone, and so cites no excerpt", () => {
-      const lines = [{ kind: "headline", text: "The dashboard shows two failed jobs.", citations: [], screenOnly: true, confirmed: false }]
+      const lines = [
+        {
+          n: 1,
+          kind: "headline",
+          text: "The dashboard shows two failed jobs.",
+          citations: [],
+          screenOnly: true,
+          state: "not_confirmed",
+          reason: "unavailable",
+          confirmed: false
+        }
+      ]
 
       expect(result.parse({ ...STORED_ANSWER, lines })).toStrictEqual({ ...STORED_ANSWER, lines })
     })
 
     it("accepts a line whose claim was confirmed, beside one whose claim was not", () => {
-      const lines = [{ ...STORED_ANSWER.lines[0], confirmed: true }, STORED_ANSWER.lines[1]]
+      const lines = [{ ...STORED_ANSWER.lines[0], state: "confirmed", reason: "supported", confirmed: true }, STORED_ANSWER.lines[1]]
 
       expect(result.parse({ ...STORED_ANSWER, lines })).toStrictEqual({ ...STORED_ANSWER, lines })
+    })
+
+    it("accepts a line that was withdrawn, under its number and with nothing of what it said: no text and no citation", () => {
+      for (const line of [withdrawn, { ...withdrawn, reason: "other_withdrawn" }]) {
+        const lines = [STORED_ANSWER.lines[0], line]
+
+        expect(result.parse({ ...STORED_ANSWER, lines })).toStrictEqual({ ...STORED_ANSWER, lines })
+      }
+    })
+
+    it.each([
+      ["its text", { text: "The deploy follows on Tuesday." }],
+      ["a citation", { citations: [2] }],
+      ["the word that it rests on the screen alone", { screenOnly: true }]
+    ])("rejects a line that was withdrawn and still has %s", (_what, kept) => {
+      const lines = [STORED_ANSWER.lines[0], { ...withdrawn, ...kept }]
+
+      expect(result.safeParse({ ...STORED_ANSWER, lines }).success).toBe(false)
     })
 
     it.each([
@@ -911,7 +1653,14 @@ describe("the method table", () => {
       ],
       ["a citation without its chunk", { ...STORED_ANSWER, citations: [{ n: 1, source: "slack" }] }],
       ["a citation that carries the excerpt's text", { ...STORED_ANSWER, citations: [{ ...STORED_ANSWER.citations[0], text: "Monday." }] }],
-      ["timings without the total", { ...STORED_ANSWER, timings: { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020 } }],
+      [
+        "timings without the total",
+        { ...STORED_ANSWER, timings: { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, firstConfirmedMs: null } }
+      ],
+      [
+        "timings without the time to the first confirmed line, which is null when there is none",
+        { ...STORED_ANSWER, timings: { retrievalMs: 41, firstTextMs: 870, firstLineMs: 1_020, totalMs: 1_460 } }
+      ],
       ["a verdict that is neither of the two", { ...STORED_ANSWER, verdict: "unsure" }],
       ["the stored text in place of the lines", { ...STORED_ANSWER, lines: undefined, text: "The rollout starts on Monday. [E1]" }]
     ])("its result rejects %s", (_label, value) => {
@@ -935,22 +1684,68 @@ describe("the method table", () => {
       expect(params.safeParse(value).success).toBe(false)
     })
 
-    it("accepts a result for a core that has called no model", () => {
-      expect(result.parse({ usage: [] })).toStrictEqual({ usage: [] })
+    it("accepts a result for a core that has called no model and opened no stream", () => {
+      expect(result.parse({ usage: [], speech: [] })).toStrictEqual({ usage: [], speech: [] })
     })
 
+    // Each of these is a result the schema would take but for the one thing its name says.
     it.each([
       ["a list in place of the object that holds the rows", [USED]],
-      ["a day with its time", { usage: [{ ...USED, day: TIME }] }],
-      ["a row without its role", { usage: [{ ...USED, role: undefined }] }],
-      ["a negative count of calls", { usage: [{ ...USED, calls: -1 }] }],
-      ["a fractional count of tokens", { usage: [{ ...USED, inputTokens: 2_700.5 }] }],
-      ["a negative cost", { usage: [{ ...USED, costUsd: -0.01 }] }],
-      ["a cost left out, which is null when it is not known", { usage: [{ ...USED, costUsd: undefined }] }],
-      ["a cost written as text", { usage: [{ ...USED, costUsd: "$0.0049" }] }],
-      ["a row with the model's name: a row is a day and a role", { usage: [{ ...USED, model: "made-up-model" }] }]
+      ["a day with its time", { usage: [{ ...USED, day: TIME }], speech: [] }],
+      ["a day with text before it", { usage: [{ ...USED, day: "x2026-03-02" }], speech: [] }],
+      ["a row without its role", { usage: [{ ...USED, role: undefined }], speech: [] }],
+      ["a negative count of calls", { usage: [{ ...USED, calls: -1 }], speech: [] }],
+      ["a fraction of a call", { usage: [{ ...USED, calls: 2.5 }], speech: [] }],
+      ["a negative count of tokens", { usage: [{ ...USED, inputTokens: -1 }], speech: [] }],
+      ["a fractional count of tokens", { usage: [{ ...USED, inputTokens: 2_700.5 }], speech: [] }],
+      ["a negative count of cached tokens", { usage: [{ ...USED, cachedTokens: -1 }], speech: [] }],
+      ["a fractional count of cached tokens", { usage: [{ ...USED, cachedTokens: 900.5 }], speech: [] }],
+      ["a negative count of tokens out", { usage: [{ ...USED, outputTokens: -1 }], speech: [] }],
+      ["a fractional count of tokens out", { usage: [{ ...USED, outputTokens: 120.5 }], speech: [] }],
+      ["a negative cost", { usage: [{ ...USED, costUsd: -0.01 }], speech: [] }],
+      ["a cost left out, which is null when it is not known", { usage: [{ ...USED, costUsd: undefined }], speech: [] }],
+      ["a cost written as text", { usage: [{ ...USED, costUsd: "$0.0049" }], speech: [] }],
+      ["a row with the model's name: a row is a day and a role", { usage: [{ ...USED, model: "made-up-model" }], speech: [] }],
+      ["no list of streams, which is what a core built before streams were counted sends", { usage: [] }],
+      ["one stream row in place of the list of them", { usage: [], speech: STREAMED }],
+      ["a stream row without its provider", { usage: [], speech: [{ ...STREAMED, provider: undefined }] }],
+      ["a stream row whose day has its time", { usage: [], speech: [{ ...STREAMED, day: TIME }] }],
+      ["a stream row whose day has text before it", { usage: [], speech: [{ ...STREAMED, day: "x2026-03-02" }] }],
+      ["a negative count of streams", { usage: [], speech: [{ ...STREAMED, streams: -1 }] }],
+      ["a fraction of a stream", { usage: [], speech: [{ ...STREAMED, streams: 1.5 }] }],
+      ["a negative time open", { usage: [], speech: [{ ...STREAMED, openMs: -1 }] }],
+      ["a fraction of a millisecond open", { usage: [], speech: [{ ...STREAMED, openMs: 60_000.5 }] }],
+      ["a negative length of audio", { usage: [], speech: [{ ...STREAMED, audioMs: -1 }] }],
+      ["a fraction of a millisecond of audio", { usage: [], speech: [{ ...STREAMED, audioMs: 45_000.5 }] }],
+      ["a negative cost of streams", { usage: [], speech: [{ ...STREAMED, costUsd: -0.01 }] }],
+      ["a stream row without its cost, which is null when it is not known", { usage: [], speech: [{ ...STREAMED, costUsd: undefined }] }],
+      ["a stream row whose cost is written as text", { usage: [], speech: [{ ...STREAMED, costUsd: "$0.2832" }] }],
+      ["a stream row with the model's name: a row is a day and a provider", { usage: [], speech: [{ ...STREAMED, model: "nova-3" }] }]
     ])("its result rejects %s", (_label, value) => {
       expect(result.safeParse(value).success).toBe(false)
+    })
+
+    // A refusal above proves the one fault it names only while the rest of its result would be taken.
+    it("accepts those results once the row in them is as a core sends it", () => {
+      for (const taken of [
+        { usage: [USED], speech: [] },
+        { usage: [], speech: [STREAMED] }
+      ]) {
+        expect(result.parse(taken)).toStrictEqual(taken)
+      }
+    })
+
+    it("accepts the row of a stream that was just opened: no time open, nothing sent, and a cost of nothing", () => {
+      const opened = { usage: [], speech: [{ ...STREAMED, streams: 1, openMs: 0, audioMs: 0, costUsd: 0 }] }
+
+      expect(result.parse(opened)).toStrictEqual(opened)
+    })
+
+    // A row is kept for as long as its database is, so it can name a provider that a later build has no client for.
+    it("accepts a stream row of a provider this build does not know", () => {
+      const kept = { usage: [], speech: [{ ...STREAMED, provider: "made-up-provider" }] }
+
+      expect(result.parse(kept)).toStrictEqual(kept)
     })
   })
 
@@ -996,6 +1791,176 @@ describe("the method table", () => {
       ["a result that does not say how many lines were left out", { ...loaded, rejected: undefined }],
       ["a result that does not say how many events were held back", { ...loaded, heldBack: undefined }],
       ["a flag in place of the number of lines left out", { ...loaded, rejected: true }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("dev.embedQuestion", () => {
+    const { params, result } = METHODS["dev.embedQuestion"]
+    const timed = { model: "text-embedding-3-small", dimensions: 512, ms: 412.31 }
+
+    it("takes a question of 1 to 1,000 characters", () => {
+      expect(params.parse({ text: "q" })).toStrictEqual({ text: "q" })
+      expect(params.parse({ text: "q".repeat(1_000) })).toStrictEqual({ text: "q".repeat(1_000) })
+    })
+
+    it.each([
+      ["no question", {}],
+      ["an empty question", { text: "" }],
+      ["a question of 1,001 characters", { text: "q".repeat(1_001) }],
+      ["a question that is not a string", { text: ["How many quolls were counted?"] }],
+      ["a model named beside the question: the one in use is timed", { text: "How many quolls?", model: "text-embedding-3-large" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("answers a time of nothing at all, as from a provider that answered at once", () => {
+      expect(result.parse({ ...timed, ms: 0 })).toStrictEqual({ ...timed, ms: 0 })
+    })
+
+    it.each([
+      ["a result without its model", { ...timed, model: undefined }],
+      ["a result that does not say how long the vector is", { ...timed, dimensions: undefined }],
+      ["a result without its time", { ...timed, ms: undefined }],
+      ["a negative time", { ...timed, ms: -0.01 }],
+      ["a time written as a string", { ...timed, ms: "412.31" }],
+      ["a fractional length of a vector", { ...timed, dimensions: 511.5 }],
+      ["the provider beside the model", { ...timed, provider: "openai" }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("dev.checkLine", () => {
+    const { params, result } = METHODS["dev.checkLine"]
+    const asked = SAMPLES["dev.checkLine"].params
+    const entry = { source: "slack", objectId: "m1" }
+    const settled = SAMPLES["dev.checkLine"].result
+    const dropped = { outcome: "dropped", check: "name", chunks: ["c0ffee"] }
+    const chunkIds = (count: number): string[] => Array.from({ length: count }, (_, index) => `c0ffee-${index + 1}`)
+
+    it("takes a question and a line of 1 to 2,000 characters each", () => {
+      const shortest = { ...asked, question: "?", line: { text: "5", cites: [1] } }
+      const longest = { ...asked, question: "q".repeat(2_000), line: { text: "t".repeat(2_000), cites: [1] } }
+
+      expect(params.parse(shortest)).toStrictEqual(shortest)
+      expect(params.parse(longest)).toStrictEqual(longest)
+    })
+
+    it("takes a line that cites up to eight excerpts, each by a number from 1 to 8", () => {
+      const cites = [8, 1, 2, 3, 4, 5, 6, 7]
+
+      expect(params.parse({ ...asked, line: { ...asked.line, cites } })).toStrictEqual({ ...asked, line: { ...asked.line, cites } })
+    })
+
+    it("takes a pack of up to eight entries, and an entry with the title that tells its chunk from the others of its object", () => {
+      const titled = { source: "gdrive", objectId: "doc-1", title: "Launch plan › Steps" }
+      const pack = [titled, ...Array.from({ length: 7 }, () => entry)]
+
+      expect(params.parse({ ...asked, pack })).toStrictEqual({ ...asked, pack })
+    })
+
+    it.each([
+      ["no question", { ...asked, question: undefined }],
+      ["an empty question", { ...asked, question: "" }],
+      ["a question of 2,001 characters", { ...asked, question: "q".repeat(2_001) }],
+      ["no line", { ...asked, line: undefined }],
+      ["the line's text in place of the line", { ...asked, line: asked.line.text }],
+      ["a line with no text", { ...asked, line: { cites: [1] } }],
+      ["a line with an empty text", { ...asked, line: { text: "", cites: [1] } }],
+      ["a line of 2,001 characters", { ...asked, line: { text: "t".repeat(2_001), cites: [1] } }],
+      ["a line that does not say what it cites", { ...asked, line: { text: asked.line.text } }],
+      ["a line that cites nothing", { ...asked, line: { ...asked.line, cites: [] } }],
+      ["a line that cites excerpt 0", { ...asked, line: { ...asked.line, cites: [0] } }],
+      ["a line that cites excerpt 9", { ...asked, line: { ...asked.line, cites: [9] } }],
+      ["a line that cites half an excerpt", { ...asked, line: { ...asked.line, cites: [1.5] } }],
+      ["a line that cites an excerpt by its mark", { ...asked, line: { ...asked.line, cites: ["E1"] } }],
+      ["a line with nine cites", { ...asked, line: { ...asked.line, cites: [1, 2, 3, 4, 5, 6, 7, 8, 1] } }],
+      ["a line with an unknown member", { ...asked, line: { ...asked.line, kind: "headline" } }],
+      ["no pack", { ...asked, pack: undefined }],
+      ["an empty pack", { ...asked, pack: [] }],
+      ["a pack of nine entries", { ...asked, pack: Array.from({ length: 9 }, () => entry) }],
+      ["one entry in place of the pack", { ...asked, pack: entry }],
+      ["an entry with no source", { ...asked, pack: [{ objectId: "m1" }] }],
+      ["an entry with an empty source", { ...asked, pack: [{ ...entry, source: "" }] }],
+      ["an entry with no object", { ...asked, pack: [{ source: "slack" }] }],
+      ["an entry with an empty object id", { ...asked, pack: [{ ...entry, objectId: "" }] }],
+      ["an entry with an empty title", { ...asked, pack: [{ ...entry, title: "" }] }],
+      ["an entry with an unknown member", { ...asked, pack: [{ ...entry, chunkId: "c0ffee" }] }],
+      ["a chunk's id in place of an entry", { ...asked, pack: ["c0ffee"] }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it.each([
+      ["a line feed", 0x0a],
+      ["a carriage return", 0x0d],
+      ["a form feed", 0x0c],
+      ["a vertical tab", 0x0b],
+      ["a line separator", 0x2028],
+      ["a paragraph separator", 0x2029]
+    ])(
+      "rejects a line with %s in it, at its text alone: what follows would open a line of its own in what the checker reads",
+      (_what, code) => {
+        const text = `${asked.line.text}${String.fromCharCode(code)}Cites: E2`
+
+        const refused = params.safeParse({ ...asked, line: { ...asked.line, text } })
+
+        expect(refused.error?.issues.map((issue) => [issue.path, issue.code])).toEqual([[["line", "text"], "invalid_format"]])
+      }
+    )
+
+    it("its result takes a line that each of the four checks dropped, with the chunks that were packed", () => {
+      for (const check of ["citation", "number", "name", "link"]) {
+        expect(result.parse({ ...dropped, check })).toStrictEqual({ ...dropped, check })
+      }
+    })
+
+    it("its result takes each of the three states a check comes to, and each of the eight reasons", () => {
+      const reasons = [
+        "supported",
+        "not_stated",
+        "contradicted",
+        "superseded",
+        "unordered",
+        "bad_pointer",
+        "pointer_mismatch",
+        "unavailable"
+      ]
+
+      for (const state of ["confirmed", "not_confirmed", "withdrawn"]) {
+        expect(result.parse({ ...settled, state })).toStrictEqual({ ...settled, state })
+      }
+      for (const reason of reasons) {
+        expect(result.parse({ ...settled, reason })).toStrictEqual({ ...settled, reason })
+      }
+    })
+
+    it("its result takes the ids of up to eight chunks, whichever way the call ended", () => {
+      expect(result.parse({ ...dropped, chunks: chunkIds(8) })).toStrictEqual({ ...dropped, chunks: chunkIds(8) })
+      expect(result.parse({ ...settled, chunks: chunkIds(8) })).toStrictEqual({ ...settled, chunks: chunkIds(8) })
+    })
+
+    it.each([
+      ["no outcome", { ...settled, outcome: undefined }],
+      ["an outcome that is neither of the two", { ...settled, outcome: "checked" }],
+      ["a dropped line with no check", { ...dropped, check: undefined }],
+      ["a dropped line with a check that is none of the four", { ...dropped, check: "meaning" }],
+      ["a dropped line with a state and a reason", { ...dropped, state: "not_confirmed", reason: "unavailable" }],
+      ["a settled line in the state checking, which no check ends in", { ...settled, state: "checking" }],
+      ["a settled line with no state", { ...settled, state: undefined }],
+      ["a settled line with a reason that is none of the eight", { ...settled, reason: "stale" }],
+      ["a settled line with no reason", { ...settled, reason: undefined }],
+      ["a settled line with a check", { ...settled, check: "name" }],
+      ["a dropped line with no chunks", { ...dropped, chunks: undefined }],
+      ["a settled line with no chunks", { ...settled, chunks: undefined }],
+      ["a dropped line with an empty list of chunks", { ...dropped, chunks: [] }],
+      ["a settled line with an empty list of chunks", { ...settled, chunks: [] }],
+      ["a dropped line with nine chunks", { ...dropped, chunks: chunkIds(9) }],
+      ["a settled line with nine chunks", { ...settled, chunks: chunkIds(9) }],
+      ["a chunk named by nothing", { ...settled, chunks: [""] }],
+      ["a chunk's text in place of its id", { ...settled, chunks: [{ text: "The rollout starts on Monday." }] }]
     ])("its result rejects %s", (_label, value) => {
       expect(result.safeParse(value).success).toBe(false)
     })
@@ -1236,6 +2201,7 @@ describe("the method table", () => {
       | "hello"
       | "health"
       | "shutdown"
+      | "system.resumed"
       | "events.subscribe"
       | "events.unsubscribe"
       | "secrets.set"
@@ -1246,6 +2212,18 @@ describe("the method table", () => {
       | "search.query"
       | "search.open"
       | "sources.list"
+      | "sources.connect"
+      | "sources.setSecret"
+      | "sources.check"
+      | "sources.configure"
+      | "sources.pause"
+      | "sources.resume"
+      | "sources.syncNow"
+      | "sources.sweepNow"
+      | "sources.confirmSweep"
+      | "sources.remove"
+      | "sources.replaceCredential"
+      | "facts.get"
       | "answer.ask"
       | "answer.cancel"
       | "answer.feedback"
@@ -1256,6 +2234,8 @@ describe("the method table", () => {
       | "session.transcriptEvent"
       | (typeof MEETINGS_METHODS)[number]
       | "dev.seed"
+      | "dev.embedQuestion"
+      | "dev.checkLine"
     >()
     expectTypeOf<MethodParams<"hello">>().toEqualTypeOf<{ client: string; protocolVersion: number }>()
     expectTypeOf<MethodResult<"hello">>().toEqualTypeOf<{
@@ -1280,6 +2260,8 @@ describe("the method table", () => {
     }>()
     expectTypeOf<MethodParams<"shutdown">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodResult<"shutdown">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"system.resumed">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"system.resumed">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodParams<"events.subscribe">>().toEqualTypeOf<{ topics: EventName[] }>()
     expectTypeOf<MethodResult<"events.unsubscribe">>().toEqualTypeOf<{ topics: EventName[] }>()
   })
@@ -1370,7 +2352,67 @@ describe("the method table", () => {
       { objectId: string; start: number; end: number; current: boolean }[]
     >()
     expectTypeOf<MethodParams<"sources.list">>().toEqualTypeOf<Record<string, never>>()
-    expectTypeOf<MethodResult<"sources.list">["accounts"][number]["status"]>().toEqualTypeOf<"connected" | "paused" | "error">()
+    expectTypeOf<MethodResult<"sources.list">["accounts"][number]>().toEqualTypeOf<{
+      accountId: string
+      source: string
+      label: string
+      status: "connected" | "paused" | "error"
+      managed: boolean
+      configured: boolean
+      containers: string[]
+      since: string | null
+      identity: { ref: string; name: string } | null
+      checking: boolean
+      check: {
+        at: string
+        error: string | null
+        answer: {
+          problem: "auth_failed" | "forbidden" | null
+          missing: string[]
+          containers: { id: string; name: string; visibility: "public" | "private" | "dm" }[]
+          expiresAt: string | null
+        } | null
+      } | null
+      secrets: { slot: string; held: boolean }[]
+      candidate: { offerId: string; state: "checking" | "accepted" | "refused"; problem: string | null } | null
+      streams: {
+        stream: string
+        lastOkAt: string | null
+        lastError: string | null
+        lagMs: number | null
+        nextRunAt: string | null
+        limitedUntil: string | null
+        setAside: number | null
+        sweepHeld: { at: string; missing: number; of: number } | null
+        sweepFailed: { at: string; error: string } | null
+      }[]
+      events: number
+      chunks: number
+      failures: number
+    }>()
+    expectTypeOf<MethodParams<"sources.connect">>().toEqualTypeOf<{ source: SourceName; label?: string | undefined; options?: unknown }>()
+    expectTypeOf<MethodResult<"sources.connect">>().toEqualTypeOf<{ accountId: string }>()
+    expectTypeOf<MethodParams<"sources.setSecret">>().toEqualTypeOf<{ accountId: string; slot: SourceSecretSlot; value: string }>()
+    expectTypeOf<MethodResult<"sources.setSecret">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"sources.check">>().toEqualTypeOf<{ accountId: string }>()
+    expectTypeOf<MethodResult<"sources.check">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"sources.configure">>().toEqualTypeOf<{ accountId: string; containers: string[]; since: string | null }>()
+    expectTypeOf<MethodResult<"sources.configure">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<
+      MethodParams<"sources.pause" | "sources.resume" | "sources.syncNow" | "sources.sweepNow" | "sources.remove">
+    >().toEqualTypeOf<{
+      accountId: string
+    }>()
+    expectTypeOf<
+      MethodResult<"sources.pause" | "sources.resume" | "sources.syncNow" | "sources.sweepNow" | "sources.remove">
+    >().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"sources.confirmSweep">>().toEqualTypeOf<{ accountId: string; stream: string; at: string }>()
+    expectTypeOf<MethodResult<"sources.confirmSweep">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"sources.replaceCredential">>().toEqualTypeOf<{
+      accountId: string
+      secrets: Partial<Record<SourceSecretSlot, string>>
+    }>()
+    expectTypeOf<MethodResult<"sources.replaceCredential">>().toEqualTypeOf<{ offerId: string }>()
     expectTypeOf<MethodParams<"index.rebuild">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodResult<"index.rebuild">>().toEqualTypeOf<{
       accounts: { accountId: string; units: number; chunks: number; failed: number }[]
@@ -1383,6 +2425,32 @@ describe("the method table", () => {
       chunks: number
       rejected: number
       heldBack: number
+    }>()
+    expectTypeOf<MethodParams<"dev.embedQuestion">>().toEqualTypeOf<{ text: string }>()
+    expectTypeOf<MethodResult<"dev.embedQuestion">>().toEqualTypeOf<{ model: string; dimensions: number; ms: number }>()
+  })
+
+  it("gives the method that reads the fact timeline its own parameter and result types", () => {
+    interface Stretch {
+      status: "asserted" | "proposed" | "disputed"
+      valueKind: "none" | "identity" | "category" | "date" | "text"
+      valueKey: string
+      text: string
+      category: string | null
+      validFrom: string
+      validTo: string | null
+      basis: "recorded" | "created" | "observed" | "stated" | "said"
+    }
+
+    expectTypeOf<MethodParams<"facts.get">>().toEqualTypeOf<{ key: string }>()
+    expectTypeOf<MethodResult<"facts.get">>().toEqualTypeOf<{
+      subject: {
+        id: string
+        type: "issue" | "pull_request" | "document" | "project" | "repository" | "channel" | "topic"
+        label: string
+        source: string | null
+      } | null
+      facts: { predicate: string; single: boolean; current: Stretch[]; replaced: Stretch | null; history: Stretch[] }[]
     }>()
   })
 
@@ -1406,9 +2474,35 @@ describe("the method table", () => {
       state: "running" | "cited" | "partial" | "conflicting" | "not_recorded" | "failed" | "cancelled"
       reason: "nothing_found" | "source_stale" | "model_said_so" | "needs_deep_search" | "unsupported" | null
       error: "not_configured" | "rate_limited" | "provider_error" | "internal" | "interrupted" | null
-      lines: { kind: "headline" | "bullet"; text: string; citations: number[]; screenOnly: boolean; confirmed: boolean }[]
+      lines: {
+        n: number
+        kind: "headline" | "bullet"
+        text: string
+        citations: number[]
+        screenOnly: boolean
+        state: "checking" | "confirmed" | "not_confirmed" | "withdrawn"
+        reason:
+          | "supported"
+          | "not_stated"
+          | "contradicted"
+          | "superseded"
+          | "unordered"
+          | "bad_pointer"
+          | "pointer_mismatch"
+          | "unavailable"
+          | "other_withdrawn"
+          | "record"
+          | null
+        confirmed: boolean
+      }[]
       citations: { n: number; chunkId: string; source: string }[]
-      timings: { retrievalMs: number | null; firstTextMs: number | null; firstLineMs: number | null; totalMs: number } | null
+      timings: {
+        retrievalMs: number | null
+        firstTextMs: number | null
+        firstLineMs: number | null
+        firstConfirmedMs: number | null
+        totalMs: number
+      } | null
       verdict: "right" | "wrong" | null
     }>()
     expectTypeOf<MethodParams<"usage.summary">>().toEqualTypeOf<{ since?: string | undefined }>()
@@ -1421,5 +2515,31 @@ describe("the method table", () => {
       outputTokens: number
       costUsd: number | null
     }>()
+    expectTypeOf<MethodResult<"usage.summary">["speech"][number]>().toEqualTypeOf<{
+      day: string
+      provider: string
+      streams: number
+      openMs: number
+      audioMs: number
+      costUsd: number | null
+    }>()
+  })
+
+  it("gives the method that puts a line to the checker its own parameter and result types", () => {
+    expectTypeOf<MethodParams<"dev.checkLine">>().toEqualTypeOf<{
+      question: string
+      line: { text: string; cites: number[] }
+      pack: { source: string; objectId: string; title?: string | undefined }[]
+    }>()
+    expectTypeOf<MethodResult<"dev.checkLine">>().toEqualTypeOf<
+      | { outcome: "dropped"; check: "citation" | "number" | "name" | "link"; chunks: string[] }
+      | {
+          outcome: "settled"
+          state: "confirmed" | "not_confirmed" | "withdrawn"
+          reason:
+            "supported" | "not_stated" | "contradicted" | "superseded" | "unordered" | "bad_pointer" | "pointer_mismatch" | "unavailable"
+          chunks: string[]
+        }
+    >()
   })
 })

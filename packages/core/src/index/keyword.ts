@@ -44,10 +44,11 @@ const CHUNK_FILTERS = `(?2 IS NULL OR c.source IN (SELECT value FROM json_each(?
   AND (?3 IS NULL OR c.ts >= ?3)
   AND (?4 IS NULL OR c.ts <= ?4)
   AND c.account_id NOT IN (SELECT id FROM source_account WHERE status = 'disconnected')`
-// The chunks of every live object that has one of the keys. Such an object is a unit by itself, under the key `object:<id>`.
+// The chunks of every object that has one of the keys: such an object is a unit by itself, under the key `object:<id>`. A
+// removed one has no chunk, since its removal took them as it was stored, so no head is asked here whether it is a removal.
 const KEYED_CHUNKS = `FROM object_head h
   JOIN chunk c ON c.account_id = h.account_id AND c.source = h.source AND c.unit_key = 'object:' || h.object_id
-  WHERE h.key IN (SELECT value FROM json_each(?1)) AND h.op = 'upsert'`
+  WHERE h.key IN (SELECT value FROM json_each(?1))`
 const RANKED = `chunk_fts MATCH ?1 AND chunk_fts.rank MATCH 'bm25(${TITLE_WEIGHT}, ${TEXT_WEIGHT})'`
 // The full-text table comes first in the join and scores each match itself, so a chunk's row is read only for a match that is taken.
 const MATCHES = `SELECT c.rowid AS chunkRowid, c.id AS chunkId, -chunk_fts.rank AS score

@@ -1,4 +1,4 @@
-import type { MethodResult } from "@kuroko/protocol"
+import type { MethodResult, Settings } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
 import type { CoreFailure } from "@shared/ipc"
 import type { CoreAnswer } from "./coreQuery"
@@ -14,16 +14,33 @@ export interface RoleUsage extends RoleTotal {
   label: string
 }
 
-/** The two periods the section shows, each by role. */
+/** What the speech-to-text streams opened at one provider on one day came to, as the core counts it. */
+type DaySpeech = MethodResult<"usage.summary">["speech"][number]
+type ProviderTotal = Omit<DaySpeech, "day">
+
+/** What the streams opened at one provider came to over the days of a period. */
+export interface SpeechUsage extends ProviderTotal {
+  /** The provider's own name, or the core's name for one this window has no words for. */
+  label: string
+}
+
+/** The two periods the section shows, each by role, and what speech-to-text came to in each, by provider. */
 export interface UsagePeriods {
   today: RoleUsage[]
   week: RoleUsage[]
+  speech: { today: SpeechUsage[]; week: SpeechUsage[] }
 }
 
 /** The days before today that the longer period counts: with today they are the last seven days. */
 const DAYS_BEFORE_TODAY = 6
 /** The least cost that is shown as a number: a hundredth of a cent. */
 const LEAST_COST_SHOWN = 0.0001
+
+// A line for each provider the protocol has, which the compiler asks for, in the order the section lists them.
+const SPEECH_PROVIDER_WORDS: Record<NonNullable<Settings["stt.provider"]>, string> = {
+  assemblyai: t("AssemblyAI"),
+  deepgram: t("Deepgram")
+}
 
 /** The first moment of the day that lies so many days before `now`, by this Mac's clock, as the core takes a time. */
 function dayStart(now: Date, daysBefore: number): string {
@@ -73,6 +90,36 @@ export function byRole(usage: DayUsage[]): RoleUsage[] {
   return [...named, ...others.map((total) => ({ ...total, label: total.role }))]
 }
 
+function speechAdded(one: ProviderTotal, other: ProviderTotal): ProviderTotal {
+  return {
+    provider: one.provider,
+    streams: one.streams + other.streams,
+    openMs: one.openMs + other.openMs,
+    audioMs: one.audioMs + other.audioMs,
+    costUsd: costsAdded(one.costUsd, other.costUsd)
+  }
+}
+
+/**
+ * What the streams opened at each provider came to over all the days the core sent, a row for each provider: first
+ * those this window has words for, then any other by the core's own name. A cost is of the days that have one.
+ */
+export function byProvider(speech: DaySpeech[]): SpeechUsage[] {
+  const totals = new Map<string, ProviderTotal>()
+  for (const { provider, streams, openMs, audioMs, costUsd } of speech) {
+    const total = { provider, streams, openMs, audioMs, costUsd }
+    const before = totals.get(provider)
+    totals.set(provider, before === undefined ? total : speechAdded(before, total))
+  }
+  const named = Object.entries(SPEECH_PROVIDER_WORDS).flatMap(([provider, label]): SpeechUsage[] => {
+    const total = totals.get(provider)
+    totals.delete(provider)
+    return total === undefined ? [] : [{ ...total, label }]
+  })
+  const others = [...totals.values()].sort((one, other) => (one.provider < other.provider ? -1 : 1))
+  return [...named, ...others.map((total) => ({ ...total, label: total.provider }))]
+}
+
 function inDollars(amount: number): string {
   return amount.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 4, maximumFractionDigits: 4 })
 }
@@ -86,13 +133,32 @@ export function costInWords(costUsd: number | null): string {
 }
 
 /**
- * What the section has of its two calls, as one answer: both periods by role once each call was answered, and what
- * went wrong with either of them.
+ * How long something lasted, in digits: minutes and seconds, with the hours before them from an hour on, such as
+ * "0:45" and "1:02:03". A part of a second is left out, so two lengths that differ by seconds read apart.
+ */
+export function durationInDigits(ms: number): string {
+  const seconds = Math.floor(ms / 1_000)
+  const minutes = Math.floor(seconds / 60)
+  const hours = Math.floor(minutes / 60)
+  const two = (count: number): string => String(count).padStart(2, "0")
+  return hours > 0 ? `${hours}:${two(minutes % 60)}:${two(seconds % 60)}` : `${minutes}:${two(seconds % 60)}`
+}
+
+/**
+ * What the section has of its two calls, as one answer: both periods by role, with what speech-to-text came to in
+ * each by provider, once each call was answered, and what went wrong with either of them.
  */
 export function usageRead(
   today: CoreAnswer<"usage.summary">,
   week: CoreAnswer<"usage.summary">
 ): { data: UsagePeriods | null; error: CoreFailure | null } {
-  const data = today.data && week.data ? { today: byRole(today.data.usage), week: byRole(week.data.usage) } : null
+  const data =
+    today.data && week.data
+      ? {
+          today: byRole(today.data.usage),
+          week: byRole(week.data.usage),
+          speech: { today: byProvider(today.data.speech), week: byProvider(week.data.speech) }
+        }
+      : null
   return { data, error: today.error ?? week.error }
 }
