@@ -92,7 +92,7 @@ const WHY_NOT_RECORDED: Record<Reason, string> = {
   source_stale: "The sources changed while Kuroko was answering, so it did not answer from them. Ask again in a moment.",
   model_said_so: "The model read what was found and said that the answer is not recorded there.",
   needs_deep_search:
-    "The question needs a deeper search, which was not started: Kuroko runs one at a time, at most 20 a day, and none for a question about your screen.",
+    "The question needs a deeper search, which was not started: Kuroko runs one at a time, at most 20 a day, none for a suggestion or a question about your screen, and none while the cap on what it spends by itself holds that work.",
   unsupported: "The model's answer did not hold up against its sources, so none of it is shown.",
   deep_unavailable:
     "The question needs a deeper search, which Kuroko can run only on an OpenAI model for Deep answers, with an OpenAI key, so far.",
