@@ -1,6 +1,12 @@
 import path from "node:path"
-import { type MethodResult, RpcError } from "@kuroko/protocol"
+import { RpcError, type MethodParams, type MethodResult } from "@kuroko/protocol"
+import { failedCheck } from "../answer/checks"
+import { buildClaimRequest, CLAIM_UNAVAILABLE, readClaimReply, settleClaim, type ClaimReply } from "../answer/claimCheck"
 import { failureCodeOf } from "../answer/engine"
+import { buildEvidencePack } from "../answer/evidence"
+import { cutFromLive } from "../answer/fastPath"
+import type { ReplyLine } from "../answer/parse"
+import { segmentPack } from "../answer/segments"
 import { cursorSchema, type Batch, type Connector } from "../connectors/contract"
 import { createFixtureConnector } from "../connectors/fixture/index"
 import { forgetOtherFailures, itemKey } from "../ingest/append"
@@ -9,14 +15,17 @@ import { isoTime } from "../ingest/encoding"
 import { drain } from "../ingest/jobs"
 import { syncStream } from "../ingest/sync"
 import { NO_EMBEDDING_MODEL } from "../models/run"
-import { ProviderError, type ModelRunner } from "../models/types"
+import { ProviderError, type ModelRunner, type RoleRequest } from "../models/types"
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import { canonicalPath, type Files } from "../platform/files"
 import type { Logger } from "../platform/logger"
 import type { Random } from "../platform/random"
 import { countAccountRows, insertAccount, listStreams, readAccount, readStream, saveCursor, type SourceAccount } from "../store/accounts"
+import { recordReads } from "../store/answers"
+import { chunksHolding, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
+import { eventTimes } from "../store/events"
 import { tellAnswersChanged } from "./answers"
 import type { ServiceHandlers } from "./rpc"
 
@@ -25,7 +34,10 @@ export interface DevDependencies {
   clock: Clock
   random: Random
   logger: Logger
-  /** Says which embedding model is in use, so that the chunks a load cuts are queued for their vectors, and embeds a timed question. */
+  /**
+   * Says which embedding model is in use, so that the chunks a load cuts are queued for their vectors, embeds a timed
+   * question and asks the model that checks a line.
+   */
   models: ModelRunner
   /** Opens the folder a client names, as the platform's `files` does. */
   files(root: string): Files
@@ -36,6 +48,11 @@ export interface DevDependencies {
 const SOURCE = "fixture"
 // The end of a window that holds nothing back.
 const END_OF_TIME = "9999-12-31T23:59:59.999Z"
+// Who the record of what was read names for the excerpts of a line's check.
+const READ_ACTOR = "dev.checkLine"
+
+/** An entry of the pack a line is checked over: an object, with a title where several chunks hold it. */
+type PackEntry = MethodParams<"dev.checkLine">["pack"][number]
 
 /** The development methods, which a core serves only when it was started to. */
 export function devHandlers({
@@ -46,7 +63,7 @@ export function devHandlers({
   models,
   files,
   wake
-}: DevDependencies): Pick<ServiceHandlers, "dev.seed" | "dev.embedQuestion"> {
+}: DevDependencies): Pick<ServiceHandlers, "dev.seed" | "dev.embedQuestion" | "dev.checkLine"> {
   const seams = { db, clock, random, logger }
   return {
     async "dev.seed"(params, { publish, signal }) {
@@ -69,7 +86,28 @@ export function devHandlers({
       await forgetGoneStreams(seams, account.id, streams)
       return { accountId: account.id, streams: streams.length, events, chunks, rejected, heldBack }
     },
-    "dev.embedQuestion": ({ text }) => timedEmbedding({ clock, models }, text)
+    "dev.embedQuestion": ({ text }) => timedEmbedding({ clock, models }, text),
+    async "dev.checkLine"({ question, line: { text, cites }, pack: entries }) {
+      const chunks = packedChunks(db, entries)
+      const chunkIds = chunks.map((chunk) => chunk.id)
+      const pack = buildEvidencePack(chunks)
+      // A caller holds a line to the chunks whose ids it is answered: each has to be an excerpt of the call, and whole.
+      if (pack.excerpts.length < chunks.length || pack.excerpts.some((excerpt) => excerpt.cut)) {
+        throw new RpcError("invalid_params", "dev.checkLine was given a pack with no room for every excerpt whole")
+      }
+      const line: ReplyLine = { kind: "headline", text, excerpts: cites, screen: false }
+      const failed = failedCheck(line, pack, false)
+      if (failed !== undefined) return { outcome: "dropped", check: failed, chunks: chunkIds }
+      const seqs = chunks.flatMap((chunk) => chunk.spans.map((span) => span.eventSeq))
+      // The checker is sent every excerpt, not only those the line cites: what replaced a line can stand in another.
+      const excerpts = segmentPack(pack, eventTimes(db, seqs))
+      // Written before the excerpts leave the Mac, as an answer's are: what was read is on record whatever comes of the request.
+      recordReads(db, { at: isoTime(clock.now()), actor: READ_ACTOR, purposeRef: null, chunkIds })
+      const reply = await checkerReply(models, buildClaimRequest({ question, above: [], line, excerpts }))
+      // What is measured is the checker, so a line it objects to is told as taken away, not as merely unconfirmed.
+      const settled = reply === undefined ? CLAIM_UNAVAILABLE : settleClaim(line, excerpts, reply, { withdraw: true })
+      return { outcome: "settled", ...settled, chunks: chunkIds }
+    }
   }
 }
 
@@ -197,4 +235,46 @@ function fixtureAccount(db: Db, clock: Clock, folder: string): SourceAccount {
     throw new RpcError("conflict", `account ${account.id} is being removed: load the folder again once it is gone`)
   }
   return existing
+}
+
+/**
+ * The one chunk each entry of a pack names, in the pack's order. Throws the RpcError for an entry that names no chunk, or
+ * several, and for two entries that name one: sent twice, a chunk would be two excerpts with one text.
+ */
+function packedChunks(db: Db, entries: readonly PackEntry[]): ChunkRow[] {
+  const chunks = entries.map((entry, index) => {
+    const [chunk, ...others] = chunksHolding(db, entry).filter((held) => entry.title === undefined || held.title === entry.title)
+    // An entry is told by its place in the pack: what it names is the caller's text, which no message repeats.
+    if (others.length > 0) throw new RpcError("conflict", `dev.checkLine was given a pack whose entry ${index + 1} names several chunks`)
+    // A chunk not yet cut again still says what its source has deleted or replaced since: to a pack it is gone already, as to an answer.
+    if (chunk === undefined || !cutFromLive(db, chunk)) {
+      throw new RpcError("not_found", `dev.checkLine was given a pack whose entry ${index + 1} names no chunk`)
+    }
+    return chunk
+  })
+  if (new Set(chunks.map((chunk) => chunk.id)).size < chunks.length) {
+    throw new RpcError("invalid_params", "dev.checkLine was given a pack that names one chunk twice")
+  }
+  return chunks
+}
+
+/**
+ * The checker's reply to a request, or undefined when there is none to read: the call failed, the reply was cut off, or it
+ * is no verdict. Whatever else goes wrong is thrown on, as is the refusal of a role that no key serves.
+ */
+async function checkerReply(models: ModelRunner, request: RoleRequest): Promise<ClaimReply | undefined> {
+  let text = ""
+  let complete = false
+  try {
+    for await (const event of models.stream("classify", request)) {
+      if (event.type === "text") text += event.text
+      else complete = event.stop === "complete"
+    }
+  } catch (err) {
+    // A call that failed is a check without a verdict, not a failure of the method: the meter keeps how the call ended.
+    if (err instanceof ProviderError) return undefined
+    throw err
+  }
+  // A reply that ran into its limit of tokens was cut off, and is not read even where what came of it parses.
+  return complete ? readClaimReply(text) : undefined
 }

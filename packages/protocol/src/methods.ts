@@ -592,6 +592,55 @@ export const METHODS = {
     result: z.strictObject({ model: z.string(), dimensions: COUNT_SCHEMA, ms: z.number().nonnegative() }),
     window: false,
     dev: true
+  },
+  // Puts one line to the checker as an answer's line would be put to it, over the excerpts named. For measuring the checker
+  // on lines written by hand: nothing of it is stored but the record of what was read.
+  "dev.checkLine": {
+    params: z.strictObject({
+      question: z.string().min(1).max(2_000),
+      line: z.strictObject({
+        // An answer's line is on one line. A break in one written by hand would open a line of its own in what the checker reads.
+        text: z
+          .string()
+          .min(1)
+          .max(2_000)
+          .regex(/^[^\n\r\f\v\u2028\u2029]*$/),
+        // The numbers of the excerpts the line cites, as the pack below numbers them from 1.
+        cites: z.array(z.int().min(1).max(8)).min(1).max(8)
+      }),
+      // The pack, in its order: each entry names the one chunk that holds an object, by its title too where several do.
+      pack: z
+        .array(z.strictObject({ source: z.string().min(1), objectId: z.string().min(1), title: z.string().min(1).optional() }))
+        .min(1)
+        .max(8)
+    }),
+    // Either way `chunks` holds the ids of the chunks that were packed, in the pack's order: what each excerpt of the call was.
+    result: z.discriminatedUnion("outcome", [
+      // The line fails a check made in code, so it would never be shown, and no model was asked.
+      z.strictObject({
+        outcome: z.literal("dropped"),
+        check: z.enum(["citation", "number", "name", "link"]),
+        chunks: z.array(z.string().min(1)).min(1).max(8)
+      }),
+      // What the check came to, with a line the check contradicts or finds replaced told as withdrawn.
+      z.strictObject({
+        outcome: z.literal("settled"),
+        state: z.enum(["confirmed", "not_confirmed", "withdrawn"]),
+        reason: z.enum([
+          "supported",
+          "not_stated",
+          "contradicted",
+          "superseded",
+          "unordered",
+          "bad_pointer",
+          "pointer_mismatch",
+          "unavailable"
+        ]),
+        chunks: z.array(z.string().min(1)).min(1).max(8)
+      })
+    ]),
+    window: false,
+    dev: true
   }
 } as const satisfies Record<string, MethodDefinition>
 

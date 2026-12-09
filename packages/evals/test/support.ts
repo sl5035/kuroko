@@ -23,11 +23,11 @@ export interface FakeHost {
   stderr(): string
 }
 
-export function fakeHost(): FakeHost {
+export function fakeHost(env: Record<string, string | undefined> = {}): FakeHost {
   const stdout: string[] = []
   const stderr: string[] = []
   return {
-    host: { stdout: { write: (text) => stdout.push(text) }, stderr: { write: (text) => stderr.push(text) } },
+    host: { stdout: { write: (text) => stdout.push(text) }, stderr: { write: (text) => stderr.push(text) }, env },
     stdout: () => stdout.join(""),
     stderr: () => stderr.join("")
   }
@@ -60,8 +60,13 @@ export function dayOf(time: string): string {
 
 /** Whether `text` holds `phrase` as whole words, in any case; like the keyword index, a word is a run of letters and digits. */
 export function holds(text: string, phrase: string): boolean {
+  return wholeWords(phrase).test(text)
+}
+
+/** What finds `phrase` in a text where `holds` finds it, so that the stretch found can be replaced. */
+export function wholeWords(phrase: string): RegExp {
   const literal = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  return new RegExp(`(?<![A-Za-z0-9])${literal}(?![A-Za-z0-9])`, "i").test(text)
+  return new RegExp(`(?<![A-Za-z0-9])${literal}(?![A-Za-z0-9])`, "i")
 }
 
 /**

@@ -83,6 +83,22 @@ export function readChunk(db: Db, id: string): ChunkRow | undefined {
   return { ...chunk, spans: SPANS_SCHEMA.parse(JSON.parse(spansJson)) }
 }
 
+/**
+ * The chunks that hold text of an object, in the order of their units, without those of an account that is being removed.
+ * It reads every chunk of the source once: for development and evaluation, never for a live path.
+ */
+export function chunksHolding(db: Db, object: { source: string; objectId: string }): ChunkRow[] {
+  const holding = db.all<{ id: string }>(
+    `SELECT id FROM chunk
+     WHERE source = ? AND account_id NOT IN (SELECT id FROM source_account WHERE status = 'disconnected')
+       AND EXISTS (SELECT 1 FROM json_each(chunk.spans_json) WHERE json_extract(value, '$.objectId') = ?)
+     ORDER BY account_id, unit_key, ordinal`,
+    object.source,
+    object.objectId
+  )
+  return holding.flatMap(({ id }) => readChunk(db, id) ?? [])
+}
+
 /** The hashes and spans of a unit's chunks, and the object the title of each names, in order. */
 export function unitChunkHashes(db: Db, { accountId, source, unitKey }: UnitRef): ChunkHashes[] {
   return db.all<ChunkHashes>(

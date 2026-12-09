@@ -196,6 +196,16 @@ export function hasLaterVersion(db: Db, { accountId, source, objectId }: ObjectR
   return later !== undefined
 }
 
+/** When each of the events named happened, by its place in the log; an event the log does not hold has no entry. */
+export function eventTimes(db: Db, seqs: readonly number[]): Map<number, string> {
+  if (seqs.length === 0) return new Map()
+  const rows = db.all<{ seq: number; occurredAt: string }>(
+    "SELECT seq, occurred_at AS occurredAt FROM source_event WHERE seq IN (SELECT value FROM json_each(?))",
+    JSON.stringify([...new Set(seqs)])
+  )
+  return new Map(rows.map(({ seq, occurredAt }) => [seq, occurredAt]))
+}
+
 export function readHead(db: Db, { accountId, source, objectId }: ObjectRef): ObjectHead | undefined {
   return db.get<ObjectHead>(
     `SELECT ${HEAD_COLUMNS} FROM object_head WHERE account_id = ? AND source = ? AND object_id = ?`,

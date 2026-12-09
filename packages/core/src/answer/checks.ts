@@ -69,10 +69,16 @@ export function failedCheck(line: ReplyLine, pack: EvidencePack, screen: boolean
   // Code cannot read the image, so a line that rests on the screen alone has nothing its names and numbers could be held against.
   if (cited.length > 0) {
     const sources = cited.map((excerpt) => `${excerpt.label}\n${excerpt.text}`)
-    if (!numbersAppear(line.text, sources)) return "number"
-    if (!namesAppear(line.text, sources)) return "name"
+    const failed = failedWords(line.text, sources)
+    if (failed !== undefined) return failed
   }
   return LINKS.some((pattern) => pattern.test(line.text)) ? "link" : undefined
+}
+
+/** The first of the two word checks a text fails against the sources, numbers before names; undefined when the sources hold them all. */
+export function failedWords(text: string, sources: readonly string[]): Extract<CheckName, "number" | "name"> | undefined {
+  if (!numbersAppear(text, sources)) return "number"
+  return namesAppear(text, sources) ? undefined : "name"
 }
 
 /** Whether every number in the text is a number of one of the sources, written there as the text writes it. */

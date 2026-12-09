@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { buildEvidencePack, escapeWrapper, MAX_EXCERPTS, MAX_PACK_CHARS, type EvidencePack } from "../../src/answer/evidence"
+import { buildEvidencePack, escapeWrapper, MAX_EXCERPTS, MAX_PACK_CHARS, wrapEvidence, type EvidencePack } from "../../src/answer/evidence"
 import { chunkRow } from "./support"
 
 const NOTICE =
@@ -334,5 +334,11 @@ describe("escapeWrapper", () => {
     const text = "retries < 3, Array<string>, <div>, </p>, a <= b, evidence > none, conversation > none, <converse>"
 
     expect(escapeWrapper(text)).toBe(text)
+  })
+})
+
+describe("wrapEvidence", () => {
+  test("puts a notice, the opening marker, a body and the closing marker on four lines", () => {
+    expect(wrapEvidence("N", "B").split("\n")).toEqual(["N", "<evidence>", "B", "</evidence>"])
   })
 })

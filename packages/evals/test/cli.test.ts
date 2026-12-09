@@ -15,6 +15,10 @@ const USAGE = `usage: pnpm eval <command>
   retrieval          load the small workspace into a test core, ask every question of its questions.json through search,
                      and write how well keyword search, search by meaning and both found the evidence to
                      packages/evals/results/retrieval-small.json; no model is called
+  record-checks      put every labelled line of the small workspace to the model that checks an answer's lines, with
+                     the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, and write its replies to
+                     packages/evals/recordings/line-check-<provider>.jsonl and their score to
+                     packages/evals/results/line-check-<provider>.json
   bench-search [--chunks <n>]
                      time keyword, vector and hybrid search over a temporary database of <n> made-up chunks, 300000
                      unless told otherwise, and write the result to packages/evals/results/bench-search.json
@@ -212,6 +216,9 @@ describe("a command line that is not understood", () => {
     [["retrieval", "--wombat"]],
     [["retrieval", "small"]],
     [["Retrieval"]],
+    [["record-checks", "--wombat"]],
+    [["record-checks", "openai"]],
+    [["Record-checks"]],
     [["bench-search", "--wombat"]],
     [["bench-search", "--chunks"]],
     [["bench-search", "--chunks", "0"]],
@@ -257,14 +264,6 @@ describe("pnpm eval record and pnpm eval probe", () => {
     const { recorder } = recorderOf(status)
 
     expect(await run(["probe", "fixture"], fakeHost().host, ownWorkspaceDir(), { clock: new FakeClock(), recorder })).toBe(status)
-  })
-
-  test("a host that brings no environment hands the recorder an empty one", async () => {
-    const { recorder, handed } = recorderOf(0)
-
-    await run(["probe", "fixture"], fakeHost().host, ownWorkspaceDir(), { clock: new FakeClock(), recorder })
-
-    expect(handed.map(({ env }) => env)).toEqual([{}])
   })
 
   test("a run that brings no clock hands the recorder one all the same, as the process's own run does", async () => {

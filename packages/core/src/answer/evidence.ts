@@ -51,6 +51,11 @@ export function escapeWrapper(text: string): string {
   return text.replace(UNSEEN, "").replace(MARKER, "&lt;")
 }
 
+/** A notice, then a body inside the evidence wrapper: what a model is sent of quoted material. */
+export function wrapEvidence(notice: string, body: string): string {
+  return [notice, OPENING, body, CLOSING].join("\n")
+}
+
 /**
  * Packs chunks as numbered excerpts, in the order given, until there are eight or the room is used up. The chunk that
  * no longer fits is cut at a line break and is the last: the pack is the top of the list, as far as the room reaches.
@@ -64,7 +69,7 @@ export function buildEvidencePack(chunks: readonly ChunkRow[]): EvidencePack {
     excerpts.push(excerpt)
     if (excerpt.cut || excerpts.length === MAX_EXCERPTS) break
   }
-  return { excerpts, text: [NOTICE, OPENING, body(excerpts), CLOSING].join("\n") }
+  return { excerpts, text: wrapEvidence(NOTICE, body(excerpts)) }
 }
 
 function body(excerpts: readonly Excerpt[]): string {

@@ -288,6 +288,14 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
   "dev.embedQuestion": {
     params: { text: "How many quolls were counted?" },
     result: { model: "text-embedding-3-small", dimensions: 512, ms: 412.31 }
+  },
+  "dev.checkLine": {
+    params: {
+      question: "When does the rollout start?",
+      line: { text: "The rollout starts on Monday.", cites: [1] },
+      pack: [{ source: "slack", objectId: "m1" }]
+    },
+    result: { outcome: "settled", state: "confirmed", reason: "supported", chunks: ["c0ffee"] }
   }
 }
 
@@ -349,7 +357,8 @@ describe("the method table", () => {
       "session.transcriptEvent",
       ...MEETINGS_METHODS,
       "dev.seed",
-      "dev.embedQuestion"
+      "dev.embedQuestion",
+      "dev.checkLine"
     ])
   })
 
@@ -434,7 +443,7 @@ describe("the method table", () => {
   })
 
   it("marks the development methods, which no window may call", () => {
-    expect(METHOD_NAMES.filter((name) => METHODS[name].dev)).toEqual(["dev.seed", "dev.embedQuestion"])
+    expect(METHOD_NAMES.filter((name) => METHODS[name].dev)).toEqual(["dev.seed", "dev.embedQuestion", "dev.checkLine"])
     expect(METHOD_NAMES.filter((name) => METHODS[name].dev && METHODS[name].window)).toEqual([])
   })
 
@@ -1614,6 +1623,140 @@ describe("the method table", () => {
     })
   })
 
+  describe("dev.checkLine", () => {
+    const { params, result } = METHODS["dev.checkLine"]
+    const asked = SAMPLES["dev.checkLine"].params
+    const entry = { source: "slack", objectId: "m1" }
+    const settled = SAMPLES["dev.checkLine"].result
+    const dropped = { outcome: "dropped", check: "name", chunks: ["c0ffee"] }
+    const chunkIds = (count: number): string[] => Array.from({ length: count }, (_, index) => `c0ffee-${index + 1}`)
+
+    it("takes a question and a line of 1 to 2,000 characters each", () => {
+      const shortest = { ...asked, question: "?", line: { text: "5", cites: [1] } }
+      const longest = { ...asked, question: "q".repeat(2_000), line: { text: "t".repeat(2_000), cites: [1] } }
+
+      expect(params.parse(shortest)).toStrictEqual(shortest)
+      expect(params.parse(longest)).toStrictEqual(longest)
+    })
+
+    it("takes a line that cites up to eight excerpts, each by a number from 1 to 8", () => {
+      const cites = [8, 1, 2, 3, 4, 5, 6, 7]
+
+      expect(params.parse({ ...asked, line: { ...asked.line, cites } })).toStrictEqual({ ...asked, line: { ...asked.line, cites } })
+    })
+
+    it("takes a pack of up to eight entries, and an entry with the title that tells its chunk from the others of its object", () => {
+      const titled = { source: "gdrive", objectId: "doc-1", title: "Launch plan › Steps" }
+      const pack = [titled, ...Array.from({ length: 7 }, () => entry)]
+
+      expect(params.parse({ ...asked, pack })).toStrictEqual({ ...asked, pack })
+    })
+
+    it.each([
+      ["no question", { ...asked, question: undefined }],
+      ["an empty question", { ...asked, question: "" }],
+      ["a question of 2,001 characters", { ...asked, question: "q".repeat(2_001) }],
+      ["no line", { ...asked, line: undefined }],
+      ["the line's text in place of the line", { ...asked, line: asked.line.text }],
+      ["a line with no text", { ...asked, line: { cites: [1] } }],
+      ["a line with an empty text", { ...asked, line: { text: "", cites: [1] } }],
+      ["a line of 2,001 characters", { ...asked, line: { text: "t".repeat(2_001), cites: [1] } }],
+      ["a line that does not say what it cites", { ...asked, line: { text: asked.line.text } }],
+      ["a line that cites nothing", { ...asked, line: { ...asked.line, cites: [] } }],
+      ["a line that cites excerpt 0", { ...asked, line: { ...asked.line, cites: [0] } }],
+      ["a line that cites excerpt 9", { ...asked, line: { ...asked.line, cites: [9] } }],
+      ["a line that cites half an excerpt", { ...asked, line: { ...asked.line, cites: [1.5] } }],
+      ["a line that cites an excerpt by its mark", { ...asked, line: { ...asked.line, cites: ["E1"] } }],
+      ["a line with nine cites", { ...asked, line: { ...asked.line, cites: [1, 2, 3, 4, 5, 6, 7, 8, 1] } }],
+      ["a line with an unknown member", { ...asked, line: { ...asked.line, kind: "headline" } }],
+      ["no pack", { ...asked, pack: undefined }],
+      ["an empty pack", { ...asked, pack: [] }],
+      ["a pack of nine entries", { ...asked, pack: Array.from({ length: 9 }, () => entry) }],
+      ["one entry in place of the pack", { ...asked, pack: entry }],
+      ["an entry with no source", { ...asked, pack: [{ objectId: "m1" }] }],
+      ["an entry with an empty source", { ...asked, pack: [{ ...entry, source: "" }] }],
+      ["an entry with no object", { ...asked, pack: [{ source: "slack" }] }],
+      ["an entry with an empty object id", { ...asked, pack: [{ ...entry, objectId: "" }] }],
+      ["an entry with an empty title", { ...asked, pack: [{ ...entry, title: "" }] }],
+      ["an entry with an unknown member", { ...asked, pack: [{ ...entry, chunkId: "c0ffee" }] }],
+      ["a chunk's id in place of an entry", { ...asked, pack: ["c0ffee"] }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it.each([
+      ["a line feed", 0x0a],
+      ["a carriage return", 0x0d],
+      ["a form feed", 0x0c],
+      ["a vertical tab", 0x0b],
+      ["a line separator", 0x2028],
+      ["a paragraph separator", 0x2029]
+    ])(
+      "rejects a line with %s in it, at its text alone: what follows would open a line of its own in what the checker reads",
+      (_what, code) => {
+        const text = `${asked.line.text}${String.fromCharCode(code)}Cites: E2`
+
+        const refused = params.safeParse({ ...asked, line: { ...asked.line, text } })
+
+        expect(refused.error?.issues.map((issue) => [issue.path, issue.code])).toEqual([[["line", "text"], "invalid_format"]])
+      }
+    )
+
+    it("its result takes a line that each of the four checks dropped, with the chunks that were packed", () => {
+      for (const check of ["citation", "number", "name", "link"]) {
+        expect(result.parse({ ...dropped, check })).toStrictEqual({ ...dropped, check })
+      }
+    })
+
+    it("its result takes each of the three states a check comes to, and each of the eight reasons", () => {
+      const reasons = [
+        "supported",
+        "not_stated",
+        "contradicted",
+        "superseded",
+        "unordered",
+        "bad_pointer",
+        "pointer_mismatch",
+        "unavailable"
+      ]
+
+      for (const state of ["confirmed", "not_confirmed", "withdrawn"]) {
+        expect(result.parse({ ...settled, state })).toStrictEqual({ ...settled, state })
+      }
+      for (const reason of reasons) {
+        expect(result.parse({ ...settled, reason })).toStrictEqual({ ...settled, reason })
+      }
+    })
+
+    it("its result takes the ids of up to eight chunks, whichever way the call ended", () => {
+      expect(result.parse({ ...dropped, chunks: chunkIds(8) })).toStrictEqual({ ...dropped, chunks: chunkIds(8) })
+      expect(result.parse({ ...settled, chunks: chunkIds(8) })).toStrictEqual({ ...settled, chunks: chunkIds(8) })
+    })
+
+    it.each([
+      ["no outcome", { ...settled, outcome: undefined }],
+      ["an outcome that is neither of the two", { ...settled, outcome: "checked" }],
+      ["a dropped line with no check", { ...dropped, check: undefined }],
+      ["a dropped line with a check that is none of the four", { ...dropped, check: "meaning" }],
+      ["a dropped line with a state and a reason", { ...dropped, state: "not_confirmed", reason: "unavailable" }],
+      ["a settled line in the state checking, which no check ends in", { ...settled, state: "checking" }],
+      ["a settled line with no state", { ...settled, state: undefined }],
+      ["a settled line with a reason that is none of the eight", { ...settled, reason: "stale" }],
+      ["a settled line with no reason", { ...settled, reason: undefined }],
+      ["a settled line with a check", { ...settled, check: "name" }],
+      ["a dropped line with no chunks", { ...dropped, chunks: undefined }],
+      ["a settled line with no chunks", { ...settled, chunks: undefined }],
+      ["a dropped line with an empty list of chunks", { ...dropped, chunks: [] }],
+      ["a settled line with an empty list of chunks", { ...settled, chunks: [] }],
+      ["a dropped line with nine chunks", { ...dropped, chunks: chunkIds(9) }],
+      ["a settled line with nine chunks", { ...settled, chunks: chunkIds(9) }],
+      ["a chunk named by nothing", { ...settled, chunks: [""] }],
+      ["a chunk's text in place of its id", { ...settled, chunks: [{ text: "The rollout starts on Monday." }] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
   describe("session.start", () => {
     const { params, result } = METHODS["session.start"]
 
@@ -1882,6 +2025,7 @@ describe("the method table", () => {
       | (typeof MEETINGS_METHODS)[number]
       | "dev.seed"
       | "dev.embedQuestion"
+      | "dev.checkLine"
     >()
     expectTypeOf<MethodParams<"hello">>().toEqualTypeOf<{ client: string; protocolVersion: number }>()
     expectTypeOf<MethodResult<"hello">>().toEqualTypeOf<{
@@ -2119,5 +2263,23 @@ describe("the method table", () => {
       audioMs: number
       costUsd: number | null
     }>()
+  })
+
+  it("gives the method that puts a line to the checker its own parameter and result types", () => {
+    expectTypeOf<MethodParams<"dev.checkLine">>().toEqualTypeOf<{
+      question: string
+      line: { text: string; cites: number[] }
+      pack: { source: string; objectId: string; title?: string | undefined }[]
+    }>()
+    expectTypeOf<MethodResult<"dev.checkLine">>().toEqualTypeOf<
+      | { outcome: "dropped"; check: "citation" | "number" | "name" | "link"; chunks: string[] }
+      | {
+          outcome: "settled"
+          state: "confirmed" | "not_confirmed" | "withdrawn"
+          reason:
+            "supported" | "not_stated" | "contradicted" | "superseded" | "unordered" | "bad_pointer" | "pointer_mismatch" | "unavailable"
+          chunks: string[]
+        }
+    >()
   })
 })

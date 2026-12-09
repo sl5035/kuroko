@@ -84,7 +84,7 @@ Retrieval runs three legs and fuses them by rank.
 
 ### Models
 
-- **Code asks for a role, never a model name:** `answer.fast`, `answer.deep`, `classify`, `extract` or `embed`. Only `answer.fast` and `embed` are asked for today.
+- **Code asks for a role, never a model name:** `answer.fast`, `answer.deep`, `classify`, `extract` or `embed`. Only `answer.fast` and `embed` are asked for today, and `classify` by a development method alone.
 - **One adapter per provider** (OpenAI and Anthropic) uses the provider's own SDK with the core's `fetch` injected, so requests pass the allow-list.
 - **Every call that asks for text** has a first-token deadline, an overall limit and a breaker for its role. A meter records tokens, cost and timings for every call, with no content.
 
@@ -140,8 +140,9 @@ The fast path is a fixed plan with no tools.
 | Goes to | What is sent | When |
 |---|---|---|
 | The speech-to-text provider you chose | The audio of each channel in use | While a session is live |
-| The answer model's provider | The instructions, your background notes, today's date, numbered excerpts, the question; in a meeting, its last two minutes of lines, 30 at most; a screenshot only when you ask about your screen | Each answer |
+| The answer model's provider | The instructions, your background notes, today's date, numbered excerpts, the question; in a meeting, its last two minutes of lines, 30 at most; a screenshot only when you ask about your screen. The provider is asked to keep the notes for the calls that follow (at Anthropic for up to an hour; the request to OpenAI names no time, and that provider's own half hour applies) | Each answer |
 | The embedding provider | The title and text of each chunk, and again when they change or the embedding model does: no chunk of an object its source has deleted or put out of sight exists to be sent by a request begun after that is stored; the query of each search by meaning | At indexing; each search by meaning, an answer's included |
+| The provider of the model that checks a line | The checker's instructions, the line, its question and the excerpts named, cut into numbered segments. The provider is asked to keep the excerpts for the calls that follow (at Anthropic for up to an hour; the request to OpenAI names no time, and that provider's own half hour applies) | Only when a core that serves the development methods is asked to check a line |
 | Linear (`api.linear.app`) | Your API key and read-only queries, which name the teams you chose, the times read from and to, and the ids of items read again | Once a Linear account is connected and read: each stream every 2 minutes or less often, a listing a day, and a check of the key once a day and whenever one is asked for or the key is replaced ([setup/linear.md](setup/linear.md)) |
 | GitHub (`api.github.com`) | Your token and read-only requests, which name the repositories you chose by their ids, the times read from, and the ids of the items whose history is read or that are read again. Each request says that it comes from Kuroko (`user-agent: kuroko`) and names the version of GitHub's API. A check of the token also asks who it acts as and which repositories it reads, and tries whether it may read issues and pull requests on one repository: the first you chose, or the first GitHub lists while you have chosen none | Once a GitHub account is connected and read: each list every 2 minutes or less often, a listing a day, and a check of the token once a day and whenever one is asked for or the token is replaced ([setup/github.md](setup/github.md)) |
 | Your browser | The address of a source | When you click a citation |
@@ -160,7 +161,7 @@ The test doubles come from `@kuroko/core/testing`: `createTestPlatform()` builds
 | Unit | Pure logic |
 | Contract | Every protocol method over a real socket; every connector through the shared suite; every model adapter and speech-to-text client against scripted replies |
 | Component | A whole core on a temporary folder with its seams replaced; crash tests that kill a real core process during a load and during a meeting |
-| Evaluation | Retrieval quality on the sample workspace, with floors that fail the check |
+| Evaluation | Retrieval quality on the sample workspace, with floors that fail the check; the labelled lines for scoring the model that checks a line, each label held to the sample world, and any kept recording of that model's replies, replayed against the score kept for it |
 | End to end | Playwright starts the built app on a temporary folder, with scripted providers |
 
 `pnpm check` runs every layer but the last, and `pnpm e2e` the last. A run in which an end-to-end test skipped itself, behind a locked screen or a closed lid, is not a full run.
@@ -171,10 +172,10 @@ The test doubles come from `@kuroko/core/testing`: `createTestPlatform()` builds
 |---|---|---|
 | **Real sources** | Connectors for Slack, Google, Notion and local folders | Kept meetings, and Linear and GitHub, which Settings connects; for development, the command line's `seed` loads made-up events |
 | **The fact timeline** | Dated facts drawn from events, such as who owns a task now and who did before | An answer rests on retrieved excerpts; the re-check is per object, not per fact. The timeline's tables are in the store and stay empty: nothing writes or reads them yet |
-| **A check of meaning** | A model that checks whether each line says what its excerpt says | Code compares citations, numbers and names; every line is shown as unconfirmed |
+| **A check of meaning** | A model that checks whether each line says what its excerpt says | The checking code is written and can be measured on labelled lines; no answer runs it, and every line is shown as unconfirmed |
 | **The slow path** | Search in several steps, for questions one retrieval cannot answer | The model can say it needs a deeper search, and the answer ends as not recorded |
 | **The meeting loop** | Noticing a question in the transcript, answers prepared ahead, a brief from the calendar, key terms for the speech provider | The user asks |
-| **Answer evaluation** | Scorers that hold an answer to its gold answer; a larger simulated team | The evaluation covers retrieval and search speed only |
+| **Answer evaluation** | Scorers that hold an answer to its gold answer; a larger simulated team | The evaluation covers retrieval and search speed, and scores the model that checks a line on labelled lines, which takes a key: no score is kept yet |
 | **MCP** | Kuroko's memory for other agents | The command line |
 | **Operating comfort** | A diagnostics export, a daily cost cap, a view of the read record | Two rotated logs; the Usage and Sources sections of Settings |
 | **Distribution** | Developer ID signing, notarization, a setup wizard, updates | The app is built and signed on the Mac that runs it |

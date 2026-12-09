@@ -130,7 +130,7 @@ export async function runEmbeddingTimes(
   seams: { clock: Clock; startCore(): Promise<TimingCore> }
 ): Promise<number> {
   // Read as a core reads a key of its environment: with the white space around it dropped.
-  const key = host.env?.[KEY_VARIABLE]?.trim() ?? ""
+  const key = host.env[KEY_VARIABLE]?.trim() ?? ""
   if (key === "") {
     host.stderr.write(`set ${KEY_VARIABLE} to the key to time the model on\n`)
     return EXIT_USAGE

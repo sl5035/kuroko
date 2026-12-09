@@ -175,7 +175,8 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "meetings.get": () => ({ meeting: MEETING, lines: [] }),
   "meetings.delete": () => ({}),
   "dev.seed": () => SEEDED,
-  "dev.embedQuestion": () => ({ model: "text-embedding-3-small", dimensions: 512, ms: 0 })
+  "dev.embedQuestion": () => ({ model: "text-embedding-3-small", dimensions: 512, ms: 0 }),
+  "dev.checkLine": () => ({ outcome: "dropped", check: "citation", chunks: ["made-up-chunk"] })
 }
 
 /** The number the evidence a model was sent gives to the excerpt with this title: the number a reply cites it by. */

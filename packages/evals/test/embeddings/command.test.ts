@@ -280,7 +280,6 @@ describe("pnpm eval time-embeddings", () => {
   })
 
   test.each<[string, EvalHost["env"]]>([
-    ["no environment", undefined],
     ["no such variable", {}],
     ["an empty variable", { OPENAI_API_KEY: "" }],
     ["white space alone", { OPENAI_API_KEY: " \t\r\n" }]
