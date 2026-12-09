@@ -50,7 +50,7 @@ export interface NewAnswer {
   askedAt: string
   trigger: AnswerTrigger
   question: string
-  /** The version of the instructions it is answered under. */
+  /** The version of the instructions the core had when it was asked, whether or not they were used. */
   promptVersion: string
 }
 
@@ -62,11 +62,14 @@ export interface AnswerEnd {
   text: string | null
   /** Every line that was shown, in the order of their numbers, a withdrawn one too, which `text` no longer holds; null when none was. */
   lines: readonly LineCheck[] | null
-  /** The version of the instructions the lines are checked under; null when no line was shown. */
+  /** The version of the instructions the lines are checked under; null when no line was shown, or code composed every one. */
   checkVersion: string | null
   timings: AnswerTimings
   citations: readonly AnswerCitation[]
-  /** Every object the excerpts its model was sent hold words of, in a title too: the lines can hold them, and go when one is deleted. */
+  /**
+   * Every object the excerpts its model was sent hold words of, in a title too, or the item a line code composed is cited as: the
+   * lines can hold their words, and go when one of them is deleted.
+   */
   objects: readonly ObjectRef[]
 }
 
@@ -84,7 +87,7 @@ export interface StoredAnswer {
   promptVersion: string | null
   /**
    * The version of the instructions its lines were checked under. It says nothing of the lines, and stays when they are
-   * erased. Null for an answer with no line, and for one stored before lines were checked.
+   * erased. Null for an answer with no line, for one whose every line code composed, and for one stored before lines were checked.
    */
   checkVersion: string | null
   /** Null while the answer is running, and for one that the core working it out died in the middle of. */
@@ -202,8 +205,9 @@ function deletedSinceAsked(db: Db, answerId: string, { accountId, source, object
 }
 
 /**
- * Erases what every answer said whose model was sent an excerpt cut from this object or titled after it, and returns their ids. The
- * answers stay, as the log's row of a deleted object does: that a question was asked and how it ended, and nothing of what was said.
+ * Erases what every answer said whose model was sent an excerpt cut from this object or titled after it, or that code composed
+ * from its record, and returns their ids. The answers stay, as the log's row of a deleted object does: what was asked and how it
+ * ended, and nothing of what was said.
  */
 export function eraseAnswersFrom(db: Db, { accountId, source, objectId }: ObjectRef): string[] {
   const erased = db.all<{ id: string }>(

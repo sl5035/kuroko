@@ -187,7 +187,7 @@ function said(answer: AnswerView, { event, params }: AnswerEvent): AnswerView {
       return running(answer) ? { ...answer, state: params.state, question: params.question ?? answer.question } : answer
     case "answer.line":
       if (!running(answer)) return answer
-      // A line is the model's, so the search is over: a window that was made since was not told that it is. One that comes
+      // A line ends the search, whoever wrote it: a window that was made since was not told that it is. One that comes
       // while the answer waits for its checks was held back for one, and leaves the answer waiting.
       return { ...answer, state: answer.state === "checking" ? "checking" : "generating", lines: [...answer.lines, params.line] }
     case "answer.check":

@@ -1154,7 +1154,8 @@ describe("kuroko search", () => {
 })
 
 describe("kuroko ask", () => {
-  const STATUS_QUESTION = "What is the status of ENG-101?"
+  // It asks why as well, which only a model can answer: the record answers a plain question about one issue with no model.
+  const STATUS_QUESTION = "What is the status of ENG-101, and why?"
   const TICKET = "ENG-101 Migrate billing to the new ledger service"
   const HEADLINE = "ENG-101 is In Review (since 2026-11-03; was In Progress)"
   const TICKET_SOURCE = `  [1] ${TICKET} (linear, 2026-11-05) https://linear.example/issue/ENG-101`
@@ -1202,6 +1203,28 @@ describe("kuroko ask", () => {
       "timings: search 0 ms, first text 0 ms, first line 0 ms, first confirmed 0 ms, total 0 ms",
       ""
     ])
+  })
+
+  test("prints what the record says to a plain question about one issue, with the issue as its source and no model asked", async () => {
+    const { home, providers } = await coreWithModels()
+    const sent = (): number[][] => Object.values(providers).map((provider) => [provider.requests.length, provider.embedRequests.length])
+    const sentBefore = sent()
+    const host = ownHost()
+
+    expect(await runCommand(["ask", "Who owns ENG-101?", ...homeFlag(home)], host)).toBe(0)
+
+    // Neither a search nor a model's text was waited for, so neither is timed.
+    expect(host.stdout().split("\n")).toEqual([
+      "Theo Brandt owns ENG-101 (since 2026-10-10; was Maya Okafor) [1]",
+      "checks:",
+      "  line 1: confirmed (record)",
+      "sources:",
+      TICKET_SOURCE,
+      "timings: first line 0 ms, first confirmed 0 ms, total 0 ms",
+      ""
+    ])
+    expect(host.stderr()).toBe("")
+    expect(sent()).toEqual(sentBefore)
   })
 
   test("says of a partial answer how it fell short, after the lines that passed", async () => {
@@ -1303,7 +1326,7 @@ describe("kuroko ask", () => {
 
     const exit = runCommand(["ask", STATUS_QUESTION, ...homeFlag(home)], host)
     for (let turns = 0; turns < 500 && host.stdout() === ""; turns++) await eventLoopTurn()
-    await client.call("answer.ask", { question: "Who owns ENG-101 now?" })
+    await client.call("answer.ask", { question: "Who owns ENG-101 now, and why?" })
     for (let turns = 0; turns < 500 && ended.length === 0; turns++) await eventLoopTurn()
     const endedMeanwhile = [...ended]
     platform.clock.advance(5_000)

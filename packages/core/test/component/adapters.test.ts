@@ -13,7 +13,8 @@ type Line = EventParams<"answer.line">["line"]
 const KEY = "made-up-key-0123456789"
 const CHUNKS = 34
 const DIMENSIONS = 512
-const QUESTION = "What is the status of ENG-101?"
+// It asks why as well, which only a model can answer: the record answers a plain question about one issue with no model.
+const QUESTION = "What is the status of ENG-101, and why?"
 const HEADLINE = "ENG-101 is In Review (since 2026-11-03; was In Progress)"
 // The question names the ticket by its key, so the ticket's chunk is the first excerpt whatever else the search finds.
 const REPLY = `${HEADLINE} [E1]\n`

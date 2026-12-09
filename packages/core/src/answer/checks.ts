@@ -133,6 +133,18 @@ function runsOf(text: string, taken: (word: string, opensSentence: boolean) => b
   return run.length > 0 ? [...runs, run.join(" ")] : runs
 }
 
+/**
+ * Whether one of the sources says each value's words in their order, whatever their letters: the check of names takes only
+ * a run of capitalised words, and a value can be a login or a state in small letters.
+ */
+export function valuesAppear(values: readonly string[], sources: readonly string[]): boolean {
+  const said = sources.map((source) => ` ${wordsOf(source).join(" ")} `)
+  return values.every((value) => {
+    const words = wordsOf(value)
+    return words.length > 0 && said.some((source) => source.includes(` ${words.join(" ")} `))
+  })
+}
+
 function wordsOf(text: string): string[] {
   return (text.match(WORD) ?? []).map((word) => word.toLowerCase())
 }

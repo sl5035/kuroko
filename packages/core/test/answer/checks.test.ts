@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { CHECK_NAMES, failedCheck, failedWords, type CheckName } from "../../src/answer/checks"
+import { CHECK_NAMES, failedCheck, failedWords, valuesAppear, type CheckName } from "../../src/answer/checks"
 import { buildEvidencePack, type EvidencePack } from "../../src/answer/evidence"
 import { createReplyReader } from "../../src/answer/parse"
 import { chunkRow } from "./support"
@@ -277,5 +277,46 @@ describe("failedWords", () => {
 
   test("passes a text that holds neither a number nor a name against no source at all", () => {
     expect(failedWords("It is late.", [])).toBeUndefined()
+  })
+})
+
+describe("valuesAppear", () => {
+  // An issue's line of fields and a line of its history, as its own text writes them.
+  const SOURCES = ["Status: In Review · Assignee: Theo Brandt", "2026-12-01: assignee Maya Okafor → Theo Brandt"]
+
+  test.each([
+    ["a name in other letters than the sources write it in", ["theo brandt"]],
+    ["a state written with a sign between its words", ["In-Review"]],
+    ["one word of a longer name", ["Theo"]],
+    ["a day as a source writes it", ["2026-12-01"]],
+    ["two values, each said by a source of its own", ["In Review", "Maya Okafor"]]
+  ])("finds %s", (_what, values) => {
+    expect(valuesAppear(values, SOURCES)).toBe(true)
+  })
+
+  test.each([
+    ["a login no source writes", ["tbrandt"]],
+    ["a name of which a source holds only the beginning", ["Theodor"]],
+    ["a word that a source holds only inside a longer one", ["Brand"]],
+    ["the words of a name in another order", ["Brandt Theo"]],
+    ["two words of a source with another between them", ["Maya Brandt"]],
+    ["a sign with no letter or digit", ["—"]],
+    ["a value no source says, beside one that a source does", ["Theo Brandt", "tbrandt"]]
+  ])("does not find %s", (_what, values) => {
+    expect(valuesAppear(values, SOURCES)).toBe(false)
+  })
+
+  test("finds a value with no letter or digit nowhere, not even in a source that is that very sign", () => {
+    expect(valuesAppear(["—"], ["—"])).toBe(false)
+  })
+
+  test("holds a value to one source: it is not found when each source holds only a part of it, and is when one holds it whole", () => {
+    expect(valuesAppear(["Theo Brandt"], ["Assignee: Theo", "Brandt"])).toBe(false)
+    expect(valuesAppear(["Theo Brandt"], ["Assignee: Theo Brandt"])).toBe(true)
+  })
+
+  test("holds where there are no values at all, whatever the sources", () => {
+    expect(valuesAppear([], SOURCES)).toBe(true)
+    expect(valuesAppear([], [])).toBe(true)
   })
 })

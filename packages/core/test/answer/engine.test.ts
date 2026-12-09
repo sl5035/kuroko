@@ -1,16 +1,37 @@
 import { NO_QUESTION_HEARD, RpcError } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { shownLines, type AnswerEvent, type AnswerLine } from "../../src/answer/engine"
+import type { BringUpToDate } from "../../src/answer/entityRoute"
 import { CHECK_PROMPT } from "../../src/answer/prompts/check"
 import type { Retrieval } from "../../src/index/types"
+import { disconnectAccount, disconnectHandlers } from "../../src/ingest/disconnect"
+import { drain } from "../../src/ingest/jobs"
+import { entityIdOf } from "../../src/ledger/ids"
+import { subjectTimeline } from "../../src/ledger/timeline"
 import { ProviderError, type LlmImage } from "../../src/models/types"
+import { KurokoError } from "../../src/platform/errors"
+import { readAccount } from "../../src/store/accounts"
 import { readAnswer, type LineCheck } from "../../src/store/answers"
 import { readChunk } from "../../src/store/chunks"
-import { newestVersion } from "../../src/store/events"
+import { newestVersion, type ObjectRef } from "../../src/store/events"
 import { appendMeetingLine, type MeetingChannel } from "../../src/store/meetings"
 import { writeSetting } from "../../src/store/settings"
 import { FakeClock, type MemoryLogger } from "../../src/testing/index"
-import { ACCOUNT, append, at, comment, deriveQueued, issue, message, openBench, removal, type Bench } from "../ingest/support"
+import {
+  ACCOUNT,
+  append,
+  at,
+  comment,
+  connect,
+  deriveQueued,
+  issue,
+  message,
+  openBench,
+  OTHER_ACCOUNT,
+  person,
+  removal,
+  type Bench
+} from "../ingest/support"
 import { eventLoopTurn } from "../server/support"
 import {
   ALL_LEGS_OK,
@@ -31,6 +52,12 @@ import {
   seededBench,
   threw,
   Told,
+  TRACKED_LINE,
+  TRACKED_QUESTION,
+  TRACKED_TITLE,
+  trackedBench,
+  trackedTicket,
+  upToDateOn,
   verdict,
   type EngineOptions,
   type ReplyStep,
@@ -302,6 +329,7 @@ describe("ask", () => {
           trigger: "auto",
           outcome: "cited",
           reason: null,
+          factsMs: null,
           retrievalMs: 35,
           firstTextMs: 480,
           firstLineMs: 515,
@@ -2086,7 +2114,7 @@ describe("the check of what a line claims", () => {
     expect(readAnswer(bench.db, stated)?.lines).toEqual([{ n: 1, kind: "headline", state: "confirmed", reason: "supported" }])
   })
 
-  test("is stored under the name of the checker's instructions with every answer that showed a line, checked or not, and with no other", async () => {
+  test("is stored under the name of the checker's instructions with every answer that showed a line a model wrote, checked or not, and with no other", async () => {
     const bench = await seededBench()
     const { engine, runner, told } = engineOver(bench, ALL_TITLES)
     runner.reply(said(`${OWNER_LINE}\n`), ended())
@@ -2102,6 +2130,26 @@ describe("the check of what a line claims", () => {
 
     expect([checked, screenAlone, noLine].map((id) => readAnswer(bench.db, id)?.checkVersion)).toEqual(["check-1", "check-1", null])
   })
+
+  // What keeps the name is that a checker was asked, whatever it found: a line that code composed is confirmed too, by the record.
+  test.each([
+    ["confirmed", false, STATED, CONFIRMED],
+    ["withdrew, where the setting lets it", true, contradictedBy("E1.3"), WITHDRAWN]
+  ] as const)(
+    "is stored under the name of the checker's instructions with an answer whose every line it %s",
+    async (_how, withdraw, check, settled) => {
+      const bench = await seededBench()
+      writeSetting(bench.db, "answer.withdraw", withdraw)
+      const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+      runner.reply(said(`${OWNER_LINE}\n`), ended())
+      runner.check(...check)
+
+      const id = engine.ask({ question: QUESTION, trigger: "typed" })
+      await told.end(id)
+
+      expect(readAnswer(bench.db, id)).toMatchObject({ lines: [{ n: 1, kind: "headline", ...settled }], checkVersion: "check-1" })
+    }
+  )
 
   test("takes no line away while the setting that lets it is off, as it ships: one the checker finds contradicted by what it cites stays in the answer, not confirmed, under that reason", async () => {
     const bench = await seededBench()
@@ -3599,5 +3647,301 @@ describe("the lines of a stored answer", () => {
     const checks: LineCheck[] = [{ n: 1, kind: "headline", state: "not_confirmed", reason: "late" }]
 
     expect(() => shownLines(HEADLINE, checks)).toThrow(/Invalid option/)
+  })
+})
+
+describe("an answer that code composed from the record", () => {
+  /** The made-up ticket ENG-142, as an object of its tracker's account. */
+  const TICKET: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "issue-142" }
+  /** The line the record answers who owns the ticket with, as it is told and as it is read back. */
+  const SHOWN: AnswerLine = {
+    n: 1,
+    kind: "headline",
+    text: TRACKED_LINE,
+    cites: [1],
+    screenOnly: false,
+    state: "confirmed",
+    reason: "record",
+    confirmed: true
+  }
+
+  function objectsOf(bench: Bench): unknown[] {
+    return bench.db.all("SELECT answer_id AS answerId, account_id AS accountId, source, object_id AS objectId FROM answer_object")
+  }
+
+  test("is told as the question, what its line cites, the line as confirmed by the record, and its end: no stage of a model, and no check", async () => {
+    const bench = await trackedBench()
+    const { engine, runner, told, asked } = engineOver(bench, [])
+
+    const id = engine.ask({ question: TRACKED_QUESTION, trigger: "typed" })
+    await told.end(id)
+
+    // The ticket's chunk is cut from its third and live version, whose time the citation gives.
+    const cited = {
+      n: 1,
+      chunkId: chunkTitled(bench.db, TRACKED_TITLE),
+      source: "linear",
+      objectId: "issue-142",
+      eventSeq: 3,
+      title: TRACKED_TITLE,
+      url: "https://tracker.example.test/issue/issue-142",
+      ts: "2026-12-03T12:00:00.000Z"
+    }
+    expect(told.of(id)).toEqual([
+      { type: "state", state: "retrieving", question: TRACKED_QUESTION },
+      { type: "citations", citations: [cited] },
+      { type: "line", line: SHOWN },
+      {
+        type: "end",
+        outcome: "cited",
+        reason: null,
+        timings: { retrievalMs: null, firstTextMs: null, firstLineMs: 0, firstConfirmedMs: 0, totalMs: 0 },
+        legs: null
+      }
+    ])
+    expect(asked).toEqual([])
+    expect(runner.calls).toEqual([])
+  })
+
+  test("is stored as its line with the citation mark, the line's check as confirmed by the record, and no version of a checker's instructions", async () => {
+    const bench = await trackedBench()
+    const { engine, told } = engineOver(bench, [])
+
+    const id = engine.ask({ question: TRACKED_QUESTION, trigger: "typed" })
+    await told.end(id)
+
+    expect(readAnswer(bench.db, id)).toEqual({
+      id,
+      meetingId: null,
+      askedAt: ASKED_AT,
+      trigger: "typed",
+      question: TRACKED_QUESTION,
+      state: "cited",
+      reason: null,
+      text: `${TRACKED_LINE} [E1]`,
+      lines: [{ n: 1, kind: "headline", state: "confirmed", reason: "record" }],
+      // Written as the question is asked, before anything knows which path answers it.
+      promptVersion: "fast-3",
+      checkVersion: null,
+      timings: { retrievalMs: null, firstTextMs: null, firstLineMs: 0, firstConfirmedMs: 0, totalMs: 0 },
+      citations: [{ n: 1, chunkId: chunkTitled(bench.db, TRACKED_TITLE), source: "linear", objectId: "issue-142", eventSeq: 3 }],
+      verdict: null
+    })
+    expect(bench.db.get("SELECT lines_json AS linesJson FROM answer WHERE id = ?", id)).toEqual({
+      linesJson: '[{"n":1,"kind":"headline","state":"confirmed","reason":"record"}]'
+    })
+    expect(readBack(bench, id)).toEqual([SHOWN])
+  })
+
+  test("names the issue as the one object it was cut from, and records the issue's chunk as the one it read", async () => {
+    const bench = await trackedBench()
+    const { engine, told } = engineOver(bench, [])
+
+    const id = engine.ask({ question: TRACKED_QUESTION, trigger: "typed" })
+    await told.end(id)
+
+    expect(objectsOf(bench)).toEqual([{ answerId: id, ...TICKET }])
+    expect(reads(bench)).toEqual([{ at: ASKED_AT, actor: "answer", purposeRef: id, chunkId: chunkTitled(bench.db, TRACKED_TITLE) }])
+  })
+
+  test("loses its line when the issue is deleted at its source, and the deletion names the answer as one that changed", async () => {
+    const bench = await trackedBench()
+    const { engine, told } = engineOver(bench, [])
+    const id = engine.ask({ question: TRACKED_QUESTION, trigger: "typed" })
+    await told.end(id)
+    const before = readAnswer(bench.db, id)?.text
+
+    const deleted = append(bench, [removal("tombstone", trackedTicket(3), "2026-12-04T15:01:00.000Z")])
+
+    expect(before).toBe(`${TRACKED_LINE} [E1]`)
+    expect(deleted.erasedAnswers).toEqual([id])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null, lines: null })
+    expect(readBack(bench, id)).toEqual([])
+  })
+
+  test("is not stored with its line when the issue was deleted between the reading of the record and the answer's end", async () => {
+    const bench = await trackedBench()
+    const told = new Told()
+    const sink = (event: AnswerEvent): void => {
+      if (event.type === "line") append(bench, [removal("tombstone", trackedTicket(3), "2026-12-04T15:00:00.000Z")])
+      told.sink(event)
+    }
+    const { engine } = engineOver(bench, [], { sink })
+
+    const id = engine.ask({ question: TRACKED_QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "cited", reason: null })
+    expect(told.kinds(id)).toEqual(["state", "citations", "line", "end"])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null, lines: null })
+    expect(objectsOf(bench)).toEqual([])
+  })
+
+  test("ends as not recorded because its source changed while the issue's chunk is behind its live version, with no line, no citation and no object", async () => {
+    const bench = await trackedBench()
+    append(bench, [trackedTicket(4)])
+    const { engine, runner, told, asked } = engineOver(bench, [])
+
+    const id = engine.ask({ question: TRACKED_QUESTION, trigger: "typed" })
+    await told.end(id)
+
+    expect(told.of(id)).toEqual([
+      { type: "state", state: "retrieving", question: TRACKED_QUESTION },
+      {
+        type: "end",
+        outcome: "not_recorded",
+        reason: "source_stale",
+        timings: { retrievalMs: null, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 0 },
+        legs: null
+      }
+    ])
+    expect(readAnswer(bench.db, id)).toMatchObject({
+      state: "not_recorded",
+      reason: "source_stale",
+      text: null,
+      lines: null,
+      checkVersion: null,
+      citations: []
+    })
+    expect(objectsOf(bench)).toEqual([])
+    expect([asked, runner.calls, reads(bench)]).toEqual([[], [], []])
+  })
+
+  test("logs how long the record took to read in its one line, beside the timings, with a search that never ran", async () => {
+    const bench = await trackedBench()
+    const upToDate = upToDateOn(bench)
+    const bringUpToDate: BringUpToDate = (subjectId) => {
+      bench.clock.advance(7)
+      upToDate(subjectId)
+    }
+    const { engine, told, logger } = engineOver(bench, [], { bringUpToDate })
+
+    const id = engine.ask({ question: TRACKED_QUESTION, trigger: "manual" })
+    await told.end(id)
+
+    expect(logger.records).toEqual([
+      {
+        level: "info",
+        scope: "answer",
+        event: "timing",
+        fields: {
+          answerId: id,
+          trigger: "manual",
+          outcome: "cited",
+          reason: null,
+          factsMs: 7,
+          retrievalMs: null,
+          firstTextMs: null,
+          firstLineMs: 7,
+          firstConfirmedMs: 7,
+          totalMs: 7,
+          exact: null,
+          keyword: null,
+          vector: null,
+          hits: 0,
+          stale: 0,
+          excerpts: 1,
+          lines: 1,
+          confirmed: 1,
+          notConfirmed: 0,
+          withdrawn: 0,
+          unavailable: 0,
+          droppedCitation: 0,
+          droppedNumber: 0,
+          droppedName: 0,
+          droppedLink: 0,
+          droppedStale: 0,
+          droppedHeld: 0,
+          droppedWithdrawn: 0
+        }
+      }
+    ])
+    logger.assertNoContent([TRACKED_QUESTION, TRACKED_LINE, TRACKED_TITLE, "Theo Brandt", "Maya Okafor", "ENG-142", "owns"])
+  })
+
+  test("ends as failed, internal, through the engine's own boundary when bringing the subject up to date throws", async () => {
+    const bench = await trackedBench()
+    const bringUpToDate: BringUpToDate = () => {
+      bench.clock.advance(7)
+      throw new KurokoError("the record could not be read")
+    }
+    const { engine, runner, told, logger, asked } = engineOver(bench, [], { bringUpToDate })
+
+    const id = engine.ask({ question: TRACKED_QUESTION, trigger: "typed" })
+    await told.end(id)
+
+    expect(told.of(id)).toEqual([
+      { type: "state", state: "retrieving", question: TRACKED_QUESTION },
+      {
+        type: "end",
+        outcome: "failed",
+        reason: "internal",
+        timings: { retrievalMs: null, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 7 },
+        legs: null
+      }
+    ])
+    expect(readAnswer(bench.db, id)).toMatchObject({
+      state: "failed",
+      reason: "internal",
+      text: null,
+      lines: null,
+      checkVersion: null,
+      citations: []
+    })
+    expect(objectsOf(bench)).toEqual([])
+    expect([asked, runner.calls, reads(bench)]).toEqual([[], [], []])
+    expect(logger.records.map(({ level, scope, event }) => [level, scope, event])).toEqual([
+      ["warn", "answer", "failed"],
+      ["info", "answer", "timing"]
+    ])
+    expect(logger.records[0]?.fields).toEqual({
+      answerId: id,
+      reason: "internal",
+      error: "KurokoError",
+      message: "the record could not be read"
+    })
+    expect(logged(logger)).toMatchObject({ outcome: "failed", reason: "internal", factsMs: 7 })
+    logger.assertNoContent([TRACKED_QUESTION, "ENG-142", "Theo Brandt", "Maya Okafor"])
+  })
+
+  test("stores no word of another account: the owner as a second account names them is not said, and that account's removal leaves the line as it was", async () => {
+    const bench = await trackedBench()
+    const address = "theo@example.test"
+    connect(bench.db, OTHER_ACCOUNT)
+    // A second account knew the owner first, by the address the tracker has for him too: the two are one person, called its way.
+    append(
+      bench,
+      [
+        person(
+          "c-theo",
+          { displayName: "theo (platform)", handle: "theo.b", email: address },
+          { source: "slack", occurredAt: "2026-11-02T09:00:00.000Z" }
+        )
+      ],
+      { accountId: OTHER_ACCOUNT }
+    )
+    append(bench, [
+      person("u-theo", { displayName: "Theo Brandt", handle: "theo", email: address }, { occurredAt: "2026-12-01T09:00:00.000Z" })
+    ])
+    const { engine, told } = engineOver(bench, [])
+    const storedRow = (answerId: string): string => JSON.stringify(bench.db.get("SELECT * FROM answer WHERE id = ?", answerId))
+
+    const id = engine.ask({ question: TRACKED_QUESTION, trigger: "typed" })
+    await told.end(id)
+    const owner = subjectTimeline(bench.db, entityIdOf(TICKET))?.keys.find(({ predicate }) => predicate === "owner")
+    const before = { text: readAnswer(bench.db, id)?.text, row: storedRow(id), named: owner?.current.map((fact) => fact.text) }
+    const erased: string[] = []
+    disconnectAccount(bench, OTHER_ACCOUNT)
+    const removed = await drain(bench, disconnectHandlers({ ...bench, onAnswersErased: (answerIds) => void erased.push(...answerIds) }))
+
+    // The accounts in use call the owner so, and the line says him as the ticket's own versions do.
+    expect(before.named).toEqual(["theo (platform)"])
+    expect(before.text).toBe(`${TRACKED_LINE} [E1]`)
+    expect(before.row).not.toContain("platform")
+    expect(removed).toMatchObject({ failed: 0 })
+    expect(readAccount(bench.db, OTHER_ACCOUNT)).toBeUndefined()
+    expect(erased).toEqual([])
+    expect(readAnswer(bench.db, id)?.text).toBe(`${TRACKED_LINE} [E1]`)
+    expect(storedRow(id)).not.toContain("platform")
   })
 })

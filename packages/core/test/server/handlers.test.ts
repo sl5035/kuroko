@@ -8,6 +8,7 @@ import { CATALOG } from "../../src/models/catalog"
 import { createHandlers, type HandlerDependencies } from "../../src/server/handlers"
 import { leaseJob, openJob, queueUnit, recordJobFailure, writeChunk, writeSettings } from "../../src/store/index"
 import { createTestPlatform, fakeLoopDelay } from "../../src/testing/index"
+import { upToDateOn } from "../answer/support"
 import { chunkOf, embedded, openVectorBench, wordIndex } from "../index/support"
 import { at, HOUR, openBench, type Bench } from "../ingest/support"
 import { connectPeer, errorOf, greetedPeer, liveParts, modelsOver, serveRpc, STT_KEYS, successOf } from "./support"
@@ -43,7 +44,14 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     catalog: CATALOG,
     models,
     retrieve,
-    answers: createAnswerEngine({ ...bench, runner: models, retrieve, sink: () => {}, saidTo: (id) => sessionService.session.saidTo(id) }),
+    answers: createAnswerEngine({
+      ...bench,
+      runner: models,
+      retrieve,
+      bringUpToDate: upToDateOn(bench),
+      sink: () => {},
+      saidTo: (id) => sessionService.session.saidTo(id)
+    }),
     files,
     connectors: CONNECTORS,
     http,

@@ -8,6 +8,7 @@ import {
   deleteChunksFrom,
   deleteChunksNaming,
   meetingChunkRowids,
+  ownUnitChunks,
   queueUnit,
   readChunk,
   setAccountStatus,
@@ -16,7 +17,8 @@ import {
   writeChunkSpans,
   type ChunkRow,
   type ChunkSpan,
-  type Db
+  type Db,
+  type ObjectRef
 } from "../../src/store/index"
 import { chunkOf, embedded, embeddings, fullVectorRows, openVectorBench, queued, rowidOf, storedVectors, wordIndex } from "../index/support"
 import {
@@ -24,9 +26,11 @@ import {
   append,
   assertIndexInStep,
   at,
+  comment,
   connect,
   deriveQueued,
   document,
+  issue,
   message,
   openBench,
   OTHER_ACCOUNT,
@@ -256,6 +260,106 @@ describe("chunksHolding", () => {
     for (const [id, unitKey, ordinal] of written) writeChunk(db, { ...CHUNK, id, unitKey, ordinal })
 
     expect(chunksHolding(db, { source: "slack", objectId: "m2" }).map((chunk) => chunk.id)).toEqual(["first", "second", "third"])
+  })
+})
+
+describe("ownUnitChunks", () => {
+  const TICKET: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "issue-142" }
+  const TICKET_TEXT = "Rotate the signing keys\nThe keys expire at the end of the quarter.\nStatus: In Progress · Assignee: Theo Brandt"
+  // A chunk of the unit the ticket is by itself, keyed as ingest keys an issue's unit.
+  const OWN_CHUNK: ChunkRow = {
+    ...CHUNK,
+    id: "ticket",
+    source: "linear",
+    unitKey: "object:issue-142",
+    ordinal: 0,
+    unitKind: "issue",
+    title: "ENG-142 Rotate the signing keys",
+    text: TICKET_TEXT,
+    spans: [{ objectId: "issue-142", eventSeq: 3, start: 0, end: TICKET_TEXT.length }]
+  }
+
+  test("gives the chunks of the unit an object is by itself, whole, in their order", () => {
+    const { db } = openBench()
+    const part = (ordinal: number): ChunkRow => ({
+      ...OWN_CHUNK,
+      id: `part ${ordinal}`,
+      ordinal,
+      spans: [{ objectId: "issue-142", eventSeq: 3 + ordinal, start: 0, end: TICKET_TEXT.length }]
+    })
+    for (const ordinal of [1, 2, 0]) writeChunk(db, part(ordinal))
+
+    expect(ownUnitChunks(db, TICKET)).toEqual([part(0), part(1), part(2)])
+  })
+
+  test("gives no chunk of another unit: a longer id's, the same id's under another source or account, or one the object is a part of", () => {
+    const { db } = openBench()
+    connect(db, OTHER_ACCOUNT)
+    // Each still holds the ticket's spans: a unit is found by its key, never by what its spans name.
+    const others: [id: string, change: Partial<ChunkRow>][] = [
+      ["a longer id", { unitKey: "object:issue-1420" }],
+      ["another source", { source: "github" }],
+      ["another account", { accountId: OTHER_ACCOUNT }],
+      ["a thread", { unitKey: "thread:issue-142", unitKind: "thread" }],
+      ["a document", { unitKey: "doc:issue-142", unitKind: "document" }]
+    ]
+    for (const [id, change] of others) writeChunk(db, { ...OWN_CHUNK, id, ...change })
+    const ids = (object: ObjectRef): string[] => ownUnitChunks(db, object).map((chunk) => chunk.id)
+
+    expect(ownUnitChunks(db, TICKET)).toEqual([])
+    expect(ids({ ...TICKET, objectId: "issue-1420" })).toEqual(["a longer id"])
+    expect(ids({ ...TICKET, source: "github" })).toEqual(["another source"])
+    expect(ids({ ...TICKET, accountId: OTHER_ACCOUNT })).toEqual(["another account"])
+  })
+
+  test("gives none for an account whose removal was asked for, though the chunks are still there", () => {
+    const { db } = openBench()
+    connect(db, OTHER_ACCOUNT)
+    const elsewhere: ChunkRow = { ...OWN_CHUNK, id: "elsewhere", accountId: OTHER_ACCOUNT }
+    writeChunk(db, OWN_CHUNK)
+    writeChunk(db, elsewhere)
+    const before = ownUnitChunks(db, TICKET)
+
+    setAccountStatus(db, ACCOUNT, "disconnected")
+
+    expect(before).toEqual([OWN_CHUNK])
+    expect(ownUnitChunks(db, TICKET)).toEqual([])
+    expect(db.all("SELECT id FROM chunk ORDER BY id")).toEqual([{ id: "elsewhere" }, { id: "ticket" }])
+    expect(ownUnitChunks(db, { ...TICKET, accountId: OTHER_ACCOUNT })).toEqual([elsewhere])
+  })
+
+  test("finds every chunk ingest cuts from an issue's own text, in their order, the last holding the issue's line of fields", async () => {
+    const bench = openBench()
+    // A sentence of 43 characters 60 times over, more than the 1,600 characters a chunk holds.
+    append(bench, [issue("issue-142", { text: "The keys expire at the end of the quarter. ".repeat(60) })])
+    await deriveQueued(bench)
+
+    const chunks = ownUnitChunks(bench.db, TICKET)
+
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(chunks.map(({ id }) => ({ id }))).toEqual(bench.db.all("SELECT id FROM chunk ORDER BY ordinal"))
+    expect(chunks.map((chunk) => chunk.ordinal)).toEqual(chunks.map((_, index) => index))
+    expect(new Set(chunks.flatMap((chunk) => chunk.spans.map((span) => span.objectId)))).toEqual(new Set(["issue-142"]))
+    expect(chunks.at(-1)?.text).toContain("Status: In Progress · Assignee: Theo Brandt")
+  })
+
+  test("gives a comment's chunk the item it was made on as the object its title names, as the read of one chunk by its id does", async () => {
+    const bench = openBench()
+    append(bench, [issue("issue-142"), comment("c1", { parentId: "issue-142" })])
+    await deriveQueued(bench)
+
+    const chunks = ownUnitChunks(bench.db, { ...TICKET, objectId: "c1" })
+
+    expect(chunks.map((chunk) => [chunk.title, chunk.titleObjectId])).toEqual([["Comment on ENG-142 Rotate the signing keys", "issue-142"]])
+    expect(chunks.map((chunk) => readChunk(bench.db, chunk.id)?.titleObjectId)).toEqual(["issue-142"])
+  })
+
+  test("reads the unit through the index the table keeps of each unit's chunks in their order: it scans no chunk and sorts nothing", () => {
+    const steps = planOf(openBench().db, (noting) => ownUnitChunks(noting, TICKET))
+
+    expect(steps).toMatch(/^SEARCH chunk USING INDEX sqlite_autoindex_chunk_2 \(account_id=\? AND source=\? AND unit_key=\?\)/)
+    expect(steps).not.toMatch(/\bSCAN chunk\b/)
+    expect(steps).not.toContain("TEMP B-TREE")
   })
 })
 

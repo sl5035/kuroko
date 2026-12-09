@@ -2,7 +2,7 @@ import type { ClaimOp, EffectiveBasis, ValueKind } from "../store/claims"
 import type { ObjectRef } from "../store/events"
 import type { ObjectClaim } from "./facts"
 import { claimIdOf, identityIdOf } from "./ids"
-import { holdsOneValue, TIERS, type PREDICATES } from "./predicates"
+import { holdsOneValue, TIERS, type Predicate } from "./predicates"
 
 /** Names the rules below. A claim's derivation carries it, so that claims read under other rules can be told from these. */
 export const CLAIMS_VERSION = "item-claims-1"
@@ -55,9 +55,6 @@ export interface ItemClaims {
   /** Changes whose earlier side is not what the record gave until then; each was taken at its later side all the same. */
   disagreements: number
 }
-
-/** The name of a property the timeline keeps facts about. */
-type Predicate = keyof typeof PREDICATES
 
 /** A value as a claim carries it: what code compares, what a person reads, and a state's category. */
 interface Value {

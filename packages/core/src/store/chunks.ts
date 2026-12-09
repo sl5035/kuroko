@@ -52,6 +52,9 @@ interface StoredChunk extends Omit<ChunkRow, "spans"> {
 }
 
 const SPANS_SCHEMA = z.array(z.strictObject({ objectId: z.string(), eventSeq: z.int(), start: z.int(), end: z.int() }))
+const CHUNK_COLUMNS = `id, account_id AS accountId, source, unit_key AS unitKey, ordinal, unit_kind AS unitKind, title, text,
+  spans_json AS spansJson, text_hash AS textHash, meta_hash AS metaHash, url, ts, visibility, derivation_id AS derivationId,
+  title_object_id AS titleObjectId`
 
 /**
  * The rows of the chunks cut from the lines of one meeting, under whatever account they came in. Its units are keyed
@@ -72,14 +75,14 @@ export function meetingChunkRowids(db: Db, meetingId: string): number[] {
 /** The chunk with this id, or undefined when its unit no longer has one there, or its account is being removed. */
 export function readChunk(db: Db, id: string): ChunkRow | undefined {
   const row = db.get<StoredChunk>(
-    `SELECT id, account_id AS accountId, source, unit_key AS unitKey, ordinal, unit_kind AS unitKind, title, text,
-       spans_json AS spansJson, text_hash AS textHash, meta_hash AS metaHash, url, ts, visibility, derivation_id AS derivationId,
-       title_object_id AS titleObjectId
-     FROM chunk WHERE id = ? AND account_id NOT IN (SELECT id FROM source_account WHERE status = 'disconnected')`,
+    `SELECT ${CHUNK_COLUMNS} FROM chunk
+     WHERE id = ? AND account_id NOT IN (SELECT id FROM source_account WHERE status = 'disconnected')`,
     id
   )
-  if (row === undefined) return undefined
-  const { spansJson, ...chunk } = row
+  return row === undefined ? undefined : chunkOf(row)
+}
+
+function chunkOf({ spansJson, ...chunk }: StoredChunk): ChunkRow {
   return { ...chunk, spans: SPANS_SCHEMA.parse(JSON.parse(spansJson)) }
 }
 
@@ -97,6 +100,23 @@ export function chunksHolding(db: Db, object: { source: string; objectId: string
     object.objectId
   )
   return holding.flatMap(({ id }) => readChunk(db, id) ?? [])
+}
+
+/**
+ * The chunks of an object that is a unit by itself, as an issue and a pull request are, in their order: such a unit is
+ * keyed `object:<id>`. None for an account that is being removed.
+ */
+export function ownUnitChunks(db: Db, { accountId, source, objectId }: ObjectRef): ChunkRow[] {
+  const rows = db.all<StoredChunk>(
+    `SELECT ${CHUNK_COLUMNS} FROM chunk
+     WHERE account_id = ?1 AND source = ?2 AND unit_key = ?3
+       AND ?1 NOT IN (SELECT id FROM source_account WHERE status = 'disconnected')
+     ORDER BY ordinal`,
+    accountId,
+    source,
+    `object:${objectId}`
+  )
+  return rows.map(chunkOf)
 }
 
 /** The hashes and spans of a unit's chunks, and the object the title of each names, in order. */
