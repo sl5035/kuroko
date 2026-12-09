@@ -6,6 +6,7 @@ import {
   finishAnswer,
   insertAccount,
   insertAnswer,
+  insertManagedAccount,
   isBeingRemoved,
   listAccounts,
   listFailures,
@@ -13,15 +14,29 @@ import {
   listStreams,
   markStreamError,
   markStreamOk,
+  OTHER_IDENTITY,
   readAccount,
+  readAccountState,
   readAnswer,
+  readStream,
+  restartStream,
+  saveAccountConfig,
+  saveCheckAnswer,
+  saveCheckError,
   saveCursor,
   saveFailure,
+  setAccountPaused,
   setAccountStatus,
-  type AccountTable
+  type AccountIdentity,
+  type AccountState,
+  type AccountTable,
+  type CheckAnswer,
+  type Db,
+  type SourceAccount
 } from "../../src/store/index"
 import {
   ACCOUNT,
+  afterMs,
   append,
   assertIndexInStep,
   at,
@@ -301,6 +316,56 @@ describe("listStreams", () => {
   })
 })
 
+describe("restartStream", () => {
+  function streams(db: Db): unknown[] {
+    return db.all(
+      `SELECT account_id AS accountId, stream, cursor_json AS cursorJson, window_end AS windowEnd, last_ok_at AS lastOkAt,
+         last_error AS lastError, reconcile, updated_at AS updatedAt
+       FROM sync_stream ORDER BY account_id, stream`
+    )
+  }
+
+  test("clears the cursor and marks the stream, keeps how far it was read, and touches no other stream and no stream that has no row", () => {
+    const { db } = openBench()
+    connect(db, OTHER_ACCOUNT)
+    const tracker = { accountId: ACCOUNT, stream: "tracker" }
+    saveCursor(db, tracker, { cursor: { page: 3 }, windowEnd: at(1), at: at(1) })
+    markStreamOk(db, tracker, { windowEnd: at(2), at: at(2) })
+    markStreamError(db, tracker, { error: "rate_limited", at: at(3) })
+    saveCursor(db, { accountId: ACCOUNT, stream: "chat" }, { cursor: { page: 5 }, windowEnd: at(1), at: at(1) })
+    saveCursor(db, { accountId: OTHER_ACCOUNT, stream: "tracker" }, { cursor: { page: 7 }, windowEnd: at(1), at: at(1) })
+    const read = { windowEnd: at(1), lastOkAt: null, lastError: null, reconcile: 0, updatedAt: at(1) }
+    const others = [
+      { accountId: OTHER_ACCOUNT, stream: "tracker", cursorJson: '{"page":7}', ...read },
+      { accountId: ACCOUNT, stream: "chat", cursorJson: '{"page":5}', ...read }
+    ]
+    const asRead = { accountId: ACCOUNT, stream: "tracker", windowEnd: at(2), lastOkAt: at(2), lastError: "rate_limited" }
+    const before = streams(db)
+
+    restartStream(db, tracker, at(9))
+    restartStream(db, { accountId: ACCOUNT, stream: "never-read" }, at(9))
+
+    expect(before).toEqual([...others, { ...asRead, cursorJson: '{"page":3}', reconcile: 0, updatedAt: at(3) }])
+    expect(streams(db)).toEqual([...others, { ...asRead, cursorJson: null, reconcile: 1, updatedAt: at(9) }])
+    expect(readStream(db, tracker)).toMatchObject({ cursor: null, windowEnd: at(2), lastOkAt: at(2) })
+  })
+
+  test("stays marked when the read that follows stores its cursor, and clears that cursor at the next restart", () => {
+    const { db } = openBench()
+    const tracker = { accountId: ACCOUNT, stream: "tracker" }
+    const marked = { ...tracker, windowEnd: at(3), lastOkAt: null, lastError: null, reconcile: 1 }
+    saveCursor(db, tracker, { cursor: { page: 3 }, windowEnd: at(1), at: at(1) })
+    restartStream(db, tracker, at(2))
+    saveCursor(db, tracker, { cursor: { page: 1 }, windowEnd: at(3), at: at(3) })
+    const readOn = streams(db)
+
+    restartStream(db, tracker, at(4))
+
+    expect(readOn).toEqual([{ ...marked, cursorJson: '{"page":1}', updatedAt: at(3) }])
+    expect(streams(db)).toEqual([{ ...marked, cursorJson: null, updatedAt: at(4) }])
+  })
+})
+
 describe("listFailures", () => {
   test("gives the items a stream is failing with, a page at a time in the order of source, kind and id, and no other stream's", () => {
     const { db } = openBench()
@@ -342,5 +407,301 @@ describe("countAccountRows", () => {
     expect(countAccountRows(bench.db, ACCOUNT)).toEqual({ events: 3, chunks: 3, failures: 1 })
     expect(countAccountRows(bench.db, OTHER_ACCOUNT)).toEqual({ events: 2, chunks: 2, failures: 0 })
     expect(countAccountRows(bench.db, "acct-unknown")).toEqual({ events: 0, chunks: 0, failures: 0 })
+  })
+})
+
+describe("how an account stands", () => {
+  const OWN = "acct-own"
+  const NOTHING_CHOSEN = { containers: [], since: null, options: {} }
+  const OWN_ACCOUNT: SourceAccount = {
+    id: OWN,
+    source: "linear",
+    label: "The tracker",
+    config: NOTHING_CHOSEN,
+    status: "connected",
+    createdAt: at(1)
+  }
+  const AS_CONNECTED: AccountState = { managed: true, configured: false, streams: [], identity: null, check: null }
+  const MAYA: AccountIdentity = { ref: "linear:user:u-maya", name: "Maya Okafor" }
+  const THEO: AccountIdentity = { ref: "linear:user:u-theo", name: "Theo Brandt" }
+  const PASSED: CheckAnswer = {
+    problem: null,
+    missing: [],
+    containers: [{ id: "team-eng", name: "Engineering", visibility: "private" }],
+    expiresAt: null
+  }
+  const REFUSED: CheckAnswer = { problem: "auth_failed", missing: [], containers: [], expiresAt: null }
+  // Each of the three that write how an account stands, storing what no account of these tests holds before the call.
+  const WRITERS: [name: string, write: (db: Db, id: string) => boolean][] = [
+    ["saveAccountConfig", (db, id) => saveAccountConfig(db, id, { containers: ["team-ops"], since: null, options: {} }, ["cycles"])],
+    ["saveCheckAnswer", (db, id) => saveCheckAnswer(db, id, { at: at(9), answer: REFUSED, identity: THEO })],
+    ["saveCheckError", (db, id) => saveCheckError(db, id, { error: "unavailable", at: at(9) })]
+  ]
+
+  /** The database of a bench that holds, beside the account every bench has, one the core connected itself. */
+  function withOwnAccount(): Db {
+    const { db } = openBench()
+    insertManagedAccount(db, OWN_ACCOUNT)
+    return db
+  }
+
+  test("an account the core connects is stored as any account is, and marked as the core's own", () => {
+    const db = withOwnAccount()
+    insertAccount(db, { ...OWN_ACCOUNT, id: "acct-twin" })
+    const stored = (id: string) => db.get<Record<string, unknown>>("SELECT * FROM source_account WHERE id = ?", id)
+
+    expect(readAccount(db, OWN)).toEqual(OWN_ACCOUNT)
+    expect(stored(OWN)).toEqual({ ...stored("acct-twin"), id: OWN, managed: 1 })
+    expect(readAccountState(db, OWN)).toEqual(AS_CONNECTED)
+  })
+
+  // An account that is stored and not marked would be listed for good: no method changes or removes one the core does not run.
+  test("stores nothing of an account it could not mark as the core's own", () => {
+    const { db } = openBench()
+    db.exec("CREATE TRIGGER refuse BEFORE UPDATE ON source_account BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
+
+    expect(() => insertManagedAccount(db, OWN_ACCOUNT)).toThrow("refused by the test")
+
+    expect(readAccount(db, OWN)).toBeUndefined()
+    expect(listAccounts(db).map(({ id }) => id)).toEqual([ACCOUNT])
+  })
+
+  test("an account stored any other way is not the core's, and one that is not there has no state", () => {
+    const db = withOwnAccount()
+    insertAccount(db, { ...OWN_ACCOUNT, id: "acct-later" })
+
+    // The one stored before the core connected its own, and the one stored after.
+    expect([ACCOUNT, "acct-later"].map((id) => readAccountState(db, id))).toEqual([
+      { ...AS_CONNECTED, managed: false },
+      { ...AS_CONNECTED, managed: false }
+    ])
+    expect(readAccountState(db, "acct-nobody")).toBeUndefined()
+  })
+
+  test("saveAccountConfig stores what the account reads with its streams, in their order, and that it was chosen", () => {
+    const db = withOwnAccount()
+    const config = { containers: ["team-ops", "team-eng"], since: at(-60), options: {} }
+    saveCheckAnswer(db, OWN, { at: at(2), answer: PASSED, identity: MAYA })
+    const checked = readAccountState(db, OWN)
+
+    const stored = saveAccountConfig(db, OWN, config, ["issues", "comments"])
+    const chosen = {
+      account: readAccount(db, OWN),
+      state: readAccountState(db, OWN),
+      ...db.get<{ streamsJson: string | null }>("SELECT streams_json AS streamsJson FROM source_account WHERE id = ?", OWN)
+    }
+    const storedNone = saveAccountConfig(db, OWN, NOTHING_CHOSEN, [])
+
+    expect([stored, storedNone]).toEqual([true, true])
+    expect(checked).toEqual({ ...AS_CONNECTED, identity: MAYA, check: { at: at(2), error: null, answer: PASSED } })
+    expect(chosen).toEqual({
+      account: { ...OWN_ACCOUNT, config },
+      state: { ...checked, configured: true, streams: ["issues", "comments"] },
+      streamsJson: '["issues","comments"]'
+    })
+    expect(readAccount(db, OWN)).toEqual(OWN_ACCOUNT)
+    expect(readAccountState(db, OWN)).toEqual({ ...checked, configured: true, streams: [] })
+  })
+
+  test("saveCheckAnswer stores the answer whole and clears the error of an earlier try", () => {
+    const db = withOwnAccount()
+    const lacking: CheckAnswer = {
+      problem: "forbidden",
+      missing: ["issues:read", "comments:read"],
+      containers: [
+        { id: "team-eng", name: "Engineering", visibility: "public" },
+        { id: "team-ops", name: "Operations", visibility: "private" },
+        { id: "dm-maya", name: "Notes to self", visibility: "dm" }
+      ],
+      expiresAt: at(60)
+    }
+    saveCheckError(db, OWN, { error: "unavailable", at: at(2) })
+
+    const stored = saveCheckAnswer(db, OWN, { at: at(3), answer: lacking, identity: null })
+    const first = readAccountState(db, OWN)
+    const storedNext = saveCheckAnswer(db, OWN, { at: at(4), answer: PASSED, identity: null })
+
+    expect([stored, storedNext]).toEqual([true, true])
+    expect(first).toEqual({ ...AS_CONNECTED, check: { at: at(3), error: null, answer: lacking } })
+    // The next answer takes the place of the whole of the one before: nothing of that one shows where this one says nothing.
+    expect(readAccountState(db, OWN)).toEqual({ ...AS_CONNECTED, check: { at: at(4), error: null, answer: PASSED } })
+  })
+
+  test("keeps the first identity a check names", () => {
+    const db = withOwnAccount()
+    const renamed: AccountIdentity = { ...MAYA, name: "Maya Okafor-Brandt" }
+    // Who the account acts as once a check that named this identity, or nobody, has been stored.
+    const after = (identity: AccountIdentity | null): AccountIdentity | null | undefined => {
+      saveCheckAnswer(db, OWN, { at: at(2), answer: PASSED, identity })
+      return readAccountState(db, OWN)?.identity
+    }
+
+    // Nobody; the first; another, who is not taken; the first under a new name, which is; the other again; and nobody.
+    expect([null, MAYA, THEO, renamed, THEO, null].map(after)).toEqual([null, MAYA, MAYA, renamed, renamed, renamed])
+  })
+
+  test("saveCheckError stores the code and the time and keeps what the source last answered", () => {
+    const db = withOwnAccount()
+    saveCheckAnswer(db, OWN, { at: at(2), answer: PASSED, identity: MAYA })
+    saveCheckAnswer(db, OWN, { at: at(3), answer: REFUSED, identity: null })
+
+    const stored = saveCheckError(db, OWN, { error: "rate_limited", at: at(4) })
+
+    expect(stored).toBe(true)
+    expect(readAccountState(db, OWN)).toEqual({
+      ...AS_CONNECTED,
+      identity: MAYA,
+      check: { at: at(4), error: "rate_limited", answer: REFUSED }
+    })
+  })
+
+  test("a check that could not be made before any was answered reads as { at, error, answer: null }", () => {
+    const db = withOwnAccount()
+
+    saveCheckError(db, OWN, { error: "unavailable", at: at(2) })
+
+    expect(readAccountState(db, OWN)).toEqual({ ...AS_CONNECTED, check: { at: at(2), error: "unavailable", answer: null } })
+  })
+
+  // A credential that acts as somebody else is not read with: a check that met no network must not put it back to reading.
+  test("a check that could not be made leaves a credential recorded as acting as somebody else so recorded, and moves the time", () => {
+    const db = withOwnAccount()
+    saveCheckAnswer(db, OWN, { at: afterMs(0), answer: PASSED, identity: MAYA })
+    saveCheckError(db, OWN, { error: OTHER_IDENTITY, at: afterMs(1) })
+
+    const stored = saveCheckError(db, OWN, { error: "unavailable", at: afterMs(2) })
+    const later = readAccountState(db, OWN)
+    const storedAgain = [
+      saveCheckError(db, OWN, { error: OTHER_IDENTITY, at: afterMs(3) }),
+      saveCheckError(db, OWN, { error: "rate_limited", at: afterMs(4) })
+    ]
+
+    expect(OTHER_IDENTITY).toBe("other_identity")
+    expect([stored, ...storedAgain]).toEqual([true, true, true])
+    expect(later).toEqual({ ...AS_CONNECTED, identity: MAYA, check: { at: afterMs(2), error: "other_identity", answer: PASSED } })
+    expect(readAccountState(db, OWN)?.check).toEqual({ at: afterMs(4), error: "other_identity", answer: PASSED })
+  })
+
+  test("an answer of the source ends the record of acting as somebody else: a check that fails after it is stored as any other", () => {
+    const db = withOwnAccount()
+    saveCheckAnswer(db, OWN, { at: at(2), answer: PASSED, identity: MAYA })
+    saveCheckError(db, OWN, { error: OTHER_IDENTITY, at: at(3) })
+
+    saveCheckAnswer(db, OWN, { at: at(4), answer: REFUSED, identity: null })
+    const answered = readAccountState(db, OWN)?.check
+    saveCheckError(db, OWN, { error: "unavailable", at: at(5) })
+
+    expect(answered).toEqual({ at: at(4), error: null, answer: REFUSED })
+    expect(readAccountState(db, OWN)?.check).toEqual({ at: at(5), error: "unavailable", answer: REFUSED })
+  })
+
+  test("every other code of a check that could not be made gives way to the next, and to that of acting as somebody else", () => {
+    const db = withOwnAccount()
+    // The code the account holds once a check that could not be made for this reason has been stored.
+    const after = (error: string): string | null | undefined => {
+      saveCheckError(db, OWN, { error, at: at(2) })
+      return readAccountState(db, OWN)?.check?.error
+    }
+
+    expect(["unavailable", "rate_limited", "invalid_result", OTHER_IDENTITY].map(after)).toEqual([
+      "unavailable",
+      "rate_limited",
+      "invalid_result",
+      "other_identity"
+    ])
+  })
+
+  test("setAccountPaused has an account rest and be read again, and writes nothing for one that is on its way out or not there", () => {
+    const db = withOwnAccount()
+    saveAccountConfig(db, OWN, { containers: ["team-eng"], since: null, options: {} }, ["issues"])
+    const status = (id = OWN) => readAccount(db, id)?.status
+    const others = (): unknown[] => db.all("SELECT * FROM source_account WHERE id <> ? ORDER BY id", OWN)
+    const before = others()
+
+    const rested = [setAccountPaused(db, OWN, true), status()]
+    const restedAgain = [setAccountPaused(db, OWN, true), status()]
+    const read = [setAccountPaused(db, OWN, false), status()]
+    const whole = db.get("SELECT * FROM source_account WHERE id = ?", OWN)
+    setAccountStatus(db, OWN, "disconnected")
+    const goingOut = [setAccountPaused(db, OWN, true), status(), setAccountPaused(db, OWN, false), status()]
+
+    expect([rested, restedAgain, read]).toEqual([
+      [true, "paused"],
+      [true, "paused"],
+      [true, "connected"]
+    ])
+    // The status alone moved: what the account reads, and that it was chosen, are what they were.
+    expect(whole).toMatchObject({ status: "connected", configured: 1, streams_json: '["issues"]', managed: 1 })
+    // An account whose removal was asked for is never brought back, whichever way it is asked.
+    expect(goingOut).toEqual([false, "disconnected", false, "disconnected"])
+    expect([setAccountPaused(db, "acct-nobody", true), setAccountPaused(db, "acct-nobody", false)]).toEqual([false, false])
+    expect([status("acct-nobody"), others()]).toEqual([undefined, before])
+  })
+
+  test("setAccountPaused takes an account that is marked as failing to rest, and reads it again as a connected one", () => {
+    const db = withOwnAccount()
+    setAccountStatus(db, OWN, "error")
+
+    const rested = [setAccountPaused(db, OWN, true), readAccount(db, OWN)?.status]
+    setAccountStatus(db, OWN, "error")
+
+    expect(rested).toEqual([true, "paused"])
+    expect([setAccountPaused(db, OWN, false), readAccount(db, OWN)?.status]).toEqual([true, "connected"])
+  })
+
+  test.each(WRITERS)("%s stores nothing for an account whose removal was asked for, nor for one that is not there", (_name, write) => {
+    const db = withOwnAccount()
+    saveAccountConfig(db, OWN, { containers: ["team-eng"], since: at(-60), options: {} }, ["issues", "comments"])
+    saveCheckAnswer(db, OWN, { at: at(2), answer: PASSED, identity: MAYA })
+    setAccountStatus(db, OWN, "disconnected")
+    const before = rows(db, "source_account")
+
+    expect([write(db, OWN), write(db, "acct-nobody")]).toEqual([false, false])
+
+    expect(before).toHaveLength(2)
+    expect(rows(db, "source_account")).toEqual(before)
+  })
+
+  // A pause stops reading and nothing else: an account that rests is still checked and set up.
+  test.each(WRITERS)(
+    "%s stores for an account that rests or is marked as failing as for one that is read, and for no other",
+    (_name, write) => {
+      const db = withOwnAccount()
+      const others = (): unknown[] => db.all("SELECT * FROM source_account WHERE id <> ? ORDER BY id", OWN)
+      const before = others()
+
+      const stored = (["connected", "paused", "error"] as const).map((status) => {
+        setAccountStatus(db, OWN, status)
+        return write(db, OWN)
+      })
+
+      expect(stored).toEqual([true, true, true])
+      expect(before).toHaveLength(1)
+      expect(others()).toEqual(before)
+    }
+  )
+
+  test.each([
+    ["streams that are not all names", "streams_json", ["issues", 7], /expected string/],
+    [
+      "a container whose visibility is none of the three",
+      "check_json",
+      { missing: [], containers: [{ id: "team-eng", name: "Engineering", visibility: "secret" }] },
+      /visibility/
+    ],
+    ["a check's answer with a member too many", "check_json", { missing: [], containers: [], problem: null }, /problem/],
+    ["a check's answer that names no container", "check_json", { missing: [] }, /containers/]
+  ])("refuses %s, and hands nothing on", (_what, column, held, named) => {
+    const db = withOwnAccount()
+    db.run(`UPDATE source_account SET ${column} = ? WHERE id = ?`, JSON.stringify(held), OWN)
+
+    expect(() => readAccountState(db, OWN)).toThrow(named)
+  })
+
+  test("shows an identity that was stored without a name by its id", () => {
+    const db = withOwnAccount()
+    db.run("UPDATE source_account SET identity_ref = ? WHERE id = ?", MAYA.ref, OWN)
+
+    expect(readAccountState(db, OWN)?.identity).toEqual({ ref: MAYA.ref, name: MAYA.ref })
   })
 })

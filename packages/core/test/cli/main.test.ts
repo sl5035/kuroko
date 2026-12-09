@@ -29,7 +29,7 @@ import { createTestPlatform, FakeClock, fakeLoopDelay, MemoryLogger, type TestPl
 import { standInCore } from "../client/support"
 import { cutOffAtTheDoor, leaveStaleSocket, logRecords, ownTempHome, runProcess, temporary } from "../platform/support"
 import { clockAfter, eventLoopTurn, excerptTitled, ownTestCore, SETTINGS_AS_NEW, SMALL_WORKSPACE } from "../server/support"
-import { answeringCore, homeFlag, ownHost, runCommand } from "./support"
+import { answeringCore, homeFlag, ownHost, runCommand, settled, SOURCES_WHAT } from "./support"
 
 const USAGE = `usage: kuroko <command> [options]
 
@@ -48,6 +48,15 @@ const USAGE = `usage: kuroko <command> [options]
       print what the model calls used, by day and by role, and what the speech-to-text streams came to, by day and by provider
   sources [--home <dir>] [--json]
       list the connected sources
+  sources connect <source> [--label <text>] [--options <json>] [--home <dir>] [--json]
+      connect an account of a source, for development: its credential is read from KUROKO_SOURCE_<SOURCE>_<SLOT>, as
+      KUROKO_SOURCE_FIXTURE_TOKEN, and handed to the core that serves the folder, which holds it until it stops and saves it nowhere
+  sources check <account> [--home <dir>] [--json]
+      ask the source who the account's credential acts as, what it lacks and what can be read with it
+  sources configure <account> [--container <id>] [--since <date>] [--home <dir>] [--json]
+      choose what the account reads, of what its last check offered, and how far back; --container may be given more than once
+  sources pause | resume | sync | remove <account> [--home <dir>] [--json]
+      stop reading an account, read it again, read it now, or take it away with everything read through it
   rebuild index [--home <dir>]
       derive the search index again from the event log, in place
   settings [--home <dir>] [--json]
@@ -117,11 +126,25 @@ const HIT = {
   score: 1.5,
   legs: ["keyword"]
 }
+// How a core lists an account it does not run itself, beside what the account holds, and a stream that no job reads.
+const UNMANAGED = {
+  managed: false,
+  configured: false,
+  containers: [],
+  since: null,
+  identity: null,
+  checking: false,
+  check: null,
+  secrets: [],
+  candidate: null
+}
+const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
 const ACCOUNT = {
   accountId: "fixture-plans",
   source: "fixture",
   label: "plans",
   status: "connected",
+  ...UNMANAGED,
   streams: [],
   events: 1,
   chunks: 1,
@@ -407,7 +430,7 @@ describe("parseCommand", () => {
     [["status", "--home="], "--home needs a folder"],
     [["serve", "--home", ""], "--home needs a folder"],
     [["serve", "--dev=wombat-value"], "an option is missing its value, or was given one it does not take"],
-    [["sources", "wombat-value"], "unexpected argument"],
+    [["sources", "wombat-value"], SOURCES_WHAT],
     [["sources", "--dev"], "unknown option"],
     [["seed"], "seed needs a folder"],
     [["seed", "--home", "/data/kuroko"], "seed needs a folder"],
@@ -540,16 +563,27 @@ describe("kuroko status", () => {
         source: "slack",
         label: 'The "made-up" workspace',
         status: "error",
+        ...UNMANAGED,
         streams: [
-          { stream: "channel:launch", lastOkAt: "2026-03-02T09:00:00.000Z", lastError: null },
-          { stream: "channel:random", lastOkAt: "2026-03-01T09:00:00.000Z", lastError: "ECONNRESET" },
-          { stream: "channel:new", lastOkAt: null, lastError: null }
+          { stream: "channel:launch", lastOkAt: "2026-03-02T09:00:00.000Z", lastError: null, ...NOT_RUN },
+          { stream: "channel:random", lastOkAt: "2026-03-01T09:00:00.000Z", lastError: "ECONNRESET", ...NOT_RUN },
+          { stream: "channel:new", lastOkAt: null, lastError: null, ...NOT_RUN }
         ],
         events: 1,
         chunks: 2,
         failures: 1
       },
-      { accountId: "acct-side", source: "linear", label: "Tickets", status: "paused", streams: [], events: 0, chunks: 0, failures: 0 }
+      {
+        accountId: "acct-side",
+        source: "linear",
+        label: "Tickets",
+        status: "paused",
+        ...UNMANAGED,
+        streams: [],
+        events: 0,
+        chunks: 0,
+        failures: 0
+      }
     ]
     const standIn = await answeringCore({ health: { ...HEALTHY, jobs }, "sources.list": { accounts } })
     const host = ownHost()
@@ -2021,17 +2055,6 @@ describe("kuroko meetings", () => {
 })
 
 describe("a command that meets a core in the middle of starting or stopping", () => {
-  /** Lets commands that wait on the clock run to their ends: what is ready runs, then the clock moves on by one wait, again and again. */
-  async function settled<T>(clock: FakeClock, commands: Promise<T>): Promise<T> {
-    const state = { over: false }
-    const watched = commands.finally(() => (state.over = true))
-    while (!state.over) {
-      for (let turn = 0; turn < 20; turn++) await eventLoopTurn()
-      clock.advance(100)
-    }
-    return watched
-  }
-
   /** A stand-in for a core that hangs up on a call a number of times, as a core that stops then does, and answers after that. */
   async function hangingUp(method: string, times: number) {
     const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [], pid: 4242 }
@@ -2262,7 +2285,7 @@ describe("what the commands print of text that came from elsewhere", () => {
       accountId: `fixture-${ESCAPE}`,
       source: `fix${UPPER}ture`,
       label: `the "${FORGED}" ${UPPER}`,
-      streams: [{ stream: `st${ESCAPE}`, lastOkAt: null, lastError: `E${UPPER}` }]
+      streams: [{ stream: `st${ESCAPE}`, lastOkAt: null, lastError: `E${UPPER}`, ...NOT_RUN }]
     }
     const standIn = await answeringCore({ health: { ...HEALTHY, coreVersion: `1.0${ESCAPE}` }, "sources.list": { accounts: [account] } })
     const [sources, status] = [ownHost(), ownHost()]
@@ -2455,7 +2478,7 @@ describe("a command line that is not understood", () => {
     [["serve", "--json"], "unknown option"],
     [["seed"], "seed needs a folder"],
     [["search", "wombat-value", "--limit", "0"], "--limit needs a whole number from 1 to 50"],
-    [["sources", "wombat-value"], "unexpected argument"],
+    [["sources", "wombat-value"], SOURCES_WHAT],
     [["rebuild"], REBUILD_WHAT],
     [["rebuild", "wombat-value"], REBUILD_WHAT],
     [["settings", "wombat-value"], "unexpected argument"],

@@ -1,6 +1,16 @@
 import { describe, expect, test } from "vitest"
 import { enqueue } from "../../src/ingest/jobs"
-import { countJobs, deleteJobs, hasOwedJob, leaseJob, nextRunAt, openJob, recordJobFailure, releaseJobs } from "../../src/store/index"
+import {
+  countJobs,
+  deleteAccountJobs,
+  deleteJobs,
+  hasOwedJob,
+  leaseJob,
+  nextRunAt,
+  openJob,
+  recordJobFailure,
+  releaseJobs
+} from "../../src/store/index"
 import { at, HOUR, MINUTE, openBench, type Bench } from "../ingest/support"
 
 /** Asks for a job of the made-up kind "tidy" unless another kind is named, and returns its id. */
@@ -165,6 +175,86 @@ describe("deleteJobs", () => {
     expect(bench.db.all("SELECT kind, key, status FROM job ORDER BY key")).toEqual([
       { kind: "polish", key: "cellar", status: "pending" },
       { kind: "tidy", key: "loft", status: "pending" }
+    ])
+  })
+})
+
+describe("deleteAccountJobs", () => {
+  function left(bench: Bench): unknown[] {
+    return bench.db.all("SELECT kind, key, status FROM job ORDER BY key, kind")
+  }
+
+  test("deletes the jobs of the kinds named whose key is the account's id or begins with it and a colon, whatever their state, and no other", () => {
+    const bench = openBench()
+    leaseJob(bench.db, ask(bench, "A:issues", 0, "sync"), { until: at(5), at: at(0) })
+    ask(bench, "AB:issues", 0, "sync")
+    ask(bench, "A", HOUR, "check")
+    ask(bench, "AB", 0, "check")
+    ask(bench, "A:issues", 0, "derive")
+    // A stream's name may hold a colon: the key is the account's up to its first one.
+    recordJobFailure(bench.db, ask(bench, "A:a:b", 0, "sync"), { attempts: 5, error: "TypeError", runAt: null, at: at(0) })
+    const before = left(bench)
+
+    const ofNoKind = deleteAccountJobs(bench.db, [], "A")
+    const afterNoKind = left(bench)
+    const deleted = deleteAccountJobs(bench.db, ["sync", "check"], "A")
+
+    expect(before).toEqual([
+      { kind: "check", key: "A", status: "pending" },
+      { kind: "sync", key: "A:a:b", status: "failed" },
+      { kind: "derive", key: "A:issues", status: "pending" },
+      { kind: "sync", key: "A:issues", status: "running" },
+      { kind: "check", key: "AB", status: "pending" },
+      { kind: "sync", key: "AB:issues", status: "pending" }
+    ])
+    expect([ofNoKind, afterNoKind]).toEqual([0, before])
+    expect(deleted).toBe(3)
+    expect(left(bench)).toEqual([
+      { kind: "derive", key: "A:issues", status: "pending" },
+      { kind: "check", key: "AB", status: "pending" },
+      { kind: "sync", key: "AB:issues", status: "pending" }
+    ])
+    expect(deleteAccountJobs(bench.db, ["sync", "check"], "A")).toBe(0)
+  })
+
+  test("leaves the jobs whose key it is told to keep", () => {
+    const bench = openBench()
+    for (const kind of ["sync", "tidy"]) for (const stream of ["issues", "comments"]) ask(bench, `A:${stream}`, 0, kind)
+    ask(bench, "AB:comments", 0, "sync")
+    ask(bench, "A", 0, "check")
+
+    const deleted = deleteAccountJobs(bench.db, ["sync", "tidy"], "A", ["A:issues"])
+
+    expect(deleted).toBe(2)
+    expect(left(bench)).toEqual([
+      { kind: "check", key: "A", status: "pending" },
+      { kind: "sync", key: "A:issues", status: "pending" },
+      { kind: "tidy", key: "A:issues", status: "pending" },
+      { kind: "sync", key: "AB:comments", status: "pending" }
+    ])
+  })
+
+  test("keeps no job for a key that is another account's, and none for one it was not asked to keep", () => {
+    const bench = openBench()
+    ask(bench, "A:issues", 0, "sync")
+    ask(bench, "A:comments", 0, "sync")
+    ask(bench, "A", 0, "sync")
+
+    expect(deleteAccountJobs(bench.db, ["sync"], "A", ["AB:issues", "issues", "A:"])).toBe(3)
+    expect(left(bench)).toEqual([])
+  })
+
+  test("takes an account's id as it is written, also where it holds what a pattern would read as any text", () => {
+    const bench = openBench()
+    ask(bench, "A:issues", 0, "sync")
+    ask(bench, "AB:issues", 0, "sync")
+    ask(bench, "A%:issues", 0, "sync")
+    ask(bench, "A_", 0, "sync")
+
+    expect([deleteAccountJobs(bench.db, ["sync"], "A%"), deleteAccountJobs(bench.db, ["sync"], "A_")]).toEqual([1, 1])
+    expect(left(bench)).toEqual([
+      { kind: "sync", key: "A:issues", status: "pending" },
+      { kind: "sync", key: "AB:issues", status: "pending" }
     ])
   })
 })

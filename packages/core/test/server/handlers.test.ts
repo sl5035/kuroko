@@ -1,6 +1,7 @@
 import { PROTOCOL_VERSION } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { createAnswerEngine } from "../../src/answer/engine"
+import { CONNECTORS } from "../../src/connectors/registry"
 import { createRetriever } from "../../src/index/retrieval"
 import { enqueue } from "../../src/ingest/jobs"
 import { CATALOG } from "../../src/models/catalog"
@@ -27,6 +28,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
   const { secrets, stt, sessionService, meetingLog, relay } = liveParts({ bench, secrets: keys })
   const { models } = modelsOver(bench, [], secrets)
   const retrieve = createRetriever({ ...bench, models })
+  const { files, http, sockets } = createTestPlatform({ clock: bench.clock, logger: bench.logger })
   const dependencies: HandlerDependencies = {
     coreVersion: "9.8.7",
     pid: 4242,
@@ -42,7 +44,12 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     models,
     retrieve,
     answers: createAnswerEngine({ ...bench, runner: models, retrieve, sink: () => {}, saidTo: (id) => sessionService.session.saidTo(id) }),
-    files: createTestPlatform().files,
+    files,
+    connectors: CONNECTORS,
+    http,
+    sockets,
+    devMethods: true,
+    candidates: new Map(),
     startedAt: bench.clock.monotonic(),
     wake: () => {},
     modelsMayHaveChanged: () => {},

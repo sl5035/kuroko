@@ -4,6 +4,8 @@ import packageJson from "../package.json"
 import { connectCore } from "./client/index"
 import { CONNECTORS, type ConnectorRegistry } from "./connectors/registry"
 import { createRetriever } from "./index/retrieval"
+import type { Candidates } from "./ingest/accounts"
+import { checkHandlers } from "./ingest/check"
 import { derivationHandlers } from "./ingest/derive"
 import { disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
 import { truncationHandlers } from "./ingest/truncate"
@@ -111,15 +113,17 @@ const HANDOVER_TRIES = 50
 const HANDOVER_WAIT_MS = 100
 
 /**
- * Runs `use` against the core serving a data folder or, when none is, against one started here for the length of the call.
- * A core that is just starting or stopping there is waited for: `use` then runs again from its start, so once it has done what
- * cannot be done twice it must let no `unavailable` out. `use` is handed the caller's own clock beside the client, to time by.
+ * Runs `use` against the core serving a data folder or one started here for the call, handing it the caller's clock and which of the two.
+ * A core starting or stopping there is waited for and `use` runs again: past what cannot be done twice it must let no `unavailable` out.
  */
-export async function withCore<T>(options: UseCoreOptions, use: (client: Client, clock: Clock) => Promise<T>): Promise<T> {
+export async function withCore<T>(
+  options: UseCoreOptions,
+  use: (client: Client, clock: Clock, started: boolean) => Promise<T>
+): Promise<T> {
   const clock = options.platform?.clock ?? systemClock()
   for (let tries = 1; ; tries++) {
     try {
-      return await useOrStart(options, (client) => use(client, clock))
+      return await useOrStart(options, (client, started) => use(client, clock, started))
     } catch (err) {
       // A use that was told to end has lost its connection to that, and not to a core that will serve again.
       if (tries === HANDOVER_TRIES || options.signal?.aborted === true || !isHandover(err)) throw err
@@ -128,13 +132,16 @@ export async function withCore<T>(options: UseCoreOptions, use: (client: Client,
   }
 }
 
-async function useOrStart<T>({ client, signal, ...start }: UseCoreOptions, use: (client: Client) => Promise<T>): Promise<T> {
+async function useOrStart<T>(
+  { client, signal, ...start }: UseCoreOptions,
+  use: (client: Client, started: boolean) => Promise<T>
+): Promise<T> {
   signal?.throwIfAborted()
   const served = await connectIfServed(homePaths(path.resolve(start.home)).socket, client)
-  if (served !== undefined) return closingAfter(served, use, signal)
+  if (served !== undefined) return closingAfter(served, (found) => use(found, false), signal)
   const core = await startCore(start)
   try {
-    return await closingAfter(await connectCore({ socketPath: core.socketPath, client }), use, signal)
+    return await closingAfter(await connectCore({ socketPath: core.socketPath, client }), (own) => use(own, true), signal)
   } finally {
     await core.stop()
   }
@@ -263,7 +270,8 @@ function prepareMeetings(
 }
 
 /** Puts an open store on the socket, and returns the handle that takes it all down again. */
-async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMethods, sttProviders, adapters }: Parts): Promise<Core> {
+async function serve(parts: Parts): Promise<Core> {
+  const { paths, lock, platform, db, startedAt, coreVersion, devMethods, sttProviders, adapters, connectors } = parts
   const { clock, logger, random, secrets } = platform
   const uptimeMs = (): number => Math.round(clock.monotonic() - startedAt)
   let follow: (stop: Promise<void>) => void = () => {}
@@ -303,6 +311,19 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
     wake: () => scheduler.wake(),
     endAnswers: (meetingId) => answers.cancelAskedIn(meetingId)
   })
+  const candidates: Candidates = new Map()
+  // What an account's connector is built from, and how each credential offered in an account's place stands: the methods
+  // and the check job share both, so that they reach a source the same way and each sees what the other made of an offer.
+  const accounts = {
+    connectors,
+    secrets,
+    files: (root: string) => platform.files(root),
+    http: platform.http,
+    sockets: platform.sockets,
+    clock,
+    logger,
+    candidates
+  }
   const scheduler = createScheduler({
     db,
     clock,
@@ -317,6 +338,12 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
         onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds)
       }),
       ...truncationHandlers({ db, clock, random }),
+      ...checkHandlers({
+        ...accounts,
+        db,
+        random,
+        onChanged: (accountId) => rpc.publish("sources.changed", { accountIds: [accountId] })
+      }),
       ...embedding.handlers,
       ...meetingLog.handlers
     }
@@ -340,12 +367,12 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
     ...meetings,
     pid: process.pid,
     loopDelay: platform.loopDelay,
-    secrets,
     catalog: CATALOG,
     models,
     retrieve,
     answers,
-    files: (root) => platform.files(root),
+    ...accounts,
+    devMethods,
     startedAt,
     wake() {
       embedding.chunksMayWait()

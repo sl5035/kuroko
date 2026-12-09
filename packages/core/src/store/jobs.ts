@@ -113,6 +113,26 @@ export function deleteJobs(db: Db, kind: string, key: string): void {
   db.run("DELETE FROM job WHERE kind = ? AND key = ?", kind, key)
 }
 
+/**
+ * Deletes every job of the given kinds whose key is the account's id, or begins with it and a colon as the key of a job about one
+ * of its streams does, whatever its state, and returns how many. A job whose key is among `keep` stays.
+ */
+export function deleteAccountJobs(db: Db, kinds: readonly string[], accountId: string, keep: readonly string[] = []): number {
+  if (kinds.length === 0) return 0
+  const ofStream = `${accountId}:`
+  const own = db.all<{ id: string; key: string }>(
+    `SELECT id, key FROM job WHERE kind IN (${kinds.map(() => "?").join(", ")}) AND (key = ? OR substr(key, 1, ?) = ?)`,
+    ...kinds,
+    accountId,
+    ofStream.length,
+    ofStream
+  )
+  const kept = new Set(keep)
+  const gone = own.filter((job) => !kept.has(job.key))
+  for (const { id } of gone) db.run("DELETE FROM job WHERE id = ?", id)
+  return gone.length
+}
+
 /** Records a failed run and lets go of the job: pending again from `runAt`, or failed for good when `runAt` is null. */
 export function recordJobFailure(db: Db, id: string, failure: { attempts: number; error: string; runAt: string | null; at: string }): void {
   db.run(

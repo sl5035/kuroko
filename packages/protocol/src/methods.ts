@@ -1,6 +1,6 @@
 import * as z from "zod"
 import { EVENT_NAME_SCHEMA } from "./events"
-import { SECRET_NAMES, SECRET_VALUE_SCHEMA } from "./secrets"
+import { SECRET_NAMES, SECRET_VALUE_SCHEMA, SOURCE_SECRET_SLOT_SCHEMA } from "./secrets"
 import { MEETING_CHANNEL_SCHEMA, MEETING_MS_SCHEMA, SESSION_MS_SCHEMA, SESSION_STATE_SCHEMA } from "./session"
 import { SETTING_CHANGES_SCHEMA, SETTINGS_SCHEMA, STT_PROVIDER_NAME_SCHEMA, WINDOW_SETTING_CHANGES_SCHEMA } from "./settings"
 import {
@@ -15,6 +15,7 @@ import {
   SEARCH_LEG_SCHEMA,
   TIME_SCHEMA
 } from "./shapes"
+import { SOURCE_NAME_SCHEMA } from "./sources"
 
 export interface MethodDefinition {
   params: z.ZodType
@@ -73,13 +74,81 @@ const SPAN_SCHEMA = z.strictObject({
   current: z.boolean()
 })
 
+const ACCOUNT_ID_SCHEMA = z.string().min(1).max(100)
+const ACCOUNT_REF_SCHEMA = z.strictObject({ accountId: ACCOUNT_ID_SCHEMA })
+// A time that exists: 30 February has the form of one, and stored, each connector would read it in its own way. It must read back
+// as it was written, which is asked only of a text of the right form, so that one in another form is refused for that alone.
+const EXISTING_TIME_SCHEMA = TIME_SCHEMA.refine(
+  (time) => {
+    const read = Date.parse(time)
+    return !Number.isNaN(read) && new Date(read).toISOString() === time
+  },
+  { when: ({ issues }) => issues.length === 0 }
+)
+/** Something an account can be set to read, as a check of its credential offered it: a team, a repository, a channel. */
+const CONTAINER_SCHEMA = z.strictObject({ id: z.string(), name: z.string(), visibility: VISIBILITY_SCHEMA })
+
+const STREAM_SCHEMA = z.strictObject({
+  stream: z.string(),
+  lastOkAt: TIME_SCHEMA.nullable(),
+  // A short code, never a message.
+  lastError: z.string().nullable(),
+  // How far behind now the stream has been read, in milliseconds; null for a stream no job reads.
+  lagMs: COUNT_SCHEMA.nullable(),
+  // When the stream is read next; null while nothing is queued for it.
+  nextRunAt: TIME_SCHEMA.nullable(),
+  // Until when the source limits requests for the stream; null while it does not.
+  limitedUntil: TIME_SCHEMA.nullable(),
+  // How many of its items are set aside to be read again by id; null for a stream no job reads.
+  setAside: COUNT_SCHEMA.nullable()
+})
+
 const ACCOUNT_SCHEMA = z.strictObject({
   accountId: z.string(),
   source: z.string(),
   label: z.string(),
+  // What was asked of the account: to be read, or to rest. What is wrong with it is told by its check, not here.
   status: z.enum(["connected", "paused", "error"]),
-  // `lastError` is a short code, never a message.
-  streams: z.array(z.strictObject({ stream: z.string(), lastOkAt: TIME_SCHEMA.nullable(), lastError: z.string().nullable() })),
+  // Whether the core connected the account itself. Every method that changes an account answers `not_found` for another.
+  managed: z.boolean(),
+  // Whether what to read has been chosen: until then nothing is read.
+  configured: z.boolean(),
+  // The ids of the containers chosen to be read, and the time nothing older than which is read; null reads everything.
+  containers: z.array(z.string()),
+  since: TIME_SCHEMA.nullable(),
+  // Who the credential acts as, as the first check that named anyone did; null until one has.
+  identity: z.strictObject({ ref: z.string(), name: z.string() }).nullable(),
+  // Whether a check of the credential is under way or due.
+  checking: z.boolean(),
+  // The last check of the credential; null until one has ended.
+  check: z
+    .strictObject({
+      at: TIME_SCHEMA,
+      // Why that check could not be made, as a short code; null when the source answered it.
+      error: z.string().nullable(),
+      // What the source last said of the credential, at that check or an earlier one; null until it has answered one.
+      answer: z
+        .strictObject({
+          // Null when the check passed.
+          problem: z.enum(["auth_failed", "forbidden"]).nullable(),
+          // The permissions the credential lacks, in the source's own names.
+          missing: z.array(z.string()),
+          // What can be chosen to be read.
+          containers: z.array(CONTAINER_SCHEMA),
+          // When the credential stops working, where the source says.
+          expiresAt: TIME_SCHEMA.nullable()
+        })
+        .nullable()
+    })
+    .nullable(),
+  // Whether the core holds each secret the account's source needs, by slot; none for an account the core does not run.
+  secrets: z.array(z.strictObject({ slot: z.string(), held: z.boolean() })),
+  // The credential last offered in place of the account's own since the core started; null when none was. `offerId` is
+  // what its sources.replaceCredential answered, so a standing is never read as another offer's; `problem` says why one was refused.
+  candidate: z
+    .strictObject({ offerId: z.string(), state: z.enum(["checking", "accepted", "refused"]), problem: z.string().nullable() })
+    .nullable(),
+  streams: z.array(STREAM_SCHEMA),
   events: COUNT_SCHEMA,
   chunks: COUNT_SCHEMA,
   failures: COUNT_SCHEMA
@@ -241,6 +310,59 @@ export const METHODS = {
     dev: false
   },
   "sources.list": { params: NOTHING_SCHEMA, result: z.strictObject({ accounts: z.array(ACCOUNT_SCHEMA) }), window: true, dev: false },
+  // Makes an account of a source, which holds no secret and reads nothing until a check has passed and what to read is chosen.
+  // Kept from windows: the shell pairs it with its credential. A source for development alone answers `not_found` elsewhere.
+  "sources.connect": {
+    params: z.strictObject({
+      source: SOURCE_NAME_SCHEMA,
+      // What the account is called; the source's name when omitted.
+      label: z.string().min(1).max(100).optional(),
+      // The source's own options, held to the schema its connector declares; none when omitted.
+      options: z.unknown().optional()
+    }),
+    result: ACCOUNT_REF_SCHEMA,
+    window: false,
+    dev: false
+  },
+  // Hands the core one secret of an account, which it keeps in memory: from the shell or the command line, never from a window.
+  // Answers `conflict` for another value than the one held once a check has named who the account acts as.
+  "sources.setSecret": {
+    params: z.strictObject({ accountId: ACCOUNT_ID_SCHEMA, slot: SOURCE_SECRET_SLOT_SCHEMA, value: SECRET_VALUE_SCHEMA }),
+    result: NOTHING_SCHEMA,
+    window: false,
+    dev: false
+  },
+  // Queues a check of the account's credential and answers at once: the outcome is in sources.list once sources.changed says so.
+  "sources.check": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  // Sets what the account reads: containers the last check offered, and how far back. Answers `conflict` until a check has passed.
+  "sources.configure": {
+    params: z.strictObject({
+      accountId: ACCOUNT_ID_SCHEMA,
+      containers: z.array(z.string().min(1).max(500)).max(5_000),
+      since: EXISTING_TIME_SCHEMA.nullable()
+    }),
+    result: NOTHING_SCHEMA,
+    window: true,
+    dev: false
+  },
+  // Each answers `conflict` for an account whose reading has not been set up; reading a paused account now is refused the same way.
+  "sources.pause": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  "sources.resume": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  "sources.syncNow": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  // Takes the account out of every listing at once, and everything read through it in the background. The shell drops
+  // its credential from the vault, so this is kept from windows.
+  "sources.remove": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
+  // Offers a credential in place of the account's own and answers at once with the offer's id. The core checks it and uses it
+  // only if it acts as the account's identity: sources.list then says, under that id, accepted or refused.
+  "sources.replaceCredential": {
+    params: z.strictObject({
+      accountId: ACCOUNT_ID_SCHEMA,
+      secrets: z.partialRecord(SOURCE_SECRET_SLOT_SCHEMA, SECRET_VALUE_SCHEMA).refine((secrets) => Object.keys(secrets).length > 0)
+    }),
+    result: z.strictObject({ offerId: z.string() }),
+    window: false,
+    dev: false
+  },
   // Asks a question, and answers at once with the id its answer carries: the answer itself arrives as the answer events.
   // A call names a question, a meeting or both, or an answer to ask again. An id no meeting or no answer has is answered `not_found`.
   "answer.ask": {

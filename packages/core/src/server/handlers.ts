@@ -1,9 +1,13 @@
 import { type MethodResult, PROTOCOL_VERSION, RpcError } from "@kuroko/protocol"
 import type { AnswerEngine } from "../answer/engine"
+import type { ConnectorRegistry } from "../connectors/registry"
 import type { Retrieve } from "../index/types"
+import type { Candidates } from "../ingest/accounts"
 import { type ModelCatalog, resolveRole } from "../models/config"
+import type { Http } from "../platform/http"
 import type { LoopDelay } from "../platform/loopDelay"
 import type { Secrets } from "../platform/secrets"
+import type { WebSockets } from "../platform/websockets"
 import { countJobs } from "../store/jobs"
 import { readSettings } from "../store/settings"
 import { countVectors, findVectorIndex } from "../store/vectors"
@@ -29,6 +33,15 @@ export interface HandlerDependencies extends DevDependencies {
   vectorSearch: boolean
   loopDelay: LoopDelay
   secrets: Secrets
+  /** What builds each source's connector. */
+  connectors: ConnectorRegistry
+  /** With `sockets`, what an account's connector reaches its source through. */
+  http: Http
+  sockets: WebSockets
+  /** Whether the core serves the development methods. */
+  devMethods: boolean
+  /** The credentials offered in place of accounts' own, which the check job shares. */
+  candidates: Candidates
   stt: SttChoice
   sessionService: SessionService
   meetingLog: MeetingLog

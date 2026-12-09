@@ -13,6 +13,7 @@ import {
   WINDOW_SETTING_KEYS,
   type WindowSettingKey
 } from "../src/settings"
+import { SOURCE_NAMES, SOURCE_SECRET_SLOTS, type SourceName, type SourceSecretSlot } from "../src/sources"
 
 type LegStatus = "ok" | "partial" | "off" | "timed_out" | "failed"
 
@@ -42,6 +43,8 @@ const CHANGED: Settings = {
   "models.endpoints": { anthropic: "http://localhost:8787" },
   "sources.endpoints": { fixture: "http://localhost:4010" }
 }
+// What a stream says of its reading while no job reads it.
+const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null }
 const MEETING = {
   meetingId: "made-up-meeting",
   title: "Cutover check-in",
@@ -132,13 +135,34 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
     result: {
       accounts: [
         {
-          accountId: "acct-work",
+          accountId: "01JE0ACCT00000000000000001",
           source: "slack",
           label: "A made-up workspace",
           status: "connected",
+          managed: true,
+          configured: true,
+          containers: ["C-launch", "C-random"],
+          since: TIME,
+          identity: { ref: "slack:user:U-maya", name: "Maya Okafor" },
+          checking: false,
+          check: {
+            at: LATER,
+            error: null,
+            answer: {
+              problem: null,
+              missing: [],
+              containers: [
+                { id: "C-launch", name: "launch", visibility: "public" },
+                { id: "C-random", name: "random", visibility: "private" }
+              ],
+              expiresAt: "2027-03-02T09:00:00.000Z"
+            }
+          },
+          secrets: [{ slot: "token", held: true }],
+          candidate: null,
           streams: [
-            { stream: "channel:launch", lastOkAt: TIME, lastError: null },
-            { stream: "channel:random", lastOkAt: null, lastError: "ECONNRESET" }
+            { stream: "channel:launch", lastOkAt: TIME, lastError: null, ...NOT_RUN },
+            { stream: "channel:random", lastOkAt: null, lastError: "ECONNRESET", ...NOT_RUN }
           ],
           events: 54,
           chunks: 33,
@@ -146,6 +170,27 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
         }
       ]
     }
+  },
+  "sources.connect": {
+    params: { source: "fixture", label: "The sample workspace", options: { path: "/made-up/workspaces/small", batchSize: 20 } },
+    result: { accountId: "01JE0ACCT00000000000000001" }
+  },
+  "sources.setSecret": {
+    params: { accountId: "01JE0ACCT00000000000000001", slot: "token", value: "made-up-token-of-a-sample" },
+    result: {}
+  },
+  "sources.check": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
+  "sources.configure": {
+    params: { accountId: "01JE0ACCT00000000000000001", containers: ["C-launch", "C-random"], since: TIME },
+    result: {}
+  },
+  "sources.pause": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
+  "sources.resume": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
+  "sources.syncNow": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
+  "sources.remove": { params: { accountId: "01JE0ACCT00000000000000001" }, result: {} },
+  "sources.replaceCredential": {
+    params: { accountId: "01JE0ACCT00000000000000001", secrets: { token: "made-up-token-of-a-sample" } },
+    result: { offerId: "01JE0FFER00000000000000001" }
   },
   "answer.ask": {
     params: { question: "When does the rollout start?", meetingId: "made-up-meeting", image: { mediaType: "image/png", base64: PNG } },
@@ -268,6 +313,15 @@ describe("the method table", () => {
       "search.query",
       "search.open",
       "sources.list",
+      "sources.connect",
+      "sources.setSecret",
+      "sources.check",
+      "sources.configure",
+      "sources.pause",
+      "sources.resume",
+      "sources.syncNow",
+      "sources.remove",
+      "sources.replaceCredential",
       "answer.ask",
       "answer.cancel",
       "answer.feedback",
@@ -281,7 +335,7 @@ describe("the method table", () => {
     ])
   })
 
-  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, ask and follow an answer, see what the models used, read where the session stands and keep the meetings", () => {
+  it("lets a window ask for the health, which keys are set and the settings, change some settings, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, ask and follow an answer, see what the models used, read where the session stands and keep the meetings", () => {
     const forWindows = [
       "health",
       "secrets.status",
@@ -290,6 +344,11 @@ describe("the method table", () => {
       "search.query",
       "search.open",
       "sources.list",
+      "sources.check",
+      "sources.configure",
+      "sources.pause",
+      "sources.resume",
+      "sources.syncNow",
       "answer.ask",
       "answer.cancel",
       "answer.feedback",
@@ -325,6 +384,24 @@ describe("the method table", () => {
   // A window has settings.update, which takes the settings a window may change and no other.
   it("keeps the method that changes any setting from windows", () => {
     expect(METHODS["settings.set"].window).toBe(false)
+  })
+
+  // The shell makes the account, seals its credential and hands that to the core: a window names neither a secret nor an account to make.
+  it.each(["sources.connect", "sources.setSecret"] as const)(
+    "keeps %s from windows, as one of the two methods that pair an account with its credential",
+    (method) => {
+      expect(METHODS[method].window).toBe(false)
+    }
+  )
+
+  // The shell drops the account's credential from the vault as the account goes: a window asks the shell, never the core.
+  it("keeps the method that removes an account from windows", () => {
+    expect(METHODS["sources.remove"].window).toBe(false)
+  })
+
+  // A credential reaches the core from the shell, which seals it only once the core has taken it: a window asks the shell.
+  it("keeps the method that offers a new credential from windows", () => {
+    expect(METHODS["sources.replaceCredential"].window).toBe(false)
   })
 
   it("marks dev.seed as the one development method, which no window may call", () => {
@@ -689,6 +766,11 @@ describe("the method table", () => {
 
   describe("sources.list", () => {
     const { result } = METHODS["sources.list"]
+    const STREAM = { stream: "main", lastOkAt: null, lastError: null, ...NOT_RUN }
+    const ANSWER = { problem: null, missing: [], containers: [{ id: "C-launch", name: "launch", visibility: "public" }], expiresAt: null }
+    const CHECK = { at: TIME, error: null, answer: ANSWER }
+    const OFFER = { offerId: "01JE0FFER00000000000000001", state: "checking", problem: null }
+    const account = (changed: object) => ({ accounts: [{ ...ACCOUNT, ...changed }] })
 
     it("accepts no accounts, and an account that is paused or in error with no stream read yet", () => {
       const idle = [
@@ -700,22 +782,358 @@ describe("the method table", () => {
       expect(result.parse({ accounts: idle })).toStrictEqual({ accounts: idle })
     })
 
+    it("accepts an account the core does not run, and one whose check could not be made before any was answered", () => {
+      const nothingChosen = { configured: false, containers: [], since: null, identity: null }
+      const anothers = { ...ACCOUNT, ...nothingChosen, accountId: "meetings", managed: false, check: null, secrets: [] }
+      const unasked = { ...ACCOUNT, ...nothingChosen, checking: true, check: { at: TIME, error: "unavailable", answer: null }, streams: [] }
+
+      expect(result.parse({ accounts: [anothers, unasked] })).toStrictEqual({ accounts: [anothers, unasked] })
+    })
+
+    it("accepts an answer with each problem, and a candidate in each state under its offer's id", () => {
+      const refused = { ...ANSWER, problem: "auth_failed", containers: [] }
+      const lacking = { ...ANSWER, problem: "forbidden", missing: ["issues:read", "comments:read"], expiresAt: LATER }
+      const accounts = [
+        { ...ACCOUNT, check: { ...CHECK, answer: refused }, candidate: OFFER },
+        // The answer of an earlier check stays beside the reason a later one could not be made.
+        { ...ACCOUNT, check: { ...CHECK, error: "rate_limited", answer: lacking }, candidate: { ...OFFER, state: "accepted" } },
+        { ...ACCOUNT, candidate: { offerId: "01JE0FFER00000000000000002", state: "refused", problem: "other_identity" } }
+      ]
+
+      expect(result.parse({ accounts })).toStrictEqual({ accounts })
+    })
+
+    it("accepts a container of each visibility, and a secret that is not held", () => {
+      const containers = ["public", "private", "dm"].map((visibility) => ({ id: `C-${visibility}`, name: visibility, visibility }))
+      const offered = { ...ACCOUNT, check: { ...CHECK, answer: { ...ANSWER, containers } }, secrets: [{ slot: "token", held: false }] }
+
+      expect(result.parse({ accounts: [offered] })).toStrictEqual({ accounts: [offered] })
+    })
+
+    it("accepts a stream that says how far behind it is, when it is read next, until when it is limited and what is set aside", () => {
+      const read = { ...STREAM, lastOkAt: TIME, lagMs: 0, nextRunAt: LATER, limitedUntil: LATER, setAside: 3 }
+      const behind = { ...STREAM, stream: "side", lagMs: 86_400_000, setAside: 0 }
+
+      expect(result.parse(account({ streams: [read, behind] }))).toStrictEqual(account({ streams: [read, behind] }))
+    })
+
     it.each([
       ["a list in place of the object that holds the accounts", [ACCOUNT]],
-      ["an account that is being removed", { accounts: [{ ...ACCOUNT, status: "disconnected" }] }],
-      ["an account with an unknown key", { accounts: [{ ...ACCOUNT, config: { path: "/made-up" } }] }],
-      ["an account without its count of failures", { accounts: [{ ...ACCOUNT, failures: undefined }] }],
-      ["an account with a negative count", { accounts: [{ ...ACCOUNT, events: -1 }] }],
+      ["an account that is being removed", account({ status: "disconnected" })],
+      ["an account with an unknown key", account({ config: { path: "/made-up" } })],
+      ["an account without its count of failures", account({ failures: undefined })],
+      ["an account with a negative count", account({ events: -1 })],
+      ["an account that does not say whether the core runs it", account({ managed: undefined })],
+      ["an account that does not say whether what it reads was chosen", account({ configured: undefined })],
+      ["a container chosen by something other than its id", account({ containers: [{ id: "C-launch" }] })],
+      ["a time nothing older than which is read that is a date alone", account({ since: "2026-01-01" })],
+      ["no word on how far back the account reads, which is null when it reads everything", account({ since: undefined })],
+      ["an identity without the name to show", account({ identity: { ref: "slack:user:U-maya" } })],
+      ["an identity that is its name alone", account({ identity: "Maya Okafor" })],
+      ["a word in place of whether a check is under way", account({ checking: "soon" })],
+      ["no word on the last check, which is null until one has ended", account({ check: undefined })],
+      ["a check that does not say when it ended", account({ check: { ...CHECK, at: undefined } })],
+      ["a check whose time is not in the fixed form", account({ check: { ...CHECK, at: "2026-03-02 09:00" } })],
+      ["a check with a message beside its code", account({ check: { ...CHECK, message: "The source went away." } })],
       [
-        "a stream with an unknown key",
-        { accounts: [{ ...ACCOUNT, streams: [{ stream: "main", lastOkAt: null, lastError: null, cursor: 7 }] }] }
+        "a check whose answer has a problem no source answers with",
+        account({ check: { ...CHECK, answer: { ...ANSWER, problem: "unavailable" } } })
       ],
       [
-        "a stream whose last good run is not a time",
-        { accounts: [{ ...ACCOUNT, streams: [{ stream: "main", lastOkAt: "now", lastError: null }] }] }
-      ]
+        "an offered container whose visibility is none of the three",
+        account({ check: { ...CHECK, answer: { ...ANSWER, containers: [{ id: "C-launch", name: "launch", visibility: "internal" }] } } })
+      ],
+      [
+        "an offered container with an unknown key",
+        account({
+          check: { ...CHECK, answer: { ...ANSWER, containers: [{ id: "C-launch", name: "launch", visibility: "dm", kind: "channel" }] } }
+        })
+      ],
+      [
+        "an answer that names who the credential acts as: that is the account's",
+        account({ check: { ...CHECK, answer: { ...ANSWER, identity: null } } })
+      ],
+      ["an answer whose expiry is not a time", account({ check: { ...CHECK, answer: { ...ANSWER, expiresAt: "2027-01-01" } } })],
+      ["a secret held as a word and not as a flag", account({ secrets: [{ slot: "token", held: "yes" }] })],
+      ["a secret beside the word on whether it is held", account({ secrets: [{ slot: "token", held: true, value: "made-up-token" }] })],
+      ["the slots that are held, by name alone", account({ secrets: ["token"] })],
+      ["no word on a candidate, which is null when none was offered", account({ candidate: undefined })],
+      ["a candidate in a state no offer has", account({ candidate: { ...OFFER, state: "pending" } })],
+      ["a candidate without the id of its offer", account({ candidate: { state: "checking", problem: null } })],
+      [
+        "a candidate that does not say why it was refused, which is null for one that was not",
+        account({ candidate: { ...OFFER, problem: undefined } })
+      ],
+      ["a candidate that carries what was offered", account({ candidate: { ...OFFER, secrets: { token: "made-up-token" } } })],
+      ["a stream with an unknown key", account({ streams: [{ ...STREAM, cursor: 7 }] })],
+      ["a stream whose last good run is not a time", account({ streams: [{ ...STREAM, lastOkAt: "now" }] })],
+      [
+        "a stream that does not say how far behind it is, which is null while no job reads it",
+        account({ streams: [{ ...STREAM, lagMs: undefined }] })
+      ],
+      ["a stream that is less than nothing behind", account({ streams: [{ ...STREAM, lagMs: -1 }] })],
+      ["a stream that is a part of a millisecond behind", account({ streams: [{ ...STREAM, lagMs: 0.5 }] })],
+      ["a stream whose next run is not a time", account({ streams: [{ ...STREAM, nextRunAt: "soon" }] })],
+      ["a stream that is limited until a time in another form", account({ streams: [{ ...STREAM, limitedUntil: 1_772_442_000_000 }] })],
+      ["a stream with fewer than no items set aside", account({ streams: [{ ...STREAM, setAside: -1 }] })]
     ])("its result rejects %s", (_label, value) => {
       expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("sources.connect", () => {
+    const { params, result } = METHODS["sources.connect"]
+
+    it.each(SOURCE_NAMES)("takes the source %s alone, and then neither a name for the account nor an option", (source) => {
+      expect(params.parse({ source })).toStrictEqual({ source })
+    })
+
+    it("takes a label of 1 to 100 characters, and options of any shape: the source's own schema judges them", () => {
+      const [source] = SOURCE_NAMES
+
+      expect(params.parse({ source, label: "W" })).toStrictEqual({ source, label: "W" })
+      expect(params.parse({ source, label: "W".repeat(100) })).toStrictEqual({ source, label: "W".repeat(100) })
+      for (const options of [{}, { path: "/made-up" }, { nested: { deep: [1, null] } }, "text", 7, null, []]) {
+        expect(params.parse({ source, options })).toStrictEqual({ source, options })
+      }
+    })
+
+    it.each([
+      ["no source", { label: "Work" }],
+      ["a source the protocol does not name", { source: "quollbase" }],
+      ["the source of kept meetings, which no account is connected to", { source: "meeting" }],
+      ["a source in other letter case", { source: "Fixture" }],
+      ["a list of sources", { source: [...SOURCE_NAMES] }],
+      ["an empty label", { source: "fixture", label: "" }],
+      ["a label of 101 characters", { source: "fixture", label: "W".repeat(101) }],
+      ["a label that is not a string", { source: "fixture", label: 7 }],
+      ["null in place of a label", { source: "fixture", label: null }],
+      ["an unknown key", { source: "fixture", secret: "made-up-token" }],
+      ["a credential beside the source: that is handed over by a method of its own", { source: "fixture", token: "made-up-token" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it.each([
+      ["no account", {}],
+      ["an account named by nothing", { accountId: "" }],
+      ["an account that is not named by a string", { accountId: 7 }],
+      ["the account itself beside its id: a client asks for the list", { accountId: "01JE0ACCT00000000000000001", label: "Work" }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("sources.setSecret", () => {
+    const { params, result } = METHODS["sources.setSecret"]
+    const accountId = "01JE0ACCT00000000000000001"
+    const slot = "token"
+    const value = "made-up-token"
+
+    it.each(Object.values(SOURCE_SECRET_SLOTS).flat())("takes a secret for the slot %s", (named) => {
+      expect(params.parse({ accountId, slot: named, value })).toStrictEqual({ accountId, slot: named, value })
+    })
+
+    it("takes an account id of 1 to 100 characters and a secret of 1 to 500, held to what a key may be", () => {
+      expect(params.parse({ accountId: "a", slot, value: "k" })).toStrictEqual({ accountId: "a", slot, value: "k" })
+      expect(params.parse({ accountId: "a".repeat(100), slot, value })).toStrictEqual({ accountId: "a".repeat(100), slot, value })
+      expect(params.parse({ accountId, slot, value: "k".repeat(500) })).toStrictEqual({ accountId, slot, value: "k".repeat(500) })
+    })
+
+    it.each([
+      ["no account", { slot, value }],
+      ["an empty account id", { accountId: "", slot, value }],
+      ["an account id of 101 characters", { accountId: "a".repeat(101), slot, value }],
+      ["an account id that is not a string", { accountId: 7, slot, value }],
+      ["no slot", { accountId, value }],
+      // Whichever slot a source takes one day, it is not this one.
+      ["a slot no source has", { accountId, slot: "madeUpSlot", value }],
+      ["a slot in other letter case", { accountId, slot: "Token", value }],
+      ["the whole name the secret is kept under in place of its slot", { accountId, slot: `source.${accountId}.token`, value }],
+      ["no value", { accountId, slot }],
+      ["null in place of the value: a secret is forgotten with its account", { accountId, slot, value: null }],
+      ["an empty value", { accountId, slot, value: "" }],
+      ["a value that is spaces alone", { accountId, slot, value: "   " }],
+      ["a value of 501 characters", { accountId, slot, value: "k".repeat(501) }],
+      ["a value with a line feed in it", { accountId, slot, value: "made-up\ntoken" }],
+      ["a value that is a number", { accountId, slot, value: 7 }],
+      ["the secrets of several slots at once", { accountId, secrets: { token: value } }],
+      ["the name of a key beside the account", { accountId, slot, value, name: "openai.apiKey" }]
+    ])("rejects %s", (_label, given) => {
+      expect(params.safeParse(given).success).toBe(false)
+    })
+
+    it("answers with nothing: a result has no room for a secret", () => {
+      expect(result.safeParse({ slot, value }).success).toBe(false)
+      expect(result.safeParse({ value }).success).toBe(false)
+      expect(result.safeParse({ held: true }).success).toBe(false)
+    })
+  })
+
+  // The methods that are asked of one account and take its id alone.
+  describe.each(["sources.check", "sources.pause", "sources.resume", "sources.syncNow", "sources.remove"] as const)("%s", (method) => {
+    const { params, result } = METHODS[method]
+    const accountId = "01JE0ACCT00000000000000001"
+
+    it("takes an account id of 1 to 100 characters", () => {
+      expect(params.parse({ accountId: "a" })).toStrictEqual({ accountId: "a" })
+      expect(params.parse({ accountId: "a".repeat(100) })).toStrictEqual({ accountId: "a".repeat(100) })
+    })
+
+    it.each([
+      ["no account", {}],
+      ["an empty account id", { accountId: "" }],
+      ["an account id of 101 characters", { accountId: "a".repeat(101) }],
+      ["an account id that is not a string", { accountId: 7 }],
+      ["a list of accounts", { accountId: [accountId] }],
+      ["the account under another name", { id: accountId }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("answers with nothing: what came of it is in the list of accounts", () => {
+      expect(result.safeParse({ accountId }).success).toBe(false)
+      expect(result.safeParse({ checking: true }).success).toBe(false)
+      expect(result.safeParse({ status: "connected" }).success).toBe(false)
+    })
+  })
+
+  describe("sources.configure", () => {
+    const { params, result } = METHODS["sources.configure"]
+    const accountId = "01JE0ACCT00000000000000001"
+    const chosen = { accountId, containers: ["C-launch"], since: TIME }
+    const numbered = (count: number): string[] => Array.from({ length: count }, (_, place) => `C-${place}`)
+
+    it("takes no container at all, which is nothing chosen, and null for how far back, which reads everything", () => {
+      const nothing = { accountId, containers: [], since: null }
+
+      expect(params.parse(nothing)).toStrictEqual(nothing)
+    })
+
+    it("takes an account id of 1 to 100 characters, a container id of 1 to 500, and 5,000 containers", () => {
+      const ends = { accountId: "a", containers: ["C", "C".repeat(500)], since: LATER }
+      const most = { accountId: "a".repeat(100), containers: numbered(5_000), since: null }
+
+      expect(params.parse(ends)).toStrictEqual(ends)
+      expect(params.parse(most)).toStrictEqual(most)
+    })
+
+    it.each([
+      ["the 29th of February of a year that has one", "2028-02-29T00:00:00.000Z"],
+      ["the last millisecond of a day", "2026-03-02T23:59:59.999Z"]
+    ])("takes %s for how far back", (_label, since) => {
+      expect(params.parse({ ...chosen, since })).toStrictEqual({ ...chosen, since })
+    })
+
+    // Each has the form of a time and names none: read leniently, the 30th of February is the 2nd of March and a thirteenth month nothing.
+    it.each([
+      ["a day its month lacks", "2026-02-30T00:00:00.000Z"],
+      ["the 29th of February of a year that has none", "2027-02-29T00:00:00.000Z"],
+      ["an hour 24", "2026-03-02T24:00:00.000Z"],
+      ["a thirteenth month", "2026-13-02T09:00:00.000Z"]
+    ])("rejects %s for how far back, as a time that does not exist and for that alone", (_label, since) => {
+      expect(params.safeParse({ ...chosen, since }).error?.issues).toMatchObject([{ path: ["since"], code: "custom" }])
+    })
+
+    it("rejects a time in another form for its form alone: it is not also said not to exist", () => {
+      const { error } = params.safeParse({ ...chosen, since: "2026-03-02" })
+
+      expect(error?.issues).toMatchObject([{ path: ["since"], code: "invalid_format" }])
+    })
+
+    it.each([
+      ["no account", { containers: ["C-launch"], since: TIME }],
+      ["an empty account id", { ...chosen, accountId: "" }],
+      ["an account id of 101 characters", { ...chosen, accountId: "a".repeat(101) }],
+      ["no containers, which is an empty list when nothing is chosen", { accountId, since: TIME }],
+      ["containers that are no list", { ...chosen, containers: "C-launch" }],
+      ["null in place of the containers", { ...chosen, containers: null }],
+      ["a container that is empty", { ...chosen, containers: ["C-launch", ""] }],
+      ["a container of 501 characters", { ...chosen, containers: ["C".repeat(501)] }],
+      ["a container that is not named by a string", { ...chosen, containers: [7] }],
+      [
+        "a container as a check offers it, and not by its id alone",
+        { ...chosen, containers: [{ id: "C-launch", name: "launch", visibility: "public" }] }
+      ],
+      ["5,001 containers", { ...chosen, containers: numbered(5_001) }],
+      ["no word on how far back, which is null to read everything", { accountId, containers: ["C-launch"] }],
+      ["a time that is a date and no time", { ...chosen, since: "2026-03-02" }],
+      ["a time in another form", { ...chosen, since: "2026-03-02 09:00" }],
+      ["a time counted in milliseconds", { ...chosen, since: 1_772_442_000_000 }],
+      ["the source's own options, which are given when the account is connected", { ...chosen, options: {} }],
+      ["the streams to read in place of the containers", { accountId, streams: ["channel:launch"], since: TIME }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("answers with nothing: what the account then reads is in the list of accounts", () => {
+      expect(result.safeParse({ streams: ["channel:launch"] }).success).toBe(false)
+      expect(result.safeParse({ configured: true }).success).toBe(false)
+    })
+  })
+
+  describe("sources.replaceCredential", () => {
+    const { params, result } = METHODS["sources.replaceCredential"]
+    const accountId = "01JE0ACCT00000000000000001"
+    const offerId = "01JE0FFER00000000000000001"
+    const value = "made-up-token"
+    const SLOTS = [...new Set(Object.values(SOURCE_SECRET_SLOTS).flat())]
+
+    it.each(SLOTS)("takes a secret offered for the slot %s alone", (slot) => {
+      expect(params.parse({ accountId, secrets: { [slot]: value } })).toStrictEqual({ accountId, secrets: { [slot]: value } })
+    })
+
+    // A credential of several secrets is offered, and checked, as one.
+    it("takes a secret for every slot there is at once", () => {
+      const secrets = Object.fromEntries(SLOTS.map((slot) => [slot, `${value}-${slot}`]))
+
+      expect(params.parse({ accountId, secrets })).toStrictEqual({ accountId, secrets })
+    })
+
+    it("takes an account id of 1 to 100 characters and a secret of 1 to 500, held to what a key may be", () => {
+      const shortest = { accountId: "a", secrets: { token: "k" } }
+      const longest = { accountId: "a".repeat(100), secrets: { token: "k".repeat(500) } }
+
+      expect(params.parse(shortest)).toStrictEqual(shortest)
+      expect(params.parse(longest)).toStrictEqual(longest)
+    })
+
+    it.each([
+      ["no account", { secrets: { token: value } }],
+      ["an empty account id", { accountId: "", secrets: { token: value } }],
+      ["an account id of 101 characters", { accountId: "a".repeat(101), secrets: { token: value } }],
+      ["an account id that is not a string", { accountId: 7, secrets: { token: value } }],
+      ["no secret at all", { accountId, secrets: {} }],
+      ["no word on the secrets", { accountId }],
+      ["null in place of the secrets", { accountId, secrets: null }],
+      // Whichever slot a source takes one day, it is not this one.
+      ["a slot no source has", { accountId, secrets: { madeUpSlot: value } }],
+      ["a slot no source has beside one a source has", { accountId, secrets: { token: value, madeUpSlot: value } }],
+      ["a slot in other letter case", { accountId, secrets: { Token: value } }],
+      ["the whole name a secret is kept under in place of its slot", { accountId, secrets: { [`source.${accountId}.token`]: value } }],
+      ["the secrets as a list", { accountId, secrets: [value] }],
+      ["the secrets as a list of slots and values", { accountId, secrets: [{ slot: "token", value }] }],
+      ["one secret as sources.setSecret takes it", { accountId, slot: "token", value }],
+      ["null in place of a value: an offer has nothing forgotten", { accountId, secrets: { token: null } }],
+      ["an empty value", { accountId, secrets: { token: "" } }],
+      ["a value that is spaces alone", { accountId, secrets: { token: "   " } }],
+      ["a value of 501 characters", { accountId, secrets: { token: "k".repeat(501) } }],
+      ["a value with a line feed in it", { accountId, secrets: { token: "made-up\ntoken" } }],
+      ["a value that is a number", { accountId, secrets: { token: 7 } }],
+      ["the id of an offer made before", { accountId, secrets: { token: value }, offerId }]
+    ])("rejects %s", (_label, given) => {
+      expect(params.safeParse(given).success).toBe(false)
+    })
+
+    it.each([
+      ["an answer without the id of the offer", {}],
+      ["an id that is not a string", { offerId: 7 }],
+      ["null in place of the id", { offerId: null }],
+      ["the account in place of the offer", { accountId }],
+      ["how the offer stands beside its id: that is in the list of accounts", { offerId, state: "checking" }],
+      ["what was offered beside its id: a result has no room for a secret", { offerId, secrets: { token: value } }]
+    ])("its result rejects %s", (_label, given) => {
+      expect(result.safeParse(given).success).toBe(false)
     })
   })
 
@@ -1298,6 +1716,15 @@ describe("the method table", () => {
       | "search.query"
       | "search.open"
       | "sources.list"
+      | "sources.connect"
+      | "sources.setSecret"
+      | "sources.check"
+      | "sources.configure"
+      | "sources.pause"
+      | "sources.resume"
+      | "sources.syncNow"
+      | "sources.remove"
+      | "sources.replaceCredential"
       | "answer.ask"
       | "answer.cancel"
       | "answer.feedback"
@@ -1422,7 +1849,61 @@ describe("the method table", () => {
       { objectId: string; start: number; end: number; current: boolean }[]
     >()
     expectTypeOf<MethodParams<"sources.list">>().toEqualTypeOf<Record<string, never>>()
-    expectTypeOf<MethodResult<"sources.list">["accounts"][number]["status"]>().toEqualTypeOf<"connected" | "paused" | "error">()
+    expectTypeOf<MethodResult<"sources.list">["accounts"][number]>().toEqualTypeOf<{
+      accountId: string
+      source: string
+      label: string
+      status: "connected" | "paused" | "error"
+      managed: boolean
+      configured: boolean
+      containers: string[]
+      since: string | null
+      identity: { ref: string; name: string } | null
+      checking: boolean
+      check: {
+        at: string
+        error: string | null
+        answer: {
+          problem: "auth_failed" | "forbidden" | null
+          missing: string[]
+          containers: { id: string; name: string; visibility: "public" | "private" | "dm" }[]
+          expiresAt: string | null
+        } | null
+      } | null
+      secrets: { slot: string; held: boolean }[]
+      candidate: { offerId: string; state: "checking" | "accepted" | "refused"; problem: string | null } | null
+      streams: {
+        stream: string
+        lastOkAt: string | null
+        lastError: string | null
+        lagMs: number | null
+        nextRunAt: string | null
+        limitedUntil: string | null
+        setAside: number | null
+      }[]
+      events: number
+      chunks: number
+      failures: number
+    }>()
+    expectTypeOf<MethodParams<"sources.connect">>().toEqualTypeOf<{ source: SourceName; label?: string | undefined; options?: unknown }>()
+    expectTypeOf<MethodResult<"sources.connect">>().toEqualTypeOf<{ accountId: string }>()
+    expectTypeOf<MethodParams<"sources.setSecret">>().toEqualTypeOf<{ accountId: string; slot: SourceSecretSlot; value: string }>()
+    expectTypeOf<MethodResult<"sources.setSecret">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"sources.check">>().toEqualTypeOf<{ accountId: string }>()
+    expectTypeOf<MethodResult<"sources.check">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"sources.configure">>().toEqualTypeOf<{ accountId: string; containers: string[]; since: string | null }>()
+    expectTypeOf<MethodResult<"sources.configure">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"sources.pause" | "sources.resume" | "sources.syncNow" | "sources.remove">>().toEqualTypeOf<{
+      accountId: string
+    }>()
+    expectTypeOf<MethodResult<"sources.pause" | "sources.resume" | "sources.syncNow" | "sources.remove">>().toEqualTypeOf<
+      Record<string, never>
+    >()
+    expectTypeOf<MethodParams<"sources.replaceCredential">>().toEqualTypeOf<{
+      accountId: string
+      secrets: Partial<Record<SourceSecretSlot, string>>
+    }>()
+    expectTypeOf<MethodResult<"sources.replaceCredential">>().toEqualTypeOf<{ offerId: string }>()
     expectTypeOf<MethodParams<"index.rebuild">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodResult<"index.rebuild">>().toEqualTypeOf<{
       accounts: { accountId: string; units: number; chunks: number; failed: number }[]
