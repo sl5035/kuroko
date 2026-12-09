@@ -112,6 +112,11 @@ function answerRequests({ providers }: ChipsCore): LlmRequest[] {
   return providers.openai.requests.filter((request) => request.jsonSchema?.name !== "question_verdict" && !isLineCheck(request))
 }
 
+/** How many times the classifier was asked whether a line asks something. */
+function verdictRequests({ providers }: ChipsCore): number {
+  return providers.openai.requests.filter((request) => request.jsonSchema?.name === "question_verdict").length
+}
+
 /** The answers the core stores, prepared or asked, with how far each has gone. */
 function answersStored({ db }: ChipsCore): { id: string; state: string; trigger: string; shownAt: string | null }[] {
   return db.all("SELECT id, state, trigger, shown_at AS shownAt FROM answer ORDER BY asked_at, id")
@@ -413,6 +418,38 @@ describe("the cap on what Kuroko spends by itself, with chips on", () => {
     expect(answersStored(chips)).toEqual([{ id: pressed.answerId, state: "cited", trigger: "manual", shownAt: expect.any(String) }])
     expect(answerRequests(chips)).toHaveLength(1)
     // A line's check can end before the answer's stream does: what the answer called is compared whatever the order.
+    const forTheAnswer = since.filter(({ purposeRef }) => purposeRef === pressed.answerId).map(({ role, budget }) => `${role} ${budget}`)
+    expect(forTheAnswer.sort()).toEqual(["answer.fast asked", "classify asked"])
+    expect(since.filter(({ role }) => role === "embed")).toEqual([{ role: "embed", budget: "asked", purposeRef: null }])
+    expect(queriesEmbedded(chips) - before.queries).toBe(1)
+    expect(chipsHeard(chips).filter(({ params }) => SUGGESTION_STATE_SCHEMA.parse(params).chip !== null)).toEqual([])
+  })
+
+  test("settles the other side's question capped once the classifier's own call brings what Kuroko spent by itself to five dollars, preparing nothing, while Answer for that line still asks", async () => {
+    // $4.98 spent: the verdict's 250,000 input tokens, at the classify model's ten cents a million, take it past five dollars.
+    const chips = await chipsCore({ firstEmbedding: { inputTokens: 249_000_000 } })
+    const { client, providers } = chips
+    replying(chips, kickOffReply, [ASK_OWNER, { end: { inputTokens: 250_000 } }])
+    providers.openai.checkReplyAlways(confirming)
+    await allEmbedded(chips)
+    const underTheCap = await client.call("usage.budget", {})
+
+    const { meetingId } = await theyAsk(chips)
+    await until(chips, () => (chipRecord(chips, meetingId)?.chip ?? null) !== null)
+    const held = { chip: chipRecord(chips, meetingId), verdicts: verdictRequests(chips), answers: answerRequests(chips).length }
+    const stored = answersStored(chips)
+    const atTheCap = await client.call("usage.budget", {})
+    const before = { rowid: lastCallRow(chips), queries: queriesEmbedded(chips) }
+    const pressed = await client.call("answer.ask", { meetingId })
+    await until(chips, () => toldOf(chips, pressed.answerId).includes("answer.done"))
+    const since = callsAfter(chips, before.rowid)
+
+    expect(underTheCap).toMatchObject({ unpromptedUsd: 4.98, paused: null })
+    expect(held).toEqual({ chip: { answerId: null, chip: "capped", chipMs: null }, verdicts: 1, answers: 0 })
+    expect(stored).toEqual([])
+    expect(atTheCap).toMatchObject({ paused: "over_cap" })
+    expect(answersStored(chips)).toEqual([{ id: pressed.answerId, state: "cited", trigger: "manual", shownAt: expect.any(String) }])
+    expect(answerRequests(chips)).toHaveLength(1)
     const forTheAnswer = since.filter(({ purposeRef }) => purposeRef === pressed.answerId).map(({ role, budget }) => `${role} ${budget}`)
     expect(forTheAnswer.sort()).toEqual(["answer.fast asked", "classify asked"])
     expect(since.filter(({ role }) => role === "embed")).toEqual([{ role: "embed", budget: "asked", purposeRef: null }])

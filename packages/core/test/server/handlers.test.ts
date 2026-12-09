@@ -47,9 +47,11 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
   const { models, registry } = modelsOver(bench, [], secrets)
   const retrieve = createRetriever({ ...bench, models })
   const { files, http, sockets } = createTestPlatform({ clock: bench.clock, logger: bench.logger })
+  const budget = createBudget({ ...bench, secrets, catalog: CATALOG, costOf })
   const suggestions = createCoreSuggestions({
     ...bench,
     answers: standInAnswers(bench.db, bench.clock),
+    budget,
     publish: (event, params) => relay.publish(event, params),
     saidTo: (id) => sessionService.session.saidTo(id)
   })
@@ -76,7 +78,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     catalog: CATALOG,
     providers: registry,
     models,
-    budget: createBudget({ ...bench, secrets, catalog: CATALOG, costOf }),
+    budget,
     retrieve,
     answers: createAnswerEngine({
       ...bench,

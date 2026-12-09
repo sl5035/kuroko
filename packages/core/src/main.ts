@@ -384,6 +384,7 @@ function prepareMeetings(
     clock,
     logger,
     answers,
+    budget,
     publish,
     saidTo: (meetingId) => sessionService.session.saidTo(meetingId)
   })
