@@ -42,6 +42,8 @@ export interface SeenRequest {
   url: string
   headers: Record<string, string>
   body: string
+  /** The signal the call named, in its options or else on a request it handed over; null where it named none. */
+  signal: AbortSignal | null
 }
 
 /** Thrown for a request no unused recording answers; it names the method and the host, never the path. */
@@ -81,7 +83,8 @@ export class RecordedHttp implements Http {
       method: request.method,
       url: request.url,
       headers: Object.fromEntries(request.headers),
-      body: await request.text()
+      body: await request.text(),
+      signal: namedSignal(input, init)
     }
     this.seen.push(asked)
     const index = this.unused.findIndex(({ request: recorded }) => {
@@ -93,7 +96,7 @@ export class RecordedHttp implements Http {
     const { status, headers, body, afterMs, bodyAfterMs } = exchange.response
     // The signal the caller named, itself: the request's own follows it only while the request is held, and nothing holds it
     // through a wait. Where the caller named none, the request's own is one that nothing aborts.
-    const signal = namedSignal(input, init) ?? request.signal
+    const signal = asked.signal ?? request.signal
     // Both waits are set as the request is taken, so that one step of a test's clock passes both.
     const late = bodyAfterMs === undefined ? undefined : this.lateBody(body ?? "", (afterMs ?? 0) + bodyAfterMs, signal)
     // A request that is called off while its response is on the way fails with the signal's reason, as the network's does.

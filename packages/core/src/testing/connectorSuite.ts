@@ -1,15 +1,30 @@
-import { type Batch, type Connector, sourceEventSchema, type SourceEvent } from "../connectors/contract"
-import { appendBatch } from "../ingest/append"
-import { isoTime } from "../ingest/encoding"
-import { syncStream } from "../ingest/sync"
-import { createAllowList } from "../platform/http"
-import { type Random, seededRandom } from "../platform/random"
-import { insertAccount, openStore, readHead, sortsAfter, type Db, type EventOp } from "../store/index"
+import { type Connector, type Cursor, sourceEventSchema, type SourceEvent } from "../connectors/contract"
+import type { RateProfile } from "../platform/http"
+import { readHead, sortsAfter } from "../store/index"
 import { FakeClock } from "./fakeClock"
-import { MemoryLogger } from "./memoryLogger"
 import type { RecordedExchange } from "./recordedHttp"
-import { tempHome } from "./tempHome"
-import { createTestPlatform, type TestPlatform } from "./testPlatform"
+import { stagedChecks } from "./stagedChecks"
+import {
+  batchCounts,
+  BETWEEN_SYNCS_MS,
+  check,
+  checkHeads,
+  checkHolds,
+  checkIsRead,
+  checkSame,
+  everyRun,
+  fresh,
+  onBench,
+  replay,
+  snapshot,
+  storedEvents,
+  syncAll,
+  syncPart,
+  upsertsOf,
+  versionName,
+  yielded
+} from "./suiteBench"
+import type { TestPlatform } from "./testPlatform"
 
 /** Names one object of a recorded source. */
 export interface RecordedObject {
@@ -20,6 +35,16 @@ export interface RecordedObject {
 /** Names one version of an object of a recorded source, as the source itself names it. */
 export interface RecordedVersion extends RecordedObject {
   sourceVersion: string
+}
+
+/** Names one item of a recorded source that cannot be read, as the failure recorded for it names it. */
+export interface RecordedFailure extends RecordedObject {
+  kind: string
+}
+
+/** Responses staged for one check. They are tried before the recording's own, which answer every request these do not. */
+export interface StagedReplies {
+  exchanges?: RecordedExchange[]
 }
 
 /**
@@ -35,8 +60,8 @@ export interface RecordedSource {
    */
   at: string
   /**
-   * A moment inside the recording, after some of what it holds happened and before the rest: one sync runs then. A
-   * connector that names its window's end in a request needs a recorded response for each of these four moments.
+   * A moment inside the recording, after some of what it holds happened and before the rest: reads run then too. A connector
+   * that names its window's end or its cursor in a request needs a recorded response for every read the suite makes of it.
    */
   during: string
   /** Every version of every object in the recording: each change, deletion and disappearance it shows. */
@@ -47,6 +72,36 @@ export interface RecordedSource {
   deleted?: RecordedObject[]
   /** Objects the recording shows going out of sight without being deleted. */
   missing?: RecordedObject[]
+  /** What the source says of the credential the recording was made with: who it acts as, and the ids of what it offers to read. */
+  credential?: StagedReplies & { identity: { ref: string; name: string } | null; containers: string[] }
+  /** The source refusing the credential. */
+  refused?: StagedReplies
+  /** The source taking a credential that lacks permissions the connector needs, named as the source names them. */
+  underPermitted?: StagedReplies & { missing: string[] }
+  /**
+   * The source limiting the connector in the middle of a stream, and when it may be asked again, in the form events carry;
+   * null when it names no time. A time later than a minute after `at` needs recorded responses for a sync at that time.
+   */
+  rateLimited?: StagedReplies & { retryAt: string | null }
+  /**
+   * One item of a shape the connector cannot read: the failure it becomes, and the versions the log then lacks. It is the
+   * last the recording brings of its object: a later version that is stored would end the failure.
+   */
+  wrongItem?: StagedReplies & { failures: RecordedFailure[]; unstored: RecordedVersion[] }
+  /** One page of a shape the connector cannot read, and the versions that page would have brought: none of them is stored. */
+  wrongPage?: StagedReplies & { unstored: RecordedVersion[] }
+  /**
+   * Distinctive made-up texts the recorded responses hold, each of four characters or more: none may reach a log record, an
+   * error's message or a stored reason.
+   */
+  planted?: string[]
+  /** The source listing what each stream holds once the removals that only asking by id shows are made, for a connector with `listIds`. */
+  listing?: StagedReplies
+  /**
+   * What asking the source by id shows after those removals, for a connector that has `fetch`: objects still there with the
+   * version each has last, objects it says are deleted, and objects it no longer shows. A whole sync stores each of them live.
+   */
+  fetched?: StagedReplies & { live: RecordedVersion[]; deleted: RecordedObject[]; hidden: RecordedObject[] }
 }
 
 export interface ConnectorSubject {
@@ -54,40 +109,21 @@ export interface ConnectorSubject {
   build(platform: TestPlatform): Connector
   /** The hosts the connector declares; a request to any other fails the suite. */
   hosts: string[]
+  /**
+   * The rate profile of the source's entry in the registry: the suite allows the hosts with it, as a core does. None reads
+   * them with none.
+   */
+  rateProfile?: RateProfile | null
+  /** The paths the connector posts a read to, such as a GraphQL endpoint; a POST to any other path fails the suite. */
+  reads?: string[]
   recorded: RecordedSource
 }
 
 /** As much of a test runner as the suite needs; Vitest's `test` is one. The doubles import no test runner of their own. */
 export type RegisterTest = (name: string, run: () => Promise<void>) => unknown
 
-/** A store in a temporary folder with one account in it, and the clock and random source every sync into it shares. */
-interface Bench {
-  db: Db
-  accountId: string
-  clock: FakeClock
-  random: Random
-}
-
-/** What a sync of every stream came to. */
-interface Outcome {
-  inserted: number
-  platform: TestPlatform
-  /** Whether the connector says it resumes from a cursor. */
-  incremental: boolean
-  /** Each stream with how many batches and events the sync read of it, the events the log already held among them. */
-  read: { stream: string; batches: number; events: number }[]
-}
-
-/** What a sync leaves behind: the events the log holds, and where each stream's cursor stands. */
-interface Snapshot {
-  events: unknown[]
-  cursors: unknown[]
-}
-
-const ACCOUNT = "acct-suite"
-// The time that passes between two syncs into one store: whatever a connector names after its clock or its window then
-// gets another name, and shows up as an event too many.
-const BETWEEN_SYNCS_MS = 60_000
+// Cursors no connector wrote, of two shapes: one that cannot be read counts as none, since starting over is always safe.
+const UNREADABLE_CURSORS: Cursor[] = ["a cursor no connector wrote", { cursor: "of no connector" }]
 
 /**
  * Registers the tests every connector must pass, each running the connector through the real ingest on a temporary
@@ -111,6 +147,9 @@ export function connectorSuite(test: RegisterTest, subject: ConnectorSubject): v
 
   test("loses nothing and repeats nothing when a sync stops after any batch and another follows", async () => {
     const whole = await onBench(at, async (bench) => {
+      await syncAll(bench, subject)
+      // The sync that follows a stop runs a minute later: so does this one, for a cursor that holds its window's end.
+      bench.clock.advance(BETWEEN_SYNCS_MS)
       await syncAll(bench, subject)
       return snapshot(bench)
     })
@@ -141,14 +180,12 @@ export function connectorSuite(test: RegisterTest, subject: ConnectorSubject): v
       bench.clock.advance(BETWEEN_SYNCS_MS)
       const second = await syncAll(bench, subject)
       if (!second.incremental) return
+      const rule = "a connector that says it resumes from a cursor must read less from one than from none, whatever overlap it reads again"
       for (const { stream, batches, events } of first.read) {
         const again = second.read.find((read) => read.stream === stream) ?? { batches: 0, events: 0 }
+        const reread = `all ${batches} batches of stream ${JSON.stringify(stream)}, ${events} events, again from its stored cursor`
         // Less in either measure is less: batches that hold no event tell nothing in events, and an overlap may hold every event.
-        check(
-          batches < 2 || again.batches < batches || again.events < events,
-          `a second sync read all ${batches} batches of stream ${JSON.stringify(stream)}, ${events} events, again from its stored cursor: ` +
-            "a connector that says it resumes from a cursor must read less from one than from none, whatever overlap it reads again"
-        )
+        check(batches < 2 || again.batches < batches || again.events < events, `a second sync read ${reread}: ${rule}`)
       }
     }))
 
@@ -158,10 +195,10 @@ export function connectorSuite(test: RegisterTest, subject: ConnectorSubject): v
       const early = storedEvents(bench)
       const tooEarly = early.filter((event) => event.occurredAt > during).length
       check(tooEarly === 0, `a sync whose window ended at ${during} stored ${tooEarly} events that happened after it`)
+      const rule = "that moment has to lie inside the recording, after some of them and before others"
       check(
         early.length > 0 && early.length < subject.recorded.holds.length,
-        `a sync at ${during} stored ${early.length} of the ${subject.recorded.holds.length} events the recorded source holds: ` +
-          "that moment has to lie inside the recording, after some of them and before others"
+        `a sync at ${during} stored ${early.length} of the ${subject.recorded.holds.length} events the recorded source holds: ${rule}`
       )
       bench.clock.advance(Date.parse(at) - bench.clock.now())
       await syncAll(bench, subject)
@@ -176,26 +213,80 @@ export function connectorSuite(test: RegisterTest, subject: ConnectorSubject): v
       check(parsed.success, `event ${index + 1} of ${events.length} does not fit the event schema: ${issues}`)
     }
     for (const [earlier, later] of versionPairs(events)) {
+      const before = `version ${earlier.sourceVersion} of ${earlier.occurredAt}`
       check(
         sortsAfter(later.sourceVersion, earlier.sourceVersion),
-        `${later.source} object ${later.objectId}: version ${later.sourceVersion} of ${later.occurredAt} does not sort after ` +
-          `version ${earlier.sourceVersion} of ${earlier.occurredAt}`
+        `${later.source} object ${later.objectId}: version ${later.sourceVersion} of ${later.occurredAt} does not sort after ${before}`
       )
     }
   })
 
-  test("sends no request to a host it has not declared", () =>
+  test("sends no request to a host it has not declared", async () => {
+    const { platforms } = await everyRun(subject)
+    const refused = platforms.flatMap(({ logger }) =>
+      logger.records.filter((record) => record.event === "refused").map((record) => record.fields.host)
+    )
+    check(refused.length === 0, `${refused.length} requests went to hosts that are not declared: ${[...new Set(refused)].join(", ")}`)
+  })
+
+  test("reads a stream from its start when it is handed a cursor it did not write", async () => {
+    const fromNone = (await yielded(subject)).map(versionName)
+    for (const cursor of UNREADABLE_CURSORS) {
+      const fromUnreadable = (await yielded(subject, cursor)).map(versionName)
+      checkSame(
+        fromUnreadable,
+        fromNone,
+        `what a read from the cursor ${JSON.stringify(cursor)} yields`,
+        "what a read from no cursor yields"
+      )
+    }
+  })
+
+  test("stores nothing new and does not throw when its cursor is ahead of its window, as after the clock was set back", () =>
     onBench(at, async (bench) => {
-      const { platform } = await syncAll(bench, subject)
-      const refused = platform.logger.records.filter((record) => record.event === "refused").map((record) => record.fields.host)
-      check(refused.length === 0, `${refused.length} requests went to hosts that are not declared: ${[...new Set(refused)].join(", ")}`)
+      await syncAll(bench, subject)
+      // The same store, read on a clock that stands inside the recording: every stored cursor is then ahead of its window.
+      const early = await syncAll({ ...bench, clock: new FakeClock(Date.parse(during)) }, subject)
+      check(early.inserted === 0, `a sync whose window ended at ${during}, before its cursors, added ${early.inserted} events`)
     }))
+
+  test("only reads: no request but a GET, or a POST to a declared read that holds no GraphQL mutation", async () => {
+    const { platforms } = await everyRun(subject)
+    for (const { http } of platforms) {
+      for (const request of http.requests) checkIsRead(request, subject.reads ?? [])
+    }
+  })
+
+  test("gives every event its own source, if it can be asked by id, lists what it holds or is pushed events", async () => {
+    const events = await yielded(subject)
+    const { connector } = fresh(subject, { clock: new FakeClock(Date.parse(at)) })
+    // What is asked for by id, listed or pushed is stored under the connector's source: what a sync yields has to lie there too.
+    if (connector.fetch === undefined && connector.listIds === undefined && connector.subscribe === undefined) return
+    const foreign = events.filter((event) => event.source !== connector.source)
+    const notOwn = `${foreign.length} of ${events.length} events are not of the connector's own source, ${connector.source}`
+    check(foreign.length === 0, `${notOwn}, among them one of ${foreign[0]?.source}: an item asked for by id names no source`)
+  })
+
+  test("comes with a recorded source that shows what its listing and asking it by id give, if it can do either", async () => {
+    const { connector } = fresh(subject, { clock: new FakeClock(Date.parse(at)) })
+    // Asked of the connector as every other test asks: one that cannot say what it reads fails here too.
+    await connector.streams()
+    check(
+      connector.listIds === undefined || subject.recorded.listing !== undefined,
+      "the connector lists what it holds, and the recorded source declares no listing to check that by"
+    )
+    check(
+      connector.fetch === undefined || subject.recorded.fetched !== undefined,
+      "the connector can be asked by id, and the recorded source does not say what asking shows"
+    )
+  })
 
   const { edited = [], deleted = [], missing = [] } = subject.recorded
   if (edited.length > 0) {
     test("turns an edit into a second version of its object, and the version edited last is the one that is live", () =>
       onBench(at, async (bench) => {
         await syncAll(bench, subject)
+        const rule = "the version edited last must have the latest time or, among versions of one time, the name that sorts last"
         for (const object of edited) {
           const versions = upsertsOf(bench, object)
           check(versions > 1, `${object.source} object ${object.objectId} was edited, but the log holds ${versions} versions of it`)
@@ -203,108 +294,15 @@ export function connectorSuite(test: RegisterTest, subject: ConnectorSubject): v
           const live = head?.op === "upsert" ? head.sourceVersion : "none"
           check(
             live === object.sourceVersion,
-            `the live version of ${object.source} object ${object.objectId} is ${live}, not ${object.sourceVersion}: ` +
-              "the version edited last must have the latest time or, among versions of one time, the name that sorts last"
+            `the live version of ${object.source} object ${object.objectId} is ${live}, not ${object.sourceVersion}: ${rule}`
           )
         }
       }))
   }
   if (deleted.length > 0) test("turns a deletion into a tombstone", () => checkHeads(subject, deleted, "tombstone"))
   if (missing.length > 0) test("turns an item that went out of sight into an absence", () => checkHeads(subject, missing, "absent"))
-}
 
-/** Runs `use` on a store of its own whose clock stands at `start`, and removes the store's folder afterwards. */
-async function onBench<T>(start: string, use: (bench: Bench) => Promise<T>): Promise<T> {
-  const temp = tempHome()
-  try {
-    const clock = new FakeClock(Date.parse(start))
-    const db = openStore({ paths: temp.paths, clock, logger: new MemoryLogger(), vecExtensionPath: null })
-    try {
-      const account = { id: ACCOUNT, source: "suite", label: "The shared connector suite", config: {}, status: "connected" as const }
-      insertAccount(db, { ...account, createdAt: isoTime(clock.now()) })
-      return await use({ db, accountId: ACCOUNT, clock, random: seededRandom(1) })
-    } finally {
-      db.close()
-    }
-  } finally {
-    temp.remove()
-  }
-}
-
-/**
- * A connector as a process that has just started has it: on a platform of its own, with every recorded response unused.
- * The clock and the random source are the ones given, so that the ids a later sync draws do not repeat an earlier one's.
- */
-function fresh(subject: ConnectorSubject, shared: { clock: FakeClock; random?: Random }): { platform: TestPlatform; connector: Connector } {
-  const platform = createTestPlatform({ ...shared, allowList: createAllowList(subject.hosts), recordings: subject.recorded.exchanges })
-  return { platform, connector: subject.build(platform) }
-}
-
-/** Syncs every stream as the core does: from its stored cursor, through the real ingest. */
-async function syncAll({ db, accountId, clock, random }: Bench, subject: ConnectorSubject): Promise<Outcome> {
-  const { platform, connector } = fresh(subject, { clock, random })
-  let inserted = 0
-  const read: Outcome["read"] = []
-  for (const stream of await connector.streams()) {
-    const result = await syncStream(
-      { db, clock, random, logger: platform.logger },
-      { account: { id: accountId }, connector, stream, signal: unaborted() }
-    )
-    inserted += result.inserted
-    read.push({ stream, batches: result.batches, events: result.inserted + result.duplicates })
-  }
-  return { inserted, platform, incremental: connector.capabilities.incremental, read }
-}
-
-/** Stores the first batches of one stream and then abandons the connector's iterator, as a process that dies there would. */
-async function syncPart(
-  { db, accountId, clock, random }: Bench,
-  subject: ConnectorSubject,
-  stream: string,
-  batches: number
-): Promise<void> {
-  const { connector } = fresh(subject, { clock, random })
-  const windowEnd = isoTime(clock.now())
-  let stored = 0
-  for await (const batch of connector.sync(stream, null, { end: windowEnd }, unaborted())) {
-    appendBatch({ db, clock, random }, { accountId, stream, batch, windowEnd })
-    stored += 1
-    if (stored === batches) break
-  }
-}
-
-/** Reads every stream again from no cursor into a store that holds it already, and returns how many events that added. */
-async function replay({ db, accountId, clock, random }: Bench, subject: ConnectorSubject): Promise<number> {
-  const { connector } = fresh(subject, { clock, random })
-  const windowEnd = isoTime(clock.now())
-  let inserted = 0
-  for (const stream of await connector.streams()) {
-    for await (const batch of connector.sync(stream, null, { end: windowEnd }, unaborted())) {
-      inserted += appendBatch({ db, clock, random }, { accountId, stream, batch, windowEnd }).inserted
-    }
-  }
-  return inserted
-}
-
-/** Every batch of every stream, read from no cursor and stored nowhere. */
-async function read(subject: ConnectorSubject): Promise<{ stream: string; batches: Batch[] }[]> {
-  const { platform, connector } = fresh(subject, { clock: new FakeClock(Date.parse(subject.recorded.at)) })
-  const window = { end: isoTime(platform.clock.now()) }
-  const streams: { stream: string; batches: Batch[] }[] = []
-  for (const stream of await connector.streams()) {
-    const batches: Batch[] = []
-    for await (const batch of connector.sync(stream, null, window, unaborted())) batches.push(batch)
-    streams.push({ stream, batches })
-  }
-  return streams
-}
-
-async function batchCounts(subject: ConnectorSubject): Promise<{ stream: string; count: number }[]> {
-  return (await read(subject)).map(({ stream, batches }) => ({ stream, count: batches.length }))
-}
-
-async function yielded(subject: ConnectorSubject): Promise<SourceEvent[]> {
-  return (await read(subject)).flatMap(({ batches }) => batches.flatMap((batch) => batch.events))
+  stagedChecks(test, subject)
 }
 
 /** Every two versions of one object of which the first happened before the second. */
@@ -317,68 +315,4 @@ function versionPairs(events: SourceEvent[]): [earlier: SourceEvent, later: Sour
     }
   }
   return pairs
-}
-
-function snapshot({ db }: Bench): Snapshot {
-  return {
-    // By identity, not by place: a sync that was stopped and resumed stores the same events in another order.
-    events: db.all("SELECT event_id, op, occurred_at, payload_json IS NULL AS erased FROM source_event ORDER BY event_id"),
-    cursors: db.all("SELECT stream, cursor_json FROM sync_stream ORDER BY stream")
-  }
-}
-
-function upsertsOf({ db, accountId }: Bench, { source, objectId }: RecordedObject): number {
-  const row = db.get<{ versions: number }>(
-    "SELECT count(*) AS versions FROM source_event WHERE account_id = ? AND source = ? AND object_id = ? AND op = 'upsert'",
-    accountId,
-    source,
-    objectId
-  )
-  return row?.versions ?? 0
-}
-
-/** What the log holds: each event by what names it, with when it happened. */
-function storedEvents({ db }: Bench): (RecordedVersion & { occurredAt: string })[] {
-  return db.all("SELECT source, object_id AS objectId, source_version AS sourceVersion, occurred_at AS occurredAt FROM source_event")
-}
-
-/** Fails unless the log holds exactly the versions the recorded source is said to hold: none lost, and none made up. */
-function checkHolds(bench: Bench, subject: ConnectorSubject, when: string): void {
-  const name = ({ source, objectId, sourceVersion }: RecordedVersion): string => `version ${sourceVersion} of ${source} object ${objectId}`
-  const stored = new Set(storedEvents(bench).map(name))
-  const recorded = new Set(subject.recorded.holds.map(name))
-  const lost = [...recorded].filter((version) => !stored.has(version))
-  const madeUp = [...stored].filter((version) => !recorded.has(version))
-  check(
-    lost.length === 0,
-    `${when}, the log lacks ${lost.length} of the ${recorded.size} events the recorded source holds, among them ${lost[0]}`
-  )
-  check(madeUp.length === 0, `${when}, the log holds ${madeUp.length} events the recorded source does not, among them ${madeUp[0]}`)
-}
-
-/** Syncs the recorded source and checks that the newest version of each object is a removal of the given kind. */
-function checkHeads(subject: ConnectorSubject, objects: RecordedObject[], op: EventOp): Promise<void> {
-  return onBench(subject.recorded.at, async (bench) => {
-    await syncAll(bench, subject)
-    for (const { source, objectId } of objects) {
-      const found = readHead(bench.db, { accountId: bench.accountId, source, objectId })?.op ?? "nothing"
-      check(found === op, `the newest version of ${source} object ${objectId} is ${found}, not ${op}`)
-    }
-  })
-}
-
-/** A signal nothing aborts, made afresh for each read: the suite calls no read off. */
-function unaborted(): AbortSignal {
-  return new AbortController().signal
-}
-
-function checkSame(actual: unknown[], expected: unknown[], what: string, reference: string): void {
-  check(
-    JSON.stringify(actual) === JSON.stringify(expected),
-    `${what} (${actual.length} rows) is not ${reference} (${expected.length} rows)`
-  )
-}
-
-function check(holds: boolean, problem: string): asserts holds {
-  if (!holds) throw new Error(problem)
 }

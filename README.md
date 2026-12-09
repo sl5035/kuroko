@@ -61,7 +61,7 @@ Work is branched from `dev` and merged back into `dev`. `dev` goes to `main` onl
 - `packages/core`: the core and the `kuroko` command line. It has no window and no Electron code.
 - `packages/protocol`: the contract the core and its clients speak.
 - `packages/evals`: the evaluation code: the sample workspace's generator, a retrieval suite and a search benchmark.
-- `fixtures`: made-up test data: one project's history at an invented company, and a recorded meeting of the same people.
+- `fixtures`: made-up test data: one project's history at an invented company, a recorded meeting of the same people, and the recorded responses that connectors are tested on.
 
 ## The research question
 

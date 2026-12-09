@@ -3,9 +3,8 @@ import fs from "node:fs"
 import path from "node:path"
 import { describe, expect, test } from "vitest"
 import { z } from "zod"
-import type { Batch, Connector, Cursor, ItemFailure, SourceEvent, SyncWindow } from "../../../src/connectors/contract"
+import type { Batch, Connector, ItemFailure, SourceEvent, SyncWindow } from "../../../src/connectors/contract"
 import { createFixtureConnector } from "../../../src/connectors/fixture/index"
-import { KurokoError } from "../../../src/platform/errors"
 import { FileOutsideRootError } from "../../../src/platform/files"
 import { createTestPlatform } from "../../../src/testing/index"
 import { ownTempHome } from "../../platform/support"
@@ -99,7 +98,7 @@ async function collect(batches: AsyncIterable<Batch>): Promise<Batch[]> {
 }
 
 /** The cursor that stands after the first `count` lines of a file: their number, and the hash of those lines as the file holds them. */
-function cursorAfter(text: string, count: number): Cursor {
+function cursorAfter(text: string, count: number): { line: number; hash: string } {
   return { line: count, hash: createHash("sha256").update(text.split("\n").slice(0, count).join("\n")).digest("hex") }
 }
 
@@ -484,25 +483,36 @@ describe("createFixtureConnector", () => {
     ])
   })
 
-  test.each([
-    [{ line: -1, hash: "" }, "line: too_small"],
-    [{ line: 1.5, hash: "" }, "line: invalid_type"],
-    [{ line: "3", hash: "" }, "line: invalid_type"],
-    [{ line: 1 }, "hash: invalid_type"],
-    [{ line: 1, hash: 7 }, "hash: invalid_type"],
-    [{}, "line: invalid_type; hash: invalid_type"],
-    [{ line: 1, hash: "", page: 2 }, "(root): unrecognized_keys"],
-    [3, "(root): invalid_type"],
-    ["3", "(root): invalid_type"],
-    [[3], "(root): invalid_type"]
-  ])("refuses the cursor %j, which is not a count of lines with their hash", async (cursor, fault) => {
-    const connector = connectorOn(workspace({ "okapi-chat.jsonl": lines(message("m0", 0)) }))
+  test.each([[{ line: -1, hash: "" }], [{ line: 1 }], [{ line: 1, hash: 7 }], [{}], [3], ["3"], [[3]]])(
+    "reads a stream from its start for the cursor %j, which is not a count of lines with their hash",
+    async (cursor) => {
+      const connector = connectorOn(workspace({ "okapi-chat.jsonl": lines(message("m0", 0), message("m1", 1)) }))
 
-    const refusal = await collect(connector.sync("okapi-chat", cursor, OPEN, NEVER)).catch((err: unknown) => err)
+      const fromStart = await collect(connector.sync("okapi-chat", null, OPEN, NEVER))
 
-    expect(refusal).toBeInstanceOf(KurokoError)
-    // The stream is not named: its name is a file's, and the message may be logged.
-    expect(refusal).toMatchObject({ message: `the cursor of a fixture stream is invalid: ${fault}` })
+      expect(fromStart.flatMap((batch) => batch.events)).toHaveLength(2)
+      expect(await collect(connector.sync("okapi-chat", cursor, OPEN, NEVER))).toEqual(fromStart)
+    }
+  )
+
+  test("reads a stream from its start for a cursor that is no count of lines, though it holds the hash of the first line", async () => {
+    const events = messages(3)
+    const text = lines(...events)
+    const connector = connectorOn(workspace({ "okapi-chat.jsonl": text }))
+    const written = cursorAfter(text, 1)
+
+    const fromStart = await collect(connector.sync("okapi-chat", null, OPEN, NEVER))
+    const resumed = await collect(connector.sync("okapi-chat", written, OPEN, NEVER))
+
+    // The hash is right: the cursor as the connector writes it resumes after its line, so only the rest of each of the others is wrong.
+    expect(resumed.flatMap((batch) => batch.events)).toEqual(events.slice(1))
+    for (const unread of [
+      { ...written, line: 1.5 },
+      { ...written, line: "1" },
+      { ...written, page: 2 }
+    ]) {
+      expect(await collect(connector.sync("okapi-chat", unread, OPEN, NEVER)), JSON.stringify(unread)).toEqual(fromStart)
+    }
   })
 
   test("a stream with no file fails as the file system does", async () => {

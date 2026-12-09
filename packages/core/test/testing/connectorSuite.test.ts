@@ -1,29 +1,22 @@
 import { describe, expect, test } from "vitest"
 import { z } from "zod"
 import { type Connector, sourceEventSchema, type SourceEvent, type SyncWindow } from "../../src/connectors/contract"
+import { KurokoError } from "../../src/platform/errors"
 import { HostNotAllowedError } from "../../src/platform/http"
 import {
   type ConnectorSubject,
   connectorSuite,
   type RecordedExchange,
   type RecordedVersion,
-  type TestPlatform
+  type TestPlatform,
+  UnrecordedRequestError
 } from "../../src/testing/index"
 import { at, issue, message, NOTHING_TO_CHECK, removal } from "../ingest/support"
+import { ABSENCE, allPassed, ALWAYS, DELETION, EDIT, outcomeOf, outcomes, PASSED } from "./support"
 
-const ALWAYS = [
-  "stores all the recorded source holds, and adds no event when it syncs again, whether from its cursors or from the start",
-  "loses nothing and repeats nothing when a sync stops after any batch and another follows",
-  "resumes from its cursors, if it says it can: a second sync reads no stream of several batches whole again",
-  "stops at the window's end: a sync inside the recording stores nothing that happened later, and the next brings the rest",
-  "yields events that fit the event schema, with the versions of each object in order",
-  "sends no request to a host it has not declared"
-]
-const [TWICE, STOPPED, RESUMES, WINDOW, SCHEMA, HOSTS] = ALWAYS
-const EDIT = "turns an edit into a second version of its object, and the version edited last is the one that is live"
-const DELETION = "turns a deletion into a tombstone"
-const ABSENCE = "turns an item that went out of sight into an absence"
-const PASSED = "passed"
+const [TWICE, STOPPED, RESUMES, WINDOW, SCHEMA, HOSTS, UNREADABLE, AHEAD, ONLY_READS, OWN_SOURCE, DECLARED] = ALWAYS
+
+const HOST = "api.example.test"
 
 const FIRST = message("m1", { text: "The rollout starts on Monday." })
 const EDITED = message("m1", { text: "The rollout starts on Tuesday." }, { occurredAt: at(5) })
@@ -102,34 +95,35 @@ function paged(pages: Record<string, SourceEvent[][]>, quirks: Quirks = {}): Con
   }
 }
 
+/** The connectors `build` gives, each with the members `over` makes for it, on its platform, in place of its own. */
+function wrapped(
+  build: ConnectorSubject["build"],
+  over: (inner: Connector, platform: TestPlatform) => Partial<Connector>
+): ConnectorSubject["build"] {
+  return (platform) => {
+    const inner = build(platform)
+    return { ...inner, ...over(inner, platform) }
+  }
+}
+
+/** Sends the made-up source one request, which no recording answers, and carries on as a connector would that awaits no answer. */
+async function ask(platform: TestPlatform, init: RequestInit, path = "/v1/items"): Promise<void> {
+  await platform.http.fetch(`https://${HOST}${path}`, init).catch((err: unknown) => {
+    if (!(err instanceof UnrecordedRequestError)) throw err
+  })
+}
+
 function subject(
   build: ConnectorSubject["build"],
   recorded: Partial<ConnectorSubject["recorded"]> = {},
-  hosts: string[] = []
+  hosts: string[] = [],
+  reads?: string[]
 ): ConnectorSubject {
-  return { build, hosts, recorded: { ...CONTENTS, ...recorded } }
-}
-
-/** Runs every test the suite registers for a subject, and returns how each ended: "passed", or what it threw. */
-async function outcomes(of: ConnectorSubject): Promise<Record<string, string>> {
-  const registered: [name: string, run: () => Promise<void>][] = []
-  connectorSuite((name, run) => registered.push([name, run]), of)
-  const ended: Record<string, string> = {}
-  for (const [name, run] of registered) {
-    ended[name] = await run().then(
-      () => PASSED,
-      (err: unknown) => (err instanceof Error ? err.message : String(err))
-    )
-  }
-  return ended
-}
-
-function allPassed(...names: (string | undefined)[]): Record<string, string> {
-  return Object.fromEntries(names.map((name) => [name, PASSED]))
+  return { build, hosts, reads, recorded: { ...CONTENTS, ...recorded } }
 }
 
 describe("connectorSuite", () => {
-  test("registers its six tests for every connector, and one more for each kind of change the recorded source declares", () => {
+  test("registers its eleven tests for every connector, and one more for each kind of change the recorded source declares", () => {
     const names = (recorded: Partial<ConnectorSubject["recorded"]>): string[] => {
       const registered: string[] = []
       const { at: after, during, holds } = CONTENTS
@@ -269,6 +263,34 @@ describe("connectorSuite", () => {
     )
   })
 
+  test("passes a connector whose cursor holds the end of the window it read in: a resumed sync is judged by a whole one that ran as late", async () => {
+    const sliceSchema = z.object({ page: z.number(), through: z.string().nullable() })
+    // As a source that is read in slices of time: every run ends with a batch of no event that says how far the run looked.
+    const sliced: ConnectorSubject["build"] = () => ({
+      source: "made-up",
+      capabilities: { incremental: true, fidelity: "upsert", push: false, listed: [], pollSeconds: 60 },
+      check: () => Promise.resolve(NOTHING_TO_CHECK),
+      streams: () => Promise.resolve(Object.keys(PAGES)),
+      async *sync(stream, cursor, window) {
+        const pages = PAGES[stream] ?? []
+        const from = sliceSchema.safeParse(cursor).data ?? { page: 0, through: null }
+        let page = from.page
+        for (; page < pages.length; page++) {
+          const whole = pages[page] ?? []
+          const due = whole.filter((event) => event.occurredAt <= window.end)
+          if (due.length < whole.length) {
+            if (due.length > 0) yield { events: due, cursor: { ...from, page }, failures: [] }
+            break
+          }
+          yield { events: whole, cursor: { ...from, page: page + 1 }, failures: [] }
+        }
+        yield { events: [], cursor: { page, through: window.end }, failures: [] }
+      }
+    })
+
+    expect(await outcomes(subject(sliced))).toEqual(allPassed(...ALWAYS, EDIT, DELETION, ABSENCE))
+  })
+
   test("passes a connector whose cursor lags, so that it reads a page again after a stop: the log holds each event once all the same", async () => {
     const overlapping = paged(PAGES, { cursorAfter: (pagesRead) => Math.max(0, pagesRead - 1) })
 
@@ -280,10 +302,8 @@ describe("connectorSuite", () => {
 
     const ended = await outcomes(subject(rereading))
 
-    expect(ended[RESUMES ?? ""]).toBe(
-      'a second sync read all 4 batches of stream "chat", 6 events, again from its stored cursor: ' +
-        "a connector that says it resumes from a cursor must read less from one than from none, whatever overlap it reads again"
-    )
+    const rule = "a connector that says it resumes from a cursor must read less from one than from none, whatever overlap it reads again"
+    expect(ended[RESUMES ?? ""]).toBe(`a second sync read all 4 batches of stream "chat", 6 events, again from its stored cursor: ${rule}`)
     // Nothing is lost or repeated by it: the log forgives what it already holds, so no other test can tell.
     expect({ ...ended, [RESUMES ?? ""]: PASSED }).toEqual(allPassed(...ALWAYS, EDIT, DELETION, ABSENCE))
   })
@@ -325,9 +345,9 @@ describe("connectorSuite", () => {
   test("fails a connector that says it resumes and reads a stream whose batches hold no event whole again", async () => {
     const rereading = paged({ quiet: [[], [], []], ...PAGES }, { ignoresCursor: true })
 
+    const rule = "a connector that says it resumes from a cursor must read less from one than from none, whatever overlap it reads again"
     expect((await outcomes(subject(rereading)))[RESUMES ?? ""]).toBe(
-      'a second sync read all 3 batches of stream "quiet", 0 events, again from its stored cursor: ' +
-        "a connector that says it resumes from a cursor must read less from one than from none, whatever overlap it reads again"
+      `a second sync read all 3 batches of stream "quiet", 0 events, again from its stored cursor: ${rule}`
     )
   })
 
@@ -352,9 +372,9 @@ describe("connectorSuite", () => {
   ])(
     "fails a recorded source whose moment inside the recording lies %s, since the window then cuts nothing off",
     async (_where, during, stored) => {
+      const rule = "that moment has to lie inside the recording, after some of them and before others"
       expect((await outcomes(subject(paged(PAGES), { during })))[WINDOW ?? ""]).toBe(
-        `a sync at ${during} stored ${stored} of the 7 events the recorded source holds: ` +
-          "that moment has to lie inside the recording, after some of them and before others"
+        `a sync at ${during} stored ${stored} of the 7 events the recorded source holds: ${rule}`
       )
     }
   )
@@ -382,17 +402,297 @@ describe("connectorSuite", () => {
     )
   })
 
-  test("fails a connector that asks a host it has not declared, even when it carries on after the refusal", async () => {
-    const strayRequest = async (platform: TestPlatform): Promise<void> => {
-      await platform.http.fetch("https://elsewhere.example.invalid/v1/pages").catch((err: unknown) => {
-        if (!(err instanceof HostNotAllowedError)) throw err
-      })
-    }
+  const strayRequest = async (platform: TestPlatform): Promise<void> => {
+    await platform.http.fetch("https://elsewhere.example.invalid/v1/pages").catch((err: unknown) => {
+      if (!(err instanceof HostNotAllowedError)) throw err
+    })
+  }
 
+  test("fails a connector that asks a host it has not declared, even when it carries on after the refusal", async () => {
     const ended = await outcomes(subject(paged(PAGES, { beforePage: strayRequest }), {}, ["api.example.test"]))
 
-    expect(ended[HOSTS ?? ""]).toBe("5 requests went to hosts that are not declared: elsewhere.example.invalid")
+    // Before each page of every read: five in a first sync, none in the one after it, and three each in a sync cut short and the next.
+    expect(ended[HOSTS ?? ""]).toBe("11 requests went to hosts that are not declared: elsewhere.example.invalid")
     expect(ended[TWICE ?? ""]).toBe(PASSED)
+  })
+
+  test("fails a connector whose check, and no sync of it, asks a host it has not declared", async () => {
+    const straying = wrapped(paged(PAGES), (inner, platform) => ({
+      async check(signal) {
+        await strayRequest(platform)
+        return inner.check(signal)
+      }
+    }))
+
+    expect(await outcomeOf(subject(straying, {}, [HOST]), HOSTS ?? "")).toBe(
+      "1 requests went to hosts that are not declared: elsewhere.example.invalid"
+    )
+  })
+
+  test("fails a connector that throws for a cursor it did not write", async () => {
+    const strict = wrapped(paged(PAGES), (inner) => ({
+      async *sync(stream, cursor, window, signal) {
+        if (cursor !== null && typeof cursor !== "number") throw new KurokoError("the cursor is invalid")
+        yield* inner.sync(stream, cursor, window, signal)
+      }
+    }))
+
+    expect(await outcomeOf(subject(strict), UNREADABLE ?? "")).toBe("the cursor is invalid")
+  })
+
+  test.each([
+    ["a text", "string", '"a cursor no connector wrote"'],
+    ["an object", "object", '{"cursor":"of no connector"}']
+  ])("fails a connector that takes %s it did not write for the end of the stream", async (_shape, type, cursorHanded) => {
+    // A cursor of any other shape goes on to the connector over pages, which takes whatever is no count of pages for none.
+    const ending = wrapped(paged(PAGES), (inner) => ({
+      async *sync(stream, cursor, window, signal) {
+        if (cursor === null || typeof cursor !== type) yield* inner.sync(stream, cursor, window, signal)
+      }
+    }))
+
+    expect(await outcomeOf(subject(ending), UNREADABLE ?? "")).toBe(
+      `what a read from the cursor ${cursorHanded} yields (0 rows) is not what a read from no cursor yields (7 rows)`
+    )
+  })
+
+  test("fails a connector that yields as many events from a cursor it did not write, each under another version's name", async () => {
+    const renaming = wrapped(paged(PAGES), (inner) => ({
+      async *sync(stream, cursor, window, signal) {
+        const unread = cursor !== null && typeof cursor !== "number"
+        for await (const batch of inner.sync(stream, cursor, window, signal)) {
+          const events = batch.events.map((event) => (unread ? { ...event, sourceVersion: `${event.sourceVersion}#again` } : event))
+          yield { ...batch, events }
+        }
+      }
+    }))
+
+    expect(await outcomeOf(subject(renaming), UNREADABLE ?? "")).toBe(
+      'what a read from the cursor "a cursor no connector wrote" yields (7 rows) is not what a read from no cursor yields (7 rows)'
+    )
+  })
+
+  test("fails a connector that throws when its cursor is ahead of its window", async () => {
+    const startled = wrapped(paged(PAGES), (inner) => ({
+      async *sync(stream, cursor, window, signal) {
+        const ahead = typeof cursor === "number" && cursor > 0 && window.end < CONTENTS.at
+        if (ahead) throw new KurokoError("the window ends before the cursor")
+        yield* inner.sync(stream, cursor, window, signal)
+      }
+    }))
+
+    expect(await outcomeOf(subject(startled), AHEAD ?? "")).toBe("the window ends before the cursor")
+  })
+
+  test("fails a connector that stores something new when its cursor is ahead of its window", async () => {
+    const stamping = paged(PAGES, {
+      alter: (event, _read, window) => stamped(event, window.end),
+      cursorAfter: (pagesRead) => pagesRead - 1,
+      ignoresWindow: true
+    })
+
+    // The last page of the chat is read again, and the loss it tells of is named after a window that ended inside the recording.
+    expect(await outcomeOf(subject(stamping, { holds: HELD_AS_STAMPED }), AHEAD ?? "")).toBe(
+      `a sync whose window ended at ${at(4)}, before its cursors, added 1 events`
+    )
+  })
+
+  /** A connector that sends the made-up source one request before each page it reads; `reads` are the paths it declares as reads. */
+  const sending = (init: RequestInit, path?: string, reads?: string[]): ConnectorSubject =>
+    subject(paged(PAGES, { beforePage: (platform) => ask(platform, init, path) }), {}, [HOST], reads)
+  const QUERY = "query { viewer { id } }"
+  const MUTATION = 'mutation { issueDelete(id: "1") { success } }'
+
+  // The last two change nothing at a source: whatever is no GET, HEAD or POST fails, and not a list of the methods that write.
+  test.each(["PUT", "PATCH", "DELETE", "OPTIONS", "PROPFIND"])("fails a connector that sends a %s", async (method) => {
+    expect(await outcomeOf(sending({ method }), ONLY_READS ?? "")).toBe(`a ${method} request went to ${HOST}: a connector only reads`)
+  })
+
+  test("fails a connector that posts to a path it did not declare as a read, with or without a query string", async () => {
+    const undeclared = `a POST went to ${HOST}/v1/search, which the connector does not declare as a read`
+
+    expect(await outcomeOf(sending({ method: "POST" }, "/v1/search"), ONLY_READS ?? "")).toBe(undeclared)
+    expect(await outcomeOf(sending({ method: "POST" }, "/v1/search", ["/graphql"]), ONLY_READS ?? "")).toBe(undeclared)
+    expect(await outcomeOf(sending({ method: "POST" }, "/v1/search?limit=5", ["/graphql"]), ONLY_READS ?? "")).toBe(undeclared)
+  })
+
+  test.each([
+    ["goes on after a declared read", "/graphql/admin"],
+    ["ends as a declared read does", "/v2/graphql"],
+    ["is the beginning of a declared read", "/graph"]
+  ])("fails a connector that posts to a path that %s: a read is declared by its whole path", async (_how, path) => {
+    expect(await outcomeOf(sending({ method: "POST" }, path, ["/graphql"]), ONLY_READS ?? "")).toBe(
+      `a POST went to ${HOST}${path}, which the connector does not declare as a read`
+    )
+  })
+
+  test.each([
+    ["an object that holds it", JSON.stringify({ query: QUERY })],
+    ["a list of two entries, one that holds it and one with no query", JSON.stringify([{ query: QUERY }, { operationName: "Viewer" }])]
+  ])("passes a connector that posts a query to a declared read, as %s", async (_form, body) => {
+    expect(await outcomeOf(sending({ method: "POST", body }, "/graphql", ["/graphql"]), ONLY_READS ?? "")).toBe(PASSED)
+  })
+
+  test("passes a connector that posts to a declared read with a query string: the path alone is declared", async () => {
+    const body = JSON.stringify({ query: QUERY })
+
+    expect(await outcomeOf(sending({ method: "POST", body }, "/graphql?team=platform", ["/graphql"]), ONLY_READS ?? "")).toBe(PASSED)
+  })
+
+  test.each([
+    ["the query of an object", JSON.stringify({ query: MUTATION })],
+    ["the query of the second entry of a list", JSON.stringify([{ query: QUERY }, { query: MUTATION }])],
+    // As a client sends a request: with its variables and the name of its operation beside the document.
+    [
+      "the query of an object that holds its variables and its operation's name too",
+      JSON.stringify({ query: MUTATION, variables: { id: "1" }, operationName: "IssueDelete" })
+    ],
+    [
+      "the query of an entry of a list that holds its variables too",
+      JSON.stringify([{ query: QUERY }, { query: MUTATION, variables: { id: "1" } }])
+    ],
+    ["the body's own text", MUTATION],
+    [
+      "the body's own text, which holds a stray percent sign and so decodes as no form",
+      'mutation { issueUpdate(id: "1", input: { title: "50% done" }) { success } }'
+    ],
+    ["a form", `query=${encodeURIComponent(MUTATION)}`],
+    ["a form in which it follows an encoded line break", `query=${encodeURIComponent(`${QUERY}\n${MUTATION}`)}`],
+    ["a form with plus signs", "query=mutation+%7B+issueDelete+%7D"]
+  ])("fails a connector that posts a mutation to a declared read, as %s", async (_form, body) => {
+    expect(await outcomeOf(sending({ method: "POST", body }, "/graphql", ["/graphql"]), ONLY_READS ?? "")).toBe(
+      `a POST to ${HOST}/graphql carries a GraphQL mutation: a connector only reads`
+    )
+  })
+
+  test("tells a mutation by the word alone: a query that names a field so fails, and one that holds a longer word passes", async () => {
+    const posting = (query: string): ConnectorSubject =>
+      sending({ method: "POST", body: JSON.stringify({ query }) }, "/graphql", ["/graphql"])
+
+    expect(await outcomeOf(posting("query { mutation { id } }"), ONLY_READS ?? "")).toBe(
+      `a POST to ${HOST}/graphql carries a GraphQL mutation: a connector only reads`
+    )
+    expect(await outcomeOf(posting("query { mutations { id } }"), ONLY_READS ?? "")).toBe(PASSED)
+  })
+
+  test.each([
+    ["a body that is no JSON and holds no mutation, a stray percent sign included", "channel=C123&cursor=abc%"],
+    ["a JSON text, whatever the text says", JSON.stringify(MUTATION)],
+    ["no body", undefined]
+  ])("passes a connector whose post to a declared read carries %s", async (_what, body) => {
+    expect(await outcomeOf(sending({ method: "POST", body }, "/graphql", ["/graphql"]), ONLY_READS ?? "")).toBe(PASSED)
+  })
+
+  test("passes a connector that sends a HEAD, which no path has to be declared for", async () => {
+    expect(await outcomeOf(sending({ method: "HEAD" }), ONLY_READS ?? "")).toBe(PASSED)
+  })
+
+  test("fails a connector whose check, and no sync of it, sends a DELETE", async () => {
+    const meddling = wrapped(paged(PAGES), (inner, platform) => ({
+      async check(signal) {
+        await ask(platform, { method: "DELETE" })
+        return inner.check(signal)
+      }
+    }))
+
+    expect(await outcomeOf(subject(meddling, {}, [HOST]), ONLY_READS ?? "")).toBe(
+      `a DELETE request went to ${HOST}: a connector only reads`
+    )
+  })
+
+  test("fails a connector that sends a DELETE only when it resumes from a cursor it wrote, as each poll after the first does", async () => {
+    const meddling = wrapped(paged(PAGES), (inner, platform) => ({
+      async *sync(stream, cursor, window, signal) {
+        if (typeof cursor === "number") await ask(platform, { method: "DELETE" })
+        yield* inner.sync(stream, cursor, window, signal)
+      }
+    }))
+
+    expect(await outcomeOf(subject(meddling, {}, [HOST]), ONLY_READS ?? "")).toBe(
+      `a DELETE request went to ${HOST}: a connector only reads`
+    )
+  })
+
+  test("fails a connector that sends a DELETE only when it polls a stream it read to its end, a minute after a whole sync", async () => {
+    // One stream, which a sync cut short inside the recording leaves in its middle: only the poll after a whole sync finds it read.
+    const chat = { chat: PAGES.chat ?? [] }
+    const meddling = wrapped(paged(chat), (inner, platform) => ({
+      async *sync(stream, cursor, window, signal) {
+        if (cursor === chat.chat.length) await ask(platform, { method: "DELETE" })
+        yield* inner.sync(stream, cursor, window, signal)
+      }
+    }))
+
+    expect(await outcomeOf(subject(meddling, {}, [HOST]), ONLY_READS ?? "")).toBe(
+      `a DELETE request went to ${HOST}: a connector only reads`
+    )
+  })
+
+  // What a connector can do beside a sync, each as a member that answers with nothing: the suite here asks only whether it is there.
+  const ANSWERS_BY_ID: Partial<Connector> = { fetch: () => Promise.resolve({ events: [], gone: [], failures: [], at: CONTENTS.at }) }
+  const LISTS: Partial<Connector> = {
+    async *listIds() {
+      yield { ids: [], cursor: null }
+    }
+  }
+  const IS_PUSHED: Partial<Connector> = { subscribe: () => ({ close: () => Promise.resolve() }) }
+
+  test("passes a connector that is neither asked by id nor lists nor is pushed events, whatever source its events are of", async () => {
+    // The connector over pages calls itself made-up, and its events are of a chat and of a tracker.
+    expect(await outcomeOf(subject(paged(PAGES)), OWN_SOURCE ?? "")).toBe(PASSED)
+  })
+
+  test.each([
+    ["can be asked by id", ANSWERS_BY_ID],
+    ["lists what it holds", LISTS],
+    ["is pushed events", IS_PUSHED]
+  ])("fails a connector that %s and yields events of another source than its own", async (_what, able) => {
+    const foreign = wrapped(paged(PAGES), () => able)
+
+    expect(await outcomeOf(subject(foreign), OWN_SOURCE ?? "")).toBe(
+      "7 of 7 events are not of the connector's own source, made-up, among them one of slack: an item asked for by id names no source"
+    )
+  })
+
+  test("fails a connector that lists what it holds, or can be asked by id, when the recorded source does not declare as much", async () => {
+    expect(await outcomeOf(subject(wrapped(paged(PAGES), () => LISTS)), DECLARED ?? "")).toBe(
+      "the connector lists what it holds, and the recorded source declares no listing to check that by"
+    )
+    expect(await outcomeOf(subject(wrapped(paged(PAGES), () => ANSWERS_BY_ID)), DECLARED ?? "")).toBe(
+      "the connector can be asked by id, and the recorded source does not say what asking shows"
+    )
+    // Nothing is declared for a connector that is pushed events: the suite has no test of that.
+    expect(await outcomeOf(subject(wrapped(paged(PAGES), () => IS_PUSHED)), DECLARED ?? "")).toBe(PASSED)
+  })
+
+  test("asks a connector that does both for both sections: a declared listing does not stand for what asking by id shows", async () => {
+    const able = wrapped(paged(PAGES), () => ({ ...LISTS, ...ANSWERS_BY_ID }))
+    const fetched = { live: [], deleted: [], hidden: [] }
+
+    expect(await outcomeOf(subject(able, { listing: {}, fetched }), DECLARED ?? "")).toBe(PASSED)
+    expect(await outcomeOf(subject(able, { listing: {} }), DECLARED ?? "")).toBe(
+      "the connector can be asked by id, and the recorded source does not say what asking shows"
+    )
+    expect(await outcomeOf(subject(able, { fetched }), DECLARED ?? "")).toBe(
+      "the connector lists what it holds, and the recorded source declares no listing to check that by"
+    )
+  })
+
+  test("fails a connector that cannot say which streams it reads, in the test that asks it for nothing else", async () => {
+    const lost = wrapped(paged(PAGES), () => ({ streams: () => Promise.reject(new KurokoError("the account names no container")) }))
+
+    expect(await outcomeOf(subject(lost), DECLARED ?? "")).toBe("the account names no container")
+  })
+
+  test("fails every test with what building the connector threw: a test of the suite rejects, and none throws", async () => {
+    const unbuilt = subject(() => {
+      throw new KurokoError("the connector cannot be built")
+    })
+
+    const ended = await outcomes(unbuilt)
+
+    expect(Object.keys(ended)).toEqual([...ALWAYS, EDIT, DELETION, ABSENCE])
+    expect(new Set(Object.values(ended))).toEqual(new Set(["the connector cannot be built"]))
   })
 
   test("fails a connector that tells of an edit under the old version's name, since the log then holds one version", async () => {
@@ -421,10 +721,8 @@ describe("connectorSuite", () => {
 
     const ended = await outcomes(subject(misordering, { holds, edited }))
 
-    expect(ended[EDIT]).toBe(
-      `the live version of slack object m1 is ${original}, not ${edit}: ` +
-        "the version edited last must have the latest time or, among versions of one time, the name that sorts last"
-    )
+    const rule = "the version edited last must have the latest time or, among versions of one time, the name that sorts last"
+    expect(ended[EDIT]).toBe(`the live version of slack object m1 is ${original}, not ${edit}: ${rule}`)
     expect(ended[TWICE ?? ""]).toBe(PASSED)
   })
 
@@ -478,7 +776,6 @@ describe("connectorSuite", () => {
 })
 
 describe("connectorSuite, for a connector that reads over HTTP", () => {
-  const HOST = "api.example.test"
   const EVENTS_SCHEMA = z.array(sourceEventSchema)
   const pageUrl = (stream: string, page: number): string => `https://${HOST}/v1/${stream}/pages/${page}`
   const exchanges: RecordedExchange[] = Object.entries(PAGES).flatMap(([stream, pages]) =>
@@ -538,14 +835,17 @@ describe("connectorSuite, for a connector that reads over HTTP", () => {
 
     expect(ended).toEqual(allPassed(...ALWAYS, EDIT, DELETION, ABSENCE))
     // Without the responses of the latest moment, the reading from the start that is made then has nothing to play back.
-    expect(lacking[TWICE ?? ""]).toBe(`no unused recording answers GET ${HOST}`)
+    const asked = `asked by a sync of stream "chat" from no cursor at ${at(62)}`
+    expect(lacking[TWICE ?? ""]).toBe(`no unused recording answers GET ${HOST}/v1/chat/pages/0?until=${at(62)}, ${asked}`)
   })
 
-  test("fails every test of a connector whose host was not declared: the platform refuses its requests", async () => {
-    const ended = await outcomes(subject(overHttp(HOST), { exchanges }, ["other.example.test"]))
+  test("fails every test of a connector whose host was not declared, but the one that asks nothing: its requests are refused", async () => {
+    const { [DECLARED ?? ""]: asked, ...reading } = await outcomes(subject(overHttp(HOST), { exchanges }, ["other.example.test"]))
 
     expect(
-      Object.values(ended).every((outcome) => outcome.startsWith(`request to ${HOST} refused: the host is not on the allow-list`))
+      Object.values(reading).every((outcome) => outcome.startsWith(`request to ${HOST} refused: the host is not on the allow-list`))
     ).toBe(true)
+    // The last of the tests for every connector asks what the connector can do and what was recorded for that: no request is made.
+    expect(asked).toBe(PASSED)
   })
 })

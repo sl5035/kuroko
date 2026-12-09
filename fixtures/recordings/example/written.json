@@ -1,0 +1,697 @@
+{
+  "source": "example",
+  "origin": {
+    "how": "written",
+    "from": [
+      "the example connector's own schemas: the source is made up, and no page describes it"
+    ],
+    "read": "2026-12-06"
+  },
+  "config": {
+    "containers": [
+      "chat",
+      "tracker"
+    ],
+    "since": null,
+    "options": {}
+  },
+  "at": "2026-10-10T10:00:00.000Z",
+  "during": "2026-10-10T09:04:00.000Z",
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.example.test/v1/streams/chat/pages/0"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "items": [
+            {
+              "id": "m1",
+              "kind": "message",
+              "version": "2026-10-10T09:00:00.000Z",
+              "changedAt": "2026-10-10T09:00:00.000Z",
+              "state": "live",
+              "payload": {
+                "url": "https://example.test/launch/m1",
+                "createdAt": "2026-10-10T09:00:00.000Z",
+                "authorName": "Maya Okafor",
+                "containerId": "C-launch",
+                "containerName": "launch",
+                "parentId": null,
+                "text": "The rollout starts on Monday."
+              }
+            },
+            {
+              "id": "m2",
+              "kind": "message",
+              "version": "2026-10-10T09:01:00.000Z",
+              "changedAt": "2026-10-10T09:01:00.000Z",
+              "state": "live",
+              "payload": {
+                "url": "https://example.test/launch/m2",
+                "createdAt": "2026-10-10T09:00:00.000Z",
+                "authorName": "Maya Okafor",
+                "containerId": "C-launch",
+                "containerName": "launch",
+                "parentId": null,
+                "text": "Who owns the checklist?"
+              }
+            }
+          ],
+          "more": true,
+          "total": 7
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.example.test/v1/streams/chat/pages/1"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "items": [
+            {
+              "id": "m3",
+              "kind": "message",
+              "version": "2026-10-10T09:02:00.000Z",
+              "changedAt": "2026-10-10T09:02:00.000Z",
+              "state": "live",
+              "payload": {
+                "url": "https://example.test/launch/m3",
+                "createdAt": "2026-10-10T09:00:00.000Z",
+                "authorName": "Maya Okafor",
+                "containerId": "C-launch",
+                "containerName": "launch",
+                "parentId": null,
+                "text": "The checklist is in the tracker."
+              }
+            },
+            {
+              "id": "m1",
+              "kind": "message",
+              "version": "2026-10-10T09:05:00.000Z",
+              "changedAt": "2026-10-10T09:05:00.000Z",
+              "state": "live",
+              "payload": {
+                "url": "https://example.test/launch/m1",
+                "createdAt": "2026-10-10T09:00:00.000Z",
+                "authorName": "Maya Okafor",
+                "containerId": "C-launch",
+                "containerName": "launch",
+                "parentId": null,
+                "text": "The rollout starts on Tuesday, says okapi-harbor."
+              }
+            }
+          ],
+          "more": true
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.example.test/v1/streams/chat/pages/2"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "items": [
+            {
+              "id": "m2",
+              "kind": "message",
+              "version": "2026-10-10T09:06:00.000Z",
+              "changedAt": "2026-10-10T09:06:00.000Z",
+              "state": "deleted",
+              "payload": null
+            }
+          ],
+          "more": true
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.example.test/v1/streams/chat/pages/3"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "items": [
+            {
+              "id": "m3",
+              "kind": "message",
+              "version": "2026-10-10T09:07:00.000Z",
+              "changedAt": "2026-10-10T09:07:00.000Z",
+              "state": "hidden",
+              "payload": null
+            },
+            {
+              "id": "m4",
+              "kind": "message",
+              "version": "2026-10-10T09:10:00.000Z",
+              "changedAt": "2026-10-10T09:10:00.000Z",
+              "state": "live",
+              "payload": {
+                "url": "https://example.test/launch/m4",
+                "createdAt": "2026-10-10T09:00:00.000Z",
+                "authorName": "Maya Okafor",
+                "containerId": "C-launch",
+                "containerName": "launch",
+                "parentId": null,
+                "text": "Okapi-harbor went out with the rollout."
+              }
+            }
+          ],
+          "more": false
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.example.test/v1/streams/tracker/pages/0"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "items": [
+            {
+              "id": "issue-1",
+              "kind": "issue",
+              "version": "2026-10-10T09:03:00.000Z",
+              "changedAt": "2026-10-10T09:03:00.000Z",
+              "state": "live",
+              "payload": {
+                "url": "https://example.test/issue/issue-1",
+                "createdAt": "2026-10-10T09:03:00.000Z",
+                "authorName": "Theo Brandt",
+                "key": "ISSUE-1",
+                "title": "Rotate the signing keys",
+                "text": "The keys expire at the end of the quarter.",
+                "containerId": "team-platform",
+                "fields": {
+                  "status": "In Progress"
+                },
+                "changes": []
+              }
+            }
+          ],
+          "more": true,
+          "total": 3
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.example.test/v1/streams/tracker/pages/1"
+      },
+      "response": {
+        "status": 200,
+        "json": {
+          "items": [
+            {
+              "id": "issue-2",
+              "kind": "issue",
+              "version": "2026-10-10T09:08:00.000Z",
+              "changedAt": "2026-10-10T09:08:00.000Z",
+              "state": "live",
+              "payload": {
+                "url": "https://example.test/issue/issue-2",
+                "createdAt": "2026-10-10T09:08:00.000Z",
+                "authorName": "Theo Brandt",
+                "key": "ISSUE-2",
+                "title": "Draft the rollback note",
+                "text": "The keys expire at the end of the quarter.",
+                "containerId": "team-platform",
+                "fields": {
+                  "status": "In Progress"
+                },
+                "changes": []
+              }
+            },
+            {
+              "id": "issue-3",
+              "kind": "issue",
+              "version": "2026-10-10T09:09:00.000Z",
+              "changedAt": "2026-10-10T09:09:00.000Z",
+              "state": "live",
+              "payload": {
+                "url": "https://example.test/issue/issue-3",
+                "createdAt": "2026-10-10T09:09:00.000Z",
+                "authorName": "Theo Brandt",
+                "key": "ISSUE-3",
+                "title": "Archive the okapi-harbor dashboards",
+                "text": "The keys expire at the end of the quarter.",
+                "containerId": "team-platform",
+                "fields": {
+                  "status": "In Progress"
+                },
+                "changes": []
+              }
+            }
+          ],
+          "more": false
+        }
+      }
+    }
+  ],
+  "holds": [
+    {
+      "source": "example",
+      "objectId": "m1",
+      "sourceVersion": "2026-10-10T09:00:00.000Z"
+    },
+    {
+      "source": "example",
+      "objectId": "m2",
+      "sourceVersion": "2026-10-10T09:01:00.000Z"
+    },
+    {
+      "source": "example",
+      "objectId": "m3",
+      "sourceVersion": "2026-10-10T09:02:00.000Z"
+    },
+    {
+      "source": "example",
+      "objectId": "m1",
+      "sourceVersion": "2026-10-10T09:05:00.000Z"
+    },
+    {
+      "source": "example",
+      "objectId": "m2",
+      "sourceVersion": "2026-10-10T09:06:00.000Z"
+    },
+    {
+      "source": "example",
+      "objectId": "m3",
+      "sourceVersion": "2026-10-10T09:07:00.000Z"
+    },
+    {
+      "source": "example",
+      "objectId": "m4",
+      "sourceVersion": "2026-10-10T09:10:00.000Z"
+    },
+    {
+      "source": "example",
+      "objectId": "issue-1",
+      "sourceVersion": "2026-10-10T09:03:00.000Z"
+    },
+    {
+      "source": "example",
+      "objectId": "issue-2",
+      "sourceVersion": "2026-10-10T09:08:00.000Z"
+    },
+    {
+      "source": "example",
+      "objectId": "issue-3",
+      "sourceVersion": "2026-10-10T09:09:00.000Z"
+    }
+  ],
+  "edited": [
+    {
+      "source": "example",
+      "objectId": "m1",
+      "sourceVersion": "2026-10-10T09:05:00.000Z"
+    }
+  ],
+  "deleted": [
+    {
+      "source": "example",
+      "objectId": "m2"
+    }
+  ],
+  "missing": [
+    {
+      "source": "example",
+      "objectId": "m3"
+    }
+  ],
+  "credential": {
+    "exchanges": [
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.test/v1/me"
+        },
+        "response": {
+          "status": 200,
+          "json": {
+            "id": "u1",
+            "name": "Maya Okafor",
+            "containers": [
+              {
+                "id": "chat",
+                "name": "launch",
+                "private": false
+              },
+              {
+                "id": "tracker",
+                "name": "The okapi-harbor platform",
+                "private": true
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "identity": {
+      "ref": "example:user:u1",
+      "name": "Maya Okafor"
+    },
+    "containers": [
+      "chat",
+      "tracker"
+    ]
+  },
+  "refused": {
+    "exchanges": [
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.test/v1/me"
+        },
+        "response": {
+          "status": 401,
+          "json": {
+            "message": "The token was revoked, says quince-lantern."
+          }
+        }
+      }
+    ]
+  },
+  "underPermitted": {
+    "exchanges": [
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.test/v1/me"
+        },
+        "response": {
+          "status": 403,
+          "json": {
+            "message": "A permission is missing, says quince-lantern.",
+            "missing": [
+              "items:read"
+            ]
+          }
+        }
+      }
+    ],
+    "missing": [
+      "items:read"
+    ]
+  },
+  "rateLimited": {
+    "exchanges": [
+      {
+        "note": "The limit meets the third page of chat, after two batches of it are stored.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.test/v1/streams/chat/pages/2"
+        },
+        "response": {
+          "status": 429,
+          "headers": {
+            "retry-after": "60"
+          },
+          "json": {
+            "message": "Too many requests, says quince-lantern."
+          }
+        }
+      }
+    ],
+    "retryAt": "2026-10-10T10:01:00.000Z"
+  },
+  "wrongItem": {
+    "exchanges": [
+      {
+        "note": "The edit of m1 with a time that is none: the last the feed brings of m1.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.test/v1/streams/chat/pages/1"
+        },
+        "response": {
+          "status": 200,
+          "json": {
+            "items": [
+              {
+                "id": "m3",
+                "kind": "message",
+                "version": "2026-10-10T09:02:00.000Z",
+                "changedAt": "2026-10-10T09:02:00.000Z",
+                "state": "live",
+                "payload": {
+                  "url": "https://example.test/launch/m3",
+                  "createdAt": "2026-10-10T09:00:00.000Z",
+                  "authorName": "Maya Okafor",
+                  "containerId": "C-launch",
+                  "containerName": "launch",
+                  "parentId": null,
+                  "text": "The checklist is in the tracker."
+                }
+              },
+              {
+                "id": "m1",
+                "kind": "message",
+                "version": "2026-10-10T09:05:00.000Z",
+                "changedAt": "quince-lantern o'clock",
+                "state": "live",
+                "payload": {
+                  "url": "https://example.test/launch/m1",
+                  "createdAt": "2026-10-10T09:00:00.000Z",
+                  "authorName": "Maya Okafor",
+                  "containerId": "C-launch",
+                  "containerName": "launch",
+                  "parentId": null,
+                  "text": "The rollout starts on Tuesday."
+                }
+              }
+            ],
+            "more": true
+          }
+        }
+      }
+    ],
+    "failures": [
+      {
+        "source": "example",
+        "kind": "message",
+        "objectId": "m1"
+      }
+    ],
+    "unstored": [
+      {
+        "source": "example",
+        "objectId": "m1",
+        "sourceVersion": "2026-10-10T09:05:00.000Z"
+      }
+    ]
+  },
+  "wrongPage": {
+    "exchanges": [
+      {
+        "note": "The third page of chat with a text where its list of items belongs.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.test/v1/streams/chat/pages/2"
+        },
+        "response": {
+          "status": 200,
+          "json": {
+            "items": "quince-lantern",
+            "more": true
+          }
+        }
+      }
+    ],
+    "unstored": [
+      {
+        "source": "example",
+        "objectId": "m2",
+        "sourceVersion": "2026-10-10T09:06:00.000Z"
+      }
+    ]
+  },
+  "planted": [
+    "okapi-harbor",
+    "quince-lantern"
+  ],
+  "listing": {
+    "exchanges": [
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.test/v1/streams/chat/ids/0"
+        },
+        "response": {
+          "status": 200,
+          "json": {
+            "ids": [
+              {
+                "id": "m1",
+                "kind": "message"
+              }
+            ],
+            "more": true
+          }
+        }
+      },
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.test/v1/streams/chat/ids/1"
+        },
+        "response": {
+          "status": 200,
+          "json": {
+            "ids": [
+              {
+                "id": "m4",
+                "kind": "message"
+              }
+            ],
+            "more": false
+          }
+        }
+      },
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.test/v1/streams/tracker/ids/0"
+        },
+        "response": {
+          "status": 200,
+          "json": {
+            "ids": [
+              {
+                "id": "issue-1",
+                "kind": "issue"
+              }
+            ],
+            "more": false
+          }
+        }
+      }
+    ]
+  },
+  "fetched": {
+    "exchanges": [
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.test/v1/items/m1"
+        },
+        "response": {
+          "status": 200,
+          "headers": {
+            "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+          },
+          "json": {
+            "id": "m1",
+            "kind": "message",
+            "version": "2026-10-10T09:05:00.000Z",
+            "changedAt": "2026-10-10T09:05:00.000Z",
+            "state": "live",
+            "payload": {
+              "url": "https://example.test/launch/m1",
+              "createdAt": "2026-10-10T09:00:00.000Z",
+              "authorName": "Maya Okafor",
+              "containerId": "C-launch",
+              "containerName": "launch",
+              "parentId": null,
+              "text": "The rollout starts on Tuesday, says okapi-harbor."
+            }
+          }
+        }
+      },
+      {
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.test/v1/items/issue-1"
+        },
+        "response": {
+          "status": 200,
+          "headers": {
+            "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+          },
+          "json": {
+            "id": "issue-1",
+            "kind": "issue",
+            "version": "2026-10-10T09:03:00.000Z",
+            "changedAt": "2026-10-10T09:03:00.000Z",
+            "state": "live",
+            "payload": {
+              "url": "https://example.test/issue/issue-1",
+              "createdAt": "2026-10-10T09:03:00.000Z",
+              "authorName": "Theo Brandt",
+              "key": "ISSUE-1",
+              "title": "Rotate the signing keys",
+              "text": "The keys expire at the end of the quarter.",
+              "containerId": "team-platform",
+              "fields": {
+                "status": "In Progress"
+              },
+              "changes": []
+            }
+          }
+        }
+      },
+      {
+        "note": "Deleted after the feed last showed it: only asking by id tells.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.test/v1/items/issue-2"
+        },
+        "response": {
+          "status": 410,
+          "headers": {
+            "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+          }
+        }
+      },
+      {
+        "note": "Out of sight after the feed last showed it.",
+        "request": {
+          "method": "GET",
+          "url": "https://api.example.test/v1/items/issue-3"
+        },
+        "response": {
+          "status": 404,
+          "headers": {
+            "date": "Sat, 10 Oct 2026 10:00:00 GMT"
+          }
+        }
+      }
+    ],
+    "live": [
+      {
+        "source": "example",
+        "objectId": "m1",
+        "sourceVersion": "2026-10-10T09:05:00.000Z"
+      },
+      {
+        "source": "example",
+        "objectId": "issue-1",
+        "sourceVersion": "2026-10-10T09:03:00.000Z"
+      }
+    ],
+    "deleted": [
+      {
+        "source": "example",
+        "objectId": "issue-2"
+      }
+    ],
+    "hidden": [
+      {
+        "source": "example",
+        "objectId": "issue-3"
+      }
+    ]
+  }
+}
