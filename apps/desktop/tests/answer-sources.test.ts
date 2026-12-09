@@ -68,6 +68,37 @@ describe("a source a window asks to have opened", () => {
     expect(openExternal).not.toHaveBeenCalled()
   })
 
+  // A source that is deleted takes the answer's lines with it at the core: the address kept of it would lead to what is gone.
+  it("is refused once its answer is read back with no line, as for an answer the app never asked for, and nothing is opened", async () => {
+    const { answers, open, openExternal, warn } = opening([
+      { n: 1, url: TICKET },
+      { n: 2, url: "http://wiki.example/billing" }
+    ])
+    answers.readBack({ answerId: "a1", state: "cited", lines: [] })
+
+    expect(await open({ answerId: "a1", n: 1 })).toBe(false)
+    expect(await open({ answerId: "a1", n: 2 })).toBe(false)
+
+    expect(openExternal).not.toHaveBeenCalled()
+    expect(warn.mock.calls).toEqual([
+      ["answers", "source not opened", { reason: "not_cited" }],
+      ["answers", "source not opened", { reason: "not_cited" }]
+    ])
+  })
+
+  it("is opened while a line of its answer cites it as the answer is read back, and refused once none does any more", async () => {
+    const { answers, open, opened } = opening([
+      { n: 1, url: TICKET },
+      { n: 2, url: "http://wiki.example/billing" }
+    ])
+    answers.readBack({ answerId: "a1", state: "cited", lines: [{ citations: [2] }] })
+
+    expect(await open({ answerId: "a1", n: 2 })).toBe(true)
+    expect(await open({ answerId: "a1", n: 1 })).toBe(false)
+
+    expect(opened).toEqual(["http://wiki.example/billing"])
+  })
+
   // A source's address is the source's own text: only one that leads to the web is handed to the system.
   it.each([
     "file:///etc/passwd",

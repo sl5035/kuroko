@@ -34,7 +34,14 @@ type Said = EventParams<"session.state">
 
 const DONE: MeetingReply = { ok: true }
 /** No answer is asked for in these tests, so the relay has nothing to note of one. */
-const NO_ANSWERS = { asked: (): void => {}, cited: (): void => {}, askedAmong: (): string[] => [], forget: (): void => {} }
+const NO_ANSWERS = {
+  asked: (): void => {},
+  cited: (): void => {},
+  changed: (): void => {},
+  readBack: (): void => {},
+  askedAmong: (): string[] => [],
+  forget: (): void => {}
+}
 const FRAME_SAMPLES = 320
 
 function refusedWith(code: string, messageKey?: string): MeetingReply {
