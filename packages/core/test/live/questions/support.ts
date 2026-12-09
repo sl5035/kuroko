@@ -66,6 +66,8 @@ export interface WatchBench {
   paused: BudgetStanding["paused"]
   /** Every role the watch asked the cap about, in order. */
   standingAsked: ModelRole[]
+  /** Thrown by every read of the cap while it is set. */
+  standingFails: Error | null
   /** What the watch looks names up with: the bench's own over `known` until a test sets another. */
   lookUp: NameLookup
   /** Every candidate the listener was handed, in order. */
@@ -100,6 +102,7 @@ export function openWatchBench(): WatchBench {
     looked: [],
     paused: null,
     standingAsked: [],
+    standingFails: null,
     lookUp: (name) => {
       seams.looked.push(name)
       return seams.known.get(name) ?? []
@@ -143,6 +146,7 @@ export function openWatchBench(): WatchBench {
     budget: {
       standing(role) {
         seams.standingAsked.push(role)
+        if (seams.standingFails !== null) throw seams.standingFails
         return { ...OPEN_STANDING.standing(role), paused: seams.paused }
       }
     }

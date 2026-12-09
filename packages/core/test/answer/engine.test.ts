@@ -4219,8 +4219,14 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
   async function followingUp({
     takesTools = true,
     held = {},
+    standingFails,
     ...options
-  }: EngineOptions & { takesTools?: boolean; held?: Partial<Record<ModelRole, BudgetStanding["paused"]>> } = {}) {
+  }: EngineOptions & {
+    takesTools?: boolean
+    held?: Partial<Record<ModelRole, BudgetStanding["paused"]>>
+    /** Thrown by every read of the cap when set. */
+    standingFails?: Error
+  } = {}) {
     const bench = await seededBench()
     const { embedQueries, requests } = embedderOf()
     const asked: { takesTools: number; standing: ModelRole[] } = { takesTools: 0, standing: [] }
@@ -4233,6 +4239,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
       budget: {
         standing(role) {
           asked.standing.push(role)
+          if (standingFails !== undefined) throw standingFails
           return { ...OPEN_STANDING.standing(role), paused: held[role] ?? null }
         }
       }
@@ -4415,6 +4422,24 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
       expect(logged(logger)).toMatchObject({ reason: "needs_deep_search", ...NO_FOLLOW_UP })
     }
   )
+
+  test("fails a typed question's answer through the engine's own boundary when the cap cannot be read as a deeper search falls due, and starts none", async () => {
+    const { bench, engine, runner, told, asked, logger } = await followingUp({ standingFails: new Error("the disk is full") })
+    runner.reply(...NEEDS_DEEP)
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "failed", reason: "internal" })
+    expect(stagesTold(told, id)).toEqual(["retrieving", "generating"])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "failed", reason: "internal", trail: null })
+    expect(followUpOf(bench, id)).toEqual({ followUpAt: null, followUpVersion: null })
+    expect(runner.calls.map((call) => call.role)).toEqual(["answer.fast"])
+    expect(asked.standing).toEqual(["answer.deep"])
+    expect(logger.records.filter(({ event }) => event === "failed")).toMatchObject([
+      { level: "warn", fields: { answerId: id, reason: "internal", error: "Error" } }
+    ])
+  })
 
   test("follows up one answer at a time: one due while another follows up ends as its fast path left it, as does one due once that one has ended and the other still searches, and one due after the follow-up has ended follows up", async () => {
     const { bench, engine, runner, told } = await followingUp()

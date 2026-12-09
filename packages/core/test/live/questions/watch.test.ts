@@ -337,6 +337,23 @@ describe("the watch for questions, and the classifier", () => {
     expect(records(bench).at(-1)).toMatchObject({ turnEndMs: 59_999, outcome: "rationed" })
   })
 
+  test("throws a read of the cap that fails out of the turn's end, asking the classifier nothing, keeping no record and looking up no name", async () => {
+    const bench = openWatchBench()
+    bench.models.openai.replyAlways([verdict("ask", "owner")])
+    bench.known.set("heron", [HERON])
+    bench.standingFails = new Error("the disk is full")
+
+    expect(() => turnOf(bench, SIGN_OFF)).toThrow(bench.standingFails)
+    await bench.clock.turn()
+
+    expect(bench.standingAsked).toEqual(["classify"])
+    expect(bench.models.openai.requests).toEqual([])
+    expect(records(bench)).toEqual([])
+    expect(bench.looked).toEqual([])
+    expect(bench.candidates).toEqual([])
+    expect(bench.clock.pendingTimers).toBe(0)
+  })
+
   test("keeps the calls of the last minute through a stop and into another meeting", async () => {
     const bench = openWatchBench()
     bench.models.openai.replyAlways([verdict("no", "other")])
