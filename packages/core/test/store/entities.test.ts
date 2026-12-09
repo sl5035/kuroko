@@ -40,22 +40,29 @@ describe("an entity", () => {
     expect(readEntity(timelineDatabase(), "entity-nowhere")).toBeUndefined()
   })
 
-  test("that is already there keeps its row, its kind and its date, and takes a new label", () => {
-    const db = timelineDatabase()
-    upsertEntity(db, PULL_REQUEST)
+  test.each<[string, Partial<Entity>]>([
+    ["both", { type: "issue", label: "#214 Add the write path" }],
+    ["the type alone", { type: "issue" }],
+    ["the label alone", { label: "#214 Add the write path" }]
+  ])(
+    "that is already there keeps its row and its date, and takes the type and the label it is given where either differs: %s",
+    (_which, given) => {
+      const db = timelineDatabase()
+      upsertEntity(db, PULL_REQUEST)
 
-    upsertEntity(db, { ...PULL_REQUEST, type: "issue", label: "#214 Add the write path", createdAt: CHANGED })
+      upsertEntity(db, { ...PULL_REQUEST, ...given, createdAt: CHANGED })
 
-    expect(readEntity(db, "entity-pr-214")).toEqual({ ...PULL_REQUEST, label: "#214 Add the write path" })
-    expect(db.get("SELECT count(*) AS entities FROM entity")).toEqual({ entities: 2 })
-  })
+      expect(readEntity(db, "entity-pr-214")).toEqual({ ...PULL_REQUEST, ...given })
+      expect(db.get("SELECT count(*) AS entities FROM entity")).toEqual({ entities: 2 })
+    }
+  )
 
-  test("is not written again when its label is what it was", () => {
+  test("is not written again when its type and its label are what they were", () => {
     const db = timelineDatabase()
     upsertEntity(db, PULL_REQUEST)
     const before = changes(db)
 
-    upsertEntity(db, { ...PULL_REQUEST, type: "issue", createdAt: CHANGED })
+    upsertEntity(db, { ...PULL_REQUEST, createdAt: CHANGED })
 
     expect(changes(db) - before).toBe(0)
   })

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { claimIdOf, entityIdOf, episodeIdOf, identityIdOf, principalIdOf, type ClaimName } from "../../src/ledger/ids"
+import { claimIdOf, entityIdOf, episodeIdOf, identityIdOf, principalIdOf, recordDerivationIdOf, type ClaimName } from "../../src/ledger/ids"
 import type { NewClaim } from "../../src/store/claims"
 import { said } from "./support"
 
@@ -16,6 +16,7 @@ describe("a derived id", () => {
     )
     expect(claimIdOf(NAME)).toBe("81976d27112c59bcecaa3862d49fc43fcbe0cd8609397fd96cb7d6693b3b3ea9")
     expect(episodeIdOf(KEY, "theo", AT)).toBe("2fc96255d7db20ee7e999a978364107dbd975a6655b22f78cfddeefb4a671751")
+    expect(recordDerivationIdOf("rules-1", ["event-b", "event-a"])).toBe("cdc08511b8373368c5cb49afb914ede95bfce60581dff1488d1220951711d0c3")
   })
 
   test("of the person made for an identity is the hash of that identity's id, and another than the identity's own", () => {
@@ -71,5 +72,16 @@ describe("a derived id", () => {
     expect(whole).toMatchObject(NAME)
     expect(claimIdOf(other)).toBe(claimIdOf(NAME))
     expect(whole.id).toBe(claimIdOf(NAME))
+  })
+
+  test("of a reading by code is the same for the same rules and versions in any order, and another for other rules or another version", () => {
+    const id = recordDerivationIdOf("rules-1", ["event-a", "event-b"])
+
+    expect(recordDerivationIdOf("rules-1", ["event-b", "event-a"])).toBe(id)
+    expect(recordDerivationIdOf("rules-2", ["event-a", "event-b"])).not.toBe(id)
+    // A version more, as when the item changed, and a version fewer, as when a deletion took the content of an older one.
+    expect(recordDerivationIdOf("rules-1", ["event-a", "event-b", "event-c"])).not.toBe(id)
+    expect(recordDerivationIdOf("rules-1", ["event-a"])).not.toBe(id)
+    expect(recordDerivationIdOf("rules-1", [])).toMatch(/^[0-9a-f]{64}$/)
   })
 })

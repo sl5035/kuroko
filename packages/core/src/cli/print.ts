@@ -10,6 +10,8 @@ type SecretStatus = MethodResult<"secrets.status">["secrets"][number]
 type Meeting = MethodResult<"meetings.list">["meetings"][number]
 type Line = Pick<MethodResult<"meetings.get">["lines"][number], "channel" | "startMs" | "text" | "echo">
 type Usage = MethodResult<"usage.summary">
+type Facts = MethodResult<"facts.get">
+type Fact = Facts["facts"][number]["history"][number]
 type AnswerLine = EventParams<"answer.line">["line"]
 type AnswerCitation = EventParams<"answer.citations">["citations"][number]
 type AnswerEnd = EventParams<"answer.done">
@@ -55,6 +57,14 @@ const NOT_CONFIRMED =
   "not confirmed: the check did not find that a line's sources say it, or could not be made: read each such line with its source"
 // What is said under lines of which one was taken back after it was printed.
 const WITHDRAWN = "withdrawn: the check found against a line printed above: disregard it"
+// What is said after the days of a stretch, of how its first day is known: nothing where the source recorded the change.
+const BEGAN: Readonly<Record<Fact["basis"], string>> = {
+  recorded: "",
+  created: ", from when it was made",
+  observed: ", first shown by a version of that day",
+  stated: ", as a text stated",
+  said: ", as was said"
+}
 
 /**
  * Text that came from a source, a file's name or another process, as it may be printed: every control character is
@@ -171,6 +181,21 @@ export function describeAnswerFailure(error: NonNullable<AnswerEnd["error"]>, ke
 }
 
 /**
+ * What the fact timeline holds of the thing a name names: under each property its values, oldest first, each with the days it
+ * held. Of `key`, the name that was asked for, it says so where that names no one thing.
+ */
+export function describeFacts(key: string, { subject, facts }: Facts): string {
+  if (subject === null) return lines([`not recorded: ${printable(JSON.stringify(key))} names no one issue or pull request`])
+  const { label, type, source } = subject
+  const named = `${printable(label)}: ${type.replaceAll("_", " ")}${source === null ? "" : `, ${printable(source)}`}`
+  if (facts.length === 0) return lines([named, "  not recorded: the timeline holds no fact of it"])
+  const held = facts.flatMap(({ predicate, history }) => {
+    return [`${printable(predicate.replaceAll("_", " "))}:`, ...history.toReversed().map(factLine)]
+  })
+  return lines([named, ...held])
+}
+
+/**
  * What the model calls used, a line for each day and role with its calls, tokens and cost, and after them what the
  * speech-to-text streams came to, a line for each day and provider with its streams, audio sent, time open and cost.
  */
@@ -195,11 +220,11 @@ export function describeSeed({ accountId, streams, events, chunks, heldBack }: S
   return lines([`seeded ${printable(accountId)}: ${holds}`, ...later])
 }
 
-/** What to tell of the items a load read that are not events. */
+/** What to tell of the items a load left out: those whose line is no event, and those whose event the log refused. */
 export function describeRejected(rejected: number): string {
   return rejected === 1
-    ? "1 item is not an event and was left out: correct its line and seed again"
-    : `${rejected} items are not events and were left out: correct their lines and seed again`
+    ? "1 item was left out, as no event or as one the log refused: correct its line and seed again"
+    : `${rejected} items were left out, as no events or as ones the log refused: correct their lines and seed again`
 }
 
 /** Each account whose chunks were cut again, with how many units that was and how many chunks they came to. */
@@ -283,6 +308,14 @@ function accountLines({ accountId, source, label, status, streams, events, chunk
       return `  ${printable(stream)}: ${read}${failed}${swept}${held}`
     })
   ]
+}
+
+/** A stretch on one line: its value, its days, how its first day is known, and what it is when it is no value the thing had. */
+function factLine({ status, valueKind, text, category, validFrom, validTo, basis }: Fact): string {
+  // A value the source gave no name is still a value: said so, and never printed as an empty name.
+  const named = `${text === "" ? "no name on record" : printable(text)}${category === null ? "" : ` (${printable(category)})`}`
+  const days = validTo === null ? `since ${validFrom.slice(0, 10)}` : `${validFrom.slice(0, 10)} to ${validTo.slice(0, 10)}`
+  return `  ${valueKind === "none" ? "none" : named}: ${days}${BEGAN[basis]}${status === "asserted" ? "" : `, ${status}`}`
 }
 
 function meetingLine({ meetingId, title, startedAt, status, lines: stored }: Meeting): string {

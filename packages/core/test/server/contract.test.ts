@@ -64,6 +64,7 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   "sources.confirmSweep": ({ accountId, sweepHeldAt }) => ({ accountId, stream: "issues", at: sweepHeldAt }),
   "sources.remove": ({ accountId }) => ({ accountId }),
   "sources.replaceCredential": ({ accountId }) => ({ accountId, secrets: { token: "made-up-quoll-token-2" } }),
+  "facts.get": () => ({ key: "ENG-101" }),
   "answer.ask": ({ meetingId }) => ({ question: "What did the okapi-word team decide about webhook retries?", meetingId }),
   "answer.cancel": ({ answerId }) => ({ answerId }),
   "answer.feedback": ({ answerId }) => ({ answerId, verdict: "right" }),

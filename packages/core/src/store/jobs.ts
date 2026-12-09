@@ -155,6 +155,14 @@ export function deleteAccountJobs(db: Db, kinds: readonly string[], accountId: s
   return gone.length
 }
 
+/**
+ * Deletes every job that failed for good and whose payload names the account, whatever its kind: for the removal of the
+ * account, in the transaction that takes its row. Nothing takes such a job again, so no run of it would ever end it.
+ */
+export function deleteFailedJobsOf(db: Db, accountId: string): void {
+  db.run("DELETE FROM job WHERE status = 'failed' AND json_extract(payload_json, '$.accountId') = ?", accountId)
+}
+
 /** Records a failed run and lets go of the job: pending again from `runAt`, or failed for good when `runAt` is null. */
 export function recordJobFailure(db: Db, id: string, failure: { attempts: number; error: string; runAt: string | null; at: string }): void {
   db.run(

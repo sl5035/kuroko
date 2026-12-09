@@ -1,8 +1,16 @@
 import { describe, expect, test } from "vitest"
-import { insertAccount } from "../../src/store/accounts"
-import { deleteObjectClaims, insertClaim, keyClaims, type NewClaim } from "../../src/store/claims"
+import { insertAccount, setAccountStatus } from "../../src/store/accounts"
+import {
+  deleteObjectClaims,
+  insertClaim,
+  keyClaims,
+  liveObjectsWithoutClaims,
+  objectDerivations,
+  type NewClaim
+} from "../../src/store/claims"
 import type { Db } from "../../src/store/database"
 import { insert } from "./migrations/support"
+import { planOf } from "./support"
 import { ACCOUNT, CHANGED, CREATED, ISSUE, timelineDatabase } from "./timelineTables/support"
 
 // What the table says when a quote and who made the claim do not go together, word for word. It is held at both ends,
@@ -194,5 +202,157 @@ describe("deleteObjectClaims", () => {
 
     expect(deleteObjectClaims(db, { accountId: ACCOUNT, source: "linear", objectId: "issue:ENG-102" })).toEqual([])
     expect(storedIds(db)).toEqual(["claim-1"])
+  })
+})
+
+describe("objectDerivations", () => {
+  const OBJECT = { accountId: ACCOUNT, source: "linear", objectId: "issue:ENG-101" }
+
+  test("gives each derivation the claims read from one object carry once, and none for an object nothing was read from", () => {
+    const db = timelineDatabase()
+    insertAccount(db, {
+      id: "acct-other",
+      source: "linear",
+      label: "Another made-up workspace",
+      config: {},
+      status: "connected",
+      createdAt: CREATED
+    })
+    insertClaim(db, CLAIM)
+    insertClaim(db, { ...CLAIM, id: "claim-2", predicate: "status" })
+    const ofOneReading = objectDerivations(db, OBJECT)
+    insertClaim(db, { ...CLAIM, id: "claim-3", derivationId: "derivation-2" })
+    // Each of these three is read from another object: under another id, under another source, in another account.
+    insertClaim(db, { ...CLAIM, id: "claim-4", objectId: "issue:ENG-102", derivationId: "derivation-3" })
+    insertClaim(db, { ...CLAIM, id: "claim-5", source: "slack", derivationId: "derivation-4" })
+    insertClaim(db, { ...CLAIM, id: "claim-6", accountId: "acct-other", derivationId: "derivation-5" })
+
+    expect(ofOneReading).toEqual(["derivation-1"])
+    expect(objectDerivations(db, OBJECT).sort()).toEqual(["derivation-1", "derivation-2"])
+    expect(objectDerivations(db, { ...OBJECT, objectId: "issue:ENG-103" })).toEqual([])
+  })
+
+  test("gives them whatever the state of the object's account: a job that reads an object again asks first whether the account is on its way out", () => {
+    const db = timelineDatabase()
+    insertClaim(db, CLAIM)
+
+    setAccountStatus(db, ACCOUNT, "disconnected")
+
+    expect(objectDerivations(db, OBJECT)).toEqual(["derivation-1"])
+  })
+
+  test("finds an object's claims through the index of an object's claims, and reads no table whole", () => {
+    const steps = planOf(timelineDatabase(), (noting) => objectDerivations(noting, OBJECT))
+
+    expect(steps).toContain("SEARCH claim USING INDEX claim_object (account_id=? AND source=? AND object_id=?)")
+    expect(steps).not.toContain("SCAN")
+  })
+})
+
+describe("liveObjectsWithoutClaims", () => {
+  const ITEM_KINDS = ["issue", "pull_request"]
+  const OTHER = "acct-other"
+
+  interface Head {
+    accountId?: string
+    source?: string
+    kind?: string
+    op?: string
+  }
+
+  /** The newest version of an object as the table of heads holds it: a live issue of the tracker, unless the test says otherwise. */
+  function head(db: Db, objectId: string, key: string | null, rest: Head = {}): void {
+    const { accountId = ACCOUNT, source = "linear", kind = "issue", op = "upsert" } = rest
+    insert(db, "object_head", {
+      account_id: accountId,
+      source,
+      object_id: objectId,
+      kind,
+      latest_seq: 1,
+      op,
+      occurred_at: CREATED,
+      source_version: CREATED,
+      created_at: CREATED,
+      parent_id: null,
+      container_id: null,
+      key
+    })
+  }
+
+  /**
+   * Two accounts with the heads of ten objects. Four are live items no claim was read from, and their keys sort in another
+   * order than their accounts, sources and ids do.
+   */
+  function withHeads(): Db {
+    const db = timelineDatabase()
+    insertAccount(db, {
+      id: OTHER,
+      source: "linear",
+      label: "Another made-up workspace",
+      config: {},
+      status: "connected",
+      createdAt: CREATED
+    })
+    head(db, "issue:ENG-102", "ZED-102", { accountId: OTHER })
+    head(db, "pull:9", "#9", { source: "github", kind: "pull_request" })
+    head(db, "issue:ENG-102", "ENG-102")
+    head(db, "issue:ENG-105", "ENG-005")
+    // Read already, deleted, out of sight, and three objects of a kind nobody asks for.
+    head(db, "issue:ENG-101", "ENG-101")
+    insertClaim(db, CLAIM)
+    head(db, "issue:ENG-103", "ENG-103", { op: "tombstone" })
+    head(db, "issue:ENG-104", "ENG-104", { op: "absent" })
+    head(db, "message:1", null, { source: "slack", kind: "message" })
+    head(db, "doc:1", "DOC-1", { source: "gdrive", kind: "document" })
+    head(db, "doc:2", null, { source: "gdrive", kind: "document" })
+    return db
+  }
+
+  const OTHERS_ISSUE = { accountId: OTHER, source: "linear", objectId: "issue:ENG-102" }
+  const PULL = { accountId: ACCOUNT, source: "github", objectId: "pull:9" }
+  const UNREAD = { accountId: ACCOUNT, source: "linear", objectId: "issue:ENG-102" }
+  const UNREAD_TOO = { accountId: ACCOUNT, source: "linear", objectId: "issue:ENG-105" }
+
+  test("gives the live objects of the kinds asked for that no claim was read from, by account, source and id", () => {
+    const db = withHeads()
+
+    expect(liveObjectsWithoutClaims(db, ITEM_KINDS)).toEqual([OTHERS_ISSUE, PULL, UNREAD, UNREAD_TOO])
+    expect(liveObjectsWithoutClaims(db, ["issue"])).toEqual([OTHERS_ISSUE, UNREAD, UNREAD_TOO])
+    expect(liveObjectsWithoutClaims(db, [])).toEqual([])
+  })
+
+  test("takes a claim read from the same id under another source, or in another account, for no claim of the object", () => {
+    const db = withHeads()
+    insertClaim(db, { ...CLAIM, id: "claim-2", objectId: "issue:ENG-105", source: "slack" })
+    insertClaim(db, { ...CLAIM, id: "claim-3", objectId: "issue:ENG-105", accountId: OTHER })
+
+    expect(liveObjectsWithoutClaims(db, ITEM_KINDS)).toEqual([OTHERS_ISSUE, PULL, UNREAD, UNREAD_TOO])
+
+    // One claim read from the object itself, whatever it is about, and it is owed nothing.
+    insertClaim(db, { ...CLAIM, id: "claim-4", objectId: "issue:ENG-105" })
+    expect(liveObjectsWithoutClaims(db, ITEM_KINDS)).toEqual([OTHERS_ISSUE, PULL, UNREAD])
+  })
+
+  test("gives none of an account that is on its way out, and those of a paused account as of any other", () => {
+    const db = withHeads()
+
+    setAccountStatus(db, OTHER, "paused")
+    expect(liveObjectsWithoutClaims(db, ITEM_KINDS)).toEqual([OTHERS_ISSUE, PULL, UNREAD, UNREAD_TOO])
+
+    setAccountStatus(db, OTHER, "disconnected")
+    expect(liveObjectsWithoutClaims(db, ITEM_KINDS)).toEqual([PULL, UNREAD, UNREAD_TOO])
+  })
+
+  test("reads the heads that carry a key through their index, and asks for an object's claims through the index of the object", () => {
+    const db = withHeads()
+
+    const steps = planOf(db, (noting) => liveObjectsWithoutClaims(noting, ITEM_KINDS))
+
+    expect(steps).toContain("SEARCH h USING INDEX object_head_key (key>?)")
+    expect(steps).toContain("SEARCH c USING COVERING INDEX claim_object (account_id=? AND source=? AND object_id=?)")
+    // The list of accounts is the one table read whole, as by every read that leaves out an account on its way out.
+    expect(steps.replaceAll("SCAN source_account", "")).not.toContain("SCAN")
+    // The index holds no head without a key: of the two documents, the one that has none is not found.
+    expect(liveObjectsWithoutClaims(db, ["document"])).toEqual([{ accountId: ACCOUNT, source: "gdrive", objectId: "doc:1" }])
   })
 })

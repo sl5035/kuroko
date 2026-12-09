@@ -53,6 +53,9 @@ const USAGE = `usage: kuroko <command> [options]
   ask ["<question>"] [--meeting <id>] [--home <dir>] [--json]
       answer a question from what the sources hold, with the sources each line rests on, or say that it is not recorded;
       --meeting names the meeting it is asked in, and alone answers what the other side said last in that meeting
+  facts <key> [--home <dir>] [--json]
+      print what the fact timeline holds of an issue or a pull request, named by its key such as ENG-101: who owns it,
+      what state it is in and when it is due, each value with the days it held
   usage [--home <dir>] [--json]
       print what the model calls used, by day and by role, and what the speech-to-text streams came to, by day and by provider
   sources [--home <dir>] [--json]
@@ -113,6 +116,7 @@ const KEYWORD_LEGS = { exact: "ok", keyword: "ok", vector: "off" }
 // What status prints of the models and the vectors of a core that holds no key.
 const NO_MODELS = ["answer model: not set up", "embedding model: not set up", "vectors: 0 embedded, 0 waiting"]
 const ASK_WHAT = "ask needs a question, or --meeting <id> alone to answer what the other side said last in that meeting"
+const FACTS_WHAT = "facts needs the key of an issue or a pull request, such as ENG-101"
 const REBUILD_WHAT = "rebuild needs to be told what to rebuild: index"
 const SET_WHAT = "settings set needs a key and a value"
 const SET_WHICH = `settings set needs the key of a setting: ${SETTING_KEYS.join(", ").replaceAll(".", "\\.")}`
@@ -403,6 +407,15 @@ describe("parseCommand", () => {
     })
   })
 
+  test("reads facts with the key to look up, wherever among the options it stands, and whether JSON was asked for", () => {
+    const facts = { name: "facts", home: "/data/kuroko", json: false, key: "ENG-101" }
+
+    expect(parseCommand(["facts", "ENG-101", "--home", "/data/kuroko"], io)).toEqual(facts)
+    expect(parseCommand(["facts", "--json", "--home=/data/kuroko", "#214"], io)).toEqual({ ...facts, json: true, key: "#214" })
+    // As long a key as the core takes.
+    expect(parseCommand(["facts", "k".repeat(200), "--home", "/data/kuroko"], io)).toEqual({ ...facts, key: "k".repeat(200) })
+  })
+
   test("reads usage as it reads status", () => {
     expect(parseCommand(["usage", "--home", "/data/kuroko"], io)).toEqual({ name: "usage", home: "/data/kuroko", json: false })
     expect(parseCommand(["usage", "--json", "--home", "/data/kuroko"], io)).toEqual({ name: "usage", home: "/data/kuroko", json: true })
@@ -420,6 +433,7 @@ describe("parseCommand", () => {
     expect(parseCommand(["sources"], io)).toMatchObject({ home: development })
     expect(parseCommand(["seed", "fixtures/made-up"], io)).toMatchObject({ home: development })
     expect(parseCommand(["search", "rollout"], io)).toMatchObject({ home: development })
+    expect(parseCommand(["facts", "ENG-101"], io)).toMatchObject({ home: development })
     expect(parseCommand(["rebuild", "index"], io)).toMatchObject({ home: development })
     expect(parseCommand(["settings"], io)).toMatchObject({ home: development })
     expect(parseCommand(["settings", "set", "answer.notes", "made-up notes"], io)).toMatchObject({ home: development })
@@ -486,6 +500,15 @@ describe("parseCommand", () => {
     [["ask", "wombat-value", "numbat-value"], "unexpected argument"],
     [["ask", "wombat-value", "--limit", "3"], "unknown option"],
     [["ask", "wombat-value", "--home="], "--home needs a folder"],
+    [["facts"], FACTS_WHAT],
+    [["facts", "--json"], FACTS_WHAT],
+    [["facts", ""], FACTS_WHAT],
+    [["facts", "  "], FACTS_WHAT],
+    [["facts", "\u200B"], FACTS_WHAT],
+    [["facts", "k".repeat(201)], FACTS_WHAT],
+    [["facts", "wombat-value", "numbat-value"], "unexpected argument"],
+    [["facts", "wombat-value", "--limit", "2"], "unknown option"],
+    [["facts", "wombat-value", "--home="], "--home needs a folder"],
     [["usage", "wombat-value"], "unexpected argument"],
     [["usage", "--since", "2026-12-01"], "unknown option"],
     [["rebuild"], REBUILD_WHAT],
@@ -830,8 +853,8 @@ describe("kuroko seed", () => {
   })
 
   test.each([
-    [1, "kuroko: 1 item is not an event and was left out: correct its line and seed again\n"],
-    [28, "kuroko: 28 items are not events and were left out: correct their lines and seed again\n"]
+    [1, "kuroko: 1 item was left out, as no event or as one the log refused: correct its line and seed again\n"],
+    [28, "kuroko: 28 items were left out, as no events or as ones the log refused: correct their lines and seed again\n"]
   ])("exits with 1 when the load left %s out, having printed what was loaded all the same", async (rejected, complaint) => {
     const standIn = await answeringCore({ "dev.seed": { ...SEEDED_ONE, events: 0, chunks: 0, rejected } })
     const host = ownHost()
@@ -857,7 +880,9 @@ describe("kuroko seed", () => {
     expect(failed).toBe(1)
     expect(first.stdout()).toBe("seeded fixture-typo: 1 stream, 0 events, 0 chunks\n")
     // The stream's 28 lines tell of 26 messages: one of them was edited, and one deleted.
-    expect(first.stderr()).toBe("kuroko: 26 items are not events and were left out: correct their lines and seed again\n")
+    expect(first.stderr()).toBe(
+      "kuroko: 26 items were left out, as no events or as ones the log refused: correct their lines and seed again\n"
+    )
     expect(await runCommand(["seed", folder, ...homeFlag(home)], second, platform())).toBe(0)
     expect(second.stdout()).toBe("seeded fixture-typo: 1 stream, 28 events, 18 chunks\n")
   })
@@ -874,7 +899,7 @@ describe("kuroko seed", () => {
     expect(await runCommand(["seed", folder, ...homeFlag(home)], first, platform())).toBe(1)
     expect(await runCommand(["seed", folder, ...homeFlag(home)], second, platform())).toBe(1)
 
-    const complaint = "kuroko: 1 item is not an event and was left out: correct its line and seed again\n"
+    const complaint = "kuroko: 1 item was left out, as no event or as one the log refused: correct its line and seed again\n"
     expect([first.stderr(), second.stderr()]).toEqual([complaint, complaint])
     expect(second.stdout()).toBe("seeded fixture-typo: 1 stream, 28 events, 18 chunks\n")
   })
@@ -1595,6 +1620,197 @@ describe("kuroko ask", () => {
     expect(await runCommand(["ask", "--meeting", meetingId, ...homeFlag(home)], ownHost())).toBe(0)
 
     platform.logger.assertNoContent(["Quillfeather", "numbat", "okapi", "ledger closed", "the status of", "In Review"])
+  })
+})
+
+describe("kuroko facts", () => {
+  /** A stretch as a stand-in for a core answers with one: somebody's, since a change the source recorded, unless a test says otherwise. */
+  const STRETCH = {
+    status: "asserted",
+    valueKind: "identity",
+    valueKey: "made-up-identity",
+    category: null,
+    validTo: null,
+    basis: "recorded"
+  }
+  const ISSUE = { id: "made-up-entity", type: "issue", label: "ENG-7", source: "linear" }
+
+  test("prints, under each property of the issue a key names, its values oldest first, each with the days it held", async () => {
+    const { home } = await loadedCore()
+    const host = ownHost()
+
+    expect(await runCommand(["facts", "ENG-101", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      "ENG-101: issue, linear",
+      "owner:",
+      "  Maya Okafor: 2026-10-01 to 2026-10-10, from when it was made",
+      "  Theo Brandt: since 2026-10-10",
+      "status:",
+      "  Todo (todo): 2026-10-01 to 2026-10-12, from when it was made",
+      "  In Progress (started): 2026-10-12 to 2026-11-03",
+      "  In Review (started): since 2026-11-03",
+      "due date:",
+      "  2026-11-14: 2026-10-01 to 2026-11-05, from when it was made",
+      "  2026-11-21: since 2026-11-05",
+      ""
+    ])
+    expect(host.stderr()).toBe("")
+  })
+
+  test("starts a core of its own when none is running, and prints the facts of what an earlier command loaded", async () => {
+    const { home } = ownTempHome()
+    const platform = (): TestPlatform => createTestPlatform({ clock: clockAfter(SMALL_WORKSPACE) })
+    await runCommand(["seed", SMALL_WORKSPACE, ...homeFlag(home)], ownHost(), platform())
+    const host = ownHost()
+
+    expect(await runCommand(["facts", "eng 102", ...homeFlag(home)], host, platform())).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      "ENG-102: issue, linear",
+      "owner:",
+      "  Sam Whitlock: since 2026-10-02, from when it was made",
+      "status:",
+      "  Todo (todo): 2026-10-02 to 2026-10-06, from when it was made",
+      "  In Progress (started): 2026-10-06 to 2026-10-30",
+      "  Done (done): since 2026-10-30",
+      "due date:",
+      "  2026-10-30: since 2026-10-02, from when it was made",
+      ""
+    ])
+  })
+
+  test("prints no property the record says nothing of: of the pull request its two states, and neither an owner nor a day", async () => {
+    const { home } = await loadedCore()
+    const host = ownHost()
+
+    expect(await runCommand(["facts", "#214", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      "#214: pull request, github",
+      "status:",
+      "  open (started): 2026-10-27 to 2026-11-02, from when it was made",
+      "  merged (done): since 2026-11-02",
+      ""
+    ])
+  })
+
+  test("says that nothing is recorded under a name that names no one thing, and of a thing the timeline holds no fact of, and exits with 0", async () => {
+    const { home } = await loadedCore()
+    const [unknown, person, project] = [ownHost(), ownHost(), ownHost()]
+
+    expect(await runCommand(["facts", "ENG-999", ...homeFlag(home)], unknown)).toBe(0)
+    expect(await runCommand(["facts", "Maya Okafor", ...homeFlag(home)], person)).toBe(0)
+    expect(await runCommand(["facts", "Billing migration", ...homeFlag(home)], project)).toBe(0)
+
+    expect(unknown.stdout()).toBe('not recorded: "ENG-999" names no one issue or pull request\n')
+    expect(person.stdout()).toBe('not recorded: "Maya Okafor" names no one issue or pull request\n')
+    expect(project.stdout()).toBe("Billing migration: project, linear\n  not recorded: the timeline holds no fact of it\n")
+    expect(unknown.stderr() + person.stderr() + project.stderr()).toBe("")
+  })
+
+  test("says of a stretch what it is when it is no value the thing had: one that is proposed or disputed, no owner, and an owner nobody has named", async () => {
+    // Newest first, as the core answers: what somebody said of a next owner, the owner the tracker names by an id alone,
+    // the day nobody had the issue, a name a text gave while the tracker said another, and the first owner a version showed.
+    const nobody = {
+      ...STRETCH,
+      valueKind: "none",
+      valueKey: "",
+      text: "",
+      validFrom: "2026-11-02T10:00:00.000Z",
+      validTo: "2026-11-03T10:00:00.000Z"
+    }
+    const unnamed = { ...STRETCH, text: "", validFrom: "2026-11-03T10:00:00.000Z" }
+    const owners = [
+      { ...STRETCH, text: "Ines Calder", validFrom: "2026-11-04T10:00:00.000Z", status: "proposed", basis: "said" },
+      unnamed,
+      nobody,
+      {
+        ...STRETCH,
+        text: "Jonas Reiter",
+        validFrom: "2026-11-01T10:00:00.000Z",
+        validTo: "2026-11-02T10:00:00.000Z",
+        status: "disputed",
+        basis: "stated"
+      },
+      { ...STRETCH, text: "Sam Whitlock", validFrom: "2026-10-27T11:00:00.000Z", validTo: "2026-11-02T10:00:00.000Z", basis: "observed" }
+    ]
+    // A state the source gave an id and a category, and no name.
+    const state = {
+      ...STRETCH,
+      valueKind: "category",
+      valueKey: "s-7",
+      text: "",
+      category: "started",
+      validFrom: "2026-11-02T10:00:00.000Z"
+    }
+    const held = {
+      subject: ISSUE,
+      facts: [
+        { predicate: "owner", single: true, current: [unnamed], replaced: nobody, history: owners },
+        { predicate: "status", single: true, current: [state], replaced: null, history: [state] }
+      ]
+    }
+    const standIn = await answeringCore({ "facts.get": held })
+    const host = ownHost()
+
+    expect(await runCommand(["facts", "ENG-7", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      "ENG-7: issue, linear",
+      "owner:",
+      "  Sam Whitlock: 2026-10-27 to 2026-11-02, first shown by a version of that day",
+      "  Jonas Reiter: 2026-11-01 to 2026-11-02, as a text stated, disputed",
+      "  none: 2026-11-02 to 2026-11-03",
+      "  no name on record: since 2026-11-03",
+      "  Ines Calder: since 2026-11-04, as was said, proposed",
+      "status:",
+      "  no name on record (started): since 2026-11-02",
+      ""
+    ])
+  })
+
+  test("names a thing that no source holds by its label and its kind alone, and sends the key as it was typed", async () => {
+    const decided = {
+      ...STRETCH,
+      valueKind: "text",
+      valueKey: "cap retries at 3",
+      text: "Cap retries at 3.",
+      validFrom: "2026-10-28T15:00:00.000Z",
+      basis: "stated"
+    }
+    const held = {
+      subject: { id: "made-up-topic", type: "topic", label: "Webhook retries", source: null },
+      facts: [{ predicate: "decision", single: true, current: [decided], replaced: null, history: [decided] }]
+    }
+    const standIn = await answeringCore({ "facts.get": held })
+    const host = ownHost()
+
+    expect(await runCommand(["facts", " Webhook  retries ", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe("Webhook retries: topic\ndecision:\n  Cap retries at 3.: since 2026-10-28, as a text stated\n")
+    // The key goes to the core as it was typed: how a name is compared is the core's to know.
+    expect(standIn.calls()).toEqual([{ method: "facts.get", params: { key: " Webhook  retries " } }])
+  })
+
+  test("--json prints the whole result as one line of JSON that fits the method's schema", async () => {
+    const { home } = await loadedCore()
+    const host = ownHost()
+
+    expect(await runCommand(["facts", "#214", "--json", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toMatch(/^\{.*\}\n$/)
+    expect(METHODS["facts.get"].result.parse(JSON.parse(host.stdout()))).toMatchObject({
+      subject: { type: "pull_request", label: "#214", source: "github" },
+      facts: [
+        {
+          predicate: "status",
+          single: true,
+          current: [{ text: "merged", category: "done" }],
+          replaced: { text: "open", category: "started" }
+        }
+      ]
+    })
   })
 })
 
@@ -2507,6 +2723,38 @@ describe("what the commands print of text that came from elsewhere", () => {
     expect(host.stdout()).toBe(`rebuilt the index of fixture-${SHOWN}\\u007f\\u009b31m: 1 unit, 1 chunk\n`)
   })
 
+  test("facts prints a thing's label and source, a property's name and a value's text and category the same way, and the key it found nothing under", async () => {
+    const stretch = {
+      status: "asserted",
+      valueKind: "category",
+      valueKey: "s-review",
+      validFrom: "2026-11-03T10:00:00.000Z",
+      validTo: null
+    }
+    const fact = { ...stretch, text: `In ${ESCAPE} Review`, category: `started${UPPER}`, basis: "recorded" }
+    const held = {
+      subject: { id: "made-up-entity", type: "issue", label: `ENG-${ESCAPE}`, source: `lin${UPPER}ear` },
+      facts: [{ predicate: `sta${ESCAPE}tus`, single: true, current: [fact], replaced: null, history: [fact] }]
+    }
+    const standIn = await answeringCore({ "facts.get": held })
+    const nothing = await answeringCore({ "facts.get": { subject: null, facts: [] } })
+    const [found, unknown] = [ownHost(), ownHost()]
+
+    expect(await runCommand(["facts", "ENG-101", ...homeFlag(standIn.home)], found)).toBe(0)
+    expect(await runCommand(["facts", `ENG-${ESCAPE} ${FORGED} ${UPPER}`, ...homeFlag(nothing.home)], unknown)).toBe(0)
+
+    expect(found.stdout().split("\n")).toEqual([
+      `ENG-${SHOWN}: issue, lin\\u007f\\u009b31mear`,
+      `sta${SHOWN}tus:`,
+      `  In ${SHOWN} Review (started\\u007f\\u009b31m): since 2026-11-03`,
+      ""
+    ])
+    expect(unknown.stdout()).toBe(
+      `not recorded: "ENG-${SHOWN} plan\\nstatus: FAKE LINE \\u007f\\u009b31m" names no one issue or pull request\n`
+    )
+    expect(controls(found.stdout() + unknown.stdout())).toEqual(["\n", "\n", "\n", "\n"])
+  })
+
   test("usage prints a role and a speech-to-text provider the same way", async () => {
     const used = { day: "2026-12-04", role: `answer${ESCAPE}`, calls: 1, inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: null }
     const streamed = {
@@ -2663,6 +2911,7 @@ describe("a command line that is not understood", () => {
     [["seed"], "seed needs a folder"],
     [["search", "wombat-value", "--limit", "0"], "--limit needs a whole number from 1 to 50"],
     [["sources", "wombat-value"], SOURCES_WHAT],
+    [["facts"], FACTS_WHAT],
     [["rebuild"], REBUILD_WHAT],
     [["rebuild", "wombat-value"], REBUILD_WHAT],
     [["settings", "wombat-value"], "unexpected argument"],

@@ -1,5 +1,5 @@
 import { KurokoError } from "../platform/errors"
-import type { FactKey, ValueKind } from "./claims"
+import type { EffectiveBasis, FactKey, ValueKind } from "./claims"
 import type { Db } from "./database"
 import type { ObjectRef } from "./events"
 
@@ -41,6 +41,12 @@ export interface Fact extends FactKey, Omit<Stretch, "claims"> {
   recordedAt: string
   retractedAt: string | null
   retractReason: RetractReason | null
+}
+
+/** A believed stretch with how the moment it began at is known. */
+export interface DatedFact extends Fact {
+  /** The basis of the claim the stretch rests on. */
+  basis: EffectiveBasis
 }
 
 /** What a write did to the versions a key had: how many it retracted, how many it stored, how many it left as they were. */
@@ -205,33 +211,19 @@ export function deleteKeyFacts(db: Db, { subjectId, predicate }: FactKey): numbe
   return db.run("DELETE FROM fact WHERE subject_id = ? AND predicate = ?", subjectId, predicate).changes
 }
 
-/** What is believed of a subject now: every open stretch of every one of its keys, by predicate, the asserted ones first. */
-export function currentFacts(db: Db, subjectId: string): Fact[] {
+/** Every believed stretch of a subject, of every key and status: by predicate, and within one newest first. */
+export function subjectFacts(db: Db, subjectId: string): DatedFact[] {
   return db
-    .all<StoredFact>(
-      `SELECT ${FACT_COLUMNS} FROM fact
-       WHERE subject_id = ?1 AND retracted_at IS NULL AND valid_to IS NULL AND ${stillRead("?1", "fact.predicate")}
-       ORDER BY predicate, status, tier, valid_from DESC, value_key`,
+    .all<StoredFact & { basis: EffectiveBasis }>(
+      `SELECT ${FACT_COLUMNS},
+         (SELECT claim.effective_basis FROM fact_claim AS link CROSS JOIN claim ON claim.id = link.claim_id
+          WHERE link.fact_id = fact.id AND link.role = 'basis') AS basis
+       FROM fact
+       WHERE subject_id = ?1 AND retracted_at IS NULL AND ${stillRead("?1", "fact.predicate")}
+       ORDER BY predicate, valid_from DESC, status, value_key`,
       subjectId
     )
-    .map(toFact)
-}
-
-/**
- * The believed stretches of one key, of every status, newest first and at most `limit` of them: a proposal that is newer
- * than the current value comes before it, and counts toward the limit.
- */
-export function factHistory(db: Db, { subjectId, predicate }: FactKey, limit = -1): Fact[] {
-  return db
-    .all<StoredFact>(
-      `SELECT ${FACT_COLUMNS} FROM fact
-       WHERE subject_id = ?1 AND predicate = ?2 AND retracted_at IS NULL AND ${stillRead("?1", "?2")}
-       ORDER BY valid_from DESC, status, value_key LIMIT ?3`,
-      subjectId,
-      predicate,
-      limit
-    )
-    .map(toFact)
+    .map((row) => ({ ...row, single: row.single === 1 }))
 }
 
 /**

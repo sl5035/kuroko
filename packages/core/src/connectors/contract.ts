@@ -122,10 +122,19 @@ export type EventKind = keyof typeof PAYLOAD_SCHEMAS
 export const EVENT_KINDS = Object.keys(PAYLOAD_SCHEMAS) as EventKind[]
 export type PayloadOf<K extends EventKind> = z.output<(typeof PAYLOAD_SCHEMAS)[K]>
 
+/**
+ * The kinds of an item, whose own record says who owns it, what state it is in and when it is due. They are one object's
+ * kinds: a code host turns an issue into a pull request under its number, and the two carry one shape of payload.
+ */
+export const ITEM_KINDS: readonly string[] = ["issue", "pull_request"] satisfies EventKind[]
+
 const envelope = {
   /** The system the object lives in: "slack", "linear", "github", "gdrive", "notion", "localfs", "meeting". */
   source: z.string().min(1),
-  /** Unique within its source and account, and stable for the object's life. */
+  /**
+   * Unique within its source and account, and stable for the object's life. It names one object: content of another kind under
+   * it is refused, but for an issue that its source made a pull request, which keeps its id.
+   */
   objectId: z.string().min(1),
   /**
    * The source's own name for this version. Later versions of an object must sort after earlier ones, code point by code point.

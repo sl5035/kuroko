@@ -2,7 +2,7 @@ import { isPersonRef, sourceEventSchema, type SourceEvent } from "../connectors/
 import { isProject, nameItem, nameProject, type Naming } from "../ledger/names"
 import { forgetPerson, recordPerson, seeIdentity } from "../ledger/people"
 import type { Db } from "../store/database"
-import { keptVersions } from "../store/events"
+import { keptVersions, type KeptVersion, type ObjectRef } from "../store/events"
 
 /** How one event stands in the log. */
 export interface StoredVersion extends Naming {
@@ -46,14 +46,21 @@ export function nameAfterDeletion(db: Db, accountId: string, deletion: SourceEve
   const { source, objectId } = deletion
   // By the object's id, as the log erases: a deletion that says another kind empties a person's versions all the same.
   forgetPerson(db, { accountId, source, ref: objectId })
+  const object = { accountId, source, objectId }
   // The deletion has erased the content of every version before it, so whatever is left is newer: nothing, as a rule.
-  const versions = keptVersions(db, { accountId, source, objectId }).flatMap(({ payloadJson, ...version }) => {
-    const payload: unknown = JSON.parse(payloadJson)
-    // A version the schema no longer takes names nothing: the erasure lands whatever became of the schema.
-    const event = sourceEventSchema.safeParse({ ...version, source, objectId, op: "upsert", payload })
-    return event.success ? [event.data] : []
-  })
-  versions.forEach((event, index) => recordNames(db, accountId, event, { newest: index === versions.length - 1, kept: true, at }))
+  const versions = keptVersions(db, object)
+  // A version the schema no longer takes names nothing: the erasure lands whatever became of the schema.
+  const events = versions.flatMap((version) => storedEvent(object, version) ?? [])
+  events.forEach((event, index) => recordNames(db, accountId, event, { newest: index === events.length - 1, kept: true, at }))
+}
+
+/** A version whose content the log holds, as the event it was stored from: none where the schema no longer takes it. */
+export function storedEvent({ source, objectId }: ObjectRef, kept: KeptVersion): SourceEvent | undefined {
+  // A version's id and its place in the log are no part of its event, and the schema refuses a member it does not know.
+  const { payloadJson, eventId: _eventId, eventSeq: _eventSeq, ...version } = kept
+  const payload: unknown = JSON.parse(payloadJson)
+  const event = sourceEventSchema.safeParse({ ...version, source, objectId, op: "upsert", payload })
+  return event.success ? event.data : undefined
 }
 
 /**

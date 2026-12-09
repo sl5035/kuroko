@@ -7,6 +7,7 @@ import { drain } from "../../src/ingest/jobs"
 import { syncStream } from "../../src/ingest/sync"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
 import { entityIdOf, identityIdOf, principalIdOf } from "../../src/ledger/ids"
+import { subjectTimeline } from "../../src/ledger/timeline"
 import { readEntity, readHead, readIdentity, readPrincipal, resolveName, type Db, type Identity } from "../../src/store"
 import { createTestPlatform } from "../../src/testing/index"
 import { clockAfter, SMALL_WORKSPACE } from "../server/support"
@@ -23,6 +24,8 @@ import {
   message,
   MINUTE,
   NEVER,
+  NUMBER_FOURTEEN,
+  numberFourteen,
   openBench,
   OTHER_ACCOUNT,
   person,
@@ -594,6 +597,35 @@ describe("the things an event names", () => {
     expect(names(bench.db)).toEqual(["ENG-142", "OPS-7", "WEB-3"])
   })
 
+  test("are one thing for an issue that its source made a pull request under its id: of the type its newest version says, and found by its key", () => {
+    const bench = openBench()
+    const id = thing(NUMBER_FOURTEEN, "github")
+    append(bench, [numberFourteen("issue", 1)])
+    const asIssue = readEntity(bench.db, id)
+    bench.clock.advance(2 * MINUTE)
+
+    append(bench, [numberFourteen("pull_request", 5)])
+
+    expect(asIssue).toMatchObject({ type: "issue", label: "#14", createdAt: at(0) })
+    // The row and its date stay: of what the thing is, only what its newest version says follows.
+    expect(readEntity(bench.db, id)).toEqual({ ...asIssue, type: "pull_request" })
+    expect(bench.db.all("SELECT type FROM entity ORDER BY type")).toEqual([{ type: "pull_request" }, { type: "repository" }])
+    expect(resolveName(bench.db, "#14")).toEqual(onlyThing("pull_request", id))
+    expect(subjectTimeline(bench.db, id)?.subject).toMatchObject({ id, type: "pull_request", label: "#14" })
+  })
+
+  test("stay of the type an item's newest version says when a version from before its source made it a pull request arrives late", () => {
+    const bench = openBench()
+    const id = thing(NUMBER_FOURTEEN, "github")
+    append(bench, [numberFourteen("issue", 1), numberFourteen("pull_request", 9)])
+
+    append(bench, [numberFourteen("issue", 5)])
+
+    expect(readHead(bench.db, { accountId: ACCOUNT, source: "github", objectId: NUMBER_FOURTEEN })).toMatchObject({ kind: "pull_request" })
+    expect(readEntity(bench.db, id)).toMatchObject({ type: "pull_request", label: "#14" })
+    expect(resolveName(bench.db, "#14")).toEqual(onlyThing("pull_request", id))
+  })
+
   test("are a project by its title, and no other document", () => {
     const bench = openBench()
     const page = { title: "Billing migration", text: "Writes move to the ledger." }
@@ -657,6 +689,21 @@ describe("the things an event names", () => {
     expect(names(bench.db)).toEqual(["OPS-6", "OPS-7", "Billing migration"])
     expect(resolveName(bench.db, "OPS-7")).toEqual(onlyThing("issue", thing("issue-1")))
     for (const gone of ["ENG-142", "WEB-3", "Billing move"]) expect(resolveName(bench.db, gone), gone).toEqual([])
+  })
+
+  test("are of the type the newest version left says when a deletion lands behind an issue's version and the pull request it was made: both name the thing again, the older first", () => {
+    const bench = openBench()
+    const id = thing(NUMBER_FOURTEEN, "github")
+    const first = numberFourteen("issue", 1)
+    append(bench, [first, numberFourteen("pull_request", 9), numberFourteen("issue", 5)])
+    bench.clock.advance(2 * MINUTE)
+
+    append(bench, [removal("tombstone", first, at(3))])
+
+    // Made again at this installation's time from the versions of minutes 5 and 9: the first of them an issue's.
+    expect(readEntity(bench.db, id)).toMatchObject({ type: "pull_request", label: "#14", createdAt: at(2) })
+    expect(resolveName(bench.db, "#14")).toEqual(onlyThing("pull_request", id))
+    expect(subjectTimeline(bench.db, id)?.subject.type).toBe("pull_request")
   })
 })
 

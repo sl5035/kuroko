@@ -2,6 +2,8 @@ import { describe, expect, test } from "vitest"
 import type { GoneItem, ItemFailure, Reading, SourceEvent } from "../../src/connectors/contract"
 import { AccountBeingRemovedError, appendBatch, appendReading, eventIdOf, type AppendResult } from "../../src/ingest/append"
 import { disconnectAccount } from "../../src/ingest/disconnect"
+import { factDerivationHandlers } from "../../src/ingest/facts"
+import { drain } from "../../src/ingest/jobs"
 import { entityIdOf } from "../../src/ledger/ids"
 import { KurokoError } from "../../src/platform/errors"
 import {
@@ -28,6 +30,8 @@ import {
   line,
   message,
   MINUTE,
+  NUMBER_FOURTEEN,
+  numberFourteen,
   openBench,
   OTHER_ACCOUNT,
   person,
@@ -36,6 +40,7 @@ import {
   removal,
   rows,
   SECOND,
+  storedChunks,
   storedEvents,
   STREAM,
   type Bench
@@ -171,6 +176,43 @@ describe("appendReading", () => {
       "object:issue-1",
       `window:C-launch:${at(0)}`
     ])
+  })
+
+  test("refuses content of another kind under a known id as a batch does: one failure of that item, and the object stays what it was", () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1")])
+    const before = [rows(bench.db, "source_event"), rows(bench.db, "object_head"), rows(bench.db, "job")]
+
+    const stored = read(bench, { events: [document("issue-1", {}, { source: TRACKER, occurredAt: at(4) })], at: at(4) })
+
+    expect(stored).toEqual({ ...STORED_NOTHING, failures: 1 })
+    expect(bench.db.all("SELECT source, kind, object_id AS objectId, reason, attempts FROM sync_failure")).toEqual([
+      { source: TRACKER, kind: "document", objectId: "issue-1", reason: "kind_changed", attempts: 1 }
+    ])
+    expect([rows(bench.db, "source_event"), rows(bench.db, "object_head"), rows(bench.db, "job")]).toEqual(before)
+  })
+
+  test("follows an issue that its source made a pull request, as a batch does: the pull request a reading shows under the issue's id is stored, and the head, the unit and the reading of facts asked for are its own", async () => {
+    const bench = openBench()
+    const item = { accountId: ACCOUNT, source: "github", objectId: NUMBER_FOURTEEN }
+    append(bench, [numberFourteen("issue", 1)])
+    await deriveQueued(bench)
+    await drain(bench, factDerivationHandlers(bench), { ignoreDelays: true })
+
+    const stored = read(bench, { events: [numberFourteen("pull_request", 5)], at: at(5) }, { source: "github" })
+
+    expect(stored).toEqual({ ...STORED_NOTHING, inserted: 1 })
+    expect(rows(bench.db, "sync_failure")).toEqual([])
+    expect(bench.db.all("SELECT kind FROM source_event ORDER BY seq")).toEqual([{ kind: "issue" }, { kind: "pull_request" }])
+    expect(readHead(bench.db, item)).toMatchObject({ kind: "pull_request", op: "upsert", latestSeq: 2, occurredAt: at(5) })
+    expect(bench.db.all("SELECT kind FROM job ORDER BY kind")).toEqual([{ kind: "derive" }, { kind: "facts" }])
+    await deriveQueued(bench)
+    const chunks = storedChunks(bench.db).map(({ unitKey, text }) => [
+      unitKey,
+      text.includes("ready for review"),
+      text.includes("stays readable")
+    ])
+    expect(chunks).toEqual([[`object:${NUMBER_FOURTEEN}`, true, false]])
   })
 
   test("records on the head the stream of the request", () => {
@@ -319,9 +361,11 @@ describe("appendReading and the objects a reading says are gone", () => {
       ["upsert", at(2), false],
       ["tombstone", name, false]
     ])
-    // The unit the issue was in is cut again, and the log file that still holds what was erased is emptied two seconds on.
+    // The unit the issue was in is cut again and its facts are read again, and the log file that still holds what was erased
+    // is emptied two seconds on.
     expect(jobs(bench)).toEqual([
       { kind: "derive", runAt: at(0, 30) },
+      { kind: "facts", runAt: at(0, 30) },
       { kind: "truncate-log", runAt: at(0, 32) }
     ])
   })
@@ -358,7 +402,10 @@ describe("appendReading and the objects a reading says are gone", () => {
       ["absent", name, false]
     ])
     expect(isLive(bench, "issue-1")).toBe(false)
-    expect(jobs(bench)).toEqual([{ kind: "derive", runAt: at(0) }])
+    expect(jobs(bench)).toEqual([
+      { kind: "derive", runAt: at(0) },
+      { kind: "facts", runAt: at(0) }
+    ])
   })
 
   test.each(["deleted", "hidden"] as const)(
@@ -787,6 +834,18 @@ describe("appendReading and an object that went out of sight", () => {
     ])
     expect(isLive(bench, "issue-1")).toBe(true)
     expect(queuedUnits(bench.db)).toEqual([{ kind: "derive", unitKey: "object:issue-1", status: "pending", runAt: at(0, 30) }])
+  })
+
+  test("a reading brings nothing back as another kind: a document shown under the id of an issue out of sight is refused, and the issue stays out of sight", () => {
+    const bench = outOfSightSince(at(3))
+    const before = log(bench)
+
+    const stored = read(bench, { events: [document("issue-1", {}, { source: TRACKER })], at: at(9) })
+
+    expect(stored).toEqual({ ...STORED_NOTHING, failures: 1 })
+    expect(log(bench)).toEqual(before)
+    expect(head(bench, "issue-1")).toMatchObject({ kind: "issue", op: "absent", occurredAt: at(3) })
+    expect(isLive(bench, "issue-1")).toBe(false)
   })
 
   test("the same upsert in a batch does not, whenever the batch arrives and wherever its window ends: the head stays the absence", () => {

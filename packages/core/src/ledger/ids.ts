@@ -43,6 +43,14 @@ export function claimIdOf(claim: ClaimName): string {
   ])
 }
 
+/**
+ * What names one reading of an object's own record by code: the rules it was read under and the stored versions it was read
+ * from, in any order. Another version, or other rules, give another name.
+ */
+export function recordDerivationIdOf(rules: string, eventIds: readonly string[]): string {
+  return hashOf([rules, ...eventIds.toSorted()])
+}
+
 /** The id of one stretch of a key's timeline: a value, and when it began to hold. It is the same through every version of the stretch. */
 export function episodeIdOf({ subjectId, predicate }: FactKey, valueKey: string, validFrom: string): string {
   return hashOf([subjectId, predicate, valueKey, validFrom])

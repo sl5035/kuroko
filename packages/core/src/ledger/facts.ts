@@ -14,8 +14,8 @@ export interface SourceEntity extends ObjectRef {
 }
 
 /**
- * The one way the entity of a source's object is made: its id is a hash of what names the object, so whoever meets the object
- * makes the same row. Returns that id. An entity that is already there keeps its row and takes the label; `at` dates a new one.
+ * The one way the entity of a source's object is made: its id is a hash of what names the object, so whoever meets the object makes
+ * the same row. Returns that id. An entity that is already there keeps its row and takes the type and the label; `at` dates a new one.
  */
 export function ensureEntity(db: Db, entity: SourceEntity, at: string): string {
   const { accountId, source, objectId, type, label } = entity

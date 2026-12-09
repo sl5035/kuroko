@@ -33,7 +33,7 @@ export interface NewEvent extends ObjectRef {
   payloadJson: string | null
 }
 
-/** The newest version of an object. After a removal it keeps what placed the object, so the unit it was in can be found. */
+/** The newest version of an object. After a removal it keeps the object's kind and what placed it, so the unit it was in can be found. */
 export interface ObjectHead extends ObjectRef {
   kind: string
   latestSeq: number
@@ -59,6 +59,9 @@ export interface NewestVersion {
 
 /** A version of an object whose content the log holds, with what its event said beside the content. */
 export interface KeptVersion extends VersionRef {
+  /** What names the version among all events, and its place in the log. */
+  eventId: string
+  eventSeq: number
   kind: string
   via: string
   actorRef: string | null
@@ -205,6 +208,22 @@ export function hasLaterVersion(db: Db, { accountId, source, objectId }: ObjectR
   return later !== undefined
 }
 
+/**
+ * Whether the log holds a version with content of an object under a kind that is none of the given ones. A version that a
+ * deletion emptied still says its kind, and counts; a removal names a kind and has no content, and does not.
+ */
+export function hasContentOfAnotherKind(db: Db, { accountId, source, objectId }: ObjectRef, kinds: readonly string[]): boolean {
+  const other = db.get(
+    `SELECT 1 AS found FROM source_event
+     WHERE account_id = ? AND source = ? AND object_id = ? AND op = 'upsert' AND kind NOT IN (${kinds.map(() => "?").join(", ")}) LIMIT 1`,
+    accountId,
+    source,
+    objectId,
+    ...kinds
+  )
+  return other !== undefined
+}
+
 /** When each of the events named happened, by its place in the log; an event the log does not hold has no entry. */
 export function eventTimes(db: Db, seqs: readonly number[]): Map<number, string> {
   if (seqs.length === 0) return new Map()
@@ -218,8 +237,8 @@ export function eventTimes(db: Db, seqs: readonly number[]): Map<number, string>
 /** The versions of an object whose content the log still holds, oldest first: after a deletion, those newer than it. */
 export function keptVersions(db: Db, { accountId, source, objectId }: ObjectRef): KeptVersion[] {
   return db.all<KeptVersion>(
-    `SELECT kind, source_version AS sourceVersion, via, occurred_at AS occurredAt, actor_ref AS actorRef, visibility,
-       payload_json AS payloadJson
+    `SELECT event_id AS eventId, seq AS eventSeq, kind, source_version AS sourceVersion, via, occurred_at AS occurredAt,
+       actor_ref AS actorRef, visibility, payload_json AS payloadJson
      FROM source_event
      WHERE account_id = ? AND source = ? AND object_id = ? AND payload_json IS NOT NULL
      ORDER BY occurred_at, source_version`,

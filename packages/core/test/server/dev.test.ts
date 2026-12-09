@@ -292,6 +292,29 @@ describe("dev.seed", () => {
     expect(countAccountRows(bench.db, "fixture-demo")).toMatchObject({ events: 2, failures: 0 })
   })
 
+  test("counts among what it left out a line that is an event and that the log refused, on every load for as long as the file holds it, and keeps its failure until the line is put right", async () => {
+    const other = issue("issue-2", { key: "ENG-143" })
+    const folder = workspace("demo", { tracker: [TICKET, document("issue-1", {}, { source: "linear" }), other] })
+    const { bench, seed } = await seeding()
+    const failing = (): unknown[] => bench.db.all("SELECT stream, source, kind, object_id AS objectId, reason, attempts FROM sync_failure")
+    const refused = [{ stream: "tracker", source: "linear", kind: "document", objectId: "issue-1", reason: "kind_changed", attempts: 1 }]
+
+    const first = await seed(folder)
+    const afterFirst = failing()
+    const again = await seed(folder)
+    const afterSecond = failing()
+    // Put right: the document under an id of its own.
+    fs.writeFileSync(path.join(folder, "tracker.jsonl"), lines([TICKET, document("doc-1", {}, { source: "linear" }), other]))
+
+    expect(first).toMatchObject({ result: { events: 2, rejected: 1 } })
+    expect(afterFirst).toEqual(refused)
+    // The second load reads nothing new, and tells of the line again: its failure is neither forgotten nor counted once more.
+    expect(again).toEqual(first)
+    expect(afterSecond).toEqual(refused)
+    expect(await seed(folder)).toMatchObject({ result: { events: 3, rejected: 0 } })
+    expect(failing()).toEqual([])
+  })
+
   test("keeps the failures a load still finds in a stream, each with what was counted of it, and those of the streams it did not touch", async () => {
     const folder = workspace("demo", { chat: [KICKOFF] })
     const [chat, tracker] = [path.join(folder, "chat.jsonl"), path.join(folder, "tracker.jsonl")]

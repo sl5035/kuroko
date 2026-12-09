@@ -13,6 +13,7 @@ import { readSettings } from "../store/settings"
 import { countVectors, findVectorIndex } from "../store/vectors"
 import { answerHandlers } from "./answers"
 import { type DevDependencies, devHandlers } from "./dev"
+import { factsHandlers } from "./facts"
 import { indexHandlers } from "./index"
 import type { MeetingLog } from "./meetingLog"
 import { meetingsHandlers } from "./meetings"
@@ -132,6 +133,7 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
     ...settingsHandlers(dependencies),
     ...searchHandlers(dependencies),
     ...sourcesHandlers(dependencies),
+    ...factsHandlers(dependencies),
     ...answerHandlers(dependencies),
     ...usageHandlers(dependencies),
     ...indexHandlers(dependencies),

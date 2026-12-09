@@ -110,6 +110,38 @@ export function keyClaims(db: Db, { subjectId, predicate }: FactKey): KeyClaim[]
 }
 
 /**
+ * The derivations the claims read from one object carry, each once, whatever the state of its account: none for an object
+ * nothing was read from.
+ */
+export function objectDerivations(db: Db, { accountId, source, objectId }: ObjectRef): string[] {
+  return db
+    .all<{ derivationId: string }>(
+      "SELECT DISTINCT derivation_id AS derivationId FROM claim WHERE account_id = ? AND source = ? AND object_id = ?",
+      accountId,
+      source,
+      objectId
+    )
+    .map((row) => row.derivationId)
+}
+
+/**
+ * The live objects of the given kinds that no claim was read from, in the order of account, source and id. The kinds are
+ * ones whose objects carry a key, which is the index this reads; an account that is on its way out has none.
+ */
+export function liveObjectsWithoutClaims(db: Db, kinds: readonly string[]): ObjectRef[] {
+  // Asked with no kind, the engine finds no way to read the index the statement holds it to, and refuses the statement.
+  if (kinds.length === 0) return []
+  return db.all<ObjectRef>(
+    `SELECT h.account_id AS accountId, h.source, h.object_id AS objectId FROM object_head h INDEXED BY object_head_key
+     WHERE h.key IS NOT NULL AND h.op = 'upsert' AND h.kind IN (${kinds.map(() => "?").join(", ")})
+       AND h.account_id NOT IN (SELECT id FROM source_account WHERE status = 'disconnected')
+       AND NOT EXISTS (SELECT 1 FROM claim c WHERE c.account_id = h.account_id AND c.source = h.source AND c.object_id = h.object_id)
+     ORDER BY h.account_id, h.source, h.object_id`,
+    ...kinds
+  )
+}
+
+/**
  * Some of the objects an account's claims were read from, at most `limit`, in the order of source and id: for a removal,
  * which takes them a few at a time.
  */

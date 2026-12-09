@@ -12,9 +12,13 @@ import {
   type AppendResult
 } from "../../src/ingest/append"
 import { disconnectAccount } from "../../src/ingest/disconnect"
+import { factDerivationHandlers } from "../../src/ingest/facts"
+import { drain } from "../../src/ingest/jobs"
 import { entityIdOf } from "../../src/ledger/ids"
 import { type Random, seededRandom } from "../../src/platform/random"
-import { readHead, readPlacement, readStream } from "../../src/store"
+import { readHead, readPlacement, readStream, resolveName } from "../../src/store"
+import { hasContentOfAnotherKind } from "../../src/store/events"
+import { planOf } from "../store/support"
 import {
   ACCOUNT,
   afterMs,
@@ -30,6 +34,8 @@ import {
   line,
   message,
   MINUTE,
+  NUMBER_FOURTEEN,
+  numberFourteen,
   openBench,
   OTHER_ACCOUNT,
   person,
@@ -437,6 +443,63 @@ describe("appendBatch", () => {
 
       expect(before).toMatchObject({ op, createdAt: null, containerId: null, key: null })
       expect(head(bench, "linear", "issue-1")).toMatchObject({ latestSeq: 1, op, createdAt: at(0), containerId: "team-platform", key })
+    }
+  )
+
+  test.each([
+    ["a deletion", "tombstone"],
+    ["an absence", "absent"]
+  ] as const)(
+    "a removal says nothing of what its object is: after %s that names another kind, the head is of the kind the newest content gave it, in whatever order they arrive",
+    (_what, op) => {
+      const first = issue("issue-1")
+      const second = issue("issue-1", {}, { occurredAt: at(5) })
+      const gone = removal(op, document("issue-1", {}, { source: "linear" }), at(7))
+      const orders = [
+        [first, second, gone],
+        [first, gone, second],
+        [second, gone, first],
+        [gone, first, second],
+        [gone, second, first]
+      ]
+
+      for (const [order, arriving] of orders.entries()) {
+        const bench = openBench()
+        for (const event of arriving) append(bench, [event])
+
+        expect(head(bench, "linear", "issue-1"), `order ${order}`).toMatchObject({ kind: "issue", op, occurredAt: at(7) })
+        // The log keeps the removal under the kind it names, which is part of what names an event.
+        expect(bench.db.all("SELECT kind FROM source_event WHERE op <> 'upsert'"), `order ${order}`).toEqual([{ kind: "document" }])
+      }
+    }
+  )
+
+  // Whether a deletion hides the comments on its object is asked of the object's kind as its head holds it, not of the kind
+  // the removal names: a removal says nothing of what its object is.
+  test.each([
+    ["a pull request", { ...removal("tombstone", issue("issue-1"), at(7)), kind: "pull_request" }],
+    ["a document", removal("tombstone", document("issue-1", {}, { source: "linear" }), at(7))]
+  ] as const)(
+    "a deletion of an issue written under %s hides both the issue's live comments, in whatever order the issue and the deletion arrive",
+    (_what, gone) => {
+      const first = issue("issue-1")
+      const second = issue("issue-1", {}, { occurredAt: at(5) })
+      const orders = [
+        [first, second, gone],
+        [first, gone, second],
+        [second, gone, first],
+        [gone, first, second],
+        [gone, second, first]
+      ]
+
+      for (const [order, arriving] of orders.entries()) {
+        const bench = openBench()
+        append(bench, [comment("comment-1", { createdAt: at(1) }), comment("comment-2", { createdAt: at(2) })])
+        for (const event of arriving) append(bench, [event])
+
+        const comments = ["comment-1", "comment-2"].map((objectId) => head(bench, "linear", objectId))
+        expect(comments, `order ${order}`).toMatchObject([{ op: "absent" }, { op: "absent" }])
+      }
     }
   )
 
@@ -924,6 +987,33 @@ describe("appendBatch and items that failed", () => {
     expect(failures(bench)).toEqual([])
   })
 
+  test.each([
+    ["an issue that its source made a pull request", "issue", "pull_request"],
+    ["a pull request of which a version from before it was one arrives", "pull_request", "issue"]
+  ] as const)(
+    "an item that failed under one of its two kinds is failing no longer once it is read under the other: %s",
+    (_name, failed, read) => {
+      const bench = openBench()
+      const item: ItemFailure = { source: "github", kind: failed, objectId: NUMBER_FOURTEEN, reason: "unreadable_item" }
+      // A document's failure under the item's id is another item's: nothing of an issue or a pull request ends it.
+      append(bench, [], { failures: [item, { ...item, kind: "document" }] })
+
+      append(bench, [numberFourteen(read, 5)])
+
+      expect(failures(bench)).toMatchObject([{ kind: "document", objectId: NUMBER_FOURTEEN }])
+    }
+  )
+
+  test("a batch that reads an item under one of its two kinds and says that it fails under the other keeps that failure", () => {
+    const bench = openBench()
+    const asIssue: ItemFailure = { source: "github", kind: "issue", objectId: NUMBER_FOURTEEN, reason: "unreadable_item" }
+    append(bench, [], { failures: [asIssue] })
+
+    append(bench, [numberFourteen("pull_request", 5)], { failures: [asIssue] })
+
+    expect(failures(bench)).toMatchObject([{ kind: "issue", objectId: NUMBER_FOURTEEN, attempts: 2 }])
+  })
+
   test("a batch that brings an event of an item and a failure of it keeps the failure, and goes on counting", () => {
     const bench = openBench()
     append(bench, [], { failures: [unreadable] })
@@ -955,6 +1045,278 @@ describe("appendBatch and items that failed", () => {
 
     expect(failures(bench)).toHaveLength(4)
     expect(bench.db.get("SELECT max(attempts) AS most FROM sync_failure")).toEqual({ most: 1 })
+  })
+})
+
+describe("appendBatch and content of another kind under a known id", () => {
+  const REFUSED = { inserted: 0, duplicates: 0, failures: 1, erasedAnswers: [], changedSubjects: [] }
+  const STORED_ONE = { inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [] }
+  /** Number 14 of the made-up code host: an issue that its source made a pull request under the one id. */
+  const FOURTEEN = { accountId: ACCOUNT, source: "github", objectId: NUMBER_FOURTEEN }
+  const ONE_READING_OF_FOURTEEN = [{ key: JSON.stringify([ACCOUNT, "github", NUMBER_FOURTEEN]) }]
+
+  /** A document of the made-up tracker under the id of its issue `issue-1`, written at a minute. */
+  function page(minute: number): SourceEvent {
+    return document("issue-1", {}, { source: "linear", occurredAt: at(minute) })
+  }
+
+  /** A document of the made-up code host under the id of its number 14, written at a minute. */
+  function pageFourteen(minute: number): SourceEvent {
+    return document(NUMBER_FOURTEEN, {}, { source: "github", occurredAt: at(minute) })
+  }
+
+  /** The log, the heads and the queue: what a version that is not stored leaves as they were. */
+  function kept(bench: Bench) {
+    return [rows(bench.db, "source_event"), rows(bench.db, "object_head"), rows(bench.db, "job")]
+  }
+
+  /** What the log holds of number 14, in the order it was stored: each version's kind, and whether its content is kept. */
+  function versionsOfFourteen(bench: Bench) {
+    return bench.db
+      .all<{ kind: string; op: string; content: number }>(
+        "SELECT kind, op, payload_json IS NOT NULL AS content FROM source_event WHERE object_id = ? ORDER BY seq",
+        NUMBER_FOURTEEN
+      )
+      .map(({ kind, op, content }) => `${kind} ${op} ${content === 1 ? "with" : "without"} content`)
+  }
+
+  /** The readings of an item's facts that wait in the queue, by their key. */
+  function readingsAskedFor(bench: Bench) {
+    return bench.db.all("SELECT key FROM job WHERE kind = 'facts' ORDER BY key")
+  }
+
+  test.each([
+    ["newer than the issue", 4],
+    ["older than the issue", 1]
+  ])(
+    "a document under the id of a stored issue, %s, is not stored: it is one failure of the document, and nothing follows from it",
+    (_when, minute) => {
+      const bench = openBench()
+      append(bench, [issue("issue-1", {}, { occurredAt: at(2) })])
+      const before = kept(bench)
+
+      expect(append(bench, [page(minute)])).toEqual(REFUSED)
+
+      expect(failures(bench)).toEqual([
+        {
+          stream: STREAM,
+          source: "linear",
+          kind: "document",
+          objectId: "issue-1",
+          reason: "kind_changed",
+          attempts: 1,
+          firstAt: at(0),
+          lastAt: at(0),
+          nextAt: null
+        }
+      ])
+      // No row of the log, no head and no request moved: the issue is what it was, and no unit of a document is left to be cut.
+      expect(kept(bench)).toEqual(before)
+      expect(head(bench, "linear", "issue-1")).toMatchObject({ kind: "issue", op: "upsert", latestSeq: 1 })
+      expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual(["object:issue-1"])
+    }
+  )
+
+  test("in one batch the first content decides too: the issue is stored, and the document behind it in the batch is the failure", () => {
+    const bench = openBench()
+
+    expect(append(bench, [issue("issue-1"), page(4)])).toEqual({ ...REFUSED, inserted: 1 })
+
+    expect(failures(bench)).toMatchObject([{ source: "linear", kind: "document", objectId: "issue-1", reason: "kind_changed" }])
+    expect(storedEvents(bench.db).map((event) => event.sourceVersion)).toEqual([at(0)])
+    expect(head(bench, "linear", "issue-1")).toMatchObject({ kind: "issue", op: "upsert", latestSeq: 1 })
+    expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual(["object:issue-1"])
+  })
+
+  test.each([
+    ["newer than the document", 4],
+    ["older than the document", 1]
+  ])(
+    "the first content decides what an object is: an issue under the id of a stored document, %s, is the one refused, and is neither named nor read for facts",
+    (_when, minute) => {
+      const bench = openBench()
+      append(bench, [page(2)])
+      const before = kept(bench)
+
+      expect(append(bench, [issue("issue-1", {}, { occurredAt: at(minute) })])).toEqual(REFUSED)
+
+      expect(failures(bench)).toMatchObject([{ source: "linear", kind: "issue", objectId: "issue-1", reason: "kind_changed", attempts: 1 }])
+      // Neither the issue's unit nor a reading of its facts is asked for, and its key names nothing.
+      expect(kept(bench)).toEqual(before)
+      expect(head(bench, "linear", "issue-1")).toMatchObject({ kind: "document", op: "upsert", latestSeq: 1 })
+      expect(resolveName(bench.db, "ENG-142")).toEqual([])
+    }
+  )
+
+  test.each(["tombstone", "absent"] as const)(
+    "the first content of an object whose head only a removal made is stored, whatever kind that removal named: %s",
+    (op) => {
+      const bench = openBench()
+      append(bench, [removal(op, page(3), at(3))])
+      expect(head(bench, "linear", "issue-1")).toMatchObject({ kind: "document", op })
+
+      const stored = append(bench, [issue("issue-1", {}, { occurredAt: at(5) })])
+
+      expect(stored).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [] })
+      expect(failures(bench)).toEqual([])
+      expect(head(bench, "linear", "issue-1")).toMatchObject({ kind: "issue", op: "upsert", latestSeq: 2 })
+    }
+  )
+
+  test.each([
+    ["older than the deletion", 1],
+    ["newer than the deletion", 5]
+  ])(
+    "a document under the id of a deleted issue, %s, is refused though the deletion erased what the issue said: its row still says its kind",
+    (_when, minute) => {
+      const bench = openBench()
+      append(bench, [issue("issue-1"), removal("tombstone", issue("issue-1"), at(3))])
+      expect(storedEvents(bench.db).map((event) => event.payload)).toEqual([null, null])
+      const before = kept(bench)
+
+      expect(append(bench, [page(minute)])).toEqual(REFUSED)
+
+      expect(failures(bench)).toMatchObject([{ source: "linear", kind: "document", objectId: "issue-1", reason: "kind_changed" }])
+      expect(kept(bench)).toEqual(before)
+      expect(head(bench, "linear", "issue-1")).toMatchObject({ kind: "issue", op: "tombstone", latestSeq: 2 })
+    }
+  )
+
+  test("the log is asked for content of another kind only under a head of a kind the event's shares no id with: a version of its object's own kind, a removal, and an issue made a pull request, in either order, cost no read more", () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1"), numberFourteen("issue", 1)])
+    const theRead = planOf(bench.db, (noting) =>
+      hasContentOfAnotherKind(noting, { accountId: ACCOUNT, source: "linear", objectId: "issue-1" }, ["document"])
+    )
+    const stepsOf = (event: SourceEvent): string[] => planOf(bench.db, (noting) => append({ ...bench, db: noting }, [event])).split(" || ")
+
+    const ofItsOwnKind = stepsOf(issue("issue-1", {}, { occurredAt: at(2) }))
+    const ofARemoval = stepsOf(removal("absent", page(3), at(3)))
+    const ofThePullRequestAnIssueWasMade = stepsOf(numberFourteen("pull_request", 5))
+    const ofTheIssueItWas = stepsOf(numberFourteen("issue", 3))
+    const ofAnotherKind = stepsOf(page(4))
+
+    expect(ofItsOwnKind).not.toContain(theRead)
+    expect(ofARemoval).not.toContain(theRead)
+    expect(ofThePullRequestAnIssueWasMade).not.toContain(theRead)
+    expect(ofTheIssueItWas).not.toContain(theRead)
+    // The same question does find the read where it is made.
+    expect(ofAnotherKind).toContain(theRead)
+    expect(versionsOfFourteen(bench)).toHaveLength(3)
+  })
+
+  test.each<[string, SourceEvent[][]]>([
+    ["in one batch", [[numberFourteen("issue", 1), numberFourteen("pull_request", 5)]]],
+    ["in two batches", [[numberFourteen("issue", 1)], [numberFourteen("pull_request", 5)]]]
+  ])(
+    "an issue that its source made a pull request under its id is followed, %s: both versions are stored with no failure, and the head, the unit and the reading of facts asked for are the pull request's",
+    async (_how, batches) => {
+      const bench = openBench()
+
+      for (const batch of batches) {
+        expect(append(bench, batch)).toEqual({ ...STORED_ONE, inserted: batch.length })
+        // Each batch asks for the item's facts to be read, the pull request's too; what is queued is run before the next.
+        expect(readingsAskedFor(bench)).toEqual(ONE_READING_OF_FOURTEEN)
+        await deriveQueued(bench)
+        await drain(bench, factDerivationHandlers(bench), { ignoreDelays: true })
+      }
+
+      expect(failures(bench)).toEqual([])
+      expect(versionsOfFourteen(bench)).toEqual(["issue upsert with content", "pull_request upsert with content"])
+      expect(head(bench, "github", NUMBER_FOURTEEN)).toMatchObject({ kind: "pull_request", op: "upsert", latestSeq: 2, occurredAt: at(5) })
+      // One unit under the one id, cut again from what the pull request says.
+      const chunks = storedChunks(bench.db).map(({ unitKey, text }) => [
+        unitKey,
+        text.includes("ready for review"),
+        text.includes("stays readable")
+      ])
+      expect(chunks).toEqual([[`object:${NUMBER_FOURTEEN}`, true, false]])
+    }
+  )
+
+  test.each<[string, number, string, number]>([
+    ["older than it, from before the conversion: the head stays the pull request's", 1, "pull_request", 1],
+    ["newer than it: the head is the issue's, as of any two versions the newer is the head", 9, "issue", 2]
+  ])("a version of the issue that arrives after the pull request's is stored, %s", (_when, minute, headKind, headSeq) => {
+    const bench = openBench()
+    append(bench, [numberFourteen("pull_request", 5)])
+
+    expect(append(bench, [numberFourteen("issue", minute)])).toEqual(STORED_ONE)
+
+    expect(failures(bench)).toEqual([])
+    expect(versionsOfFourteen(bench)).toEqual(["pull_request upsert with content", "issue upsert with content"])
+    expect(head(bench, "github", NUMBER_FOURTEEN)).toMatchObject({ kind: headKind, op: "upsert", latestSeq: headSeq })
+    expect(readingsAskedFor(bench)).toEqual(ONE_READING_OF_FOURTEEN)
+  })
+
+  test.each<[string, SourceEvent[]]>([
+    ["the head the pull request's", [numberFourteen("issue", 1), numberFourteen("pull_request", 5)]],
+    ["the head the issue's", [numberFourteen("pull_request", 1), numberFourteen("issue", 5)]]
+  ])("a document under an id that holds content of an issue and of a pull request is refused, %s", (_which, held) => {
+    const bench = openBench()
+    append(bench, held)
+    const before = kept(bench)
+
+    expect(append(bench, [pageFourteen(7)])).toEqual(REFUSED)
+
+    expect(failures(bench)).toMatchObject([{ source: "github", kind: "document", objectId: NUMBER_FOURTEEN, reason: "kind_changed" }])
+    expect(kept(bench)).toEqual(before)
+  })
+
+  test.each(["issue", "pull_request"] as const)(
+    "an item under the id of a stored document is refused whichever of its two kinds it is, and neither it nor its repository is named: %s",
+    (kind) => {
+      const bench = openBench()
+      append(bench, [pageFourteen(2)])
+      const before = kept(bench)
+
+      expect(append(bench, [numberFourteen(kind, 4)])).toEqual(REFUSED)
+
+      expect(failures(bench)).toMatchObject([{ source: "github", kind, objectId: NUMBER_FOURTEEN, reason: "kind_changed", attempts: 1 }])
+      expect(kept(bench)).toEqual(before)
+      expect(head(bench, "github", NUMBER_FOURTEEN)).toMatchObject({ kind: "document", op: "upsert", latestSeq: 1 })
+      for (const name of ["#14", "ledger-service"]) expect(resolveName(bench.db, name), name).toEqual([])
+    }
+  )
+
+  test("a pull request under the id of a deleted issue, from before the deletion, is taken as any such version is: stored without its content, and the item stays deleted", () => {
+    const bench = openBench()
+    append(bench, [numberFourteen("issue", 1), removal("tombstone", numberFourteen("issue", 1), at(5))])
+
+    expect(append(bench, [numberFourteen("pull_request", 3)])).toEqual(STORED_ONE)
+
+    expect(failures(bench)).toEqual([])
+    expect(versionsOfFourteen(bench)).toEqual([
+      "issue upsert without content",
+      "issue tombstone without content",
+      "pull_request upsert without content"
+    ])
+    expect(head(bench, "github", NUMBER_FOURTEEN)).toMatchObject({ op: "tombstone", latestSeq: 2, occurredAt: at(5) })
+    expect(resolveName(bench.db, "#14")).toEqual([])
+  })
+
+  test("a pull request under the id of a deleted issue, newer than the deletion, is taken as any such version is: the item is live again, and is a pull request", () => {
+    const bench = openBench()
+    append(bench, [numberFourteen("issue", 1), removal("tombstone", numberFourteen("issue", 1), at(5))])
+
+    expect(append(bench, [numberFourteen("pull_request", 7)])).toEqual(STORED_ONE)
+
+    expect(failures(bench)).toEqual([])
+    expect(versionsOfFourteen(bench).at(-1)).toBe("pull_request upsert with content")
+    expect(head(bench, "github", NUMBER_FOURTEEN)).toMatchObject({ kind: "pull_request", op: "upsert", latestSeq: 3, occurredAt: at(7) })
+    expect(resolveName(bench.db, "#14")).toEqual([{ kind: "entity", entityId: entityIdOf(FOURTEEN), type: "pull_request" }])
+  })
+
+  test("the log is asked for content that is of neither of an item's two kinds: under a head that says a third, the pull request an issue was made is taken", () => {
+    const bench = openBench()
+    append(bench, [numberFourteen("issue", 1), removal("absent", numberFourteen("issue", 1), at(3))])
+    // By hand, as an earlier build left a head under the kind a removal named: this build's head keeps its object's kind.
+    bench.db.run("UPDATE object_head SET kind = 'document' WHERE object_id = ?", NUMBER_FOURTEEN)
+
+    expect(append(bench, [numberFourteen("pull_request", 5)])).toEqual(STORED_ONE)
+
+    expect(failures(bench)).toEqual([])
+    expect(head(bench, "github", NUMBER_FOURTEEN)).toMatchObject({ kind: "pull_request", op: "upsert", latestSeq: 3 })
   })
 })
 
@@ -1108,6 +1470,16 @@ describe("appendBatch and the units an event leaves stale", () => {
     bench.db.exec("DELETE FROM job")
 
     append(bench, [removal("tombstone", message("m2"), at(2))])
+
+    expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual(["thread:m1", `window:C-launch:${at(0)}`])
+  })
+
+  test("losing its only reply to a removal that names another kind sends a message back to its window all the same", () => {
+    const bench = openBench()
+    append(bench, [message("m1"), message("m2", { parentId: "m1", createdAt: at(1) })])
+    bench.db.exec("DELETE FROM job")
+
+    append(bench, [removal("tombstone", document("m2", {}, { source: "slack" }), at(2))])
 
     expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual(["thread:m1", `window:C-launch:${at(0)}`])
   })
@@ -1337,10 +1709,10 @@ describe("a removal and the chunks that name its object", () => {
 
   // An absence erases nothing: what its object said stays in the log's own row, so no emptying of the log file is owed for it.
   test.each([
-    ["tombstone", ["derive", "derive", "truncate-log"]],
-    ["absent", ["derive", "derive"]],
-    ["hidden", ["derive", "derive"]],
-    ["deleted", ["derive", "derive", "truncate-log"]]
+    ["tombstone", ["derive", "derive", "facts", "truncate-log"]],
+    ["absent", ["derive", "derive", "facts"]],
+    ["hidden", ["derive", "derive", "facts"]],
+    ["deleted", ["derive", "derive", "facts", "truncate-log"]]
   ] as const)(
     "a removal that takes chunks (%s) asks for the cuts of their units, and for the log file's emptying only where it is a deletion",
     async (way, kinds) => {
@@ -1531,7 +1903,8 @@ describe("a removal and the chunks that name its object", () => {
 
     expect(titles(bench)).toEqual(["Comment on OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum"])
     expect(search(bench.db, "zebrafinch")).toHaveLength(2)
-    expect(rows(bench.db, "job")).toEqual([])
+    // An issue's own record is read again for any version of it, a removal too: that is the one job, and no cut is asked.
+    expect(bench.db.all("SELECT kind FROM job")).toEqual([{ kind: "facts" }])
   })
 
   test("a batch that fails after its removal takes no chunk away", async () => {

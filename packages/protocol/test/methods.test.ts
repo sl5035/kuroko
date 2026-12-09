@@ -55,6 +55,25 @@ const MEETING = {
   keep: true,
   lines: 2
 } as const
+// The two stretches of an issue that changed hands, as its timeline shows them: who owns it now, and who did since it was made.
+const OWNS_NOW = {
+  status: "asserted",
+  valueKind: "identity",
+  valueKey: "made-up-identity-theo",
+  text: "Theo Brandt",
+  category: null,
+  validFrom: LATER,
+  validTo: null,
+  basis: "recorded"
+} as const
+const OWNED_BEFORE = {
+  ...OWNS_NOW,
+  valueKey: "made-up-identity-maya",
+  text: "Maya Okafor",
+  validFrom: TIME,
+  validTo: LATER,
+  basis: "created"
+} as const
 
 // One valid call of every method; its type makes the compiler ask for a sample whenever a method is added.
 const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodResult<M> } } = {
@@ -203,6 +222,13 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
     params: { accountId: "01JE0ACCT00000000000000001", secrets: { token: "made-up-token-of-a-sample" } },
     result: { offerId: "01JE0FFER00000000000000001" }
   },
+  "facts.get": {
+    params: { key: "ENG-101" },
+    result: {
+      subject: { id: "made-up-entity", type: "issue", label: "ENG-101", source: "linear" },
+      facts: [{ predicate: "owner", single: true, current: [OWNS_NOW], replaced: OWNED_BEFORE, history: [OWNS_NOW, OWNED_BEFORE] }]
+    }
+  },
   "answer.ask": {
     params: { question: "When does the rollout start?", meetingId: "made-up-meeting", image: { mediaType: "image/png", base64: PNG } },
     result: { answerId: "01JE0ANSWER" }
@@ -321,6 +347,7 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
 const HIT = SAMPLES["search.query"].result.hits[0]
 const OPENED = SAMPLES["search.open"].result
 const ACCOUNT = SAMPLES["sources.list"].result.accounts[0]
+const FACTS = SAMPLES["facts.get"].result
 const SAID = SAMPLES["session.transcriptEvent"].params
 const LINE = SAMPLES["meetings.get"].result.lines[0]
 const SESSION_METHODS = ["session.start", "session.pause", "session.resume", "session.finish", "session.discard", "session.get"] as const
@@ -366,6 +393,7 @@ describe("the method table", () => {
       "sources.confirmSweep",
       "sources.remove",
       "sources.replaceCredential",
+      "facts.get",
       "answer.ask",
       "answer.cancel",
       "answer.feedback",
@@ -459,6 +487,11 @@ describe("the method table", () => {
   // The command line asks for a sweep now, to see a deletion arrive; the app waits for each stream's daily one.
   it("keeps the method that sweeps an account now from windows", () => {
     expect(METHODS["sources.sweepNow"].window).toBe(false)
+  })
+
+  // No window shows the timeline, and a method no window needs is none it may call: the command line reads the facts.
+  it("keeps the method that reads the fact timeline from windows", () => {
+    expect(METHODS["facts.get"].window).toBe(false)
   })
 
   it("marks the development methods, which no window may call", () => {
@@ -1272,6 +1305,115 @@ describe("the method table", () => {
     })
   })
 
+  describe("facts.get", () => {
+    const { params, result } = METHODS["facts.get"]
+    const [OWNER] = FACTS.facts
+    /** The sample's answer with one member of its owner's current stretch changed. */
+    const withStretch = (changed: object): object => ({ ...FACTS, facts: [{ ...OWNER, current: [{ ...OWNS_NOW, ...changed }] }] })
+    /** The sample's answer with one member of its one property changed. */
+    const withProperty = (changed: object): object => ({ ...FACTS, facts: [{ ...OWNER, ...changed }] })
+
+    it("takes a key of 1 to 200 characters", () => {
+      expect(params.parse({ key: "E" })).toStrictEqual({ key: "E" })
+      expect(params.parse({ key: "k".repeat(200) })).toStrictEqual({ key: "k".repeat(200) })
+    })
+
+    it.each([
+      ["no key", {}],
+      ["an empty key", { key: "" }],
+      ["a key of 201 characters", { key: "k".repeat(201) }],
+      ["a key that is not a string", { key: 101 }],
+      ["a subject's id in place of the key", { subjectId: "made-up-entity" }],
+      ["a subject's id beside the key", { key: "ENG-101", subjectId: "made-up-entity" }]
+    ])("rejects %s", (_label, given) => {
+      expect(params.safeParse(given).success).toBe(false)
+    })
+
+    it("answers a name that names no one thing with no subject and no facts", () => {
+      expect(result.parse({ subject: null, facts: [] })).toStrictEqual({ subject: null, facts: [] })
+    })
+
+    it.each(["issue", "pull_request", "document", "project", "repository", "channel", "topic"])(
+      "accepts a subject that is a %s",
+      (type) => {
+        const answered = { ...FACTS, subject: { ...FACTS.subject, type } }
+
+        expect(result.parse(answered)).toStrictEqual(answered)
+      }
+    )
+
+    it("accepts a subject of no source, as a topic is, and one the timeline holds no fact of", () => {
+      const answered = { subject: { ...FACTS.subject, type: "topic", source: null }, facts: [] }
+
+      expect(result.parse(answered)).toStrictEqual(answered)
+    })
+
+    it("accepts a property that holds several values: each as current, and none as replaced", () => {
+      const beside = { ...OWNS_NOW, valueKey: "made-up-identity-ines", text: "Ines Calder" }
+      const answered = withProperty({ single: false, current: [OWNS_NOW, beside], replaced: null, history: [OWNS_NOW, beside] })
+
+      expect(result.parse(answered)).toStrictEqual(answered)
+    })
+
+    it("accepts a property of which nothing is asserted now: no current stretch, and its history", () => {
+      const answered = withProperty({ current: [], replaced: null, history: [OWNED_BEFORE] })
+
+      expect(result.parse(answered)).toStrictEqual(answered)
+    })
+
+    it.each([
+      ["only proposed", { status: "proposed" }],
+      ["disputed", { status: "disputed" }],
+      ["of no value: nobody owns the issue", { valueKind: "none", valueKey: "", text: "" }],
+      ["a state, with its category", { valueKind: "category", valueKey: "s-doing", text: "In Progress", category: "started" }],
+      ["a day", { valueKind: "date", valueKey: "2026-11-21", text: "2026-11-21" }],
+      ["a text", { valueKind: "text", valueKey: "cap retries at 3", text: "Cap retries at 3." }],
+      ["dated from the making of its item", { basis: "created" }],
+      ["dated by a version that shows it", { basis: "observed" }],
+      ["dated by what a text stated", { basis: "stated" }],
+      ["dated by what was said", { basis: "said" }]
+    ])("accepts a stretch that is %s", (_label, changed) => {
+      const answered = withStretch(changed)
+
+      expect(result.parse(answered)).toStrictEqual(answered)
+    })
+
+    it.each([
+      ["facts without their subject", { facts: FACTS.facts }],
+      ["a subject without its facts", { subject: FACTS.subject }],
+      ["a subject of a kind the timeline has none of", { ...FACTS, subject: { ...FACTS.subject, type: "person" } }],
+      ["a subject with the account it is of", { ...FACTS, subject: { ...FACTS.subject, accountId: "acct-work" } }],
+      [
+        "a subject that does not say its source: one of no source says null",
+        { ...FACTS, subject: { ...FACTS.subject, source: undefined } }
+      ],
+      ["a subject without its label", { ...FACTS, subject: { ...FACTS.subject, label: undefined } }],
+      ["a subject whose id is not a string", { ...FACTS, subject: { ...FACTS.subject, id: 7 } }],
+      ["a property without its name", withProperty({ predicate: undefined })],
+      ["a property that does not say whether it holds one value at a time", withProperty({ single: undefined })],
+      ["a property with one stretch in place of the list of what is asserted now", withProperty({ current: OWNS_NOW })],
+      ["a property that does not say what its value replaced: one that replaced nothing says null", withProperty({ replaced: undefined })],
+      ["a property without its history", withProperty({ history: undefined })],
+      ["a property that names its subject", withProperty({ subjectId: "made-up-entity" })],
+      ["a stretch of an unknown status", withStretch({ status: "retracted" })],
+      ["a stretch of an unknown kind of value", withStretch({ valueKind: "number" })],
+      ["a stretch whose beginning is known in an unknown way", withStretch({ basis: "guessed" })],
+      ["a stretch without the key of its value: one of no value says the empty text", withStretch({ valueKey: undefined })],
+      ["a stretch without its text", withStretch({ text: undefined })],
+      ["a stretch that does not say its category: a value that has none says null", withStretch({ category: undefined })],
+      ["a stretch that begins on a day and at no moment", withStretch({ validFrom: "2026-10-10" })],
+      ["a stretch that does not say when it begins", withStretch({ validFrom: undefined })],
+      ["a stretch that begins at no time: null is for an end alone", withStretch({ validFrom: null })],
+      ["a stretch that ends on a day and at no moment", withStretch({ validTo: "2026-10-10" })],
+      ["a stretch that does not say when it ends: an open one says null", withStretch({ validTo: undefined })],
+      ["a stretch that names its place in the timeline's table", withStretch({ episodeId: "made-up-hash" })],
+      ["what the value replaced as something other than a stretch", withProperty({ replaced: { ...OWNED_BEFORE, basis: "guessed" } })],
+      ["a history that holds something other than a stretch", withProperty({ history: [{ ...OWNS_NOW, status: "retracted" }] })]
+    ])("its result rejects %s", (_label, given) => {
+      expect(result.safeParse(given).success).toBe(false)
+    })
+  })
+
   describe("answer.ask", () => {
     const { params, result } = METHODS["answer.ask"]
     const question = "When does the rollout start?"
@@ -2078,6 +2220,7 @@ describe("the method table", () => {
       | "sources.confirmSweep"
       | "sources.remove"
       | "sources.replaceCredential"
+      | "facts.get"
       | "answer.ask"
       | "answer.cancel"
       | "answer.feedback"
@@ -2282,6 +2425,30 @@ describe("the method table", () => {
     }>()
     expectTypeOf<MethodParams<"dev.embedQuestion">>().toEqualTypeOf<{ text: string }>()
     expectTypeOf<MethodResult<"dev.embedQuestion">>().toEqualTypeOf<{ model: string; dimensions: number; ms: number }>()
+  })
+
+  it("gives the method that reads the fact timeline its own parameter and result types", () => {
+    interface Stretch {
+      status: "asserted" | "proposed" | "disputed"
+      valueKind: "none" | "identity" | "category" | "date" | "text"
+      valueKey: string
+      text: string
+      category: string | null
+      validFrom: string
+      validTo: string | null
+      basis: "recorded" | "created" | "observed" | "stated" | "said"
+    }
+
+    expectTypeOf<MethodParams<"facts.get">>().toEqualTypeOf<{ key: string }>()
+    expectTypeOf<MethodResult<"facts.get">>().toEqualTypeOf<{
+      subject: {
+        id: string
+        type: "issue" | "pull_request" | "document" | "project" | "repository" | "channel" | "topic"
+        label: string
+        source: string | null
+      } | null
+      facts: { predicate: string; single: boolean; current: Stretch[]; replaced: Stretch | null; history: Stretch[] }[]
+    }>()
   })
 
   it("gives the answer and usage methods their own parameter and result types", () => {

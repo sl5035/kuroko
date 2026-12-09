@@ -442,12 +442,19 @@ describe("a load that fails part-way", () => {
     platform.clock.advance(0)
     await eventLoopTurn()
     const afterATurn = await jobs()
+    // The facts of the two tasks are read next, one job each time the clock lets the background work go on.
+    for (let job = 0; job < 2; job++) {
+      platform.clock.advance(0)
+      await eventLoopTurn()
+    }
+    const beforeTheQuietPeriodEnds = await jobs()
     platform.clock.advance(10 * SECOND)
     await eventLoopTurn()
 
     // The first of the two tasks was cut into chunks as soon as the load had failed; the message waits out its quiet period.
-    expect([atOnce, afterATurn, await jobs()]).toEqual([
-      { pending: 2, running: 0, failed: 0 },
+    expect([atOnce, afterATurn, beforeTheQuietPeriodEnds, await jobs()]).toEqual([
+      { pending: 4, running: 0, failed: 0 },
+      { pending: 3, running: 0, failed: 0 },
       { pending: 1, running: 0, failed: 0 },
       { pending: 0, running: 0, failed: 0 }
     ])
@@ -501,14 +508,17 @@ describe("a core started on a data folder with work left in its queue", () => {
     platform.clock.advance(0)
     await eventLoopTurn()
     const afterATurn = { jobs: await jobs(), titles: await titles() }
+    // The issue's facts are read next: a job that cuts no chunk.
+    platform.clock.advance(0)
+    await eventLoopTurn()
     platform.clock.advance(10 * SECOND - 1)
     await eventLoopTurn()
     const beforeTheQuietPeriodEnds = await jobs()
     platform.clock.advance(1)
     await eventLoopTurn()
 
-    expect(atStart).toEqual({ jobs: { pending: 2, running: 0, failed: 0 }, titles: ["ENG-142 Rotate the signing keys"] })
-    expect(afterATurn).toEqual({ jobs: { pending: 1, running: 0, failed: 0 }, titles: ["ENG-142 Rotate the signing keys", "Launch plan"] })
+    expect(atStart).toEqual({ jobs: { pending: 3, running: 0, failed: 0 }, titles: ["ENG-142 Rotate the signing keys"] })
+    expect(afterATurn).toEqual({ jobs: { pending: 2, running: 0, failed: 0 }, titles: ["ENG-142 Rotate the signing keys", "Launch plan"] })
     expect(beforeTheQuietPeriodEnds).toEqual({ pending: 1, running: 0, failed: 0 })
     expect(await jobs()).toEqual({ pending: 0, running: 0, failed: 0 })
     expect(await titles()).toEqual(["#launch, 2026-10-10 09:00", "ENG-142 Rotate the signing keys", "Launch plan"])
@@ -527,8 +537,11 @@ describe("a core started on a data folder with work left in its queue", () => {
     expect(first.platform.logger.records.filter((record) => record.level === "error")).toEqual([])
 
     const second = await ownTestCore({ clock: new FakeClock(START + MINUTE) }, temp)
-    second.platform.clock.advance(0)
-    await eventLoopTurn()
+    // Three jobs are left, two units to cut and the issue's facts to read: one runs as the core starts.
+    for (let job = 0; job < 2; job++) {
+      second.platform.clock.advance(0)
+      await eventLoopTurn()
+    }
 
     expect(await second.client.call("health", {})).toMatchObject({ jobs: { pending: 0, running: 0, failed: 0 } })
     expect((await second.client.call("search.query", { query: "keys launch rollout" })).hits).toHaveLength(3)

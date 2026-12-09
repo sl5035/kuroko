@@ -3,6 +3,7 @@ import { enqueue } from "../../src/ingest/jobs"
 import {
   countJobs,
   deleteAccountJobs,
+  deleteFailedJobsOf,
   deleteJobs,
   dueJobs,
   dueJobsOfKinds,
@@ -372,5 +373,67 @@ describe("dueJobsOfKinds", () => {
 
     expect(() => dueJobsOfKinds(bench.db, due)).toThrow("no such index: job_one_open_per_key")
     expect(dueJobs(bench.db, due).map((job) => job.key)).toEqual(["due"])
+  })
+})
+
+describe("deleteFailedJobsOf", () => {
+  /** Asks for a job that is handed the payload, under a key of its own, and returns its id. */
+  function handed(bench: Bench, kind: string, payload: unknown): string {
+    const key = JSON.stringify([kind, payload])
+    enqueue(bench, { kind, key, payload })
+    const job = openJob(bench.db, kind, key)
+    if (job === undefined) throw new Error(`no ${kind} job was queued for ${key}`)
+    return job.id
+  }
+
+  function giveUp(bench: Bench, id: string): void {
+    recordJobFailure(bench.db, id, { attempts: 5, error: "TypeError", runAt: null, at: at(0) })
+  }
+
+  function left(bench: Bench): unknown[] {
+    return bench.db.all("SELECT kind, payload_json AS payload, status FROM job ORDER BY kind, payload_json")
+  }
+
+  test("deletes the jobs that failed for good and whose payload names the account, whatever their kind, and no other", () => {
+    const bench = openBench()
+    const unit = { accountId: "A", source: "slack", unitKey: "thread:m1" }
+    const item = { accountId: "A", source: "linear", objectId: "issue-1" }
+    giveUp(bench, handed(bench, "derive", unit))
+    giveUp(bench, handed(bench, "facts", item))
+    // What still has a run to come is left to it: a request that waits, one that waits for another try, and one a runner holds.
+    handed(bench, "facts", { ...item, objectId: "issue-2" })
+    recordJobFailure(bench.db, handed(bench, "derive", { ...unit, unitKey: "thread:m2" }), {
+      attempts: 1,
+      error: "TypeError",
+      runAt: at(1),
+      at: at(0)
+    })
+    leaseJob(bench.db, handed(bench, "facts", { ...item, objectId: "issue-3" }), { until: at(5), at: at(0) })
+    // What names another account, also where the id of this one is in it, and what names none.
+    giveUp(bench, handed(bench, "facts", { accountId: "AB", source: "linear", objectId: "A" }))
+    giveUp(bench, handed(bench, "tidy", "A"))
+    giveUp(bench, handed(bench, "tidy", ["A"]))
+    giveUp(bench, handed(bench, "tidy", { of: { accountId: "A" } }))
+
+    deleteFailedJobsOf(bench.db, "A")
+
+    expect(left(bench)).toEqual([
+      { kind: "derive", payload: '{"accountId":"A","source":"slack","unitKey":"thread:m2"}', status: "pending" },
+      { kind: "facts", payload: '{"accountId":"A","source":"linear","objectId":"issue-2"}', status: "pending" },
+      { kind: "facts", payload: '{"accountId":"A","source":"linear","objectId":"issue-3"}', status: "running" },
+      { kind: "facts", payload: '{"accountId":"AB","source":"linear","objectId":"A"}', status: "failed" },
+      { kind: "tidy", payload: '"A"', status: "failed" },
+      { kind: "tidy", payload: '["A"]', status: "failed" },
+      { kind: "tidy", payload: '{"of":{"accountId":"A"}}', status: "failed" }
+    ])
+  })
+
+  test("reads the jobs that failed for good through the index of their state: no job that is open is walked", () => {
+    const bench = openBench()
+
+    const steps = planOf(bench.db, (noting) => deleteFailedJobsOf(noting, "A"))
+
+    expect(steps).toContain("SEARCH job USING INDEX job_due (status=?)")
+    expect(steps).not.toContain("SCAN")
   })
 })

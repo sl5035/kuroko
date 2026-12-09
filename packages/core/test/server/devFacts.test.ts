@@ -3,10 +3,11 @@ import path from "node:path"
 import { expect, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { recomputeKey } from "../../src/ledger/facts"
+import { entityIdOf } from "../../src/ledger/ids"
 import { devHandlers } from "../../src/server/dev"
 import { insertClaim, type FactKey } from "../../src/store/claims"
 import { createTestPlatform } from "../../src/testing/index"
-import { at, message, MINUTE, openBench, removal } from "../ingest/support"
+import { at, issue, message, MINUTE, openBench, removal } from "../ingest/support"
 import { said } from "../ledger/support"
 import { ownTempHome } from "../platform/support"
 import { insert } from "../store/migrations/support"
@@ -54,5 +55,27 @@ test("dev.seed tells whoever asked to hear of it which subjects' facts a deletio
   expect(believedOf(bench.db, DECISION)).toBe("")
   expect(bench.db.all("SELECT id FROM entity")).toEqual([])
   // The connection that asked for the load did not ask to hear of facts: it was sent its two answers and nothing else.
+  expect(peer.unread()).toEqual([])
+})
+
+test("dev.seed tells whoever asked to hear of it whose facts it read from the items it loaded", async () => {
+  const bench = openBench()
+  const folder = path.join(ownTempHome().home, "team")
+  fs.mkdirSync(folder)
+  fs.writeFileSync(path.join(folder, "tracker.jsonl"), lines([issue("issue-1"), issue("issue-2", { key: "ENG-143" })]))
+  const { models } = modelsOver(bench)
+  const handlers = devHandlers({ ...bench, models, files: createTestPlatform().files, wake: () => {} })
+  const { socketPath } = await serveRpc(handlers, undefined, { devMethods: true })
+  const peer = await greetedPeer(socketPath)
+  const listener = await listeningPeer(socketPath, ["facts.changed"])
+  const subjectOf = (objectId: string): string => entityIdOf({ accountId: "fixture-team", source: "linear", objectId })
+
+  const loaded = await peer.request(1, "dev.seed", { path: folder })
+
+  expect(loaded).toMatchObject({ result: { accountId: "fixture-team", events: 2 } })
+  // One reading for each item, told as it is stored: the state each issue is in.
+  expect(await listener.nextJson()).toEqual(eventOf("facts.changed", { subjectIds: [subjectOf("issue-1")] }))
+  expect(await listener.nextJson()).toEqual(eventOf("facts.changed", { subjectIds: [subjectOf("issue-2")] }))
+  expect(bench.db.all("SELECT kind FROM job")).toEqual([])
   expect(peer.unread()).toEqual([])
 })

@@ -107,6 +107,8 @@ export {
   deleteObjectClaims,
   insertClaim,
   keyClaims,
+  liveObjectsWithoutClaims,
+  objectDerivations,
   type ClaimMethod,
   type ClaimOp,
   type ClaimQuote,
@@ -160,12 +162,12 @@ export {
 } from "./events"
 export { deleteAccountExtractionRuns } from "./extractionRuns"
 export {
-  currentFacts,
   deleteKeyFacts,
   factEvidence,
-  factHistory,
   factsAsOf,
+  subjectFacts,
   writeKey,
+  type DatedFact,
   type EvidenceRole,
   type Fact,
   type FactEvidence,
@@ -178,6 +180,7 @@ export {
 export {
   countJobs,
   deleteAccountJobs,
+  deleteFailedJobsOf,
   deleteJobs,
   dueJobs,
   dueJobsOfKinds,
