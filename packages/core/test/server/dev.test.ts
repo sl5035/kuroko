@@ -1,23 +1,35 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import type { MethodParams } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import { buildEvidencePack } from "../../src/answer/evidence"
+import { CHECK_PROMPT } from "../../src/answer/prompts/check"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { disconnectAccount, disconnectHandlers } from "../../src/ingest/disconnect"
 import { drain } from "../../src/ingest/jobs"
+import { CATALOG } from "../../src/models/catalog"
 import { devHandlers } from "../../src/server/dev"
+import { chunksHolding } from "../../src/store/chunks"
 import { countAccountRows, listAccounts, listStreams, readAccount, readStream } from "../../src/store/index"
-import type { ProviderName } from "../../src/models/types"
-import { createTestPlatform } from "../../src/testing/index"
+import { ProviderError, type ProviderName } from "../../src/models/types"
+import { createTestPlatform, type ReplyStep } from "../../src/testing/index"
+import { chunkTitled } from "../answer/support"
 import { openVectorBench } from "../index/support"
 import {
   ACCOUNT,
+  append,
   at,
+  connect,
+  deriveQueued,
+  document,
   issue,
   message,
   MINUTE,
   openBench,
+  OTHER_ACCOUNT,
   queuedUnits,
+  removal,
   rows,
   START,
   storedChunks,
@@ -280,6 +292,29 @@ describe("dev.seed", () => {
     expect(countAccountRows(bench.db, "fixture-demo")).toMatchObject({ events: 2, failures: 0 })
   })
 
+  test("counts among what it left out a line that is an event and that the log refused, on every load for as long as the file holds it, and keeps its failure until the line is put right", async () => {
+    const other = issue("issue-2", { key: "ENG-143" })
+    const folder = workspace("demo", { tracker: [TICKET, document("issue-1", {}, { source: "linear" }), other] })
+    const { bench, seed } = await seeding()
+    const failing = (): unknown[] => bench.db.all("SELECT stream, source, kind, object_id AS objectId, reason, attempts FROM sync_failure")
+    const refused = [{ stream: "tracker", source: "linear", kind: "document", objectId: "issue-1", reason: "kind_changed", attempts: 1 }]
+
+    const first = await seed(folder)
+    const afterFirst = failing()
+    const again = await seed(folder)
+    const afterSecond = failing()
+    // Put right: the document under an id of its own.
+    fs.writeFileSync(path.join(folder, "tracker.jsonl"), lines([TICKET, document("doc-1", {}, { source: "linear" }), other]))
+
+    expect(first).toMatchObject({ result: { events: 2, rejected: 1 } })
+    expect(afterFirst).toEqual(refused)
+    // The second load reads nothing new, and tells of the line again: its failure is neither forgotten nor counted once more.
+    expect(again).toEqual(first)
+    expect(afterSecond).toEqual(refused)
+    expect(await seed(folder)).toMatchObject({ result: { events: 3, rejected: 0 } })
+    expect(failing()).toEqual([])
+  })
+
   test("keeps the failures a load still finds in a stream, each with what was counted of it, and those of the streams it did not touch", async () => {
     const folder = workspace("demo", { chat: [KICKOFF] })
     const [chat, tracker] = [path.join(folder, "chat.jsonl"), path.join(folder, "tracker.jsonl")]
@@ -535,6 +570,447 @@ describe("dev.seed", () => {
     ])
     for (const logger of [bench.logger, rpcLogger]) {
       logger.assertNoContent([path.dirname(folder), "wombat-diary", "numbat-diary", "signing keys"])
+    }
+  })
+})
+
+const NO_ROOM = "dev.checkLine was given a pack with no room for every excerpt whole"
+const CHUNK_TWICE = "dev.checkLine was given a pack that names one chunk twice"
+
+// Five minutes after the kick-off, a reply in its thread replaces what it said.
+const MOVED = message("m-moved", {
+  text: "The rollout has moved to Thursday.",
+  parentId: "m-kickoff",
+  authorName: "Priya Raman",
+  createdAt: at(5)
+})
+// A document in two sections, which are two chunks of one object.
+const PLAN = document("doc-plan", { text: "# Goals\n\nWe launch in two steps.\n\n# Steps\n\nRotate the keys, then tell everyone.\n" })
+const THREAD_TITLE = "#launch: The rollout starts on Monday."
+const TICKET_TITLE = "ENG-142 Rotate the signing keys"
+const STEPS_TITLE = "Launch plan › Steps"
+
+const THREAD = { source: "slack", objectId: "m-moved" }
+const ISSUE = { source: "linear", objectId: "issue-1" }
+/** A line that cites the ticket, the second excerpt of a pack that opens with the thread. */
+const ASSIGNED: MethodParams<"dev.checkLine"> = {
+  question: "Who is rotating the signing keys?",
+  line: { text: "Theo Brandt is assigned ENG-142.", cites: [2] },
+  pack: [THREAD, ISSUE]
+}
+/** A reply that points at the ticket's line of fields, which names who it is assigned to. */
+const SUPPORTED = '{"support":["E2.3"],"against":[],"verdict":"SUPPORTED"}'
+const REFUSED = new ProviderError("openai", "bad_request")
+
+/**
+ * The development methods on a socket that serves them, over a store that holds the chunks of the thread, the ticket, the
+ * plan and whatever else the test brings. `llm` is the stand-in for the model that checks, used while the core holds its key.
+ */
+async function checking(keys: ProviderName[] = ["openai"], more: SourceEvent[] = []) {
+  const bench = openBench()
+  append(bench, [KICKOFF, MOVED, TICKET, PLAN, ...more])
+  await deriveQueued(bench)
+  const { models, providers } = modelsOver(bench, keys)
+  const handlers = devHandlers({ ...bench, models, files: createTestPlatform().files, wake: () => {} })
+  const { socketPath, logger } = await serveRpc(handlers, undefined, { devMethods: true })
+  const peer = await greetedPeer(socketPath)
+  const check = (params: MethodParams<"dev.checkLine">): Promise<unknown> => peer.request(1, "dev.checkLine", params)
+  return { bench, llm: providers.openai, rpcLogger: logger, check }
+}
+
+/** The record of what was read, oldest first. */
+function reads(bench: Bench): unknown[] {
+  return bench.db.all("SELECT at, actor, purpose_ref AS purposeRef, chunk_id AS chunkId FROM read_audit ORDER BY seq")
+}
+
+/** How each call the meter kept ended, oldest first: its outcome, and the code of what went wrong. */
+function callsMetered(bench: Bench): unknown[] {
+  return bench.db
+    .all<{ outcome: string; errorCode: string | null }>("SELECT outcome, error_code AS errorCode FROM model_call ORDER BY rowid")
+    .map(({ outcome, errorCode }) => [outcome, errorCode])
+}
+
+describe("dev.checkLine", () => {
+  test("answers what the check of a line came to, with the ids of the chunks it packed in the pack's order", async () => {
+    const { bench, llm, check } = await checking()
+    // A reply arrives in pieces, and is read once it is whole.
+    llm.checkReply(['{"support":["E2.3"],', '"against":[],"verdict":"SUPPORTED"}'])
+
+    const answer = await check(ASSIGNED)
+
+    const chunks = [chunkTitled(bench.db, THREAD_TITLE), chunkTitled(bench.db, TICKET_TITLE)]
+    expect(answer).toEqual(successOf(1, { outcome: "settled", state: "confirmed", reason: "supported", chunks }))
+    expect(llm.requests).toHaveLength(1)
+  })
+
+  test("asks the model of the classify role, with the checker's instructions, every excerpt of the pack in segments, the line under its question, and the schema of a reply", async () => {
+    const { bench, llm, check } = await checking()
+    llm.checkReply([SUPPORTED])
+
+    await check(ASSIGNED)
+
+    const [request] = llm.requests
+    expect(request).toMatchObject({ ...CATALOG.openai.roles.classify, system: CHECK_PROMPT.instructions, jsonSchema: CHECK_PROMPT.schema })
+    // Another role starts with the same model, so what tells the role is the meter's record of the call.
+    expect(bench.db.all("SELECT role, outcome FROM model_call")).toEqual([{ role: "classify", outcome: "ok" }])
+    // The line cites the ticket alone, and the thread is sent with it: what replaced a line can stand in another excerpt.
+    expect(request?.cachedContext?.split("\n")).toEqual([
+      CHECK_PROMPT.notice,
+      "<evidence>",
+      "[E1] source: slack · title: #launch: The rollout starts on Monday. · date: 2026-10-10 · visibility: public",
+      "[E1.1] Maya Okafor (2026-10-10 09:00): The rollout starts on Monday.",
+      "[E1.2] Priya Raman (2026-10-10 09:05): The rollout has moved to Thursday.",
+      "",
+      "[E2] source: linear · title: ENG-142 Rotate the signing keys · date: 2026-10-10 · visibility: public",
+      "[E2.1] Rotate the signing keys",
+      "[E2.2] The keys expire at the end of the quarter.",
+      "[E2.3] Status: In Progress · Assignee: Theo Brandt",
+      "</evidence>"
+    ])
+    expect(request?.messages).toEqual([
+      { role: "user", text: "Question: Who is rotating the signing keys?\nLine: Theo Brandt is assigned ENG-142.\nCites: E2" }
+    ])
+  })
+
+  test("tells a line as withdrawn when the reply contradicts it from an excerpt it cites", async () => {
+    const { llm, check } = await checking()
+    llm.checkReply(['{"support":[],"against":["E2.3"],"verdict":"CONTRADICTED"}'])
+
+    const answer = await check({ ...ASSIGNED, line: { text: "Theo Brandt has finished ENG-142.", cites: [2] } })
+
+    expect(answer).toMatchObject({ result: { outcome: "settled", state: "withdrawn", reason: "contradicted" } })
+  })
+
+  test("holds a reply that calls a line replaced to when the store's events happened: only the later message of a thread replaces the earlier", async () => {
+    const { llm, check } = await checking()
+    const replaced = (stated: string, by: string): string => JSON.stringify({ support: [stated], against: [by], verdict: "SUPERSEDED" })
+    const said = (text: string): MethodParams<"dev.checkLine"> => ({ ...ASSIGNED, line: { text, cites: [1] } })
+    llm.checkReply([replaced("E1.1", "E1.2")]).checkReply([replaced("E1.2", "E1.1")])
+
+    const earlier = await check(said("The rollout starts on Monday."))
+    const later = await check(said("The rollout has moved to Thursday."))
+
+    expect(earlier).toMatchObject({ result: { outcome: "settled", state: "withdrawn", reason: "superseded" } })
+    expect(later).toMatchObject({ result: { outcome: "settled", state: "not_confirmed", reason: "unordered" } })
+  })
+
+  test("answers a line as dropped when it names someone the excerpt it cites does not, with the chunks' ids: no model is asked, and no read recorded", async () => {
+    const { bench, llm, check } = await checking()
+
+    // The thread names her. The line cites the ticket, which does not.
+    const answer = await check({ ...ASSIGNED, line: { text: "Priya Raman is assigned ENG-142.", cites: [2] } })
+
+    const chunks = [chunkTitled(bench.db, THREAD_TITLE), chunkTitled(bench.db, TICKET_TITLE)]
+    expect(answer).toEqual(successOf(1, { outcome: "dropped", check: "name", chunks }))
+    expect(llm.requests).toEqual([])
+    expect(reads(bench)).toEqual([])
+  })
+
+  test.each<[string, ReplyStep[]]>([
+    ["a reply that is no JSON", ["The ticket's third line supports it."]],
+    [
+      "a reply that ran into its limit of tokens, though what came of it reads as a whole verdict",
+      [SUPPORTED, { end: { stop: "length" } }]
+    ],
+    ["a call that the provider refused", [{ fail: REFUSED }]]
+  ])("leaves a line not confirmed, its check unavailable, after %s", async (_what, steps) => {
+    const { llm, check } = await checking()
+    llm.checkReply(steps)
+
+    const answer = await check(ASSIGNED)
+
+    expect(answer).toMatchObject({ result: { outcome: "settled", state: "not_confirmed", reason: "unavailable" } })
+    // A request the provider refused as a bad one is not sent again, so no clock has to move.
+    expect(llm.requests).toHaveLength(1)
+  })
+
+  test("puts a line to the checker once: a call that failed as a second try could have mended is not made again", async () => {
+    const { bench, llm, check } = await checking()
+    llm.checkReply([{ fail: new ProviderError("openai", "unavailable", 503) }]).checkReply([SUPPORTED])
+
+    // No clock is moved: a second try would wait on it, and then be answered that the line is supported.
+    const answer = await check(ASSIGNED)
+
+    expect(answer).toMatchObject({ result: { outcome: "settled", state: "not_confirmed", reason: "unavailable" } })
+    expect(llm.requests).toHaveLength(1)
+    expect(callsMetered(bench)).toEqual([["error", "unavailable"]])
+  })
+
+  test("holds a check to its role's 2,500 ms and to its role's breaker: after three late checks, a line asked again at once is put to no model", async () => {
+    const { bench, llm, check } = await checking()
+    const endedJustBefore: number[] = []
+    /** A check whose checker takes 2,500 ms: once the checker has been asked, the clock is moved 2,499 ms, and then 1. */
+    const lateCheck = async (): Promise<unknown> => {
+      const asked = new Promise<void>((resolve) => {
+        llm.checkReply(() => {
+          resolve()
+          return [{ pauseMs: 2_500 }, SUPPORTED]
+        })
+      })
+      const answer = check(ASSIGNED)
+      await asked
+      bench.clock.advance(2_499)
+      await bench.clock.turn()
+      endedJustBefore.push(callsMetered(bench).length)
+      bench.clock.advance(1)
+      return answer
+    }
+
+    const late = [await lateCheck(), await lateCheck(), await lateCheck()]
+    // From here on the checker would confirm at once.
+    llm.checkReplyAlways([SUPPORTED])
+    const again = [await check(ASSIGNED), await check(ASSIGNED), await check(ASSIGNED)]
+
+    const noVerdict = { result: { outcome: "settled", state: "not_confirmed", reason: "unavailable" } }
+    expect(late).toMatchObject([noVerdict, noVerdict, noVerdict])
+    // A millisecond before its limit, no call but those before it had ended.
+    expect(endedJustBefore).toEqual([0, 1, 2])
+    expect(again).toMatchObject([noVerdict, noVerdict, noVerdict])
+    expect(llm.requests).toHaveLength(3)
+    const cut = ["timeout", "overall"]
+    const turnedAway = ["error", "breaker_open"]
+    expect(callsMetered(bench)).toEqual([cut, cut, cut, turnedAway, turnedAway, turnedAway])
+  })
+
+  test("is refused with not_configured while the core holds no key for the role that checks", async () => {
+    const { check } = await checking([])
+
+    expect(await check(ASSIGNED)).toEqual(
+      errorOf(1, "not_configured", "no model serves the role classify: none of the keys openai.apiKey, anthropic.apiKey is set", {
+        details: { missing: ["openai.apiKey", "anthropic.apiKey"] }
+      })
+    )
+  })
+
+  test("is refused with not_found for an entry that names no chunk, which it tells by the entry's place in the pack", async () => {
+    const { llm, check } = await checking()
+    const withPack = (pack: MethodParams<"dev.checkLine">["pack"]): Promise<unknown> => check({ ...ASSIGNED, pack })
+
+    const noSuchObject = await withPack([{ source: "slack", objectId: "m-nowhere" }, ISSUE])
+    const underAnotherSource = await withPack([THREAD, { source: "slack", objectId: "issue-1" }])
+    const noSuchTitle = await withPack([THREAD, ISSUE, { source: "gdrive", objectId: "doc-plan", title: "Launch plan › Risks" }])
+
+    expect(noSuchObject).toEqual(errorOf(1, "not_found", "dev.checkLine was given a pack whose entry 1 names no chunk"))
+    expect(underAnotherSource).toEqual(errorOf(1, "not_found", "dev.checkLine was given a pack whose entry 2 names no chunk"))
+    expect(noSuchTitle).toEqual(errorOf(1, "not_found", "dev.checkLine was given a pack whose entry 3 names no chunk"))
+    expect(llm.requests).toEqual([])
+  })
+
+  test("is refused with conflict for a document of two sections named without a title, and answers once the title names one of them", async () => {
+    const { bench, llm, check } = await checking()
+    llm.checkReply(['{"support":["E1.2"],"against":[],"verdict":"SUPPORTED"}'])
+    const asked = {
+      question: "What comes before the announcement?",
+      line: { text: "The keys are rotated before everyone is told.", cites: [1] }
+    }
+
+    const untitled = await check({ ...asked, pack: [{ source: "gdrive", objectId: "doc-plan" }] })
+    const titled = await check({ ...asked, pack: [{ source: "gdrive", objectId: "doc-plan", title: STEPS_TITLE }] })
+
+    expect(untitled).toEqual(errorOf(1, "conflict", "dev.checkLine was given a pack whose entry 1 names several chunks"))
+    expect(titled).toEqual(
+      successOf(1, { outcome: "settled", state: "confirmed", reason: "supported", chunks: [chunkTitled(bench.db, STEPS_TITLE)] })
+    )
+  })
+
+  test("is refused with not_found for an entry whose title is not the whole title of a chunk, letter for letter: what opens the titles of both sections of a document, what ends one of them, and one of them in capitals each name no chunk", async () => {
+    const { llm, check } = await checking()
+    const titled = (title: string): Promise<unknown> =>
+      check({ ...ASSIGNED, pack: [THREAD, ISSUE, { source: "gdrive", objectId: "doc-plan", title }] })
+    const noChunk = errorOf(1, "not_found", "dev.checkLine was given a pack whose entry 3 names no chunk")
+
+    expect(await titled("Launch plan")).toEqual(noChunk)
+    expect(await titled("Steps")).toEqual(noChunk)
+    expect(await titled(STEPS_TITLE.toUpperCase())).toEqual(noChunk)
+    expect(llm.requests).toEqual([])
+  })
+
+  test.each([
+    ["a deletion", "tombstone"],
+    ["a disappearance", "absent"]
+  ] as const)(
+    "is refused with not_found for an entry whose object is gone from its source by %s, which takes its chunk with it, and the same once the cuts have run: no model is asked, and no read recorded",
+    async (_what, op) => {
+      const { bench, llm, check } = await checking()
+      llm.reply([SUPPORTED])
+      // The removal takes the item's chunk with it, in the transaction that stores it.
+      append(bench, [removal(op, TICKET, at(30))])
+      const stillHeld = chunksHolding(bench.db, ISSUE).map((chunk) => chunk.title)
+
+      const whileHeld = await check(ASSIGNED)
+      await deriveQueued(bench)
+      const onceGone = await check(ASSIGNED)
+
+      const noChunk = errorOf(1, "not_found", "dev.checkLine was given a pack whose entry 2 names no chunk")
+      expect(stillHeld).toEqual([])
+      expect(whileHeld).toEqual(noChunk)
+      expect(chunksHolding(bench.db, ISSUE)).toEqual([])
+      expect(onceGone).toEqual(noChunk)
+      expect(llm.requests).toEqual([])
+      expect(reads(bench)).toEqual([])
+    }
+  )
+
+  test("is refused with not_found for an entry whose object has a newer version at its source than its chunk was cut from, and reads the chunk again once it is cut from that version: the line that the old one stated is then dropped for its name", async () => {
+    const { bench, llm, check } = await checking()
+    llm.reply([SUPPORTED])
+    // The ticket goes to someone else. Until the background work has run, its chunk still names who it was assigned to.
+    append(bench, [issue("issue-1", { fields: { status: "In Progress", assignee: "Priya Raman" } }, { occurredAt: at(30) })])
+    const stillSays = chunksHolding(bench.db, ISSUE).map((chunk) => chunk.text)
+
+    const whileOld = await check(ASSIGNED)
+    await deriveQueued(bench)
+    const onceCutAgain = await check(ASSIGNED)
+
+    expect(stillSays).toEqual([expect.stringContaining("Assignee: Theo Brandt")])
+    expect(whileOld).toEqual(errorOf(1, "not_found", "dev.checkLine was given a pack whose entry 2 names no chunk"))
+    expect(chunksHolding(bench.db, ISSUE).map((chunk) => chunk.text)).toEqual([expect.stringContaining("Assignee: Priya Raman")])
+    expect(onceCutAgain).toMatchObject({ result: { outcome: "dropped", check: "name" } })
+    expect(llm.requests).toEqual([])
+    expect(reads(bench)).toEqual([])
+  })
+
+  test("is refused with not_found for a thread one message of which is deleted, though the entry names another of its messages and the line does not cite it: every excerpt of a pack is sent, so each is held to all of its objects as they are now", async () => {
+    const { bench, llm, check } = await checking()
+    llm.reply([SUPPORTED])
+    append(bench, [removal("tombstone", KICKOFF, at(30))])
+    const stillSays = chunksHolding(bench.db, THREAD).map((chunk) => chunk.text)
+
+    // The pack names the thread by the reply that is still there, and the line cites the ticket alone.
+    const answer = await check(ASSIGNED)
+
+    // The deletion took every chunk that holds the first message's words, or is titled after it, at once.
+    expect(stillSays).toEqual([])
+    expect(answer).toEqual(errorOf(1, "not_found", "dev.checkLine was given a pack whose entry 1 names no chunk"))
+    expect(llm.requests).toEqual([])
+    expect(reads(bench)).toEqual([])
+  })
+
+  test("is refused with conflict for an object that two accounts hold, and is put to the checker over the other's chunk once one account's is deleted, which takes its own chunk with it", async () => {
+    const { bench, llm, check } = await checking()
+    llm.checkReply([SUPPORTED])
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [TICKET], { accountId: OTHER_ACCOUNT })
+    await deriveQueued(bench)
+
+    const heldByBoth = await check(ASSIGNED)
+    // One account's ticket is deleted, and its chunk with it: the other account's is then the one the entry names.
+    append(bench, [removal("tombstone", TICKET, at(30))])
+    const stillHeld = chunksHolding(bench.db, ISSUE).map((chunk) => chunk.accountId)
+    const withOneLeftOver = await check(ASSIGNED)
+
+    const several = errorOf(1, "conflict", "dev.checkLine was given a pack whose entry 2 names several chunks")
+    expect(heldByBoth).toEqual(several)
+    expect(stillHeld).toEqual([OTHER_ACCOUNT])
+    expect(withOneLeftOver).toMatchObject({ result: { outcome: "settled" } })
+    expect(llm.requests).toHaveLength(1)
+  })
+
+  // An object's chunks are listed by account, OTHER_ACCOUNT's first: the copy the edit reaches is listed last, and then first.
+  test.each<[string, string]>([
+    ["last", ACCOUNT],
+    ["first", OTHER_ACCOUNT]
+  ])(
+    "is refused with conflict for an object that two accounts hold, also while an edit at its source leaves the copy listed %s to be cut again, and once it is: a chunk left over does not make the other's the one the entry names",
+    async (_listed, edited) => {
+      const { bench, llm, check } = await checking()
+      connect(bench.db, OTHER_ACCOUNT)
+      append(bench, [TICKET], { accountId: OTHER_ACCOUNT })
+      await deriveQueued(bench)
+      const said = (): string[][] => chunksHolding(bench.db, ISSUE).map((chunk) => [chunk.accountId, chunk.text])
+      // One account's ticket goes to someone else. An edit takes no chunk away: until the background work has run, that
+      // account's chunk still names who had it.
+      const reassigned = issue("issue-1", { fields: { status: "In Progress", assignee: "Priya Raman" } }, { occurredAt: at(30) })
+      append(bench, [reassigned], { accountId: edited })
+      const stillSays = said()
+
+      const withOneLeftOver = await check(ASSIGNED)
+      await deriveQueued(bench)
+      const onceCutAgain = await check(ASSIGNED)
+
+      const [theo, priya] = [expect.stringContaining("Assignee: Theo Brandt"), expect.stringContaining("Assignee: Priya Raman")]
+      const several = errorOf(1, "conflict", "dev.checkLine was given a pack whose entry 2 names several chunks")
+      expect(stillSays).toEqual([
+        [OTHER_ACCOUNT, theo],
+        [ACCOUNT, theo]
+      ])
+      expect(withOneLeftOver).toEqual(several)
+      expect(said()).toEqual([OTHER_ACCOUNT, ACCOUNT].map((account) => [account, account === edited ? priya : theo]))
+      expect(onceCutAgain).toEqual(several)
+      expect(llm.requests).toEqual([])
+      expect(reads(bench)).toEqual([])
+    }
+  )
+
+  test("is refused with invalid_params for a pack whose two entries are two messages of one thread: sent twice, their chunk would be two excerpts with one text", async () => {
+    const { llm, check } = await checking()
+
+    const answer = await check({ ...ASSIGNED, pack: [{ source: "slack", objectId: "m-kickoff" }, THREAD] })
+
+    expect(answer).toEqual(errorOf(1, "invalid_params", CHUNK_TWICE))
+    expect(llm.requests).toEqual([])
+  })
+
+  test("is refused with invalid_params for a pack that has no room for every chunk whole, whether the last would be cut short or left out", async () => {
+    const longRead = (n: number, text: string): SourceEvent => document(`doc-long-${n}`, { title: `Long read ${n}`, text })
+    const inOneLine = [1, 2, 3, 4, 5, 6].map((n) => longRead(n, "okapi ".repeat(233)))
+    const { bench, llm, check } = await checking(["openai"], [...inOneLine, longRead(7, "The okapi count is in.\n".repeat(60))])
+    const packOf = (...numbers: number[]): MethodParams<"dev.checkLine">["pack"] =>
+      numbers.map((n) => ({ source: "gdrive", objectId: `doc-long-${n}` }))
+    const cuts = (pack: MethodParams<"dev.checkLine">["pack"]): boolean[] =>
+      buildEvidencePack(pack.flatMap((entry) => chunksHolding(bench.db, entry))).excerpts.map((excerpt) => excerpt.cut)
+    const withPack = (pack: MethodParams<"dev.checkLine">["pack"]): Promise<unknown> => check({ ...ASSIGNED, pack })
+
+    // Five of the long reads fill the pack but for a few lines: the room is for a part of a sixth in lines, and for none of one in a single line.
+    expect([cuts(packOf(1, 2, 3, 4, 5)), cuts(packOf(1, 2, 3, 4, 5, 7)), cuts(packOf(1, 2, 3, 4, 5, 6))]).toEqual([
+      [false, false, false, false, false],
+      [false, false, false, false, false, true],
+      [false, false, false, false, false]
+    ])
+    // The five alone are packed: the line is then dropped for the ticket's number, which the long read it cites lacks.
+    expect(await withPack(packOf(1, 2, 3, 4, 5))).toMatchObject({ result: { outcome: "dropped", check: "number" } })
+    expect(await withPack(packOf(1, 2, 3, 4, 5, 7))).toEqual(errorOf(1, "invalid_params", NO_ROOM))
+    expect(await withPack(packOf(1, 2, 3, 4, 5, 6))).toEqual(errorOf(1, "invalid_params", NO_ROOM))
+    expect(llm.requests).toEqual([])
+  })
+
+  test("records the chunks it packed as read by dev.checkLine, for no answer, before the model is asked: they are on record when the call fails too", async () => {
+    const { bench, llm, check } = await checking()
+    const read = (title: string): unknown => ({
+      at: at(0),
+      actor: "dev.checkLine",
+      purposeRef: null,
+      chunkId: chunkTitled(bench.db, title)
+    })
+    const packed = [read(THREAD_TITLE), read(TICKET_TITLE)]
+    let onRecordWhenAsked: unknown[] = []
+    llm
+      .checkReply(() => {
+        onRecordWhenAsked = reads(bench)
+        return [SUPPORTED]
+      })
+      .checkReply([{ fail: REFUSED }])
+
+    await check(ASSIGNED)
+    const afterOne = reads(bench)
+    await check(ASSIGNED)
+
+    expect(onRecordWhenAsked).toEqual(packed)
+    expect(afterOne).toEqual(packed)
+    expect(reads(bench)).toEqual([...packed, ...packed])
+  })
+
+  test("writes nothing of the question, the line or the excerpts to the log, whether the check is made, fails or is refused", async () => {
+    const { bench, llm, rpcLogger, check } = await checking()
+    llm.checkReply([SUPPORTED]).checkReply([{ fail: REFUSED }])
+
+    await check(ASSIGNED)
+    await check(ASSIGNED)
+    await check({ ...ASSIGNED, pack: [THREAD, { source: "linear", objectId: "issue-nowhere" }] })
+
+    for (const logger of [bench.logger, rpcLogger]) {
+      logger.assertNoContent(["rotating", "signing keys", "Theo Brandt", "assigned", "ENG-142", "rollout", "Thursday", "quarter"])
+      logger.assertNoContent(["m-moved", "issue-1", "issue-nowhere"])
     }
   })
 })

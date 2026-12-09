@@ -4,6 +4,7 @@ import { ECHO_HOLD_MS } from "../../src/live/echo"
 import { MAX_STREAM_FAILURES, reconnectDelayMs } from "../../src/live/session"
 import type { SttProvider } from "../../src/live/stt/types"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
+import { HANDSHAKE_TIMEOUT_MS, HandshakeTimeoutError } from "../../src/platform/websockets"
 import { MEETINGS_ACCOUNT } from "../../src/server/meetingLog"
 import { meetingLines, readAccount, readMeeting } from "../../src/store/index"
 import { ScriptedStt } from "../../src/testing/index"
@@ -665,6 +666,46 @@ describe("a provider whose connection is long in coming up", () => {
       [150 * FRAME_SAMPLES]
     )
   })
+})
+
+// The provider's own client on scripted sockets, under the session: what a connection that never comes up is counted for.
+describe("a provider whose connection never comes up", () => {
+  // Deepgram's price is applied to the audio a stream was handed, and AssemblyAI's to the time it was waited for.
+  test.each([
+    ["deepgram", 0.0004, 0.0008],
+    ["assemblyai", 0.0025 / 6, 0.0025 / 6]
+  ] as const)(
+    "is sent nothing, and at %s each stream is counted and priced all the same: five seconds open, and the audio it was handed meanwhile, ten seconds of it for the one opened in place of the first",
+    (name, firstCost, secondCost) => {
+      const key = `${name}.apiKey` as const
+      const { bench, sessionService, sockets } = liveParts({ secrets: { [key]: STT_KEYS[key] } })
+      const { session } = sessionService
+      session.start({ connectionId: "connection-1", keep: true, source: "audio" })
+      let heard = 0
+      // So much more of the other side's audio, as it is spoken.
+      const hear = (ms: number): void => {
+        for (const until = heard + ms / 20; heard < until; heard++) {
+          session.audio("connection-1", { channel: 1, firstSample: heard * FRAME_SAMPLES, samples: new Int16Array(FRAME_SAMPLES) })
+          bench.clock.advance(20)
+        }
+      }
+      // A scripted socket waits for ever. The real one gives up a handshake that has gone unanswered this long, in this way.
+      const giveUp = (): void => sockets.last().fail(new HandshakeTimeoutError(HANDSHAKE_TIMEOUT_MS))
+
+      hear(HANDSHAKE_TIMEOUT_MS)
+      giveUp()
+      // The stream opened in its place is handed the channel's last five seconds, then what is said while it is waited for.
+      hear(reconnectDelayMs(1))
+      hear(HANDSHAKE_TIMEOUT_MS)
+      giveUp()
+
+      expect(sockets.sockets.map((socket) => socket.sent)).toEqual([[], []])
+      expect(bench.db.all("SELECT open_ms, audio_ms, cost_usd, closed FROM stt_usage ORDER BY rowid")).toEqual([
+        { open_ms: 5_000, audio_ms: 5_000, cost_usd: expect.closeTo(firstCost, 12), closed: 1 },
+        { open_ms: 5_000, audio_ms: 10_000, cost_usd: expect.closeTo(secondCost, 12), closed: 1 }
+      ])
+    }
+  )
 })
 
 describe("interrupting the session", () => {

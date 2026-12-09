@@ -1,4 +1,5 @@
 import type { EventName, EventParams, MethodResult, SecretName } from "@kuroko/protocol"
+import type { KeytermSource } from "../live/keyterms"
 import { createLiveSession, type LiveEvent, type LiveSession } from "../live/session"
 import type { SttProvider } from "../live/stt/types"
 import type { Clock } from "../platform/clock"
@@ -30,6 +31,8 @@ export interface SessionSeams {
   logger: Logger
   /** The configured speech-to-text provider, or throws the RpcError `not_configured`. */
   sttProvider(): SttProvider
+  /** What a stream at a provider is to listen for now; none while the user has key terms switched off. */
+  keyterms: KeytermSource
   meetingLog: MeetingLog
   /** Sends an event to every connection subscribed to it. */
   publish<E extends EventName>(event: E, params: EventParams<E>): void
@@ -43,7 +46,7 @@ type SessionHandlers = Pick<
 const IDLE: SessionStanding = { state: "idle", meetingId: null }
 
 /** Builds the session of a core: what it tells goes out as the protocol's events, and the lines it keeps go into the event log. */
-export function createSessionService({ sttProvider, meetingLog, publish, ...seams }: SessionSeams): SessionService {
+export function createSessionService({ sttProvider, keyterms, meetingLog, publish, ...seams }: SessionSeams): SessionService {
   let standing = IDLE
 
   function emit(event: LiveEvent): void {
@@ -67,6 +70,7 @@ export function createSessionService({ sttProvider, meetingLog, publish, ...seam
   const session = createLiveSession({
     ...seams,
     sttProvider,
+    keyterms,
     emit,
     onLineStored: (line) => meetingLog.append(line),
     onMeetingErased: (meetingId) => meetingLog.erase(meetingId)

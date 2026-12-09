@@ -20,6 +20,7 @@ import {
   message,
   openBench,
   OTHER_ACCOUNT,
+  person,
   removal,
   rows,
   search,
@@ -75,6 +76,30 @@ function texts(bench: Bench, unitKey: string): string[] {
     .map((chunk) => chunk.text)
 }
 
+type OfChunk = [ordinal: number, objectId: string]
+
+/** The objects the spans of a unit's chunks name, each beside the place of its chunk in the unit. */
+function cutFrom(bench: Bench, unitKey: string): OfChunk[] {
+  return bench.db
+    .all<{ ordinal: number; objectId: string }>(
+      `SELECT DISTINCT c.ordinal, span.value ->> 'objectId' AS objectId FROM chunk c, json_each(c.spans_json) AS span
+       WHERE c.unit_key = ? ORDER BY c.ordinal, objectId`,
+      unitKey
+    )
+    .map(({ ordinal, objectId }) => [ordinal, objectId])
+}
+
+/** The objects the store says a unit's chunks name, each beside the place of its chunk in the unit. */
+function named(bench: Bench, unitKey: string): OfChunk[] {
+  return bench.db
+    .all<{ ordinal: number; objectId: string }>(
+      `SELECT c.ordinal, o.object_id AS objectId FROM chunk c JOIN chunk_object o ON o.chunk_rowid = c.rowid
+       WHERE c.unit_key = ? ORDER BY c.ordinal, o.object_id`,
+      unitKey
+    )
+    .map(({ ordinal, objectId }) => [ordinal, objectId])
+}
+
 describe("deriveUnit", () => {
   test("cuts a unit's live members into chunks, each with its identity, its hashes, its spans and where it came from", () => {
     const bench = openBench()
@@ -102,7 +127,8 @@ describe("deriveUnit", () => {
         url,
         ts: at(0),
         visibility: "public",
-        derivation_id: sha256(JSON.stringify([CHUNKER_VERSION, eventIdOf(ACCOUNT, event)]))
+        derivation_id: sha256(JSON.stringify([CHUNKER_VERSION, eventIdOf(ACCOUNT, event)])),
+        title_object_id: null
       }
     ])
   })
@@ -369,17 +395,131 @@ describe("deriveUnit", () => {
   })
 })
 
+describe("the objects a unit's chunks name", () => {
+  test("every chunk of a thread names its first message, the ones that hold none of its text through their title", async () => {
+    const bench = openBench()
+    append(bench, [
+      message("m1", { text: "When does the rollout start?" }),
+      message("m2", { parentId: "m1", createdAt: at(1), text: "On Monday. ".repeat(140) }),
+      message("m3", { parentId: "m1", createdAt: at(2), text: "Tuesday works better. ".repeat(70) })
+    ])
+
+    await deriveQueued(bench)
+
+    expect(storedChunks(bench.db).map((chunk) => chunk.title)).toEqual(
+      Array.from({ length: 3 }, () => "#launch: When does the rollout start?")
+    )
+    expect(cutFrom(bench, "thread:m1")).toEqual([
+      [0, "m1"],
+      [1, "m2"],
+      [2, "m3"]
+    ])
+    expect(named(bench, "thread:m1")).toEqual([
+      [0, "m1"],
+      [1, "m1"],
+      [1, "m2"],
+      [2, "m1"],
+      [2, "m3"]
+    ])
+  })
+
+  test("a comment's chunk names what it was made on while its title does, and under the bare title the comment alone", async () => {
+    const bench = openBench()
+    append(bench, [comment("c1", { parentId: "issue-1" })])
+    await deriveQueued(bench)
+    const alone = { titles: storedChunks(bench.db).map((chunk) => chunk.title), named: named(bench, "object:c1") }
+
+    append(bench, [issue("issue-1")])
+    await deriveQueued(bench)
+
+    expect(alone).toEqual({ titles: ["Comment"], named: [[0, "c1"]] })
+    expect(cutFrom(bench, "object:c1")).toEqual([[0, "c1"]])
+    expect(named(bench, "object:c1")).toEqual([
+      [0, "c1"],
+      [0, "issue-1"]
+    ])
+    expect(named(bench, "object:issue-1")).toEqual([[0, "issue-1"]])
+  })
+
+  test("a comment moved to another item and cut again names the second, and the first no longer", async () => {
+    const bench = openBench()
+    append(bench, [
+      issue("issue-1"),
+      issue("issue-2", { key: "ENG-143", title: "Order the new badges" }),
+      comment("c1", { parentId: "issue-1" })
+    ])
+    await deriveQueued(bench)
+    const before = named(bench, "object:c1")
+
+    append(bench, [comment("c1", { parentId: "issue-2" }, { occurredAt: at(30) })])
+    await deriveQueued(bench)
+
+    expect(before).toEqual([
+      [0, "c1"],
+      [0, "issue-1"]
+    ])
+    expect(named(bench, "object:c1")).toEqual([
+      [0, "c1"],
+      [0, "issue-2"]
+    ])
+  })
+
+  test("a thread's first message that arrives after a reply said the same words is named by the chunks that stay as they are, too", async () => {
+    const bench = openBench()
+    const words = "When does the rollout start?"
+    append(bench, [
+      message("m2", { parentId: "m1", createdAt: at(1), text: words }),
+      message("m3", { parentId: "m1", createdAt: at(2), text: "Tuesday works better. ".repeat(90) })
+    ])
+    await deriveQueued(bench)
+    const before = { rows: written(bench), named: named(bench, "thread:m1") }
+
+    // It is older than the replies and has no link: the thread keeps its title, its time and its link, and so the two later chunks.
+    append(bench, [message("m1", { url: null, text: words })])
+    expect(deriveUnit(bench, THREAD_UNIT)).toEqual({ written: 1, deleted: 0, unchanged: 2 })
+
+    const after = written(bench)
+    expect(before.named).toEqual([
+      [0, "m2"],
+      [1, "m2"],
+      [1, "m3"],
+      [2, "m2"],
+      [2, "m3"]
+    ])
+    expect(after.slice(1)).toMatchObject(
+      before.rows.slice(1).map(({ rowid, id, textHash, metaHash }) => ({ rowid, id, textHash, metaHash }))
+    )
+    expect(cutFrom(bench, "thread:m1")).toEqual([
+      [0, "m1"],
+      [0, "m2"],
+      [1, "m3"],
+      [2, "m3"]
+    ])
+    expect(named(bench, "thread:m1")).toEqual([
+      [0, "m1"],
+      [0, "m2"],
+      [1, "m1"],
+      [1, "m3"],
+      [2, "m1"],
+      [2, "m3"]
+    ])
+  })
+})
+
 describe("deriving what was removed", () => {
-  test("a tombstone removes the object's chunks once its unit is derived, and the log keeps its rows without their content", async () => {
+  test("a tombstone has taken the object's chunks before its unit is derived, which writes none, and the log keeps its rows without their content", async () => {
     const bench = openBench()
     append(bench, [issue("issue-1"), document("doc-1")])
     await deriveQueued(bench)
+    const before = storedChunks(bench.db).map((chunk) => chunk.unitKey)
 
     append(bench, [removal("tombstone", issue("issue-1"), at(30))])
     const beforeDerivation = storedChunks(bench.db).map((chunk) => chunk.unitKey)
-    await deriveQueued(bench)
+    const derived = await deriveQueued(bench)
 
-    expect(beforeDerivation).toEqual(["doc:doc-1", "object:issue-1"])
+    expect(before).toEqual(["doc:doc-1", "object:issue-1"])
+    expect(beforeDerivation).toEqual(["doc:doc-1"])
+    expect(derived).toEqual({ done: 1, failed: 0 })
     expect(storedChunks(bench.db).map((chunk) => chunk.unitKey)).toEqual(["doc:doc-1"])
     expect(storedEvents(bench.db)).toMatchObject([
       { seq: 1, objectId: "issue-1", op: "upsert", payload: null },
@@ -426,17 +566,37 @@ describe("deriving what was removed", () => {
     expect(search(bench.db, "hunter2")).toEqual([])
   })
 
-  test("a deleted issue's name leaves the titles of its comments", async () => {
+  test("a deleted issue takes its comments out of the index with it, and a later version of a comment is cut under no name of it", async () => {
     const bench = openBench()
     append(bench, [issue("issue-1"), comment("c1", { parentId: "issue-1" })])
     await deriveQueued(bench)
     const before = search(bench.db, "signing").length
 
     append(bench, [removal("tombstone", issue("issue-1"), at(30))])
+    const straightAfter = storedChunks(bench.db)
+    await deriveQueued(bench)
+    const afterTheCut = storedChunks(bench.db)
+    append(bench, [comment("c1", { parentId: "issue-1", text: "The staging keys are done and checked." }, { occurredAt: at(31) })])
     await deriveQueued(bench)
 
     expect(before).toBe(2)
+    expect([straightAfter, afterTheCut]).toEqual([[], []])
     expect(storedChunks(bench.db).map((chunk) => [chunk.unitKey, chunk.title])).toEqual([["object:c1", "Comment"]])
+    expect(search(bench.db, "signing")).toEqual([])
+  })
+
+  test("a deleted issue takes its comments out of sight with it also where the deletion names a kind that has no comments", async () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1"), comment("c1", { parentId: "issue-1" })])
+    await deriveQueued(bench)
+    const before = search(bench.db, "signing").length
+
+    append(bench, [removal("tombstone", message("issue-1", {}, { source: "linear" }), at(30))])
+    await deriveQueued(bench)
+
+    expect(before).toBe(2)
+    // A removal says nothing of what its object is: the issue's head does, and an issue's live comments go out of sight with it.
+    expect(storedChunks(bench.db)).toEqual([])
     expect(search(bench.db, "signing")).toEqual([])
   })
 
@@ -696,6 +856,22 @@ describe("deriving the other kinds", () => {
     expect(storedChunks(bench.db).map((chunk) => chunk.text)).toEqual([
       "You (0:40): This is line 8.\nThem (0:45): Corrected: this is line 9."
     ])
+  })
+
+  test("a person is cut into no chunk: deriving a unit named after one writes nothing, deletes nothing and does not throw", async () => {
+    const bench = openBench()
+    append(bench, [person("u-maya"), issue("issue-1")])
+    const namedAfter = (form: string) => ({ accountId: ACCOUNT, source: "linear", unitKey: `${form}:linear:user:u-maya` })
+
+    const derived = ["object", "doc", "thread"].map((form) => deriveUnit(bench, namedAfter(form)))
+    await deriveQueued(bench)
+
+    expect(derived).toEqual([
+      { written: 0, deleted: 0, unchanged: 0 },
+      { written: 0, deleted: 0, unchanged: 0 },
+      { written: 0, deleted: 0, unchanged: 0 }
+    ])
+    expect(storedChunks(bench.db).map((chunk) => chunk.unitKey)).toEqual(["object:issue-1"])
   })
 })
 

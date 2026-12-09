@@ -16,8 +16,8 @@ catalogs:
       specifier: ^8.18.2
       version: 8.18.2
     openai:
-      specifier: ^7.34.0
-      version: 7.34.0
+      specifier: ^7.71.0
+      version: 7.71.0
     tsx:
       specifier: ^4.23.15
       version: 4.23.15
@@ -108,8 +108,8 @@ importers:
         specifier: ^2.1.1
         version: 2.1.1
       electron:
-        specifier: 44.8.0
-        version: 44.8.0
+        specifier: 44.12.1
+        version: 44.12.1
       electron-builder:
         specifier: ^26.15.3
         version: 26.15.3(electron-builder-squirrel-windows@26.15.3)
@@ -160,7 +160,7 @@ importers:
         version: link:../protocol
       openai:
         specifier: 'catalog:'
-        version: 7.34.0(undici@7.29.1)(ws@8.22.0)(zod@4.6.7)
+        version: 7.71.0(undici@7.29.1)(ws@8.22.0)(zod@4.6.7)
       sqlite-vec:
         specifier: 0.1.9
         version: 0.1.9
@@ -177,6 +177,9 @@ importers:
       '@types/ws':
         specifier: 'catalog:'
         version: 8.18.2
+      graphql:
+        specifier: 17.1.0
+        version: 17.1.0
       tsx:
         specifier: 'catalog:'
         version: 4.23.15
@@ -1301,8 +1304,8 @@ packages:
     resolution: {integrity: sha512-bO3y10YikuUwUuDUQRM4KfwNkKhnpVO7IPdbsrejwN9/AABJzzTQ4GeHwyzNSrVO+tEH3/Np255a3sVZpZDjvg==}
     engines: {node: '>=8.0.0'}
 
-  electron@44.8.0:
-    resolution: {integrity: sha512-Yn2tJ335l8MGRJj86vaAYq1MOidtiw9eXdmHX6p3ecHQWwucsMMBxDzqUrYnXEHyqdc/IhOh2KGHzmizJvzd3Q==}
+  electron@44.12.1:
+    resolution: {integrity: sha512-27svWq8o0RcqbF/QcAQNmSTB6DCUJJJ7Im889F1DpHQlENaV2lbQMXcn2KTS+YbY5L2pzx5pTkq5HxrqAlLFrQ==}
     engines: {node: '>= 22.12.0'}
     hasBin: true
 
@@ -1557,6 +1560,10 @@ packages:
 
   graceful-fs@4.2.11:
     resolution: {integrity: sha512-RbJ5/jmFcNNCcDV5o9eTnBLJ/HszWV0P73bc+Ff4nS/rJj+YaS6IGyiOL0VoBYX+l1Wrl3k63h/KrH+nhJ0XvQ==}
+
+  graphql@17.1.0:
+    resolution: {integrity: sha512-JKCOa7rSQNrket/JFhuua86hljUO+IIpyUHfKxlKD6FEfbrLX8jc1FDrA0KPKI+s8OspBCF/5npYccAICHXPpQ==}
+    engines: {node: ^22.0.0 || ^24.0.0 || >=26.0.0}
 
   has-flag@4.0.0:
     resolution: {integrity: sha512-EykJT/Q1KjTWctppgIAgfSO0tKVuZUjhgMr17kqTumMl6Afv3EISleU7qZUzoXDFTAHTDC4NOoG/ZxU3EvlMPQ==}
@@ -1986,13 +1993,14 @@ packages:
   once@1.4.0:
     resolution: {integrity: sha512-lNaJgI+2Q5URQBkccEKHTQOPaXdUxnZZElQTZY0MFUAuaEqe1E+Nyvgdz/aIyNi6Z9MzO5dv1H8n58/GELp3+w==}
 
-  openai@7.34.0:
-    resolution: {integrity: sha512-PMwuTQ/3cVyWZJOVpb6bzlrQj17uImlnUGQWqh5zHlN/snwK5ww4ZUHW8NYGtH6f9PQOEPxyD/f8WJVIHp1q2A==}
+  openai@7.71.0:
+    resolution: {integrity: sha512-kvKhj1q0VhpW+hL4ABELLvOrneaWuBQ16gtj+BvjMwz7vSWneZIwoR1Dhah/eEM7wtt9UuoiD6+BoV3tJbG8CA==}
     engines: {node: '>=22.0.0'}
     peerDependencies:
       '@aws-sdk/credential-provider-node': '>=3.972.0 <4'
       '@smithy/hash-node': '>=4.3.0 <5'
       '@smithy/signature-v4': '>=5.4.0 <6'
+      google-auth-library: '>=9.15.1 <12'
       undici: '>=5 <9'
       ws: ^8.21.0
       zod: ^3.25 || ^4.0
@@ -2002,6 +2010,8 @@ packages:
       '@smithy/hash-node':
         optional: true
       '@smithy/signature-v4':
+        optional: true
+      google-auth-library:
         optional: true
       undici:
         optional: true
@@ -3800,7 +3810,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  electron@44.8.0:
+  electron@44.12.1:
     dependencies:
       '@electron-internal/extract-zip': 1.0.5
       '@electron/get': 5.1.0
@@ -4130,6 +4140,8 @@ snapshots:
       responselike: 2.0.1
 
   graceful-fs@4.2.11: {}
+
+  graphql@17.1.0: {}
 
   has-flag@4.0.0: {}
 
@@ -4481,7 +4493,7 @@ snapshots:
     dependencies:
       wrappy: 1.0.2
 
-  openai@7.34.0(undici@7.29.1)(ws@8.22.0)(zod@4.6.7):
+  openai@7.71.0(undici@7.29.1)(ws@8.22.0)(zod@4.6.7):
     optionalDependencies:
       undici: 7.29.1
       ws: 8.22.0

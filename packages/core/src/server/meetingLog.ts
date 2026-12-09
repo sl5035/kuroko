@@ -1,7 +1,7 @@
 import { z } from "zod"
 import type { SourceEvent } from "../connectors/contract"
 import { appendBatch } from "../ingest/append"
-import { DERIVE_JOB, deriveUnit } from "../ingest/derive"
+import { DERIVE_JOB } from "../ingest/derive"
 import { isoTime } from "../ingest/encoding"
 import { enqueue, type JobHandlers } from "../ingest/jobs"
 import { truncateLogSoon } from "../ingest/truncate"
@@ -120,12 +120,8 @@ export function createMeetingLog({ db, clock, random, logger, wake, endAnswers }
         // Named while they are there: the answers asked in the meeting are deleted with its row, by whoever called.
         const asked = answersAskedIn(db, meetingId)
         const erased = store(lines.map((line) => removalOf(line, now)))
-        // Cut again here, not by the background work, which a core that stops leaves waiting: until it had run, a
-        // search would still find what the meeting said.
-        for (const unitKey of new Set(lines.map((line) => unitKeyOf(line)))) {
-          deriveUnit({ db, clock }, { accountId: MEETINGS_ACCOUNT, source: SOURCE, unitKey })
-          deleteJobs(db, DERIVE_JOB, derivationKey(unitKey))
-        }
+        // Every chunk of the meeting went as its lines' removals were stored: the cuts those asked for would find nothing to do.
+        for (const unitKey of new Set(lines.map((line) => unitKeyOf(line)))) deleteJobs(db, DERIVE_JOB, derivationKey(unitKey))
         // The meeting's own rows are deleted with this, and the database's log file holds them until it is emptied.
         truncateLogSoon({ db, clock, random })
         return [...new Set([...asked, ...erased])]
@@ -148,7 +144,7 @@ export function createMeetingLog({ db, clock, random, logger, wake, endAnswers }
   }
 }
 
-/** The key ingest queues the derivation of a unit of the meetings under: a unit that is derived here needs its job no more. */
+/** The key ingest queues the derivation of a unit of the meetings under: a unit of an erased meeting needs its job no more. */
 function derivationKey(unitKey: string): string {
   return JSON.stringify([MEETINGS_ACCOUNT, SOURCE, unitKey])
 }

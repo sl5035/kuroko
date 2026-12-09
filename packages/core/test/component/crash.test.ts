@@ -10,7 +10,7 @@ import type { HomePaths } from "../../src/platform/paths"
 import { openDatabase, type Db } from "../../src/store/index"
 import { MemoryLogger } from "../../src/testing/index"
 import { logRecords, ownTempHome, startProcess, temporary } from "../platform/support"
-import { ownTestCore, recordedSession } from "../server/support"
+import { checkEnded, ownTestCore, recordedSession } from "../server/support"
 
 type CoreProcess = ReturnType<typeof startProcess>
 
@@ -21,6 +21,12 @@ const LINES_PER_STREAM = 30
 const EVENTS = STREAMS * LINES_PER_STREAM
 // The core is killed once this many events are stored: far enough into the load to leave it plenty to pick up again.
 const KILL_AT = EVENTS / 3
+// A smaller workspace for an account that is read in the background: two lines to a batch and five batches to a run, so each
+// stream takes four runs, and a kill at a third of the events lands between two runs of a stream or in one.
+const STREAMS_READ = 40
+const EVENTS_READ = STREAMS_READ * LINES_PER_STREAM
+const LINES_PER_BATCH = 2
+const KILL_READ_AT = EVENTS_READ / 3
 // Years before whatever the real clock of the core's process reads, so that every event lies inside the window of a sync.
 const FIRST_MOMENT = Date.UTC(2020, 0, 6, 9)
 const MINUTE = 60_000
@@ -99,12 +105,12 @@ function streamEvents(stream: number): SourceEvent[] {
   })
 }
 
-/** Writes the large workspace into a folder of the test's own and returns the folder with every event that is in it. */
-function largeWorkspace(): { folder: string; events: SourceEvent[] } {
+/** Writes a workspace of so many streams into a folder of the test's own and returns the folder with every event that is in it. */
+function largeWorkspace(streams = STREAMS): { folder: string; events: SourceEvent[] } {
   const folder = path.join(ownTempHome().home, "workspace")
   fs.mkdirSync(folder)
   const events: SourceEvent[] = []
-  for (let stream = 0; stream < STREAMS; stream++) {
+  for (let stream = 0; stream < streams; stream++) {
     const lines = streamEvents(stream)
     fs.writeFileSync(path.join(folder, `${streamName(stream)}.jsonl`), lines.map((event) => `${JSON.stringify(event)}\n`).join(""))
     events.push(...lines)
@@ -220,6 +226,65 @@ test(
     expect(loaded).toEqual(reference)
     expect(expected.length).toBeGreaterThan(STREAMS * 3)
     expect(chunksOf(db)).toEqual(expected)
+  }
+)
+
+// Starting a process twice takes seconds, and so do the hundred and sixty runs the streams are read in; longer on a busy machine.
+test(
+  "a core killed while it reads a fixture account in runs, and started again, holds every event once and each stream read to its end",
+  { timeout: 180_000 },
+  async () => {
+    const { folder, events } = largeWorkspace(STREAMS_READ)
+    const { home, paths } = ownTempHome()
+
+    const first = startCoreProcess(home)
+    const client = await connectWhenServing(paths, first)
+    await client.subscribe(["sources.changed"])
+    const options = { path: folder, batchSize: LINES_PER_BATCH }
+    const { accountId } = await client.call("sources.connect", { source: "fixture", options })
+    const checked = checkEnded(client, accountId)
+    await client.call("sources.check", { accountId })
+    const offered = (await checked).check?.answer?.containers.map((container) => container.id) ?? []
+    await client.call("sources.configure", { accountId, containers: offered, since: null })
+    let seen = 0
+    while (seen < KILL_READ_AT) seen = await eventsStored(client)
+    first.kill("SIGKILL")
+    const firstEnding = { status: await ended(first), signal: first.signalCode }
+
+    // A folder takes no credential, so the core that starts next reads on by itself.
+    const second = startCoreProcess(home)
+    const again = await connectWhenServing(paths, second)
+    const storedAtTheStart = await eventsStored(again)
+    let unread = STREAMS_READ
+    while (unread > 0) {
+      const { accounts } = await again.call("sources.list", {})
+      unread = accounts[0]?.streams.filter((stream) => stream.lastOkAt === null).length ?? STREAMS_READ
+    }
+    await again.call("shutdown", {})
+    const secondEnding = await ended(second)
+
+    // The kill landed while the account was being read: some events were stored by then, and not all.
+    expect(offered).toHaveLength(STREAMS_READ)
+    expect(seen).toBeGreaterThanOrEqual(KILL_READ_AT)
+    expect(seen).toBeLessThan(EVENTS_READ)
+    expect(firstEnding).toEqual({ status: null, signal: "SIGKILL" })
+    expect(storedAtTheStart).toBeGreaterThanOrEqual(seen)
+    expect(secondEnding).toBe(0)
+
+    const db = ownConnection(paths.dbFile)
+    const versions = (event: { objectId: string; sourceVersion: string }): string => `${event.objectId} @ ${event.sourceVersion}`
+    const stored = db.all<{ objectId: string; sourceVersion: string }>(
+      "SELECT object_id AS objectId, source_version AS sourceVersion FROM source_event"
+    )
+    expect(stored).toHaveLength(EVENTS_READ)
+    expect(stored.map(versions).sort()).toEqual(events.map(versions).sort())
+    expect(
+      db.all("SELECT stream, json_extract(cursor_json, '$.line') AS linesRead, last_error AS lastError FROM sync_stream ORDER BY stream")
+    ).toEqual(
+      Array.from({ length: STREAMS_READ }, (_, stream) => ({ stream: streamName(stream), linesRead: LINES_PER_STREAM, lastError: null }))
+    )
+    expect(db.all("SELECT kind, status FROM job WHERE status = 'failed'")).toEqual([])
+    expect(db.all("PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }])
   }
 )
 

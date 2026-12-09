@@ -38,10 +38,13 @@ interface Version {
   visibility: Visibility
 }
 
-/** A live object as its unit sees it: the newest version, with its content. */
-export type Member = { [K in EventKind]: Version & { kind: K; payload: PayloadOf<K> } }[EventKind]
+/** The kinds whose objects are cut into chunks. A person is stored and never cut. */
+type CutKind = Exclude<EventKind, "person">
 
-type MemberOf<K extends EventKind> = Extract<Member, { kind: K }>
+/** A live object as its unit sees it: the newest version, with its content. */
+export type Member = { [K in CutKind]: Version & { kind: K; payload: PayloadOf<K> } }[CutKind]
+
+type MemberOf<K extends CutKind> = Extract<Member, { kind: K }>
 
 /** What the object a comment was made on is called. */
 export interface ParentName {
@@ -64,6 +67,11 @@ export interface Unit {
   kind: UnitKind
   source: string
   title: string
+  /**
+   * The object the title holds words of, where that is not a member in every chunk: a thread's first message, or the reply
+   * that stands in for it, and what a comment was made on while its title names it. Null for every other unit.
+   */
+  titleObjectId: string | null
   url: string | null
   /** The most private of its members'. */
   visibility: Visibility
@@ -84,11 +92,17 @@ export interface UnitInput {
 interface Shape {
   kind: UnitKind
   title: string
+  titleObjectId: string | null
   /** In the order their parts appear. */
   members: Member[]
 }
 
-/** The key of the unit an object belongs to; every live object is in exactly one. */
+/** Whether objects of a kind belong to a unit. A person does not: it is stored, and never cut into a chunk. */
+export function hasUnit(kind: string): boolean {
+  return kind !== "person"
+}
+
+/** The key of the unit an object belongs to; every live object whose kind has units is in exactly one. */
 export function unitKeyOf(object: UnitObject): string {
   switch (object.kind) {
     case "message":
@@ -160,6 +174,7 @@ export function buildUnit({ key, source, members, parent }: UnitInput): Unit | u
     kind: shape.kind,
     source,
     title: shape.title,
+    titleObjectId: shape.titleObjectId,
     url: shape.members.find((member) => member.payload.url !== null)?.payload.url ?? null,
     visibility: mostPrivate(shape.members),
     ts: shape.members.reduce((newest, member) => (member.occurredAt > newest ? member.occurredAt : newest), ""),
@@ -187,13 +202,14 @@ function threadShape(rootId: string, messages: MemberOf<"message">[]): Shape | u
   // A reply can arrive before the message it answers, or without it: then the oldest reply stands in for the root.
   const root = members.find((message) => message.objectId === rootId) ?? members[0]
   if (root === undefined) return undefined
-  return { kind: "thread", title: `#${channelName(members, root.payload.containerId)}: ${excerpt(root.payload.text)}`, members }
+  const title = `#${channelName(members, root.payload.containerId)}: ${excerpt(root.payload.text)}`
+  return { kind: "thread", title, titleObjectId: root.objectId, members }
 }
 
 function windowShape(selector: { containerId: string; from: string }, messages: MemberOf<"message">[]): Shape | undefined {
   if (messages.length === 0) return undefined
   const members = messages.toSorted(byCreation)
-  return { kind: "window", title: `#${channelName(members, selector.containerId)}, ${minute(selector.from)}`, members }
+  return { kind: "window", title: `#${channelName(members, selector.containerId)}, ${minute(selector.from)}`, titleObjectId: null, members }
 }
 
 function meetingShape(lines: MemberOf<"transcript_segment">[]): Shape | undefined {
@@ -201,11 +217,11 @@ function meetingShape(lines: MemberOf<"transcript_segment">[]): Shape | undefine
   const [first] = members
   if (first === undefined) return undefined
   const meetingTitle = members.find((line) => line.payload.meetingTitle !== null)?.payload.meetingTitle ?? "Meeting"
-  return { kind: "meeting", title: `${meetingTitle}, ${first.payload.createdAt.slice(0, 10)}`, members }
+  return { kind: "meeting", title: `${meetingTitle}, ${first.payload.createdAt.slice(0, 10)}`, titleObjectId: null, members }
 }
 
 function documentShape(document: MemberOf<"document"> | undefined): Shape | undefined {
-  return document === undefined ? undefined : { kind: "document", title: document.payload.title, members: [document] }
+  return document === undefined ? undefined : { kind: "document", title: document.payload.title, titleObjectId: null, members: [document] }
 }
 
 function objectShape(
@@ -214,9 +230,10 @@ function objectShape(
 ): Shape | undefined {
   if (member === undefined) return undefined
   if (member.kind !== "comment")
-    return { kind: member.kind, title: `${member.payload.key} ${member.payload.title}`.trim(), members: [member] }
+    return { kind: member.kind, title: `${member.payload.key} ${member.payload.title}`.trim(), titleObjectId: null, members: [member] }
   const label = parentLabel(parent)
-  return { kind: "comment", title: label === null ? "Comment" : `Comment on ${label}`, members: [member] }
+  if (label === null) return { kind: "comment", title: "Comment", titleObjectId: null, members: [member] }
+  return { kind: "comment", title: `Comment on ${label}`, titleObjectId: member.payload.parentId, members: [member] }
 }
 
 function partText(member: Member): string {
@@ -228,18 +245,21 @@ function partText(member: Member): string {
     case "pull_request":
       return issueText(member.payload)
     case "document":
-      return member.payload.text
+      return documentText(member.payload)
     case "transcript_segment":
       // The channel is the speaker: the microphone is the user, system audio is everyone else.
       return `${member.payload.channel === "microphone" ? "You" : "Them"} (${elapsed(member.payload.startMs)}): ${member.payload.text}`
   }
 }
 
+/** A document as text: what it says, and one line of its fields when it has any. */
+function documentText(document: PayloadOf<"document">): string {
+  return [document.text, fieldsLine(document.fields ?? {})].filter((line) => line !== "").join("\n")
+}
+
 /** An issue as text: its title, its description, one line of its fields, and what the source recorded of its history. */
 function issueText(issue: PayloadOf<"issue" | "pull_request">): string {
-  const fields = Object.entries(issue.fields)
-    .map(([name, value]) => `${readable(name)}: ${shown(value)}`)
-    .join(" · ")
+  const fields = fieldsLine(issue.fields)
   const changes = issue.changes
     .toSorted((a, b) => compare(a.at, b.at))
     .map((change) => `${change.at.slice(0, 10)}: ${readable(change.field).toLowerCase()} ${change.from ?? "none"} → ${change.to ?? "none"}`)
@@ -247,7 +267,14 @@ function issueText(issue: PayloadOf<"issue" | "pull_request">): string {
   return [issue.title, issue.text, fields, ...history].filter((line) => line !== "").join("\n")
 }
 
-function ofKind<K extends EventKind>(members: readonly Member[], ...kinds: K[]): MemberOf<K>[] {
+/** Fields as one line, each by its readable name: "Status: Todo · Due date: 2026-11-14". */
+function fieldsLine(fields: PayloadOf<"issue">["fields"]): string {
+  return Object.entries(fields)
+    .map(([name, value]) => `${readable(name)}: ${shown(value)}`)
+    .join(" · ")
+}
+
+function ofKind<K extends CutKind>(members: readonly Member[], ...kinds: K[]): MemberOf<K>[] {
   return members.filter((member): member is MemberOf<K> => kinds.some((kind) => kind === member.kind))
 }
 

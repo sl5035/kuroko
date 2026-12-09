@@ -15,6 +15,8 @@ export function standingInWords({ state, error }: Pick<AnswerView, "state" | "er
       return t("Searching…")
     case "generating":
       return t("Writing…")
+    case "checking":
+      return t("Checking…")
     case "cited":
       return t("Cited")
     case "partial":
@@ -96,7 +98,9 @@ export function endInWords({ state, reason, error, lines, stored }: Ended): stri
   if (stored && lines.length === 0) return t("Its lines are no longer kept: a source it was written from has been deleted.")
   if (state === "conflicting") return t("Nothing says which of them holds.")
   if (state === "cited") return null
-  return lines.length > 0 && lines.every(({ screenOnly }) => screenOnly)
+  // A line that was withdrawn keeps its place and says nothing: what the answer rests on is what its other lines rest on.
+  const standing = lines.filter((line) => line.state !== "withdrawn")
+  return standing.length > 0 && standing.every(({ screenOnly }) => screenOnly)
     ? t("It rests on your screen alone: no source was checked against it.")
     : t("Only part of the reply passed its checks.")
 }
@@ -144,9 +148,71 @@ export function sourceOrigin({ source, ts }: Pick<AnswerSource, "source" | "ts">
   return ts === null ? source : t("{source} · {day}", { source, day: dayInWords(new Date(ts), now) })
 }
 
-/** Said under lines of which one is not confirmed: its words were checked, and it can still say what its source does not. */
-export function unconfirmedInWords(lines: readonly Pick<AnswerLine, "confirmed">[]): string | null {
-  return lines.some(({ confirmed }) => !confirmed)
-    ? t("Unconfirmed: nothing checked what these lines say of their sources. Read each with its source.")
-    : null
+/**
+ * Where the check of what a line claims stands, in a word or two that say no more than a second model's opinion; a line
+ * Kuroko wrote from a tracker's record, which no model checked, says where it came from instead.
+ */
+export function checkInWords({ state, reason }: Pick<AnswerLine, "state" | "reason">): string {
+  switch (state) {
+    case "checking":
+      return t("Checking")
+    case "confirmed":
+      return reason === "record" ? t("From the record") : t("Confirmed")
+    case "not_confirmed":
+      return t("Not confirmed")
+    case "withdrawn":
+      return t("Withdrawn")
+  }
+}
+
+/**
+ * Why a line is in the state it is in, in a sentence. Of a line that was withdrawn it speaks of the line that was
+ * there: its text is gone, and the sentence stands in its place.
+ */
+export function checkReasonInWords({ state, reason }: Pick<AnswerLine, "state" | "reason">): string {
+  const withdrawn = state === "withdrawn"
+  switch (reason) {
+    case null:
+      return t("A second model is being asked whether this line's sources say it.")
+    case "supported":
+      return t("A second model found that this line's sources say it. That is its opinion, and no proof.")
+    case "record":
+      return t("Kuroko wrote this line from the record its source keeps: no model wrote it, and none was asked to check it.")
+    case "not_stated":
+      return t("A second model did not find that this line's sources say it.")
+    case "contradicted":
+      return withdrawn
+        ? t("A second model found that a source of the line that was here says otherwise, so the line was taken back.")
+        : t("A second model found that a source of this line says otherwise.")
+    case "superseded":
+      return withdrawn
+        ? t("A second model found that something later replaced what the line that was here said, so the line was taken back.")
+        : t("A second model found that something later in this line's sources replaced what it says.")
+    case "unordered":
+      return t("A second model said that something later replaced what this line says, and the dates of its sources do not bear that out.")
+    case "bad_pointer":
+      return t("A second model's answer on this line does not fit what it pointed at in the sources, so it does not count.")
+    case "pointer_mismatch":
+      return t("What a second model pointed at does not hold every name and number of this line, so its answer does not count.")
+    case "unavailable":
+      return t("No check of this line was made, or the check failed or came too late.")
+    case "other_withdrawn":
+      return t("The line that was here was taken back with another line of this answer, which a second model's check found against.")
+  }
+}
+
+/**
+ * Said under the lines of an answer that has ended, when one that cites a source is not confirmed: the most its check found.
+ * Nothing while the answer runs: the row under the lines changes at its end anyway, so what is being read moves once.
+ */
+export function notConfirmedInWords({ state, lines }: Pick<AnswerView, "state" | "lines">): string | null {
+  if (state === "retrieving" || state === "generating" || state === "checking") return null
+  // A line that rests on the screen alone has no source to be read with: its own mark and the answer's end say so.
+  const open = lines.filter((line) => line.state === "not_confirmed" && line.citations.length > 0)
+  if (open.length === 0) return null
+  return open.some(({ reason }) => reason === "contradicted" || reason === "superseded")
+    ? t(
+        "Not confirmed: the check found that a source of a line says otherwise, or that something later replaced what it says. Read each such line with its source."
+      )
+    : t("Not confirmed: the check did not find that a line's sources say it, or could not be made. Read each such line with its source.")
 }

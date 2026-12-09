@@ -11,6 +11,8 @@ export interface SyncRequest {
   account: Pick<SourceAccount, "id">
   connector: Connector
   stream: string
+  /** Calls the read off: the connector is handed this very signal, and the run itself does not look at it. */
+  signal: AbortSignal
 }
 
 export interface SyncSeams {
@@ -20,6 +22,8 @@ export interface SyncSeams {
   logger: Logger
   /** Told the ids of the answers that lost what they said to a deletion, once the batch that brought it is stored; never of none. */
   onAnswersErased?(answerIds: string[]): void
+  /** Told the ids of the subjects whose facts a deletion changed, once the batch that brought it is stored; never of none. */
+  onFactsChanged?(subjectIds: string[]): void
 }
 
 export interface SyncResult {
@@ -34,8 +38,8 @@ export interface SyncResult {
  * A failure is recorded on the stream as a short code and thrown on; the batches stored before it stay, each with its cursor.
  */
 export async function syncStream(
-  { db, clock, random, logger, onAnswersErased }: SyncSeams,
-  { account, connector, stream }: SyncRequest
+  { db, clock, random, logger, onAnswersErased, onFactsChanged }: SyncSeams,
+  { account, connector, stream, signal }: SyncRequest
 ): Promise<SyncResult> {
   const ref = { accountId: account.id, stream }
   const startedAt = clock.monotonic()
@@ -44,7 +48,7 @@ export async function syncStream(
   const cursor = cursorSchema.parse(readStream(db, ref)?.cursor ?? null)
   const result = { batches: 0, inserted: 0, duplicates: 0, failures: 0 }
   try {
-    for await (const batch of connector.sync(stream, cursor, { end: windowEnd })) {
+    for await (const batch of connector.sync(stream, cursor, { end: windowEnd }, signal)) {
       const appended = appendBatch({ db, clock, random }, { ...ref, batch, windowEnd })
       result.batches += 1
       result.inserted += appended.inserted
@@ -52,6 +56,7 @@ export async function syncStream(
       result.failures += appended.failures
       // Batch by batch, each once it is stored: a run that fails further on has still erased what these batches deleted.
       if (appended.erasedAnswers.length > 0) onAnswersErased?.(appended.erasedAnswers)
+      if (appended.changedSubjects.length > 0) onFactsChanged?.(appended.changedSubjects)
       // One batch, then the event loop gets its turn: a source read without a pause, such as a file, keeps no live work waiting.
       await clock.turn()
     }

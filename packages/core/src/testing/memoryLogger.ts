@@ -7,7 +7,8 @@ export interface LogRecord {
   fields: LogFields
 }
 
-const SHORTEST_SAMPLE = 4
+/** The fewest characters of a sample that `assertNoContent` looks for: a shorter one would match by accident. */
+export const SHORTEST_SAMPLE = 4
 
 /** A logger that keeps every record as it was given, at every level, so a test can read them and check them for content. */
 export class MemoryLogger implements Logger {

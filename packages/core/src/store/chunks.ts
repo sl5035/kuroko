@@ -1,6 +1,7 @@
 import { z } from "zod"
+import { KurokoError } from "../platform/errors"
 import type { Db } from "./database"
-import type { Visibility } from "./events"
+import type { ObjectRef, Visibility } from "./events"
 import { removeVectors, syncChunkVectors } from "./vectors"
 
 /** Names one unit: the thing chunks are cut from. */
@@ -32,6 +33,8 @@ export interface ChunkRow extends UnitRef {
   ts: string
   visibility: Visibility
   derivationId: string
+  /** The object the title holds words of beside those the spans name: a thread's first message, what a comment was made on. */
+  titleObjectId: string | null
 }
 
 /** What tells whether a stored chunk still says what its unit says, and whether it was cut from the versions the unit now holds. */
@@ -41,6 +44,7 @@ export interface ChunkHashes {
   metaHash: string
   /** The chunk's spans as they are stored. */
   spansJson: string
+  titleObjectId: string | null
 }
 
 interface StoredChunk extends Omit<ChunkRow, "spans"> {
@@ -48,6 +52,9 @@ interface StoredChunk extends Omit<ChunkRow, "spans"> {
 }
 
 const SPANS_SCHEMA = z.array(z.strictObject({ objectId: z.string(), eventSeq: z.int(), start: z.int(), end: z.int() }))
+const CHUNK_COLUMNS = `id, account_id AS accountId, source, unit_key AS unitKey, ordinal, unit_kind AS unitKind, title, text,
+  spans_json AS spansJson, text_hash AS textHash, meta_hash AS metaHash, url, ts, visibility, derivation_id AS derivationId,
+  title_object_id AS titleObjectId`
 
 /**
  * The rows of the chunks cut from the lines of one meeting, under whatever account they came in. Its units are keyed
@@ -68,21 +75,55 @@ export function meetingChunkRowids(db: Db, meetingId: string): number[] {
 /** The chunk with this id, or undefined when its unit no longer has one there, or its account is being removed. */
 export function readChunk(db: Db, id: string): ChunkRow | undefined {
   const row = db.get<StoredChunk>(
-    `SELECT id, account_id AS accountId, source, unit_key AS unitKey, ordinal, unit_kind AS unitKind, title, text,
-       spans_json AS spansJson, text_hash AS textHash, meta_hash AS metaHash, url, ts, visibility, derivation_id AS derivationId
-     FROM chunk WHERE id = ? AND account_id NOT IN (SELECT id FROM source_account WHERE status = 'disconnected')`,
+    `SELECT ${CHUNK_COLUMNS} FROM chunk
+     WHERE id = ? AND account_id NOT IN (SELECT id FROM source_account WHERE status = 'disconnected')`,
     id
   )
-  if (row === undefined) return undefined
-  const { spansJson, ...chunk } = row
+  return row === undefined ? undefined : chunkOf(row)
+}
+
+function chunkOf({ spansJson, ...chunk }: StoredChunk): ChunkRow {
   return { ...chunk, spans: SPANS_SCHEMA.parse(JSON.parse(spansJson)) }
 }
 
-/** The hashes and spans of a unit's chunks, in order. */
+/**
+ * The chunks that hold text of an object, in the order of their units, without those of an account that is being removed.
+ * It reads every chunk of the source once: for development and evaluation, never for a live path.
+ */
+export function chunksHolding(db: Db, object: { source: string; objectId: string }): ChunkRow[] {
+  const holding = db.all<{ id: string }>(
+    `SELECT id FROM chunk
+     WHERE source = ? AND account_id NOT IN (SELECT id FROM source_account WHERE status = 'disconnected')
+       AND EXISTS (SELECT 1 FROM json_each(chunk.spans_json) WHERE json_extract(value, '$.objectId') = ?)
+     ORDER BY account_id, unit_key, ordinal`,
+    object.source,
+    object.objectId
+  )
+  return holding.flatMap(({ id }) => readChunk(db, id) ?? [])
+}
+
+/**
+ * The chunks of an object that is a unit by itself, as an issue and a pull request are, in their order: such a unit is
+ * keyed `object:<id>`. None for an account that is being removed.
+ */
+export function ownUnitChunks(db: Db, { accountId, source, objectId }: ObjectRef): ChunkRow[] {
+  const rows = db.all<StoredChunk>(
+    `SELECT ${CHUNK_COLUMNS} FROM chunk
+     WHERE account_id = ?1 AND source = ?2 AND unit_key = ?3
+       AND ?1 NOT IN (SELECT id FROM source_account WHERE status = 'disconnected')
+     ORDER BY ordinal`,
+    accountId,
+    source,
+    `object:${objectId}`
+  )
+  return rows.map(chunkOf)
+}
+
+/** The hashes and spans of a unit's chunks, and the object the title of each names, in order. */
 export function unitChunkHashes(db: Db, { accountId, source, unitKey }: UnitRef): ChunkHashes[] {
   return db.all<ChunkHashes>(
-    `SELECT ordinal, text_hash AS textHash, meta_hash AS metaHash, spans_json AS spansJson FROM chunk
-     WHERE account_id = ? AND source = ? AND unit_key = ? ORDER BY ordinal`,
+    `SELECT ordinal, text_hash AS textHash, meta_hash AS metaHash, spans_json AS spansJson, title_object_id AS titleObjectId
+     FROM chunk WHERE account_id = ? AND source = ? AND unit_key = ? ORDER BY ordinal`,
     accountId,
     source,
     unitKey
@@ -119,12 +160,13 @@ export function writeChunk(db: Db, chunk: ChunkRow): void {
     chunk.url,
     chunk.ts,
     chunk.visibility,
-    chunk.derivationId
+    chunk.derivationId,
+    chunk.titleObjectId
   ]
   // An update that names the title or the text takes the row out of the full-text index and puts it back, also when neither changed.
   const kept = db.run(
     `UPDATE chunk SET id = ?, unit_kind = ?, spans_json = ?, text_hash = ?, meta_hash = ?, url = ?, ts = ?, visibility = ?,
-       derivation_id = ?
+       derivation_id = ?, title_object_id = ?
      WHERE account_id = ? AND source = ? AND unit_key = ? AND ordinal = ? AND title = ? AND text = ?`,
     ...rest,
     accountId,
@@ -136,13 +178,13 @@ export function writeChunk(db: Db, chunk: ChunkRow): void {
   )
   if (kept.changes === 0) {
     db.run(
-      `INSERT INTO chunk (id, unit_kind, spans_json, text_hash, meta_hash, url, ts, visibility, derivation_id,
+      `INSERT INTO chunk (id, unit_kind, spans_json, text_hash, meta_hash, url, ts, visibility, derivation_id, title_object_id,
          account_id, source, unit_key, ordinal, title, text)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (account_id, source, unit_key, ordinal) DO UPDATE SET
          id = excluded.id, unit_kind = excluded.unit_kind, title = excluded.title, text = excluded.text, spans_json = excluded.spans_json,
          text_hash = excluded.text_hash, meta_hash = excluded.meta_hash, url = excluded.url, ts = excluded.ts,
-         visibility = excluded.visibility, derivation_id = excluded.derivation_id`,
+         visibility = excluded.visibility, derivation_id = excluded.derivation_id, title_object_id = excluded.title_object_id`,
       ...rest,
       accountId,
       source,
@@ -156,18 +198,20 @@ export function writeChunk(db: Db, chunk: ChunkRow): void {
 }
 
 /**
- * Renews the note of which versions a chunk was cut from, for one whose title and text stay as they are: neither is
- * written, so the full-text index is left alone.
+ * Renews the note of which versions a chunk was cut from and of what its title names, for one whose title and text stay as
+ * they are: neither is written, so the full-text index is left alone.
  */
 export function writeChunkSpans(
   db: Db,
   { accountId, source, unitKey }: UnitRef,
   ordinal: number,
-  cut: { spans: ChunkSpan[]; derivationId: string }
+  cut: { spans: ChunkSpan[]; titleObjectId: string | null; derivationId: string }
 ): void {
   db.run(
-    "UPDATE chunk SET spans_json = ?, derivation_id = ? WHERE account_id = ? AND source = ? AND unit_key = ? AND ordinal = ?",
+    `UPDATE chunk SET spans_json = ?, title_object_id = ?, derivation_id = ?
+     WHERE account_id = ? AND source = ? AND unit_key = ? AND ordinal = ?`,
     JSON.stringify(cut.spans),
+    cut.titleObjectId,
     cut.derivationId,
     accountId,
     source,
@@ -189,5 +233,37 @@ export function deleteChunksFrom(db: Db, { accountId, source, unitKey }: UnitRef
     const rowids = deleted.map((chunk) => chunk.rowid)
     removeVectors(db, rowids)
     return rowids.length
+  })
+}
+
+/** How many chunks name the object, in a span or as what its title was taken from: what a removal of it would take away. */
+export function countChunksNaming(db: Db, { accountId, source, objectId }: ObjectRef): number {
+  const counted = db.get<{ chunks: number }>(
+    "SELECT count(*) AS chunks FROM chunk_object WHERE account_id = ? AND source = ? AND object_id = ?",
+    accountId,
+    source,
+    objectId
+  )
+  if (counted === undefined) throw new KurokoError("counting the chunks that name an object returned no row")
+  return counted.chunks
+}
+
+/**
+ * Deletes every chunk that names the object, in a span or as what its title was taken from, each with its vectors, and
+ * returns the keys of the units they were in, each once.
+ */
+export function deleteChunksNaming(db: Db, { accountId, source, objectId }: ObjectRef): string[] {
+  return db.transaction(() => {
+    // The names are asked for the account and the source: asked of the chunks, the engine walks every chunk of the account's source.
+    const deleted = db.all<{ rowid: number; unitKey: string }>(
+      `DELETE FROM chunk WHERE rowid IN (SELECT chunk_rowid FROM chunk_object WHERE account_id = ? AND source = ? AND object_id = ?)
+       RETURNING rowid, unit_key AS unitKey`,
+      accountId,
+      source,
+      objectId
+    )
+    const rowids = deleted.map((chunk) => chunk.rowid)
+    removeVectors(db, rowids)
+    return [...new Set(deleted.map((chunk) => chunk.unitKey))]
   })
 }

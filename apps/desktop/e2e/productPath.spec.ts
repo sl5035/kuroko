@@ -201,6 +201,11 @@ test("on keys typed into Settings, Answer shows what the other side asked in a m
   const [{ excerpts }] = sentAsText(models)
   expect(excerpts.filter(({ text }) => [BEFORE, OWNER, MINE].some((line) => text.includes(line)))).toEqual([])
   expect(excerpts[0].label).toContain(ISSUE_TITLE)
+  // The answer's line was checked once, by the question that was heard and the excerpts: nothing else said in the meeting went with it.
+  const checks = models.requests().flatMap((request) => (request.kind === "check" ? [request] : []))
+  expect(checks).toMatchObject([{ question: OWNER, line: OWNER_LINE, cites: [1] }])
+  const [{ sent }] = checks
+  expect([BEFORE, MINE].filter((said) => sent.includes(said))).toEqual([])
 
   // A question typed while the meeting is live is asked in it. By itself it does not say what is due: the model is
   // sent what was said so far with it, the other side's lines as theirs.

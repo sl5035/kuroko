@@ -43,3 +43,17 @@ export function secretsFromEnv(env: Record<string, string | undefined>): Record<
   }
   return secrets
 }
+
+/**
+ * The environment variable `kuroko sources connect` reads a secret of the source it connects from: KUROKO_SOURCE_, the source
+ * and the slot, in capitals with an underscore before each capital letter of the slot: KUROKO_SOURCE_LINEAR_API_KEY for linear's apiKey.
+ */
+export function sourceSecretVariable(source: string, slot: string): string {
+  return `KUROKO_SOURCE_${source}_${slot.replace(/[A-Z]/g, (letter) => `_${letter}`)}`.toUpperCase()
+}
+
+/** A source's secret as the environment holds it for its slot, read as a key is; undefined for a variable that counts as unset. */
+export function sourceSecretFromEnv(env: Record<string, string | undefined>, source: string, slot: string): string | undefined {
+  const value = SECRET_VALUE_SCHEMA.safeParse(env[sourceSecretVariable(source, slot)]?.trim())
+  return value.success ? value.data : undefined
+}

@@ -1,14 +1,19 @@
-import { type MethodResult, PROTOCOL_VERSION, RpcError } from "@kuroko/protocol"
+import { type MethodResult, PROTOCOL_VERSION, RpcError, type Settings } from "@kuroko/protocol"
 import type { AnswerEngine } from "../answer/engine"
+import type { ConnectorRegistry } from "../connectors/registry"
 import type { Retrieve } from "../index/types"
+import type { Candidates } from "../ingest/accounts"
 import { type ModelCatalog, resolveRole } from "../models/config"
+import type { Http } from "../platform/http"
 import type { LoopDelay } from "../platform/loopDelay"
 import type { Secrets } from "../platform/secrets"
+import type { WebSockets } from "../platform/websockets"
 import { countJobs } from "../store/jobs"
 import { readSettings } from "../store/settings"
 import { countVectors, findVectorIndex } from "../store/vectors"
 import { answerHandlers } from "./answers"
 import { type DevDependencies, devHandlers } from "./dev"
+import { factsHandlers } from "./facts"
 import { indexHandlers } from "./index"
 import type { MeetingLog } from "./meetingLog"
 import { meetingsHandlers } from "./meetings"
@@ -29,6 +34,17 @@ export interface HandlerDependencies extends DevDependencies {
   vectorSearch: boolean
   loopDelay: LoopDelay
   secrets: Secrets
+  /** What builds each source's connector. */
+  connectors: ConnectorRegistry
+  /** With `sockets`, what an account's connector reaches its source through. */
+  http: Http
+  sockets: WebSockets
+  /** The settings as they stand, for whatever builds a source's connector. */
+  settings(): Pick<Settings, "sources.endpoints">
+  /** Whether the core serves the development methods. */
+  devMethods: boolean
+  /** The credentials offered in place of accounts' own, which the check job shares. */
+  candidates: Candidates
   stt: SttChoice
   sessionService: SessionService
   meetingLog: MeetingLog
@@ -39,14 +55,24 @@ export interface HandlerDependencies extends DevDependencies {
   /** `clock.monotonic()` at the moment the core started. */
   startedAt: number
   /** Told once a key or a setting has changed, either of which can change the models the core uses. */
-  modelsMayHaveChanged(): void
+  configurationMayHaveChanged(): void
+  /** Calls off whatever reads the account now. */
+  stopReads(accountId: string): void
+  /** Calls off the check of the account that is under way: for an account on its way out alone. */
+  stopChecks(accountId: string): void
+  /** Told that a secret of the account was set: what waited for it is asked for. */
+  secretSet(accountId: string): void
+  /** Told that an account's secrets were offered or forgotten: the hosts its source is reached at may be others now. */
+  credentialsMayHaveChanged(): void
+  /** Told that the Mac woke from sleep: what is read in the background is read again at once. */
+  resumed(): void
   /** Begins stopping the core; called once the shutdown call has been answered. */
   stop(): void
 }
 
 const CAPABILITIES: readonly string[] = []
 
-/** A handler for every method a caller supplies: those that report on the core itself and stop it, and each family's own. */
+/** A handler for every method a caller supplies: those that report on the core, stop it or tell it of a wake, and each family's own. */
 export function createHandlers(dependencies: HandlerDependencies): ServiceHandlers {
   const { coreVersion, pid, schemaVersion, vectorSearch, db, clock, logger, loopDelay, secrets, catalog, models, startedAt, stop } =
     dependencies
@@ -99,15 +125,20 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
       afterResponse(stop)
       return {}
     },
+    "system.resumed"() {
+      dependencies.resumed()
+      return {}
+    },
     ...secretsHandlers({ ...dependencies, keyChanged: (name) => sessionService.keyChanged(name) }),
     ...settingsHandlers(dependencies),
     ...searchHandlers(dependencies),
     ...sourcesHandlers(dependencies),
+    ...factsHandlers(dependencies),
     ...answerHandlers(dependencies),
     ...usageHandlers(dependencies),
     ...indexHandlers(dependencies),
     ...sessionHandlers(sessionService),
-    ...meetingsHandlers({ db, meetingLog, standing: sessionService.standing }),
+    ...meetingsHandlers({ db, meetingLog, logger, standing: sessionService.standing }),
     ...devHandlers(dependencies)
   }
 }

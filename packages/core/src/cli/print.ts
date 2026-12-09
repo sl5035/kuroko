@@ -9,7 +9,9 @@ type Settings = MethodResult<"settings.get">["settings"]
 type SecretStatus = MethodResult<"secrets.status">["secrets"][number]
 type Meeting = MethodResult<"meetings.list">["meetings"][number]
 type Line = Pick<MethodResult<"meetings.get">["lines"][number], "channel" | "startMs" | "text" | "echo">
-type Usage = MethodResult<"usage.summary">["usage"]
+type Usage = MethodResult<"usage.summary">
+type Facts = MethodResult<"facts.get">
+type Fact = Facts["facts"][number]["history"][number]
 type AnswerLine = EventParams<"answer.line">["line"]
 type AnswerCitation = EventParams<"answer.citations">["citations"][number]
 type AnswerEnd = EventParams<"answer.done">
@@ -43,8 +45,27 @@ const ENDED_AS: Readonly<Partial<Record<AnswerEnd["outcome"], string>>> = {
   conflicting: "conflicting: the sources disagree, and nothing says which of them holds",
   cancelled: "cancelled"
 }
+// A line's state as it is printed: `confirmed` is what a second model found, or the record for a line code composed, and the
+// reason says which.
+const CHECKED_AS: Readonly<Record<AnswerLine["state"], string>> = {
+  checking: "checking",
+  confirmed: "confirmed",
+  not_confirmed: "not confirmed",
+  withdrawn: "withdrawn"
+}
 // What is said under lines of which one is not confirmed: its words were checked, and it can still say what its source does not.
-const UNCONFIRMED = "unconfirmed: nothing checked what a line says of the sources it cites, so read each line with its source"
+const NOT_CONFIRMED =
+  "not confirmed: the check did not find that a line's sources say it, or could not be made: read each such line with its source"
+// What is said under lines of which one was taken back after it was printed.
+const WITHDRAWN = "withdrawn: the check found against a line printed above: disregard it"
+// What is said after the days of a stretch, of how its first day is known: nothing where the source recorded the change.
+const BEGAN: Readonly<Record<Fact["basis"], string>> = {
+  recorded: "",
+  created: ", from when it was made",
+  observed: ", first shown by a version of that day",
+  stated: ", as a text stated",
+  said: ", as was said"
+}
 
 /**
  * Text that came from a source, a file's name or another process, as it may be printed: every control character is
@@ -80,6 +101,27 @@ export function describeSources(accounts: Account[]): string {
   return lines(accounts.length === 0 ? ["no sources are connected"] : accounts.flatMap(accountLines))
 }
 
+/** The account `sources connect` made, and whether the core was handed its credential: if not, each variable that held none. */
+export function describeConnected(accountId: string, notSet: string[]): string {
+  const handed = "the core holds its credential until it stops: check it with `kuroko sources check`"
+  const missing = `no credential was handed over: ${notSet.join(", ")} ${notSet.length === 1 ? "is" : "are"} not set`
+  return lines([`connected account ${printable(accountId)}`, notSet.length === 0 ? handed : missing])
+}
+
+/**
+ * What a check of an account's credential came to: when it ended, who the credential acts as and what the source's last
+ * answer offers to read, and beside them what is wrong, if anything is. `stale` says that the check asked for stored nothing.
+ */
+export function describeCheck(account: Account, stale: boolean): { text: string; problem?: string } {
+  const { accountId, identity, check } = account
+  const made = stale || check === null ? "not checked" : `checked at ${check.at}`
+  const actsAs = identity === null ? "not said" : `${printable(identity.name)} (${printable(identity.ref)})`
+  const offered = (check?.answer?.containers ?? []).map(({ id, name, visibility }) => {
+    return `  can read: ${printable(id)} ${printable(JSON.stringify(name))}, ${visibility}`
+  })
+  return { text: lines([`${printable(accountId)}: ${made}`, `  acts as: ${actsAs}`, ...offered]), problem: checkProblem(account, stale) }
+}
+
 /** Each hit by rank with its title, source, date and the legs that found it, and under it the stretch of text that matched. */
 export function describeSearch({ hits, legs }: Search): string {
   const found = hits.flatMap(({ title, source, ts, snippet, legs: foundBy }, index) => {
@@ -105,11 +147,12 @@ export function describeAnswerLine({ kind, text, citations, screenOnly }: Answer
 }
 
 /**
- * What is printed once an answer has ended, after its lines: how it ended where they do not tell, why nothing is recorded, that
- * their claims went unchecked, each source by its number, a search that went without meaning or with it in part, and how long it took.
+ * What is printed once an answer has ended, after its lines: how it ended where they do not tell, why nothing is recorded, what
+ * the check of each line came to, each source by its number, a search that went without meaning or with it in part, and how long it took.
  */
 export function describeAnswerEnd({ outcome, reason, timings, legs }: AnswerEnd, citations: AnswerCitation[], shown: AnswerLine[]): string {
   const ended = reason === undefined ? ENDED_AS[outcome] : `not recorded: ${NOT_RECORDED[reason]}`
+  const checks = shown.map((line) => `  line ${line.n}: ${CHECKED_AS[line.state]}${line.reason === null ? "" : ` (${line.reason})`}`)
   const sources = citations.map(({ n, title, source, ts, url }) => {
     return `  [${n}] ${printable(title)} (${printable(source)}, ${ts.slice(0, 10)})${url === null ? "" : ` ${printable(url)}`}`
   })
@@ -117,11 +160,14 @@ export function describeAnswerEnd({ outcome, reason, timings, legs }: AnswerEnd,
     ...(timings.retrievalMs === null ? [] : [`search ${timings.retrievalMs} ms`]),
     ...(timings.firstTextMs === null ? [] : [`first text ${timings.firstTextMs} ms`]),
     ...(timings.firstLineMs === null ? [] : [`first line ${timings.firstLineMs} ms`]),
+    ...(timings.firstConfirmedMs === null ? [] : [`first confirmed ${timings.firstConfirmedMs} ms`]),
     `total ${timings.totalMs} ms`
   ]
   return lines([
     ...(ended === undefined ? [] : [ended]),
-    ...(shown.some((line) => !line.confirmed) ? [UNCONFIRMED] : []),
+    ...(checks.length === 0 ? [] : ["checks:", ...checks]),
+    ...(shown.some((line) => line.state === "not_confirmed") ? [NOT_CONFIRMED] : []),
+    ...(shown.some((line) => line.state === "withdrawn") ? [WITHDRAWN] : []),
     ...(sources.length === 0 ? [] : ["sources:", ...sources]),
     // Said whenever search by meaning took no part or reached only some chunks: the answer may have missed what it would find.
     ...(legs === null || legs.vector === "ok" ? [] : [describeLegs(legs)]),
@@ -135,13 +181,35 @@ export function describeAnswerFailure(error: NonNullable<AnswerEnd["error"]>, ke
   return `the answer failed: ${FAILED[error]}${keys}`
 }
 
-/** What the model calls used, a line for each day and role: its calls, its tokens and its cost. */
-export function describeUsage(usage: Usage): string {
+/**
+ * What the fact timeline holds of the thing a name names: under each property its values, oldest first, each with the days it
+ * held. Of `key`, the name that was asked for, it says so where that names no one thing.
+ */
+export function describeFacts(key: string, { subject, facts }: Facts): string {
+  if (subject === null) return lines([`not recorded: ${printable(JSON.stringify(key))} names no one issue or pull request`])
+  const { label, type, source } = subject
+  const named = `${printable(label)}: ${type.replaceAll("_", " ")}${source === null ? "" : `, ${printable(source)}`}`
+  if (facts.length === 0) return lines([named, "  not recorded: the timeline holds no fact of it"])
+  const held = facts.flatMap(({ predicate, history }) => {
+    return [`${printable(predicate.replaceAll("_", " "))}:`, ...history.toReversed().map(factLine)]
+  })
+  return lines([named, ...held])
+}
+
+/**
+ * What the model calls used, a line for each day and role with its calls, tokens and cost, and after them what the
+ * speech-to-text streams came to, a line for each day and provider with its streams, audio sent, time open and cost.
+ */
+export function describeUsage({ usage, speech }: Usage): string {
   const rows = usage.map(({ day, role, calls, inputTokens, cachedTokens, outputTokens, costUsd }) => {
     const tokens = `${inputTokens} tokens in, ${cachedTokens} of them cached, ${outputTokens} out`
-    return `${day}  ${printable(role)}: ${counted(calls, "call")}, ${tokens}, ${costUsd === null ? "cost unknown" : `$${costUsd.toFixed(4)}`}`
+    return `${day}  ${printable(role)}: ${counted(calls, "call")}, ${tokens}, ${describeCost(costUsd)}`
   })
-  return lines(usage.length === 0 ? ["no model call is recorded"] : rows)
+  const streamed = speech.map(({ day, provider, streams, openMs, audioMs, costUsd }) => {
+    const lengths = `${elapsed(audioMs)} of audio sent, ${elapsed(openMs)} open`
+    return `${day}  speech-to-text (${printable(provider)}): ${counted(streams, "stream")}, ${lengths}, ${describeCost(costUsd)}`
+  })
+  return lines([...(usage.length === 0 ? ["no model call is recorded"] : rows), ...streamed])
 }
 
 /** What an account holds after a load, and how many events the load left for a later one. */
@@ -153,11 +221,11 @@ export function describeSeed({ accountId, streams, events, chunks, heldBack }: S
   return lines([`seeded ${printable(accountId)}: ${holds}`, ...later])
 }
 
-/** What to tell of the items a load read that are not events. */
+/** What to tell of the items a load left out: those whose line is no event, and those whose event the log refused. */
 export function describeRejected(rejected: number): string {
   return rejected === 1
-    ? "1 item is not an event and was left out: correct its line and seed again"
-    : `${rejected} items are not events and were left out: correct their lines and seed again`
+    ? "1 item was left out, as no event or as one the log refused: correct its line and seed again"
+    : `${rejected} items were left out, as no events or as ones the log refused: correct their lines and seed again`
 }
 
 /** Each account whose chunks were cut again, with how many units that was and how many chunks they came to. */
@@ -213,16 +281,42 @@ export function counted(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`
 }
 
+/** What is wrong with a check, fit to print: undefined for one the source answered, and found nothing wrong with. */
+function checkProblem({ check, secrets }: Account, stale: boolean): string | undefined {
+  if (stale || check === null) {
+    // A check that is made with a secret missing stores nothing: of one that stored nothing, that is the first thing to tell.
+    const notHeld = secrets.filter(({ held }) => !held).map(({ slot }) => printable(slot))
+    const why = notHeld.length === 0 ? "nothing was stored of it" : `no credential is held for ${notHeld.join(", ")}`
+    return `the check could not be made: ${why}`
+  }
+  if (check.error !== null) return `the check could not be made (${printable(check.error)})`
+  if (check.answer?.problem === "auth_failed") return "the source refused the credential"
+  if (check.answer?.problem !== "forbidden") return undefined
+  const lacked = check.answer.missing.map((permission) => printable(permission)).join(", ")
+  return lacked === "" ? "the credential lacks a permission" : `the credential lacks a permission: ${lacked}`
+}
+
 function accountLines({ accountId, source, label, status, streams, events, chunks, failures }: Account): string[] {
   const holds = [counted(events, "event"), counted(chunks, "chunk"), counted(failures, "failure")].join(", ")
   return [
     `${printable(accountId)}: ${printable(source)} ${printable(JSON.stringify(label))}, ${status}, ${holds}`,
-    ...streams.map(({ stream, lastOkAt, lastError }) => {
+    ...streams.map(({ stream, lastOkAt, lastError, sweepHeld, sweepFailed }) => {
       // A run reads a stream up to the moment it began, which for a made-up workspace can lie before the file's end.
       const read = lastOkAt === null ? "never read through" : `last read at ${lastOkAt}`
-      return `  ${printable(stream)}: ${read}${lastError === null ? "" : `, last run failed with ${printable(lastError)}`}`
+      const failed = lastError === null ? "" : `, last run failed with ${printable(lastError)}`
+      const swept = sweepFailed === null ? "" : `, last sweep failed with ${printable(sweepFailed.error)} at ${sweepFailed.at}`
+      const held = sweepHeld === null ? "" : `, a sweep is held: ${sweepHeld.missing} of ${counted(sweepHeld.of, "item")} were not listed`
+      return `  ${printable(stream)}: ${read}${failed}${swept}${held}`
     })
   ]
+}
+
+/** A stretch on one line: its value, its days, how its first day is known, and what it is when it is no value the thing had. */
+function factLine({ status, valueKind, text, category, validFrom, validTo, basis }: Fact): string {
+  // A value the source gave no name is still a value: said so, and never printed as an empty name.
+  const named = `${text === "" ? "no name on record" : printable(text)}${category === null ? "" : ` (${printable(category)})`}`
+  const days = validTo === null ? `since ${validFrom.slice(0, 10)}` : `${validFrom.slice(0, 10)} to ${validTo.slice(0, 10)}`
+  return `  ${valueKind === "none" ? "none" : named}: ${days}${BEGAN[basis]}${status === "asserted" ? "" : `, ${status}`}`
 }
 
 function meetingLine({ meetingId, title, startedAt, status, lines: stored }: Meeting): string {
@@ -231,9 +325,13 @@ function meetingLine({ meetingId, title, startedAt, status, lines: stored }: Mee
   return `${printable(meetingId)}: ${began}, ${status}, ${counted(stored, "line")}, ${named}`
 }
 
-/** Milliseconds into a meeting as minutes and seconds, such as "12:05". */
+/** Milliseconds as minutes and seconds, such as "12:05": a moment of a meeting, or how long a stream lasted. */
 function elapsed(ms: number): string {
   return `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`
+}
+
+function describeCost(costUsd: number | null): string {
+  return costUsd === null ? "cost unknown" : `$${costUsd.toFixed(4)}`
 }
 
 function describeLegs(legs: Legs): string {

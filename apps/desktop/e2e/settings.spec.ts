@@ -1,5 +1,6 @@
 import { expect, type ElectronApplication } from "@playwright/test"
 import { homePaths } from "@kuroko/core/client"
+import { AUDIO_CHANNEL_SYSTEM, AUDIO_SAMPLE_RATE_HZ, type AudioFrame } from "@kuroko/protocol"
 import {
   answeringCore,
   closeSettings,
@@ -8,6 +9,7 @@ import {
   coreProcessId,
   filesHolding,
   focusedWindow,
+  hearingCore,
   loggedOf,
   quitApp,
   SAMPLE_WORKSPACE,
@@ -26,6 +28,10 @@ const LATER_NOTES = "the numbat crew minds the bilby burrow"
 const USAGE_QUESTION = "Who owns ENG-101, the billing migration?"
 /** The page asks a running core again every five seconds: long enough for that to have happened twice over. */
 const ASKED_AGAIN_MS = 15_000
+/** How long each frame is that a test's own client sends as the other side's audio. */
+const FRAME_MS = 100
+/** How many of them it sends, 90 seconds in all: a length that reads in minutes, at a cost above the least that is shown. */
+const HEARD_FRAMES = 900
 
 /** The roles a row of Usage can be of, in the order the section lists them, each under its name there. */
 const USAGE_ROLES: ReadonlyArray<{ role: string; label: string }> = [
@@ -59,6 +65,26 @@ function added(one: Used, other: Used): Used {
 /** The cells of a row of Usage after its name, as the section has to write them: the counts, then the cost to a hundredth of a cent. */
 function cellsOf({ calls, inputTokens, cachedTokens, outputTokens, costUsd }: Used): string[] {
   const counts = [calls, inputTokens, cachedTokens, outputTokens].map((count) => count.toLocaleString("en-US"))
+  if (costUsd === null) return [...counts, "Unknown"]
+  return [...counts, costUsd > 0 && costUsd < 0.0001 ? "< $0.0001" : `$${costUsd.toFixed(4)}`]
+}
+
+/** What a core counts of the streams opened at one provider on one day, as much of it as Usage shows. */
+interface Streamed {
+  streams: number
+  audioMs: number
+  openMs: number
+  costUsd: number | null
+}
+
+/** A length under an hour as a speech row of Usage has to write it: the minutes, then the seconds in two digits. */
+function inDigits(ms: number): string {
+  return `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1_000) % 60).padStart(2, "0")}`
+}
+
+/** The cells of a speech row of Usage after its provider's name, as the section has to write them: the streams, both lengths, the cost. */
+function speechCellsOf({ streams, audioMs, openMs, costUsd }: Streamed): string[] {
+  const counts = [streams.toLocaleString("en-US"), inDigits(audioMs), inDigits(openMs)]
   if (costUsd === null) return [...counts, "Unknown"]
   return [...counts, costUsd > 0 && costUsd < 0.0001 ? "< $0.0001" : `$${costUsd.toFixed(4)}`]
 }
@@ -194,6 +220,7 @@ test("the Keys, Models and Notes sections show what the core holds, and what is 
     "Keys",
     "Models",
     "Notes",
+    "Key terms",
     "Sources",
     "Meetings",
     "Usage",
@@ -209,7 +236,9 @@ test("the Keys, Models and Notes sections show what the core holds, and what is 
 
   // With no key for a model that answers, Models says so, and where one goes.
   await showSection(settings, "Models")
-  const noAnswerKey = settings.getByText("No key for a model that answers is set yet, so Kuroko can't answer. Add one under Keys.")
+  const noAnswerKey = settings.getByText(
+    "No key for a model that answers is set yet, so Kuroko answers only a plain question about one issue, from the record. Add one under Keys."
+  )
   await expect(noAnswerKey).toBeVisible()
 
   // What the shell will not take as a key is not saved, and the row says why in the shell's own words.
@@ -313,7 +342,7 @@ test("the Keys, Models and Notes sections show what the core holds, and what is 
   expect(filesHolding(home, MADE_UP_KEY)).toEqual([])
 })
 
-test("the Sources section lists a source once the core holds it and keeps it through a restart, and the Usage section says that no model was called", async ({
+test("the Sources section lists a source once the core holds it and keeps it through a restart, and the Usage section says that no model was called and no stream opened", async ({
   home,
   launchApp
 }) => {
@@ -323,9 +352,9 @@ test("the Sources section lists a source once the core holds it and keeps it thr
   // What the sections have to show is asked of the core by a client of the test's own, which also loads the source.
   const client = await connectWhenServed(homePaths(home).socket)
 
-  // With nothing connected, the section says so, and how a source is connected for now.
+  // With nothing connected, the section says so, and that a source is added below.
   await showSection(settings, "Sources")
-  await expect(settings.getByText(/^No source is connected yet\. For now a source is connected from the command line: /)).toBeVisible()
+  await expect(settings.getByText("No source is connected yet. Add one below.", { exact: true })).toBeVisible()
   await settings.screenshot({ path: test.info().outputPath("sources-none.png") })
 
   // The section was open all along: it asks the core again by itself, and lists the sample workspace once it is loaded.
@@ -352,10 +381,13 @@ test("the Sources section lists a source once the core holds it and keeps it thr
   await expect(settings.getByText(/^No source is connected yet/)).toHaveCount(0)
   await settings.screenshot({ path: test.info().outputPath("sources.png") })
 
-  // No model was called: the core holds no key, and loading a source asks no model without one.
+  // No model was called: the core holds no key, and loading a source asks no model without one. No meeting was run either.
   await showSection(settings, "Usage")
   await expect(settings.getByText("No model was called in the last seven days.")).toBeVisible()
-  expect((await client.call("usage.summary", {})).usage).toEqual([])
+  await expect(settings.getByText("No speech-to-text stream was opened in the last seven days.")).toBeVisible()
+  const { usage, speech } = await client.call("usage.summary", {})
+  expect(usage).toEqual([])
+  expect(speech).toEqual([])
   await settings.screenshot({ path: test.info().outputPath("usage.png") })
   client.close()
 
@@ -382,7 +414,7 @@ test("the Usage section lists what the model calls used under each column, by ro
   const toolbar = await app.firstWindow()
   await expect(toolbar.getByRole("button", { name: "Settings" })).toBeVisible()
   // The calls are made for a client of the test's own, on the scripted provider and none other: a vector for every
-  // chunk of the sample workspace, and one question answered from it.
+  // chunk of the sample workspace, one question answered from it, and the one line of that answer checked.
   const client = await answeringCore(home, models)
   const { answerId } = await client.call("answer.ask", { question: USAGE_QUESTION })
   await expect.poll(async () => (await client.call("answer.get", { answerId })).state, { timeout: CORE_READY_MS }).toBe("cited")
@@ -393,7 +425,9 @@ test("the Usage section lists what the model calls used under each column, by ro
     const days: Used[] = usage.filter((day) => day.role === role)
     return days.length === 0 ? [] : [{ label, cells: cellsOf(days.reduce(added)) }]
   })
-  expect(rows.map(({ label }) => label)).toEqual(["Fast answers", "Embedding"])
+  expect(rows.map(({ label }) => label)).toEqual(["Fast answers", "Classifying", "Embedding"])
+  // The answer showed one line, which was checked once: a check sent twice would count two calls here and in the section alike.
+  expect(usage.filter(({ role }) => role === "classify").map(({ calls }) => calls)).toEqual([1])
   // What the answer's model used differs from column to column, so a number under another column's name is found.
   expect(new Set(rows[0].cells).size).toBe(rows[0].cells.length)
 
@@ -411,6 +445,126 @@ test("the Usage section lists what the model calls used under each column, by ro
   }
   await expect(settings.getByText("No model was called in the last seven days.")).toHaveCount(0)
   await settings.screenshot({ path: test.info().outputPath("usage-by-role.png") })
+  client.close()
+})
+
+test("the Usage section lists what a meeting's speech-to-text stream came to under each column, by provider, for today and for the last seven days", async ({
+  home,
+  launchApp,
+  stt
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect(toolbar.getByRole("button", { name: "Settings" })).toBeVisible()
+  // The meeting is run by a client of the test's own, which sends the other side's audio itself. The shell follows only
+  // a meeting it started, so no capture runs, and a core that holds no model key calls no model.
+  const client = await hearingCore(home, stt)
+  await client.call("session.start", { source: "audio", keep: false })
+  const samples = new Int16Array((FRAME_MS * AUDIO_SAMPLE_RATE_HZ) / 1_000)
+  const frame = (index: number): AudioFrame => ({ channel: AUDIO_CHANNEL_SYSTEM, firstSample: index * samples.length, samples })
+  // The first frame goes alone: a stream keeps only five seconds of the audio that waits for its connection, and the
+  // provider has that frame's bytes only once the stream is sending.
+  client.sendAudio(frame(0))
+  await expect.poll(() => stt.heard().audioBytes, { timeout: CORE_READY_MS }).toBe(3_200)
+  for (let index = 1; index < HEARD_FRAMES; index += 1) client.sendAudio(frame(index))
+  // The scripted provider answers the end of a stream at once, so the finish waits for no last words.
+  await client.call("session.finish", {})
+  // What the row says the stream was sent is what the provider was sent: 900 frames of 3,200 bytes.
+  expect(stt.heard()).toEqual({ streams: 1, audioBytes: 2_880_000 })
+
+  const { usage, speech } = await client.call("usage.summary", {})
+  expect(usage).toEqual([])
+  expect(speech).toMatchObject([{ provider: "deepgram", streams: 1, audioMs: 90_000 }])
+  // How long the stream was open and what it cost are the core's to say: the test runs on the real clock, and a stream
+  // opened after the last day the core's price for it is known to hold has no cost.
+  const cells = speechCellsOf(speech[0])
+  // The four differ, so a number under another column's name is found.
+  expect(new Set(cells).size).toBe(cells.length)
+
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  await showSection(settings, "Usage")
+  // No model was called, so the section has the one table, and every column header in it is of the streams.
+  await expect(settings.getByText("No model was called in the last seven days.")).toBeVisible()
+  await expect(settings.getByRole("columnheader")).toHaveText(["Speech-to-text", "Streams", "Audio sent", "Time open", "Cost"])
+  for (const period of ["Today", "Last seven days"]) {
+    // A period is its name over a row for each provider a stream was opened at, and a row is the provider's name before its numbers.
+    const shown = settings.getByRole("rowgroup").filter({ has: settings.getByRole("rowheader", { name: period, exact: true }) })
+    await expect(shown.getByRole("rowheader")).toHaveText([period, "Deepgram"])
+    const row = shown.getByRole("row").filter({ has: settings.getByRole("rowheader", { name: "Deepgram", exact: true }) })
+    await expect(row.getByRole("cell")).toHaveText(cells)
+  }
+  await expect(settings.getByText("No speech-to-text stream was opened in the last seven days.")).toHaveCount(0)
+  await settings.screenshot({ path: test.info().outputPath("usage-speech.png") })
+  client.close()
+})
+
+test("the Key terms section starts switched off, and what is switched and saved in it is what the core then holds and what a meeting's stream is sent", async ({
+  home,
+  launchApp,
+  stt
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect(toolbar.getByRole("button", { name: "Settings" })).toBeVisible()
+  // Each meeting is run by a client of the test's own, which sends one frame of the other side's audio itself: the shell
+  // follows only a meeting it started, so no capture runs. The core holds no source, so the only terms are the user's own.
+  const client = await hearingCore(home, stt)
+  const samples = new Int16Array((FRAME_MS * AUDIO_SAMPLE_RATE_HZ) / 1_000)
+  const frame: AudioFrame = { channel: AUDIO_CHANNEL_SYSTEM, firstSample: 0, samples }
+  const meeting = async (): Promise<void> => {
+    const before = stt.heard().audioBytes
+    await client.call("session.start", { source: "audio", keep: false })
+    client.sendAudio(frame)
+    // A client says what a stream is to listen for before it sends the stream any audio, so the provider has it by now.
+    await expect.poll(() => stt.heard().audioBytes, { timeout: CORE_READY_MS }).toBe(before + 3_200)
+    await client.call("session.finish", {})
+  }
+  const asked = (): string[][][] => stt.streams().map((stream) => stream.keyterms)
+
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  await showSection(settings, "Key terms")
+  const toggle = settings.getByRole("switch", { name: "Send key terms" })
+  // As the app ships: off, and a meeting's stream is asked to listen for nothing.
+  await expect(toggle).toHaveAttribute("aria-checked", "false")
+  await expect(settings.getByText("Off: no name is sent.")).toBeVisible()
+  await meeting()
+  expect(asked()).toEqual([[]])
+
+  // What is typed is saved as a term to a line, each with no space around it and one between its words.
+  await settings.getByRole("textbox", { name: "Your own terms" }).fill("Tallybrook\n  Quoll   Ledger \n\nOkapi census")
+  await settings.getByRole("button", { name: "Save" }).click()
+  await expect(settings.getByText("Saved", { exact: true })).toBeVisible()
+  // Not to be switched on while a list cannot be saved: what is typed into Never send would not go with the switch.
+  const neverSend = settings.getByRole("textbox", { name: "Never send" })
+  const tooShort = "“Q” is too short to save: a term has at least 2 characters. Lengthen it or take it out."
+  await neverSend.fill("Q")
+  await expect(settings.getByRole("alert")).toHaveText(tooShort)
+  await expect(toggle).toBeDisabled()
+  // Switched on over a term that was typed into Never send and not saved: the term goes to the core with the switch, in
+  // the one call, so no stream can be opened meanwhile on the blocked terms the core held before.
+  await neverSend.fill("okapi")
+  await expect(settings.getByText("Not saved yet")).toBeVisible()
+  await toggle.click()
+  await expect(toggle).toHaveAttribute("aria-checked", "true")
+  await expect(settings.getByText("Saved", { exact: true })).toBeVisible()
+  expect((await client.call("settings.get", {})).settings).toMatchObject({
+    "stt.keyterms": true,
+    "stt.ownTerms": ["Tallybrook", "Quoll Ledger", "Okapi census"],
+    "stt.blockedTerms": ["okapi"]
+  })
+  await meeting()
+  // One list, at the stream's opening: the user's own terms without the one that holds a blocked word.
+  expect(asked()).toEqual([[], [["Tallybrook", "Quoll Ledger"]]])
+
+  // A list that cannot be saved never keeps the terms from being switched off.
+  await neverSend.fill("Q")
+  await expect(settings.getByRole("alert")).toHaveText(tooShort)
+  await expect(toggle).toBeEnabled()
+  await toggle.click()
+  await expect(toggle).toHaveAttribute("aria-checked", "false")
+  await meeting()
+  expect(asked()).toEqual([[], [["Tallybrook", "Quoll Ledger"]], []])
+  await settings.screenshot({ path: test.info().outputPath("key-terms.png") })
   client.close()
 })
 

@@ -9,6 +9,7 @@ import {
   at,
   message,
   MINUTE,
+  NEVER,
   openBench,
   pagedConnector,
   refuseObject,
@@ -34,8 +35,8 @@ function account(bench: Bench): SourceAccount {
   return stored
 }
 
-function sync(bench: Bench, connector: Connector) {
-  return syncStream(bench, { account: account(bench), connector, stream: STREAM })
+function sync(bench: Bench, connector: Connector, signal = NEVER) {
+  return syncStream(bench, { account: account(bench), connector, stream: STREAM, signal })
 }
 
 /** Returns what the promise rejects with, or undefined when it resolves. */
@@ -72,6 +73,17 @@ describe("syncStream", () => {
       [STREAM, 3]
     ])
     expect(second).toEqual({ batches: 0, inserted: 0, duplicates: 0, failures: 0 })
+  })
+
+  test("hands the connector the very signal it was given, so that whoever calls the run off calls the read off", async () => {
+    const bench = openBench()
+    const { connector, calls } = pagedConnector(PAGES)
+    const signal = new AbortController().signal
+
+    await sync(bench, connector, signal)
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.signal).toBe(signal)
   })
 
   test("fixes the window's end when the run starts, however long the run takes", async () => {
@@ -159,6 +171,23 @@ describe("syncStream", () => {
     }
 
     expect(await sync(bench, connector)).toEqual({ batches: 1, inserted: 1, duplicates: 0, failures: 2 })
+  })
+
+  test("stores a batch that asks for its stream not to be read again before a time like any other, and goes on to the next", async () => {
+    const bench = openBench()
+    const paced: Batch = { events: [message("m1")], cursor: 1, failures: [], resumeAt: at(30) }
+    const pacing: Connector = {
+      ...pagedConnector([]).connector,
+      async *sync() {
+        yield paced
+        yield { events: [message("m2", { createdAt: at(1) })], cursor: 2, failures: [] }
+      }
+    }
+
+    expect(await sync(bench, pacing)).toEqual({ batches: 2, inserted: 2, duplicates: 0, failures: 0 })
+
+    expect(storedEvents(bench.db).map((event) => event.objectId)).toEqual(["m1", "m2"])
+    expect(readStream(bench.db, STREAM_REF)).toEqual({ cursor: 2, windowEnd: at(0), lastOkAt: at(0), lastError: null, updatedAt: at(0) })
   })
 
   test("logs how the run went in counts and identifiers, never in content", async () => {

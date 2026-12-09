@@ -4,7 +4,7 @@ import { chunkedUnits, type UnitRef } from "../store/chunks"
 import { livePlacements, type LivePlacement } from "../store/events"
 import { deriveUnit, type DeriveSeams } from "./derive"
 import { failureCode } from "./encoding"
-import { unitKeyOf } from "./units"
+import { hasUnit, unitKeyOf } from "./units"
 
 export interface RebuildResult {
   /** Units cut again: those the account's live objects belong to. */
@@ -31,6 +31,7 @@ export async function rebuildChunks(seams: RebuildSeams, accountId: string): Pro
   const result = { units: 0, chunks: 0, failed: 0 }
   const live = new Set<string>()
   for await (const placed of pages<LivePlacement>(clock, (after) => livePlacements(db, { accountId, after, limit: REBUILD_PAGE_SIZE }))) {
+    if (!hasUnit(placed.kind)) continue
     const unit = { accountId, source: placed.source, unitKey: unitKeyOf(placed) }
     // A thread, a stretch of a channel or of a meeting is met once for each of its members, and cut once.
     if (live.has(nameOf(unit))) continue

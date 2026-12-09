@@ -74,7 +74,7 @@ export function answerHandlers({ db, clock, answers }: { db: Db; clock: Clock; a
         // One column holds both: why nothing is recorded, and what failed.
         reason: state === "not_recorded" ? ABSTAIN_REASON_SCHEMA.parse(reason) : null,
         error: state === "failed" ? ANSWER_ERROR_SCHEMA.parse(reason) : null,
-        lines: shownLines(text).map(lineOf),
+        lines: shownLines(text, answer.lines).map(lineOf),
         citations: answer.citations.map(({ n, chunkId, source }) => ({ n, chunkId, source })),
         timings,
         verdict
@@ -112,6 +112,10 @@ function publishAnswerEvent(publish: RpcServer["publish"], event: AnswerEvent): 
     }
     case "line":
       return publish("answer.line", { answerId, line: lineOf(event.line) })
+    case "check": {
+      const { n, state, reason } = event
+      return publish("answer.check", { answerId, n, state, reason })
+    }
     case "citations": {
       const citations = event.citations.map(({ n, chunkId, source, title, url, ts }) => ({ n, chunkId, source, title, url, ts }))
       return publish("answer.citations", { answerId, citations })
@@ -122,8 +126,8 @@ function publishAnswerEvent(publish: RpcServer["publish"], event: AnswerEvent): 
 }
 
 /** A line as the protocol carries it: a side of a conflict is a bullet there, and the outcome says that the bullets disagree. */
-function lineOf({ kind, text, cites, screenOnly, confirmed }: AnswerLine): MethodResult<"answer.get">["lines"][number] {
-  return { kind: kind === "headline" ? "headline" : "bullet", text, citations: cites, screenOnly, confirmed }
+function lineOf({ n, kind, text, cites, screenOnly, state, reason, confirmed }: AnswerLine): MethodResult<"answer.get">["lines"][number] {
+  return { n, kind: kind === "headline" ? "headline" : "bullet", text, citations: cites, screenOnly, state, reason, confirmed }
 }
 
 function endOf({ answerId, outcome, reason, timings, legs }: AnswerEnd): EventParams<"answer.done"> {

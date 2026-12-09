@@ -41,6 +41,9 @@ export interface UsageRow {
   costUsd: number | null
 }
 
+/** How long a call took and how it ended, as the meter kept it. */
+export type CallTime = Pick<ModelCall, "totalMs" | "outcome">
+
 export function insertModelCall(db: Db, call: ModelCall): void {
   db.run(
     `INSERT INTO model_call (id, role, provider, model, input_tokens, cached_tokens, output_tokens, cost_usd, first_token_ms,
@@ -73,6 +76,15 @@ export function usageSummary(db: Db, { since }: { since: string }): UsageRow[] {
        sum(output_tokens) AS outputTokens, sum(cost_usd) AS costUsd
      FROM model_call WHERE at >= ? AND error_code IS NOT ? GROUP BY day, role ORDER BY day, role`,
     since,
+    TURNED_AWAY
+  )
+}
+
+/** How long each call made for a role took and how it ended, in the order the calls were kept; a call turned away is not among them. */
+export function callTimes(db: Db, { role }: { role: string }): CallTime[] {
+  return db.all<CallTime>(
+    "SELECT total_ms AS totalMs, outcome FROM model_call WHERE role = ? AND error_code IS NOT ? ORDER BY rowid",
+    role,
     TURNED_AWAY
   )
 }

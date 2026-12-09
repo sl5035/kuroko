@@ -1,5 +1,6 @@
 import { AUDIO_CHANNEL_MICROPHONE, AUDIO_CHANNEL_SYSTEM, AUDIO_SAMPLE_RATE_HZ, RpcError } from "@kuroko/protocol"
 import { onTestFinished } from "vitest"
+import type { KeytermSource } from "../../src/live/keyterms"
 import {
   createLiveSession,
   type LiveEvent,
@@ -53,6 +54,8 @@ export interface Bench {
   providerAsked: number
   /** Thrown by `sttProvider` while it is set. */
   notConfigured: RpcError | null
+  /** What the session is told a stream is to listen for: nothing until a test sets it. */
+  keyterms: KeytermSource
   /** Called with every event once it is kept; a test sets it to act, or to throw, at the moment the session tells. */
   onEmit: (event: LiveEvent) => void
   onLineStored: (line: MeetingLine) => void
@@ -88,6 +91,7 @@ export function sessionOn(bench: Omit<Bench, "session">): LiveSession {
       if (bench.notConfigured !== null) throw bench.notConfigured
       return noting(bench)
     },
+    keyterms: (provider) => bench.keyterms(provider),
     emit(event) {
       bench.events.push(event)
       bench.onEmit(event)
@@ -125,6 +129,7 @@ export function openBench(stt: ScriptedSttOptions = {}): Bench {
     changedAnswers: [],
     providerAsked: 0,
     notConfigured: null,
+    keyterms: () => [],
     onEmit: () => {},
     onLineStored: () => {},
     onMeetingErased: () => {}

@@ -182,11 +182,23 @@ const USE_LOGGER = "Only the command line writes to its process's streams: every
 const USE_IMPORT = "Load modules with import and a plain string, so the import rules can judge what is loaded."
 const USE_WIRING =
   "Only the wiring builds the real seams and takes a data folder: everything else is handed a clock, a random source and a network client."
+const USE_RECORDER =
+  "Only the recorder, the testing entry, and the recorder's and platform/'s tests may import what opens a session with a real source."
 
 const TIMERS = ["setTimeout", "setInterval", "setImmediate", "clearTimeout", "clearInterval", "clearImmediate"]
 const CRYPTO_RANDOM = ["randomUUID", "getRandomValues", "randomBytes", "randomInt", "randomFill", "randomFillSync"]
+// What the recorder wraps the real HTTP seam in: each reaches the network as createHttp does, and is kept as closely.
+const RECORDER_NETWORK = ["liveNetwork", "recordingHttp"]
+// What opens a session with a source on that network, and the command whose record and probe open one: each reaches the
+// source's own hosts. Their files are kept by path as well, since record and probe are names other objects have too.
+const SESSION_OPENERS = ["openSession", "runRecorder"]
+const SESSION_FILES = { target: `^${CORE_SRC}/testing/recorder/(session|record|probe|command)(\\.[cm]?[jt]sx?)?$`, message: USE_RECORDER }
 // What builds a real seam, a whole platform of them, or takes hold of a data folder and its socket.
-const REAL_SEAMS = ["systemClock", "entropySeed", "monitorLoopDelay", "fileLogger", "createHttp", "createWebSockets", "createPlatform"]
+const REAL_SEAMS = [
+  ...["systemClock", "entropySeed", "monitorLoopDelay", "fileLogger", "createHttp", "createWebSockets", "createPlatform"],
+  ...RECORDER_NETWORK,
+  ...SESSION_OPENERS
+]
 const FOLDER_AND_SOCKET = ["lockHome", "clearStaleSocket", "listenUnixSocket", "connectUnixSocket"]
 const WIRING = [...REAL_SEAMS, ...FOLDER_AND_SOCKET]
 // What loads a module from a string the import rules never see.
@@ -511,9 +523,21 @@ export default tseslint.config(
   },
   {
     // A benchmark times real work, so the evaluation's command line builds the real clock, which it takes from the
-    // core's `clock` entry, and hands it on; it builds no other seam.
+    // core's `clock` entry, and hands it on; it hands record and probe to the recorder's command, and builds no other seam.
     files: ["packages/evals/src/cli.ts"],
-    rules: restrict({ seams: true, streams: true, wiring: WIRING.filter((name) => name !== "systemClock") })
+    rules: restrict({ seams: true, streams: true, wiring: WIRING.filter((name) => name !== "systemClock" && name !== "runRecorder") })
+  },
+  {
+    // A recording is made by asking the source itself, so the recorder builds the real HTTP seam, around a network of
+    // its own that keeps what was said. It is handed its clock, and builds no other seam.
+    files: [`${CORE_SRC}/testing/recorder/live.ts`],
+    rules: restrict({ seams: true, streams: true, wiring: WIRING.filter((name) => name !== "createHttp") })
+  },
+  {
+    // What that file makes of the seam reaches the network too, so one file alone takes it: the one that opens a session
+    // with a source, on an allow-list of its own.
+    files: [`${CORE_SRC}/testing/recorder/session.ts`],
+    rules: restrict({ seams: true, streams: true, wiring: WIRING.filter((name) => !RECORDER_NETWORK.includes(name)) })
   },
   {
     // A process's first file hands the command the streams of its own process.
@@ -534,12 +558,30 @@ export default tseslint.config(
     // The protocol's source is left out: its own list already refuses every module but zod.
     files: [`${CORE_SRC}/**`],
     ignores: [PLATFORM],
-    rules: { "kuroko/seam-imports": ["error", ...SEAM_MODULES] }
+    rules: { "kuroko/seam-imports": ["error", ...SEAM_MODULES, SESSION_FILES] }
   },
   {
     files: ["packages/evals/src/**", "packages/*/test/**"],
     ignores: [PLATFORM_TESTS],
-    rules: { "kuroko/seam-imports": ["error", ...SEAM_MODULES, ...UNLISTED_CLIENTS] }
+    rules: { "kuroko/seam-imports": ["error", ...SEAM_MODULES, ...UNLISTED_CLIENTS, SESSION_FILES] }
+  },
+  {
+    // The recorder opens its sessions, and the testing entry hands its command on. The two files that build and take the
+    // recorder's network keep their own lines above.
+    files: [`${CORE_SRC}/testing/recorder/**`, `${CORE_SRC}/testing/index.ts`],
+    ignores: [`${CORE_SRC}/testing/recorder/live.ts`, `${CORE_SRC}/testing/recorder/session.ts`],
+    rules: {
+      ...restrict({ seams: true, streams: true, wiring: WIRING.filter((name) => !SESSION_OPENERS.includes(name)) }),
+      "kuroko/seam-imports": ["error", ...SEAM_MODULES]
+    }
+  },
+  {
+    // The recorder's tests open sessions with a stand-in for a source, and build no real seam either.
+    files: ["packages/core/test/testing/recorder/**"],
+    rules: {
+      ...restrict({ seams: true, wiring: REAL_SEAMS.filter((name) => !SESSION_OPENERS.includes(name)) }),
+      "kuroko/seam-imports": ["error", ...SEAM_MODULES, ...UNLISTED_CLIENTS]
+    }
   },
   {
     // The app's unit tests. Its tests of the whole app (e2e) start the real app, and have only the real clock to wait on.

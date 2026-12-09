@@ -1,6 +1,6 @@
 import * as z from "zod"
 import { EVENT_NAME_SCHEMA } from "./events"
-import { SECRET_NAMES, SECRET_VALUE_SCHEMA } from "./secrets"
+import { SECRET_NAMES, SECRET_VALUE_SCHEMA, SOURCE_SECRET_SLOT_SCHEMA } from "./secrets"
 import { MEETING_CHANNEL_SCHEMA, MEETING_MS_SCHEMA, SESSION_MS_SCHEMA, SESSION_STATE_SCHEMA } from "./session"
 import { SETTING_CHANGES_SCHEMA, SETTINGS_SCHEMA, STT_PROVIDER_NAME_SCHEMA, WINDOW_SETTING_CHANGES_SCHEMA } from "./settings"
 import {
@@ -15,6 +15,7 @@ import {
   SEARCH_LEG_SCHEMA,
   TIME_SCHEMA
 } from "./shapes"
+import { SOURCE_NAME_SCHEMA } from "./sources"
 
 export interface MethodDefinition {
   params: z.ZodType
@@ -69,20 +70,113 @@ const SPAN_SCHEMA = z.strictObject({
   // The object's part of the text is `text.slice(start, end)`.
   start: COUNT_SCHEMA,
   end: COUNT_SCHEMA,
-  // Whether the object still says this: false once a newer version of it has arrived, or it is gone.
+  // Whether the object still says this: false once a newer version of it has arrived.
   current: z.boolean()
+})
+
+const ACCOUNT_ID_SCHEMA = z.string().min(1).max(100)
+const ACCOUNT_REF_SCHEMA = z.strictObject({ accountId: ACCOUNT_ID_SCHEMA })
+// A time that exists: 30 February has the form of one, and stored, each connector would read it in its own way. It must read back
+// as it was written, which is asked only of a text of the right form, so that one in another form is refused for that alone.
+const EXISTING_TIME_SCHEMA = TIME_SCHEMA.refine(
+  (time) => {
+    const read = Date.parse(time)
+    return !Number.isNaN(read) && new Date(read).toISOString() === time
+  },
+  { when: ({ issues }) => issues.length === 0 }
+)
+/** Something an account can be set to read, as a check of its credential offered it: a team, a repository, a channel. */
+const CONTAINER_SCHEMA = z.strictObject({ id: z.string(), name: z.string(), visibility: VISIBILITY_SCHEMA })
+
+const STREAM_SCHEMA = z.strictObject({
+  stream: z.string(),
+  lastOkAt: TIME_SCHEMA.nullable(),
+  // A short code, never a message.
+  lastError: z.string().nullable(),
+  // How long ago the stream was last read to its window's end, in milliseconds; null until it has been, or when no job reads it.
+  lagMs: COUNT_SCHEMA.nullable(),
+  // When the stream is read next; a time that has come says it is due or being read. Null while nothing is queued for it.
+  nextRunAt: TIME_SCHEMA.nullable(),
+  // Until when the stream's source is asked nothing: it refused for asking too often, or Kuroko keeps a pace of its own.
+  limitedUntil: TIME_SCHEMA.nullable(),
+  // How many of its items are set aside to be read again by id; null for a stream no job reads.
+  setAside: COUNT_SCHEMA.nullable(),
+  // A sweep of the stream that changed nothing and waits to be confirmed: since `at`, `missing` of the `of` items Kuroko
+  // holds of the stream were not among those its source lists. Null while no sweep waits.
+  sweepHeld: z.strictObject({ at: TIME_SCHEMA, missing: COUNT_SCHEMA, of: COUNT_SCHEMA }).nullable(),
+  // The last comparison with everything the source lists that was given up: when, and a short code, never a message. Null
+  // once a later one ended compared or held, and for a stream no job reads.
+  sweepFailed: z.strictObject({ at: TIME_SCHEMA, error: z.string() }).nullable()
 })
 
 const ACCOUNT_SCHEMA = z.strictObject({
   accountId: z.string(),
   source: z.string(),
   label: z.string(),
+  // What was asked of the account: to be read, or to rest. What is wrong with it is told by its check, not here.
   status: z.enum(["connected", "paused", "error"]),
-  // `lastError` is a short code, never a message.
-  streams: z.array(z.strictObject({ stream: z.string(), lastOkAt: TIME_SCHEMA.nullable(), lastError: z.string().nullable() })),
+  // Whether the core connected the account itself. Every method that changes an account answers `not_found` for another.
+  managed: z.boolean(),
+  // Whether what to read has been chosen: until then nothing is read.
+  configured: z.boolean(),
+  // The ids of the containers chosen to be read, and the time nothing older than which is read; null reads everything.
+  containers: z.array(z.string()),
+  since: TIME_SCHEMA.nullable(),
+  // Who the credential acts as, as the first check that named anyone did; null until one has.
+  identity: z.strictObject({ ref: z.string(), name: z.string() }).nullable(),
+  // Whether a check of the credential is under way or due.
+  checking: z.boolean(),
+  // The last check of the credential; null until one has ended.
+  check: z
+    .strictObject({
+      at: TIME_SCHEMA,
+      // Why that check could not be made, as a short code; null when the source answered it.
+      error: z.string().nullable(),
+      // What the source last said of the credential, at that check or an earlier one; null until it has answered one.
+      answer: z
+        .strictObject({
+          // Null when the check passed.
+          problem: z.enum(["auth_failed", "forbidden"]).nullable(),
+          // The permissions the credential lacks, in the source's own names.
+          missing: z.array(z.string()),
+          // What can be chosen to be read.
+          containers: z.array(CONTAINER_SCHEMA),
+          // When the credential stops working, where the source says.
+          expiresAt: TIME_SCHEMA.nullable()
+        })
+        .nullable()
+    })
+    .nullable(),
+  // Whether the core holds each secret the account's source needs, by slot; none for an account the core does not run.
+  secrets: z.array(z.strictObject({ slot: z.string(), held: z.boolean() })),
+  // The credential last offered in place of the account's own since the core started; null when none was. `offerId` is
+  // what its sources.replaceCredential answered, so a standing is never read as another offer's; `problem` says why one was refused.
+  candidate: z
+    .strictObject({ offerId: z.string(), state: z.enum(["checking", "accepted", "refused"]), problem: z.string().nullable() })
+    .nullable(),
+  streams: z.array(STREAM_SCHEMA),
   events: COUNT_SCHEMA,
   chunks: COUNT_SCHEMA,
   failures: COUNT_SCHEMA
+})
+
+// One stretch of a subject's timeline: a value, and from when to when it held.
+const FACT_SCHEMA = z.strictObject({
+  // Only an asserted stretch is a value the subject had: a proposed or a disputed one is what a weaker source said beside it.
+  status: z.enum(["asserted", "proposed", "disputed"]),
+  valueKind: z.enum(["none", "identity", "category", "date", "text"]),
+  // What code compares: an identity's id for an owner, a state's id or its name in lower case, a day; empty for no value.
+  valueKey: z.string(),
+  // What a person reads: an owner's name as the accounts in use give it, else the source's own words; empty for no value.
+  text: z.string(),
+  // A status's category, and null for every other value.
+  category: z.string().nullable(),
+  // The stretch is `[validFrom, validTo)`, and open while `validTo` is null.
+  validFrom: TIME_SCHEMA,
+  validTo: TIME_SCHEMA.nullable(),
+  // How `validFrom` is known: `recorded` as a change, `created` with the item, `observed` in a version that says nothing
+  // of before, `stated` by a text, `said` by a speaker.
+  basis: z.enum(["recorded", "created", "observed", "stated", "said"])
 })
 
 const MEETING_ID_SCHEMA = z.string().min(1).max(100)
@@ -173,6 +267,8 @@ export const METHODS = {
     dev: false
   },
   shutdown: { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
+  // Tells the core that the Mac woke from sleep: every source is read at once. Sent by the shell, which alone hears of a wake.
+  "system.resumed": { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
   // Both answer with every topic the connection is subscribed to once the change is made.
   "events.subscribe": { params: TOPICS_SCHEMA, result: TOPICS_SCHEMA, window: false, dev: false },
   "events.unsubscribe": { params: TOPICS_SCHEMA, result: TOPICS_SCHEMA, window: false, dev: false },
@@ -241,6 +337,103 @@ export const METHODS = {
     dev: false
   },
   "sources.list": { params: NOTHING_SCHEMA, result: z.strictObject({ accounts: z.array(ACCOUNT_SCHEMA) }), window: true, dev: false },
+  // Makes an account of a source, which holds no secret and reads nothing until a check has passed and what to read is chosen.
+  // Kept from windows: the shell pairs it with its credential. A source for development alone answers `not_found` elsewhere.
+  "sources.connect": {
+    params: z.strictObject({
+      source: SOURCE_NAME_SCHEMA,
+      // What the account is called; the source's name when omitted.
+      label: z.string().min(1).max(100).optional(),
+      // The source's own options, held to the schema its connector declares; none when omitted.
+      options: z.unknown().optional()
+    }),
+    result: ACCOUNT_REF_SCHEMA,
+    window: false,
+    dev: false
+  },
+  // Hands the core one secret of an account, which it keeps in memory: from the shell or the command line, never from a window.
+  // Answers `conflict` for another value than the one held once a check has named who the account acts as.
+  "sources.setSecret": {
+    params: z.strictObject({ accountId: ACCOUNT_ID_SCHEMA, slot: SOURCE_SECRET_SLOT_SCHEMA, value: SECRET_VALUE_SCHEMA }),
+    result: NOTHING_SCHEMA,
+    window: false,
+    dev: false
+  },
+  // Queues a check of the account's credential and answers at once: the outcome is in sources.list once sources.changed says so.
+  "sources.check": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  // Sets what the account reads: containers the last check offered, and how far back. Answers `conflict` until a check has passed.
+  "sources.configure": {
+    params: z.strictObject({
+      accountId: ACCOUNT_ID_SCHEMA,
+      containers: z.array(z.string().min(1).max(500)).max(5_000),
+      since: EXISTING_TIME_SCHEMA.nullable()
+    }),
+    result: NOTHING_SCHEMA,
+    window: true,
+    dev: false
+  },
+  // Each answers `conflict` for an account whose reading has not been set up; reading a paused account now is refused the same way.
+  "sources.pause": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  "sources.resume": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  "sources.syncNow": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  // Has every stream of the account compared now with everything its source lists, where that falls due daily. Answers at
+  // once; `conflict` as sources.syncNow does. Kept from windows: the command line asks, to see a deletion arrive.
+  "sources.sweepNow": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
+  // Lets the sweep of one stream that sources.list shows as held go on: each missing item is asked for by id, and the source's
+  // answer decides what becomes of it. `at` names the sweep as listed; `conflict` when no sweep of that time waits.
+  "sources.confirmSweep": {
+    params: z.strictObject({ accountId: ACCOUNT_ID_SCHEMA, stream: z.string().min(1).max(1_000), at: TIME_SCHEMA }),
+    result: NOTHING_SCHEMA,
+    window: true,
+    dev: false
+  },
+  // Takes the account out of every listing at once, and everything read through it in the background. The shell drops
+  // its credential from the vault, so this is kept from windows.
+  "sources.remove": { params: ACCOUNT_REF_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
+  // Offers a credential in place of the account's own and answers at once with the offer's id. The core checks it and uses it
+  // only if it acts as the account's identity: sources.list then says, under that id, accepted or refused.
+  "sources.replaceCredential": {
+    params: z.strictObject({
+      accountId: ACCOUNT_ID_SCHEMA,
+      secrets: z.partialRecord(SOURCE_SECRET_SLOT_SCHEMA, SECRET_VALUE_SCHEMA).refine((secrets) => Object.keys(secrets).length > 0)
+    }),
+    result: z.strictObject({ offerId: z.string() }),
+    window: false,
+    dev: false
+  },
+  // What the fact timeline holds of the one thing a name names, such as an issue's key: of each property what is asserted
+  // now, what that replaced and every believed stretch. A name that names nothing, a person or two things has no subject.
+  "facts.get": {
+    params: z.strictObject({ key: z.string().min(1).max(200) }),
+    result: z.strictObject({
+      subject: z
+        .strictObject({
+          id: z.string(),
+          type: z.enum(["issue", "pull_request", "document", "project", "repository", "channel", "topic"]),
+          // What a person calls it: an issue's key, a project's title.
+          label: z.string(),
+          // Null for a topic, which no source holds.
+          source: z.string().nullable()
+        })
+        .nullable(),
+      // The properties that have a stretch, in the order they are declared in.
+      facts: z.array(
+        z.strictObject({
+          predicate: z.string(),
+          // Whether the property holds one value at a time: false for the owners of an item whose source lets it have several.
+          single: z.boolean(),
+          // One stretch, or one for each of several owners; none where nothing is asserted now, as when each of several has left.
+          current: z.array(FACT_SCHEMA),
+          // The value the current one took the place of: null where there was none, and for a property that holds several at once.
+          replaced: FACT_SCHEMA.nullable(),
+          // Newest first: what holds, what held, and what is only proposed or disputed.
+          history: z.array(FACT_SCHEMA)
+        })
+      )
+    }),
+    window: false,
+    dev: false
+  },
   // Asks a question, and answers at once with the id its answer carries: the answer itself arrives as the answer events.
   // A call names a question, a meeting or both, or an answer to ask again. An id no meeting or no answer has is answered `not_found`.
   "answer.ask": {
@@ -310,7 +503,8 @@ export const METHODS = {
     window: true,
     dev: false
   },
-  // What the model calls made at `since` or later used, by day and by role, the earliest day first; every call when omitted.
+  // What the model calls made at `since` or later used, by day and by role, and what the speech-to-text streams opened
+  // at `since` or later came to, by day and by provider; the earliest day first, and every call and stream when omitted.
   "usage.summary": {
     params: z.strictObject({ since: TIME_SCHEMA.optional() }),
     result: z.strictObject({
@@ -325,6 +519,20 @@ export const METHODS = {
           cachedTokens: COUNT_SCHEMA,
           outputTokens: COUNT_SCHEMA,
           // In US dollars, of the calls whose price is known; null when none of them has one.
+          costUsd: z.number().nonnegative().nullable()
+        })
+      ),
+      // What the speech-to-text streams opened at `since` or later came to, by day and by provider, the earliest day first.
+      speech: z.array(
+        z.strictObject({
+          // The day in UTC on which the streams were opened.
+          day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          provider: z.string(),
+          streams: COUNT_SCHEMA,
+          // How long the streams were open, and how much audio they were sent, in milliseconds: a provider bills one or the other.
+          openMs: COUNT_SCHEMA,
+          audioMs: COUNT_SCHEMA,
+          // In US dollars, of the streams whose price is known; null when none of them has one.
           costUsd: z.number().nonnegative().nullable()
         })
       )
@@ -420,11 +628,70 @@ export const METHODS = {
       // What the account holds once the load is done.
       events: COUNT_SCHEMA,
       chunks: COUNT_SCHEMA,
-      // Items that are not events in what has been read of the streams, by this load or an earlier one: they were left out.
+      // Items that are not events, and events the log refused, in what has been read of the streams, by this load or an
+      // earlier one: they were left out.
       rejected: COUNT_SCHEMA,
       // Events left for a later load: each stream is read up to its first event dated after now.
       heldBack: COUNT_SCHEMA
     }),
+    window: false,
+    dev: true
+  },
+  // Embeds a question with the embedding model in use as a search by meaning does, but in one try and free of the search's
+  // time limits, and answers how long the provider took by the core's clock: for timing a model on a key.
+  "dev.embedQuestion": {
+    params: z.strictObject({ text: z.string().min(1).max(1_000) }),
+    // The length of the vector the provider gave, and the time unrounded.
+    result: z.strictObject({ model: z.string(), dimensions: COUNT_SCHEMA, ms: z.number().nonnegative() }),
+    window: false,
+    dev: true
+  },
+  // Puts one line to the checker as an answer's line would be put to it, over the excerpts named. For measuring the checker
+  // on lines written by hand: nothing of it is stored but the record of what was read.
+  "dev.checkLine": {
+    params: z.strictObject({
+      question: z.string().min(1).max(2_000),
+      line: z.strictObject({
+        // An answer's line is on one line. A break in one written by hand would open a line of its own in what the checker reads.
+        text: z
+          .string()
+          .min(1)
+          .max(2_000)
+          .regex(/^[^\n\r\f\v\u2028\u2029]*$/),
+        // The numbers of the excerpts the line cites, as the pack below numbers them from 1.
+        cites: z.array(z.int().min(1).max(8)).min(1).max(8)
+      }),
+      // The pack, in its order: each entry names the one chunk that holds an object, by its title too where several do.
+      pack: z
+        .array(z.strictObject({ source: z.string().min(1), objectId: z.string().min(1), title: z.string().min(1).optional() }))
+        .min(1)
+        .max(8)
+    }),
+    // Either way `chunks` holds the ids of the chunks that were packed, in the pack's order: what each excerpt of the call was.
+    result: z.discriminatedUnion("outcome", [
+      // The line fails a check made in code, so it would never be shown, and no model was asked.
+      z.strictObject({
+        outcome: z.literal("dropped"),
+        check: z.enum(["citation", "number", "name", "link"]),
+        chunks: z.array(z.string().min(1)).min(1).max(8)
+      }),
+      // What the check came to, with a line the check contradicts or finds replaced told as withdrawn.
+      z.strictObject({
+        outcome: z.literal("settled"),
+        state: z.enum(["confirmed", "not_confirmed", "withdrawn"]),
+        reason: z.enum([
+          "supported",
+          "not_stated",
+          "contradicted",
+          "superseded",
+          "unordered",
+          "bad_pointer",
+          "pointer_mismatch",
+          "unavailable"
+        ]),
+        chunks: z.array(z.string().min(1)).min(1).max(8)
+      })
+    ]),
     window: false,
     dev: true
   }

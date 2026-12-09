@@ -1,6 +1,16 @@
 import { describe, expect, test } from "vitest"
-import type { PayloadOf, Visibility } from "../../src/connectors/contract"
-import { buildUnit, isMessageUnitKey, parentLabel, parseUnitKey, unitKeyOf, type Member, type UnitObject } from "../../src/ingest/units"
+import { EVENT_KINDS, type PayloadOf, type Visibility } from "../../src/connectors/contract"
+import {
+  buildUnit,
+  hasUnit,
+  isMessageUnitKey,
+  parentLabel,
+  parseUnitKey,
+  unitKeyOf,
+  type Member,
+  type ParentName,
+  type UnitObject
+} from "../../src/ingest/units"
 import { KurokoError } from "../../src/platform/errors"
 import { at, SECOND } from "./support"
 
@@ -145,6 +155,42 @@ describe("unitKeyOf", () => {
     )
     expect(() => unitKeyOf(placed({ kind: "calendar_event", objectId: "e1" }))).toThrow(KurokoError)
   })
+
+  test("refuses a person, which belongs to no unit: a caller that can meet any kind asks hasUnit first", () => {
+    const person = placed({ kind: "person", objectId: "linear:user:u-maya", createdAt: at(0) })
+
+    expect(() => unitKeyOf(person)).toThrow(KurokoError)
+    expect(() => unitKeyOf(person)).toThrow("an object of kind person belongs to no unit")
+  })
+})
+
+describe("hasUnit", () => {
+  test("is true for the six kinds that are cut into chunks, each of which unitKeyOf has a key for, and false for a person", () => {
+    const keyOf = (kind: string) => unitKeyOf(placed({ kind, objectId: "o1", containerId: "C-launch", createdAt: at(0), seq: 3 }))
+
+    expect(EVENT_KINDS.map((kind) => [kind, hasUnit(kind)])).toEqual([
+      ["message", true],
+      ["issue", true],
+      ["pull_request", true],
+      ["comment", true],
+      ["document", true],
+      ["transcript_segment", true],
+      ["person", false]
+    ])
+    expect(EVENT_KINDS.filter(hasUnit).map(keyOf)).toEqual([
+      `window:C-launch:${at(0)}`,
+      "object:o1",
+      "object:o1",
+      "object:o1",
+      "doc:o1",
+      "meeting:C-launch:0"
+    ])
+  })
+
+  // Only a person is known to have no unit. An object of an unknown kind is not passed over in silence: unitKeyOf refuses it.
+  test("is true for a kind it does not know, so that an object of that kind still reaches unitKeyOf", () => {
+    expect(hasUnit("calendar_event")).toBe(true)
+  })
 })
 
 describe("isMessageUnitKey", () => {
@@ -225,7 +271,8 @@ describe("buildUnit for messages", () => {
         { objectId: "m1", eventSeq: 2, text: "Maya Okafor (2026-10-10 09:00): When does the rollout start?" },
         { objectId: "m2", eventSeq: 5, text: "Someone (2026-10-10 09:04): On Monday." },
         { objectId: "m3", eventSeq: 7, text: "Theo Brandt (2026-10-10 09:09): Tuesday works better." }
-      ]
+      ],
+      titleObjectId: "m1"
     })
   })
 
@@ -342,7 +389,8 @@ describe("buildUnit for issues, pull requests and comments", () => {
             "2026-10-12: due date none → 2026-10-31"
           ].join("\n")
         }
-      ]
+      ],
+      titleObjectId: null
     })
   })
 
@@ -354,6 +402,36 @@ describe("buildUnit for issues, pull requests and comments", () => {
       title: "rocket#7 Add the retry",
       parts: [{ text: "Add the retry" }]
     })
+  })
+
+  test("an issue that carries the source's ids and categories reads as one that does not: none of them reaches its text", () => {
+    const status = { field: "status", from: "Todo", to: "In Progress", at: "2026-10-11T08:00:00.000Z", actorRef: null }
+    const owner = { field: "assignee", from: "Maya Okafor", to: "Theo Brandt", at: "2026-10-10T16:30:00.000Z", actorRef: null }
+    const fields = { status: "In Progress", assignee: "Theo Brandt" }
+    const plain = tracked("issue", "issue-1", { fields, changes: [status, owner] })
+    const withIds = tracked("issue", "issue-1", {
+      fields,
+      refs: { assignee: ["linear:user:u-theo"], status: "state-started" },
+      statusCategory: "started",
+      changes: [
+        { ...status, fromRef: "state-todo", toRef: "state-started", fromCategory: "todo", toCategory: "started" },
+        { ...owner, fromRef: "linear:user:u-maya", toRef: "linear:user:u-theo" }
+      ]
+    })
+
+    const unit = buildUnit({ key: "object:issue-1", source: "linear", members: [withIds] })
+
+    expect(unit).toEqual(buildUnit({ key: "object:issue-1", source: "linear", members: [plain] }))
+    expect(unit?.parts.map((part) => part.text)).toEqual([
+      [
+        "Rotate the signing keys",
+        "The keys expire at the end of the quarter.",
+        "Status: In Progress · Assignee: Theo Brandt",
+        "History:",
+        "2026-10-10: assignee Maya Okafor → Theo Brandt",
+        "2026-10-11: status Todo → In Progress"
+      ].join("\n")
+    ])
   })
 
   test("a comment is a unit of its own, titled by the key and title of what it was made on", () => {
@@ -404,8 +482,32 @@ describe("buildUnit for documents and meetings", () => {
       url: "https://docs.example.test/doc-1",
       visibility: "private",
       ts: at(0),
-      parts: [{ objectId: "doc-1", eventSeq: 3, text: "# Goals\n\nWe launch in two steps." }]
+      parts: [{ objectId: "doc-1", eventSeq: 3, text: "# Goals\n\nWe launch in two steps." }],
+      titleObjectId: null
     })
+  })
+
+  test("a document that has fields shows them on one line after its text, and nothing of what it carries beside them", () => {
+    const project = written("project:p1", {
+      text: "We launch in two steps.",
+      fields: { status: "In Progress", lead: "Maya Okafor", targetDate: "2026-11-14" },
+      refs: { status: "state-started" },
+      statusCategory: "started"
+    })
+
+    expect(buildUnit({ key: "doc:project:p1", source: "linear", members: [project] })?.parts.map((part) => part.text)).toEqual([
+      "We launch in two steps.\nStatus: In Progress · Lead: Maya Okafor · Target date: 2026-11-14"
+    ])
+  })
+
+  test("a document with no fields reads as its text alone, to the letter, and one with fields and no text as their line alone", () => {
+    const textOf = (payload: Partial<PayloadOf<"document">>) =>
+      buildUnit({ key: "doc:doc-1", source: "gdrive", members: [written("doc-1", payload)] })?.parts.map((part) => part.text)
+
+    expect(textOf({ text: "\n# Goals\n\nWe launch in two steps.\n" })).toEqual(["\n# Goals\n\nWe launch in two steps.\n"])
+    expect(textOf({ text: "\n# Goals\n\nWe launch in two steps.\n", fields: {} })).toEqual(["\n# Goals\n\nWe launch in two steps.\n"])
+    expect(textOf({ text: "" })).toEqual([""])
+    expect(textOf({ text: "", fields: { status: "Planned", lead: null } })).toEqual(["Status: Planned · Lead: none"])
   })
 
   test("a meeting window holds its lines by number, each with its speaker and how far into the meeting it began", () => {
@@ -435,6 +537,59 @@ describe("buildUnit for documents and meetings", () => {
     const unit = buildUnit({ key: "meeting:meeting-1:0", source: "meeting", members: [spoken(0, { meetingTitle: null })] })
 
     expect(unit?.title).toBe("Meeting, 2026-10-10")
+  })
+})
+
+describe("buildUnit, and the object a unit's title holds words of", () => {
+  test("a thread names its first message, the one its key names, also when a reply sorts before it", () => {
+    const members = [said("m5", { text: "When does the rollout start?" }), said("m2", { parentId: "m5", text: "On Monday." })]
+
+    expect(buildUnit({ key: "thread:m5", source: "slack", members })).toMatchObject({
+      title: "#launch: When does the rollout start?",
+      titleObjectId: "m5",
+      parts: [{ objectId: "m2" }, { objectId: "m5" }]
+    })
+  })
+
+  test("a thread whose first message is not among its members names its oldest reply, which stands in for it", () => {
+    const members = [
+      said("m3", { parentId: "m1", createdAt: at(9), text: "Later." }),
+      said("m2", { parentId: "m1", createdAt: at(4), text: "Sooner." })
+    ]
+
+    expect(buildUnit({ key: "thread:m1", source: "slack", members })).toMatchObject({ title: "#launch: Sooner.", titleObjectId: "m2" })
+  })
+
+  test("a comment names what it was made on while its title does, and nothing under the bare title", () => {
+    const members = [remarked("c1", { parentId: "issue-1" })]
+    const titled = (parent?: ParentName) => {
+      const unit = buildUnit({ key: "object:c1", source: "linear", members, parent })
+      return [unit?.title, unit?.titleObjectId]
+    }
+
+    expect(titled({ key: "ENG-142", title: "Rotate the signing keys" })).toEqual(["Comment on ENG-142 Rotate the signing keys", "issue-1"])
+    expect(titled({ key: null, title: "Launch plan" })).toEqual(["Comment on Launch plan", "issue-1"])
+    // What it was made on is not live, or is of a kind that has no title.
+    expect(titled()).toEqual(["Comment", null])
+    expect(titled({ key: "ENG-142", title: null })).toEqual(["Comment", null])
+  })
+
+  test("an issue, a pull request, a document, a stretch of a channel and a stretch of a meeting name none", () => {
+    const units = [
+      buildUnit({ key: "object:issue-1", source: "linear", members: [tracked("issue", "issue-1")] }),
+      buildUnit({ key: "object:pr-7", source: "github", members: [tracked("pull_request", "pr-7")] }),
+      buildUnit({ key: "doc:doc-1", source: "gdrive", members: [written("doc-1")] }),
+      buildUnit({ key: `window:C-launch:${at(0)}`, source: "slack", members: [said("m1"), said("m2", { createdAt: at(3) })] }),
+      buildUnit({ key: "meeting:meeting-1:0", source: "meeting", members: [spoken(0), spoken(1)] })
+    ]
+
+    expect(units.map((unit) => [unit?.kind, unit?.titleObjectId])).toEqual([
+      ["issue", null],
+      ["pull_request", null],
+      ["document", null],
+      ["window", null],
+      ["meeting", null]
+    ])
   })
 })
 

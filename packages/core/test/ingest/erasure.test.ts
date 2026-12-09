@@ -4,7 +4,7 @@ import { describe, expect, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { derivationHandlers } from "../../src/ingest/derive"
 import { disconnectAccount, disconnectHandlers } from "../../src/ingest/disconnect"
-import { drain, type JobHandlers } from "../../src/ingest/jobs"
+import { drain, runDue, type JobHandlers } from "../../src/ingest/jobs"
 import { TRUNCATE_LOG_JOB, TRUNCATE_QUIET_MS, truncationHandlers } from "../../src/ingest/truncate"
 import { backupDatabase, openDatabase, readAnswer } from "../../src/store"
 import { ended, engineOver, said } from "../answer/support"
@@ -13,14 +13,18 @@ import {
   ACCOUNT,
   append,
   at,
+  comment,
   connect,
   deriveQueued,
   document,
+  issue,
   message,
   openBench,
   OTHER_ACCOUNT,
+  queuedUnits,
   removal,
   search,
+  storedChunks,
   storedEvents,
   type Bench
 } from "./support"
@@ -33,7 +37,16 @@ const SECRET = [
 ].join("\n")
 // Stretches of the text and of its words as the full-text index keeps them, which cuts the endings off some.
 const TRACES = ["quartzzebr", "widgetquokk", "winklemongoos", "vault passphrase is", "spare badge code is"]
+// The key people name the item by: a deletion takes it with the title and the text.
+const ITEM_KEY = "QUOKKAVAULT-7"
 const DOOMED = message("m-secret", { text: SECRET, createdAt: at(30) })
+// The secret as an item of a tracker, and a comment on it: the comment's chunk is titled after the item, whose title opens the secret.
+const ITEM = issue("i-secret", { key: ITEM_KEY, title: "The vault passphrase is xylophonequartzzebra", text: SECRET })
+const NOTE = comment("c-note", { parentId: "i-secret" })
+// Three long replies to the secret: their thread is cut into three chunks, each titled with the words the secret opens with.
+const REPLIES = [1, 2, 3].map((n) =>
+  message(`m-reply-${n}`, { text: Array.from({ length: 150 }, () => `reply${n}`).join(" "), createdAt: at(30 + n), parentId: "m-secret" })
+)
 
 /** Twelve other messages, three to a quarter of an hour, so that the store holds more than what is deleted. */
 function others(): SourceEvent[] {
@@ -42,9 +55,9 @@ function others(): SourceEvent[] {
   )
 }
 
-/** Which traces of the deleted text some bytes hold. */
+/** Which traces of the deleted text some bytes hold, and of the deleted item's key. */
 function tracesIn(bytes: Uint8Array): string[] {
-  return TRACES.filter((trace) => Buffer.from(bytes).includes(trace))
+  return [...TRACES, ITEM_KEY].filter((trace) => Buffer.from(bytes).includes(trace))
 }
 
 /** Which traces the database file holds once everything written has reached it. */
@@ -78,7 +91,6 @@ describe("what a deletion leaves on disk", () => {
     const before = { found: search(bench.db, "xylophonequartzzebra").length, onDisk: tracesOnDisk(bench), inIndex: tracesInIndex(bench) }
 
     append(bench, [removal("tombstone", DOOMED, at(31))])
-    await deriveQueued(bench)
 
     expect(before).toMatchObject({ found: 1, onDisk: TRACES })
     expect(before.inIndex).toEqual(expect.arrayContaining(TRACES.slice(0, 3)))
@@ -95,7 +107,6 @@ describe("what a deletion leaves on disk", () => {
     const later = { ...first, db: closing(openDatabase({ file: first.db.file, vecExtensionPath: null, logger: first.logger })) }
 
     append(later, [removal("tombstone", DOOMED, at(31))])
-    await deriveQueued(later)
 
     expect(tracesInIndex(later)).toEqual([])
     expect(tracesOnDisk(later)).toEqual([])
@@ -108,7 +119,6 @@ describe("what a deletion leaves on disk", () => {
     // The text reaches the file itself, so that the deletion has the file to overwrite and not only the write-ahead log.
     const before = tracesOnDisk(bench)
     append(bench, [removal("tombstone", DOOMED, at(31))])
-    await deriveQueued(bench)
 
     bench.db.close()
 
@@ -123,7 +133,6 @@ describe("what a deletion leaves on disk", () => {
     await deriveQueued(bench)
     const reached = tracesOnDisk(bench)
     append(bench, [removal("tombstone", DOOMED, at(31))])
-    await deriveQueued(bench)
 
     // The deletion has overwritten the text in the write-ahead log only: the file is as it was until the log is copied into it.
     const untilThen = tracesIn(fs.readFileSync(bench.db.file))
@@ -140,7 +149,6 @@ describe("what a deletion leaves on disk", () => {
     append(bench, [...others(), DOOMED])
     await deriveQueued(bench)
     append(bench, [removal("tombstone", DOOMED, at(31))])
-    await deriveQueued(bench)
     const afterTheDeletion = inLog()
 
     // A checkpoint copies the log into the database file, and leaves the log's own bytes as they are.
@@ -171,7 +179,6 @@ describe("what a deletion leaves on disk", () => {
     append(bench, [...others(), DOOMED])
     await deriveQueued(bench)
     append(bench, [removal("tombstone", DOOMED, at(31))])
-    await deriveQueued(bench)
 
     const copy = backupDatabase(bench.db, {
       dir: path.join(path.dirname(bench.db.file), "copies"),
@@ -214,26 +221,47 @@ describe("what a deletion leaves on disk", () => {
 
 // The background work runs here as a core's does: the jobs that are due at the moment the clock shows, the oldest first.
 describe("what an erasure leaves in the files of the database once its log is emptied", () => {
-  test("a deleted message is in no file of the database's folder two seconds after the deletion, and in its log until then", async () => {
-    const bench = openBench()
-    append(bench, [...others(), DOOMED])
-    await deriveQueued(bench)
+  // The emptying is run alone, as a core takes it before a backlog of cuts. A deletion takes every chunk that names its object
+  // as it is stored, so the cuts that are still owed have nothing left to erase.
+  test.each([
+    ["a deleted message", [DOOMED], DOOMED, 1, [`window:C-launch:${at(30)}`]],
+    ["a deleted item", [ITEM], ITEM, 1, ["object:i-secret"]],
+    ["a deleted item, whose key and title a comment's chunk is titled after,", [ITEM, NOTE], ITEM, 2, ["object:c-note", "object:i-secret"]],
+    ["a deleted message, whose words open the title of every chunk of its thread,", [DOOMED, ...REPLIES], DOOMED, 3, ["thread:m-secret"]]
+  ])(
+    "%s is in no file of the database's folder two seconds after the deletion, and in its log until then, with no unit cut again since",
+    async (_what, stored, deleted, chunks, units) => {
+      const bench = openBench()
+      append(bench, [...others(), ...stored])
+      await deriveQueued(bench)
+      const holding = storedChunks(bench.db).filter((chunk) => tracesIn(Buffer.from(`${chunk.title}\n${chunk.text}`)).length > 0)
 
-    append(bench, [removal("tombstone", DOOMED, at(31))])
-    const cut = await drain(bench, background(bench))
-    bench.clock.advance(1_999)
-    const early = { ran: await drain(bench, background(bench)), files: Object.keys(tracesInFolder(bench)) }
-    bench.clock.advance(1)
-    const emptied = await drain(bench, background(bench))
+      append(bench, [removal("tombstone", deleted, at(31))])
+      bench.clock.advance(1_999)
+      const early = { ran: await drain(bench, truncationHandlers(bench)), files: Object.keys(tracesInFolder(bench)) }
+      bench.clock.advance(1)
+      const emptied = await drain(bench, truncationHandlers(bench))
+      // An item's removal also asks for its own record to be read again, by a job this bench does not run.
+      const jobs = (): unknown[] => bench.db.all("SELECT kind FROM job WHERE kind <> 'facts'")
+      const then = { files: tracesInFolder(bench), jobs: jobs(), uncut: queuedUnits(bench.db) }
+      const cut = await drain(bench, background(bench))
 
-    expect(cut).toEqual({ done: 1, failed: 0 })
-    expect(early.ran).toEqual({ done: 0, failed: 0 })
-    expect(early.files).toContain("kuroko.db-wal")
-    expect(emptied).toEqual({ done: 1, failed: 0 })
-    expect(fs.readdirSync(path.dirname(bench.db.file)).sort()).toEqual(["kuroko.db", "kuroko.db-shm", "kuroko.db-wal"])
-    expect(tracesInFolder(bench)).toEqual({})
-    expect(search(bench.db, "heron")).toHaveLength(4)
-  })
+      expect(holding).toHaveLength(chunks)
+      expect(early.ran).toEqual({ done: 0, failed: 0 })
+      expect(early.files).toContain("kuroko.db-wal")
+      expect(emptied).toEqual({ done: 1, failed: 0 })
+      // The one emptying is all it takes: every cut the deletion asked for is still in the queue, and nothing else is.
+      expect(then.files).toEqual({})
+      expect(then.jobs).toEqual(units.map(() => ({ kind: "derive" })))
+      expect(then.uncut.map((job) => job.unitKey)).toEqual(units)
+      expect(fs.readdirSync(path.dirname(bench.db.file)).sort()).toEqual(["kuroko.db", "kuroko.db-shm", "kuroko.db-wal"])
+      // The cuts that follow find nothing to take away, leave nothing in a file anew, and have the log emptied no second time.
+      expect(cut).toEqual({ done: units.length, failed: 0 })
+      expect(tracesInFolder(bench)).toEqual({})
+      expect(jobs()).toEqual([])
+      expect(search(bench.db, "heron")).toHaveLength(4)
+    }
+  )
 
   test("a removed account is in no file of the database's folder two seconds after its last step", async () => {
     const bench = openBench()
@@ -255,7 +283,7 @@ describe("what an erasure leaves in the files of the database once its log is em
     expect(tracesInFolder(bench)).toEqual({})
   })
 
-  test("a message deleted while an earlier emptying was due and had not run is in no file once the log is emptied after its unit is cut", async () => {
+  test("a message deleted while an earlier emptying was due and had not run is in no file once that emptying runs, its unit still to be cut again", async () => {
     const bench = openBench()
     append(bench, [...others(), DOOMED])
     await deriveQueued(bench)
@@ -264,18 +292,18 @@ describe("what an erasure leaves in the files of the database once its log is em
     // Three seconds on, the emptying is a second overdue: the background work was busy. Then the message is deleted.
     bench.clock.advance(3_000)
     append(bench, [removal("tombstone", DOOMED, at(121))])
+    const stored = Object.keys(tracesInFolder(bench))
 
-    // The older job runs first: the log is emptied before the message's unit is cut again, which leaves its text in a file anew.
-    const ran = await drain(bench, background(bench))
-    const afterItsUnitWasCut = Object.keys(tracesInFolder(bench))
-    const asked = bench.db.all("SELECT kind FROM job")
-    bench.clock.advance(TRUNCATE_QUIET_MS)
-    const emptied = await drain(bench, background(bench))
+    // The older job is taken first: the log is emptied before the message's unit is cut again. Its chunk went with the deletion.
+    const first = await runDue(bench, background(bench), { limit: 1 })
+    const emptied = { files: tracesInFolder(bench), uncut: queuedUnits(bench.db).map((job) => job.unitKey) }
+    const rest = await drain(bench, background(bench))
 
-    expect(ran).toEqual({ done: 2, failed: 0 })
-    expect(afterItsUnitWasCut).not.toEqual([])
-    expect(asked).toEqual([{ kind: TRUNCATE_LOG_JOB }])
-    expect(emptied).toEqual({ done: 1, failed: 0 })
+    expect(stored).toContain("kuroko.db-wal")
+    expect(first).toEqual({ done: 1, failed: 0 })
+    expect(emptied).toEqual({ files: {}, uncut: [`window:C-launch:${at(30)}`] })
+    // The cut that follows finds nothing to take away, and leaves nothing in a file anew.
+    expect(rest).toEqual({ done: 1, failed: 0 })
     expect(tracesInFolder(bench)).toEqual({})
   })
 })
@@ -306,7 +334,6 @@ describe("what a deletion leaves of the hash of a content", () => {
     const reached = hashesOnDisk(bench, before)
 
     append(bench, [removal("tombstone", DOOMED, at(32))])
-    await deriveQueued(bench)
 
     expect(before).toEqual([HASH, HASH])
     expect(reached).toEqual(before)
@@ -402,11 +429,8 @@ describe("what an answer copied from a text that is deleted", () => {
     const before = { text: readAnswer(bench.db, id)?.text, onDisk: tracesOnDisk(bench) }
 
     append(bench, [removal("tombstone", DOOMED, at(31))])
-    const beforeItsChunkWent = readAnswer(bench.db, id)?.text
-    await deriveQueued(bench)
 
     expect(before).toEqual({ text: ANSWER, onDisk: TRACES })
-    expect(beforeItsChunkWent).toBeNull()
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", question: "Who holds the token?", text: null })
     expect(readAnswer(bench.db, id)?.citations).toHaveLength(1)
     expect(tracesOnDisk(bench)).toEqual([])
@@ -421,8 +445,8 @@ describe("what an answer copied from a text that is deleted", () => {
     const deleted = append(bench, [message("m-after", { text: "The heron census is kept." }), removal("tombstone", DOOMED, at(31))])
     const deletedAgain = append(bench, [removal("tombstone", DOOMED, at(32))])
 
-    expect(deleted).toEqual({ inserted: 2, duplicates: 0, failures: 0, erasedAnswers: [id] })
-    expect(deletedAgain).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [] })
+    expect(deleted).toEqual({ inserted: 2, duplicates: 0, failures: 0, erasedAnswers: [id], changedSubjects: [] })
+    expect(deletedAgain).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [] })
   })
 
   test("is named by the step of the account's removal that took it, once that step is stored, and by no other step", async () => {
@@ -452,12 +476,13 @@ describe("what an answer copied from a text that is deleted", () => {
     const id = await answeredFromTheSecret(bench)
 
     append(bench, [removal("tombstone", DOOMED, at(31))])
-    await drain(bench, background(bench))
     bench.clock.advance(TRUNCATE_QUIET_MS)
-    const emptied = await drain(bench, background(bench))
+    const emptied = await drain(bench, truncationHandlers(bench))
 
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
     expect(emptied).toEqual({ done: 1, failed: 0 })
+    // The unit the message was in is still to be cut again: nothing of what the answer said waits for that.
+    expect(queuedUnits(bench.db).map((job) => job.unitKey)).toEqual([`window:C-launch:${at(30)}`])
     expect(tracesInFolder(bench)).toEqual({})
   })
 
@@ -470,11 +495,15 @@ describe("what an answer copied from a text that is deleted", () => {
 
     // The source deleted the message and wrote it again, and tells of the deletion last.
     append(bench, [removal("tombstone", DOOMED, at(29))])
+    const stored = { jobs: bench.db.all("SELECT kind FROM job ORDER BY kind"), found: search(bench.db, "xylophonequartzzebra") }
+    await deriveQueued(bench)
 
     expect(before).toBe(ANSWER)
     expect(storedEvents(bench.db).filter((event) => event.payload !== null)).toHaveLength(13)
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
-    expect(bench.db.all("SELECT kind FROM job")).toEqual([{ kind: TRUNCATE_LOG_JOB }])
+    // The chunk that names the message goes too, and its unit is cut again at once, from the version that was written again.
+    expect(stored).toEqual({ jobs: [{ kind: "derive" }, { kind: TRUNCATE_LOG_JOB }], found: [] })
+    expect(search(bench.db, "xylophonequartzzebra")).toHaveLength(1)
   })
 
   test("goes with a reply in a thread too, though the answer's citation names the thread by the message it begins with", async () => {
@@ -486,7 +515,6 @@ describe("what an answer copied from a text that is deleted", () => {
     const before = readAnswer(bench.db, id)
 
     append(bench, [removal("tombstone", reply, at(32))])
-    await deriveQueued(bench)
 
     expect(before).toMatchObject({ text: ANSWER, citations: [{ n: 1, objectId: "m-root" }] })
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
@@ -520,7 +548,6 @@ describe("what an answer copied from a text that is deleted", () => {
     const before = readAnswer(bench.db, id)
 
     append(bench, [removal("tombstone", DOOMED, at(31))])
-    await deriveQueued(bench)
 
     expect(before).toMatchObject({ state: "cited", text: BORROWED, citations: [{ n: 2, objectId: "m-other-0" }] })
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })

@@ -6,6 +6,7 @@ import {
   ANSWER_CITATION_SCHEMA,
   ANSWER_ERROR_SCHEMA,
   ANSWER_ID_SCHEMA,
+  ANSWER_LINE_REASON_SCHEMA,
   ANSWER_LINE_SCHEMA,
   ANSWER_OUTCOME_SCHEMA,
   ANSWER_TIMINGS_SCHEMA,
@@ -69,12 +70,19 @@ export const EVENTS = {
     params: z.strictObject({ meetingId: z.string() }),
     window: true
   },
-  // What an answer is doing before its first line: searching, then waiting for the model.
+  "sources.changed": {
+    // The accounts whose listing is now another than it was, one that was connected or removed among them. A client that
+    // wants to know what changed asks for the list.
+    params: z.strictObject({ accountIds: z.array(z.string()).min(1) }),
+    window: true
+  },
+  // What an answer is doing: searching, then waiting for the model and, once the reply has ended, for the checks of its
+  // lines that are still under way. `checking` is told and never stored: answer.get says `running` of such an answer.
   "answer.state": {
     params: z
       .strictObject({
         answerId: ANSWER_ID_SCHEMA,
-        state: z.enum(["retrieving", "generating"]),
+        state: z.enum(["retrieving", "generating", "checking"]),
         // The question the answer is for, as it was typed or as it was taken from a meeting: with the state retrieving,
         // which is the first thing told of an answer, and with no other.
         question: z.string().optional()
@@ -82,9 +90,21 @@ export const EVENTS = {
       .refine(({ state, question }) => (state === "retrieving") === (question !== undefined)),
     window: true
   },
-  // One line of an answer, sent the moment it has passed its checks. Nothing else of a model's reply is ever sent.
+  // One line of an answer, sent the moment it has passed its checks in code, or, where it was held for the check of what it
+  // claims, once that check has confirmed it. Nothing else of a model's reply is ever sent.
   "answer.line": {
     params: z.strictObject({ answerId: ANSWER_ID_SCHEMA, line: ANSWER_LINE_SCHEMA }),
+    window: true
+  },
+  // What the check of one line came to, by the line's number, sent once for every line that was sent as `checking`, before
+  // the answer's end. A line that was settled is told of again only as `withdrawn`, when it goes with another line.
+  "answer.check": {
+    params: z.strictObject({
+      answerId: ANSWER_ID_SCHEMA,
+      n: z.int().positive(),
+      state: z.enum(["confirmed", "not_confirmed", "withdrawn"]),
+      reason: ANSWER_LINE_REASON_SCHEMA
+    }),
     window: true
   },
   // Every excerpt the answer cites so far, sent before the first line that cites one not told of yet.
@@ -117,6 +137,12 @@ export const EVENTS = {
   "answers.changed": {
     params: z.strictObject({ answerIds: z.array(ANSWER_ID_SCHEMA).min(1) }),
     window: true
+  },
+  // The subjects of which a value, or the time it held, is no longer what a client read: it changed, or what it rested on was
+  // deleted. What an owner is called and how a beginning is known can change with no event. Ids alone, and to no window.
+  "facts.changed": {
+    params: z.strictObject({ subjectIds: z.array(z.string().min(1)).min(1) }),
+    window: false
   }
 } as const satisfies Record<string, EventDefinition>
 

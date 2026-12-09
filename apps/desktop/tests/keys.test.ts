@@ -20,7 +20,7 @@ describe("the keys the settings window lists", () => {
 
   it("say of each group what Kuroko needs its keys for", () => {
     expect(KEY_GROUPS.map(({ about }) => about)).toEqual([
-      "Kuroko needs one of these keys to answer. Search by meaning needs OpenAI's.",
+      "Kuroko needs one of these keys to answer, except a plain question about one issue, which it answers from the record. Search by meaning needs OpenAI's.",
       "Kuroko needs one of these keys to listen to a meeting."
     ])
   })

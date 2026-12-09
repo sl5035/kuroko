@@ -47,7 +47,7 @@ export interface RoleLimits {
 export const ROLE_LIMITS: Readonly<Record<TextRole, RoleLimits>> = {
   "answer.fast": { firstTokenMs: 8_000, totalMs: 30_000 },
   "answer.deep": { firstTokenMs: 20_000, totalMs: 120_000 },
-  classify: { firstTokenMs: 5_000, totalMs: 20_000 },
+  classify: { firstTokenMs: 2_500, totalMs: 2_500 },
   extract: { firstTokenMs: 5_000, totalMs: 20_000 }
 }
 /** A reply that has begun and then brings no text for this long is cut off as stalled. */
@@ -56,6 +56,8 @@ export const STALL_MS = 10_000
 export const EMBED_BATCH = 64
 /** How long one request to an embedding model may take: an adapter sets no limit of its own, and background work must not hang on one. */
 export const EMBED_LIMIT_MS = 20_000
+/** What a call to embed is refused with, as `not_configured`, while no embedding model is in use. */
+export const NO_EMBEDDING_MODEL = "nothing can be embedded: no provider that has an embedding model is set up with its key"
 /** The wait before a retry when the provider asked for none: doubled with each retry in a row a role has needed. */
 export const FIRST_RETRY_MS = 250
 /** No retry waits longer than this: a call whose provider asked for a longer wait is not tried again. */
@@ -110,8 +112,8 @@ const NOT_THE_MODELS: ReadonlySet<ProviderFailure> = new Set(["auth", "bad_reque
 const PLAIN_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/
 
 /**
- * Builds what the rest of the core calls to use a model. Every call is held to its limits and metered, a reply that stalls
- * is cut off, a call that failed before it brought anything is tried once more, and each role that replies has a breaker.
+ * Builds what the rest of the core calls to use a model. Every call is held to its limits and metered, a reply that stalls is cut off,
+ * a call that failed before it brought anything is tried once more unless it is to be sent once, and each role that replies has a breaker.
  */
 export function createModelRunner(deps: ModelRunnerDeps): ModelRunner {
   const { clock, logger, secrets, settings, catalog, providers } = deps
@@ -296,7 +298,7 @@ export function createModelRunner(deps: ModelRunnerDeps): ModelRunner {
         return
       } catch (err) {
         // Trying again is safe only while the reader has been handed nothing: a second reply would not go on from the first.
-        if (tries > 1 || yielded || !(err instanceof ProviderError) || !err.retryable) throw err
+        if (request.once === true || tries > 1 || yielded || !(err instanceof ProviderError) || !err.retryable) throw err
         const waitMs = retryWaitMs(role, err)
         if (waitMs === undefined) throw err
         failed = err
@@ -350,7 +352,7 @@ export function createModelRunner(deps: ModelRunnerDeps): ModelRunner {
   async function embedBatch(
     provider: ProviderName,
     batch: Omit<EmbedRequest, "signal">,
-    options: { signal?: AbortSignal; purposeRef?: string }
+    options: { signal?: AbortSignal; purposeRef?: string; once?: boolean }
   ): Promise<Float32Array[]> {
     for (let tries = 1; ; tries += 1) {
       // Asked for at every request, as a reply's client is at every try.
@@ -358,7 +360,7 @@ export function createModelRunner(deps: ModelRunnerDeps): ModelRunner {
       try {
         return await embedOnce(send, provider, batch, options)
       } catch (err) {
-        if (tries > 1 || !(err instanceof ProviderError) || !err.retryable) throw err
+        if (tries > 1 || options.once === true || !(err instanceof ProviderError) || !err.retryable) throw err
         const waitMs = retryWaitMs("embed", err)
         if (waitMs === undefined) throw err
         await pause(waitMs, options.signal, provider)
@@ -370,9 +372,7 @@ export function createModelRunner(deps: ModelRunnerDeps): ModelRunner {
     stream,
     async embed(texts, purpose, options = {}) {
       const model = resolveEmbedding(settings(), secrets, catalog)
-      if (model === null) {
-        throw new RpcError("not_configured", "nothing can be embedded: no provider that has an embedding model is set up with its key")
-      }
+      if (model === null) throw new RpcError("not_configured", NO_EMBEDDING_MODEL)
       // The model is the call's own from here on, so that every vector of a call is one model's.
       const vectors: Float32Array[] = []
       for (let from = 0; from < texts.length; from += EMBED_BATCH) {
@@ -393,7 +393,7 @@ function nameOf({ provider, model }: RoleModel): string {
 }
 
 /** The request a provider is sent for a role's call. The effort is the caller's when it names one, and the model's own otherwise. */
-function providerRequest({ signal, effort, ...request }: RoleRequest, target: RoleModel, stop: AbortSignal): LlmRequest {
+function providerRequest({ signal, effort, once: _once, ...request }: RoleRequest, target: RoleModel, stop: AbortSignal): LlmRequest {
   // A reply may be cancelled while nobody is reading it, so the provider's request ends by the caller's signal as by the runner's.
   const ended = signal === undefined ? stop : AbortSignal.any([signal, stop])
   return { ...request, model: target.model, effort: effort ?? target.effort, signal: ended }

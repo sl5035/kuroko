@@ -1,4 +1,4 @@
-import { NO_QUESTION_HEARD, RpcError } from "@kuroko/protocol"
+import { ANSWER_LINE_REASON_SCHEMA, NO_QUESTION_HEARD, RpcError } from "@kuroko/protocol"
 import type { Retrieval } from "../index/types"
 import { ProviderError, type LlmImage } from "../models/types"
 import { errorFields, type LogFields } from "../platform/logger"
@@ -9,10 +9,13 @@ import {
   type AnswerCitation,
   type AnswerOutcome,
   type AnswerTimings,
-  type AnswerTrigger
+  type AnswerTrigger,
+  type LineCheck,
+  type LineCheckState
 } from "../store/answers"
 import type { ObjectRef } from "../store/events"
 import { readMeeting } from "../store/meetings"
+import { CLAIM_UNAVAILABLE } from "./claimCheck"
 import { lineBefore, readConversation, searchQuery } from "./conversation"
 import type { EvidencePack } from "./evidence"
 import {
@@ -22,9 +25,14 @@ import {
   type FastPathHooks,
   type FastPathProgress,
   type FastPathRequest,
-  type FastPathSeams
+  type FastPathSeams,
+  type HandedLine,
+  type LineReason,
+  type LineState,
+  type SettledLine
 } from "./fastPath"
 import { lineOf, type LineKind, type ReplyLine } from "./parse"
+import { CHECK_PROMPT } from "./prompts/check"
 import { FAST_PROMPT } from "./prompts/fast"
 
 /** What a client can show for an answer that failed: the first three are the model provider's doing, the last is the core's own. */
@@ -42,8 +50,10 @@ export interface AskRequest {
   meetingId?: string
 }
 
-/** A line of an answer as it is shown. It passed every check. */
+/** A line of an answer as it is shown. It passed every check in code. */
 export interface AnswerLine {
+  /** Its place among the lines shown, from 1. */
+  n: number
   kind: LineKind
   /** What the line says, without its citation marks. */
   text: string
@@ -51,7 +61,11 @@ export interface AnswerLine {
   cites: number[]
   /** Whether it rests on the screen alone: code cannot read the image, so its names and numbers went unchecked. */
   screenOnly: boolean
-  /** Whether a check of what it claims found that its excerpts say it. The checks compare words, so no line is yet. */
+  /** Where the check of what it claims stands. */
+  state: LineState
+  /** Why; null while the check is under way. */
+  reason: LineReason | null
+  /** Whether the check found that its excerpts say it. */
   confirmed: boolean
 }
 
@@ -74,13 +88,14 @@ export interface AnswerEnd {
 }
 
 /**
- * What the engine tells of an answer: its stages, each line as it passes, and its end. Before a line that cites an
- * excerpt no line cited yet, it tells every excerpt cited so far, so a line's numbers can be shown for what they are at once.
+ * What the engine tells of an answer: its stages, each line as it passes, what a line's check came to, and its end. Before a
+ * line that cites an excerpt no line cited yet, it tells every excerpt cited so far, so that its numbers can be shown at once.
  */
 export type AnswerEvent =
   | { type: "state"; answerId: string; state: "retrieving"; question: string }
-  | { type: "state"; answerId: string; state: "generating" }
+  | { type: "state"; answerId: string; state: "generating" | "checking" }
   | { type: "line"; answerId: string; line: AnswerLine }
+  | ({ type: "check"; answerId: string; n: number } & SettledLine)
   | { type: "citations"; answerId: string; citations: CitedExcerpt[] }
   | AnswerEnd
 
@@ -117,11 +132,12 @@ interface Run {
   startedAt: number
   controller: AbortController
   progress: FastPathProgress
-  /** The lines handed on so far. */
-  lines: ReplyLine[]
+  /** The lines handed on so far, each as its check stands. */
+  lines: HandedLine[]
   /** How many excerpts the sink has been told of. */
   citationsTold: number
   firstLineMs: number | null
+  firstConfirmedMs: number | null
 }
 
 interface Ending {
@@ -147,21 +163,41 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
       retrievalMs: progress.retrievalMs,
       firstTextMs: progress.firstTextMs,
       firstLineMs: run.firstLineMs,
+      // A confirmed line that went with its headline was taken back: the time is told only where a line ended confirmed.
+      firstConfirmedMs: lines.some((line) => line.state === "confirmed") ? run.firstConfirmedMs : null,
       totalMs: Math.round(clock.monotonic() - run.startedAt)
     }
-    const text = lines.length === 0 ? null : lines.map(written).join("\n")
+    // A withdrawn line keeps its number and its state, and nothing of what it said or cited.
+    const standing = lines.filter((line) => line.state !== "withdrawn")
+    const text = standing.length === 0 ? null : standing.map(written).join("\n")
+    const checks = lines.length === 0 ? null : lines.map(kept)
+    // The checks that are still under way are of no use to an answer that has ended.
+    run.controller.abort()
     try {
       const { pack } = progress
       finishAnswer(db, answerId, {
         state,
         reason,
         text,
+        lines: checks,
+        // A line that code composed was put to no checker: an answer of nothing else was checked under no instructions.
+        checkVersion: lines.some((line) => line.reason !== "record") ? CHECK_PROMPT.version : null,
         timings,
-        citations: citedExcerpts(lines, pack),
+        citations: citedExcerpts(standing, pack),
         objects: sentObjects(pack)
       })
-      logger.info(SCOPE, "timing", { answerId, trigger: run.trigger, outcome: state, reason, ...timings, ...counts(run) })
+      logger.info(SCOPE, "timing", {
+        answerId,
+        trigger: run.trigger,
+        outcome: state,
+        reason,
+        factsMs: progress.factsMs,
+        ...timings,
+        ...counts(run, checks ?? [])
+      })
     } finally {
+      // No line is left as checking: one whose check the end cut short is told as it is kept, as one nothing checked.
+      for (const line of lines) if (line.state === "checking") sink({ type: "check", answerId, n: line.n, ...CLAIM_UNAVAILABLE })
       // Whoever follows the answer hears of its end even when the end could not be stored.
       sink({ type: "end", answerId, outcome: state, reason, timings, legs: progress.legs })
     }
@@ -187,8 +223,17 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
           if (!runs.has(answerId)) return
         }
         run.lines.push(line)
-        run.firstLineMs ??= Math.round(clock.monotonic() - run.startedAt)
+        const sinceAsked = Math.round(clock.monotonic() - run.startedAt)
+        run.firstLineMs ??= sinceAsked
+        // A line can be handed on confirmed behind lines that were not: the time is this line's own, not the first line's.
+        if (line.state === "confirmed") run.firstConfirmedMs ??= sinceAsked
         sink({ type: "line", answerId, line: shown(line) })
+      },
+      settled(n, { state, reason }) {
+        if (!runs.has(answerId)) return
+        run.lines = run.lines.map((line) => (line.n === n ? { ...line, state, reason } : line))
+        if (state === "confirmed") run.firstConfirmedMs ??= Math.round(clock.monotonic() - run.startedAt)
+        sink({ type: "check", answerId, n, state, reason })
       }
     }
     let ending: Ending
@@ -233,7 +278,8 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         progress: newProgress(),
         lines: [],
         citationsTold: 0,
-        firstLineMs: null
+        firstLineMs: null,
+        firstConfirmedMs: null
       }
       runs.set(answerId, run)
       // The isolation boundary: whatever the end of an answer throws is logged by name, and the core goes on serving.
@@ -272,7 +318,7 @@ function understood({ db, saidTo }: AnswerEngineOptions, { question, meetingId, 
 }
 
 /** The code for what kept an answer from being worked out. Only a failure of the provider is told as one. */
-function failureCodeOf(err: unknown): FailureCode {
+export function failureCodeOf(err: unknown): FailureCode {
   // What the model runner throws when no key is set for the provider that serves the role.
   if (err instanceof RpcError && err.code === "not_configured") return "not_configured"
   if (!(err instanceof ProviderError)) return "internal"
@@ -293,23 +339,47 @@ function citedExcerpts(lines: readonly ReplyLine[], pack: EvidencePack | null): 
 }
 
 /**
- * Every object the excerpts the model was sent were cut from, cited or not. A line's names and numbers are held to the
- * excerpts it cites, and its other words to none: the model can have copied them from any excerpt it read.
+ * Every object the excerpts the model was sent hold words of, cited or not: those each was cut from, and the one its title was taken
+ * from; or the item a line code composed is cited as. A line's names and numbers are held to the excerpts it cites, and its other
+ * words to none: the model can copy from any it read.
  */
 function sentObjects(pack: EvidencePack | null): ObjectRef[] {
   const chunks = pack?.excerpts.map((excerpt) => excerpt.chunk) ?? []
-  return chunks.flatMap(({ accountId, source, spans }) => spans.map(({ objectId }) => ({ accountId, source, objectId })))
+  return chunks.flatMap(({ accountId, source, spans, titleObjectId }) => {
+    const objectIds = spans.map((span) => span.objectId).concat(titleObjectId ?? [])
+    return objectIds.map((objectId) => ({ accountId, source, objectId }))
+  })
 }
 
-/** The lines of an answer as they were shown, read back from the text it is stored as. A side of a conflict comes back as a bullet. */
-export function shownLines(text: string | null): AnswerLine[] {
-  if (text === null) return []
-  return text.split("\n").map((line) => shown(lineOf(line, line.startsWith("- ") ? "bullet" : "headline")))
+/**
+ * The lines of an answer as they were shown, read back from the text it is stored as and from what is kept of each line's
+ * check. A side of a conflict comes back as a bullet, and a withdrawn line under its number, with no text.
+ */
+export function shownLines(text: string | null, checks: readonly LineCheck[] | null): AnswerLine[] {
+  const written = text === null ? [] : text.split("\n").map((line) => lineOf(line, line.startsWith("- ") ? "bullet" : "headline"))
+  // An answer stored before lines were checked: each line by its place, as one nothing checked.
+  if (checks === null) return written.map((line, index) => shown({ ...line, n: index + 1, ...CLAIM_UNAVAILABLE }))
+  // The text holds the lines that stand, in the order of their numbers: the store writes both together.
+  const standing = written[Symbol.iterator]()
+  return checks.flatMap(({ n, kind, state, reason }): AnswerLine[] => {
+    const settled = { n, state, reason: ANSWER_LINE_REASON_SCHEMA.parse(reason) }
+    if (state === "withdrawn") return [{ ...settled, kind, text: "", cites: [], screenOnly: false, confirmed: false }]
+    const line = standing.next()
+    return line.done === true ? [] : [shown({ ...line.value, ...settled })]
+  })
 }
 
-function shown({ kind, text, excerpts, screen }: ReplyLine): AnswerLine {
-  // Nothing checks what a line claims: one that passed can still turn round what its excerpt says, in the excerpt's words.
-  return { kind, text, cites: excerpts, screenOnly: screen && excerpts.length === 0, confirmed: false }
+function shown({ n, kind, text, excerpts, screen, state, reason }: HandedLine): AnswerLine {
+  return { n, kind, text, cites: excerpts, screenOnly: screen && excerpts.length === 0, state, reason, confirmed: state === "confirmed" }
+}
+
+/**
+ * What is kept of a line's check, a side of a conflict as the bullet it is written as. A check still under way when its
+ * answer ends is cut short: its line is kept as one nothing checked.
+ */
+function kept({ n, kind, state, reason }: HandedLine): LineCheck {
+  const settled = state === "checking" || reason === null ? CLAIM_UNAVAILABLE : { state, reason }
+  return { n, kind: kind === "headline" ? "headline" : "bullet", ...settled }
 }
 
 /** A line as it is stored: in the shape the model was asked for, so that what was shown can be read back with what it cites. */
@@ -318,9 +388,13 @@ function written({ kind, text, excerpts, screen }: ReplyLine): string {
   return `${kind === "headline" ? "" : "- "}${text} ${marks}`
 }
 
-/** What the timing line says of a run beside its timings: counts and the legs' statuses, and nothing of what was asked or said. */
-function counts({ progress, lines }: Run): LogFields {
-  const { legs, hits, stale, pack, dropped, droppedStale } = progress
+/**
+ * What the timing line says of a run beside its timings: counts and the legs' statuses, and nothing of what was asked or said.
+ * The lines are counted by their checks as they are kept: one whose check the end cut short is among those not confirmed.
+ */
+function counts({ progress }: Run, checks: readonly LineCheck[]): LogFields {
+  const { legs, hits, stale, pack, dropped, droppedStale, droppedHeld, droppedWithdrawn } = progress
+  const inState = (state: LineCheckState): number => checks.filter((line) => line.state === state).length
   return {
     exact: legs?.exact ?? null,
     keyword: legs?.keyword ?? null,
@@ -328,11 +402,18 @@ function counts({ progress, lines }: Run): LogFields {
     hits,
     stale,
     excerpts: pack?.excerpts.length ?? 0,
-    lines: lines.length,
+    lines: checks.length,
+    confirmed: inState("confirmed"),
+    notConfirmed: inState("not_confirmed"),
+    withdrawn: inState("withdrawn"),
+    // Of the lines not confirmed, those that no verdict was held to: the check came late, failed or was never made.
+    unavailable: checks.filter((line) => line.reason === "unavailable").length,
     droppedCitation: dropped.citation,
     droppedNumber: dropped.number,
     droppedName: dropped.name,
     droppedLink: dropped.link,
-    droppedStale
+    droppedStale,
+    droppedHeld,
+    droppedWithdrawn
   }
 }

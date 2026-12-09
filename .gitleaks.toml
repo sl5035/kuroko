@@ -1,5 +1,5 @@
 # The secret scan's rules: gitleaks' own, less three made-up values that tests of the log's redaction and of the
-# WebSocket handshake are written with.
+# WebSocket handshake are written with, and less the hash that names each call in a recording of the evaluation.
 [extend]
 useDefault = true
 
@@ -11,3 +11,13 @@ regexes = [
   '''fedcba9876543210''',
   '''dGhlIHNhbXBsZSBub25jZQ=='''
 ]
+
+# Held to the one rule that takes the hash for a key: an entry for every rule that names a path makes a scan of a folder
+# skip the file whole, and a real key in a recorded reply would then pass.
+[[allowlists]]
+description = "Recorded model replies over made-up data: each line is named by a hash of its request"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "match"
+paths = ['''packages/evals/recordings/[^/]+\.jsonl$''']
+regexes = ['''^key":"[0-9a-f]{64}"$''']
