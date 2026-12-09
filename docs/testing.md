@@ -65,7 +65,7 @@ A test that starts a meeting of the app's own launches the app with `startedOnSt
 - The backups beyond their start: no test runs long enough for one to fall due, and none restores one. The core's own tests hold both.
 - Whether key terms make a provider write names right: the scripted provider keeps the list it is sent, and says only what a test has it say. The check by hand in [checks/key-terms.md](checks/key-terms.md) is what can tell, and it has not been run.
 
-Kuroko has been run by hand as the installed, signed app with real keys (2026-12-05 and 2026-12-06): OpenAI answers and embeddings, Deepgram speech-to-text, the real Keychain, system audio capture, the question about the screen and deleting meetings all worked. That is no test: the Anthropic adapter and the AssemblyAI client have not been run against their providers, no real provider has been sent the check of a line or key terms, and echo with loudspeakers and a real call have not been tried.
+Kuroko has been run by hand as the installed, signed app with real keys (2026-12-05 and 2026-12-06): OpenAI answers and embeddings, Deepgram speech-to-text, the real Keychain, system audio capture, the question about the screen and deleting meetings all worked. That is no test: the Anthropic adapter and the AssemblyAI client have not been run against their providers, no real provider has been sent the check of a line, key terms, the other side's lines to judge or a deeper search, and echo with loudspeakers, a real call and the backups and a restore on the installed app's data folder have not been tried.
 
 ### The smaller spec files
 
