@@ -1,4 +1,4 @@
-import { type EventName, NO_QUESTION_HEARD, SUGGESTION_STATE_SCHEMA } from "@kuroko/protocol"
+import { type EventName, EVENTS, NO_QUESTION_HEARD, SUGGESTION_STATE_SCHEMA } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
 import type { LlmRequest } from "../../src/models/types"
 import { memorySecrets } from "../../src/platform/secrets"
@@ -122,6 +122,11 @@ function answerRequests({ providers }: ChipsCore): LlmRequest[] {
   return providers.openai.requests.filter((request) => request.jsonSchema?.name !== "question_verdict" && !isLineCheck(request))
 }
 
+/** The requests that offered the model tools: each a turn of a deeper search. */
+function deepTurns({ providers }: ChipsCore): LlmRequest[] {
+  return providers.openai.requests.filter((request) => request.tools !== undefined)
+}
+
 /** How many times the classifier was asked whether a line asks something. */
 function verdictRequests({ providers }: ChipsCore): number {
   return providers.openai.requests.filter((request) => request.jsonSchema?.name === "question_verdict").length
@@ -130,6 +135,14 @@ function verdictRequests({ providers }: ChipsCore): number {
 /** The answers the core stores, prepared or asked, with how far each has gone. */
 function answersStored({ db }: ChipsCore): { id: string; state: string; trigger: string; shownAt: string | null }[] {
   return db.all("SELECT id, state, trigger, shown_at AS shownAt FROM answer ORDER BY asked_at, id")
+}
+
+/** How an answer ended as the core stores it, and when a deeper search started for it: null where none did. */
+function endingStored(
+  { db }: ChipsCore,
+  answerId: string
+): { state: string; reason: string | null; followUpAt: string | null } | undefined {
+  return db.get("SELECT state, reason, follow_up_at AS followUpAt FROM answer WHERE id = ?", answerId)
 }
 
 /** The one answer the core stores, once it has ended. */
@@ -143,6 +156,13 @@ async function endedAnswer(chips: ChipsCore): Promise<string> {
 /** What the connection heard of an answer, by the name of each event, in order. */
 function toldOf({ heard }: ChipsCore, answerId: string): EventName[] {
   return heard.filter(({ name, params }) => name !== "suggestion.state" && namesAnswer(params, answerId)).map(({ name }) => name)
+}
+
+/** The stages of an answer the connection was told of, in order. */
+function statesTold({ heard }: ChipsCore, answerId: string): string[] {
+  return heard.flatMap(({ name, params }) =>
+    name === "answer.state" && namesAnswer(params, answerId) ? [EVENTS["answer.state"].params.parse(params).state] : []
+  )
 }
 
 function namesAnswer(params: unknown, answerId: string): boolean {
@@ -565,5 +585,48 @@ describe("the cap on what Kuroko spends by itself, with chips on", () => {
     expect(callsFor(sinceTyped, null).filter((call) => call !== "embed unprompted")).toEqual(["embed asked"])
     expect(askedBefore).toBe(0)
     expect(askedAfter).toBeGreaterThan(0)
+  })
+})
+
+describe("no deeper search follows an answer prepared before anyone asked", () => {
+  test("unshown: its first search ending as needing one ends the answer there", async () => {
+    const chips = await chipsCore()
+    replying(chips, () => ["NEEDS_DEEP\n"])
+
+    const { meetingId } = await theyAsk(chips)
+    const answerId = await endedAnswer(chips)
+
+    expect(endingStored(chips, answerId)).toEqual({ state: "not_recorded", reason: "needs_deep_search", followUpAt: null })
+    expect(answersStored(chips)).toEqual([{ id: answerId, state: "not_recorded", trigger: "suggested", shownAt: null }])
+    expect(answerRequests(chips)).toHaveLength(1)
+    expect(deepTurns(chips)).toEqual([])
+    expect(chipRecord(chips, meetingId)).toEqual({ answerId, chip: "not_confirmed", chipMs: null })
+    expect(chips.heard).toEqual([])
+  })
+
+  test("shown by a press of Answer before its first search ends: the same", async () => {
+    const chips = await chipsCore()
+    const { client } = chips
+    replying(chips, () => [{ pauseMs: 1_000 }, "NEEDS_DEEP\n"])
+
+    const { meetingId } = await theyAsk(chips)
+    await until(chips, () => answerRequests(chips).length === 1)
+    const requestedAt = chips.platform.clock.monotonic()
+    const pressed = await client.call("answer.ask", { meetingId })
+    const atThePress = answersStored(chips)
+    await reach(chips, requestedAt + 1_000)
+    await until(chips, () => toldOf(chips, pressed.answerId).includes("answer.done"))
+
+    expect(atThePress).toEqual([{ id: pressed.answerId, state: "running", trigger: "suggested", shownAt: expect.any(String) }])
+    expect(endingStored(chips, pressed.answerId)).toEqual({ state: "not_recorded", reason: "needs_deep_search", followUpAt: null })
+    expect(chips.heard.find(({ name }) => name === "answer.done")?.params).toMatchObject({
+      answerId: pressed.answerId,
+      outcome: "not_recorded",
+      reason: "needs_deep_search"
+    })
+    expect(answerRequests(chips)).toHaveLength(1)
+    expect(deepTurns(chips)).toEqual([])
+    // The stages of its first search, and none of a deeper search's.
+    expect(statesTold(chips, pressed.answerId)).toEqual(["retrieving", "generating"])
   })
 })

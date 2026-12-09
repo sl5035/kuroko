@@ -19,8 +19,13 @@ describe("whether a deeper search is due once the fast path has ended", () => {
     expect(followUpDue({ ...TYPED, ending, trigger })).toBe(true)
   })
 
-  test.each([NEEDS_DEEP, UNSUPPORTED])("is never due for a question the core took by itself: %j", (ending) => {
-    expect(followUpDue({ ...TYPED, ending, trigger: "auto" })).toBe(false)
+  test.each([
+    ["auto", NEEDS_DEEP],
+    ["auto", UNSUPPORTED],
+    ["suggested", NEEDS_DEEP],
+    ["suggested", UNSUPPORTED]
+  ] as const)("is never due for a question the core took by itself, its trigger %s: %j", (trigger, ending) => {
+    expect(followUpDue({ ...TYPED, ending, trigger })).toBe(false)
   })
 
   test.each<FastPathEnding>([
