@@ -1,0 +1,110 @@
+import type { Db } from "./database"
+import type { ObjectRef } from "./events"
+
+export type ClaimOp = "set" | "add" | "remove"
+export type ValueKind = "none" | "identity" | "category" | "date" | "text"
+export type EffectiveBasis = "recorded" | "created" | "observed" | "stated" | "said"
+export type ClaimMethod = "code" | "llm" | "user"
+
+/** Names one line of the timeline: a subject, which is an entity's id, and one of its properties. */
+export interface FactKey {
+  subjectId: string
+  predicate: string
+}
+
+/** Where in the text of its stored version a model read a claim, and what kind of statement it took it for. */
+export interface ClaimQuote {
+  speechAct: string
+  start: number
+  end: number
+}
+
+/** One assertion read from one stored version of one object. The object is the one it was read from, not the one it is about. */
+export interface NewClaim extends ObjectRef, FactKey {
+  id: string
+  /** The stored version it was read from. */
+  eventSeq: number
+  /** Its place in the object's whole record of changes, in the source's order: what orders two claims of one object at one instant. */
+  ordinal: number
+  op: ClaimOp
+  valueKind: ValueKind
+  /** What code compares: an identity's id, a state's id, a day. Empty, as the text is, for a stretch with no value. */
+  valueKey: string
+  /** What a person reads. */
+  valueText: string
+  /** A status's category, and null for every other value. */
+  valueCategory: string | null
+  /** Since when the value holds, and how that time is known. */
+  effectiveFrom: string
+  effectiveBasis: EffectiveBasis
+  assertedAt: string
+  actorIdentityId: string | null
+  /** 0 is the user, 1 the subject's own tracker, 2 written text, 3 speech. */
+  tier: number
+  method: ClaimMethod
+  /** Set exactly when a model read the claim. */
+  quote: ClaimQuote | null
+  derivationId: string
+}
+
+/** What the fold reads of a claim. */
+export type KeyClaim = Pick<
+  NewClaim,
+  "id" | "op" | "valueKind" | "valueKey" | "valueText" | "valueCategory" | "effectiveFrom" | "tier" | "ordinal"
+>
+
+/** Stores a claim. A claim never changes: whoever reads an object again deletes its claims and stores the new ones. */
+export function insertClaim(db: Db, claim: NewClaim): void {
+  db.run(
+    `INSERT INTO claim (id, account_id, source, object_id, event_seq, ordinal, subject_id, predicate, op, value_kind, value_key,
+       value_text, value_category, effective_from, effective_basis, asserted_at, actor_identity_id, tier, method, speech_act,
+       quote_start, quote_end, derivation_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    claim.id,
+    claim.accountId,
+    claim.source,
+    claim.objectId,
+    claim.eventSeq,
+    claim.ordinal,
+    claim.subjectId,
+    claim.predicate,
+    claim.op,
+    claim.valueKind,
+    claim.valueKey,
+    claim.valueText,
+    claim.valueCategory,
+    claim.effectiveFrom,
+    claim.effectiveBasis,
+    claim.assertedAt,
+    claim.actorIdentityId,
+    claim.tier,
+    claim.method,
+    claim.quote?.speechAct ?? null,
+    claim.quote?.start ?? null,
+    claim.quote?.end ?? null,
+    claim.derivationId
+  )
+}
+
+/** Deletes every claim read from one object, and returns the keys they spoke of, each once, in the order of subject and predicate. */
+export function deleteObjectClaims(db: Db, { accountId, source, objectId }: ObjectRef): FactKey[] {
+  const deleted = db.all<FactKey>(
+    "DELETE FROM claim WHERE account_id = ? AND source = ? AND object_id = ? RETURNING subject_id AS subjectId, predicate",
+    accountId,
+    source,
+    objectId
+  )
+  const keys = new Map(deleted.map((key) => [JSON.stringify([key.subjectId, key.predicate]), key]))
+  return [...keys.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, key]) => key)
+}
+
+/** Every claim about one key, as the fold takes them, in no order: the fold has its own. */
+export function keyClaims(db: Db, { subjectId, predicate }: FactKey): KeyClaim[] {
+  return db.all<KeyClaim>(
+    `SELECT id, op, value_kind AS valueKind, value_key AS valueKey, value_text AS valueText, value_category AS valueCategory,
+       effective_from AS effectiveFrom, tier, ordinal
+     FROM claim WHERE subject_id = ? AND predicate = ?`,
+    subjectId,
+    predicate
+  )
+}

@@ -1,5 +1,6 @@
 import path from "node:path"
 import { insertAccount } from "../../../src/store/accounts"
+import type { FactKey } from "../../../src/store/claims"
 import { openDatabase, type Db } from "../../../src/store/database"
 import { migrate } from "../../../src/store/migrate"
 import { MIGRATIONS } from "../../../src/store/migrations"
@@ -75,13 +76,13 @@ export function retract(db: Db, id: number, at: string, reason: string): void {
   db.run("UPDATE fact SET retracted_at = ?, retract_reason = ? WHERE id = ?", at, reason, id)
 }
 
-/** The believed stretches of one of the issue's keys, oldest first: "maya[10-01T09:30,10-10T10:05) theo[10-10T10:05,open)". */
-export function believed(db: Db, predicate = "owner"): string {
+/** The believed stretches of a key, oldest first: "maya[10-01T09:30,10-10T10:05) theo[10-10T10:05,open)". */
+export function believedOf(db: Db, { subjectId, predicate }: FactKey): string {
   return db
     .all<{ value: string; start: string; end: string | null; status: string }>(
       `SELECT value_key AS value, valid_from AS start, valid_to AS "end", status FROM fact
        WHERE subject_id = ? AND predicate = ? AND retracted_at IS NULL ORDER BY valid_from, status, value_key`,
-      ISSUE,
+      subjectId,
       predicate
     )
     .map(({ value, start, end, status }) => {
@@ -89,6 +90,11 @@ export function believed(db: Db, predicate = "owner"): string {
       return `${value}[${start.slice(5, 16)},${until})${status === "asserted" ? "" : `:${status}`}`
     })
     .join(" ")
+}
+
+/** The believed stretches of one of the issue's keys, in the same form. */
+export function believed(db: Db, predicate = "owner"): string {
+  return believedOf(db, { subjectId: ISSUE, predicate })
 }
 
 /** The three versions a change of owner leaves, written in the order the table takes them: Maya from the start, then Theo. */

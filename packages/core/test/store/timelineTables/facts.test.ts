@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest"
 import type { Db, SqlValue } from "../../../src/store/database"
+import { factsAsOf } from "../../../src/store/facts"
 import { insert } from "../migrations/support"
 import { believed, CHANGED, CREATED, insertFact, ISSUE, plainChange, RECORDED, retract, timelineDatabase, type Stretch } from "./support"
 
@@ -45,30 +46,12 @@ function row(db: Db, episode: string, more: Row = {}): void {
 
 /** Who owns the issue at a moment, as it is believed now: the read on the valid clock. */
 function ownerAt(db: Db, moment: string): string[] {
-  return db
-    .all<{ owner: string }>(
-      `SELECT value_key AS owner FROM fact
-       WHERE subject_id = ?1 AND predicate = 'owner' AND retracted_at IS NULL AND status = 'asserted'
-         AND valid_from <= ?2 AND (valid_to IS NULL OR ?2 < valid_to)`,
-      ISSUE,
-      moment
-    )
-    .map((fact) => fact.owner)
+  return factsAsOf(db, { subjectId: ISSUE, predicate: "owner" }, { at: moment }).map((fact) => fact.valueKey)
 }
 
 /** Who was believed at one moment to own the issue at another: the read on the record clock. */
 function ownerBelievedAt(db: Db, believedAt: string, moment: string): string[] {
-  return db
-    .all<{ owner: string }>(
-      `SELECT value_key AS owner FROM fact
-       WHERE subject_id = ?1 AND predicate = 'owner' AND status = 'asserted'
-         AND recorded_at <= ?2 AND (retracted_at IS NULL OR ?2 < retracted_at)
-         AND valid_from <= ?3 AND (valid_to IS NULL OR ?3 < valid_to)`,
-      ISSUE,
-      believedAt,
-      moment
-    )
-    .map((fact) => fact.owner)
+  return factsAsOf(db, { subjectId: ISSUE, predicate: "owner" }, { at: moment, believedAt }).map((fact) => fact.valueKey)
 }
 
 describe("the timeline's facts, read as of a moment", () => {
@@ -418,7 +401,7 @@ describe("a stretch of the timeline", () => {
     expect(() => insertFact(db, proposed)).not.toThrow()
   })
 
-  test("the newest stretches of a key are read from one index, already in order", () => {
+  test("the index of a key gives its stretches newest first, with no sort", () => {
     const db = timelineDatabase()
 
     const steps = db.all<{ detail: string }>(

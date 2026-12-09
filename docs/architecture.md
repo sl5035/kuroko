@@ -171,7 +171,7 @@ The test doubles come from `@kuroko/core/testing`: `createTestPlatform()` builds
 | Part | What it will add | Until then |
 |---|---|---|
 | **Real sources** | Connectors for Slack, Google, Notion and local folders | Kept meetings, and Linear and GitHub, which Settings connects; for development, the command line's `seed` loads made-up events |
-| **The fact timeline** | Dated facts drawn from events, such as who owns a task now and who did before | An answer rests on retrieved excerpts; the re-check is per object, not per fact. The timeline's tables are in the store and stay empty: nothing writes or reads them yet |
+| **The fact timeline** | Dated facts drawn from events, such as who owns a task now and who did before | An answer rests on retrieved excerpts; the re-check is per object, not per fact. The timeline's tables, the fold that turns claims into dated facts, its writer and its reads are built, and nothing calls them yet: no job writes a claim and no answer reads a fact |
 | **A check of meaning** | A model that checks whether each line says what its excerpt says | The checking code is written and can be measured on labelled lines; no answer runs it, and every line is shown as unconfirmed |
 | **The slow path** | Search in several steps, for questions one retrieval cannot answer | The model can say it needs a deeper search, and the answer ends as not recorded |
 | **The meeting loop** | Noticing a question in the transcript, answers prepared ahead, a brief from the calendar, key terms for the speech provider | The user asks |
