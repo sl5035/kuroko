@@ -88,6 +88,7 @@ test("a suggestion reaches the panel with no window shown or made and the focus 
 
   // The other side asks who owns the billing migration. The classifier takes it for a question, an answer is prepared, and
   // once its first line is confirmed the hidden panel holds the line heard and that an answer is ready, and nothing of the answer.
+  const before = await core.call("usage.budget", {})
   await theyAsk(core, OWNER, 0, 3_000)
   const suggestion = suggestionIn(panel)
   await expect(suggestion).toContainText(OWNER, { timeout: SUGGESTION_READY_MS })
@@ -134,6 +135,10 @@ test("a suggestion reaches the panel with no window shown or made and the focus 
   expect(judged()).toEqual([OWNER, EXPORT_OWNER])
   await expect(toolbar.getByText("Suggestions paused")).toHaveCount(0)
   expect(await windowsAndFocus(app, [toolbar, panel])).toEqual({ windows: 3, focused: SETTINGS_TITLE })
+  // A suggestion's work is never what the user asked for: it counts toward the cap, never beside it.
+  const after = await core.call("usage.budget", {})
+  expect(after.askedUsd).toBe(before.askedUsd)
+  expect(after.unpromptedUsd).toBeGreaterThan(before.unpromptedUsd)
   core.close()
   // What the other side asked and what was answered are content: no log has a word of them.
   expect(loggedOf(home, [OWNER, EXPORT_OWNER, "Theo Brandt", "Maya Okafor", "Sam Whitlock"])).toEqual([])
