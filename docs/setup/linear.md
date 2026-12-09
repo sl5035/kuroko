@@ -61,7 +61,7 @@ Kuroko erases what Linear says is deleted, and Linear says so only of what is in
 - **A team that the key no longer shows, or that Linear refuses to it, is neither erased nor hidden once a read of it has failed.** Its reads then end with an error, and while they do Kuroko looks for nothing in it and takes nothing of it out of search and answers. A daily listing that comes before such a read can hide what a team the key no longer shows holds: its issues where there are 20 or fewer, and likewise its comments and its projects.
 - **What the daily listing finds can take longer.** The listing goes on later while Linear cannot be asked, and is made again a day later when it fails. Where it finds more than 20 items and more than a fifth of a team's issues, comments or projects missing at once, Kuroko changes nothing and the account's row asks you ([using-kuroko.md](../using-kuroko.md#settings)).
 - **The people of the workspace are never removed** while the account stays: someone who leaves is kept as last read, with their name and address.
-- **Removing the account erases everything read through it from the database,** the people included, though a backup made before an update can still hold it ([using-kuroko.md](../using-kuroko.md#settings)): **Remove…** in its row, or `sources remove` ([command-line.md](../command-line.md)).
+- **Removing the account erases everything read through it from the database,** the people included, though Kuroko's backups made before still hold it until a fresh one replaces them, within the hour ([using-kuroko.md](../using-kuroko.md#settings)): **Remove…** in its row, or `sources remove` ([command-line.md](../command-line.md)).
 
 ---
 

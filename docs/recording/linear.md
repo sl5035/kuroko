@@ -60,7 +60,7 @@ date -u +%Y-%m-%dT%H:%M:%S.000Z
 
 Not staged here: a bot's comment, which needs an integration in the workspace, and a key that lacks a permission. The connector's tests take both from answers written from Linear's documentation.
 
-**Why the waits.** The connector leaves the newest five seconds of what Linear lists unread, and reads the last minute again, so two minutes on each side of `<during>`, and before each pass, keep every change clear of an edge. From the start of the first pass to the end of the second, nothing but the removals may change in the workspace. The second pass plays back what the first heard, and asks Linear only for what it lists and for each item by its id, so any other change shows there alone, disagrees with what was heard, and a check fails.
+**Why the waits.** The connector leaves the newest five seconds of what Linear lists unread, and reads the last minute again, so two minutes on each side of `<during>`, and before each pass, keep every change clear of an edge. From the start of the first pass to the end of the second, nothing but the removals may change in the workspace. The second pass plays back what the first heard, and asks Linear only who the key acts as and which teams it reads, as a check of the key does, then what it lists and each item by its id, so any other change shows there alone, disagrees with what was heard, and a check fails.
 
 ## The commands
 
@@ -108,7 +108,7 @@ What each flag is for:
 - `--container` names the team that is read.
 - `--reads /graphql` is where the connector posts its queries. Nothing is posted anywhere else, and no request that holds the word `mutation`, as every change asked of Linear does, is ever sent.
 - `--header` keeps three headers of Linear's answers beside those of the key's budgets, which are kept anyway: what a query cost, and how large each budget is.
-- `--since` is the moment nothing older is read from.
+- `--since` is the moment no older issue, comment or project is read from. The people are read whole, and the listing names every object a team holds.
 - `--options '{"pageSize":3}'` has a page hold three items, in place of the fifty, or two hundred and fifty for a page of ids, that the connector asks for. The issues are then read in more than one batch and listed in more than one page, which the tests need. The probes are typed without it: they ask for pages of the size every user gets.
 - `--during` is the moment between the two groups of changes.
 - `--planted` names the made-up texts the scenario put into the workspace. The tests check that no log record or error of Kuroko's ever holds them.

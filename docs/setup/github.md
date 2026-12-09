@@ -42,7 +42,7 @@ For development, the command line connects an account too: `sources connect gith
 
 ## What Kuroko reads
 
-- **Of each repository you chose:** its issues and pull requests, with their titles, descriptions, states, assignees, labels, milestones and types; their history (who was assigned, what was labelled, renamed, closed and why, reopened, merged, and who was asked for a review and gave one); the comments on them; and the comments on the lines of a pull request's diff.
+- **Of each repository you chose:** its issues and pull requests, with their titles, descriptions, states, assignees, labels, milestones and types; their history (who was assigned, what was labelled, renamed, closed and why, reopened, merged, who was asked for a review, and who approved one, asked for changes or had one dismissed); the comments on them; and the comments on the lines of a pull request's diff.
 - **What a reviewer wrote in a review** is stored with its pull request, after the description and under the reviewer's name.
 - **People as GitHub shows them there:** a login, and no name or email address.
 - **Not read:** code, commits, releases and Discussions.
@@ -63,7 +63,7 @@ For development, the command line connects an account too: `sources connect gith
 - A bot's comments are not read, nor what a bot wrote in a review. Kuroko takes for a bot what GitHub marks as one.
 - A pull request a bot opened is stored without its history, and so without a person's review of it.
 - An edit or a dismissal of a review shows here when its pull request next changes. Whether a review alone changes its pull request at GitHub has not been seen.
-- A review that was never submitted is not read, and a review asked of a team is not recorded.
+- A review that was never submitted is read if GitHub lists it: Kuroko passes none over, and whether GitHub lists one has not been seen. A review asked of a team is not recorded.
 - An issue transferred into a repository you chose is read when GitHub shows it as changed there, and is not looked for.
 - A repository that moves to another owner is no longer reached by its old owner's token. Its reads stop with an error, and it is read from its start under an account of the new owner. What the old owner's account read of it stays in search and answers until you remove that account. A rename alone changes nothing: Kuroko names a repository by GitHub's id.
 
@@ -78,7 +78,7 @@ Kuroko erases what GitHub says is deleted, and GitHub says so of an issue alone.
 - **What the daily listing finds can take longer.** The listing goes on later while GitHub cannot be asked, and is made again a day later when it fails. Where it finds more than 20 items and more than a fifth of one of a repository's three lists missing at once, Kuroko changes nothing and the account's row asks you ([using-kuroko.md](../using-kuroko.md#settings)).
 - **A repository that is deleted at GitHub, or that your token no longer reaches, is neither erased nor hidden.** GitHub answers for the two alike, and Kuroko removes nothing on an answer that can mean either. Its reads stop with an error, and with them the daily listing that would notice a deletion inside it. What was read of it stays in search and answers until you remove the account.
 - **What GitHub changes without moving the time of an item's last change stays here as it was read.** Kuroko takes an item for changed only when that time moves, so until it does, reading the item again replaces nothing. If GitHub leaves it standing when a review is edited or dismissed, or when someone leaves GitHub or changes their login, which has not been seen either way, the review as it was read and the earlier login stay in search and answers until the item next changes, or you remove the account. Kuroko's own record of a person, a login, goes only with the account.
-- **Removing the account erases everything read through it from the database,** the people included, though a backup made before an update can still hold it ([using-kuroko.md](../using-kuroko.md#settings)): **Remove…** in its row, or `sources remove` ([command-line.md](../command-line.md)).
+- **Removing the account erases everything read through it from the database,** the people included, though Kuroko's backups made before still hold it until a fresh one replaces them, within the hour ([using-kuroko.md](../using-kuroko.md#settings)): **Remove…** in its row, or `sources remove` ([command-line.md](../command-line.md)).
 
 ---
 
