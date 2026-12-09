@@ -1,3 +1,4 @@
+import type { Budget } from "../../models/budget"
 import type { ModelRunner } from "../../models/types"
 import type { Cancel, Clock } from "../../platform/clock"
 import { KurokoError } from "../../platform/errors"
@@ -71,8 +72,8 @@ export interface CandidateListener {
 }
 
 /**
- * What the session tells while it is live, and when it stops being live. None of it throws but a read of the switch that fails,
- * at a stored line or a turn's end, which the session logs as `questions_failed`.
+ * What the session tells while it is live, and when it stops being live. None of it throws but a read that fails, of the switch at
+ * a stored line or a turn's end or of the cap at a turn's end, which the session logs as `questions_failed`.
  */
 export interface QuestionWatch {
   /** A finished line was stored, of either channel, an echo or not: the other side's first after a turn's end may join that turn. */
@@ -93,6 +94,8 @@ export interface QuestionWatchDeps {
   /** Whether the user has chips on: asked at each stored line, at each end of a turn of the other side and before an ask is handed on. */
   enabled(): boolean
   listener: CandidateListener
+  /** Asked for the classify role before each question to the classifier: while it holds that work, the candidate is rationed. */
+  budget: Pick<Budget, "standing">
 }
 
 const SCOPE = "live"
@@ -255,7 +258,7 @@ export function createQuestionWatch(deps: QuestionWatchDeps): QuestionWatch {
       classifyMs: null,
       createdAt: new Date(clock.now()).toISOString()
     }
-    if (calls.length >= CLASSIFIER_CALLS_PER_WINDOW) {
+    if (calls.length >= CLASSIFIER_CALLS_PER_WINDOW || deps.budget.standing("classify").paused !== null) {
       // Names are looked up only for a candidate the classifier is asked about.
       const rationed: CandidateRecord = { ...record, promptVersion: null, outcome: "rationed" }
       write(rationed, () => insertCandidate(db, rationed))

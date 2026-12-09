@@ -18,7 +18,7 @@ import { createAccountStops, isRead, syncHandlers, type SyncJobSeams } from "./i
 import { TRUNCATE_LOG_JOB, truncateLogSoon, truncationHandlers } from "./ingest/truncate"
 import { STT_PROVIDERS } from "./live/stt/index"
 import { createAnthropicProvider } from "./models/anthropic"
-import { createBudget } from "./models/budget"
+import { createBudget, type Budget } from "./models/budget"
 import { withCassette, type Cassette } from "./models/cassette"
 import { CATALOG, costOf } from "./models/catalog"
 import { resolveRole } from "./models/config"
@@ -373,7 +373,8 @@ function prepareMeetings(
   meetingLog: MeetingLog,
   publish: RpcServer["publish"],
   models: ModelRunner,
-  answers: Answers
+  answers: Answers,
+  budget: Budget
 ) {
   const { clock, logger, random, secrets, allowList, sockets } = platform
   const stt = chooseStt({ db, clock, logger, secrets, allowList, sockets, providers: sttProviders })
@@ -386,7 +387,7 @@ function prepareMeetings(
     publish,
     saidTo: (meetingId) => sessionService.session.saidTo(meetingId)
   })
-  const questions = createCoreQuestionWatch({ db, clock, random, logger, runner: models, listener: suggestions })
+  const questions = createCoreQuestionWatch({ db, clock, random, logger, runner: models, listener: suggestions, budget })
   const sessionService = createSessionService({
     db,
     clock,
@@ -562,7 +563,8 @@ async function serve(parts: Parts): Promise<Core> {
     meetingLog,
     (event, params) => rpc.publish(event, params),
     models,
-    answers
+    answers,
+    budget
   )
   embedding.modelMayHaveChanged()
   const backups = createBackups({

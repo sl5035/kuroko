@@ -2,11 +2,14 @@ import { type EventName, NO_QUESTION_HEARD, SUGGESTION_STATE_SCHEMA } from "@kur
 import { describe, expect, onTestFinished, test } from "vitest"
 import type { LlmRequest } from "../../src/models/types"
 import { memorySecrets } from "../../src/platform/secrets"
-import { meetingChips, openDatabase, type ChipRecord, type Db } from "../../src/store/index"
-import { confirming, isLineCheck, type ReplyStep, type TestCore } from "../../src/testing/index"
+import { meetingCandidates, meetingChips, openDatabase, type ChipRecord, type Db } from "../../src/store/index"
+import { confirming, isLineCheck, type EmbedStep, type ReplyStep, type TestCore } from "../../src/testing/index"
 import { clockAfter, ownTestCore, SMALL_WORKSPACE } from "../server/support"
 
 const KEY = "made-up-openai-key-0123456789"
+const CHUNKS = 34
+// What the default embedding model costs for 250 million tokens, at two cents a million: the cap's five dollars exactly.
+const FIVE_DOLLARS_OF_TOKENS = 250_000_000
 // The sample workspace's own question about the owner, as the other side asks it.
 const QUESTION = "Who owns the billing migration now?"
 // Questions of three topics: each names the project, the last two a person of the workspace beside it.
@@ -32,10 +35,12 @@ type ChipsCore = TestCore & { db: Db; heard: Heard[] }
  * A whole core that has loaded the sample workspace, holds an OpenAI key and has chips on, with a connection of the test's own
  * to its database. `heard` is every answer event and chip its client was told of. Its log is checked for what was said.
  */
-async function chipsCore(): Promise<ChipsCore> {
+async function chipsCore({ firstEmbedding }: { firstEmbedding?: EmbedStep } = {}): Promise<ChipsCore> {
   const secrets = memorySecrets({ "openai.apiKey": KEY })
   const testCore = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE), secrets })
-  const { client, core, platform } = testCore
+  const { client, core, platform, providers } = testCore
+  // The seed's embedding is the stand-in's first: the cap counts what it reports as work Kuroko started by itself.
+  if (firstEmbedding !== undefined) providers.openai.embedReply([firstEmbedding])
   await client.call("dev.seed", { path: SMALL_WORKSPACE })
   await client.call("settings.set", { changes: { "meeting.suggestions": "chips" } })
   const db = openDatabase({ file: core.paths.dbFile, vecExtensionPath: null, logger: platform.logger })
@@ -87,6 +92,14 @@ async function until({ client }: ChipsCore, done: () => boolean): Promise<void> 
   throw new Error("what the test waits for did not come about")
 }
 
+/** Asks the core how it is until every chunk of the workspace has its vector: their embedding is metered only as its call ends. */
+async function allEmbedded({ client }: ChipsCore): Promise<void> {
+  for (let calls = 0; calls < 300; calls++) {
+    if ((await client.call("health", {})).vectors.embedded === CHUNKS) return
+  }
+  throw new Error(`the workspace's ${CHUNKS} chunks did not all get their vectors`)
+}
+
 /** Moves the core's clock to `ms` on the monotonic clock, letting what was under way go on first and what falls due go on after. */
 async function reach({ client, platform }: ChipsCore, ms: number): Promise<void> {
   await client.call("health", {})
@@ -124,6 +137,21 @@ function namesAnswer(params: unknown, answerId: string): boolean {
 /** The chips the connection was told of, each with when. */
 function chipsHeard({ heard }: ChipsCore): { at: number; params: unknown }[] {
   return heard.filter(({ name }) => name === "suggestion.state").map(({ at, params }) => ({ at, params }))
+}
+
+/** The highest number the meter gave a model call so far: the rows written after it have higher ones. */
+function lastCallRow({ db }: ChipsCore): number {
+  return db.get<{ rowid: number }>("SELECT coalesce(max(rowid), 0) AS rowid FROM model_call")?.rowid ?? 0
+}
+
+/** The model calls the meter kept after the one numbered `rowid`, with who each was for and what it was made for. */
+function callsAfter({ db }: ChipsCore, rowid: number): { role: string; budget: string; purposeRef: string | null }[] {
+  return db.all("SELECT role, budget, purpose_ref AS purposeRef FROM model_call WHERE rowid > ? ORDER BY rowid", rowid)
+}
+
+/** How many embeddings of a question the stand-in was sent: a chunk is embedded as a document. */
+function queriesEmbedded({ providers }: ChipsCore): number {
+  return providers.openai.embedRequests.filter(({ purpose }) => purpose === "query").length
 }
 
 /** The one record of the meeting's candidates, as far as what came of its chip goes. */
@@ -354,5 +382,41 @@ describe("a whole core with chips on and the sample workspace", () => {
     // Were the pause's end still set, it would read the settings of a store that is closed now.
     expect(() => platform.clock.advance(600_000)).not.toThrow()
     platform.logger.assertNoContent(THREE_TOPICS)
+  })
+})
+
+describe("the cap on what Kuroko spends by itself, with chips on", () => {
+  test("rations the other side's question once Kuroko has spent five dollars by itself in 24 hours, asking no model and preparing nothing, while Answer for that line still asks", async () => {
+    const chips = await chipsCore({ firstEmbedding: { inputTokens: FIVE_DOLLARS_OF_TOKENS } })
+    const { client, db, providers } = chips
+    replying(chips, kickOffReply)
+    providers.openai.checkReplyAlways(confirming)
+    await allEmbedded(chips)
+    const atTheCap = await client.call("usage.budget", {})
+
+    const { meetingId } = await theyAsk(chips)
+    await until(chips, () => meetingCandidates(db, meetingId).length > 0)
+    const held = { records: meetingCandidates(db, meetingId), requests: providers.openai.requests.length, answers: answersStored(chips) }
+    const before = { rowid: lastCallRow(chips), queries: queriesEmbedded(chips) }
+    const pressed = await client.call("answer.ask", { meetingId })
+    await until(chips, () => toldOf(chips, pressed.answerId).includes("answer.done"))
+    const since = callsAfter(chips, before.rowid)
+
+    expect(atTheCap).toMatchObject({ unpromptedUsd: 5, paused: "over_cap" })
+    expect(held).toEqual({
+      records: [
+        expect.objectContaining({ promptVersion: null, verdict: null, kind: null, outcome: "rationed", names: 0, classifyMs: null })
+      ],
+      requests: 0,
+      answers: []
+    })
+    expect(answersStored(chips)).toEqual([{ id: pressed.answerId, state: "cited", trigger: "manual", shownAt: expect.any(String) }])
+    expect(answerRequests(chips)).toHaveLength(1)
+    // A line's check can end before the answer's stream does: what the answer called is compared whatever the order.
+    const forTheAnswer = since.filter(({ purposeRef }) => purposeRef === pressed.answerId).map(({ role, budget }) => `${role} ${budget}`)
+    expect(forTheAnswer.sort()).toEqual(["answer.fast asked", "classify asked"])
+    expect(since.filter(({ role }) => role === "embed")).toEqual([{ role: "embed", budget: "asked", purposeRef: null }])
+    expect(queriesEmbedded(chips) - before.queries).toBe(1)
+    expect(chipsHeard(chips).filter(({ params }) => SUGGESTION_STATE_SCHEMA.parse(params).chip !== null)).toEqual([])
   })
 })
