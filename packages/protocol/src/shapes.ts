@@ -153,3 +153,17 @@ export const ANSWER_TIMINGS_SCHEMA = z.strictObject({
   firstConfirmedMs: z.number().nullable(),
   totalMs: z.number()
 })
+
+/** Why the checks made in code dropped a statement a model read out of text, by the first check it failed. */
+export const EXTRACTION_DROP_REASONS = [
+  "not_a_line",
+  "quote",
+  "speech_act",
+  "subject",
+  "owner",
+  "due_date",
+  "decision_words",
+  "status",
+  "duplicate"
+] as const
+export type ExtractionDropReason = (typeof EXTRACTION_DROP_REASONS)[number]
