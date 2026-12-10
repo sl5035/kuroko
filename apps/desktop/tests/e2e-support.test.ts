@@ -5,7 +5,9 @@ import os from "node:os"
 import path from "node:path"
 import vm from "node:vm"
 import { answerLinear } from "@kuroko/core/linear-stand-in"
-import { loadRecordedSource, type StagedReplies } from "@kuroko/core/testing"
+import { answerSlack } from "@kuroko/core/slack-stand-in"
+import { SLACK_WORKSPACE } from "@kuroko/core/slack-workspace"
+import { loadRecordedSource, type RecordedExchange, type RecordedResponse, type StagedReplies } from "@kuroko/core/testing"
 import { SETTINGS } from "@kuroko/protocol"
 import { describe, expect, it, onTestFinished } from "vitest"
 import { WebSocket } from "ws"
@@ -16,6 +18,7 @@ import { heardAs, toneWav, UNSANDBOXED_AUDIO_SERVICE } from "../e2e/support/micr
 import { LISTED_MODELS, scriptedModelServer } from "../e2e/support/modelServer"
 import { filesHolding } from "../e2e/support/scan"
 import { SHORTCUTS_IN_TEST, type ShortcutsInTest } from "../e2e/support/shortcuts"
+import { slackStandInServer } from "../e2e/support/slackServer"
 import { scriptedSttServer, soundOf, type Sound } from "../e2e/support/sttServer"
 import { Framer } from "../src/capture/framer"
 import { OUTPUT_RATE_HZ, Resampler } from "../src/capture/resampler"
@@ -1257,6 +1260,109 @@ describe("the stand-in for Linear", () => {
     const again = http.createServer()
     onTestFinished(() => new Promise<void>((resolve) => again.close(() => resolve())))
     again.listen(Number(new URL(linear.url).port), "localhost")
+    await once(again, "listening")
+
+    expect(again.listening).toBe(true)
+  })
+})
+
+/** The first request of a method of Slack's that a part of its written responses keeps: one the connector sent, to the letter. */
+function firstRequestOf(part: StagedReplies | undefined, verb: string, method: string): RecordedExchange["request"] {
+  const found = part?.exchanges?.find(({ request }) => request.method === verb && new URL(request.url).pathname.endsWith(`/api/${method}`))
+  if (found === undefined) throw new Error(`Slack's written responses keep no ${verb} of ${method} in that part`)
+  return found.request
+}
+
+// The server a test of the whole app has its core check a Slack account against, reached here on this Mac as a core reaches it.
+describe("the stand-in for Slack", () => {
+  const TOKEN = "Bearer xoxp-made-up-token-for-this-test"
+  // The two requests of the connector's check: whom the token acts as, and the first page of the conversations it is in.
+  const WRITTEN = loadRecordedSource("slack", "written")
+  const WHOM = firstRequestOf(WRITTEN, "POST", "auth.test")
+  const CONVERSATIONS = firstRequestOf(WRITTEN.credential, "GET", "users.conversations")
+  // The server answers as of the moment it is asked, which no test reads: the workspace answers these two alike at any
+  // moment from the recording's on.
+  const AT = Date.parse(WRITTEN.at)
+  const LONG_AFTER = Date.parse("2100-01-01T00:00:00.000Z")
+
+  /** A request as the core's client for Slack sends one: no body, and the token after `Bearer`. */
+  function ask(url: string, method: string, authorization: string | null = TOKEN): Promise<Response> {
+    return fetch(url, { method, headers: authorization === null ? {} : { authorization } })
+  }
+
+  /** The address of a request the connector sent to Slack, with its path and its query, at the stand-in's address. */
+  function atStandIn(standIn: string, { url }: RecordedExchange["request"]): string {
+    const { pathname, search } = new URL(url)
+    return `${standIn}${pathname}${search}`
+  }
+
+  /** What the made-up workspace gives, at `now`, a request the connector sent, asked at the stand-in's address. */
+  function given(standIn: string, request: RecordedExchange["request"], now: number): RecordedResponse {
+    const reply = answerSlack({ method: request.method, url: atStandIn(standIn, request) }, SLACK_WORKSPACE, now)
+    if (reply === undefined) throw new Error(`the made-up workspace refuses the connector's ${request.method} of ${request.url}`)
+    return reply
+  }
+
+  /** Headers but the date, which is the moment a reply was made. */
+  function butTheDate(headers: Record<string, string> = {}): Record<string, string> {
+    return Object.fromEntries(Object.entries(headers).filter(([name]) => name !== "date"))
+  }
+
+  it("answers each request of the connector's check at Slack's address with the status, the body and the headers but the date that the made-up workspace gives it", async () => {
+    const { slack } = await stoppedAfterTest(slackStandInServer(), ({ close }) => close())
+    const replies = [WHOM, CONVERSATIONS].map((request) => given(slack.url, request, AT))
+
+    const answered: { status: number; headers: Record<string, string>; body: string }[] = []
+    for (const request of [WHOM, CONVERSATIONS]) {
+      const response = await ask(atStandIn(slack.url, request), request.method)
+      answered.push({ status: response.status, headers: Object.fromEntries(response.headers), body: await response.text() })
+    }
+
+    expect(replies.map(({ status }) => status)).toEqual([200, 200])
+    expect([WHOM, CONVERSATIONS].map((request) => given(slack.url, request, LONG_AFTER).body)).toEqual(replies.map(({ body }) => body))
+    expect(answered.map(({ status, body }) => ({ status, body }))).toEqual(replies.map(({ status, body }) => ({ status, body })))
+    // Node's server adds headers of its own: how the connection is kept and the body is sent.
+    expect(answered.map(({ headers }) => headers)).toMatchObject(replies.map(({ headers }) => butTheDate(headers)))
+  })
+
+  it("gives an address on this Mac that a core takes in place of Slack's own", async () => {
+    const { slack } = await stoppedAfterTest(slackStandInServer(), ({ close }) => close())
+
+    expect(SETTINGS["sources.endpoints"].schema.safeParse({ slack: slack.url }).success).toBe(true)
+  })
+
+  it("answers any other request with a 404, and keeps none of them among the requests it answered", async () => {
+    const { slack } = await stoppedAfterTest(slackStandInServer(), ({ close }) => close())
+
+    const asGet = await ask(atStandIn(slack.url, WHOM), "GET")
+    const elsewhere = await ask(`${slack.url}/auth.test`, "POST")
+
+    expect([asGet.status, elsewhere.status]).toEqual([404, 404])
+    expect(slack.requests()).toEqual([])
+  })
+
+  it("keeps the verb, the path and the authorization of each request it answered, in the order they came", async () => {
+    const { slack } = await stoppedAfterTest(slackStandInServer(), ({ close }) => close())
+
+    await ask(atStandIn(slack.url, WHOM), WHOM.method, "Bearer xoxp-made-up-token-of-one")
+    await ask(atStandIn(slack.url, CONVERSATIONS), CONVERSATIONS.method, null)
+    await ask(atStandIn(slack.url, WHOM), WHOM.method, "Bearer xoxp-made-up-token-of-another")
+
+    expect(slack.requests()).toEqual([
+      { method: "POST", path: "/api/auth.test", authorization: "Bearer xoxp-made-up-token-of-one" },
+      { method: "GET", path: "/api/users.conversations", authorization: null },
+      { method: "POST", path: "/api/auth.test", authorization: "Bearer xoxp-made-up-token-of-another" }
+    ])
+  })
+
+  it("frees its port once it is closed, after a request as well", async () => {
+    const { slack, close } = await stoppedAfterTest(slackStandInServer(), ({ close }) => close())
+    await (await ask(atStandIn(slack.url, WHOM), WHOM.method)).text()
+
+    await close()
+    const again = http.createServer()
+    onTestFinished(() => new Promise<void>((resolve) => again.close(() => resolve())))
+    again.listen(Number(new URL(slack.url).port), "localhost")
     await once(again, "listening")
 
     expect(again.listening).toBe(true)
