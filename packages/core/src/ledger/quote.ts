@@ -19,9 +19,8 @@ const UNSPACED = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Scrip
 const DIGIT = /^\p{Nd}$/u
 
 /**
- * Finds a model's quote in the text it was copied from. Both are folded alike (compatibility forms, case, quote marks and dashes,
- * runs of white space, marks that take no room), and a quote stands only where it begins and ends a word or a number, so a quote
- * found is a span of the text as it is, [start, end) in UTF-16 units.
+ * Finds a model's quote in the text it was copied from, both folded alike (compatibility forms, case, quote marks, dashes, spacing, marks
+ * that take no room) and standing only on the edges of words and numbers, as a span of the text as it is, [start, end) in UTF-16 units.
  */
 export function locateQuote(text: string, quote: string): QuoteSpan {
   const source = folded(text)

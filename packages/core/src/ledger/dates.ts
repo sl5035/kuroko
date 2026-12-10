@@ -17,7 +17,7 @@ export type DateReading = { kind: "day"; day: string } | { kind: "no-day"; why: 
 export interface DatePhraseContext {
   /** Epoch milliseconds: the line's own time, never now. */
   at: number
-  /** An IANA name: the Mac's, `clock.timeZone()`. An unknown zone throws the RangeError of Intl. */
+  /** An IANA name: the Mac's, `clock.timeZone()`; an unknown zone throws the RangeError of Intl. */
   timeZone: string
   direction: DateDirection
 }
@@ -80,9 +80,8 @@ const MONTH_OF: ReadonlyMap<string, number> = new Map<string, number>([
 ])
 
 /**
- * A phrase as one calendar day of the zone, counted from the day it was said: the table of what teams say first, then chrono under four
- * rules. One reading, of the whole phrase, certain of a day or a weekday; the words name a day, not a span; the day lies on the side
- * asked; and it is chrono's own year, month and day, counted from the day itself.
+ * A phrase as one calendar day of the zone, counted from the day it was said: the table of what teams say, else chrono when one reading of
+ * the whole phrase is certain of a day or a weekday, names no span, lies on the side asked and is chrono's own year, month and day.
  */
 export function resolveDatePhrase(phrase: string, { at, timeZone, direction }: DatePhraseContext): DateReading {
   const collapsed = phrase.trim().replace(/\s+/g, " ").replace(FINAL_MARKS, "")

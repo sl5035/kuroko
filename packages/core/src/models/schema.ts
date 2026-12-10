@@ -35,9 +35,8 @@ const TAKEN: ReadonlySet<string> = new Set([
 export const MOST_UNIONS = 16
 
 /**
- * A zod schema as the JSON Schema of a structured reply, in the keywords both providers take. It throws, naming where, for a root
- * that is no object, an object that may leave a key out or take other keys, any reference to a schema (so that none refers to
- * itself), a keyword outside the set both take, a schema that names no type, and more than MOST_UNIONS keys that hold a union.
+ * A zod schema as a structured reply's JSON Schema in the keywords both providers take, throwing with the path for a non-object root, an
+ * object with an optional or an extra key, a reference (so none refers to itself), another keyword, no type, or over MOST_UNIONS unions.
  */
 export function providerSchema(schema: z.ZodType): Record<string, unknown> {
   let unions = 0
