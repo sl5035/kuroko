@@ -371,15 +371,25 @@ describe("the text a brief gives", () => {
 
   test("is each person's name and each thing's label and title on one line, cut the same", async () => {
     const bench = await sampleBench()
-    append(bench, [issue("issue-long", { key: "OPS-1", title: `Spread\nover\tlines ${"y".repeat(130)}` })])
+    append(bench, [
+      issue("issue-long", { key: "OPS-1", title: `Spread\nover\tlines ${"y".repeat(130)}` }),
+      project("long", `Cold\nstorage\tplan ${"w".repeat(130)}`)
+    ])
 
     const brief = buildBrief(
       bench.db,
-      meeting({ description: "OPS-1", attendees: [invited("pat@quill.example", `Pat\n Quill ${"z".repeat(130)}`)] })
+      meeting({
+        title: `Cold storage plan ${"w".repeat(130)}`,
+        description: "OPS-1",
+        attendees: [invited("pat@quill.example", `Pat\n Quill ${"z".repeat(130)}`)]
+      })
     )
 
     expect(brief.people).toEqual([{ name: `Pat Quill ${"z".repeat(110)}`, self: false }])
-    expect(brief.links).toEqual([{ type: "issue", label: "OPS-1", title: `Spread over lines ${"y".repeat(102)}` }])
+    expect(brief.links).toEqual([
+      { type: "project", label: `Cold storage plan ${"w".repeat(102)}`, title: null },
+      { type: "issue", label: "OPS-1", title: `Spread over lines ${"y".repeat(102)}` }
+    ])
   })
 })
 
