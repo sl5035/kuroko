@@ -1,6 +1,7 @@
-import { type EventName, type EventParams, type MethodResult, RpcError } from "@kuroko/protocol"
+import { type EventName, type EventParams, type MethodResult, RpcError, type Settings } from "@kuroko/protocol"
 import { calendarWanted } from "../ingest/calendar"
 import { isoTime } from "../ingest/encoding"
+import { buildBrief, type MeetingBrief } from "../ledger/brief"
 import {
   type CalendarEventRef,
   choicesAt,
@@ -9,14 +10,16 @@ import {
   FEWEST_INVITED,
   isEvent,
   matchEvent,
+  type MatchHow,
   meetingsOf,
   nextChange,
   READ_AROUND_MS,
-  readEndedWell
+  readEndedWell,
+  readsUnsettled
 } from "../live/calendar"
 import type { Cancel, Clock } from "../platform/clock"
 import { errorFields, type Logger } from "../platform/logger"
-import { readCalendarEvent, readCalendarEvents, readCalendarReads, type StoredCalendarEvent } from "../store/calendar"
+import { type CalendarRow, readCalendarEvent, readCalendarEvents, readCalendarReads, type StoredCalendarEvent } from "../store/calendar"
 import type { Db } from "../store/database"
 import { readMeeting } from "../store/meetings"
 import { readSettings } from "../store/settings"
@@ -45,14 +48,18 @@ export interface MeetingCalendar {
   view(): CalendarView
   /**
    * Holds the meeting that has just started, with no event, then, while a switch is on, matches it as at the moment its row says it
-   * started. Never throws.
+   * started and builds its brief while the brief is on. A match that found nothing while a read had not ended well waits. Never throws.
    */
   started(meetingId: string, clicked: CalendarEventRef | undefined): void
   /** Matches the meeting in session to the event named, or to none; throws the RpcError `conflict` or `not_found`. */
   match(event: CalendarEventRef | null): void
+  /** The brief of the meeting while it is the one in session, is matched, the brief is on and its match still holds. */
+  briefFor(meetingId: string): MeetingBrief | undefined
+  /** The names of the people the brief of the meeting in session names, in its order; none without a brief. */
+  attendeeNames(): string[]
   /**
-   * Told after a calendar read ended, a setting changed or the Mac woke: tells windows when what calendar.events answers changed, and
-   * times the next change. Never throws.
+   * Told after a calendar read ended, a setting changed or the Mac woke: makes a match that waits, keeps the brief in step with the
+   * switch and its event's row, tells windows when what calendar.events answers changed, and times the next change. Never throws.
    */
   changed(): void
   /** Cancels the timer, as the core stops and before its store closes. */
@@ -66,11 +73,20 @@ interface Look {
   now: number
 }
 
-/** The meeting that started last: the cue the user clicked to start it, and the event it is matched to. */
+/** The meeting that started last: the cue the user clicked to start it, the event it is matched to, and that event's brief. */
 interface Held {
   meetingId: string
   clicked: CalendarEventRef | null
   event: CalendarEventRef | null
+  /** Whether a match that found nothing while a read had not ended well is made again once one has. */
+  waiting: boolean
+  brief: HeldBrief | undefined
+}
+
+/** A brief, and what of its event's row it was built from: a row that says something else builds it again. */
+interface HeldBrief {
+  brief: MeetingBrief
+  from: string
 }
 
 /** The meeting calendar of a core: of the calendar's rows it trusts only those the latest read of their account ended well with. */
@@ -126,6 +142,7 @@ export function createMeetingCalendar({ db, clock, logger, standing, publish }: 
     cancelTimer = undefined
     // Its callers have done their own work already, and a timer has nobody to throw to.
     try {
+      keepHeldInStep(readSettings(db, logger))
       const { view, meetings, now } = look()
       tell(view)
       const next = nextChange(meetings, now)
@@ -135,8 +152,45 @@ export function createMeetingCalendar({ db, clock, logger, standing, publish }: 
     }
   }
 
-  /** The event a meeting is, by the cue clicked to start it or by the rules, as at the moment its row says it started. */
-  function attempt({ meetingId, clicked }: Held): ReturnType<typeof matchEvent> {
+  /** Makes the held meeting's match while it waits, and keeps its brief in step with the switch and its event's row. */
+  function keepHeldInStep(settings: Settings): void {
+    if (held === undefined) return
+    if (!calendarWanted(settings)) {
+      held = { ...held, waiting: false, brief: undefined }
+      return
+    }
+    const { state, meetingId } = standing()
+    if (state === "idle" || meetingId !== held.meetingId) return
+    if (held.waiting) {
+      const { next, how } = attempted(held, settings)
+      held = next
+      if (next.event !== null) lastMatched = next.event
+      if (!next.waiting) logMatched(next, how)
+    }
+    if (!settings["meeting.brief"]) {
+      held = { ...held, brief: undefined }
+      return
+    }
+    if (held.event === null) return
+    const row = readCalendarEvent(db, held.event.accountId, held.event.eventId)
+    if (row !== undefined && eventHolds(row, readCalendarReads(db)) && held.brief?.from !== contentOf(row)) {
+      held = { ...held, brief: briefOf(row) }
+    }
+  }
+
+  /** The held meeting after a match attempt: matched, with its brief while the brief is on, or still without its event. */
+  function attempted(current: Held, settings: Settings): { next: Held; how: MatchHow } {
+    const { event, how, waiting } = attempt(current)
+    if (event === undefined) return { next: { ...current, waiting }, how }
+    const brief = settings["meeting.brief"] ? briefOf(event) : undefined
+    return { next: { ...current, event: refOf(event), waiting: false, brief }, how }
+  }
+
+  /**
+   * The event a meeting is, by the cue clicked to start it or by the rules, as at the moment its row says it started, and whether a
+   * match that found nothing waits for a read that ends well.
+   */
+  function attempt({ meetingId, clicked }: Held): ReturnType<typeof matchEvent> & { waiting: boolean } {
     const meeting = readMeeting(db, meetingId)
     if (meeting === undefined) throw new Error(`meeting ${meetingId} has no row to be matched by its start`)
     const at = Date.parse(meeting.startedAt)
@@ -144,25 +198,44 @@ export function createMeetingCalendar({ db, clock, logger, standing, publish }: 
     const row = clicked === null ? undefined : readCalendarEvent(db, clicked.accountId, clicked.eventId)
     // The clicked event's own account has not read well: another account's meeting is never matched by the rules in its place.
     if (row !== undefined && row.attendees.length >= FEWEST_INVITED && !readEndedWell(reads, row.accountId)) {
-      return { event: undefined, how: "none" }
+      return { event: undefined, how: "none", waiting: true }
     }
     const rows = readCalendarEvents(db, { from: isoTime(at - READ_AROUND_MS), to: isoTime(at + READ_AROUND_MS) })
-    return matchEvent(meetingsOf(rows, reads), at, row !== undefined && eventHolds(row, reads) ? row : undefined)
+    const found = matchEvent(meetingsOf(rows, reads), at, row !== undefined && eventHolds(row, reads) ? row : undefined)
+    return { ...found, waiting: found.event === undefined && readsUnsettled(reads) }
+  }
+
+  function briefOf(row: CalendarRow): HeldBrief {
+    return { brief: buildBrief(db, row), from: contentOf(row) }
+  }
+
+  /** Logs how the meeting was matched, by counts alone: nothing of the invitation. */
+  function logMatched({ meetingId, event, waiting, brief }: Held, how: MatchHow): void {
+    const { people, links } = brief?.brief ?? { people: [], links: [] }
+    logger.info("calendar", "matched", { meetingId, how, matched: event !== null, waiting, people: people.length, links: links.length })
+  }
+
+  function briefFor(meetingId: string): MeetingBrief | undefined {
+    const current = held
+    if (current?.brief === undefined || current.event === null || current.meetingId !== meetingId) return undefined
+    const { state, meetingId: inSession } = standing()
+    if (state === "idle" || inSession !== meetingId || !readSettings(db, logger)["meeting.brief"]) return undefined
+    const row = readCalendarEvent(db, current.event.accountId, current.event.eventId)
+    return row !== undefined && eventHolds(row, readCalendarReads(db)) ? current.brief.brief : undefined
   }
 
   return {
     view: () => look().view,
     started(meetingId, clicked) {
-      held = { meetingId, clicked: clicked ?? null, event: null }
+      held = { meetingId, clicked: clicked ?? null, event: null, waiting: false, brief: undefined }
       // The session has started either way: a meeting a failure left with no event can still be matched by hand.
       try {
-        if (calendarWanted(readSettings(db, logger))) {
-          const { event, how } = attempt(held)
-          if (event !== undefined) {
-            held = { ...held, event: refOf(event) }
-            lastMatched = refOf(event)
-          }
-          logger.info("calendar", "matched", { meetingId, how, matched: event !== undefined })
+        const settings = readSettings(db, logger)
+        if (calendarWanted(settings)) {
+          const { next, how } = attempted(held, settings)
+          held = next
+          if (next.event !== null) lastMatched = next.event
+          logMatched(next, how)
         }
       } catch (err) {
         logger.error("calendar", "match_failed", errorFields(err))
@@ -174,16 +247,24 @@ export function createMeetingCalendar({ db, clock, logger, standing, publish }: 
       if (held === undefined || state === "idle" || meetingId !== held.meetingId) {
         throw new RpcError("conflict", "no meeting is in session to be matched to a calendar event")
       }
-      const wanted = calendarWanted(readSettings(db, logger))
+      const settings = readSettings(db, logger)
+      const wanted = calendarWanted(settings)
       const row = event === null || !wanted ? undefined : readCalendarEvent(db, event.accountId, event.eventId)
       if (event !== null && (row === undefined || meetingsOf([row], readCalendarReads(db)).length === 0)) {
         throw new RpcError("not_found", "that event is no meeting on the calendar now")
       }
       const chosen = row === undefined ? null : refOf(row)
-      held = { ...held, event: chosen }
+      const brief = row !== undefined && settings["meeting.brief"] ? briefOf(row) : undefined
+      held = { ...held, event: chosen, waiting: false, brief }
       lastMatched = chosen
-      if (wanted) logger.info("calendar", "matched", { meetingId: held.meetingId, how: "chosen", matched: chosen !== null })
+      if (wanted) logMatched(held, "chosen")
       tellNow()
+    },
+    briefFor,
+    attendeeNames() {
+      const { meetingId } = standing()
+      const brief = meetingId === null ? undefined : briefFor(meetingId)
+      return brief === undefined ? [] : brief.people.map(({ name }) => name)
     },
     changed,
     stop() {
@@ -213,4 +294,9 @@ function shown({ accountId, eventId, title, startsAt, endsAt }: StoredCalendarEv
 
 function refOf({ accountId, eventId }: CalendarEventRef): CalendarEventRef {
   return { accountId, eventId }
+}
+
+/** What of an event's row its brief is built from. */
+function contentOf({ title, description, attendees }: CalendarRow): string {
+  return JSON.stringify([title, description, attendees])
 }

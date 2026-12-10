@@ -1,5 +1,6 @@
 import type { EventName } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import type { MeetingBrief } from "../../src/ledger/brief"
 import { errorFields } from "../../src/platform/logger"
 import { createMeetingCalendar, meetingCalendarHandlers } from "../../src/server/meetingCalendar"
 import type { SessionStanding } from "../../src/server/session"
@@ -15,8 +16,8 @@ import {
   type Db
 } from "../../src/store/index"
 import { FakeClock, type MemoryLogger } from "../../src/testing/index"
-import { openBench } from "../ingest/support"
-import { errorOf, greetedPeer, serveRpc, successOf } from "./support"
+import { openBench, type Bench } from "../ingest/support"
+import { errorOf, greetedPeer, sampleBench, serveRpc, successOf } from "./support"
 
 // Made up: every event, person and address.
 
@@ -35,6 +36,8 @@ const NOTHING = { cue: null, match: null, candidates: [] }
 const DAY = 86_400_000
 const CONFLICT = "no meeting is in session to be matched to a calendar event"
 const NOT_FOUND = "that event is no meeting on the calendar now"
+/** The ledger review's brief on a bench that knows nobody: Maya Okafor as the invitation names her, and the user, whom it does not name. */
+const REVIEW_BRIEF: MeetingBrief = { title: "Made-up ledger review", people: [{ name: "Maya Okafor", self: false }], others: 1, links: [] }
 
 /** An event the meeting calendar published, and when, on the bench's clock. */
 interface Told {
@@ -68,6 +71,11 @@ function review(members: Partial<CalendarRow> = {}): CalendarRow {
 /** The standup, a minute after the ledger review's start, to its end. */
 function standup(): CalendarRow {
   return review({ eventId: "evt-made-up-standup", title: "Made-up standup", startsAt: iso(START + 60_000), endsAt: iso(END) })
+}
+
+/** The ledger review with Theo Brandt invited too. */
+function reviewWithTheo(): CalendarRow {
+  return review({ attendees: [...review().attendees, invited("theo.brandt@example.com", "Theo Brandt")] })
 }
 
 /** Time the user keeps for themselves at the ledger review's hour: only they are invited. */
@@ -116,6 +124,16 @@ function matchedLine(how: string, matched: boolean, meetingId = MEETING) {
   return { level: "info", scope: "calendar", event: "matched", fields: { meetingId, how, matched } }
 }
 
+/** The line of a start that found nothing while a read had not ended well: it waits for one that does. */
+function waitingLine(meetingId = MEETING) {
+  return { level: "info", scope: "calendar", event: "matched", fields: { meetingId, how: "none", matched: false, waiting: true } }
+}
+
+/** The line of a match that waited, once a read that ended well let it find its event. */
+function waitedLine(how: string, meetingId = MEETING) {
+  return { level: "info", scope: "calendar", event: "matched", fields: { meetingId, how, matched: true, waiting: false } }
+}
+
 function calendarRecords(logger: MemoryLogger) {
   return logger.records.filter(({ scope }) => scope === "calendar")
 }
@@ -143,7 +161,11 @@ function changedAt(at: number): Told {
  * `told` is every event it published.
  */
 function calendarBench(now: number, rows: readonly CalendarRow[], switches: { brief: boolean; cue: boolean }) {
-  const bench = openBench(new FakeClock(now))
+  return calendarOn(openBench(new FakeClock(now)), rows, switches)
+}
+
+/** The same over a bench of the test's own, at the moment its clock gives. */
+function calendarOn(bench: Bench, rows: readonly CalendarRow[], switches: { brief: boolean; cue: boolean }) {
   connectGoogle(bench.db, GOOGLE_ACCOUNT)
   readWell(bench.db, rows, READ_AT)
   writeSettings(bench.db, { "meeting.brief": switches.brief, "meeting.cue": switches.cue }, bench.logger)
@@ -605,6 +627,324 @@ describe("calendar.match, called over a socket", () => {
     expect(alone).toEqual(errorOf(3, "not_found", NOT_FOUND))
     expect(none).toEqual(successOf(4, {}))
     expect(calendar.view().match).toBeNull()
+  })
+})
+
+describe("a match that waits for a calendar read that ends well", () => {
+  test("takes the clicked meeting once its account's read ends well, and not before: windows are told once, and its brief is built", () => {
+    const { calendar, clock, db, logger, told } = calendarBench(START, [review()], { brief: true, cue: false })
+    saveCalendarRead(db, GOOGLE_ACCOUNT, { at: iso(START - 60_000), error: "secret_not_held", limitedUntil: null })
+    begun(db, START)
+
+    calendar.started(MEETING, ref(review()))
+    clock.advance(10_000)
+    saveCalendarRead(db, GOOGLE_ACCOUNT, { at: iso(clock.now()), error: "secret_not_held", limitedUntil: null })
+    calendar.changed()
+
+    expect(calendar.view()).toEqual(NOTHING)
+    expect(calendar.briefFor(MEETING)).toBeUndefined()
+    expect(calendarRecords(logger)).toStrictEqual([{ ...waitingLine(), fields: { ...waitingLine().fields, people: 0, links: 0 } }])
+    expect(told).toEqual([])
+
+    clock.advance(20_000)
+    readWell(db, [review()], clock.now())
+    calendar.changed()
+
+    expect(calendar.view()).toEqual({ ...NOTHING, match: shown(review()) })
+    expect(told).toEqual([changedAt(START + 30_000)])
+    expect(calendar.briefFor(MEETING)).toEqual(REVIEW_BRIEF)
+    expect(calendarRecords(logger)).toMatchObject([waitingLine(), waitedLine("clicked")])
+    calendar.changed()
+    expect(calendarRecords(logger)).toHaveLength(2)
+    assertNothingOf(logger, [review()])
+  })
+
+  test("leaves a choice made while it waits standing: matched to none, a read that ends well matches nothing", () => {
+    const { calendar, clock, db, logger } = calendarBench(START, [review()], { brief: true, cue: false })
+    saveCalendarRead(db, GOOGLE_ACCOUNT, { at: iso(START - 60_000), error: "secret_not_held", limitedUntil: null })
+    begun(db, START)
+    calendar.started(MEETING, ref(review()))
+
+    calendar.match(null)
+    clock.advance(30_000)
+    readWell(db, [review()], clock.now())
+    calendar.changed()
+
+    expect(calendar.view()).toEqual({ ...NOTHING, candidates: [shown(review())] })
+    expect(calendar.briefFor(MEETING)).toBeUndefined()
+    expect(calendarRecords(logger)).toMatchObject([waitingLine(), matchedLine("chosen", false)])
+    expect(calendarRecords(logger)).toHaveLength(2)
+  })
+
+  test("with nothing clicked while the only account's read failed, waits, then matches by the rules as at the meeting's start", () => {
+    const { calendar, clock, db, logger } = calendarBench(START, [review()], { brief: true, cue: false })
+    saveCalendarRead(db, GOOGLE_ACCOUNT, { at: iso(START - 60_000), error: "unavailable", limitedUntil: null })
+    begun(db, START)
+
+    calendar.started(MEETING, undefined)
+    expect(calendar.view().match).toBeNull()
+
+    clock.advance(1_200_000)
+    readWell(db, [review()], clock.now())
+    calendar.changed()
+
+    expect(calendar.view()).toEqual({ ...NOTHING, match: shown(review()) })
+    expect(calendar.briefFor(MEETING)).toEqual(REVIEW_BRIEF)
+    expect(calendarRecords(logger)).toMatchObject([waitingLine(), waitedLine("only")])
+  })
+
+  test("waits while the rules find nothing in a healthy account and another's read failed, and matches once that read ends well", () => {
+    const sync = review({ eventId: "evt-made-up-side-sync", title: "Made-up side sync" })
+    const { calendar, clock, db, logger } = calendarBench(START, [], { brief: true, cue: false })
+    connectGoogle(db, SIDE_ACCOUNT)
+    readWell(db, [sync], READ_AT, SIDE_ACCOUNT)
+    saveCalendarRead(db, SIDE_ACCOUNT, { at: iso(START - 60_000), error: "unavailable", limitedUntil: null })
+    begun(db, START)
+
+    calendar.started(MEETING, undefined)
+    expect(calendar.view().match).toBeNull()
+
+    clock.advance(30_000)
+    readWell(db, [sync], clock.now(), SIDE_ACCOUNT)
+    calendar.changed()
+
+    expect(calendar.view().match).toEqual(shown(sync, SIDE_ACCOUNT))
+    expect(calendarRecords(logger)).toMatchObject([waitingLine(), waitedLine("only")])
+  })
+
+  test("waits, running no rule, while the clicked event's own account has not read well, and takes it as clicked once it has", () => {
+    const sync = review({ eventId: "evt-made-up-side-sync", title: "Made-up side sync" })
+    const { calendar, clock, db, logger } = calendarBench(START, [review()], { brief: true, cue: false })
+    connectGoogle(db, SIDE_ACCOUNT)
+    readWell(db, [sync], READ_AT, SIDE_ACCOUNT)
+    saveCalendarRead(db, GOOGLE_ACCOUNT, { at: iso(START - 60_000), error: "secret_not_held", limitedUntil: null })
+    begun(db, START)
+
+    calendar.started(MEETING, ref(review()))
+    calendar.changed()
+    expect(calendar.view()).toEqual({ ...NOTHING, candidates: [shown(sync, SIDE_ACCOUNT)] })
+
+    clock.advance(30_000)
+    readWell(db, [review()], clock.now())
+    calendar.changed()
+
+    expect(calendar.view()).toEqual({ ...NOTHING, match: shown(review()), candidates: [shown(sync, SIDE_ACCOUNT)] })
+    expect(calendarRecords(logger)).toMatchObject([waitingLine(), waitedLine("clicked")])
+  })
+
+  test("stops waiting once every read ended well though the rules still find nothing, logs that once, and matches nothing later", () => {
+    const { calendar, clock, db, logger } = calendarBench(START, [review()], { brief: true, cue: false })
+    saveCalendarRead(db, GOOGLE_ACCOUNT, { at: iso(START - 60_000), error: "unavailable", limitedUntil: null })
+    begun(db, START)
+    calendar.started(MEETING, undefined)
+
+    clock.advance(30_000)
+    readWell(db, [], clock.now())
+    calendar.changed()
+    clock.advance(30_000)
+    readWell(db, [review()], clock.now())
+    calendar.changed()
+
+    expect(calendar.view()).toEqual({ ...NOTHING, candidates: [shown(review())] })
+    expect(calendarRecords(logger)).toMatchObject([waitingLine(), { fields: { how: "none", matched: false, waiting: false } }])
+    expect(calendarRecords(logger)).toHaveLength(2)
+  })
+
+  test("stops waiting when both switches go off: with a switch on again and a read that ended well, nothing is matched", () => {
+    const { calendar, clock, db, logger } = calendarBench(START, [review()], { brief: true, cue: false })
+    saveCalendarRead(db, GOOGLE_ACCOUNT, { at: iso(START - 60_000), error: "secret_not_held", limitedUntil: null })
+    begun(db, START)
+    calendar.started(MEETING, ref(review()))
+
+    writeSettings(db, { "meeting.brief": false }, logger)
+    calendar.changed()
+    writeSettings(db, { "meeting.brief": true }, logger)
+    clock.advance(30_000)
+    readWell(db, [review()], clock.now())
+    calendar.changed()
+
+    expect(calendar.view()).toEqual({ ...NOTHING, candidates: [shown(review())] })
+    expect(calendar.briefFor(MEETING)).toBeUndefined()
+    expect(calendarRecords(logger)).toMatchObject([waitingLine()])
+    expect(calendarRecords(logger)).toHaveLength(1)
+  })
+})
+
+describe("the brief of the meeting in session", () => {
+  test("is its matched event's brief, the same object at each call, and none for another meeting, while idle or with the brief off", () => {
+    const { calendar, db, logger, session } = calendarBench(START, [review()], { brief: true, cue: true })
+    expect(calendar.briefFor(MEETING)).toBeUndefined()
+    begun(db, START)
+    calendar.started(MEETING, ref(review()))
+
+    const brief = calendar.briefFor(MEETING)
+
+    expect(brief).toEqual(REVIEW_BRIEF)
+    expect(calendar.briefFor(MEETING)).toBe(brief)
+    expect(calendar.briefFor("made-up-meeting-other")).toBeUndefined()
+    session.standing = { state: "live", meetingId: "made-up-meeting-other" }
+    expect(calendar.briefFor(MEETING)).toBeUndefined()
+    session.standing = IDLE
+    expect(calendar.briefFor(MEETING)).toBeUndefined()
+    session.standing = { state: "paused", meetingId: MEETING }
+    expect(calendar.briefFor(MEETING)).toBe(brief)
+    writeSettings(db, { "meeting.brief": false }, logger)
+    expect(calendar.briefFor(MEETING)).toBeUndefined()
+    writeSettings(db, { "meeting.brief": true }, logger)
+    expect(calendar.briefFor(MEETING)).toBe(brief)
+  })
+
+  test("is none after a read of its account that failed and once its row is gone, and the same again after a read that ended well", () => {
+    const { calendar, clock, db } = calendarBench(START, [review(), standup()], { brief: true, cue: true })
+    begun(db, START)
+    calendar.started(MEETING, ref(review()))
+    const brief = calendar.briefFor(MEETING)
+    expect(brief).toEqual(REVIEW_BRIEF)
+
+    clock.advance(60_000)
+    saveCalendarRead(db, GOOGLE_ACCOUNT, { at: iso(clock.now()), error: "unavailable", limitedUntil: null })
+    calendar.changed()
+    expect(calendar.briefFor(MEETING)).toBeUndefined()
+
+    clock.advance(60_000)
+    saveCalendarRead(db, GOOGLE_ACCOUNT, { at: iso(clock.now()), error: null, limitedUntil: null })
+    calendar.changed()
+    expect(calendar.briefFor(MEETING)).toBe(brief)
+
+    clock.advance(60_000)
+    readWell(db, [standup()], clock.now())
+    calendar.changed()
+    expect(calendar.briefFor(MEETING)).toBeUndefined()
+  })
+
+  test("is built only while the brief is on, at a start or a choice: a choice of another event gives its brief, and one of none gives none", () => {
+    const { calendar, db, logger } = calendarBench(START + 60_000, [review(), standup()], { brief: false, cue: true })
+    begun(db, START + 60_000)
+    calendar.started(MEETING, ref(review()))
+    writeSettings(db, { "meeting.brief": true }, logger)
+    expect(calendar.briefFor(MEETING)).toBeUndefined()
+
+    calendar.match(ref(standup()))
+    expect(calendar.briefFor(MEETING)).toEqual({ ...REVIEW_BRIEF, title: "Made-up standup" })
+    calendar.match(ref(review()))
+    expect(calendar.briefFor(MEETING)).toEqual(REVIEW_BRIEF)
+    calendar.match(null)
+    expect(calendar.briefFor(MEETING)).toBeUndefined()
+
+    writeSettings(db, { "meeting.brief": false }, logger)
+    calendar.match(ref(standup()))
+    writeSettings(db, { "meeting.brief": true }, logger)
+    expect(calendar.briefFor(MEETING)).toBeUndefined()
+  })
+})
+
+describe("keeping the brief in step", () => {
+  test("builds it once told that the brief came on in a meeting matched while it was off, and drops it once told it went off", () => {
+    const { calendar, db, logger } = calendarBench(START, [review()], { brief: false, cue: true })
+    begun(db, START)
+    calendar.started(MEETING, ref(review()))
+    expect(calendar.view().match).toEqual(shown(review()))
+
+    writeSettings(db, { "meeting.brief": true }, logger)
+    calendar.changed()
+    const brief = calendar.briefFor(MEETING)
+    expect(brief).toEqual(REVIEW_BRIEF)
+
+    writeSettings(db, { "meeting.brief": false }, logger)
+    calendar.changed()
+    writeSettings(db, { "meeting.brief": true }, logger)
+    expect(calendar.briefFor(MEETING)).toBeUndefined()
+    calendar.changed()
+    expect(calendar.briefFor(MEETING)).toEqual(REVIEW_BRIEF)
+    expect(calendar.briefFor(MEETING)).not.toBe(brief)
+  })
+
+  test("builds a new one when the invitation's title, description or people change, and keeps it when a read only confirms them", () => {
+    const { calendar, clock, db } = calendarBench(START, [reviewWithTheo()], { brief: true, cue: false })
+    begun(db, START)
+    calendar.started(MEETING, ref(reviewWithTheo()))
+    const first = calendar.briefFor(MEETING)
+    expect(first?.people).toEqual([
+      { name: "Maya Okafor", self: false },
+      { name: "Theo Brandt", self: false }
+    ])
+    const readAgain = (row: CalendarRow) => {
+      clock.advance(60_000)
+      readWell(db, [row], clock.now())
+      calendar.changed()
+      return calendar.briefFor(MEETING)
+    }
+
+    expect(readAgain(reviewWithTheo())).toBe(first)
+    expect(readAgain({ ...reviewWithTheo(), conferenceUrl: "https://meet.example.com/made-up-moved", updatedAt: iso(START) })).toBe(first)
+    const lessTheo = readAgain(review())
+    expect(lessTheo).toEqual(REVIEW_BRIEF)
+    expect(JSON.stringify(lessTheo)).not.toContain("Theo Brandt")
+    const described = readAgain(review({ description: "Made-up notes for the review" }))
+    expect(described).toEqual(REVIEW_BRIEF)
+    expect(described).not.toBe(lessTheo)
+    expect(readAgain(review({ description: "Made-up notes for the review", title: "Made-up ledger review, moved" }))).toEqual({
+      ...REVIEW_BRIEF,
+      title: "Made-up ledger review, moved"
+    })
+  })
+})
+
+describe("the names of the people invited", () => {
+  test("are those the brief of the meeting in session names, in its order, and none with the brief off or while no meeting is in session", () => {
+    const { calendar, db, logger, session } = calendarBench(START, [reviewWithTheo()], { brief: true, cue: true })
+    expect(calendar.attendeeNames()).toEqual([])
+    begun(db, START)
+    calendar.started(MEETING, ref(reviewWithTheo()))
+
+    expect(calendar.attendeeNames()).toEqual(["Maya Okafor", "Theo Brandt"])
+    session.standing = IDLE
+    expect(calendar.attendeeNames()).toEqual([])
+    session.standing = IN_SESSION
+    writeSettings(db, { "meeting.brief": false }, logger)
+    expect(calendar.attendeeNames()).toEqual([])
+  })
+})
+
+describe("the line a match logs", () => {
+  test("counts the people and the links of the brief, 0 with the brief off, and names none of them", async () => {
+    const bench = await sampleBench()
+    bench.clock.advance(START - bench.clock.now())
+    const planned = review({
+      title: "Made-up ENG-101 review",
+      description: "Made-up: https://github.com/tallybrook/ledger-service/pull/214",
+      attendees: [
+        invited("user@example.com", null, true),
+        invited("maya@tallybrook.example", "Made-up Maya"),
+        invited("theo@tallybrook.example", "Made-up Theo")
+      ]
+    })
+    const { calendar, db, logger } = calendarOn(bench, [planned], { brief: true, cue: true })
+    begun(db, START)
+
+    calendar.started(MEETING, ref(planned))
+    const brief = calendar.briefFor(MEETING)
+    writeSettings(db, { "meeting.brief": false }, logger)
+    calendar.match(ref(planned))
+
+    expect(brief).toMatchObject({
+      people: [{ name: "Maya Okafor" }, { name: "Theo Brandt" }],
+      others: 1,
+      links: [{ label: "ENG-101" }, { label: "#214" }]
+    })
+    expect(calendarRecords(logger)).toStrictEqual([
+      { ...matchedLine("clicked", true), fields: { ...matchedLine("clicked", true).fields, waiting: false, people: 2, links: 2 } },
+      { ...matchedLine("chosen", true), fields: { ...matchedLine("chosen", true).fields, waiting: false, people: 0, links: 0 } }
+    ])
+    assertNothingOf(logger, [planned])
+    logger.assertNoContent([
+      "Maya Okafor",
+      "Theo Brandt",
+      "ENG-101",
+      "Migrate billing to the new ledger service",
+      "#214",
+      "Add the ledger write path"
+    ])
   })
 })
 
