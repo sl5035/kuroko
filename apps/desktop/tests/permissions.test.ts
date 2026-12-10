@@ -16,7 +16,7 @@ const ask = (change: Partial<PermissionQuestion>, pages = INSTALLED): boolean =>
 /** Writing the clipboard, asked for by the panel on the app's own page. */
 const COPY: Partial<PermissionQuestion> = { permission: "clipboard-sanitized-write", window: "chat", url: PANEL_URL, media: null }
 
-/** Every other permission Electron 44 names, and one it does not. */
+/** Every other permission Electron 45 names, and one it does not. */
 const NEVER_GRANTED = [
   "ar",
   "automatic-fullscreen",
