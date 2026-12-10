@@ -74,3 +74,24 @@ export function matchChoices(view: CalendarView): MatchChoice[] {
 export function matchFailureInWords(error: CoreFailure): string {
   return error.code === "not_found" ? t("That event is no longer on your calendar.") : failureInWords(error)
 }
+
+/** What the brief's switch sends while it is on, and to whom. */
+export function briefSwitchInWords(): string {
+  return t(
+    "While a meeting matched to an event of your Google calendar is in session, the answer model is sent, with each question of that meeting, the event's title, the names of the people invited and what the invitation names, as context it may not cite. With key terms on, the names of the people invited also go to your speech-to-text provider."
+  )
+}
+
+/** What the cue's switch shows while it is on, and that it starts nothing. */
+export function cueSwitchInWords(): string {
+  return t(
+    "From a minute before a meeting on your calendar starts until ten minutes after, a dot on Listen marks it, and Listen's tip names it. Kuroko starts listening only when you ask it to, with Listen or a shortcut you set."
+  )
+}
+
+/** When the calendar is read for either switch, and what is read and kept while both are off. */
+export function calendarReadInWords(): string {
+  return t(
+    "While either is on, Kuroko reads your Google calendar every five minutes, and uses none of it while the last read did not succeed. While both are off, it reads none of your calendar and keeps no row of it. Connect Google under Sources."
+  )
+}

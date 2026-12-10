@@ -3,7 +3,10 @@ import { ERROR_CODES } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import {
   asksCalendarAgain,
+  briefSwitchInWords,
+  calendarReadInWords,
   cueShown,
+  cueSwitchInWords,
   eventTitle,
   matchChoices,
   matchFailureInWords,
@@ -173,6 +176,46 @@ describe("what the toolbar says of a correction the core refused", () => {
     const others = ERROR_CODES.filter((code) => code !== "not_found")
 
     expect(others.map((code) => matchFailureInWords({ code }))).toEqual(others.map((code) => failureInWords({ code })))
+  })
+})
+
+describe("the words of the Calendar section", () => {
+  it("say what the brief sends to the answer model with each question of a matched meeting, and to the speech-to-text provider", () => {
+    const said = briefSwitchInWords()
+
+    expect(said).toBe(
+      "While a meeting matched to an event of your Google calendar is in session, the answer model is sent, with each question of that meeting, the event's title, the names of the people invited and what the invitation names, as context it may not cite. With key terms on, the names of the people invited also go to your speech-to-text provider."
+    )
+    for (const named of ["the answer model", "the people invited", "speech-to-text provider"]) expect(said).toContain(named)
+  })
+
+  it("say of the cue when it marks Listen, and that only the user starts listening", () => {
+    const said = cueSwitchInWords()
+
+    expect(said).toBe(
+      "From a minute before a meeting on your calendar starts until ten minutes after, a dot on Listen marks it, and Listen's tip names it. Kuroko starts listening only when you ask it to, with Listen or a shortcut you set."
+    )
+    expect(said).toMatch(/with Listen or a shortcut you set\.$/)
+  })
+
+  it("say when the calendar is read, that a read that failed leaves it unused, and that none is read with both switches off", () => {
+    const said = calendarReadInWords()
+
+    expect(said).toBe(
+      "While either is on, Kuroko reads your Google calendar every five minutes, and uses none of it while the last read did not succeed. While both are off, it reads none of your calendar and keeps no row of it. Connect Google under Sources."
+    )
+    for (const named of ["every five minutes", "while the last read did not succeed", "reads none of your calendar"]) {
+      expect(said).toContain(named)
+    }
+  })
+
+  // A check the user asks for and the revocation at a removal still reach Google, and Kuroko cannot say what Google keeps.
+  it("never say that Google is asked nothing, that anything is never sent, or what Google keeps", () => {
+    for (const said of [briefSwitchInWords(), cueSwitchInWords(), calendarReadInWords()]) {
+      expect(said).not.toContain("asks Google nothing")
+      expect(said).not.toContain("never sent")
+      expect(said).not.toMatch(/\bGoogle (keeps|holds|stores|deletes|erases|forgets)\b/)
+    }
   })
 })
 

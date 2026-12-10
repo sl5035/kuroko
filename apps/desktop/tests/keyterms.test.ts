@@ -112,6 +112,18 @@ describe("the words of the Key terms section", () => {
       expect.stringContaining("the people your sources named in the last 30 days (also in items deleted or hidden since), ")
     ])
   })
+
+  // The core sends the people invited to a matched meeting after the user's own terms and before anyone else, and only with its brief.
+  it("say that the people invited to the meeting come after your own terms, while its brief is on", () => {
+    const here = path.dirname(fileURLToPath(import.meta.url))
+    const listed = JSON.parse(fs.readFileSync(path.resolve(here, "../src/shared/i18n/locales/en.json"), "utf8")) as string[]
+
+    expect(listed.filter((text) => text.includes("named in the last 30 days"))).toEqual([
+      expect.stringContaining(
+        "your own terms first, then the people invited to the meeting while its brief is on, then the people your sources named in the last 30 days"
+      )
+    ])
+  })
 })
 
 describe("the page of the check of key terms", () => {

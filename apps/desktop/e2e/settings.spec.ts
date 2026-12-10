@@ -268,6 +268,7 @@ test("the Keys, Models and Notes sections show what the core holds, and what is 
     "Key terms",
     "Sources",
     "Meetings",
+    "Calendar",
     "Usage",
     "Activity",
     "Diagnostics"
