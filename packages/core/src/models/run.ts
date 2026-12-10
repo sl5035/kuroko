@@ -38,7 +38,7 @@ export interface ModelRunnerDeps {
   providers: ProviderRegistry
 }
 
-/** How long a reply for a role may take, in milliseconds: until its first piece of text, and in all. */
+/** How long a reply for a role may take, in milliseconds: until its first piece of text or call, and in all. */
 export interface RoleLimits {
   firstTokenMs: number
   totalMs: number
@@ -50,7 +50,7 @@ export const ROLE_LIMITS: Readonly<Record<TextRole, RoleLimits>> = {
   classify: { firstTokenMs: 2_500, totalMs: 2_500 },
   extract: { firstTokenMs: 5_000, totalMs: 20_000 }
 }
-/** A reply that has begun and then brings no text for this long is cut off as stalled. */
+/** A reply that has begun and then brings no text and no call for this long is cut off as stalled. */
 export const STALL_MS = 10_000
 /** The most texts one request to an embedding model carries. */
 export const EMBED_BATCH = 64
@@ -213,7 +213,7 @@ export function createModelRunner(deps: ModelRunnerDeps): ModelRunner {
     const elapsed = (): number => clock.monotonic() - began
     const stop = new AbortController()
     let firstTokenMs: number | null = null
-    // How long the reply has been waited for since its last text. What its reader takes over a piece is not the reply's silence.
+    // How long the reply has been waited for since its last text or call. What its reader takes over a piece is not the reply's silence.
     let silentMs = 0
     let replies: AsyncIterator<LlmEvent> | undefined
     // The provider is first reached by the first read, so a call that is cancelled before that never reaches it.
@@ -249,7 +249,7 @@ export function createModelRunner(deps: ModelRunnerDeps): ModelRunner {
           return
         }
         // A piece with nothing in it is no text: it neither begins the reply nor reaches the reader, and the wait for it was silence.
-        if (event.text === "") {
+        if (event.type === "text" && event.text === "") {
           silentMs += elapsed() - readAt
           continue
         }

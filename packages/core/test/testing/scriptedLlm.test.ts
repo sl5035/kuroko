@@ -1,5 +1,14 @@
 import { describe, expect, test } from "vitest"
-import { ProviderError, type EmbedRequest, type LlmEvent, type LlmRequest } from "../../src/models/types"
+import {
+  ProviderError,
+  type EmbedRequest,
+  type LlmEvent,
+  type LlmReplay,
+  type LlmRequest,
+  type LlmTool,
+  type LlmToolCall,
+  type LlmToolRound
+} from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
 import { confirming, FakeClock, hashEmbedding, isLineCheck, ScriptedLlm, UnscriptedCallError } from "../../src/testing/index"
 
@@ -45,6 +54,30 @@ const CHECK: LlmRequest = {
   jsonSchema: { name: "line_check", schema: { type: "object" } }
 }
 const NOT_STATED = '{"support":[],"against":[],"verdict":"NOT_STATED"}'
+/** Two calls a turn may ask for side by side; every word of them is made up. */
+const SEARCH: LlmToolCall = { id: "call_1", name: "search", input: { query: "rollout start" } }
+const READ: LlmToolCall = { id: "call_2", name: "read", input: { excerpt: "E2" } }
+/** What a provider would need back from a turn of one call, as it wrote it: sealed reasoning, and the call. */
+const SEALED: LlmReplay = {
+  provider: "openai",
+  items: [
+    { type: "reasoning", id: "rs_1", encrypted_content: "bWFkZS11cA==", summary: [] },
+    { type: "function_call", call_id: "call_1", name: "search", arguments: '{"query":"rollout start"}' }
+  ]
+}
+const ROUND: LlmToolRound = { replay: SEALED, results: [{ callId: "call_1", text: "<excerpts></excerpts>" }], note: "Two rounds are left." }
+const TOOL: LlmTool = {
+  name: "search",
+  description: "Searches what the sources hold.",
+  inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false }
+}
+/** The question asking for tools in each of the four ways a request can, one way each. */
+const ASKING_FOR_TOOLS: LlmRequest[] = [
+  { ...ASK, tools: [TOOL] },
+  { ...ASK, toolChoice: "auto" },
+  { ...ASK, toolRounds: [ROUND] },
+  { ...ASK, cacheTurns: false }
+]
 
 function setup(): { clock: FakeClock; llm: ScriptedLlm } {
   const clock = new FakeClock()
@@ -80,10 +113,32 @@ function failureOf(promise: Promise<unknown>): Promise<unknown> {
   )
 }
 
+/** What a call throws at once; fails the test when it returns. */
+function thrownBy(call: () => unknown): unknown {
+  try {
+    call()
+  } catch (err) {
+    return err
+  }
+  throw new Error("the call returned where it was expected to throw")
+}
+
 /** The text of a reply, read to its end. */
 async function textOf(reply: AsyncIterable<LlmEvent>): Promise<string> {
   const events = await eventsOf(reply)
   return events.map((event) => (event.type === "text" ? event.text : "")).join("")
+}
+
+/** The calls among a reply's events, in order. */
+function callsOf(events: LlmEvent[]): LlmToolCall[] {
+  return events.flatMap((event) => (event.type === "tool_call" ? [event.call] : []))
+}
+
+/** The end event of a reply, read to its end. */
+async function endOf(reply: AsyncIterable<LlmEvent>): Promise<Extract<LlmEvent, { type: "end" }>> {
+  const end = (await eventsOf(reply)).at(-1)
+  if (end?.type !== "end") throw new Error("the reply closed without an end event")
+  return end
 }
 
 describe("ScriptedLlm", () => {
@@ -260,6 +315,178 @@ describe("ScriptedLlm", () => {
     expect(await reply.ended).toMatchObject({ failure: "cancelled" })
     expect(reply.events).toEqual([])
     expect(llm.requests).toHaveLength(1)
+  })
+})
+
+describe("ScriptedLlm, scripting a turn of calls", () => {
+  test("tells two scripted calls side by side as two call events, in their place among the pieces of text", async () => {
+    const { llm } = setup()
+    llm.reply(["Let me look.", { call: SEARCH }, { call: READ }])
+
+    const events = await eventsOf(llm.stream(ASK))
+
+    expect(events.map((event) => event.type)).toEqual(["text", "tool_call", "tool_call", "end"])
+    expect(events.slice(0, 3)).toEqual([
+      { type: "text", text: "Let me look." },
+      { type: "tool_call", call: SEARCH },
+      { type: "tool_call", call: READ }
+    ])
+    const [search, read] = callsOf(events)
+    expect(search).toBe(SEARCH)
+    expect(read).toBe(READ)
+  })
+
+  test("ends a turn that told of calls as asking for them, with a copy of each call, in order, as what goes back", async () => {
+    const { llm } = setup()
+    llm.reply([{ call: SEARCH }, { call: READ }])
+    llm.reply([{ call: SEARCH }, { call: READ }, { end: {} }])
+
+    const ranOut = await endOf(llm.stream(ASK))
+    const scripted = await endOf(llm.stream(ASK))
+
+    expect(ranOut).toStrictEqual({
+      type: "end",
+      usage: PLAIN_END.usage,
+      stop: "tool_calls",
+      replay: { provider: "openai", items: [SEARCH, READ] }
+    })
+    expect(scripted).toStrictEqual(ranOut)
+    const [search, read] = ranOut.replay?.items ?? []
+    expect(search).toEqual(SEARCH)
+    expect(search).not.toBe(SEARCH)
+    expect(read).toEqual(READ)
+    expect(read).not.toBe(READ)
+  })
+
+  test("ends a turn as its script says: a length end after a call carries nothing to send back, and a replay the script gives goes back as given, beside the usage and never in it", async () => {
+    const { llm } = setup()
+    llm.reply([{ call: SEARCH }, { end: { outputTokens: 40, stop: "length" } }])
+    llm.reply([{ call: SEARCH }, { end: { inputTokens: 900, stop: "tool_calls", replay: SEALED } }])
+
+    const cut = await endOf(llm.stream(ASK))
+    const given = await endOf(llm.stream(ASK))
+
+    expect(cut).toEqual({
+      type: "end",
+      usage: { inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 40 },
+      stop: "length"
+    })
+    expect(cut).not.toHaveProperty("replay")
+    expect(given).toStrictEqual({
+      type: "end",
+      usage: { inputTokens: 900, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
+      stop: "tool_calls",
+      replay: SEALED
+    })
+    expect(given.replay).toBe(SEALED)
+  })
+
+  test("carries nothing to send back from an end that stops for any other reason, though the script gives one", async () => {
+    const { llm } = setup()
+    llm.reply([{ call: SEARCH }, { end: { stop: "complete", replay: SEALED } }])
+    llm.reply(["Theo Bra", { end: { uncounted: true, stop: "length", replay: SEALED } }])
+
+    const ends = [await endOf(llm.stream(ASK)), await endOf(llm.stream(ASK))]
+
+    expect(ends).toStrictEqual([
+      { type: "end", usage: PLAIN_END.usage, stop: "complete" },
+      { type: "end", usage: null, stop: "length" }
+    ])
+  })
+
+  test("keeps each turn's calls to its own end", async () => {
+    const { llm } = setup()
+    llm.reply([{ call: SEARCH }]).reply([{ call: READ }])
+
+    // Read side by side, so that calls kept anywhere but in their own turn would reach the other's end.
+    const ends = await Promise.all([endOf(llm.stream(ASK)), endOf(llm.stream(ASK))])
+
+    expect(ends.map((end) => end.replay)).toEqual([
+      { provider: "openai", items: [SEARCH] },
+      { provider: "openai", items: [READ] }
+    ])
+  })
+
+  test("names itself in what goes back", async () => {
+    const llm = new ScriptedLlm({ clock: new FakeClock(), name: "anthropic" })
+    llm.reply([{ call: SEARCH }])
+
+    expect((await endOf(llm.stream(ASK))).replay).toEqual({ provider: "anthropic", items: [SEARCH] })
+  })
+
+  test("keeps every request as it was sent, with its tools and its rounds", async () => {
+    const { llm } = setup()
+    const request: LlmRequest = {
+      ...ASK,
+      tools: [
+        {
+          name: "search",
+          description: "Searches what the sources hold.",
+          inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false }
+        }
+      ],
+      toolChoice: "auto",
+      toolRounds: [ROUND],
+      cacheTurns: true
+    }
+    llm.reply(["On Monday."])
+
+    await eventsOf(llm.stream(request))
+
+    expect(llm.requests).toEqual([request])
+    expect(llm.requests[0]).toBe(request)
+    expect(llm.requests[0]?.toolRounds?.[0]?.replay).toBe(SEALED)
+  })
+
+  test("tells a call without an input as it was scripted", async () => {
+    const { llm } = setup()
+    llm.reply([{ call: { id: "call_3", name: "search" } }])
+
+    const events = await eventsOf(llm.stream(ASK))
+
+    expect(events[0]).toStrictEqual({ type: "tool_call", call: { id: "call_3", name: "search" } })
+    expect(events.at(-1)).toStrictEqual({
+      type: "end",
+      usage: PLAIN_END.usage,
+      stop: "tool_calls",
+      replay: { provider: "openai", items: [{ id: "call_3", name: "search" }] }
+    })
+  })
+})
+
+describe("ScriptedLlm, asked for tools", () => {
+  test("named for a provider that takes no tools, refuses a request that asks for them as that provider's adapter does, and keeps it", () => {
+    const llm = new ScriptedLlm({ clock: new FakeClock(), name: "anthropic" })
+    llm.replyAlways(["never said"])
+
+    const refusals = ASKING_FOR_TOOLS.map((request) => thrownBy(() => llm.stream(request)))
+
+    for (const refusal of refusals) {
+      expect(refusal).toBeInstanceOf(ProviderError)
+      expect(refusal).toMatchObject({ provider: "anthropic", failure: "bad_request", message: "anthropic call failed: bad_request" })
+    }
+    expect(llm.requests).toEqual(ASKING_FOR_TOOLS)
+  })
+
+  test("takes no scripted reply for a request it refused: the next call gets it", async () => {
+    const llm = new ScriptedLlm({ clock: new FakeClock(), name: "anthropic" })
+    llm.reply(["On Monday."])
+
+    thrownBy(() => llm.stream({ ...ASK, tools: [TOOL] }))
+
+    expect(await textOf(llm.stream(ASK))).toBe("On Monday.")
+    expect(llm.requests).toHaveLength(2)
+  })
+
+  test("named OpenAI's, takes such a request", async () => {
+    const { llm } = setup()
+    llm.replyAlways(["On Monday."])
+
+    const texts: string[] = []
+    for (const request of ASKING_FOR_TOOLS) texts.push(await textOf(llm.stream(request)))
+
+    expect(texts).toEqual(["On Monday.", "On Monday.", "On Monday.", "On Monday."])
+    expect(llm.requests).toEqual(ASKING_FOR_TOOLS)
   })
 })
 

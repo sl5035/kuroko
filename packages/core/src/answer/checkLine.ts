@@ -24,7 +24,7 @@ export async function checkLine(
     // Sent once: a verdict that comes after its time is of no use, and a second try would double a late check.
     for await (const event of runner.stream("classify", { ...buildClaimRequest(input, signal), once: true }, purposeRef)) {
       if (event.type === "text") text += event.text
-      else complete = event.stop === "complete"
+      else if (event.type === "end") complete = event.stop === "complete"
     }
   } catch (err) {
     // A call that failed is a check without a verdict, not a failure of its caller: the meter keeps how the call ended.

@@ -4,6 +4,7 @@ import { z } from "zod"
 import type { Fetch } from "../platform/http"
 import { withOwnHeaders } from "./ownHeaders"
 import {
+  asksForTools,
   type LlmEvent,
   type LlmImage,
   type LlmMessage,
@@ -109,7 +110,14 @@ export function createAnthropicProvider({ fetch, apiKey, baseUrl = DEFAULT_BASE_
     openTelemetry: false,
     webhookKey: null
   })
-  return { name: NAME, stream: (request) => streamReply(client, request) }
+  return {
+    name: NAME,
+    stream(request) {
+      // Tools wait for this adapter's first run against its provider: a request that asks for them is refused, and nothing is sent.
+      if (asksForTools(request)) throw new ProviderError(NAME, "bad_request")
+      return streamReply(client, request)
+    }
+  }
 }
 
 async function* streamReply(client: Anthropic, request: LlmRequest): AsyncGenerator<LlmEvent> {

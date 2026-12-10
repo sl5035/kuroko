@@ -4,6 +4,7 @@ import { z } from "zod"
 import { KurokoError } from "../platform/errors"
 import type { ProviderAdapters, ProviderClient } from "./registry"
 import {
+  PROVIDER_NAMES,
   ProviderError,
   type EmbeddingProvider,
   type EmbedRequest,
@@ -28,13 +29,22 @@ const USAGE_SCHEMA = z.strictObject({
   cacheWriteTokens: z.number(),
   outputTokens: z.number()
 })
+const REPLAY_SCHEMA = z.strictObject({ provider: z.enum(PROVIDER_NAMES), items: z.array(z.unknown()) })
 const EVENT_SCHEMA: z.ZodType<LlmEvent> = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("text"), text: z.string() }),
   z.strictObject({
-    type: z.literal("end"),
-    usage: USAGE_SCHEMA.nullable(),
-    stop: z.enum(["complete", "length"])
-  })
+    type: z.literal("tool_call"),
+    call: z.strictObject({ id: z.string(), name: z.string(), input: z.unknown().optional() })
+  }),
+  z
+    .strictObject({
+      type: z.literal("end"),
+      usage: USAGE_SCHEMA.nullable(),
+      stop: z.enum(["complete", "length", "tool_calls"]),
+      replay: REPLAY_SCHEMA.optional()
+    })
+    // What goes back to the provider comes with a turn that asked for calls, and with no other.
+    .refine((end) => (end.stop === "tool_calls") === (end.replay !== undefined), { path: ["replay"] })
 ])
 const FAILURE_SCHEMA = z.strictObject({
   failure: z.enum(["auth", "rate_limited", "unavailable", "bad_request", "timeout", "stalled", "refused"]),

@@ -355,7 +355,7 @@ async function generate(
     if (event.type === "text") {
       progress.firstTextMs ??= Math.round(clock.monotonic() - sentAt)
       reply.take(reader.feed(event.text))
-    } else {
+    } else if (event.type === "end") {
       stop = event.stop
       // A reply that was cut off ends in the middle of a line, and half a line is no line.
       if (stop === "complete") reply.take(reader.end())

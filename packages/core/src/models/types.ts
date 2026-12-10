@@ -3,6 +3,9 @@ import { KurokoError } from "../platform/errors"
 export const PROVIDER_NAMES = ["openai", "anthropic"] as const
 export type ProviderName = (typeof PROVIDER_NAMES)[number]
 
+/** The providers whose adapter takes a request that asks for tools. Any other refuses one as a bad request, before it sends anything. */
+export const TAKES_TOOLS: ReadonlySet<ProviderName> = new Set<ProviderName>(["openai"])
+
 /** What code asks for. Settings map each role to a provider and a model; code never names a model. */
 export const MODEL_ROLES = ["answer.fast", "answer.deep", "classify", "extract", "embed"] as const
 export type ModelRole = (typeof MODEL_ROLES)[number]
@@ -35,7 +38,55 @@ export interface LlmRequest {
   maxOutputTokens: number
   /** When set, the reply must be JSON that matches this JSON Schema. */
   jsonSchema?: { name: string; schema: Record<string, unknown> }
+  /** The tools the model may ask for: the same, in the same order, on every turn of a run, since a change drops what was cached. */
+  tools?: LlmTool[]
+  /** Whether the model may ask for one of the tools: `auto` when omitted, or `none`. Forcing a call is not offered. */
+  toolChoice?: "auto" | "none"
+  /** The rounds of calls so far, in order, each sent after the messages as it came and was answered. */
+  toolRounds?: LlmToolRound[]
+  /** Marks this request's end as worth caching for the next turn. The ends earlier turns marked are marked again whatever this says. */
+  cacheTurns?: boolean
   signal?: AbortSignal
+}
+
+/** A tool the model may ask for. The provider holds its input to the schema, and the caller checks it again. */
+export interface LlmTool {
+  name: string
+  description: string
+  /** JSON Schema in the dialect strict mode takes: every object closed and every property required, an optional value a union with null. */
+  inputSchema: Record<string, unknown>
+}
+
+/** One call the model asked for. Its input is its arguments as parsed JSON, absent when they are not JSON; nothing has checked it. */
+export interface LlmToolCall {
+  id: string
+  name: string
+  input?: unknown
+}
+
+/** What one call came to, as the model is to read it. */
+export interface LlmToolResult {
+  /** The id of the call it answers. */
+  callId: string
+  /** What the tool found, wrapped and escaped by the caller as evidence is. */
+  text: string
+  /** The call was not run, or failed; the text says why. OpenAI has no such mark, so there the text alone says it. */
+  failed?: boolean
+}
+
+/** What a provider needs back, as it came and in order, to go on from a turn that asked for calls. Only its own adapter reads the items. */
+export interface LlmReplay {
+  provider: ProviderName
+  items: unknown[]
+}
+
+/** One round of calls as it goes back to the model: its turn as it came, a result for each of its calls, and a note behind them. */
+export interface LlmToolRound {
+  replay: LlmReplay
+  /** One for each call the turn told of, in the order its call events came. */
+  results: LlmToolResult[]
+  /** What the model is told after the results, in the same turn: how many rounds are left, say. */
+  note: string
 }
 
 export interface LlmUsage {
@@ -54,10 +105,24 @@ export interface Spent {
 }
 
 /**
- * A reply arrives as pieces of text, then exactly one end event. A reply the provider refuses has none: its stream throws the refusal.
- * The end's usage is null when the provider gave no count of the reply, which is not a count of nothing.
+ * A reply arrives as pieces of text and calls, each call told once its arguments are whole, then exactly one end event. A refused
+ * reply has none: its stream throws the refusal. The end's usage is null when the provider gave no count, which is not a count of nothing.
  */
-export type LlmEvent = { type: "text"; text: string } | { type: "end"; usage: LlmUsage | null; stop: "complete" | "length" }
+export type LlmEvent =
+  | { type: "text"; text: string }
+  | { type: "tool_call"; call: LlmToolCall }
+  | {
+      type: "end"
+      usage: LlmUsage | null
+      stop: "complete" | "length" | "tool_calls"
+      /** Present when the reply stops for `tool_calls`, and only then. */
+      replay?: LlmReplay
+    }
+
+/** Whether a request asks for anything of tool calling: tools, a choice of tool, rounds of calls, or a cache mark for turns. */
+export function asksForTools({ tools, toolChoice, toolRounds, cacheTurns }: LlmRequest): boolean {
+  return tools !== undefined || toolChoice !== undefined || toolRounds !== undefined || cacheTurns !== undefined
+}
 
 export interface LlmProvider {
   readonly name: ProviderName
