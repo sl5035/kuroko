@@ -8,14 +8,14 @@ The name comes from kabuki's kuroko, the black-clad stagehands who help actors i
 
 What works today:
 
-- **Meetings.** Listen sends your microphone and what your Mac plays to a speech-to-text provider on your own key (Deepgram or AssemblyAI), and shows the transcript. Key terms, off until switched on in Settings, also send it your own terms and your sources' names. A meeting you keep can be searched later, and one you do not is erased when it ends. Suggestions, off until switched on, offer an answer to the other side's question.
-- **Answers.** A question you type is answered from what Kuroko's sources hold, on your own model key (OpenAI or Anthropic), each line with its sources. A second, small model then checks each line a model wrote from your sources, which reads Confirmed or Not confirmed. A plain question about an issue's owner, state or due date is answered from its tracker's record with no model, marked From the record. When the first search cannot answer a question you asked, Kuroko searches further by itself, on an OpenAI model. While Kuroko listens, the Answer button answers the last thing the other side said. A question about your screen is answered from a picture of it.
+- **Meetings.** Listen sends your microphone and what your Mac plays to a speech-to-text provider on your own key (Deepgram or AssemblyAI), and shows the transcript. Key terms, off until switched on in Settings, also send it your own terms and your sources' names. A meeting you keep can be searched later, and one you do not is erased when it ends. Suggestions, off until switched on, offer an answer to the other side's question. With Google's calendar connected, a cue marks a meeting a minute before it starts and a brief tells its answers who is in it, each off until switched on.
+- **Answers.** A question you type is answered from what Kuroko's sources hold, on your own model key (OpenAI or Anthropic), each line with its sources. A second, small model marks each line a model wrote from your sources Confirmed or Not confirmed. A plain question about an issue's owner, state or due date is answered from its tracker's record with no model, marked From the record. When the first search cannot answer, Kuroko searches further on an OpenAI model. While Kuroko listens, the Answer button answers the last thing the other side said. A question about your screen is answered from a picture of it.
 - **Your data.** A daily backup, made anew soon after a deletion and kept out of Time Machine, and a cap of $5 in any 24 hours on what Kuroko spends by itself.
-- **Sources.** The meetings you keep; a folder of Markdown, text and PDF files that you add in Settings (not yet tried in the installed app); Linear and GitHub, connected in Settings, Sources, with a key or token that can only read; and, for development, a made-up sample workspace.
+- **Sources.** The meetings you keep. A folder of Markdown, text and PDF files (not yet tried in the installed app), Linear, GitHub, Slack, Notion and Google's calendar, connected in Settings. For development, a made-up sample workspace.
 
-Not built yet: Slack's live events, facts from what people write and say, and answers that take several searches on Anthropic's models.
+Not built yet: Slack's live events, Google's documents, facts from what people write and say, and searching further on Anthropic's models.
 
-Only OpenAI's answers and embeddings and Deepgram's speech-to-text have been run by hand against the real services. Anthropic, AssemblyAI and the connectors to [Linear](docs/setup/linear.md) and [GitHub](docs/setup/github.md) are written from the services' documentation, and neither connector has read a real workspace or repository. Slack's connector polls the conversations chosen, and has read no real workspace either ([docs/setup/slack.md](docs/setup/slack.md)). Notion's is written too, from Notion's reference, and Settings connects it, but it has read no real workspace ([docs/setup/notion.md](docs/setup/notion.md)).
+Only OpenAI's answers and embeddings and Deepgram's speech-to-text have been run by hand against the real services. Anthropic, AssemblyAI and the connectors to services are written from their documentation, and none has been run against its service: [docs/setup](docs/setup) has a page for each source.
 
 ## How it works
 
@@ -41,7 +41,7 @@ pnpm kuroko seed fixtures/workspaces/small
 pnpm kuroko ask "what is the status of ENG-101"
 ```
 
-These use the development data folder, as `pnpm dev` does, and `ask` answers this question from the issue's record with no model key: [docs/command-line.md](docs/command-line.md) says how to give it a key or another folder.
+These use the development data folder, as `pnpm dev` does, and `ask` answers this question from the issue's record with no model key ([docs/command-line.md](docs/command-line.md)).
 
 ## Development
 
@@ -60,7 +60,7 @@ Work is branched from `dev` and merged back into it. `dev` goes to `main` only f
 - `apps/desktop`: the Electron app. It started as [meetingly-ai](https://github.com/iskandaryv/meetingly-ai) 1.2.8 under Apache-2.0; see [NOTICE](NOTICE).
 - `packages/core`: the core and the `kuroko` command line, with no window and no Electron code.
 - `packages/protocol`: the contract the core and its clients speak.
-- `packages/evals`: the sample workspace's generator, a retrieval suite, a search benchmark, labelled lines scoring the model that checks a line, and the commands that record a source's responses.
+- `packages/evals`: the sample workspace's generator, the retrieval suite, benchmarks, scorers and the recorder's commands.
 - `fixtures`: made-up test data: a project's history at an invented company, recorded meetings of its people, and the recorded responses connectors are tested on.
 
 ## The research question
