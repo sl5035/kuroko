@@ -1,4 +1,5 @@
-import { deleteObjectClaims, insertClaim, keyClaims, type FactKey, type NewClaim } from "../store/claims"
+import { deleteAliasesReadFrom, deleteAliasesReadFromRuns } from "../store/aliases"
+import { deleteDerivationClaims, deleteObjectClaims, insertClaim, keyClaims, type FactKey, type NewClaim } from "../store/claims"
 import type { Db } from "../store/database"
 import { readEntity, upsertEntity, type EntityType } from "../store/entities"
 import type { ObjectRef } from "../store/events"
@@ -63,23 +64,47 @@ function foldKey(db: Db, key: FactKey, authoritativeTier: number): { single: boo
 export type ObjectClaim = Omit<NewClaim, keyof ObjectRef>
 
 /**
- * Replaces every claim read from one object by `claims` and brings every key the old or the new ones speak of up to date,
- * in one transaction. Returns the keys whose facts changed, in the order of subject and predicate.
+ * Replaces every claim read from one object by `claims`, takes the names read from those it replaces, and brings every key the old
+ * or the new ones speak of up to date, in one transaction. Returns the keys whose facts changed, in the order of subject and predicate.
  */
 export function replaceObjectClaims(db: Db, object: ObjectRef, claims: readonly ObjectClaim[], at: string): FactKey[] {
   const { accountId, source, objectId } = object
   return db.transaction(() => {
-    const touched = new Map<string, FactKey>()
-    const touch = (key: FactKey): void => void touched.set(JSON.stringify([key.subjectId, key.predicate]), key)
-    deleteObjectClaims(db, object).forEach(touch)
+    deleteAliasesReadFrom(db, object)
+    const replaced = deleteObjectClaims(db, object)
+    for (const claim of claims) insertClaim(db, { ...claim, accountId, source, objectId })
+    return foldChanged(db, [...replaced, ...claims], at)
+  })
+}
+
+/**
+ * Replaces every claim of the readings `previous` by `claims`, takes the names read from every claim it replaces (one stored again under
+ * the same id too), and brings every key the old or the new ones speak of up to date, in one transaction. Returns the keys whose facts
+ * changed, in the order of subject and predicate.
+ */
+export function replaceReadingClaims(db: Db, previous: readonly string[], claims: readonly NewClaim[], at: string): FactKey[] {
+  return db.transaction(() => {
+    deleteAliasesReadFromRuns(db, previous)
+    const replaced = deleteDerivationClaims(db, previous)
+    const stored = new Set<string>()
     for (const claim of claims) {
-      insertClaim(db, { ...claim, accountId, source, objectId })
-      touch({ subjectId: claim.subjectId, predicate: claim.predicate })
+      // Two statements of one reply can make one claim: the same words of a line, of the same key and value.
+      if (stored.has(claim.id)) continue
+      stored.add(claim.id)
+      insertClaim(db, claim)
     }
-    const keys = [...touched.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, key]) => key)
-    return keys.filter((key) => {
+    return foldChanged(db, [...replaced, ...claims], at)
+  })
+}
+
+// Each key once, in the order of subject and predicate, so that what is handed on does not hang on the order the claims came in.
+function foldChanged(db: Db, touched: readonly FactKey[], at: string): FactKey[] {
+  const keys = new Map(touched.map(({ subjectId, predicate }) => [JSON.stringify([subjectId, predicate]), { subjectId, predicate }]))
+  return [...keys.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([, key]) => key)
+    .filter((key) => {
       const { retracted, inserted } = recomputeKey(db, key, at)
       return retracted + inserted > 0
     })
-  })
 }
