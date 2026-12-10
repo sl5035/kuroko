@@ -15,6 +15,8 @@ export interface SlackRequest {
 export interface SlackStandInServer {
   /** The address a core is given in place of Slack's own, as `sources.endpoints` holds it. */
   url: string
+  /** The IP address its server is bound to, as the server gives it once listening. */
+  address: string
   /** Every request answered from the workspace, in the order they came; a request answered with a 404 is not among them. */
   requests(): SlackRequest[]
 }
@@ -31,7 +33,7 @@ export async function slackStandInServer(): Promise<{ slack: SlackStandInServer;
   })
   server.listen(0, "localhost")
   await once(server, "listening")
-  const { port } = server.address() as AddressInfo
+  const { address, port } = server.address() as AddressInfo
   const url = `http://localhost:${port}`
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -51,7 +53,7 @@ export async function slackStandInServer(): Promise<{ slack: SlackStandInServer;
   }
 
   return {
-    slack: { url, requests: () => [...answered] },
+    slack: { url, address, requests: () => [...answered] },
     close: () =>
       new Promise((resolve) => {
         server.close(() => resolve())

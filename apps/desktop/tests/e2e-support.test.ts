@@ -1247,6 +1247,8 @@ describe("the stand-in for Linear", () => {
     const { linear } = await stoppedAfterTest(linearStandInServer(), ({ close }) => close())
 
     expect(SETTINGS["sources.endpoints"].schema.safeParse({ linear: linear.url }).success).toBe(true)
+    // Bound to every address, it would answer any machine that reaches this Mac.
+    expect(["127.0.0.1", "::1"]).toContain(linear.address)
   })
 
   it("answers any other request with a 404, and keeps none of them among the requests it answered", async () => {
@@ -1351,6 +1353,8 @@ describe("the stand-in for Slack", () => {
     const { slack } = await stoppedAfterTest(slackStandInServer(), ({ close }) => close())
 
     expect(SETTINGS["sources.endpoints"].schema.safeParse({ slack: slack.url }).success).toBe(true)
+    // Bound to every address, it would answer any machine that reaches this Mac.
+    expect(["127.0.0.1", "::1"]).toContain(slack.address)
   })
 
   it("answers any other request with a 404, and keeps none of them among the requests it answered", async () => {
