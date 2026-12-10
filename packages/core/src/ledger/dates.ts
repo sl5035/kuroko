@@ -28,8 +28,8 @@ export const LONGEST_PHRASE = 80
 const DAY_MS = 86_400_000
 // Matched only where a run of marks begins: a pattern tried at each mark of a long run costs time in the square of its length.
 const FINAL_MARKS = /(?<![.,!?;:])[.,!?;:]+$/
-// The days of the years 1 to 9999, which alone YYYY-MM-DD writes: chrono reads "Jan 1 500 BC" and "in 3000000 weeks" as days.
-const YYYY_MM_DD = /^(?!0000)\d{4}-\d{2}-\d{2}$/
+// The days of 0001-01-01 to 9999-12-29, the days the clock can bound: chrono reads "Jan 1 500 BC" and "in 3000000 weeks" as days.
+const YYYY_MM_DD = /^(?!0000|9999-12-3)\d{4}-\d{2}-\d{2}$/
 // Words before the date itself. "in" stays for chrono, for which "in two weeks" and "two weeks" differ, and is left out for the table.
 const LEAD = /^(?:(?:due|by|on|before|until|till|from|since|as of|starting|no later than)\s+)+/i
 // "Past" tells the time in "half past nine", and points back in "the past week".

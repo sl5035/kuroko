@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { resolveDatePhrase, type DateDirection, type DatePhraseContext, type DateReading } from "../../src/ledger/dates"
+import { dayBounds } from "../../src/platform/clock"
 import { FIFTH_PHRASES, FOURTH_PHRASES, REPORT_PHRASES, SECOND_PASS_PHRASES, THIRD_PHRASES, type PhraseGroup } from "./datePhrases"
 
 /** When and where a phrase is said. */
@@ -64,6 +65,11 @@ function expectReadings(groups: readonly Readings[]): void {
 /** What the resolver makes of each phrase, in order. */
 function readingsOf(groups: readonly Readings[]): DateReading[] {
   return groups.flatMap(({ moment, direction, phrases }) => phrases.map(([phrase]) => read(phrase, moment, direction)))
+}
+
+/** Expects each day given to be one `dayBounds` takes, which throws on any other. */
+function expectBounded(readings: readonly DateReading[]): void {
+  for (const reading of readings) if (reading.kind === "day") expect(() => dayBounds(reading.day, "UTC"), reading.day).not.toThrow()
 }
 
 /** A Date that throws on a read of the clock, and makes every other date as Date does. */
@@ -210,10 +216,11 @@ describe("resolveDatePhrase, by the table", () => {
     expect(read("Q4 2027", WEDNESDAY)).toEqual(day("2027-12-31"))
     expect(read("Q2 2026", WEDNESDAY)).toEqual(OTHER_SIDE)
     expect(read("Q2 2026", EARLY_JANUARY, "past")).toEqual(day("2026-06-30"))
-    // The calendar's days begin in the year 1.
+    // The calendar's days begin in the year 1, and the days the clock can bound end on 9999-12-29.
     expect(read("Q1 0000", WEDNESDAY, "past")).toEqual(UNCLEAR)
     expect(read("Q1 0001", WEDNESDAY, "past")).toEqual(day("0001-03-31"))
-    expect(read("Q4 9999", WEDNESDAY)).toEqual(day("9999-12-31"))
+    expect(read("Q3 9999", WEDNESDAY)).toEqual(day("9999-09-30"))
+    expect(read("Q4 9999", WEDNESDAY)).toEqual(UNCLEAR)
   })
 
   test("reads the middle of a month as its 15th", () => {
@@ -690,8 +697,14 @@ describe("resolveDatePhrase, through chrono", () => {
         ["3000000 weeks from now", UNCLEAR],
         // Its year, 11609, came before 2026 when the days were compared as text.
         ["in 500000 weeks", UNCLEAR],
-        ["Dec 31, 9999", day("9999-12-31")]
-      ])
+        ["Dec 29, 9999", day("9999-12-29")],
+        ["Dec 30, 9999", UNCLEAR],
+        ["Dec 31, 9999", UNCLEAR]
+      ]),
+      ahead(said("9999-12-28T12:00:00.000Z", "UTC"), [["tomorrow", day("9999-12-29")]]),
+      ahead(said("9999-12-29T12:00:00.000Z", "UTC"), [["tomorrow", UNCLEAR]]),
+      back(said("9999-12-30T12:00:00.000Z", "UTC"), [["yesterday", day("9999-12-29")]]),
+      back(said("9999-12-31T12:00:00.000Z", "UTC"), [["yesterday", UNCLEAR]])
     ]
   } satisfies Record<string, readonly Readings[]>
 
@@ -771,8 +784,12 @@ describe("resolveDatePhrase, through chrono", () => {
     expectReadings(READINGS.zones)
   })
 
-  test("reads no day in a year before 1 or after 9999, which YYYY-MM-DD cannot write", () => {
+  test("reads no day before 0001-01-01 or after 9999-12-29, the days the clock can bound", () => {
     expectReadings(READINGS.farYears)
+  })
+
+  test("gives only days the clock can bound in the far years", () => {
+    expectBounded(readingsOf(READINGS.farYears))
   })
 
   test("never reads the clock", () => {
@@ -839,6 +856,10 @@ describe("resolveDatePhrase on five lists", () => {
     // A local time with no offset is read in the process's zone, and London shares UTC's in November: eleven values prove it moved.
     expect(new Set(seen.map(({ local }) => local)).size).toBe(11)
     for (const { zone, readings } of seen) expect(readings, zone).toEqual(seen[0]?.readings)
+  })
+
+  test("gives only days the clock can bound on the five lists", () => {
+    expectBounded(readList(EVERY_GROUP).map(({ reading }) => reading))
   })
 
   test("never reads the clock over the five lists", () => {
