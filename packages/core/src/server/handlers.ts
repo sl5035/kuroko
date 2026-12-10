@@ -24,6 +24,7 @@ import { diagnosticsHandlers } from "./diagnostics"
 import { doctorHandlers } from "./doctor"
 import { factsHandlers } from "./facts"
 import { indexHandlers } from "./index"
+import { type MeetingCalendar, meetingCalendarHandlers } from "./meetingCalendar"
 import type { MeetingLog } from "./meetingLog"
 import { meetingsHandlers } from "./meetings"
 import { modelsHandlers } from "./models"
@@ -74,6 +75,8 @@ export interface HandlerDependencies extends DevDependencies {
   retrieve: Retrieve
   answers: AnswerEngine
   suggestions: Suggestions
+  /** What a window is shown of the user's calendar. */
+  meetingCalendar: MeetingCalendar
   /** `clock.monotonic()` at the moment the core started. */
   startedAt: number
   /** How the backups of the data folder stand, whether or not this core keeps them. */
@@ -107,7 +110,7 @@ const CAPABILITIES: readonly string[] = []
 export function createHandlers(dependencies: HandlerDependencies): ServiceHandlers {
   const { coreVersion, pid, schemaVersion, vectorSearch, db, clock, logger, loopDelay, secrets, catalog, models, startedAt, stop } =
     dependencies
-  const { stt, sessionService, meetingLog, backups } = dependencies
+  const { stt, sessionService, meetingLog, backups, meetingCalendar } = dependencies
 
   /** Whether a model answers: the settings name one whose key is set, or a key is set for a provider that has one. */
   function answerModelIsSetUp(): boolean {
@@ -176,6 +179,7 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
     ...sessionHandlers(sessionService),
     ...meetingsHandlers({ db, meetingLog, logger, standing: sessionService.standing }),
     ...suggestionHandlers(dependencies),
+    ...meetingCalendarHandlers(meetingCalendar),
     ...auditHandlers(dependencies),
     ...devHandlers(dependencies)
   }

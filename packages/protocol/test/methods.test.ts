@@ -94,6 +94,14 @@ const OWNED_BEFORE = {
 } as const
 // A chip as a window is shown it: what the other side was heard to say, and the answer that waits for it, never its text.
 const CHIP = { answerId: "01JE0ANSWER", meetingId: "made-up-meeting", heard: "So are we still good for the 21st?" }
+// A meeting on the user's calendar as a window is shown it: whose calendar holds it, its id there, its title and when it is.
+const CALENDAR_MEETING = {
+  accountId: "made-up-account",
+  eventId: "made-up-event-ledger",
+  title: "Ledger cutover review",
+  startsAt: TIME,
+  endsAt: LATER
+}
 
 // One valid call of every method; its type makes the compiler ask for a sample whenever a method is added.
 const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodResult<M> } } = {
@@ -463,6 +471,14 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
   "suggestion.get": { params: {}, result: { chip: CHIP, paused: false } },
   "suggestion.open": { params: { answerId: "01JE0ANSWER" }, result: {} },
   "suggestion.dismiss": { params: { answerId: "01JE0ANSWER" }, result: {} },
+  "calendar.events": {
+    params: {},
+    result: {
+      cue: CALENDAR_MEETING,
+      match: null,
+      candidates: [{ ...CALENDAR_MEETING, eventId: "made-up-event-standup", title: "Billing standup" }]
+    }
+  },
   "audit.sends": {
     params: { since: TIME },
     result: {
@@ -577,6 +593,7 @@ describe("the method table", () => {
       "session.transcriptEvent",
       ...MEETINGS_METHODS,
       ...SUGGESTION_METHODS,
+      "calendar.events",
       "audit.sends",
       "audit.reads",
       "dev.seed",
@@ -585,7 +602,7 @@ describe("the method table", () => {
     ])
   })
 
-  it("lets a window ask for the health, have the core's checks run, ask which keys are set and the settings, change some settings, list a provider's models, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, ask and follow an answer, see what the models used and where the cap stands, read where the session stands, keep the meetings, see, open and dismiss the chip, and see what was sent from this Mac and what was read from the memory", () => {
+  it("lets a window ask for the health, have the core's checks run, ask which keys are set and the settings, change some settings, list a provider's models, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, ask and follow an answer, see what the models used and where the cap stands, read where the session stands, keep the meetings, see, open and dismiss the chip, see the meetings on the calendar, and see what was sent from this Mac and what was read from the memory", () => {
     const forWindows = [
       "health",
       "doctor.run",
@@ -611,6 +628,7 @@ describe("the method table", () => {
       "session.get",
       ...MEETINGS_METHODS,
       ...SUGGESTION_METHODS,
+      "calendar.events",
       "audit.sends",
       "audit.reads"
     ]
@@ -2663,6 +2681,30 @@ describe("the method table", () => {
     })
   })
 
+  describe("calendar.events", () => {
+    const { result } = METHODS["calendar.events"]
+
+    it("takes no cue, no match and nothing to choose, as while both of the calendar's switches are off", () => {
+      const nothing = { cue: null, match: null, candidates: [] }
+
+      expect(result.parse(nothing)).toStrictEqual(nothing)
+    })
+
+    it.each([
+      ["a cue whose start is no time", { cue: { ...CALENDAR_MEETING, startsAt: "tomorrow at three" }, match: null, candidates: [] }],
+      ["a match whose end is a date alone", { cue: null, match: { ...CALENDAR_MEETING, endsAt: "2026-03-09" }, candidates: [] }],
+      [
+        "a cue with a member more: who is invited, which the toolbar never shows",
+        { cue: { ...CALENDAR_MEETING, attendees: ["maya@example.com"] }, match: null, candidates: [] }
+      ],
+      ["a cue with no title", { cue: { ...CALENDAR_MEETING, title: undefined }, match: null, candidates: [] }],
+      ["no word on the match, which is null when there is none", { cue: null, candidates: [] }],
+      ["one meeting in place of a list of them", { cue: null, match: null, candidates: CALENDAR_MEETING }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
   describe("audit.sends", () => {
     const { params, result } = METHODS["audit.sends"]
     const SENT = SAMPLES["audit.sends"].result
@@ -2802,6 +2844,7 @@ describe("the method table", () => {
       | "session.transcriptEvent"
       | (typeof MEETINGS_METHODS)[number]
       | (typeof SUGGESTION_METHODS)[number]
+      | "calendar.events"
       | "audit.sends"
       | "audit.reads"
       | "dev.seed"
@@ -3022,6 +3065,13 @@ describe("the method table", () => {
         reads: number
         excerpts: { source: string | null; title: string | null }[]
       }[]
+    }>()
+    type CalendarMeeting = { accountId: string; eventId: string; title: string; startsAt: string; endsAt: string }
+    expectTypeOf<MethodParams<"calendar.events">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"calendar.events">>().toEqualTypeOf<{
+      cue: CalendarMeeting | null
+      match: CalendarMeeting | null
+      candidates: CalendarMeeting[]
     }>()
   })
 

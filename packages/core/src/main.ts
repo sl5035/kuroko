@@ -43,6 +43,7 @@ import { createEmbeddingWork, EMBED_JOB, followedBy } from "./server/embedding"
 import { tellFactsChanged } from "./server/facts"
 import { createHandlers } from "./server/handlers"
 import { createKeytermSource } from "./server/keyterms"
+import { createMeetingCalendar } from "./server/meetingCalendar"
 import { createMeetingLog, type MeetingLog } from "./server/meetingLog"
 import { createCoreQuestionWatch } from "./server/questions"
 import { createRpcServer, type RpcServer } from "./server/rpc"
@@ -374,7 +375,7 @@ function eraseUnkeptBeforeCopy(paths: HomePaths, logger: Logger): { erased: numb
 
 /**
  * Builds what a core holds a meeting with, beside what takes its lines into the event log: the choice of a speech-to-text provider,
- * the chips, the watch for questions and the session; it settles what a process that died in a meeting left before any is served.
+ * the chips, the watch for questions, the session and the meeting calendar; it settles what a core that died in a meeting left.
  */
 function prepareMeetings(
   { platform, db, sttProviders }: Pick<Parts, "platform" | "db" | "sttProviders">,
@@ -409,10 +410,11 @@ function prepareMeetings(
     suggestions,
     publish
   })
+  const meetingCalendar = createMeetingCalendar({ db, clock, logger, standing: sessionService.standing })
   // A process that died between storing a line and appending its event left the log a line short of a meeting it keeps.
   for (const meeting of unfinishedMeetings(db)) if (meeting.keep) meetingLog.catchUp(meeting.id)
   sessionService.session.recover()
-  return { meetingLog, stt, sessionService, suggestions }
+  return { meetingLog, stt, sessionService, suggestions, meetingCalendar }
 }
 
 /** Puts an open store on the socket, and returns the handle that takes it all down again. */

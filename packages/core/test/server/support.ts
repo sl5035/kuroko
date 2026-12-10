@@ -216,6 +216,7 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "suggestion.get": () => ({ chip: null, paused: false }),
   "suggestion.open": () => ({}),
   "suggestion.dismiss": () => ({}),
+  "calendar.events": () => ({ cue: null, match: null, candidates: [] }),
   "audit.sends": () => ({ models: [], speech: [] }),
   "audit.reads": () => ({ reads: [] }),
   "dev.seed": () => SEEDED,

@@ -11,6 +11,7 @@ import { CATALOG, costOf } from "../../src/models/catalog"
 import { homePaths } from "../../src/platform/paths"
 import { createBackups } from "../../src/server/backups"
 import { createHandlers, type HandlerDependencies } from "../../src/server/handlers"
+import { createMeetingCalendar } from "../../src/server/meetingCalendar"
 import { createCoreSuggestions } from "../../src/server/suggestions"
 import {
   insertManagedAccount,
@@ -91,6 +92,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
       saidTo: (id) => sessionService.session.saidTo(id)
     }),
     suggestions,
+    meetingCalendar: createMeetingCalendar({ ...bench, standing: sessionService.standing }),
     files,
     connectors: CONNECTORS,
     http,

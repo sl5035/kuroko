@@ -90,6 +90,7 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   // The loaded core's answer was asked for, so it is shown already: opening it, or taking a chip of it away, changes nothing.
   "suggestion.open": ({ answerId }) => ({ answerId }),
   "suggestion.dismiss": ({ answerId }) => ({ answerId }),
+  "calendar.events": () => ({}),
   "audit.sends": () => ({ since: "2026-10-01T00:00:00.000Z" }),
   "audit.reads": () => ({ since: "2026-10-01T00:00:00.000Z", limit: 5 }),
   "dev.seed": () => ({ path: SMALL_WORKSPACE }),
@@ -240,6 +241,17 @@ describe("answer.ask, called on a core over its socket in each shape it takes", 
     expect(refusal.error.message).toMatch(/^answer\.ask params are invalid: /)
     expect(JSON.stringify(refusal)).not.toMatch(/wombat/)
     platform.logger.assertNoContent(["wombat-value"])
+  })
+})
+
+describe("calendar.events, called on a core over its socket", () => {
+  test("gives no cue, no match and nothing to choose while both of the calendar's switches are off, a meeting in session or not", async () => {
+    const { client } = await ownTestCore()
+    const nothing = { cue: null, match: null, candidates: [] }
+
+    expect(await client.call("calendar.events", {})).toEqual(nothing)
+    await client.call("session.start", { source: "transcript" })
+    expect(await client.call("calendar.events", {})).toEqual(nothing)
   })
 })
 

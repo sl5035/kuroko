@@ -85,6 +85,14 @@ const SPAN_SCHEMA = z.strictObject({
 
 const ACCOUNT_ID_SCHEMA = z.string().min(1).max(100)
 const ACCOUNT_REF_SCHEMA = z.strictObject({ accountId: ACCOUNT_ID_SCHEMA })
+// A meeting on the user's calendar as a window shows it. Its title is the invitation's own text: shown as text, never as a link.
+const CALENDAR_MEETING_SCHEMA = z.strictObject({
+  accountId: z.string(),
+  eventId: z.string(),
+  title: z.string(),
+  startsAt: TIME_SCHEMA,
+  endsAt: TIME_SCHEMA
+})
 // A time that exists: 30 February has the form of one, and stored, each connector would read it in its own way. It must read back
 // as it was written, which is asked only of a text of the right form, so that one in another form is refused for that alone.
 const EXISTING_TIME_SCHEMA = TIME_SCHEMA.refine(
@@ -874,6 +882,18 @@ export const METHODS = {
   // Takes the chip away: its topic gets no chip again, and three chips in a row dismissed or expired pause chips. Nothing for a
   // chip that has gone.
   "suggestion.dismiss": { params: ANSWER_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  // What a window shows of the user's calendar now: the meeting Listen is cued for, the event the meeting in session is
+  // matched to, and the other meetings under way it could be, nearest first. All three are empty while both switches are off.
+  "calendar.events": {
+    params: NOTHING_SCHEMA,
+    result: z.strictObject({
+      cue: CALENDAR_MEETING_SCHEMA.nullable(),
+      match: CALENDAR_MEETING_SCHEMA.nullable(),
+      candidates: z.array(CALENDAR_MEETING_SCHEMA)
+    }),
+    window: true,
+    dev: false
+  },
   // What was sent from this Mac at `since` or later, by provider and kind, with no content: the model calls made or tried,
   // by role (a call an open breaker turned away is none), and the speech-to-text streams, by channel.
   "audit.sends": {
