@@ -2,9 +2,11 @@ import path from "node:path"
 import { DOCTOR_CHECK_SCHEMA, type DoctorCheck } from "@kuroko/protocol"
 import { describe, expect, it, vi } from "vitest"
 import { pressedShellChecks, shellChecks, type ShellCheckDeps } from "../src/main/doctor/shellChecks"
+import type { FileVaultState } from "../src/main/sources/fileVault"
 import type { KeychainStorage } from "../src/main/vault/secretBox"
 import type { VaultName } from "../src/main/vault/vault"
 import { SHELL_DOCTOR_CODES } from "../src/shared/doctor"
+import type { LoginItemState } from "../src/shared/types"
 
 /** A data folder, made up: nothing is read from it, as the stand-ins below answer for the disk. */
 const HOME = "/Users/made-up/Library/Application Support/Kuroko"
@@ -55,9 +57,15 @@ function vaultHolding(held: string[] | null, closed: readonly string[] = []): Sh
   return { held: () => held, open: (name) => Promise.resolve(closed.includes(name) ? null : "made-up key") }
 }
 
+/** FileVault as fdesetup's check says it is, and the login item as macOS says it is beside what General last asked for. */
+function macOSKeeps(fileVault: FileVaultState, loginItem: LoginItemState, autoLaunch: boolean) {
+  return { fileVault: () => Promise.resolve(fileVault), loginItem: () => loginItem, autoLaunch: () => autoLaunch }
+}
+
 /**
- * The shell's checks over stand-ins that answer as the test says: by default a disk with room and no database on it yet, both
- * devices allowed, system audio heard, a Keychain that seals and opens, and two saved keys that open. Each line logged is kept.
+ * The shell's checks over stand-ins that answer as the test says: by default FileVault on, a disk with room and no database on
+ * it yet, both devices allowed, system audio heard, a Keychain that seals and opens, two saved keys that open, and a login item
+ * macOS starts as it was asked to. Each line logged is kept.
  */
 function checksOn(changed: Partial<ShellCheckDeps> = {}) {
   const logged: unknown[][] = []
@@ -68,11 +76,15 @@ function checksOn(changed: Partial<ShellCheckDeps> = {}) {
     systemAudio: () => "heard",
     keychain: keychain(),
     vault: vaultHolding([OPENAI, GITHUB]),
+    ...macOSKeeps("on", "enabled", true),
     logger: { warn: (...line: unknown[]) => void logged.push(["warn", ...line]) },
     ...changed
   }
   return { logged, deps, checks: (options = { keys: true }) => shellChecks(deps, options) }
 }
+
+/** The id of every check of the shell's, in the order they are made. */
+const EVERY_ID = ["filevault", "disk", "microphone", "screen", "system_audio", "keychain", "keys", "login_item"]
 
 /** The check of an id among those made, which the test needs there. */
 function checkOf(checks: DoctorCheck[], id: string): DoctorCheck {
@@ -82,14 +94,14 @@ function checkOf(checks: DoctorCheck[], id: string): DoctorCheck {
 }
 
 describe("the shell's checks", () => {
-  it("are the disk's, the microphone's, the screen's, system audio's, the Keychain's and the saved keys', in that order", async () => {
-    expect((await checksOn().checks()).map(({ id }) => id)).toEqual(["disk", "microphone", "screen", "system_audio", "keychain", "keys"])
+  it("are FileVault's, the disk's, the devices', system audio's, the Keychain's, the saved keys' and start at login's, in that order", async () => {
+    expect((await checksOn().checks()).map(({ id }) => id)).toEqual(EVERY_ID)
   })
 
   it("are every one on a press in Diagnostics, the saved keys' among them", async () => {
     const checks = await pressedShellChecks(checksOn().deps)()
 
-    expect(checks.map(({ id }) => id)).toEqual(["disk", "microphone", "screen", "system_audio", "keychain", "keys"])
+    expect(checks.map(({ id }) => id)).toEqual(EVERY_ID)
     expect(checkOf(checks, "keys")).toMatchObject({ code: "keys_open", fields: { keys: 2 } })
   })
 
@@ -103,9 +115,10 @@ describe("the shell's checks", () => {
         ...macOSSays({ microphone: "denied", screen: "weird" }),
         systemAudio: () => "refused",
         keychain: keychain({ isAsyncEncryptionAvailable: () => Promise.resolve(false) }),
-        vault: vaultHolding([OPENAI, GITHUB], [GITHUB])
+        vault: vaultHolding([OPENAI, GITHUB], [GITHUB]),
+        ...macOSKeeps("off", "not-registered", true)
       }).checks()),
-      ...(await checksOn({ vault: vaultHolding(null) }).checks())
+      ...(await checksOn({ vault: vaultHolding(null), ...macOSKeeps("unknown", "not-packaged", false) }).checks())
     ]
 
     for (const check of checks) {
@@ -120,12 +133,36 @@ describe("the shell's checks", () => {
       ...macOSSays({ microphone: "denied", screen: "not-determined" }),
       systemAudio: () => "never",
       keychain: keychain({ isAsyncEncryptionAvailable: () => Promise.resolve(false) }),
-      vault: vaultHolding([OPENAI, GITHUB], [GITHUB])
+      vault: vaultHolding([OPENAI, GITHUB], [GITHUB]),
+      ...macOSKeeps("unknown", "not-registered", true)
     })
 
     await checks()
 
     expect(logged).toEqual([])
+  })
+})
+
+describe("the FileVault check", () => {
+  // Off, what Kuroko keeps of a source lies unencrypted on disk; not known, fdesetup's answer said nothing of it.
+  it.each([
+    ["ok", "on"],
+    ["warn", "off"],
+    ["unknown", "unknown"]
+  ] as const)("has the status %s when fdesetup's check says FileVault is %s", async (status, state) => {
+    const checks = await checksOn(macOSKeeps(state, "enabled", true)).checks()
+
+    expect(checkOf(checks, "filevault")).toEqual({ id: "filevault", status, code: state, fields: {} })
+  })
+
+  it("asks fdesetup's check once for each run, an export's too", async () => {
+    const fileVault = vi.fn(() => Promise.resolve<FileVaultState>("on"))
+    const { checks } = checksOn({ fileVault })
+
+    await checks()
+    await checks({ keys: false })
+
+    expect(fileVault).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -343,8 +380,31 @@ describe("the check of the saved keys", () => {
 
     const checks = await checksOn({ vault: { held, open } }).checks({ keys: false })
 
-    expect(checks.map(({ id }) => id)).toEqual(["disk", "microphone", "screen", "system_audio", "keychain"])
+    expect(checks.map(({ id }) => id)).toEqual(EVERY_ID.filter((id) => id !== "keys"))
     expect(held).not.toHaveBeenCalled()
     expect(open).not.toHaveBeenCalled()
   })
+})
+
+describe("the check of start at login", () => {
+  // Only a switch that is on in General and an item macOS no longer has say that it was removed in System Settings.
+  it.each([
+    ["enabled", "on", "ok", "enabled"],
+    ["enabled", "off", "ok", "enabled"],
+    ["not-registered", "on", "warn", "removed"],
+    ["not-registered", "off", "ok", "not_registered"],
+    ["requires-approval", "on", "warn", "requires_approval"],
+    ["requires-approval", "off", "warn", "requires_approval"],
+    ["not-found", "on", "warn", "not_found"],
+    ["not-found", "off", "warn", "not_found"],
+    ["not-packaged", "on", "unknown", "not_packaged"],
+    ["not-packaged", "off", "unknown", "not_packaged"]
+  ] as const)(
+    "says of a login item macOS says is %s, with General's switch %s, %s with the code %s",
+    async (state, flipped, status, code) => {
+      const checks = await checksOn(macOSKeeps("on", state, flipped === "on")).checks()
+
+      expect(checkOf(checks, "login_item")).toEqual({ id: "login_item", status, code, fields: {} })
+    }
+  )
 })

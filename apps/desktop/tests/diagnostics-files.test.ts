@@ -582,6 +582,7 @@ describe("the shell half of the canary sweep", () => {
       settings: () => ({ ...SETTINGS, audioDeviceId: PLANTED.microphone }),
       shellChecks: {
         home,
+        fileVault: () => Promise.resolve("off"),
         freeBytes: () => {
           throw Object.assign(new Error(`EACCES: permission denied, statfs '/Users/canary-user/${PLANTED.reading}'`), { code: "EACCES" })
         },
@@ -605,6 +606,8 @@ describe("the shell half of the canary sweep", () => {
             throw new Error("an export opened a saved key")
           }
         },
+        loginItem: () => "not-registered",
+        autoLaunch: () => true,
         logger
       }
     })()
@@ -652,11 +655,13 @@ describe("the shell half of the canary sweep", () => {
       expect(textOf(files, "logs/shell.log")).toContain('WARN  [doctor] reading_failed {"check":"keychain","error":"Error"}\n')
       expect(JSON.parse(textOf(files, "checks.json"))).toEqual({ checks: facts.checks })
       expect(facts.checks.map(({ id, code }) => `${id} ${code}`)).toEqual([
+        "filevault off",
         "disk disk_unknown",
         "microphone granted",
         "screen unknown",
         "system_audio silent",
-        "keychain keychain_unavailable"
+        "keychain keychain_unavailable",
+        "login_item removed"
       ])
       expect(JSON.parse(textOf(files, "manifest.json"))).toMatchObject({ linesLeftOut: { core: 1, shell: 2 } })
       expectNothingPlantedIn(files)

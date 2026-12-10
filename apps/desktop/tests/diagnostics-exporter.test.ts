@@ -139,12 +139,13 @@ function shellLine(scope: string, rest: string, level = "INFO "): string {
 }
 
 /**
- * What the shell's checks read, each answering at once: a disk with room, both devices allowed, sound heard, a Keychain that
- * cannot seal, and the vault the test gives.
+ * What the shell's checks read, each answering at once: FileVault on, a disk with room, both devices allowed, sound heard, a
+ * Keychain that cannot seal, the vault the test gives, and a login item macOS starts.
  */
 function shellReadings(vault: ShellCheckDeps["vault"]): ShellCheckDeps {
   return {
     home: "/Users/canary-user/Library/Application Support/Kuroko",
+    fileVault: () => Promise.resolve("on"),
     freeBytes: () => 120_000_000_000,
     fileBytes: () => 0,
     mediaAccess: () => "granted",
@@ -155,6 +156,8 @@ function shellReadings(vault: ShellCheckDeps["vault"]): ShellCheckDeps {
       decryptStringAsync: () => Promise.reject(new Error("the Keychain opened nothing"))
     },
     vault,
+    loginItem: () => "enabled",
+    autoLaunch: () => true,
     logger: { warn: () => {} }
   }
 }
@@ -275,11 +278,13 @@ describe("a diagnostics export", () => {
 
     const { checks } = JSON.parse(fileIn(archived[0], "checks.json")) as { checks: DoctorCheck[] }
     expect(checks.map(({ id, code }) => `${id} ${code}`)).toEqual([
+      "filevault on",
       "disk disk_ok",
       "microphone granted",
       "screen granted",
       "system_audio heard",
-      "keychain keychain_unavailable"
+      "keychain keychain_unavailable",
+      "login_item enabled"
     ])
     expect(JSON.parse(fileIn(archived[0], "app.json"))).toEqual(APP)
     expect(vault.held).not.toHaveBeenCalled()

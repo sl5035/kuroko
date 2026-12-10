@@ -117,6 +117,9 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     systemAudio: () => systemAudio.heard(),
     keychain: safeStorage,
     vault,
+    fileVault: () => fileVaultState(runProgram),
+    loginItem: () => login.state(),
+    autoLaunch: () => settings.get().autoLaunch,
     logger
   }
   // A zip of facts for finding out what went wrong, written into the data folder on a press in Diagnostics and sent nowhere.

@@ -3,6 +3,7 @@ import type { ShellDoctorCodes } from "@shared/doctor"
 import { t } from "@shared/i18n"
 import type { CoreFailure, DiagnosticsExportReply } from "@shared/ipc"
 import { counted } from "./diagnostics"
+import { loginItemInWords } from "./general"
 import { sourceKind } from "./sources"
 import { durationInDigits } from "./usage"
 
@@ -166,6 +167,12 @@ const SOURCE_WORDS: Record<DoctorCodes["source"], Words> = {
   }
 }
 
+const FILE_VAULT_WORDS: Record<ShellDoctorCodes["filevault"], Words> = {
+  on: () => t("FileVault is on."),
+  off: () => t("FileVault is off, so what Kuroko keeps is not encrypted on disk. Turn it on in System Settings, Privacy & Security."),
+  unknown: () => t("Kuroko could not tell whether FileVault is on.")
+}
+
 const DISK_WORDS: Record<ShellDoctorCodes["disk"], Words> = {
   disk_ok: (fields) => {
     const free = numberIn(fields, "freeBytes")
@@ -237,6 +244,19 @@ const KEYS_WORDS: Record<ShellDoctorCodes["keys"], Words> = {
   vault_unreadable: () => t("Kuroko cannot read vault.json.")
 }
 
+// General shows macOS's answer in these words; only a removal of the item General asked for is something it cannot see.
+const LOGIN_ITEM_WORDS: Record<ShellDoctorCodes["login_item"], Words> = {
+  enabled: () => loginItemInWords("enabled"),
+  not_registered: () => loginItemInWords("not-registered"),
+  removed: () =>
+    t(
+      "Start at login was turned on in General, but macOS does not start Kuroko: it was removed in System Settings. To start Kuroko at login, turn it on in General again."
+    ),
+  requires_approval: () => loginItemInWords("requires-approval"),
+  not_found: () => loginItemInWords("not-found"),
+  not_packaged: () => loginItemInWords("not-packaged")
+}
+
 /** The name of the source a check's fields name: as its maker writes it, or as the core names a source this build lacks. */
 function sourceNameIn(fields: Fields): string | null {
   const source = textIn(fields, "source")
@@ -251,12 +271,14 @@ function knownCheck(
   if (id === "store") return { label: t("Database"), words: STORE_WORDS }
   if (id === "vectors") return { label: t("Search by meaning"), words: VECTORS_WORDS }
   if (id === "clock") return { label: t("Clock"), words: CLOCK_WORDS }
+  if (id === "filevault") return { label: t("FileVault"), words: FILE_VAULT_WORDS }
   if (id === "disk") return { label: t("Disk"), words: DISK_WORDS }
   if (id === "microphone") return { label: t("Microphone"), words: MICROPHONE_WORDS }
   if (id === "screen") return { label: t("Screen"), words: SCREEN_WORDS }
   if (id === "system_audio") return { label: t("System audio"), words: SYSTEM_AUDIO_WORDS }
   if (id === "keychain") return { label: t("Keychain"), words: KEYCHAIN_WORDS }
   if (id === "keys") return { label: t("Saved keys"), words: KEYS_WORDS }
+  if (id === "login_item") return { label: t("Start at login"), words: LOGIN_ITEM_WORDS }
   // A kind that checks several things names the one it checked after a dot: a provider, or an account by its id.
   const keyed = /^([a-z_]+)\.(.+)$/.exec(id)
   if (keyed === null) return null

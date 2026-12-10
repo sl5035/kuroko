@@ -2,6 +2,7 @@ import { DOCTOR_CHECK_SCHEMA, DOCTOR_CODES, type DoctorCheck } from "@kuroko/pro
 import ts from "typescript"
 import { describe, expect, it } from "vitest"
 import { checkInWords, checksFailureInWords, exportInWords, sizeInWords } from "../src/renderer/lib/doctor"
+import { loginItemInWords } from "../src/renderer/lib/general"
 import { SHELL_DOCTOR_CODES } from "../src/shared/doctor"
 import { interfaceSource, type SourceFile } from "./shellSource"
 
@@ -208,6 +209,14 @@ describe("what Diagnostics says a check of the shell's found", () => {
     expect(sentence).not.toMatch(/verif/i)
   })
 
+  it.each([
+    ["on", "FileVault is on."],
+    ["off", "FileVault is off, so what Kuroko keeps is not encrypted on disk. Turn it on in System Settings, Privacy & Security."],
+    ["unknown", "Kuroko could not tell whether FileVault is on."]
+  ])("says of FileVault, for the code %s, whether what Kuroko keeps is encrypted and where to turn it on", (code, sentence) => {
+    expect(said(found("filevault", code))).toEqual({ label: "FileVault", sentence })
+  })
+
   it("says how much is free on the disk that holds Kuroko's data", () => {
     expect(said(found("disk", "disk_ok", { freeBytes: 120_000_000_000, neededBytes: 5_000_000_000 }))).toEqual({
       label: "Disk",
@@ -300,6 +309,26 @@ describe("what Diagnostics says a check of the shell's found", () => {
   it("shows a check of the saved keys by its code when its fields lack the count its words name", () => {
     expect(said(found("keys", "keys_open")).sentence).toBe("keys_open")
     expect(said(found("keys", "keys_not_opening", { count: "2" })).sentence).toBe("keys_not_opening")
+  })
+
+  // General shows what macOS says of the login item in the same words: Diagnostics adds only what General cannot see.
+  it.each([
+    ["enabled", "enabled"],
+    ["not_registered", "not-registered"],
+    ["requires_approval", "requires-approval"],
+    ["not_found", "not-found"],
+    ["not_packaged", "not-packaged"]
+  ] as const)("says of start at login, for the code %s, what General says when macOS says %s", (code, state) => {
+    expect(said(found("login_item", code))).toEqual({ label: "Start at login", sentence: loginItemInWords(state) })
+  })
+
+  // General's switch shows what macOS says, so it is off by then: only the setting still asks for start at login.
+  it("says that start at login was turned on in General but removed in System Settings, and how to ask macOS again", () => {
+    expect(said(found("login_item", "removed"))).toEqual({
+      label: "Start at login",
+      sentence:
+        "Start at login was turned on in General, but macOS does not start Kuroko: it was removed in System Settings. To start Kuroko at login, turn it on in General again."
+    })
   })
 })
 
