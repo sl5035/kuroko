@@ -1,17 +1,31 @@
 import { EXTRACTION_DROP_REASONS, type ExtractionDropReason } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
-import type { ExtractContext, ExtractLine, FactEntry, ItemEntry, PersonEntry } from "../../src/ingest/extractContext"
+import {
+  paragraphsOf,
+  type ExtractContext,
+  type ExtractLine,
+  type FactEntry,
+  type ItemEntry,
+  type PersonEntry
+} from "../../src/ingest/extractContext"
 import {
   checkStatements,
+  claimsOf,
   MIN_QUOTE_CHARS,
   MOST_TOPIC_WORDS,
+  STORED_PREDICATES,
   type CheckedReply,
+  type PassedStatement,
   type RecordedState,
   type StatementLookups
 } from "../../src/ingest/extractChecks"
-import type { ExtractedStatement } from "../../src/ingest/extractPrompt"
+import type { ExtractedStatement, SpeechAct } from "../../src/ingest/extractPrompt"
 import { resolveDatePhrase, type DateReading } from "../../src/ledger/dates"
+import { extractedClaimIdOf, extractionDerivationIdOf } from "../../src/ledger/ids"
 import { foldName } from "../../src/store/aliases"
+import { insertClaim, objectClaims, type NewClaim } from "../../src/store/claims"
+import { upsertEntity } from "../../src/store/entities"
+import { connect, openBench } from "./support"
 
 // The Mac's time zone: a line written at 15:00 UTC on 2026-11-04 was written on a Wednesday there.
 const ZONE = "America/New_York"
@@ -102,7 +116,8 @@ const NAMED: readonly (readonly [string, string])[] = [
   ["Sam Ortiz", "principal-sam-ortiz"],
   ["Sam", "principal-sam-ortiz"],
   ["Sam Lee", "principal-sam-lee"],
-  ["Sam", "principal-sam-lee"]
+  ["Sam", "principal-sam-lee"],
+  ["noor.h", "principal-noor"]
 ]
 
 const LOOKUPS: StatementLookups = {
@@ -590,3 +605,308 @@ describe("checkStatements, the reply", () => {
     })
   })
 })
+
+// The name the tests give the reading their claims are made in, and a unit of a document in a workspace of notes.
+const DERIVATION = "derivation-of-the-reading"
+const DOCUMENT_UNIT = { accountId: "acct-notes", source: "notion", unitKey: "doc:doc-keys" }
+// A paragraph of 118 characters, so that the paragraph after it begins at the 120th character of the document's text.
+const FIRST_PARAGRAPH =
+  "Keys of the payments service rotate first, then the rest in the order the platform team publishes before each quarter."
+
+/** What passes the checks of these statements in a unit. */
+function passedIn(context: ExtractContext, statements: readonly Partial<ExtractedStatement>[]): PassedStatement[] {
+  return checkStatements({ claims: statements.map((statement) => ({ ...STATEMENT, ...statement })) }, context, LOOKUPS).passed
+}
+
+/** The claims made of what passes the checks of these statements in a unit, each owner's held first to the words of its quote. */
+function claimed(context: ExtractContext, statements: readonly Partial<ExtractedStatement>[], derivationId = DERIVATION): NewClaim[] {
+  const claims = claimsOf(passedIn(context, statements), context, derivationId)
+  for (const claim of claims.filter(({ predicate }) => predicate === "owner")) {
+    expect(claim.valueText === "" || quoteOf(context, claim)?.includes(claim.valueText), claim.valueText).toBe(true)
+  }
+  return claims
+}
+
+/** A claim's quote as its line writes it: the words of its version's text it stands at. */
+function quoteOf(context: ExtractContext, { objectId, eventSeq, quote }: NewClaim): string | undefined {
+  if (quote === null) return undefined
+  const line = context.lines.find(
+    (each) =>
+      each.objectId === objectId && each.eventSeq === eventSeq && each.offset <= quote.start && quote.end <= each.offset + each.text.length
+  )
+  return line?.text.slice(quote.start - line.offset, quote.end - line.offset)
+}
+
+/** The lines of a document's text, as the extraction model numbers them, in its one stored version. */
+function documentLines(text: string): ExtractLine[] {
+  return paragraphsOf(text).map((paragraph, index) => ({
+    ...written(index + 1, paragraph.text, null),
+    objectId: "doc-keys",
+    eventSeq: 300,
+    offset: paragraph.offset
+  }))
+}
+
+describe("claimsOf", () => {
+  test("makes an owner's claim of the message it was read from, naming the identity in the item's own account by the quote's words", () => {
+    const line = written(1, "Update: ask ravi.m, OPS-88 is his now", "identity-ingrid-chat")
+    const quote = "ask ravi.m, OPS-88 is his now"
+    const name = { ...UNIT, objectId: "message-1", subjectId: "entity-ops-88", predicate: "owner", valueKey: "identity-ravi-tracker" }
+    expect(claimed(contextOf([line]), [owned(quote, "P1", "ravi.m")])).toEqual([
+      {
+        id: extractedClaimIdOf({ ...name, effectiveFrom: line.at, quoteStart: 8, quoteEnd: 37 }),
+        accountId: "acct-chat",
+        source: "slack",
+        objectId: "message-1",
+        eventSeq: 101,
+        ordinal: 8,
+        subjectId: "entity-ops-88",
+        predicate: "owner",
+        op: "set",
+        valueKind: "identity",
+        valueKey: "identity-ravi-tracker",
+        valueText: "ravi.m",
+        valueCategory: null,
+        effectiveFrom: line.at,
+        effectiveBasis: "stated",
+        assertedAt: line.at,
+        actorIdentityId: "identity-ingrid-chat",
+        tier: 2,
+        method: "llm",
+        quote: { speechAct: "states", start: 8, end: 8 + quote.length },
+        derivationId: DERIVATION
+      }
+    ])
+  })
+
+  test("holds an owner the quote names by words that are not their name now to exactly those words", () => {
+    // The lookup of names knows the handle; no line tells of its person, whose name now is the one another account gives her.
+    const text = "noor.h owns OPS-88 now"
+    const context = contextOf([written(1, text)])
+    const passed = passedIn(context, [owned(text, "", "noor.h")])
+    expect(context.people.map(({ principalId }) => principalId)).not.toContain("principal-noor")
+    expect(passed.map(({ value }) => value.shown)).toEqual(["Noor Haddad"])
+    expect(claimsOf(passed, context, DERIVATION).map(({ valueKey, valueText }) => [valueKey, valueText])).toEqual([
+      ["identity-noor-tracker", "noor.h"]
+    ])
+  })
+
+  test("stores as an owner's words none, or words its quote holds as the line writes them, however the person was named", () => {
+    const lines = [
+      written(1, "Ravi owns OPS-88 now", "identity-ingrid-chat"),
+      written(2, "ask RAVI.M, #41 is his now"),
+      written(3, "I'll take OPS-90 then"),
+      written(4, "NOOR owns OPS-88 from today"),
+      written(5, "noor.h owns OPS-90 now"),
+      written(6, "Ingrid  Solberg has OPS-88")
+    ]
+    const context = contextOf(lines)
+    const claims = claimed(context, [
+      { line: 1, ...owned("Ravi owns OPS-88 now", "P1", "Ravi") },
+      { line: 2, ...owned("ask RAVI.M, #41 is his now", "P1", "ravi.m", "S2") },
+      { line: 3, ...owned("I'll take OPS-90 then", "P1", "Ravi Menon", "S3"), speech_act: "commits" },
+      { line: 4, ...owned("NOOR owns OPS-88 from today", "", "Noor") },
+      { line: 5, ...owned("noor.h owns OPS-90 now", "", "noor.h", "S3") },
+      { line: 6, ...owned("Ingrid Solberg has OPS-88", "P2", "Ingrid Solberg") }
+    ])
+    expect(claims.map(({ valueKey, valueText }) => [valueKey, valueText])).toEqual([
+      ["identity-ravi-tracker", "Ravi"],
+      ["identity-ravi-code", "RAVI.M"],
+      ["identity-ravi-tracker", ""],
+      ["identity-noor-tracker", "NOOR"],
+      ["identity-noor-tracker", "noor.h"],
+      ["identity-ingrid-tracker", "Ingrid  Solberg"]
+    ])
+    expect(claims.map((claim) => claim.valueText === "" || quoteOf(context, claim)?.includes(claim.valueText))).toEqual(
+      lines.map(() => true)
+    )
+  })
+
+  test("makes a status's claim of the item's own state: its key, its name and its category", () => {
+    const lines = [written(1, "OPS-88 is in review now"), written(2, "#41 was merged this morning")]
+    expect(
+      claimed(contextOf(lines), [
+        { line: 1, quote: "OPS-88 is in review now", value: "in review" },
+        { line: 2, quote: "#41 was merged this morning", subject: "S2", value: "merged" }
+      ])
+    ).toMatchObject([
+      {
+        subjectId: "entity-ops-88",
+        predicate: "status",
+        valueKind: "category",
+        valueKey: "state-review",
+        valueText: "In Review",
+        valueCategory: "started"
+      },
+      {
+        subjectId: "entity-pr-41",
+        predicate: "status",
+        valueKind: "category",
+        valueKey: "merged",
+        valueText: "merged",
+        valueCategory: "done"
+      }
+    ])
+  })
+
+  test("makes a due date's claim of the day code read, as its key and its words", () => {
+    const text = "OPS-88 ships by Friday"
+    expect(claimed(contextOf([written(1, text)]), [due(text, "Friday", "2026-11-06")])).toMatchObject([
+      { predicate: "due_date", valueKind: "date", valueKey: "2026-11-06", valueText: "2026-11-06", valueCategory: null }
+    ])
+  })
+
+  test("makes what is written stated at tier 2, a written report stated at tier 3, and what is said said at tier 3", () => {
+    const text = "OPS-88 is done"
+    const tiers = (line: ExtractLine, act: SpeechAct) =>
+      claimed(contextOf([line]), [{ speech_act: act }]).map(({ tier, effectiveBasis, quote }) => [tier, effectiveBasis, quote?.speechAct])
+    expect(tiers(written(1, text), "states")).toEqual([[2, "stated", "states"]])
+    expect(tiers(written(1, text), "decides")).toEqual([[2, "stated", "decides"]])
+    expect(tiers(written(1, text), "reports")).toEqual([[3, "stated", "reports"]])
+    expect(tiers(spoken(1, text, "Them"), "states")).toEqual([[3, "said", "states"]])
+    expect(tiers(spoken(1, text, "You"), "decides")).toEqual([[3, "said", "decides"]])
+  })
+
+  test("places the quote in the text of the version it was read from: a paragraph at 120 adds 120 to the span, its order too", () => {
+    const text = `${FIRST_PARAGRAPH}\n\nStatus: OPS-88 is in review until the audit ends.`
+    const lines = documentLines(text)
+    expect(lines.map(({ offset }) => offset)).toEqual([0, 120])
+    const claims = claimed({ ...contextOf(lines), unit: DOCUMENT_UNIT, kind: "document" }, [
+      { line: 2, quote: "OPS-88 is in review", value: "in review" }
+    ])
+    expect(claims).toMatchObject([
+      { accountId: "acct-notes", source: "notion", objectId: "doc-keys", eventSeq: 300, ordinal: 128, quote: { start: 128, end: 147 } }
+    ])
+    expect(text.slice(128, 147)).toBe("OPS-88 is in review")
+  })
+
+  test("dates a claim from its own line: when that line's version was written or said", () => {
+    const lines = [written(1, "OPS-88 is in review"), { ...written(2, "OPS-88 is done now"), at: `${WEDNESDAY}T16:30:00.000Z` }]
+    const claims = claimed(contextOf(lines), [
+      { line: 1, quote: "OPS-88 is in review", value: "in review" },
+      { line: 2, quote: "OPS-88 is done now" }
+    ])
+    expect(claims.map(({ effectiveFrom, assertedAt }) => [effectiveFrom, assertedAt])).toEqual([
+      [`${WEDNESDAY}T15:00:00.000Z`, `${WEDNESDAY}T15:00:00.000Z`],
+      [`${WEDNESDAY}T16:30:00.000Z`, `${WEDNESDAY}T16:30:00.000Z`]
+    ])
+  })
+
+  test("names the line's writer as the claim's actor, and nobody for a line no person the log knows wrote, or for speech", () => {
+    const text = "OPS-88 is done"
+    const actors = (line: ExtractLine) => claimed(contextOf([line]), [{}]).map(({ actorIdentityId }) => actorIdentityId)
+    expect(actors(written(1, text))).toEqual(["identity-ravi-chat"])
+    expect(actors(written(1, text, "identity-ingrid-chat"))).toEqual(["identity-ingrid-chat"])
+    expect(actors(written(1, text, null))).toEqual([null])
+    expect(actors(spoken(1, text, "You"))).toEqual([null])
+    expect(claimed({ ...contextOf(documentLines(text)), unit: DOCUMENT_UNIT, kind: "document" }, [{}])).toMatchObject([
+      { actorIdentityId: null }
+    ])
+  })
+
+  test("keeps a statement's id when its unit is read again in a new state, under the new reading's name", () => {
+    const line = written(1, "OPS-88 is done")
+    const [before, after] = [contextOf([line]), contextOf([line, written(2, "Thanks, closing the incident")])]
+    const readingOf = (context: ExtractContext) => extractionDerivationIdOf("rules-1", "prompt-1", "model-1", context.memberEventIds)
+    const [first, again] = [claimed(before, [{}], readingOf(before)), claimed(after, [{}], readingOf(after))]
+    expect(first).toHaveLength(1)
+    expect(again.map(({ id }) => id)).toEqual(first.map(({ id }) => id))
+    expect([...first, ...again].map(({ derivationId }) => derivationId)).toEqual([readingOf(before), readingOf(after)])
+    expect(readingOf(after)).not.toBe(readingOf(before))
+  })
+
+  test("gives the same statement of the same version another id in another unit: a stretch of its channel, then its thread", () => {
+    const line = written(1, "OPS-88 is done")
+    const window = { ...contextOf([line]), unit: { ...UNIT, unitKey: "window:C1:2026-11-04T15:00:00.000Z" }, kind: "window" as const }
+    const [inWindow] = claimed(window, [{}])
+    const [inThread] = claimed(contextOf([line]), [{}])
+    expect(inThread?.id).not.toBe(inWindow?.id)
+    expect({ ...inThread, id: "" }).toEqual({ ...inWindow, id: "" })
+  })
+
+  test("gives a new version of the line a new id: an edit is dated when it was made, and moves the quote where it adds words before it", () => {
+    const line = written(1, "OPS-88 is done")
+    const later = { ...line, eventSeq: 140, at: `${WEDNESDAY}T16:30:00.000Z` }
+    const [first] = claimed(contextOf([line]), [{}])
+    const [edited] = claimed(contextOf([later]), [{}])
+    const [longer] = claimed(contextOf([{ ...later, text: "Update: OPS-88 is done" }]), [{}])
+    expect(new Set([first?.id, edited?.id, longer?.id]).size).toBe(3)
+    expect([edited?.eventSeq, edited?.effectiveFrom, longer?.quote?.start]).toEqual([140, later.at, 8])
+  })
+
+  test("leaves a decision out, on an item or on a question, and keeps the order of the rest", () => {
+    expect(STORED_PREDICATES).toEqual(["owner", "status", "due_date"])
+    const decision = "We keep the old keys for a week"
+    const lines = [
+      written(1, "OPS-88 is done"),
+      written(2, decision),
+      written(3, "Ravi owns OPS-90 now"),
+      written(4, "OPS-88 ships by Friday")
+    ]
+    const context = contextOf(lines)
+    const statements: Partial<ExtractedStatement>[] = [
+      { line: 4, ...due("OPS-88 ships by Friday", "Friday", "2026-11-06") },
+      { line: 2, ...decided(decision) },
+      { line: 2, ...decided(decision), subject: "S1" },
+      { line: 1 },
+      { line: 3, ...owned("Ravi owns OPS-90 now", "P1", "Ravi", "S3") }
+    ]
+    expect(passedIn(context, statements).map(({ predicate }) => predicate)).toEqual(["due_date", "decision", "decision", "status", "owner"])
+    expect(claimed(context, statements).map(({ predicate, subjectId }) => [predicate, subjectId])).toEqual([
+      ["due_date", "entity-ops-88"],
+      ["status", "entity-ops-88"],
+      ["owner", "entity-ops-90"]
+    ])
+  })
+
+  test("makes claims the store takes as a model's, each with its quote and speech act, and gives back as they were made", () => {
+    const { db } = openBench()
+    for (const accountId of [UNIT.accountId, DOCUMENT_UNIT.accountId, "acct-tracker", "acct-code"]) connect(db, accountId)
+    for (const item of [KEYS_ITEM, PULL, RELEASE_ITEM]) {
+      upsertEntity(db, { id: item.entityId, type: item.type, ...item.object, label: item.key, createdAt: "2026-10-01T09:00:00.000Z" })
+    }
+    const lines = [
+      written(1, "OPS-88 and #41 are both done", "identity-ingrid-chat"),
+      written(2, "Ravi said OPS-88 is in review"),
+      written(3, "I'll take OPS-90 then"),
+      written(4, "OPS-88 ships by Friday"),
+      spoken(5, "OPS-88 is in progress again", "Them")
+    ]
+    const reading = claimed(contextOf(lines), [
+      { line: 1, quote: "OPS-88 and #41 are both done" },
+      { line: 1, quote: "OPS-88 and #41 are both done" },
+      { line: 1, quote: "OPS-88 and #41 are both done", subject: "S2" },
+      { line: 2, quote: "OPS-88 is in review", value: "in review", speech_act: "reports" },
+      { line: 3, ...owned("I'll take OPS-90 then", "P1", "", "S3"), speech_act: "commits" },
+      { line: 4, ...due("OPS-88 ships by Friday", "Friday", "2026-11-06") },
+      { line: 5, quote: "OPS-88 is in progress", value: "in progress" }
+    ])
+    const document = claimed(
+      { ...contextOf(documentLines(`${FIRST_PARAGRAPH}\n\nOPS-88 is done.`)), unit: DOCUMENT_UNIT, kind: "document" },
+      [{ line: 2, quote: "OPS-88 is done" }]
+    )
+    const claims = [...reading, ...document]
+    expect(claims.map(({ predicate, valueKey }) => [predicate, valueKey])).toEqual([
+      ["status", "state-done"],
+      ["status", "merged"],
+      ["status", "state-review"],
+      ["owner", "identity-ravi-tracker"],
+      ["due_date", "2026-11-06"],
+      ["status", "state-progress"],
+      ["status", "state-done"]
+    ])
+    for (const claim of claims) insertClaim(db, claim)
+    const objects = new Map(
+      claims.map(({ accountId, source, objectId }) => [`${accountId} ${source} ${objectId}`, { accountId, source, objectId }])
+    )
+    expect([...objects.values()].flatMap((object) => objectClaims(db, object)).toSorted(byId)).toEqual(claims.toSorted(byId))
+    expect(db.get<{ models: number }>("SELECT count(*) AS models FROM claim WHERE method = 'llm' AND speech_act IS NOT NULL")?.models).toBe(
+      7
+    )
+  })
+})
+
+/** Claims in the order of their ids. */
+function byId(a: NewClaim, b: NewClaim): number {
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+}

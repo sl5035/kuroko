@@ -51,6 +51,42 @@ export function recordDerivationIdOf(rules: string, eventIds: readonly string[])
   return hashOf([rules, ...eventIds.toSorted()])
 }
 
+/**
+ * What names a claim a model read: the unit it was read in, the object, the span of its version's text the quote stands at, the key,
+ * the value and since when.
+ */
+export type ExtractedClaimName = Pick<
+  NewClaim,
+  "accountId" | "source" | "objectId" | "subjectId" | "predicate" | "valueKey" | "effectiveFrom"
+> & {
+  unitKey: string
+  quoteStart: number
+  quoteEnd: number
+}
+
+/** The id of a claim a model read: a statement read again in a new state of its unit keeps it, and has another in another unit. */
+export function extractedClaimIdOf(claim: ExtractedClaimName): string {
+  return hashOf([
+    "extracted",
+    claim.accountId,
+    claim.source,
+    claim.unitKey,
+    claim.objectId,
+    claim.subjectId,
+    claim.predicate,
+    "set",
+    claim.valueKey,
+    claim.effectiveFrom,
+    claim.quoteStart,
+    claim.quoteEnd
+  ])
+}
+
+/** What names one reading of a unit by a model: the rules, the instructions, the model and the stored versions of its members, in any order. */
+export function extractionDerivationIdOf(rules: string, promptVersion: string, model: string, eventIds: readonly string[]): string {
+  return hashOf([rules, promptVersion, model, ...eventIds.toSorted()])
+}
+
 /** The id of one stretch of a key's timeline: a value, and when it began to hold. It is the same through every version of the stretch. */
 export function episodeIdOf({ subjectId, predicate }: FactKey, valueKey: string, validFrom: string): string {
   return hashOf([subjectId, predicate, valueKey, validFrom])

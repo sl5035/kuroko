@@ -1,10 +1,11 @@
 import type { ExtractionDropReason } from "@kuroko/protocol"
 import { failedWords, UNSEEN } from "../index/words"
 import type { DateReading } from "../ledger/dates"
+import { extractedClaimIdOf } from "../ledger/ids"
 import { TIERS, type Predicate, type Tier } from "../ledger/predicates"
 import { locateQuote } from "../ledger/quote"
 import { foldName } from "../store/aliases"
-import type { ValueKind } from "../store/claims"
+import type { NewClaim, ValueKind } from "../store/claims"
 import type { ExtractContext, ExtractLine, FactEntry, ItemEntry, PersonEntry } from "./extractContext"
 import type { ExtractedStatement, ExtractReply } from "./extractPrompt"
 
@@ -62,6 +63,9 @@ export interface CheckedReply {
   passed: PassedStatement[]
   dropped: Record<ExtractionDropReason, number>
 }
+
+/** The predicates whose statements become claims here: a decision waits for its topic. */
+export const STORED_PREDICATES = ["owner", "status", "due_date"] as const satisfies readonly Predicate[]
 
 type Value = PassedStatement["value"]
 
@@ -148,6 +152,38 @@ export function checkStatements(reply: ExtractReply, context: ExtractContext, lo
     passed.push(checked)
   }
   return { passed, dropped }
+}
+
+/** The claims of the statements that passed, of the predicates stored, in their order. */
+export function claimsOf(passed: readonly PassedStatement[], context: ExtractContext, derivationId: string): NewClaim[] {
+  const { accountId, source, unitKey } = context.unit
+  return passed.flatMap(({ line: n, quote, speechAct, subject, predicate, value, tier }) => {
+    const line = context.lines.find((each) => each.n === n)
+    if (line === undefined || !("item" in subject) || !STORED_PREDICATES.some((stored) => stored === predicate)) return []
+    // A document's line is one of its paragraphs: the claim's span is in the whole text of the version it was read from.
+    const span = { start: line.offset + quote.start, end: line.offset + quote.end }
+    const key = { subjectId: subject.item.entityId, predicate, valueKey: value.key, effectiveFrom: line.at }
+    const object = { accountId, source, objectId: line.objectId }
+    const claim: NewClaim = {
+      id: extractedClaimIdOf({ ...object, ...key, unitKey, quoteStart: span.start, quoteEnd: span.end }),
+      ...object,
+      ...key,
+      eventSeq: line.eventSeq,
+      ordinal: span.start,
+      op: "set",
+      valueKind: value.kind,
+      valueText: value.text,
+      valueCategory: value.category,
+      effectiveBasis: line.spoken ? "said" : "stated",
+      assertedAt: line.at,
+      actorIdentityId: line.authorIdentityId,
+      tier,
+      method: "llm",
+      quote: { speechAct, ...span },
+      derivationId
+    }
+    return [claim]
+  })
 }
 
 /** A statement as code reads it, or the first check it fails. */
