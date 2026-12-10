@@ -14,7 +14,7 @@ import {
 import type { SourceEvent } from "../../src/connectors/contract"
 import { entityIdOf } from "../../src/ledger/ids"
 import { addAlias, resolveName } from "../../src/store/aliases"
-import type { CalendarAttendeeRow, CalendarRow } from "../../src/store/calendar"
+import type { CalendarAttendeeRow, StoredCalendarEvent } from "../../src/store/calendar"
 import type { Db } from "../../src/store/database"
 import { upsertEntity, type EntityType } from "../../src/store/entities"
 import type { ObjectRef } from "../../src/store/events"
@@ -34,10 +34,14 @@ const BILLING_MIGRATION: BriefLink = { type: "project", label: "Billing migratio
 const LEDGER_SERVICE: BriefLink = { type: "repository", label: "tallybrook/ledger-service", title: null }
 /** The sample workspace's design document, a live object. */
 const DESIGN_DOCUMENT = { accountId: ACCOUNT, source: "gdrive", objectId: "document:billing-migration-design" }
+/** The Google account whose calendar holds every meeting here. */
+const CALENDAR_ACCOUNT = "made-up-calendar"
 
-/** A meeting's row as a read of the calendar gives it: nobody invited and nothing said, unless given. */
-function meeting(rest: Partial<CalendarRow> = {}): CalendarRow {
+/** A meeting's row as the calendar's table keeps it: nobody invited and nothing said, unless given. */
+function meeting(rest: Partial<StoredCalendarEvent> = {}): StoredCalendarEvent {
   return {
+    accountId: CALENDAR_ACCOUNT,
+    fetchedAt: "2026-12-07T14:55:00.000Z",
     eventId: "evt-sync",
     startsAt: "2026-12-07T15:00:00.000Z",
     endsAt: "2026-12-07T15:30:00.000Z",
@@ -222,7 +226,7 @@ describe("the things a brief links to", () => {
     expect(await linksOf("ENG-101 and #214, ledger service", description)).toEqual([ENG_101, PULL_214, LEDGER_SERVICE, ENG_102])
   })
 
-  test("are each given with the object it was read from, in their order: a repository's is the one its name makes", async () => {
+  test("are each given with the object it was read from, in their order, after the event's own: a repository's is the one its name makes", async () => {
     const bench = await sampleBench()
     const description = "https://github.com/tallybrook/ledger-service/pull/214 ENG-101 ENG-102"
 
@@ -230,6 +234,7 @@ describe("the things a brief links to", () => {
 
     expect(brief.links).toEqual([ENG_101, PULL_214, LEDGER_SERVICE, ENG_102])
     expect(brief.objects).toEqual([
+      { accountId: CALENDAR_ACCOUNT, source: "google", objectId: "evt-sync" },
       { accountId: ACCOUNT, source: "linear", objectId: "issue:ENG-101" },
       { accountId: ACCOUNT, source: "github", objectId: "pull_request:tallybrook/ledger-service#214" },
       { accountId: ACCOUNT, source: "github", objectId: "repository:tallybrook/ledger-service" },
@@ -443,7 +448,7 @@ describe("the brief", () => {
     for (const value of values) expect(said).not.toContain(value)
   })
 
-  test("is the title, the people named, how many more are invited, the links and the objects they were read from, and nothing else", () => {
+  test("is the title, the people named, how many more are invited, the links and the objects it was read from, and nothing else", () => {
     expectTypeOf<keyof MeetingBrief>().toEqualTypeOf<"title" | "people" | "others" | "links" | "objects">()
     expectTypeOf<MeetingBrief["objects"]>().toEqualTypeOf<ObjectRef[]>()
     expectTypeOf<BriefPerson>().toEqualTypeOf<{ name: string; self: boolean }>()

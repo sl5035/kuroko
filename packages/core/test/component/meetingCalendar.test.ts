@@ -5,18 +5,22 @@ import { isoTime } from "../../src/ingest/encoding"
 import { entityIdOf } from "../../src/ledger/ids"
 import type { LlmRequest } from "../../src/models/types"
 import { memorySecrets } from "../../src/platform/secrets"
+import { MEETING_REST_MS } from "../../src/server/scheduler"
 import {
   insertAccount,
+  insertManagedAccount,
+  readAnswer,
   readCalendarEvents,
   replaceCalendarWindow,
   saveCalendarRead,
   subjectFacts,
-  type CalendarRow
+  type CalendarRow,
+  type SourceAccount
 } from "../../src/store/index"
 import { FakeClock, ScriptedStt, type TempHome, type TestCore } from "../../src/testing/index"
 import { ownTempHome } from "../platform/support"
 import { clockAfter, ownTestCore, SMALL_WORKSPACE, STT_KEYS } from "../server/support"
-import { ownConnection, stopped, until } from "./support"
+import { ownConnection, settled, stopped, until } from "./support"
 
 // Made up: the account, the meeting, its people and their addresses.
 
@@ -201,10 +205,10 @@ describe("the brief of a meeting matched to its calendar event, in a core", () =
   }
 
   /**
-   * A whole core that has loaded the small workspace, with the brief and the cue on, the review on its calendar from a read that
-   * ended well, and a meeting in session started with the review's cue. `ended` holds every answer whose end it has told.
+   * A whole core on the small workspace, the brief and the cue on, the review read well, a meeting in session started with its cue, and
+   * `ended`, every answer it told the end of. A `managed` Google account is one a client may remove; nothing here asks for its read.
    */
-  async function briefedCore() {
+  async function briefedCore({ managed = false }: { managed?: boolean } = {}) {
     const testCore = await ownTestCore({
       devMethods: true,
       clock: clockAfter(SMALL_WORKSPACE),
@@ -220,7 +224,16 @@ describe("the brief of a meeting matched to its calendar event, in a core", () =
     const db = ownConnection(testCore)
     const now = platform.clock.now()
     const review = { ...REVIEW, startsAt: isoTime(now + 60_000), endsAt: isoTime(now + 1_860_000) }
-    insertAccount(db, { id: GOOGLE_ACCOUNT, source: "google", label: "google", config: {}, status: "connected", createdAt: isoTime(now) })
+    const google: SourceAccount = {
+      id: GOOGLE_ACCOUNT,
+      source: "google",
+      label: "google",
+      config: {},
+      status: "connected",
+      createdAt: isoTime(now)
+    }
+    if (managed) insertManagedAccount(db, google)
+    else insertAccount(db, google)
     const window = { from: isoTime(now - 1_800_000), to: isoTime(now + 64_800_000) }
     replaceCalendarWindow(db, GOOGLE_ACCOUNT, { ...window, rows: [review], leftOut: [], at: isoTime(now) })
     saveCalendarRead(db, GOOGLE_ACCOUNT, { at: isoTime(now), error: null, limitedUntil: null })
@@ -270,5 +283,29 @@ describe("the brief of a meeting matched to its calendar event, in a core", () =
     expect(events).toEqual({ cue: null, match: shown, candidates: [] })
     expect(briefOff.cachedContext ?? "").not.toContain("<brief>")
     platform.logger.assertNoContent([REVIEW.title, REVIEW.eventId, "Ines Calder", "Jonas Reiter", "ines@tallybrook", "jonas@tallybrook"])
+  })
+
+  test("takes what an answer said whose model was sent it away with the Google account its event came from, once that account is removed", async () => {
+    const core = await briefedCore({ managed: true })
+    const { client, db, meetingId, providers } = core
+    const line = "The plan is to migrate billing to the new ledger service [E1]"
+    providers.openai.replyAlways([`${line}\n`])
+    const { answerId } = await client.call("answer.ask", { question: QUESTION, meetingId })
+    await until(core, () => core.ended.has(answerId))
+    const answered = readAnswer(db, answerId)
+
+    await client.call("sources.remove", { accountId: GOOGLE_ACCOUNT })
+    const gone = (): boolean => db.get("SELECT 1 AS held FROM source_account WHERE id = ?", GOOGLE_ACCOUNT) === undefined
+    // In a meeting the background work rests between two jobs: each step of the removal comes a rest after the one before.
+    for (let rests = 0; !gone() && rests < 10; rests++) {
+      core.platform.clock.advance(MEETING_REST_MS)
+      await settled(core)
+    }
+
+    const [sent] = providers.openai.requests.filter((request) => request.system === FAST_PROMPT.instructions)
+    expect(gone()).toBe(true)
+    expect(sent?.cachedContext ?? "").toContain("<brief>")
+    expect(answered).toMatchObject({ state: "cited", text: line })
+    expect(readAnswer(db, answerId)).toMatchObject({ state: "cited", text: null })
   })
 })

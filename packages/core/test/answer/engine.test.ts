@@ -13,9 +13,9 @@ import { subjectTimeline } from "../../src/ledger/timeline"
 import type { BudgetStanding } from "../../src/models/budget"
 import { ProviderError, type LlmImage, type LlmReplay, type LlmToolCall, type LlmUsage, type ModelRole } from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
-import { readAccount } from "../../src/store/accounts"
+import { insertAccount, readAccount } from "../../src/store/accounts"
 import { readAnswer, type AnswerTrigger, type LineCheck } from "../../src/store/answers"
-import type { CalendarRow } from "../../src/store/calendar"
+import type { StoredCalendarEvent } from "../../src/store/calendar"
 import { ownUnitChunks, readChunk } from "../../src/store/chunks"
 import { newestVersion, readHead, type ObjectRef } from "../../src/store/events"
 import { appendMeetingLine, type MeetingChannel } from "../../src/store/meetings"
@@ -698,7 +698,9 @@ describe("the objects an answer was cut from", () => {
 
   describe("of an answer asked in a meeting that has a brief", () => {
     /** A meeting of the calendar whose title names the tracker's ENG-101, and nobody invited. */
-    const REVIEW: CalendarRow = {
+    const REVIEW: StoredCalendarEvent = {
+      accountId: "made-up-calendar",
+      fetchedAt: ASKED_AT,
       eventId: "evt-made-up-review",
       startsAt: ASKED_AT,
       endsAt: ASKED_AT,
@@ -716,9 +718,16 @@ describe("the objects an answer was cut from", () => {
       return "meeting-1"
     }
 
-    test("are also those its links were read from, which take what it said with them when one is deleted that no excerpt holds", async () => {
+    /** The review's brief, its Google account connected as it is while the store holds a row of its calendar. */
+    function reviewBrief(bench: Bench): MeetingBrief {
+      const google = { id: REVIEW.accountId, source: "google", label: "A made-up calendar", config: {}, status: "connected" } as const
+      insertAccount(bench.db, { ...google, createdAt: ASKED_AT })
+      return buildBrief(bench.db, REVIEW)
+    }
+
+    test("are also its event and those its links were read from, which take what it said with them when one is deleted that no excerpt holds", async () => {
       const bench = await seededBench()
-      const brief = buildBrief(bench.db, REVIEW)
+      const brief = reviewBrief(bench)
       const { engine, runner, told } = engineOver(bench, [KICKOFF_TITLE], { briefFor: () => brief })
       // Of what the model was sent, only the brief holds these words: the issue's title.
       runner.reply(said("The plan is to migrate billing to the new ledger service [E1]\n"), ended())
@@ -734,6 +743,7 @@ describe("the objects an answer was cut from", () => {
       expect(stored).toEqual({
         text: "The plan is to migrate billing to the new ledger service [E1]",
         named: [
+          { source: "google", objectId: "evt-made-up-review" },
           { source: "linear", objectId: "issue-101" },
           { source: "slack", objectId: "m-kickoff" }
         ]
@@ -743,7 +753,7 @@ describe("the objects an answer was cut from", () => {
 
     test("keep the answer from storing what it said when one its links were read from is deleted after a line of it was shown", async () => {
       const bench = await seededBench()
-      const brief = buildBrief(bench.db, REVIEW)
+      const brief = reviewBrief(bench)
       const { engine, runner, told } = engineOver(bench, [KICKOFF_TITLE], { briefFor: () => brief })
       const afterTheHeadline = pause()
       runner.reply(said("The plan is to migrate billing to the new ledger service [E1]\n"), afterTheHeadline.step, ended())
@@ -763,12 +773,15 @@ describe("the objects an answer was cut from", () => {
     test("are none of the brief's for an answer code composed from the record: no model was sent the brief", async () => {
       const bench = await trackedBench()
       append(bench, [OWNER_ISSUE])
-      const brief = buildBrief(bench.db, REVIEW)
+      const brief = reviewBrief(bench)
       const { engine, told } = engineOver(bench, [], { briefFor: () => brief })
 
       await told.end(engine.ask({ question: TRACKED_QUESTION, trigger: "typed", meetingId: meetingIn(bench) }))
 
-      expect(brief.objects).toEqual([{ accountId: ACCOUNT, source: "linear", objectId: "issue-101" }])
+      expect(brief.objects).toEqual([
+        { accountId: REVIEW.accountId, source: "google", objectId: REVIEW.eventId },
+        { accountId: ACCOUNT, source: "linear", objectId: "issue-101" }
+      ])
       expect(objectsOf(bench)).toEqual([{ source: "linear", objectId: "issue-142" }])
     })
   })

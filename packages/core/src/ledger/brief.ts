@@ -1,6 +1,7 @@
+import type { SourceName } from "@kuroko/protocol"
 import { foldName, resolveName } from "../store/aliases"
 import { itemsInRepository, repositoryHoldsLiveItem } from "../store/brief"
-import type { CalendarAttendeeRow, CalendarRow } from "../store/calendar"
+import type { CalendarAttendeeRow, CalendarRow, StoredCalendarEvent } from "../store/calendar"
 import type { Db } from "../store/database"
 import { readEntity, type EntityType } from "../store/entities"
 import { liveName, type ObjectRef } from "../store/events"
@@ -42,10 +43,12 @@ export interface MeetingBrief {
   /** The people invited whom the brief does not name: no name is known, or past the most it names. */
   others: number
   links: BriefLink[]
-  /** The object each link was read from, in the links' order: an answer whose model was sent the brief loses its lines with any of them. */
+  /** Its event's object, then the object each link was read from, in the links' order: an answer sent the brief goes with any of them. */
   objects: ObjectRef[]
 }
 
+// Every calendar Kuroko reads is a Google account's.
+const CALENDAR_SOURCE = "google" satisfies SourceName
 const LINKED_TYPES: readonly EntityType[] = ["issue", "pull_request", "project", "repository"]
 const KEYED_TYPES: readonly EntityType[] = ["issue", "pull_request"]
 // A tracker's key such as ENG-102, and GitHub's address of an issue or a pull request, bounded as GitHub bounds an owner and a name.
@@ -66,8 +69,11 @@ export function descriptionNames(description: string): { keys: string[]; githubI
 }
 
 /** Builds a meeting's brief from its calendar event, reading nothing of the fact timeline. */
-export function buildBrief(db: Db, event: CalendarRow): MeetingBrief {
-  return { title: briefText(event.title), ...peopleOf(db, event.attendees), ...linksOf(db, event) }
+export function buildBrief(db: Db, event: StoredCalendarEvent): MeetingBrief {
+  const { links, objects } = linksOf(db, event)
+  // The event's own title and names are sent too: what a model wrote from them goes with the Google account they came from.
+  const own = { accountId: event.accountId, source: CALENDAR_SOURCE, objectId: event.eventId }
+  return { title: briefText(event.title), ...peopleOf(db, event.attendees), links, objects: [own, ...objects] }
 }
 
 function peopleOf(db: Db, attendees: readonly CalendarAttendeeRow[]): Pick<MeetingBrief, "people" | "others"> {

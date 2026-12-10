@@ -419,8 +419,8 @@ function citedExcerpts(lines: readonly ReplyLine[], pack: EvidencePack | null): 
 }
 
 /**
- * Every object the model was sent words of, cited or not: each an excerpt was cut from or titled after, each its brief's links were read
- * from; or the item a line code composed is cited as. Only a line's names and numbers are held to what it cites: it can copy other words.
+ * Every object the model was sent words of, cited or not: each an excerpt was cut from or titled after, each its brief was read from,
+ * its event's included; or the item a line code composed is cited as. Only a line's names and numbers are held to what it cites.
  */
 function sentObjects({ pack, brief }: FastPathProgress): ObjectRef[] {
   const chunks = pack?.excerpts.map((excerpt) => excerpt.chunk) ?? []

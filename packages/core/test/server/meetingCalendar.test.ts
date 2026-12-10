@@ -37,13 +37,22 @@ const NOTHING = { cue: null, match: null, candidates: [] }
 const DAY = 86_400_000
 const CONFLICT = "no meeting is in session to be matched to a calendar event"
 const NOT_FOUND = "that event is no meeting on the calendar now"
-/** The ledger review's brief on a bench that knows nobody: Maya Okafor as the invitation names her, and the user, whom it does not name. */
+/**
+ * The ledger review's brief on a bench that knows nobody: Maya Okafor as the invitation names her, and the user, whom it does not
+ * name, read from the review's event alone.
+ */
 const REVIEW_BRIEF: MeetingBrief = {
   title: "Made-up ledger review",
   people: [{ name: "Maya Okafor", self: false }],
   others: 1,
   links: [],
-  objects: []
+  objects: [{ accountId: GOOGLE_ACCOUNT, source: "google", objectId: "evt-made-up-ledger-review" }]
+}
+/** The standup's brief: the same people, under its own title and event. */
+const STANDUP_BRIEF: MeetingBrief = {
+  ...REVIEW_BRIEF,
+  title: "Made-up standup",
+  objects: [{ accountId: GOOGLE_ACCOUNT, source: "google", objectId: "evt-made-up-standup" }]
 }
 
 /** An event the meeting calendar published, and when, on the bench's clock. */
@@ -900,7 +909,7 @@ describe("the brief of the meeting in session", () => {
     expect(calendar.briefFor(MEETING)).toEqual(REVIEW_BRIEF)
 
     calendar.match(ref(standup()))
-    expect(calendar.briefFor(MEETING)).toEqual({ ...REVIEW_BRIEF, title: "Made-up standup" })
+    expect(calendar.briefFor(MEETING)).toEqual(STANDUP_BRIEF)
     calendar.match(ref(review()))
     expect(calendar.briefFor(MEETING)).toEqual(REVIEW_BRIEF)
     calendar.match(null)
@@ -910,7 +919,7 @@ describe("the brief of the meeting in session", () => {
     calendar.match(ref(standup()))
     expect(calendar.briefFor(MEETING)).toBeUndefined()
     writeSettings(db, { "meeting.brief": true }, logger)
-    expect(calendar.briefFor(MEETING)).toEqual({ ...REVIEW_BRIEF, title: "Made-up standup" })
+    expect(calendar.briefFor(MEETING)).toEqual(STANDUP_BRIEF)
   })
 
   test.each(["tombstone", "absent"] as const)(
@@ -947,7 +956,13 @@ describe("the brief of the meeting in session", () => {
 
     setAccountStatus(db, ACCOUNT, "disconnected")
 
-    expect(calendar.briefFor(MEETING)).toEqual({ title: "Made-up ENG-101 review", people: [], others: 2, links: [], objects: [] })
+    expect(calendar.briefFor(MEETING)).toEqual({
+      title: "Made-up ENG-101 review",
+      people: [],
+      others: 2,
+      links: [],
+      objects: REVIEW_BRIEF.objects
+    })
     expect(calendar.attendeeNames()).toEqual([])
   })
 })

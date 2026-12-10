@@ -19,7 +19,7 @@ import {
 } from "../live/calendar"
 import type { Cancel, Clock } from "../platform/clock"
 import { errorFields, type Logger } from "../platform/logger"
-import { type CalendarRow, readCalendarEvent, readCalendarEvents, readCalendarReads, type StoredCalendarEvent } from "../store/calendar"
+import { readCalendarEvent, readCalendarEvents, readCalendarReads, type StoredCalendarEvent } from "../store/calendar"
 import type { Db } from "../store/database"
 import { readMeeting } from "../store/meetings"
 import { readSettings } from "../store/settings"
@@ -161,7 +161,7 @@ export function createMeetingCalendar({ db, clock, logger, standing, publish }: 
   }
 
   /** The held meeting after a match attempt, matched or still without its event, and the row of the event it was matched to. */
-  function attempted(current: Held): { next: Held; how: MatchHow; matched: CalendarRow | undefined } {
+  function attempted(current: Held): { next: Held; how: MatchHow; matched: StoredCalendarEvent | undefined } {
     const { event, how, waiting } = attempt(current)
     if (event === undefined) return { next: { ...current, waiting }, how, matched: undefined }
     return { next: { ...current, event: refOf(event), waiting: false }, how, matched: event }
@@ -187,7 +187,7 @@ export function createMeetingCalendar({ db, clock, logger, standing, publish }: 
   }
 
   /** Logs how the meeting was matched, by counts alone: those of the brief of `briefed`, the event matched while the brief is on. */
-  function logMatched({ meetingId, event, waiting }: Held, how: MatchHow, briefed: CalendarRow | undefined): void {
+  function logMatched({ meetingId, event, waiting }: Held, how: MatchHow, briefed: StoredCalendarEvent | undefined): void {
     const { people, links } = briefed === undefined ? { people: [], links: [] } : buildBrief(db, briefed)
     logger.info("calendar", "matched", { meetingId, how, matched: event !== null, waiting, people: people.length, links: links.length })
   }
