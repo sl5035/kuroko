@@ -1,12 +1,18 @@
+import type { MethodResult } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { CONNECTORS } from "../../src/connectors/registry"
 import { EXTRACT_JOB } from "../../src/ingest/extract"
+import { EXTRACTED_UNIT_KINDS } from "../../src/ingest/extractContext"
+import { entityIdOf } from "../../src/ledger/ids"
+import { TIERS } from "../../src/ledger/predicates"
 import { memorySecrets, type Secrets } from "../../src/platform/secrets"
 import { ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
+import { SHORTEST_SAMPLE } from "../../src/testing/memoryLogger"
 import { comment, issue } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
-import { ownTestCore } from "../server/support"
-import { callsAfter, caughtUp, checkedAccount, clockAtStart, jobs, ownConnection, stopped } from "./support"
+import { clockAfter, ownTestCore, SMALL_WORKSPACE } from "../server/support"
+import { replyText, SMALL_REPLIES } from "./smallReplies"
+import { callsAfter, caughtUp, checkedAccount, clockAtStart, jobs, ownConnection, stopped, until } from "./support"
 
 const KEY = "made-up-openai-key-0123456789"
 // The model the shipped catalog names for the role, which a key for OpenAI alone serves.
@@ -136,4 +142,185 @@ describe("a core that reads what people write in an account it runs", () => {
     expect(testCore.providers.openai.extractRequests).toHaveLength(1)
     expect(await dueDates(testCore)).toEqual(["2026-10-16 proposed", "2026-11-21 asserted"])
   })
+})
+
+// The small workspace's account, named after its folder.
+const SAMPLE_ACCOUNT = "fixture-small"
+const TICKET_ENTITY = entityIdOf({ accountId: SAMPLE_ACCOUNT, source: "linear", objectId: "issue:ENG-101" })
+const PULL_REQUEST_ENTITY = entityIdOf({
+  accountId: SAMPLE_ACCOUNT,
+  source: "github",
+  objectId: "pull_request:tallybrook/ledger-service#214"
+})
+const OWNER_OF_TICKET = "Who owns ENG-101?"
+const STATUS_OF_TICKET = "What is the status of ENG-101?"
+const DUE_DATE_OF_TICKET = "When is ENG-101 due?"
+// The lines the core composes from the ticket's own record, with the value each replaced.
+const OWNER_LINE = "Theo Brandt owns ENG-101 (since 2026-10-10; was Maya Okafor)"
+const STATUS_LINE = "ENG-101 is In Review (since 2026-11-03; was In Progress)"
+const DUE_DATE_LINE = "ENG-101 is due 2026-11-21 (since 2026-11-05; was 2026-11-14)"
+// When the trackers' stretches began: the ticket's first version, a quarter of an hour before the kickoff, the merge and the review.
+const TICKET_OPENED = "2026-10-01T09:30:00.000Z"
+const PULL_REQUEST_MERGED = "2026-11-02T09:45:00.000Z"
+const TICKET_IN_REVIEW = "2026-11-03T10:00:00.000Z"
+// Words of the small workspace's own text, which no line of the log may hold.
+const SAMPLE_WORDS = ["billing", "webhook", "retries", "ledger", "Maya", "Theo", "ENG-101", "launch"]
+const NOTHING_DROPPED = {
+  not_a_line: 0,
+  quote: 0,
+  speech_act: 0,
+  subject: 0,
+  owner: 0,
+  due_date: 0,
+  decision_words: 0,
+  status: 0,
+  duplicate: 0
+}
+
+type Reading = MethodResult<"dev.extractUnit">
+
+/** A whole core with the small workspace loaded, a key for the scripted OpenAI, and the end of every answer it tells of. */
+async function sampleCore() {
+  const secrets = memorySecrets({ "openai.apiKey": KEY })
+  const testCore = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE), secrets })
+  const ended = new Set<string>()
+  testCore.client.on("answer.done", ({ answerId }) => void ended.add(answerId))
+  await testCore.client.subscribe(["answer.done"])
+  await testCore.client.call("dev.seed", { path: SMALL_WORKSPACE })
+  return { ...testCore, db: ownConnection(testCore), ended }
+}
+
+type SampleCore = Awaited<ReturnType<typeof sampleCore>>
+
+/** The one line of an answer composed from the record, as it is stored: confirmed by the record, which is its check. */
+function recorded(text: string): unknown {
+  return { n: 1, kind: "headline", text, citations: [1], screenOnly: false, state: "confirmed", reason: "record", confirmed: true }
+}
+
+/** Puts each unit the replies are written for to the model, answered by its own reply; what code kept of each, by the object named. */
+async function readEveryUnit({ client, providers }: SampleCore): Promise<Map<string, Reading>> {
+  const readings = new Map<string, Reading>()
+  for (const written of SMALL_REPLIES) {
+    providers.openai.extractReply([replyText(written)])
+    const { source, objectId } = written
+    readings.set(objectId, await client.call("dev.extractUnit", { accountId: SAMPLE_ACCOUNT, source, objectId }))
+  }
+  return readings
+}
+
+/** The lines of the answer to a question, as the core stored them once it told of its end. */
+async function linesOf(testCore: SampleCore, question: string): Promise<unknown[]> {
+  const { answerId } = await testCore.client.call("answer.ask", { question })
+  await until(testCore, () => testCore.ended.has(answerId))
+  return (await testCore.client.call("answer.get", { answerId })).lines
+}
+
+describe("the small workspace's units, each read on request and answered by a reply written by hand", () => {
+  test("puts every unit of what people write and of the meeting to the model once, and each is read", async () => {
+    const testCore = await sampleCore()
+    const { db, providers } = testCore
+    const kinds = EXTRACTED_UNIT_KINDS.map(() => "?").join(", ")
+    const units = db.all(
+      `SELECT source, unit_key AS unitKey FROM chunk WHERE ordinal = 0 AND visibility <> 'dm' AND unit_kind IN (${kinds}) ORDER BY 1, 2`,
+      ...EXTRACTED_UNIT_KINDS
+    )
+
+    const readings = await readEveryUnit(testCore)
+
+    expect([...readings.values()].map(({ outcome }) => outcome)).toEqual(SMALL_REPLIES.map(() => "read"))
+    expect(db.all("SELECT source, unit_key AS unitKey FROM extraction_run ORDER BY 1, 2")).toEqual(units)
+    expect(providers.openai.extractRequests).toHaveLength(units.length)
+  })
+
+  test("passes the webhook thread's decision with no known item and with its number, and drops its proposal and its question", async () => {
+    const testCore = await sampleCore()
+
+    const thread = (await readEveryUnit(testCore)).get("message:C01/1793196000.000000")
+
+    expect(thread).toEqual({
+      outcome: "read",
+      proposed: 3,
+      passed: [{ line: 5, speechAct: "decides", subject: null, predicate: "decision", value: "Cap webhook retries at 3." }],
+      stored: 0,
+      dropped: { ...NOTHING_DROPPED, speech_act: 2 }
+    })
+  })
+
+  test("passes the design document's cap of 5 as a decision too, and stores neither decision", async () => {
+    const testCore = await sampleCore()
+
+    const design = (await readEveryUnit(testCore)).get("document:billing-migration-design")
+
+    expect(design).toEqual({
+      outcome: "read",
+      proposed: 2,
+      passed: [
+        { line: 5, speechAct: "decides", subject: null, predicate: "decision", value: "Dual-write runs for two weeks before cutover." },
+        { line: 7, speechAct: "decides", subject: null, predicate: "decision", value: "Webhook retries are capped at 5." }
+      ],
+      stored: 0,
+      dropped: NOTHING_DROPPED
+    })
+    expect(testCore.db.all("SELECT 1 FROM claim WHERE predicate = 'decision'")).toEqual([])
+  })
+
+  test("stores the kickoff's owner and date, the merge and the status line, which bear out the records and propose nothing", async () => {
+    const testCore = await sampleCore()
+    const { db } = testCore
+
+    await readEveryUnit(testCore)
+
+    const borneOut = db.all(
+      `SELECT c.subject_id AS subjectId, c.predicate, c.value_text AS said, fc.role, f.status, f.tier, f.value_text AS held,
+         f.valid_from AS heldFrom
+       FROM claim c JOIN fact_claim fc ON fc.claim_id = c.id JOIN fact f ON f.id = fc.fact_id
+       WHERE c.method = 'llm' AND f.retracted_at IS NULL ORDER BY c.object_id, c.predicate`
+    )
+    const tracker = { role: "corroborates", status: "asserted", tier: TIERS.tracker }
+    expect(borneOut).toEqual([
+      { subjectId: TICKET_ENTITY, predicate: "due_date", said: "2026-11-14", ...tracker, held: "2026-11-14", heldFrom: TICKET_OPENED },
+      // An owner's claim holds the words of its quote that name the person, and the stretch the person's name now.
+      { subjectId: TICKET_ENTITY, predicate: "owner", said: "Maya", ...tracker, held: "Maya Okafor", heldFrom: TICKET_OPENED },
+      { subjectId: PULL_REQUEST_ENTITY, predicate: "status", said: "merged", ...tracker, held: "merged", heldFrom: PULL_REQUEST_MERGED },
+      { subjectId: TICKET_ENTITY, predicate: "status", said: "In Review", ...tracker, held: "In Review", heldFrom: TICKET_IN_REVIEW }
+    ])
+    expect(db.all("SELECT subject_id AS subjectId, predicate FROM fact WHERE status <> 'asserted'")).toEqual([])
+  })
+
+  test("drops the hand-over and the meeting's new date by their subject, as neither names an item it is about", async () => {
+    const testCore = await sampleCore()
+
+    const readings = await readEveryUnit(testCore)
+
+    const droppedBySubject = { outcome: "read", proposed: 1, passed: [], stored: 0, dropped: { ...NOTHING_DROPPED, subject: 1 } }
+    expect(readings.get("message:C01/1791626820.000000")).toEqual(droppedBySubject)
+    expect(readings.get("transcript_segment:billing-sync-2026-11-04/0")).toEqual(droppedBySubject)
+  })
+
+  test("answers who owns ENG-101, its state and when it is due with the same lines it composed before the units were read", async () => {
+    const testCore = await sampleCore()
+    const questions = [OWNER_OF_TICKET, STATUS_OF_TICKET, DUE_DATE_OF_TICKET]
+    const before: unknown[][] = []
+    for (const question of questions) before.push(await linesOf(testCore, question))
+
+    await readEveryUnit(testCore)
+    const after: unknown[][] = []
+    for (const question of questions) after.push(await linesOf(testCore, question))
+
+    expect(before).toEqual([[recorded(OWNER_LINE)], [recorded(STATUS_LINE)], [recorded(DUE_DATE_LINE)]])
+    expect(after).toEqual(before)
+  })
+
+  test("writes no person's name with a claim, and nothing of the workspace's text to the log", async () => {
+    const testCore = await sampleCore()
+
+    await readEveryUnit(testCore)
+
+    expect(testCore.db.all("SELECT alias FROM alias WHERE claim_id IS NOT NULL")).toEqual([])
+    expect(SAMPLE_WORDS.filter((word) => word.length < SHORTEST_SAMPLE)).toEqual([])
+    testCore.platform.logger.assertNoContent(SAMPLE_WORDS)
+  })
+
+  // Replies written by hand prove only what code does with a reply: what a model makes of these units waits for a recording.
+  test.todo("reads each unit as the evaluation's recording extraction-<provider>.jsonl says, once `pnpm eval record-extraction` keeps one")
 })
