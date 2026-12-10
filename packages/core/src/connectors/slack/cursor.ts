@@ -11,7 +11,7 @@ export const HISTORY_MS = 7_776_000_000
 export const LOOK_BACK_MS = 1_209_600_000
 /** How far back a poll reads: 72 hours. */
 export const POLL_REACH_MS = 259_200_000
-/** A walk planned this long or more after the last that ended is a look-back: the Mac slept or was offline in between. */
+/** A walk a new run plans this long or more after the last that ended is a look-back: the Mac slept or was offline in between. */
 export const GAP_MS = 600_000
 /** How long after the last look-back the next is due. */
 export const DAILY_MS = 86_400_000
@@ -134,8 +134,8 @@ export function readCursor(cursor: Cursor | null): ConversationCursor | undefine
 }
 
 /**
- * The walk a read of a conversation goes on with: the one under way, else the one its cursor makes due at the window's end,
- * paced on from `takenOver`, which a walk that ended in the same run hands over; none while the cursor is ahead of the window.
+ * The walk a read of a conversation goes on with: the one under way, else the one due at the window's end, paced on from `takenOver`,
+ * which a walk the same run ended hands over and whose length then counts as no gap; none while the cursor is ahead of the window.
  */
 export function planWalk(
   cursor: ConversationCursor | undefined,
@@ -147,7 +147,7 @@ export function planWalk(
   if (cursor !== undefined && cursor.walk !== null) return cursor.walk.plannedAt <= window.end ? cursor.walk : null
   if (cursor !== undefined && cursor.walkedAt !== null && cursor.walkedAt > window.end) return null
   const end = Date.parse(window.end)
-  const { kind, reach } = dueWalk(cursor, end)
+  const { kind, reach } = dueWalk(cursor, end, takenOver !== null)
   const oldest = tsAt(Math.max(timeOf(since), end - HISTORY_MS, reach))
   const latest = tsAt(end - NEWEST_UNREAD_MS)
   // A `since` after the newest time read leaves nothing to ask Slack for.
@@ -208,11 +208,17 @@ export function replyMemoryOf(ts: string, remembered: RememberedReply): ReplyMem
   return memoryOf(ts, { ...remembered, replies: 0, latestReply: null, reread: false })
 }
 
-/** Which walk a cursor makes due at the window's end `end`, and how far back it reaches before `since` and 90 days bound it. */
-function dueWalk(cursor: ConversationCursor | undefined, end: number): { kind: Walk["kind"]; reach: number } {
+/**
+ * Which walk a cursor makes due at the window's end `end`, planned at once after one the same run ended or not, and how far back
+ * it reaches before `since` and 90 days bound it.
+ */
+function dueWalk(cursor: ConversationCursor | undefined, end: number, atOnce: boolean): { kind: Walk["kind"]; reach: number } {
   if (cursor === undefined || !cursor.caughtUp) return { kind: "backfill", reach: end - HISTORY_MS }
   const walked = timeOf(cursor.walkedAt)
-  if (end - walked >= GAP_MS || end - timeOf(cursor.lookedBackAt) >= DAILY_MS) {
+  // A walk ended in the run that plans the next took its own time, which is no time away: only a poll that would not reach back
+  // to its `latest` leaves something unread.
+  const behind = atOnce ? walked - NEWEST_UNREAD_MS <= end - POLL_REACH_MS : end - walked >= GAP_MS
+  if (behind || end - timeOf(cursor.lookedBackAt) >= DAILY_MS) {
     return { kind: "lookBack", reach: Math.min(end - LOOK_BACK_MS, walked - BEHIND_LAST_MS) }
   }
   return { kind: "poll", reach: end - POLL_REACH_MS }

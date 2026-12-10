@@ -332,6 +332,23 @@ describe("which walk of a Slack conversation comes next", () => {
     expect(bounds(walked(before(600_000), before(3_600_000)))).toEqual({ kind: "lookBack", oldest: FOURTEEN_DAYS, latest: TOP })
   })
 
+  test("plans the walk a run plans at once after one it ended as a look-back only daily, or where a poll misses that walk's latest", () => {
+    const atOnce = (cursor: ConversationCursor): Pick<Walk, "kind" | "oldest"> | undefined => {
+      const walk = planWalk(cursor, WINDOW, null, "2024-12-06T12:00:28.500Z")
+      return walk === null ? undefined : { kind: walk.kind, oldest: walk.oldest }
+    }
+    // The walk the run ended was planned 600,000 ms before, and the last look-back an hour before: its length is no time away.
+    const long = walked(before(GAP_MS), before(3_600_000))
+    expect(bounds(long)?.kind).toBe("lookBack")
+    expect(atOnce(long)).toEqual({ kind: "poll", oldest: SEVENTY_TWO_HOURS })
+    expect(atOnce(walked(before(GAP_MS), before(DAILY_MS)))).toEqual({ kind: "lookBack", oldest: FOURTEEN_DAYS })
+    // A poll reaches the ended walk's `latest`, 5,000 ms before it was planned, only from a millisecond inside its 72 hours; the
+    // last look-back an hour before is one no walk writes, so that the daily rule says nothing here.
+    const edge = POLL_REACH_MS - NEWEST_UNREAD_MS
+    expect(atOnce(walked(before(edge - 1), before(3_600_000)))?.kind).toBe("poll")
+    expect(atOnce(walked(before(edge), before(3_600_000)))).toEqual({ kind: "lookBack", oldest: FOURTEEN_DAYS })
+  })
+
   test("plans a look-back 86,400,000 ms after the last one, and not 86,399,999 ms after", () => {
     // The last walk ended two minutes before, as a poll every two minutes does.
     expect(bounds(walked(before(120_000), before(86_399_999)))).toEqual({ kind: "poll", oldest: SEVENTY_TWO_HOURS, latest: TOP })
