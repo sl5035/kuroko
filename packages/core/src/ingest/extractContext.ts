@@ -5,7 +5,7 @@ import type { UnitRef } from "../store/chunks"
 import type { Db } from "../store/database"
 import { versionActors, type ObjectRef } from "../store/events"
 import { unitMembers, unitParent } from "./derive"
-import { buildUnit, type Member, type UnitKind } from "./units"
+import { buildUnit, type Member, type Unit, type UnitKind } from "./units"
 
 /** The kinds of unit whose text is read for claims: what people write, and what a kept meeting said. An item's own record is read by code. */
 export const EXTRACTED_UNIT_KINDS = ["thread", "window", "comment", "document", "meeting"] as const satisfies readonly UnitKind[]
@@ -106,6 +106,8 @@ export interface ContextSeams {
 
 // A paragraph runs from its first character that is no space to the last before a blank line, a line of spaces alone.
 const PARAGRAPH = /\S(?:[^\n]|\n(?!\s*\n))*/g
+// A meeting's stretches are numbered in the order they were said: "meeting:<id>:<n>" follows "meeting:<id>:<n - 1>".
+const MEETING_STRETCH = /^(meeting:.+:)(\d+)$/s
 
 /** What a unit gives the extraction model, or why it gives nothing. */
 export function extractContext(seams: ContextSeams, ref: UnitRef): ExtractContext | { unread: Unread; memberEventIds: string[] } {
@@ -115,21 +117,15 @@ export function extractContext(seams: ContextSeams, ref: UnitRef): ExtractContex
   const unit = buildUnit({ key: ref.unitKey, source: ref.source, members, parent: unitParent(db, ref, members) })
   if (unit === undefined) return { unread: "gone", memberEventIds }
   const kind = EXTRACTED_UNIT_KINDS.find((extracted) => extracted === unit.kind)
-  if (kind === undefined || kind === "meeting") return { unread: "not_read", memberEventIds }
+  if (kind === undefined) return { unread: "not_read", memberEventIds }
   if (unit.visibility === "dm") return { unread: "direct_message", memberEventIds }
-  const byObject = new Map(members.map((member) => [member.objectId, member]))
-  const ordered = unit.parts.flatMap((part) => byObject.get(part.objectId) ?? [])
-  const actors = versionActors(
-    db,
-    ordered.map((member) => member.eventSeq)
-  )
-  const lines = ordered
-    .flatMap((member) => linesOf(member, ref, timeZone, actors.get(member.eventSeq) ?? null))
-    .map((line, index) => ({ n: index + 1, ...line }))
-  if (lines.reduce((chars, line) => chars + line.text.length, 0) > MAX_UNIT_CHARS) return { unread: "too_long", memberEventIds }
-  const sentIds = new Set([...lines.map((line) => line.objectId), ...(unit.titleObjectId === null ? [] : [unit.titleObjectId])])
+  const lines = linesIn(db, ref, timeZone, unit, members).map((line, index) => ({ n: index + 1, ...line }))
+  const before = kind === "meeting" ? stretchBefore(db, ref, timeZone).map((line) => ({ n: 0, ...line })) : []
+  const said = [...lines, ...before]
+  if (said.reduce((chars, line) => chars + line.text.length, 0) > MAX_UNIT_CHARS) return { unread: "too_long", memberEventIds }
+  const sentIds = new Set([...said.map((line) => line.objectId), ...(unit.titleObjectId === null ? [] : [unit.titleObjectId])])
   const sent = [...sentIds].map((objectId) => ({ accountId: ref.accountId, source: ref.source, objectId }))
-  return { unit: ref, kind, title: unit.title, memberEventIds, lines, before: [], people: [], items: [], facts: [], sent }
+  return { unit: ref, kind, title: unit.title, memberEventIds, lines, before, people: [], items: [], facts: [], sent }
 }
 
 /** A document's text as the lines the extraction model numbers: one a paragraph, split at blank lines, trimmed, empty ones left out. */
@@ -137,7 +133,29 @@ export function paragraphsOf(text: string): { offset: number; text: string }[] {
   return Array.from(text.matchAll(PARAGRAPH), (paragraph) => ({ offset: paragraph.index, text: paragraph[0].trimEnd() }))
 }
 
-/** A member's lines as written: a message or a comment is one, a document one for each paragraph. */
+/** A unit's lines in the order of its parts, not yet numbered. */
+function linesIn(db: Db, ref: UnitRef, timeZone: string, unit: Unit, members: readonly Member[]): Omit<ExtractLine, "n">[] {
+  const byObject = new Map(members.map((member) => [member.objectId, member]))
+  const ordered = unit.parts.flatMap((part) => byObject.get(part.objectId) ?? [])
+  const actors = versionActors(
+    db,
+    ordered.map((member) => member.eventSeq)
+  )
+  return ordered.flatMap((member) => linesOf(member, ref, timeZone, actors.get(member.eventSeq) ?? null))
+}
+
+/** The live lines of the stretch said before a meeting's stretch; none for the first, and none of a stretch that holds a direct message. */
+function stretchBefore(db: Db, ref: UnitRef, timeZone: string): Omit<ExtractLine, "n">[] {
+  const [, meeting, n] = MEETING_STRETCH.exec(ref.unitKey) ?? []
+  if (meeting === undefined || n === undefined || Number(n) === 0) return []
+  const earlier = { ...ref, unitKey: `${meeting}${Number(n) - 1}` }
+  const members = unitMembers(db, earlier)
+  const unit = buildUnit({ key: earlier.unitKey, source: ref.source, members })
+  if (unit === undefined || unit.visibility === "dm") return []
+  return linesIn(db, ref, timeZone, unit, members)
+}
+
+/** A member's lines as written or said: a message, a comment or a line of a meeting is one, a document one for each paragraph. */
 function linesOf(member: Member, { accountId, source }: UnitRef, timeZone: string, actorRef: string | null): Omit<ExtractLine, "n">[] {
   const { objectId, eventSeq, occurredAt: at } = member
   const version = { objectId, eventSeq, at, day: localDay(Date.parse(at), timeZone), spoken: false }
@@ -152,9 +170,13 @@ function linesOf(member: Member, { accountId, source }: UnitRef, timeZone: strin
       const by = member.payload.authorName ?? "Someone"
       return paragraphsOf(member.payload.text).map(({ offset, text }) => ({ ...version, offset, text, by, authorIdentityId: null }))
     }
+    case "transcript_segment": {
+      // The channel is the speaker: the microphone is the user, system audio is everyone else.
+      const by = member.payload.channel === "microphone" ? "You" : "Them"
+      return [{ ...version, offset: 0, text: member.payload.text, by, authorIdentityId: null, spoken: true }]
+    }
     case "issue":
     case "pull_request":
-    case "transcript_segment":
       return []
   }
 }

@@ -14,6 +14,7 @@ import {
   comment,
   document,
   issue,
+  line,
   message,
   numberFourteen,
   NUMBER_FOURTEEN,
@@ -53,9 +54,31 @@ function writtenLine(bench: Bench, n: number, event: SourceEvent, text: string, 
   return { n, ...line, by, authorIdentityId: null, spoken: false }
 }
 
+/** A line of a meeting as the bench's clock in UTC dates it, numbered `n`: 0 for one said before the stretch read. */
+function spokenLine(bench: Bench, n: number, event: SourceEvent, text: string, by: "You" | "Them"): ExtractLine {
+  const time = event.occurredAt
+  const line = { objectId: event.objectId, eventSeq: newestSeq(bench, event.objectId), offset: 0, text, at: time, day: time.slice(0, 10) }
+  return { n, ...line, by, authorIdentityId: null, spoken: true }
+}
+
 /** Objects of the bench's account in one source. */
 function objectsOf(source: string, ...objectIds: string[]) {
   return objectIds.map((objectId) => ({ accountId: ACCOUNT, source, objectId }))
+}
+
+/** The stretch of the made-up meeting that holds its lines numbered from `8n`, as ingest keys it. */
+function stretch(n: number): UnitRef {
+  return { accountId: ACCOUNT, source: "meeting", unitKey: `meeting:meeting-1:${n}` }
+}
+
+/** The made-up meeting's lines numbered from `from` up to `to`, as `line` writes them. */
+function linesFrom(from: number, to: number): SourceEvent[] {
+  return Array.from({ length: to - from }, (_, index) => line(from + index))
+}
+
+/** Who `line` says spoke the line it numbers `seq`: the microphone on the even ones. */
+function speakerOf(seq: number): "You" | "Them" {
+  return seq % 2 === 0 ? "You" : "Them"
 }
 
 describe("extractContext", () => {
@@ -321,6 +344,138 @@ describe("extractContext", () => {
       unread: "not_read",
       memberEventIds: [eventIdOf(ACCOUNT, pull)]
     })
+  })
+
+  test("gives the second stretch of a meeting of ten lines its last two as [1] and [2], and the eight said before it numbered 0", () => {
+    const bench = openBench()
+    append(bench, linesFrom(0, 10).toReversed())
+    const [ninth, tenth] = [line(8), line(9)]
+
+    expect(read(bench, stretch(1))).toEqual({
+      unit: stretch(1),
+      kind: "meeting",
+      title: "Launch review, 2026-10-10",
+      memberEventIds: [eventIdOf(ACCOUNT, ninth), eventIdOf(ACCOUNT, tenth)].toSorted(),
+      lines: [spokenLine(bench, 1, ninth, "This is line 8.", "You"), spokenLine(bench, 2, tenth, "This is line 9.", "Them")],
+      before: linesFrom(0, 8).map((event, seq) => spokenLine(bench, 0, event, `This is line ${seq}.`, speakerOf(seq))),
+      people: [],
+      items: [],
+      facts: [],
+      sent: objectsOf("meeting", ...[...linesFrom(8, 10), ...linesFrom(0, 8)].map((event) => event.objectId))
+    })
+  })
+
+  test("gives the lines said before a stretch in their meeting's order, whatever order they were stored, timed or named in", () => {
+    const bench = openBench()
+    // Line 8 was written down after the rest of its stretch, and "meeting-1:10" sorts before "meeting-1:8".
+    append(bench, [...linesFrom(9, 18).toReversed(), line(8, { createdAt: at(3) }), ...linesFrom(0, 8)])
+
+    const context = read(bench, stretch(2))
+
+    expect(context.before.map((spoken) => spoken.text)).toEqual(Array.from({ length: 8 }, (_, index) => `This is line ${index + 8}.`))
+    expect(context.lines.map((spoken) => spoken.text)).toEqual(["This is line 16.", "This is line 17."])
+  })
+
+  test("gives the first stretch of a meeting nothing said before it", () => {
+    const bench = openBench()
+    append(bench, linesFrom(0, 10))
+
+    const context = read(bench, stretch(0))
+
+    expect(context.lines.map((spoken) => [spoken.n, spoken.text])).toEqual(
+      Array.from({ length: 8 }, (_, seq) => [seq + 1, `This is line ${seq}.`])
+    )
+    expect(context.before).toEqual([])
+    expect(context.sent).toEqual(objectsOf("meeting", ...linesFrom(0, 8).map((event) => event.objectId)))
+  })
+
+  test("gives a stretch whose earlier stretch was erased nothing said before it, and sends nothing of it", () => {
+    const bench = openBench()
+    append(bench, linesFrom(0, 10))
+    append(
+      bench,
+      linesFrom(0, 8).map((event) => removal("tombstone", event, at(5)))
+    )
+
+    const context = read(bench, stretch(1))
+
+    expect(context.lines.map((spoken) => spoken.text)).toEqual(["This is line 8.", "This is line 9."])
+    expect(context.before).toEqual([])
+    expect(context.sent).toEqual(objectsOf("meeting", ...linesFrom(8, 10).map((event) => event.objectId)))
+    expect(contextOf(bench, stretch(0))).toEqual({ unread: "gone", memberEventIds: [] })
+  })
+
+  test("sends nothing of an earlier stretch that holds a direct message, and still reads the stretch after it", () => {
+    const bench = openBench()
+    append(bench, [line(7, {}, { visibility: "dm" }), ...linesFrom(0, 7), ...linesFrom(8, 10)])
+
+    const context = read(bench, stretch(1))
+
+    expect(contextOf(bench, stretch(0))).toMatchObject({ unread: "direct_message" })
+    expect(context.lines.map((spoken) => spoken.text)).toEqual(["This is line 8.", "This is line 9."])
+    expect(context.before).toEqual([])
+    expect(JSON.stringify(context)).not.toMatch(/line [0-7]\./)
+  })
+
+  test("reads a stretch whose lines and the lines said before it hold 16,000 characters together, and leaves one of 16,001 unread", () => {
+    const benchWith = (last: number) => {
+      const bench = openBench()
+      // The first line ends in a character beyond the basic plane, which takes two UTF-16 units.
+      const said = [
+        line(0, { text: `${"a".repeat(9_998)}\u{1D11E}` }),
+        ...Array.from({ length: 7 }, (_, index) => line(index + 1, { text: "b".repeat(500) }))
+      ]
+      const stretchLines = [line(8, { text: "c".repeat(2_000) }), line(9, { text: "d".repeat(last) })]
+      append(bench, [...said, ...stretchLines])
+      return { bench, eventIds: stretchLines.map((event) => eventIdOf(ACCOUNT, event)).toSorted() }
+    }
+    const atTheLimit = benchWith(500)
+    const pastIt = benchWith(501)
+
+    const read16000 = read(atTheLimit.bench, stretch(1))
+    expect([read16000.before, read16000.lines].map((spoken) => spoken.reduce((chars, { text }) => chars + text.length, 0))).toEqual([
+      13_500, 2_500
+    ])
+    expect(contextOf(pastIt.bench, stretch(1))).toEqual({ unread: "too_long", memberEventIds: pastIt.eventIds })
+  })
+
+  test("says 'You' for a line the microphone heard and 'Them' for one of system audio, before the stretch and in it", () => {
+    const bench = openBench()
+    append(bench, [
+      line(0, { channel: "system" }),
+      line(1, { channel: "microphone" }),
+      line(8, { channel: "system" }),
+      line(9, { channel: "microphone" })
+    ])
+
+    const context = read(bench, stretch(1))
+
+    expect([...context.before, ...context.lines].map((spoken) => [spoken.n, spoken.by, spoken.authorIdentityId, spoken.spoken])).toEqual([
+      [0, "Them", null, true],
+      [0, "You", null, true],
+      [1, "Them", null, true],
+      [2, "You", null, true]
+    ])
+  })
+
+  test("dates a meeting's lines by the day their times fall on in the clock's time zone: 15:30 in UTC is the next day in Tokyo", () => {
+    const earlierTime = "2026-10-10T14:30:00.000Z"
+    const laterTime = "2026-10-10T15:30:00.000Z"
+    const daysIn = (zone: string) => {
+      const bench = openBench(new FakeClock(START, zone))
+      append(bench, [line(0, { createdAt: earlierTime }), line(8, { createdAt: laterTime })])
+      const context = read(bench, stretch(1))
+      return [...context.before, ...context.lines].map((spoken) => [spoken.at, spoken.day])
+    }
+
+    expect(daysIn("Asia/Tokyo")).toEqual([
+      [earlierTime, "2026-10-10"],
+      [laterTime, "2026-10-11"]
+    ])
+    expect(daysIn("UTC")).toEqual([
+      [earlierTime, "2026-10-10"],
+      [laterTime, "2026-10-10"]
+    ])
   })
 })
 
