@@ -17,9 +17,8 @@ import { recomputeKey } from "./facts"
 import { isPredicate } from "./predicates"
 
 /**
- * Erases what the timeline holds of an object its source deleted, every key it ever spoke of and all that the readings it was
- * sent gave, inside the transaction that stores the deletion and at its clock `at`, and returns the ids of the subjects whose
- * facts that changed, in order: none when it held nothing.
+ * Erases what the timeline holds of an object its source deleted, every key it ever spoke of and what the readings sent it gave, in the
+ * deletion's transaction at its clock `at`; returns the ids of the subjects whose facts changed, in order: none when it held nothing.
  */
 export function eraseTimelineOf(db: Db, object: ObjectRef, at: string): string[] {
   return db.transaction(() => {
@@ -35,10 +34,8 @@ export function eraseTimelineOf(db: Db, object: ObjectRef, at: string): string[]
 }
 
 /**
- * Erases what the readings named gave and all a model read in them could have shaped, at this installation's time `at`: every
- * claim of them with the names read from it, every version of each key those claims or the objects they were read from ever
- * spoke of, folded again from the claims that are left, and the readings' notes. Returns the ids of the subjects whose facts
- * that changed, in order.
+ * Erases the readings named, their claims with the names read from them, and every version of each key the claims or the objects they were
+ * read from ever spoke of, folded again from what is left at this installation's time `at`; returns the subjects changed, in order.
  */
 export function eraseReadings(db: Db, derivationIds: readonly string[], at: string): string[] {
   return db.transaction(() => [...eraseReached(db, derivationIds, undefined, at)].sort())

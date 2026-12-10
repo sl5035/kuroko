@@ -1,7 +1,6 @@
 /**
- * What the evaluation takes of the core's own parts: a benchmark's store, embedding work and searches, how far a search looks, a meeting's
- * candidates and chips, a document's lines as the extraction model numbers them, the reader of the environment's keys, a provider's failure
- * and a role's call times. Nothing in the core imports it.
+ * What the evaluation takes of the core's own parts, which nothing in the core imports: a benchmark's store, embedding and searches, how
+ * far a search looks, a meeting's candidates and chips, a document's numbered lines, the key reader, a provider's failure and call times.
  */
 export { searchKeyword, STOP_WORD_COUNT } from "./index/keyword"
 export { createRetriever, LEG_DEPTH, searchDepths } from "./index/retrieval"

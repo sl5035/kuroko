@@ -191,9 +191,8 @@ export interface LiveSessionDeps {
   /** Hands the rest of the core a stored line of a meeting that is kept; never an echo. */
   onLineStored(line: MeetingLine): void
   /**
-   * Tells the rest of the core of a meeting the session erases, kept or not, in the transaction that deletes its rows and before
-   * they go: whoever took its lines removes what it kept of them, and returns the ids of the answers that go or lose their lines,
-   * and of the subjects whose facts changed.
+   * Tells whoever took the lines of a meeting the session erases, kept or not, to remove what it kept, in the transaction that deletes
+   * its rows and before they go; returns the ids of the answers that go or lose their lines, and of the subjects whose facts changed.
    */
   onMeetingErased(meetingId: string): { answerIds: string[]; subjectIds: string[] }
   /** Told what the meeting in session says while it is live, and to let go when it pauses or ends; what it throws is logged. */

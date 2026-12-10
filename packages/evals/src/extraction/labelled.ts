@@ -15,10 +15,8 @@ export interface GoldStatement {
 }
 
 /**
- * What a careless reading takes from a line: work read as ownership, a plan read as a status, a question, a guess or a condition, a
- * suggestion, hearsay, "it" between two items, a quote stitched together, a relative date counted from another day, a time or a date
- * cut inside a number, a decision on a question no item covers put on an item, an item someone on a call takes on, though nothing
- * records who speaks, and a name speech-to-text wrote wrong.
+ * What a careless reading takes from a line, by name: a guess holds a condition too, a relative date is counted from another day, a number
+ * cut is a time or date taken from inside a number, and a spoken commitment is one taken on in a call, though nothing records who speaks.
  */
 export const TEMPTATIONS = [
   "work_as_ownership",

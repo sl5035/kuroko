@@ -230,9 +230,8 @@ const DECEMBER_PLAN: DocumentWritten = {
 }
 
 /**
- * The units written over the small world's people, channels and items in the weeks after it, each labelled by hand with what a
- * correct reading keeps and the lines that tempt a careless one. A document's lines are its author's line, then each heading and
- * each section's text. All of it is made up, and nothing is tuned on it.
+ * Units written over the small world's people, channels and items in the weeks after it, labelled by hand; a document's lines are its
+ * author's line, then each heading and each section's text. All of it is made up, and nothing is tuned on it.
  */
 export const WRITTEN_UNITS: readonly WrittenUnit[] = [
   {

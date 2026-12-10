@@ -68,9 +68,8 @@ export function createMeetingLog({ db, clock, random, logger, wake, endAnswers, 
   const stream = { accountId: MEETINGS_ACCOUNT, stream: STREAM }
 
   /**
-   * Stores events through the ingest every source uses: with the heads they move and the derivations they make due, and the readings
-   * of the stretches named, while a model serves the role. Returns the ids of the answers that lost what they said to a removal among
-   * them, and of the subjects whose facts it changed.
+   * Stores events through the ingest every source uses, with the heads they move, the derivations they make due and, while a model serves
+   * the role, the readings of the stretches named. Returns the ids of answers a removal among them took from, and of subjects changed.
    */
   function store(events: SourceEvent[], stretches: readonly string[] = []): Pick<AppendResult, "erasedAnswers" | "changedSubjects"> {
     if (events.length === 0) return { erasedAnswers: [], changedSubjects: [] }

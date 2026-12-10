@@ -8,9 +8,8 @@ import { accountIdentities, deleteIdentity, settlePerson, type IdentityRef } fro
 import { eraseEntity, eraseReadings, eraseTimelineOf } from "./erasure"
 
 /**
- * The most one step of an account's removal takes of the timeline, of one kind and of no second: an entity and a person
- * cost by their names, each part of which the index of name parts rewrites a page for, and a reading and an object by the
- * keys folded again.
+ * The most one step of an account's removal takes of the timeline, of one kind only: an entity and a person cost by their names, each
+ * part of which rewrites a page of the index of name parts, and a reading and an object by the keys folded again.
  */
 export const TIMELINE_STEP = { entities: 2, readings: 4, objects: 2, identities: 4, extractionRuns: 100 } as const
 
@@ -23,9 +22,8 @@ export interface TimelineStep {
 }
 
 /**
- * Takes the next part of what the timeline holds of an account on its way out, at this installation's time `at`: its
- * entities, then the readings that were sent any of its objects, then what its other objects ever said of the subjects of
- * others, then its people, then the notes of its extractions.
+ * Takes the next part of what the timeline holds of an account on its way out, at this installation's time `at`: its entities, then the
+ * readings sent any of its objects, then what its other objects ever said of others' subjects, then its people, then its extraction notes.
  */
 export function removeTimelineStep(db: Db, accountId: string, at: string): TimelineStep {
   return db.transaction(() => {

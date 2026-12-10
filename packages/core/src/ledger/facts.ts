@@ -86,9 +86,8 @@ export function replaceObjectClaims(db: Db, object: ObjectRef, claims: readonly 
 }
 
 /**
- * Replaces every claim of the readings `previous` by `claims`, takes the names read from every claim it replaces (one stored again under
- * the same id too), and brings every key the old or the new ones speak of up to date, in one transaction. Returns the keys whose facts
- * changed, in the order of subject and predicate.
+ * Replaces every claim of the readings `previous` by `claims` in one transaction, taking the names read from each it replaces (even one
+ * stored again) and folding every key either speaks of; returns the keys whose facts changed, in the order of subject and predicate.
  */
 export function replaceReadingClaims(db: Db, previous: readonly string[], claims: readonly NewClaim[], at: string): FactKey[] {
   return db.transaction(() => {

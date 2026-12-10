@@ -426,8 +426,7 @@ function refuse(response: ServerResponse, status: number, code: string, message:
 
 /**
  * Plays OpenAI's part on a port of this Mac: it answers questions, a deeper search's turns, line checks and readings of a unit, makes
- * vectors of words and lists three made-up models. It serves a request that brings `key` and refuses any other, so no test reaches
- * a real provider.
+ * vectors and lists three made-up models. It serves only a request that brings `key`, so no test reaches a real provider.
  */
 export async function scriptedModelServer(key: string): Promise<{ models: ScriptedModelServer; close(): Promise<void> }> {
   const served: ServedRequest[] = []
