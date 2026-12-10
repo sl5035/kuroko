@@ -62,6 +62,8 @@ export interface CalendarSeams {
   version: string
   /** Told the id of an account whose credential a read found refused, once that is stored as its check. */
   onChanged(accountId: string): void
+  /** Told after each run but a stop, once what it stored, recorded or erased is committed: a cue or a read's trust may have changed. */
+  rowsChanged(): void
 }
 
 export interface ReleaseSeams {
@@ -134,6 +136,7 @@ export function calendarHandlers(seams: CalendarSeams): JobHandlers {
         pages: reading?.pages ?? 0,
         durationMs: Math.round(clock.monotonic() - startedAt)
       })
+      if (outcome !== STOPPED) seams.rowsChanged()
     }
   }
 }

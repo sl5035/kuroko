@@ -116,6 +116,8 @@ interface Desk {
   google: StandIn
   /** The ids of the accounts the job told of, in order. */
   told: string[]
+  /** How the run whose record the log held last ended, each time the job told that what a run wrote is committed. */
+  committed: unknown[]
 }
 
 interface QueuedJob {
@@ -152,6 +154,7 @@ function openDesk(): Desk {
   const settings: Desk["settings"] = { "meeting.brief": true, "meeting.cue": false, "sources.endpoints": {} }
   const stops = createAccountStops()
   const told: string[] = []
+  const committed: unknown[] = []
   const { http, secrets } = platform
   const seams: CalendarSeams = {
     db,
@@ -166,9 +169,12 @@ function openDesk(): Desk {
     version: VERSION,
     onChanged(accountId) {
       told.push(accountId)
+    },
+    rowsChanged() {
+      committed.push(logger.records.at(-1)?.fields.outcome)
     }
   }
-  return { db, clock, logger, http, allowList, stops, seams, settings, google, told }
+  return { db, clock, logger, http, allowList, stops, seams, settings, google, told, committed }
 }
 
 /** What the stand-in answers a request: a refresh's reply or a revocation's, or the calendar server's to the call's id. */
@@ -800,6 +806,52 @@ describe("a run of the calendar's read", () => {
       readRecord("auth_failed")
     ])
     desk.logger.assertNoContent(Object.values(PLANTED))
+  })
+
+  test.each<[what: string, arrange: (desk: Desk) => void, outcome: string]>([
+    ["read the window", () => {}, "ok"],
+    [
+      "a limit held back, which only pruned",
+      (desk) => saveCalendarRead(desk.db, OWN, { at: isoTime(NOW - MINUTE), error: "rate_limited", limitedUntil: isoTime(NOW + DAY) }),
+      "waiting"
+    ],
+    ["failed with a 503", (desk) => desk.google.next.push(() => json({}, 503)), "unavailable"],
+    ["found a secret missing", (desk) => desk.seams.secrets.set(sourceSecretName(OWN, "clientSecret"), null), "secret_not_held"],
+    [
+      "erased what a refused grant read",
+      (desk) => {
+        keep(desk, [row("made-up-review", NOW + HOUR, NOW + HOUR + 1_800_000)], NOW - MINUTE)
+        saveCheckAnswer(desk.db, OWN, { at: isoTime(NOW - MINUTE), identity: null, answer: REFUSED })
+      },
+      "auth_failed"
+    ]
+  ])("tells once, after its record, that what it wrote is committed, of a run that %s", async (_what, arrange, outcome) => {
+    const desk = openDesk()
+    arrange(desk)
+
+    await read(desk)
+
+    expect(outcomes(desk)).toEqual([outcome])
+    expect(desk.committed).toEqual([outcome])
+  })
+
+  test("tells nothing of a run called off, of one that found both switches off or its account gone, or of one the store failed", async () => {
+    const desk = openDesk()
+    desk.google.next.push((id) => page(id, { events: [meeting("made-up-review")] }, 1_000))
+    const running = read(desk)
+    await turns(desk)
+    desk.settings["meeting.brief"] = false
+    desk.clock.advance(1_000)
+    await running
+    await read(desk)
+    desk.settings["meeting.brief"] = true
+    enqueue(desk.seams, calendarRequest("made-up-gone"))
+    await due(desk)
+    desk.db.exec(`CREATE TRIGGER refuse_event BEFORE INSERT ON calendar_event BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`)
+    expect(await read(desk)).toEqual({ done: 0, failed: 1 })
+
+    expect(outcomes(desk)).toEqual(["stopped"])
+    expect(desk.committed).toEqual([])
   })
 
   test("a fault of the store is thrown for the queue to try again, and the run writes nothing", async () => {

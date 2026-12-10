@@ -148,6 +148,9 @@ export const EVENTS = {
   },
   // The chip that shows and whether chips are paused, told at each change of either.
   "suggestion.state": { params: SUGGESTION_STATE_SCHEMA, window: true },
+  // What calendar.events answers is now another than it was: a cue came or went, the match changed, or a meeting became one the
+  // meeting in session could be matched to or stopped being one. A client that wants it asks.
+  "calendar.changed": { params: z.strictObject({}), window: true },
   // The subjects of which a value, or the time it held, is no longer what a client read: it changed, or what it rested on was
   // deleted. What an owner is called and how a beginning is known can change with no event. Ids alone, and to no window.
   "facts.changed": {

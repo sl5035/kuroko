@@ -410,7 +410,7 @@ function prepareMeetings(
     suggestions,
     publish
   })
-  const meetingCalendar = createMeetingCalendar({ db, clock, logger, standing: sessionService.standing })
+  const meetingCalendar = createMeetingCalendar({ db, clock, logger, standing: sessionService.standing, publish })
   // A process that died between storing a line and appending its event left the log a line short of a meeting it keeps.
   for (const meeting of unfinishedMeetings(db)) if (meeting.keep) meetingLog.catchUp(meeting.id)
   sessionService.session.recover()
@@ -543,7 +543,8 @@ async function serve(parts: Parts): Promise<Core> {
         stops,
         settings,
         version: coreVersion,
-        onChanged: tellSourcesChanged
+        onChanged: tellSourcesChanged,
+        rowsChanged: () => meetings.meetingCalendar.changed()
       }),
       ...embedding.handlers,
       ...meetingLog.handlers
@@ -644,6 +645,8 @@ async function serve(parts: Parts): Promise<Core> {
       restartUnavailableWaits(db, isoTime(clock.now()))
       queueReads({ db, clock, random })
       requestCalendarRead({ db, clock, random, settings })
+      // The core's timers do not count the Mac's sleep: a cue that came or went meanwhile is told now.
+      meetings.meetingCalendar.changed()
       scheduler.wake()
       // A folder whose watch was refused or ended is watched again: the Mac may wake to a disk that was away.
       void watches.mayHaveChanged()
@@ -654,6 +657,7 @@ async function serve(parts: Parts): Promise<Core> {
       providers.mayHaveChanged()
       embedding.modelMayHaveChanged()
       settleCalendar({ db, clock, random, settings })
+      meetings.meetingCalendar.changed()
       scheduler.wake()
     },
     // The shutdown method has nobody to tell of a failed stop: whoever waits on `stopped` hears of it.
@@ -673,8 +677,9 @@ async function serve(parts: Parts): Promise<Core> {
     rpc.publish("core.status", { status: "stopping" })
     // While the connections are still there to hear of it, and the store is still open to take what the session holds.
     meetings.sessionService.interrupt()
-    // What the chips still wait for, such as the end of a pause, would read the store once it is closed.
+    // What the chips and the cue still wait for, such as the end of a pause, would read the store once it is closed.
     meetings.suggestions.stop()
+    meetings.meetingCalendar.stop()
     // While the socket still carries their end to whoever follows them, and well before the store closes.
     answers.cancelAll()
     // A watch keeps the process alive, and a change it told later would queue a read in a store that is closing.
@@ -704,6 +709,8 @@ async function serve(parts: Parts): Promise<Core> {
     await closeSocket()
     throw err
   }
+  // The cue keeps its own time from what the calendar holds at the start, once the socket is there to tell windows on.
+  meetings.meetingCalendar.changed()
   // Begun last, so that a start that fails has no background work to stop before its store is closed.
   scheduler.start()
   // Not awaited, and only once the socket listens: a folder on a disk that does not answer never keeps a core from serving.

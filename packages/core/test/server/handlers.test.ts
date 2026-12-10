@@ -92,7 +92,11 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
       saidTo: (id) => sessionService.session.saidTo(id)
     }),
     suggestions,
-    meetingCalendar: createMeetingCalendar({ ...bench, standing: sessionService.standing }),
+    meetingCalendar: createMeetingCalendar({
+      ...bench,
+      standing: sessionService.standing,
+      publish: (event, params) => relay.publish(event, params)
+    }),
     files,
     connectors: CONNECTORS,
     http,

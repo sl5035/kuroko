@@ -1,4 +1,6 @@
+import type { EventName } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import { errorFields } from "../../src/platform/logger"
 import { createMeetingCalendar, meetingCalendarHandlers } from "../../src/server/meetingCalendar"
 import type { SessionStanding } from "../../src/server/session"
 import {
@@ -25,6 +27,14 @@ const READ_AT = START - 900_000
 const IN_SESSION: SessionStanding = { state: "live", meetingId: "made-up-meeting" }
 const IDLE: SessionStanding = { state: "idle", meetingId: null }
 const NOTHING = { cue: null, match: null, candidates: [] }
+const DAY = 86_400_000
+
+/** An event the meeting calendar published, and when, on the bench's clock. */
+interface Told {
+  event: EventName
+  params: unknown
+  at: number
+}
 
 /** A person invited, by a made-up address, who said they would come. */
 function invited(email: string, name: string | null, self = false): CalendarAttendeeRow {
@@ -63,9 +73,15 @@ function readWell(db: Db, rows: readonly CalendarRow[], at: number): void {
   saveCalendarRead(db, GOOGLE_ACCOUNT, { at: iso(at), error: null, limitedUntil: null })
 }
 
+/** What windows are told at `at` when what calendar.events answers changed. */
+function changedAt(at: number): Told {
+  return { event: "calendar.changed", params: {}, at }
+}
+
 /**
  * A bench on a clock at `now`, with a Google account whose calendar a read that ended well at READ_AT stored as `rows`, the switches
  * written as given, and the meeting calendar over them, whose session stands as `session.standing` says: a meeting is in session.
+ * `told` is every event it published.
  */
 function calendarBench(now: number, rows: readonly CalendarRow[], switches: { brief: boolean; cue: boolean }) {
   const bench = openBench(new FakeClock(now))
@@ -80,8 +96,10 @@ function calendarBench(now: number, rows: readonly CalendarRow[], switches: { br
   readWell(bench.db, rows, READ_AT)
   writeSettings(bench.db, { "meeting.brief": switches.brief, "meeting.cue": switches.cue }, bench.logger)
   const session = { standing: IN_SESSION }
-  const calendar = createMeetingCalendar({ ...bench, standing: () => session.standing })
-  return { ...bench, session, calendar }
+  const told: Told[] = []
+  const publish = (event: EventName, params: unknown): void => void told.push({ event, params, at: bench.clock.now() })
+  const calendar = createMeetingCalendar({ ...bench, standing: () => session.standing, publish })
+  return { ...bench, session, told, publish, calendar }
 }
 
 describe("what calendar.events answers", () => {
@@ -167,6 +185,140 @@ describe("what calendar.events answers", () => {
     const { calendar } = calendarBench(START, [long], { brief: true, cue: true })
 
     expect(calendar.view()).toEqual({ ...NOTHING, candidates: [shown(long)] })
+  })
+})
+
+describe("telling windows that what calendar.events answers changed", () => {
+  test("tells nothing and times nothing while both switches are off, over a day; with the cue on, tells nothing at first of no meeting", () => {
+    const off = calendarBench(START - 60_000, [review()], { brief: false, cue: false })
+    off.calendar.changed()
+
+    expect(off.clock.nextTimerAt()).toBeUndefined()
+    off.clock.advance(DAY)
+    expect(off.told).toEqual([])
+
+    const empty = calendarBench(START - 60_000, [], { brief: false, cue: true })
+    empty.calendar.changed()
+
+    expect(empty.told).toEqual([])
+    expect(empty.clock.nextTimerAt()).toBeUndefined()
+  })
+
+  test("with the cue on, tells as the cue shows and as it goes, on its own clock, and at no other moment of the day", () => {
+    const { calendar, clock, session, told } = calendarBench(START - 120_000, [review()], { brief: false, cue: true })
+    session.standing = IDLE
+    calendar.changed()
+
+    clock.advance(59_999)
+    expect(told).toEqual([])
+    clock.advance(1)
+    expect(told).toEqual([changedAt(START - 60_000)])
+    expect(calendar.view().cue).toEqual(shown(review()))
+    clock.advance(START + 599_999 - clock.now())
+    expect(told).toEqual([changedAt(START - 60_000)])
+    clock.advance(1)
+    expect(told).toEqual([changedAt(START - 60_000), changedAt(START + 600_000)])
+    expect(calendar.view().cue).toBeNull()
+    clock.advance(DAY)
+    expect(told).toHaveLength(2)
+  })
+
+  test("with the cue off and the brief on, tells as the meeting in session can first be matched to the event, and as it no longer can", () => {
+    const { calendar, clock, told } = calendarBench(START - 900_000, [review()], { brief: true, cue: false })
+    calendar.changed()
+
+    clock.advance(START - 600_001 - clock.now())
+    expect(told).toEqual([])
+    clock.advance(1)
+    expect(told).toEqual([changedAt(START - 600_000)])
+    expect(calendar.view().candidates).toEqual([shown(review())])
+    clock.advance(START - 60_000 - clock.now())
+    expect(calendar.view().cue).toBeNull()
+    clock.advance(END - clock.now())
+    expect(told).toEqual([changedAt(START - 600_000)])
+    clock.advance(1)
+    expect(told).toEqual([changedAt(START - 600_000), changedAt(END + 1)])
+    expect(calendar.view().candidates).toEqual([])
+  })
+
+  test("tells once of a meeting a read stored and once of its title rewritten, and nothing when told of a change that changed nothing", () => {
+    const { calendar, db, session, told } = calendarBench(START, [], { brief: false, cue: true })
+    session.standing = IDLE
+    calendar.changed()
+    expect(told).toEqual([])
+
+    readWell(db, [review()], START)
+    calendar.changed()
+    expect(told).toEqual([changedAt(START)])
+
+    readWell(db, [review({ title: "Made-up ledger review, moved" })], START)
+    calendar.changed()
+    expect(told).toEqual([changedAt(START), changedAt(START)])
+    expect(calendar.view().cue?.title).toBe("Made-up ledger review, moved")
+
+    calendar.changed()
+    expect(told).toHaveLength(2)
+  })
+
+  test("tells as a read that failed takes the cue away, and as a read that ended well brings it back", () => {
+    const { calendar, clock, db, session, told } = calendarBench(START, [review()], { brief: false, cue: true })
+    session.standing = IDLE
+    calendar.changed()
+    expect(told).toEqual([changedAt(START)])
+
+    clock.advance(60_000)
+    saveCalendarRead(db, GOOGLE_ACCOUNT, { at: iso(clock.now()), error: "unavailable", limitedUntil: null })
+    calendar.changed()
+    expect(told).toEqual([changedAt(START), changedAt(START + 60_000)])
+    expect(calendar.view().cue).toBeNull()
+
+    clock.advance(60_000)
+    readWell(db, [review()], clock.now())
+    calendar.changed()
+    expect(told).toEqual([changedAt(START), changedAt(START + 60_000), changedAt(START + 120_000)])
+    expect(calendar.view().cue).toEqual(shown(review()))
+  })
+
+  test("once stopped, tells nothing at the moment a cue shows and does nothing when told of a change", () => {
+    const { calendar, clock, session, told } = calendarBench(START - 120_000, [review()], { brief: false, cue: true })
+    session.standing = IDLE
+    calendar.changed()
+    calendar.stop()
+
+    expect(clock.nextTimerAt()).toBeUndefined()
+    clock.advance(60_000)
+    calendar.changed()
+    expect(clock.nextTimerAt()).toBeUndefined()
+    clock.advance(DAY)
+
+    expect(told).toEqual([])
+    expect(calendar.view().cue).toBeNull()
+  })
+
+  test("a failure on its own clock is logged once by its kind, throws nothing, times nothing more, and nothing of the invitation is logged", () => {
+    const { db, clock, logger, publish, told } = calendarBench(START - 120_000, [review()], { brief: false, cue: true })
+    const failure = new Error("the session's standing could not be read")
+    const session = { fails: false }
+    const standing = (): SessionStanding => {
+      if (session.fails) throw failure
+      return IDLE
+    }
+    const calendar = createMeetingCalendar({ db, clock, logger, standing, publish })
+    calendar.changed()
+    session.fails = true
+
+    expect(() => clock.advance(60_000)).not.toThrow()
+
+    expect(told).toEqual([])
+    expect(logger.records.filter(({ scope }) => scope === "calendar")).toStrictEqual([
+      { level: "error", scope: "calendar", event: "cue_failed", fields: errorFields(failure) }
+    ])
+    expect(clock.nextTimerAt()).toBeUndefined()
+    session.fails = false
+    calendar.changed()
+    expect(told).toEqual([changedAt(START - 60_000)])
+    const { title, eventId, conferenceUrl, attendees } = review()
+    logger.assertNoContent([title, eventId, conferenceUrl ?? "", ...attendees.flatMap(({ email, name }) => [email, name ?? ""])])
   })
 })
 
