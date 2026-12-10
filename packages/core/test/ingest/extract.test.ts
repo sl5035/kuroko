@@ -12,6 +12,8 @@ import {
   extractionHandlers,
   EXTRACTOR_VERSION,
   extractUnit,
+  MEETING_LONGEST_WAIT_MS,
+  MEETING_QUIET_MS,
   OWED_PAGE,
   servingExtractionModel,
   type ExtractOutcome,
@@ -901,6 +903,32 @@ describe("extraction jobs", () => {
     expect(ran).toEqual({ done: 1, failed: 0 })
     expect(calls(bench.db)).toMatchObject([{ role: "extract", purposeRef: readingOf(SLIPPING, AGREEING), budget: "unprompted" }])
     expect(readings(bench)).toMatchObject([{ unitKey: "thread:m1" }])
+  })
+
+  test("keep a kept meeting's stretch waiting while it is asked for every 30,000 ms, and make it due 600,000 ms after the first ask and not at 599,999", async () => {
+    const bench = openReadingBench()
+    const stretch: UnitRef = { accountId: MEETINGS_ACCOUNT, source: "meeting", unitKey: "meeting:meeting-1:0" }
+    const run = (): Promise<RunSummary> => drain(bench, extractionHandlers(bench.seams))
+    const waiting: RunSummary[] = []
+
+    // Twenty asks, from 0 to 570,000 ms: each alone would make it due a minute on.
+    for (let asks = 0; asks < 20; asks++) {
+      if (asks > 0) bench.clock.advance(30_000)
+      enqueueExtraction(bench, stretch, { delayMs: MEETING_QUIET_MS, maxWaitMs: MEETING_LONGEST_WAIT_MS })
+      waiting.push(await run())
+    }
+    const due = extractionJobs(bench).map(({ runAt }) => runAt)
+    bench.clock.advance(29_999)
+    const early = await run()
+    bench.clock.advance(1)
+    const ran = await run()
+
+    expect(waiting).toEqual(Array.from({ length: 20 }, () => ({ done: 0, failed: 0 })))
+    expect(due).toEqual([at(10)])
+    expect([early, ran]).toEqual([
+      { done: 0, failed: 0 },
+      { done: 1, failed: 0 }
+    ])
   })
 })
 

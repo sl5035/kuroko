@@ -3,6 +3,7 @@ import path from "node:path"
 import { describe, expect, onTestFinished, test } from "vitest"
 import { connectCore } from "../../src/client/index"
 import type { SourceEvent } from "../../src/connectors/contract"
+import { MEETING_QUIET_MS } from "../../src/ingest/extract"
 import { startCore } from "../../src/main"
 import { ProviderError } from "../../src/models/types"
 import { HostNotAllowedError } from "../../src/platform/http"
@@ -49,6 +50,41 @@ function githubCheck(): RecordedExchange[] {
     get("/repositories/7001/issues?state=all&per_page=1", json(200, [])),
     get("/repositories/7001/pulls/comments?per_page=1", json(200, []))
   ]
+}
+
+/**
+ * What the model lists of the meeting's line, each statement quoting it: a decision on a question of its own, which passes the checks
+ * and waits for its topic, and a status of an item nobody handed out, which the checks drop.
+ */
+function plantedReading(): string {
+  const quote = `The ${PLANTED.meetingLine} numbers are in`
+  const blank = { person: "", date_phrase: "", date_iso: "", since_phrase: "", since_iso: "", replaces: "" }
+  return JSON.stringify({
+    claims: [
+      {
+        line: 1,
+        quote,
+        basis: `The meeting settles the ${PLANTED.meetingLine} numbers.`,
+        speech_act: "decides",
+        subject: "new",
+        new_topic: `Are the ${PLANTED.meetingLine} numbers in?`,
+        predicate: "decision",
+        value: quote,
+        ...blank
+      },
+      {
+        line: 1,
+        quote,
+        basis: `The ${PLANTED.meetingLine} numbers are done.`,
+        speech_act: "states",
+        subject: "S1",
+        new_topic: "",
+        predicate: "status",
+        value: `${PLANTED.meetingLine} done`,
+        ...blank
+      }
+    ]
+  })
 }
 
 /** A workspace folder of the test's own whose issue, message and person carry the planted title, text, name, channel and path. */
@@ -130,6 +166,7 @@ describe("a core that has been handed every kind of content: a workspace, keys, 
       .reply([`${PLANTED.line} says the rollout starts soon [E1]\n`])
     const { answerId } = await client.call("answer.ask", { question: `When does the ${PLANTED.question} rollout start?` })
     await until(clock, () => ended.includes(answerId), 100)
+    providers.openai.extractReply([plantedReading()])
     await client.call("session.start", { title: `${PLANTED.meetingTitle} review`, keep: true, source: "transcript" })
     await client.call("session.transcriptEvent", {
       kind: "final",
@@ -139,6 +176,12 @@ describe("a core that has been handed every kind of content: a workspace, keys, 
       endMs: 900
     })
     const meeting = await client.call("session.finish", {})
+    // The kept meeting's stretch is read a quiet minute after its line, once the clock gets there.
+    clock.advance(MEETING_QUIET_MS)
+    await until(clock, async () => {
+      const { modelCalls } = await client.call("diagnostics.report", {})
+      return modelCalls.some(({ role, outcome }) => role === "extract" && outcome === "ok")
+    })
     await expect(platform.http.fetch(`https://${REFUSED_HOST}/${PLANTED.refused}`)).rejects.toThrow(HostNotAllowedError)
 
     const report = await client.call("diagnostics.report", {})
@@ -159,7 +202,8 @@ describe("a core that has been handed every kind of content: a workspace, keys, 
       expect.arrayContaining([
         expect.objectContaining({ scope: "models", event: "provider_built", provider: "openai", hosts: ENDPOINT_HOST }),
         expect.objectContaining({ scope: "jobs", event: "job_failed", kind: "embed", error: "Error" }),
-        expect.objectContaining({ scope: "answer", event: "timing" })
+        expect.objectContaining({ scope: "answer", event: "timing" }),
+        expect.objectContaining({ scope: "ingest", event: "extracted", unit: "meeting", proposed: 2, passed: 1, stored: 0, dropped: 1 })
       ])
     )
     expect(platform.logger.records).toContainEqual({ level: "warn", scope: "http", event: "refused", fields: { host: REFUSED_HOST } })
@@ -167,7 +211,8 @@ describe("a core that has been handed every kind of content: a workspace, keys, 
       expect.arrayContaining([
         expect.objectContaining({ role: "answer.fast", outcome: "error", errorCode: "unavailable" }),
         expect.objectContaining({ role: "answer.fast", outcome: "ok" }),
-        expect.objectContaining({ role: "embed", outcome: "error", errorCode: "Error" })
+        expect.objectContaining({ role: "embed", outcome: "error", errorCode: "Error" }),
+        expect.objectContaining({ role: "extract", outcome: "ok" })
       ])
     )
     expect({ endpoints: report.settings.endpoints.models, otherHosts: report.otherHosts }).toEqual({ endpoints: ["openai"], otherHosts: 1 })

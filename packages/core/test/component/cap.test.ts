@@ -183,10 +183,11 @@ describe("the cap on what Kuroko spends by itself, on a whole core", () => {
     const waitingAfterTheAnswer = await vectors()
 
     platform.clock.advance(spentAt + BUDGET_WINDOW_MS - 1 - platform.clock.now())
-    // Every other job that fell due over the day runs first, so that nothing but the held embedding is left to wake the queue.
+    // Every other job that fell due over the day runs first, so that nothing but the held work is left to wake the queue: the
+    // embedding of the meeting's chunk and the reading of its stretch.
     await until(core, async () => {
       const { jobs } = await client.call("health", {})
-      return jobs.pending === 1 && jobs.running === 0
+      return jobs.pending === 2 && jobs.running === 0
     })
     // The pass after the last of them rests on a timer of no length: it runs now, and finds the embedding still held.
     for (let turn = 0; turn < 3; turn++) {
@@ -211,7 +212,7 @@ describe("the cap on what Kuroko spends by itself, on a whole core", () => {
     expect((await client.call("usage.budget", {})).paused).toBeNull()
     expect(jobs.failed).toBe(0)
     // The hold was aimed at the moment the five dollars left the 24 hours, and ended there. It held every kind of work that calls a
-    // model unasked, the reading of units for facts too, though the core read none.
+    // model unasked: the reading of the meeting's stretch for facts waited beside the embedding.
     expect(holds(core)).toEqual([
       {
         level: "info",

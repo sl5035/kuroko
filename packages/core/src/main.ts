@@ -469,7 +469,8 @@ async function serve(parts: Parts): Promise<Core> {
     random,
     logger,
     wake: () => scheduler.wake(),
-    endAnswers: (meetingId) => answers.cancelAskedIn(meetingId)
+    endAnswers: (meetingId) => answers.cancelAskedIn(meetingId),
+    extractionModel
   })
   const candidates: Candidates = new Map()
   // What an account's connector is built from, and how each credential offered in an account's place stands: the methods

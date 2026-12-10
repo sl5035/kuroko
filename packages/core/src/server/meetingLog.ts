@@ -3,6 +3,7 @@ import type { SourceEvent } from "../connectors/contract"
 import { appendBatch, type AppendResult } from "../ingest/append"
 import { DERIVE_JOB } from "../ingest/derive"
 import { isoTime } from "../ingest/encoding"
+import { enqueueExtraction, EXTRACT_JOB, MEETING_LONGEST_WAIT_MS, MEETING_QUIET_MS } from "../ingest/extract"
 import { enqueue, type JobHandlers } from "../ingest/jobs"
 import { truncateLogSoon } from "../ingest/truncate"
 import { unitKeyOf } from "../ingest/units"
@@ -54,21 +55,26 @@ export interface MeetingLogSeams {
   wake(): void
   /** Stops the answers that are still worked out for a question asked in the meeting: each holds its lines for the model. */
   endAnswers(meetingId: string): void
+  /** The model that serves the `extract` role now, or null while none does: a stretch is queued for its reading only while one does. */
+  extractionModel(): string | null
 }
 
 const SCOPE = "live"
 const SOURCE = "meeting"
 const STREAM = "transcript"
 const REQUEST_SCHEMA = z.strictObject({ meetingId: z.string() })
+// A stretch is read once nobody has spoken in it for a minute, and never later than ten minutes after its first line.
+const READING_WAIT = { delayMs: MEETING_QUIET_MS, maxWaitMs: MEETING_LONGEST_WAIT_MS }
 
-export function createMeetingLog({ db, clock, random, logger, wake, endAnswers }: MeetingLogSeams): MeetingLog {
+export function createMeetingLog({ db, clock, random, logger, wake, endAnswers, extractionModel }: MeetingLogSeams): MeetingLog {
   const stream = { accountId: MEETINGS_ACCOUNT, stream: STREAM }
 
   /**
-   * Stores events through the ingest every source uses: with the heads they move and the derivations they make due.
-   * Returns the ids of the answers that lost what they said to a removal among them, and of the subjects whose facts it changed.
+   * Stores events through the ingest every source uses: with the heads they move and the derivations they make due, and the readings
+   * of the stretches named, while a model serves the role. Returns the ids of the answers that lost what they said to a removal among
+   * them, and of the subjects whose facts it changed.
    */
-  function store(events: SourceEvent[]): Pick<AppendResult, "erasedAnswers" | "changedSubjects"> {
+  function store(events: SourceEvent[], stretches: readonly string[] = []): Pick<AppendResult, "erasedAnswers" | "changedSubjects"> {
     if (events.length === 0) return { erasedAnswers: [], changedSubjects: [] }
     const at = isoTime(clock.now())
     const { erasedAnswers, changedSubjects } = db.transaction(() => {
@@ -77,6 +83,11 @@ export function createMeetingLog({ db, clock, random, logger, wake, endAnswers }
       }
       const appended = appendBatch({ db, clock, random }, { ...stream, batch: { events, cursor: null, failures: [] }, windowEnd: at })
       markStreamOk(db, stream, { windowEnd: at, at })
+      // Queued only while a model serves the role: the pass that runs once one does reads what was kept meanwhile.
+      if (stretches.length > 0 && extractionModel() !== null) {
+        const units = stretches.map((unitKey) => ({ accountId: MEETINGS_ACCOUNT, source: SOURCE, unitKey }))
+        for (const unit of units) enqueueExtraction({ db, clock, random }, unit, READING_WAIT)
+      }
       return appended
     })
     wake()
@@ -90,10 +101,10 @@ export function createMeetingLog({ db, clock, random, logger, wake, endAnswers }
     // A meeting that is not kept never reaches the log, whoever asks: a job names its meeting from what the database holds.
     if (meeting === undefined || !meeting.keep) return
     // An echo is the other side's words over again, so it never enters the log.
+    const lines = meetingLines(db, meetingId).filter((line) => !line.echo)
     store(
-      meetingLines(db, meetingId)
-        .filter((line) => !line.echo)
-        .map((line) => segmentOf(line, meeting.title))
+      lines.map((line) => segmentOf(line, meeting.title)),
+      stretchesOf(lines)
     )
   }
 
@@ -105,7 +116,7 @@ export function createMeetingLog({ db, clock, random, logger, wake, endAnswers }
   return {
     append(line) {
       try {
-        store([segmentOf(line, titleOf(line.meetingId))])
+        store([segmentOf(line, titleOf(line.meetingId))], stretchesOf([line]))
       } catch (err) {
         // The line is stored in its meeting, so the log owes it a place: nothing else would ever take it there.
         catchUpLater(line.meetingId)
@@ -124,8 +135,12 @@ export function createMeetingLog({ db, clock, random, logger, wake, endAnswers }
         // Named while they are there: the answers asked in the meeting are deleted with its row, by whoever called.
         const asked = answersAskedIn(db, meetingId)
         const { erasedAnswers, changedSubjects } = store(lines.map((line) => removalOf(line, now)))
-        // Every chunk of the meeting went as its lines' removals were stored: the cuts those asked for would find nothing to do.
-        for (const unitKey of new Set(lines.map((line) => unitKeyOf(line)))) deleteJobs(db, DERIVE_JOB, derivationKey(unitKey))
+        // Every chunk of the meeting went as its lines' removals were stored: the cuts those asked for would find nothing to do, and a
+        // reading nothing to read.
+        for (const unitKey of new Set(lines.map((line) => unitKeyOf(line)))) {
+          deleteJobs(db, DERIVE_JOB, unitJobKey(unitKey))
+          deleteJobs(db, EXTRACT_JOB, unitJobKey(unitKey))
+        }
         // The meeting's own rows are deleted with this, and the database's log file holds them until it is emptied.
         truncateLogSoon({ db, clock, random })
         return { answerIds: [...new Set([...asked, ...erasedAnswers])], subjectIds: changedSubjects }
@@ -148,9 +163,29 @@ export function createMeetingLog({ db, clock, random, logger, wake, endAnswers }
   }
 }
 
-/** The key ingest queues the derivation of a unit of the meetings under: a unit of an erased meeting needs its job no more. */
-function derivationKey(unitKey: string): string {
+/** The key the cut and the reading of a unit of the meetings are queued under: a unit of an erased meeting needs neither any more. */
+function unitJobKey(unitKey: string): string {
   return JSON.stringify([MEETINGS_ACCOUNT, SOURCE, unitKey])
+}
+
+/** The stretches of their meetings that lines fall in, each once: the units they are cut and read in. */
+function stretchesOf(lines: readonly MeetingLine[]): string[] {
+  const keys = lines.map(({ meetingId, seq, createdAt }) =>
+    unitKeyOf({
+      kind: "transcript_segment",
+      objectId: objectIdOf(meetingId, seq),
+      parentId: null,
+      containerId: meetingId,
+      createdAt,
+      hasReplies: false,
+      seq
+    })
+  )
+  return [...new Set(keys)]
+}
+
+function objectIdOf(meetingId: string, seq: number): string {
+  return `transcript_segment:${meetingId}/${seq}`
 }
 
 /** A stored line as the event every source's transcript lines are: the channel is the speaker, so nobody is named. */
@@ -159,7 +194,7 @@ function segmentOf(line: MeetingLine, meetingTitle: string | null): SourceEvent 
   return {
     source: SOURCE,
     kind: "transcript_segment",
-    objectId: `transcript_segment:${meetingId}/${seq}`,
+    objectId: objectIdOf(meetingId, seq),
     sourceVersion: createdAt,
     op: "upsert",
     via: "push",
