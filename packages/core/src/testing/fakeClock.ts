@@ -67,6 +67,11 @@ export class FakeClock implements Clock {
     this.moveTo(target)
   }
 
+  /** When the earliest timer that is set falls due, on the monotonic clock; undefined when none is. */
+  nextTimerAt(): number | undefined {
+    return this.nextDue(Infinity)?.at
+  }
+
   // A timer may itself advance the clock, so time is never set back to an earlier target.
   private moveTo(elapsed: number): void {
     this.elapsed = Math.max(this.elapsed, elapsed)

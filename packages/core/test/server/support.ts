@@ -16,6 +16,7 @@ import {
 import { onTestFinished } from "vitest"
 import { z } from "zod"
 import { isoTimeSchema } from "../../src/connectors/contract"
+import type { CandidateListener } from "../../src/live/questions/watch"
 import { STT_PROVIDERS } from "../../src/live/stt/index"
 import type { SttProvider } from "../../src/live/stt/types"
 import { CATALOG, costOf } from "../../src/models/catalog"
@@ -30,6 +31,7 @@ import { connectUnixSocket, listenUnixSocket } from "../../src/platform/unixSock
 import { createKeytermSource } from "../../src/server/keyterms"
 import { createMeetingLog } from "../../src/server/meetingLog"
 import { meetingsHandlers } from "../../src/server/meetings"
+import { createCoreQuestionWatch, NO_CANDIDATE_LISTENER } from "../../src/server/questions"
 import { createRpcServer, type RpcServer, type RpcServerOptions, type ServiceHandlers } from "../../src/server/rpc"
 import { createSessionService, sessionHandlers } from "../../src/server/session"
 import { chooseStt, type SttProviderTable } from "../../src/server/stt"
@@ -303,14 +305,23 @@ export interface LiveOptions {
   secrets?: Record<string, string>
   /** A provider to hand the session whichever is configured, such as a ScriptedStt; the real ones on scripted sockets when omitted. */
   provider?: SttProvider
+  /** The model providers the core holds a made-up key for; none when omitted. */
+  modelKeys?: ProviderName[]
+  /** Whoever the watch for questions hands a candidate on to; nobody when omitted. */
+  listener?: CandidateListener
 }
 
 /**
- * What a core builds for its meeting session, on a bench: the choice of a speech-to-text provider, the meeting log and the
- * session itself. `published` keeps what the session told, `wakes` counts the calls to the background work, and
- * `answersEnded` names each meeting whose answers the log had ended.
+ * What a core builds for its meeting session on a bench, the watch for questions among it: `published` keeps what the session
+ * told, `counts` the background work's wakes and each meeting whose answers the log ended, and `llms` the scripted model providers.
  */
-export function liveParts({ bench = openBench(), secrets: keys = {}, provider }: LiveOptions = {}) {
+export function liveParts({
+  bench = openBench(),
+  secrets: keys = {},
+  provider,
+  modelKeys = [],
+  listener = NO_CANDIDATE_LISTENER
+}: LiveOptions = {}) {
   const secrets = memorySecrets(keys)
   const allowList = createAllowList()
   const sockets = new ScriptedSockets({ allowList, logger: bench.logger })
@@ -324,17 +335,19 @@ export function liveParts({ bench = openBench(), secrets: keys = {}, provider }:
   })
   const published: { event: string; params: unknown }[] = []
   const relay: { publish: RpcServer["publish"] } = { publish: () => {} }
+  const { models, providers: llms } = modelsOver(bench, modelKeys, secrets)
   const sessionService = createSessionService({
     ...bench,
     sttProvider: stt.provider,
     keyterms: createKeytermSource(bench),
     meetingLog,
+    questions: createCoreQuestionWatch({ ...bench, runner: models, listener }),
     publish(event, params) {
       published.push({ event, params })
       relay.publish(event, params)
     }
   })
-  return { bench, secrets, allowList, sockets, stt, meetingLog, sessionService, published, counts, relay }
+  return { bench, secrets, allowList, sockets, stt, meetingLog, sessionService, published, counts, relay, llms }
 }
 
 /**

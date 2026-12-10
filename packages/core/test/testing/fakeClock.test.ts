@@ -121,6 +121,32 @@ describe("FakeClock", () => {
     expect(ticks).toBe(10)
   })
 
+  test("says when its earliest timer falls due, on the monotonic clock, and nothing when no timer is set", () => {
+    const clock = new FakeClock(1_000)
+    const none = clock.nextTimerAt()
+    clock.advance(40)
+    clock.setTimeout(() => {}, 300)
+    clock.setTimeout(() => {}, 100)
+
+    expect(none).toBeUndefined()
+    expect(clock.nextTimerAt()).toBe(140)
+    expect(clock.monotonic()).toBe(40)
+  })
+
+  test("leaves out of the earliest timer one that was cancelled and one that ran", () => {
+    const clock = new FakeClock()
+    const cancel = clock.setTimeout(() => {}, 10)
+    clock.setTimeout(() => {}, 20)
+    clock.setTimeout(() => {}, 30)
+    cancel()
+    const afterTheCancel = clock.nextTimerAt()
+    clock.advance(20)
+    const afterTheRun = clock.nextTimerAt()
+    clock.advance(10)
+
+    expect([afterTheCancel, afterTheRun, clock.nextTimerAt()]).toEqual([20, 30, undefined])
+  })
+
   test("a cancelled timer never runs, and cancelling again or after it ran does nothing", () => {
     const clock = new FakeClock()
     const ran: string[] = []

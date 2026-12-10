@@ -1,6 +1,7 @@
 import { AUDIO_CHANNEL_MICROPHONE, AUDIO_CHANNEL_SYSTEM, AUDIO_SAMPLE_RATE_HZ, RpcError } from "@kuroko/protocol"
 import { onTestFinished } from "vitest"
 import type { KeytermSource } from "../../src/live/keyterms"
+import type { QuestionWatch } from "../../src/live/questions/watch"
 import {
   createLiveSession,
   type LiveEvent,
@@ -60,6 +61,10 @@ export interface Bench {
   onEmit: (event: LiveEvent) => void
   onLineStored: (line: MeetingLine) => void
   onMeetingErased: (meetingId: string) => void
+  /** What the session tells of its meeting: the bench's own watch, which notes it in `watched`, until a test sets another. */
+  questions: QuestionWatch
+  /** What the bench's own watch was told, in order, as "stored:<seq>:<channel>:<echo>", "turnEnded:<channel>:<ms>" and "stop". */
+  watched: string[]
 }
 
 /** A bench's provider as a session is handed it: every text its streams say is written down on the way to the session. */
@@ -104,8 +109,22 @@ export function sessionOn(bench: Omit<Bench, "session">): LiveSession {
       bench.onMeetingErased(meetingId)
       bench.erased.push(meetingId)
       return bench.changedAnswers
+    },
+    questions: {
+      stored: (line) => bench.questions.stored(line),
+      turnEnded: (meetingId, channel, atMs) => bench.questions.turnEnded(meetingId, channel, atMs),
+      stop: () => bench.questions.stop()
     }
   })
+}
+
+/** A watch for questions that only notes what it is told: a line by number, channel and echo flag, a turn's end by channel and time. */
+function notingWatch(watched: string[]): QuestionWatch {
+  return {
+    stored: ({ seq, channel, echo }) => void watched.push(`stored:${seq}:${channel}:${echo}`),
+    turnEnded: (_meetingId, channel, atMs) => void watched.push(`turnEnded:${channel}:${atMs}`),
+    stop: () => void watched.push("stop")
+  }
 }
 
 /**
@@ -116,6 +135,7 @@ export function openBench(stt: ScriptedSttOptions = {}): Bench {
   const clock = new CountingClock(START)
   const logger = new MemoryLogger()
   const db = closing(openStore({ paths: ownTempHome().paths, clock, logger: new MemoryLogger(), vecExtensionPath: null }))
+  const watched: string[] = []
   const seams: Omit<Bench, "session"> = {
     db,
     clock,
@@ -132,7 +152,9 @@ export function openBench(stt: ScriptedSttOptions = {}): Bench {
     keyterms: () => [],
     onEmit: () => {},
     onLineStored: () => {},
-    onMeetingErased: () => {}
+    onMeetingErased: () => {},
+    questions: notingWatch(watched),
+    watched
   }
   const bench: Bench = Object.assign(seams, { session: sessionOn(seams) })
   onTestFinished(() => logger.assertNoContent([...bench.spoken, TITLE, ...TELLING_WORDS]))

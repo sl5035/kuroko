@@ -91,6 +91,22 @@ export {
 } from "./answers"
 export { backupDatabase, pruneBackups, type BackupOptions, type PruneOptions } from "./backup"
 export {
+  ASK_KINDS,
+  CANDIDATE_OUTCOMES,
+  CANDIDATE_SHAPES,
+  CANDIDATE_VERDICTS,
+  insertCandidate,
+  meetingCandidates,
+  settleCandidate,
+  settleCandidatesLeftPending,
+  type AskKind,
+  type CandidateEnding,
+  type CandidateOutcome,
+  type CandidateRecord,
+  type CandidateShape,
+  type CandidateVerdict
+} from "./candidates"
+export {
   chunkedUnits,
   countChunksNaming,
   deleteChunksFrom,
