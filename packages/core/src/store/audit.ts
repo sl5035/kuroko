@@ -61,8 +61,9 @@ export function readsSince(db: Db, since: string, limit: number): Read[] {
   }))
 }
 
-/** The question of the answer the reads were for, while that answer is kept. */
+/** The question of the answer the reads were for, while that answer is kept and shown: a hidden one is told to no client. */
 function questionOf(db: Db, purposeRef: string | null): string | null {
   if (purposeRef === null) return null
-  return db.get<{ question: string }>("SELECT question FROM answer WHERE id = ?", purposeRef)?.question ?? null
+  const row = db.get<{ question: string }>("SELECT question FROM answer WHERE id = ? AND shown_at IS NOT NULL", purposeRef)
+  return row?.question ?? null
 }

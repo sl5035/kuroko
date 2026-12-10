@@ -917,7 +917,7 @@ export const METHODS = {
           actor: z.string(),
           // What the read was for, as the reader named it: an answer's id; null for a read that named nothing.
           purposeRef: z.string().nullable(),
-          // The question of the answer it was for, while that answer is kept; null otherwise.
+          // The question of the answer it was for, while that answer is kept and shown; null otherwise.
           question: z.string().nullable(),
           // How many excerpts were read, one read twice counted twice.
           reads: COUNT_SCHEMA,

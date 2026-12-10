@@ -11,6 +11,7 @@ import {
   insertSttUsage,
   recordReads,
   setAccountStatus,
+  showAnswer,
   writeChunk,
   type Db,
   type ModelCall,
@@ -212,6 +213,28 @@ describe("readsSince", () => {
 
     expect(whileKept.map(({ question }) => question)).toEqual([QUESTION])
     expect(onceErased.map(({ question, reads }) => ({ question, reads }))).toEqual([{ question: null, reads: 1 }])
+  })
+
+  test("gives no question for an answer prepared before anyone asked until it is shown, and gives it once it is", () => {
+    const { db } = openBench()
+    keepChunks(db, "owner")
+    insertMeeting(db, { id: "meeting-1", title: "Billing sync", startedAt: at(10), keep: false })
+    insertAnswer(db, {
+      id: "answer-1",
+      meetingId: "meeting-1",
+      askedAt: at(11),
+      trigger: "suggested",
+      question: QUESTION,
+      promptVersion: "p1"
+    })
+    recordReads(db, { at: at(11), actor: "answer", purposeRef: "answer-1", chunkIds: ["owner"] })
+
+    const whileHidden = readsSince(db, SINCE, 50)
+    showAnswer(db, "answer-1", at(12))
+    const onceShown = readsSince(db, SINCE, 50)
+
+    expect(whileHidden.map(({ question, reads }) => ({ question, reads }))).toEqual([{ question: null, reads: 1 }])
+    expect(onceShown.map(({ question }) => question)).toEqual([QUESTION])
   })
 
   test("makes an entry of each moment an actor read at for no purpose, and of each actor", () => {
