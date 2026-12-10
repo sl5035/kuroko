@@ -28,7 +28,7 @@ export interface Stretch {
   /** The stretch that follows this one and ended it, by its `episodeId`. */
   closedBy: string | null
   status: FactStatus
-  /** The tier of the claim that opened it. */
+  /** The strength of its claims: the opener's tier, raised to that of a stronger claim that supports a proposal. */
   tier: number
   claims: StretchLink[]
 }
