@@ -1,4 +1,5 @@
 import { CHECK_PROMPT } from "../answer/prompts/check"
+import { EXTRACT_PROMPT } from "../ingest/extractPrompt"
 import {
   asksForTools,
   ProviderError,
@@ -46,10 +47,17 @@ export class UnscriptedCallError extends KurokoError {}
 const NO_USAGE: LlmUsage = { inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0 }
 // What a check that no test scripted is answered: a stand-in confirms nothing, and takes nothing away, by itself.
 const NOTHING_STATED: ReplyStep[] = [JSON.stringify({ support: [], against: [], verdict: "NOT_STATED" })]
+// What a reading of a unit that no test scripted is answered: a stand-in finds no statement in anything by itself.
+const NO_STATEMENT: ReplyStep[] = [JSON.stringify({ claims: [] })]
 
 /** Whether a request puts a line of an answer to the checker: it alone asks for a reply under the checker's schema. */
 export function isLineCheck(request: Pick<LlmRequest, "jsonSchema">): boolean {
   return request.jsonSchema?.name === CHECK_PROMPT.schema.name
+}
+
+/** Whether a request puts a unit to the extraction model: it alone asks for a reply under the extraction's schema. */
+export function isExtraction(request: Pick<LlmRequest, "jsonSchema">): boolean {
+  return request.jsonSchema?.name === EXTRACT_PROMPT.name
 }
 
 /**
@@ -75,10 +83,13 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
   private everyReply: ScriptedReply | undefined
   private readonly checkReplies: ScriptedReply[] = []
   private everyCheckReply: ScriptedReply = NOTHING_STATED
+  private readonly extractReplies: ScriptedReply[] = []
+  private everyExtractReply: ScriptedReply = NO_STATEMENT
   private readonly embedSteps: EmbedStep[][] = []
   private listed: ListedModel[] = []
   private listSteps: ModelListStep[] = []
   private readonly seen: LlmRequest[] = []
+  private readonly seenExtractions: LlmRequest[] = []
   private readonly seenEmbeds: EmbedRequest[] = []
   private readonly seenListings: AbortSignal[] = []
 
@@ -89,9 +100,14 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
     this.embedder = new HashEmbedder(name)
   }
 
-  /** Every request `stream` was called with, in order, whether or not a reply was scripted for it. */
+  /** Every request `stream` was called with but an extraction, in order, whether or not a reply was scripted for it. */
   get requests(): readonly LlmRequest[] {
     return this.seen
+  }
+
+  /** Every extraction `stream` was called with, in order; `requests` holds none of them. */
+  get extractRequests(): readonly LlmRequest[] {
+    return this.seenExtractions
   }
 
   /** Every request `embed` was called with, in order. */
@@ -128,6 +144,18 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
     return this
   }
 
+  /** Scripts the reply to one extraction: the first that has none yet. No reply scripted by `reply` goes to an extraction. */
+  extractReply(reply: ScriptedReply): this {
+    this.extractReplies.push(reply)
+    return this
+  }
+
+  /** Scripts the reply to every extraction that no reply of its own is left for; until then one is answered with no statement. */
+  extractReplyAlways(reply: ScriptedReply): this {
+    this.everyExtractReply = reply
+    return this
+  }
+
   /** Scripts what one embedding call does: the first that has nothing scripted yet. */
   embedReply(steps: EmbedStep[]): this {
     this.embedSteps.push(steps)
@@ -146,10 +174,16 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
    * that asks for tools of a provider whose adapter takes none is refused at once instead, as that adapter refuses it, and takes no reply.
    */
   stream(request: LlmRequest): AsyncIterable<LlmEvent> {
-    this.seen.push(request)
+    const seen = isExtraction(request) ? this.seenExtractions : this.seen
+    seen.push(request)
     if (!TAKES_TOOLS.has(this.name) && asksForTools(request)) throw new ProviderError(this.name, "bad_request")
-    const scripted = isLineCheck(request) ? (this.checkReplies.shift() ?? this.everyCheckReply) : (this.replies.shift() ?? this.everyReply)
-    return this.play(request, this.seen.length, scripted)
+    return this.play(request, seen.length, this.scriptedFor(request))
+  }
+
+  private scriptedFor(request: LlmRequest): ScriptedReply | undefined {
+    if (isExtraction(request)) return this.extractReplies.shift() ?? this.everyExtractReply
+    if (isLineCheck(request)) return this.checkReplies.shift() ?? this.everyCheckReply
+    return this.replies.shift() ?? this.everyReply
   }
 
   async embed(request: EmbedRequest): Promise<{ vectors: Float32Array[]; inputTokens: number }> {

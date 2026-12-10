@@ -1,4 +1,6 @@
 import { describe, expect, expectTypeOf, test } from "vitest"
+import type { ExtractContext } from "../../src/ingest/extractContext"
+import { extractRequest } from "../../src/ingest/extractPrompt"
 import {
   ProviderError,
   type EmbedRequest,
@@ -15,6 +17,7 @@ import {
   confirming,
   FakeClock,
   hashEmbedding,
+  isExtraction,
   isLineCheck,
   ScriptedLlm,
   UnscriptedCallError,
@@ -63,6 +66,16 @@ const CHECK: LlmRequest = {
   jsonSchema: { name: "line_check", schema: { type: "object" } }
 }
 const NOT_STATED = '{"support":[],"against":[],"verdict":"NOT_STATED"}'
+/** A request as the reading of a unit makes one: what tells it from every other is the name of the schema its reply is asked under. */
+const EXTRACTION: LlmRequest = {
+  ...ASK,
+  model: "made-up-quoll-mini",
+  effort: "none",
+  system: "List what the lines state.",
+  messages: [{ role: "user", text: "[1] Wed 2026-11-04 | Ravi Menon | I'll take OPS-88 by Friday." }],
+  jsonSchema: { name: "extract_claims", schema: { type: "object" } }
+}
+const NO_STATEMENT = '{"claims":[]}'
 /** Two calls a turn may ask for side by side; every word of them is made up. */
 const SEARCH: LlmToolCall = { id: "call_1", name: "search", input: { query: "rollout start" } }
 const READ: LlmToolCall = { id: "call_2", name: "read", input: { excerpt: "E2" } }
@@ -581,12 +594,132 @@ describe("ScriptedLlm, asked to check a line", () => {
   })
 })
 
+describe("ScriptedLlm, asked to read a unit", () => {
+  test("answers a reading that nothing was scripted for with no statement, then a plain end event", async () => {
+    const { llm } = setup()
+
+    expect(await eventsOf(llm.stream(EXTRACTION))).toEqual([{ type: "text", text: NO_STATEMENT }, PLAIN_END])
+  })
+
+  test("gives one reading the reply scripted for a reading, the first that has none: the reading after it lists no statement again", async () => {
+    const { llm } = setup()
+    llm.extractReply(['{"claims":', "[]} once"])
+
+    const first = await eventsOf(llm.stream(EXTRACTION))
+    const second = await textOf(llm.stream(EXTRACTION))
+
+    expect(first).toEqual([{ type: "text", text: '{"claims":' }, { type: "text", text: "[]} once" }, PLAIN_END])
+    expect(second).toBe(NO_STATEMENT)
+  })
+
+  test("gives every reading that has no reply of its own the reply scripted for all readings, which is handed the request", async () => {
+    const { llm } = setup()
+    llm.extractReplyAlways((request) => [`read by ${request.model}`])
+    llm.extractReply(["just once"])
+
+    const texts = []
+    for (const model of ["made-up-quoll-mini", "made-up-potoroo-5", "made-up-quoll-mini"]) {
+      texts.push(await textOf(llm.stream({ ...EXTRACTION, model })))
+    }
+
+    expect(texts).toEqual(["just once", "read by made-up-potoroo-5", "read by made-up-quoll-mini"])
+  })
+
+  test("takes no reply scripted for one call: it lists no statement, and the answer after it still takes that reply", async () => {
+    const { llm } = setup()
+    llm.reply(["On Monday."])
+
+    const reading = await textOf(llm.stream(EXTRACTION))
+    const answer = await textOf(llm.stream(ASK))
+
+    expect([reading, answer]).toEqual([NO_STATEMENT, "On Monday."])
+  })
+
+  test.each<[string, LlmRequest[], string[]]>([
+    ["the reading is made first", [EXTRACTION, ASK], ["R", "A"]],
+    ["the other call is made first", [ASK, EXTRACTION], ["A", "R"]]
+  ])("hands no reply across from a reading to another call, or back, when %s", async (_order, requests, replies) => {
+    const { llm } = setup()
+    llm.reply(["A"]).extractReply(["R"])
+
+    const texts = []
+    for (const request of requests) texts.push(await textOf(llm.stream(request)))
+    const secondOtherCall = await failureOf(eventsOf(llm.stream(ASK)))
+
+    expect(texts).toEqual(replies)
+    expect(secondOtherCall).toBeInstanceOf(UnscriptedCallError)
+    expect(secondOtherCall).toMatchObject({ message: "no reply is scripted for call 2 to stream" })
+  })
+
+  test("gives a reading neither the reply scripted for every call nor the one scripted for every check", async () => {
+    const { llm } = setup()
+    llm.replyAlways(["On Monday."]).checkReplyAlways(["V"])
+
+    const texts = []
+    for (const request of [EXTRACTION, ASK, CHECK]) texts.push(await textOf(llm.stream(request)))
+
+    expect(texts).toEqual([NO_STATEMENT, "On Monday.", "V"])
+  })
+
+  test("gives no other call and no check the reply scripted for every reading: a check is not stated, and another call fails as unscripted", async () => {
+    const { llm } = setup()
+    llm.extractReplyAlways(["R"]).extractReply(["R once"])
+
+    const check = await textOf(llm.stream(CHECK))
+    const otherCall = await failureOf(eventsOf(llm.stream(ASK)))
+
+    expect(check).toBe(NOT_STATED)
+    expect(otherCall).toBeInstanceOf(UnscriptedCallError)
+    expect([await textOf(llm.stream(EXTRACTION)), await textOf(llm.stream(EXTRACTION))]).toEqual(["R once", "R"])
+  })
+
+  test("keeps every reading apart from the other requests, in the order the readings came, and none of them among the requests", async () => {
+    const { llm } = setup()
+    llm.replyAlways(["On Monday."])
+    const another: LlmRequest = { ...EXTRACTION, model: "made-up-potoroo-5" }
+
+    for (const request of [ASK, EXTRACTION, CHECK, another, ASK]) await eventsOf(llm.stream(request))
+
+    expect(llm.requests).toEqual([ASK, CHECK, ASK])
+    expect(llm.extractRequests).toEqual([EXTRACTION, another])
+    expect(llm.extractRequests[1]).toBe(another)
+  })
+})
+
 describe("isLineCheck", () => {
   test("is true of a request that asks for its reply under the schema named line_check, and of no other", () => {
     expect(isLineCheck({ jsonSchema: { name: "line_check", schema: {} } })).toBe(true)
     expect(isLineCheck({})).toBe(false)
     expect(isLineCheck({ jsonSchema: { name: "made_up", schema: {} } })).toBe(false)
     expect(isLineCheck(ASK)).toBe(false)
+  })
+})
+
+describe("isExtraction", () => {
+  /** A thread with nothing in it, as the reading of a unit is handed one. */
+  const EMPTY_THREAD: ExtractContext = {
+    unit: { accountId: "acct-work", source: "slack", unitKey: "thread:m1" },
+    kind: "thread",
+    title: "#platform: Signing keys go out on Thursday.",
+    memberEventIds: [],
+    lines: [],
+    before: [],
+    people: [],
+    items: [],
+    facts: [],
+    sent: []
+  }
+
+  test("is true of a request that asks for its reply under the schema named extract_claims, and of no other", () => {
+    expect(isExtraction({ jsonSchema: { name: "extract_claims", schema: {} } })).toBe(true)
+    expect(isExtraction({})).toBe(false)
+    expect(isExtraction({ jsonSchema: { name: "made_up", schema: {} } })).toBe(false)
+    expect(isExtraction(ASK)).toBe(false)
+    expect(isExtraction(CHECK)).toBe(false)
+  })
+
+  test("is true of the request that puts a unit to the extraction model", () => {
+    expect(isExtraction(extractRequest(EMPTY_THREAD, "unprompted"))).toBe(true)
   })
 })
 
