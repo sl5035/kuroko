@@ -287,6 +287,16 @@ describe("the things a brief links to", () => {
     expect(await linksOf("Northwind invoice export cleanup work review", "", [five])).toEqual([])
   })
 
+  test("are named, of the runs that start at the same word of the title, shortest first", async () => {
+    const longer = project("northwind-invoice", "Northwind invoice")
+    const shorter = project("northwind", "Northwind")
+
+    expect(await linksOf("Northwind invoice sync", "", [longer, shorter])).toEqual([
+      { type: "project", label: "Northwind", title: null },
+      { type: "project", label: "Northwind invoice", title: null }
+    ])
+  })
+
   test("are named by the first thirty words of the title, as names are folded", async () => {
     const northwind = project("northwind", "Northwind")
 

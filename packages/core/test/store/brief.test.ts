@@ -8,7 +8,7 @@ import {
   type Db,
   type Entity
 } from "../../src/store/index"
-import { ACCOUNT, append, at, numberFourteen, removal } from "../ingest/support"
+import { ACCOUNT, append, at, issue, numberFourteen, removal } from "../ingest/support"
 import { sampleBench } from "../server/support"
 import { planOf } from "./support"
 
@@ -39,6 +39,17 @@ describe("the items a GitHub address names", () => {
     setAccountStatus(db, ACCOUNT, "disconnected")
 
     expect(itemsInRepository(db, REPOSITORY, "#214")).toEqual([])
+  })
+
+  test("are GitHub's alone: another source's item of the same key, in a container of the repository's name, is none of them", async () => {
+    const bench = await sampleBench()
+    append(bench, [issue("issue-named-214", { key: "#214", containerId: REPOSITORY })])
+
+    const found = itemsInRepository(bench.db, REPOSITORY, "#214")
+
+    expect(found.map((id) => readEntity(bench.db, id))).toEqual([
+      expect.objectContaining({ type: "pull_request", source: "github", label: "#214" })
+    ])
   })
 
   test.each([
