@@ -43,8 +43,6 @@ const SYSTEM_AUDIO_STATUSES: Readonly<Record<SystemAudioHeard, DoctorCheck["stat
 }
 /** What the Keychain check seals and opens again: a text of its own, never a key. */
 const KEYCHAIN_PROBE = "kuroko-keychain-probe"
-/** The most characters a text among a check's fields may hold, as the protocol has it. */
-const MOST_FIELD_CHARACTERS = 200
 
 /**
  * The checks only the shell can make, none of which asks any host, in the order below. `keys: false` leaves out the one
@@ -117,23 +115,12 @@ async function keysCheck({ vault }: ShellCheckDeps): Promise<DoctorCheck> {
   const opened = await Promise.all(names.map((name) => vault.open(name)))
   const closed = names.filter((_name, index) => opened[index] === null)
   if (closed.length === 0) return shellCheck("keys", "ok", "keys_open", { keys: names.length })
-  return shellCheck("keys", "warn", "keys_not_opening", { count: closed.length, names: namesWithin(closed) })
+  return shellCheck("keys", "warn", "keys_not_opening", { count: closed.length })
 }
 
 /** Whether a name the vault holds is one this build keeps a key under: a later build's is left as it was written. */
 function isVaultName(name: string): name is VaultName {
   return isSourceSecret(name) || SECRET_NAMES.some((secret) => secret === name)
-}
-
-/** The names comma-joined, as many of them whole as a check's text holds. */
-function namesWithin(names: readonly string[]): string {
-  let joined = ""
-  for (const name of names) {
-    const longer = joined === "" ? name : `${joined}, ${name}`
-    if (longer.length > MOST_FIELD_CHARACTERS) break
-    joined = longer
-  }
-  return joined
 }
 
 /** The code for one of macOS's answers, as Electron words them: an answer it adds later is `unknown`. */

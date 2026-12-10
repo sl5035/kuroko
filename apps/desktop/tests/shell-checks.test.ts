@@ -20,16 +20,6 @@ function secretOf(n: number, slot: "token" | "apiKey"): string {
 const OPENAI = "openai.apiKey"
 const DEEPGRAM = "deepgram.apiKey"
 const GITHUB = secretOf(1, "token")
-// The name of an account's token is 39 characters and that of its API key 40: with a comma and a space between each two,
-// these six come to 200 characters.
-const SIX_NAMES = [
-  "anthropic.apiKey",
-  "assemblyai.apiKey",
-  secretOf(1, "token"),
-  secretOf(2, "token"),
-  secretOf(3, "token"),
-  secretOf(4, "apiKey")
-]
 
 /** An error as Node gives one of a file, with its code. */
 function failure(code: string): Error {
@@ -113,7 +103,7 @@ describe("the shell's checks", () => {
         ...macOSSays({ microphone: "denied", screen: "weird" }),
         systemAudio: () => "refused",
         keychain: keychain({ isAsyncEncryptionAvailable: () => Promise.resolve(false) }),
-        vault: vaultHolding([...SIX_NAMES, OPENAI], [...SIX_NAMES, OPENAI])
+        vault: vaultHolding([OPENAI, GITHUB], [GITHUB])
       }).checks()),
       ...(await checksOn({ vault: vaultHolding(null) }).checks())
     ]
@@ -321,15 +311,10 @@ describe("the check of the saved keys", () => {
     expect(checkOf(checks, "keys")).toEqual({ id: "keys", status: "ok", code: "keys_open", fields: { keys: 3 } })
   })
 
-  it("says how many saved keys no longer open, and names them in the vault's order", async () => {
+  it("says how many saved keys no longer open, and carries that count alone", async () => {
     const checks = await checksOn({ vault: vaultHolding([OPENAI, GITHUB, DEEPGRAM], [DEEPGRAM, OPENAI]) }).checks()
 
-    expect(checkOf(checks, "keys")).toEqual({
-      id: "keys",
-      status: "warn",
-      code: "keys_not_opening",
-      fields: { count: 2, names: `${OPENAI}, ${DEEPGRAM}` }
-    })
+    expect(checkOf(checks, "keys")).toEqual({ id: "keys", status: "warn", code: "keys_not_opening", fields: { count: 2 } })
   })
 
   // A later build may save a key under a name this one cannot read: the vault keeps it as it was written.
@@ -349,23 +334,6 @@ describe("the check of the saved keys", () => {
 
     expect(checkOf(checks, "keys")).toEqual({ id: "keys", status: "warn", code: "vault_unreadable", fields: {} })
     expect(open).not.toHaveBeenCalled()
-  })
-
-  // The protocol holds a check's text to 200 characters.
-  it("names every key that no longer opens while their names come to 200 characters", async () => {
-    const checks = await checksOn({ vault: vaultHolding(SIX_NAMES, SIX_NAMES) }).checks()
-
-    expect(SIX_NAMES.join(", ")).toHaveLength(200)
-    expect(checkOf(checks, "keys").fields).toEqual({ count: 6, names: SIX_NAMES.join(", ") })
-  })
-
-  it("leaves out of the names the one that would take them to 201 characters, and counts it", async () => {
-    const longer = [...SIX_NAMES.slice(0, 4), secretOf(3, "apiKey"), secretOf(4, "apiKey")]
-
-    const checks = await checksOn({ vault: vaultHolding(longer, longer) }).checks()
-
-    expect(longer.join(", ")).toHaveLength(201)
-    expect(checkOf(checks, "keys").fields).toEqual({ count: 6, names: longer.slice(0, 5).join(", ") })
   })
 
   // Opening a key can seal it again, which writes vault.json: an export reads nothing of the vault.

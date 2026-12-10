@@ -40,8 +40,7 @@ const FIELDS = {
   freeBytes: 120_000_000_000,
   neededBytes: 5_000_000_000,
   keys: 3,
-  count: 2,
-  names: "openai.apiKey, deepgram.apiKey"
+  count: 2
 }
 
 // A check of each kind, by the id the core gives it: a kind that checks several things names the one it checked after a dot.
@@ -291,7 +290,7 @@ describe("what Diagnostics says a check of the shell's found", () => {
     [1, "1 saved key no longer opens: save it again under Keys or Sources."],
     [2, "2 saved keys no longer open: save them again under Keys or Sources."]
   ])("says how many saved keys no longer open, %i, and where to save them again", (count, sentence) => {
-    expect(said(found("keys", "keys_not_opening", { count, names: "openai.apiKey, deepgram.apiKey" })).sentence).toBe(sentence)
+    expect(said(found("keys", "keys_not_opening", { count })).sentence).toBe(sentence)
   })
 
   it("says when vault.json cannot be read", () => {
@@ -300,9 +299,7 @@ describe("what Diagnostics says a check of the shell's found", () => {
 
   it("shows a check of the saved keys by its code when its fields lack the count its words name", () => {
     expect(said(found("keys", "keys_open")).sentence).toBe("keys_open")
-    expect(said(found("keys", "keys_not_opening", { count: "2", names: "openai.apiKey, deepgram.apiKey" })).sentence).toBe(
-      "keys_not_opening"
-    )
+    expect(said(found("keys", "keys_not_opening", { count: "2" })).sentence).toBe("keys_not_opening")
   })
 })
 
