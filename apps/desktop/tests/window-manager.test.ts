@@ -934,3 +934,17 @@ describe("placement", () => {
     expect(panel.bounds.y).toBe(panelY(toolbar))
   })
 })
+
+// At its tallest the toolbar holds the pill, the menu of a meeting's calendar events with four entries and a line under them.
+describe("the toolbar's height", () => {
+  it("is all of the 200 px it is fitted to, and no more for one taller", () => {
+    const tallest = setup()
+    tallest.windows.fit("main", 284, 200)
+    expect(tallest.toolbar.bounds.height).toBe(200)
+
+    fake.state.windows.length = 0
+    const taller = setup()
+    taller.windows.fit("main", 284, 201)
+    expect(taller.toolbar.bounds.height).toBe(200)
+  })
+})
