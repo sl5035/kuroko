@@ -36,7 +36,7 @@ const TEAM_CHANNEL = "C02"
 const REPOSITORY = "tallybrook/ledger-service"
 
 /** The states the labelled items are put in that no task of the small world is ever in, under ids shaped as the tracker's. */
-export const ADDED_STATES: TaskState[] = [
+export const ADDED_STATES: readonly TaskState[] = [
   { id: "00000000-0000-4000-8000-000000000205", name: "Blocked", category: "started" },
   { id: "00000000-0000-4000-8000-000000000206", name: "Canceled", category: "canceled" }
 ]
@@ -68,7 +68,7 @@ function changed(when: string, by: string, task: string, field: TaskChanged["fie
 }
 
 /** The tasks and pull requests the written units speak of, and what their records say of them, in the order it happened. */
-export const LABELLED_ITEMS: Happening[] = [
+export const LABELLED_ITEMS: readonly Happening[] = [
   {
     type: "task.created",
     at: at("2026-11-09", "10:00"),
@@ -234,7 +234,7 @@ const DECEMBER_PLAN: DocumentWritten = {
  * correct reading keeps and the lines that tempt a careless one. A document's lines are its author's line, then each heading and
  * each section's text. All of it is made up, and nothing is tuned on it.
  */
-export const WRITTEN_UNITS: WrittenUnit[] = [
+export const WRITTEN_UNITS: readonly WrittenUnit[] = [
   {
     id: "checklist-handed-over",
     holds: "checklist-to-sam",
@@ -773,7 +773,7 @@ function meeting(id: string, when: string, title: string, lines: TranscriptLine[
  * The meetings kept in the weeks after the small world, said between 10:00 and 13:00 UTC as the written units are. Speech-to-text
  * wrote Ines as "Agnes" once. All of it is made up, and nothing is tuned on it.
  */
-export const SPOKEN_MEETINGS: MeetingHeld[] = [
+export const SPOKEN_MEETINGS: readonly MeetingHeld[] = [
   meeting(
     "migration-standup-2026-11-10",
     at("2026-11-10", "10:40"),
@@ -917,7 +917,7 @@ export const SPOKEN_MEETINGS: MeetingHeld[] = [
  * Every stretch of the kept meetings, by its first line, labelled by hand. Nothing records which person the user is, and a line of
  * system audio has no speaker: an item someone takes on in speech has no owner a correct reading keeps.
  */
-export const SPOKEN_UNITS: UnitLabels[] = [
+export const SPOKEN_UNITS: readonly UnitLabels[] = [
   {
     id: "standup-checklist-owner",
     holds: "migration-standup-2026-11-10/0",
@@ -1074,7 +1074,7 @@ export const SPOKEN_UNITS: UnitLabels[] = [
  * Every unit of the small world that is read for claims, labelled by hand. A statement whose unit names no item it is about (the
  * hand-over, a merge or a new date said of "the write path" or "the launch") is labelled as what it states: it costs recall alone.
  */
-export const SAMPLE_UNITS: UnitLabels[] = [
+export const SAMPLE_UNITS: readonly UnitLabels[] = [
   {
     id: "kickoff",
     holds: "kickoff",

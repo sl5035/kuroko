@@ -1,8 +1,19 @@
 import { paragraphsOf } from "@kuroko/core/bench"
 import { PAYLOAD_SCHEMAS, STATUS_CATEGORIES, type SourceEvent } from "@kuroko/core/events"
-import { describe, expect, test } from "vitest"
+import { describe, expect, expectTypeOf, test } from "vitest"
 import { extractionWorld, type GoldStatement, labelledUnits, TEMPTATIONS, type Temptation } from "../../src/extraction/labelled"
-import { SAMPLE_UNITS, SPOKEN_MEETINGS, SPOKEN_UNITS, WRITTEN_UNITS } from "../../src/extraction/units"
+import {
+  ADDED_STATES,
+  LABELLED_ITEMS,
+  SAMPLE_UNITS,
+  SPOKEN_MEETINGS,
+  SPOKEN_UNITS,
+  type UnitLabels,
+  WRITTEN_UNITS,
+  type WrittenUnit
+} from "../../src/extraction/units"
+import type { Happening, MeetingHeld } from "../../src/world/timeline"
+import type { TaskState } from "../../src/world/world"
 import { emitWorkspace, type EmittedWorkspace, SOURCES, workspaceFiles } from "../../src/workspaces/emit"
 import { SMALL_WORLD } from "../../src/workspaces/small"
 import { holds } from "../support"
@@ -193,6 +204,15 @@ describe("the labelled units", () => {
     }
     expect(new Set(keys).size).toBe(UNITS.length)
     expect(new Set(UNITS.map(({ id }) => id)).size).toBe(UNITS.length)
+  })
+
+  test("and what the world gains for them are lists that whoever imports them cannot change", () => {
+    expectTypeOf(SAMPLE_UNITS).toEqualTypeOf<readonly UnitLabels[]>()
+    expectTypeOf(WRITTEN_UNITS).toEqualTypeOf<readonly WrittenUnit[]>()
+    expectTypeOf(SPOKEN_UNITS).toEqualTypeOf<readonly UnitLabels[]>()
+    expectTypeOf(ADDED_STATES).toEqualTypeOf<readonly TaskState[]>()
+    expectTypeOf(LABELLED_ITEMS).toEqualTypeOf<readonly Happening[]>()
+    expectTypeOf(SPOKEN_MEETINGS).toEqualTypeOf<readonly MeetingHeld[]>()
   })
 
   test("label every unit of the small workspace that is read, and at least 30 more of what people write", () => {
