@@ -275,7 +275,8 @@ describe("the Sources section", () => {
       containers: "conversations",
       secrets: { userToken: "User OAuth Token" },
       credential: "Create your own Slack app from Kuroko's manifest, install it, and paste its User OAuth Token, which starts xoxp-.",
-      since: true
+      since: true,
+      reachDays: 90
     })
     // A folder on this Mac holds no credential: its sentence says what is read, and the form's own says what is sent where.
     expect(sourceKind("localfs")).toEqual({
@@ -1450,6 +1451,7 @@ describe("the consent the form that adds a source asks for", () => {
 
 describe("how far back an account can be set to read", () => {
   const NOT_SET_UP = { source: "fixture", configured: false, since: null }
+  const REACH = new Date(NOW.getTime() - 90 * 86_400_000).toISOString()
 
   it("offers the last twelve months first, then everything, to an account that is not set up: twelve months are 365 days of 86,400,000 ms", () => {
     const now = new Date("2026-12-06T09:00:00.000Z")
@@ -1496,6 +1498,41 @@ describe("how far back an account can be set to read", () => {
     expect(sinceChoices({ source: "fixture", configured: true, since: null }, NOW)).toEqual([
       { id: "everything", label: "Everything", since: null }
     ])
+  })
+
+  // The core reads Slack no further back than 90 days, and reads an account again from the start only where the time it was set
+  // to read from lies later than that: at 90 days exactly nothing is read again.
+  it("names in Slack's choice of everything the 90 days it reads, and whether that reads the account again from the start", () => {
+    const inside = new Date(Date.parse(REACH) + 1).toISOString()
+
+    expect(NOW.getTime() - Date.parse(REACH)).toBe(90 * 86_400_000)
+    expect(sinceChoices({ source: "slack", configured: true, since: REACH }, NOW)).toEqual([
+      { id: "kept", label: "From September 7, as now", since: REACH },
+      { id: "everything", label: "The last 90 days, nothing read again", since: null }
+    ])
+    expect(sinceChoices({ source: "slack", configured: true, since: inside }, NOW)).toEqual([
+      { id: "kept", label: "From September 7, as now", since: inside },
+      { id: "everything", label: "The last 90 days, read again from the start", since: null }
+    ])
+    expect(sinceChoices({ source: "slack", configured: true, since: at(2025, 12, 6) }, NOW)).toEqual([
+      { id: "kept", label: "From December 6, 2025, as now", since: at(2025, 12, 6) },
+      { id: "everything", label: "The last 90 days, nothing read again", since: null }
+    ])
+  })
+
+  it("offers Slack what it offers any source before it is set up, and once it reads everything", () => {
+    expect(sinceChoices({ source: "slack", configured: false, since: null }, NOW)).toEqual([
+      { id: "year", label: "The last twelve months", since: new Date(NOW.getTime() - 365 * 86_400_000).toISOString() },
+      { id: "everything", label: "Everything", since: null }
+    ])
+    expect(sinceChoices({ source: "slack", configured: true, since: null }, NOW)).toEqual([
+      { id: "everything", label: "Everything", since: null }
+    ])
+  })
+
+  it("knows a reach for Slack alone, the 90 days the core reads it back", () => {
+    expect(sourceKind("slack")?.reachDays).toBe(90)
+    expect(SOURCE_NAMES.filter((name) => sourceKind(name)?.reachDays !== undefined)).toEqual(["slack"])
   })
 
   // The core refuses any time for a folder, which is read whole: its manifest, and with it the ids of moved files, would go.
@@ -2022,6 +2059,8 @@ describe("every one of the panel's texts", () => {
       "{stream}: {missing} of the {of} items Kuroko holds were not among those the source lists now, so nothing was changed.",
       "The last look for deleted items failed ({code}): what was deleted at the source may still show here",
       "From {date}, as now",
+      "The last {days} days, read again from the start",
+      "The last {days} days, nothing read again",
       "{count} chosen earlier are not offered by the credential now. Saving leaves them out.",
       "{count} chosen earlier are not offered for the folder as it is now. Saving leaves them out.",
       "This credential can read no {containers} yet. Give it access at the source, then check again.",

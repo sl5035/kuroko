@@ -529,6 +529,8 @@
  "The last meeting that listened to system audio since Kuroko started heard sound from it.",
  "The last run failed ({code})",
  "The last twelve months",
+ "The last {days} days, nothing read again",
+ "The last {days} days, read again from the start",
  "The line that was here was taken back with another line of this answer, which a second model's check found against.",
  "The live transcript shows here while listening. Press Listen on the toolbar to start.",
  "The meeting ended because Kuroko's core could not carry it on. It was not kept, so nothing of it is saved.",

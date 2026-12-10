@@ -85,6 +85,8 @@ export interface SourceKind<S extends SourceName = SourceName> {
   notice?: { text: string; agreement: string }
   /** Whether an account of it can be set to read only what is newer than a time: a folder is read whole. */
   since: boolean
+  /** How many days back a read of it reaches at most, whatever time it is set to read from; none where that time alone bounds it. */
+  reachDays?: number
 }
 
 // A line for each source the protocol has, which the compiler asks for: a window takes no list from the protocol's code.
@@ -123,7 +125,8 @@ const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
     containers: t("conversations"),
     secrets: { userToken: t("User OAuth Token") },
     credential: t("Create your own Slack app from Kuroko's manifest, install it, and paste its User OAuth Token, which starts xoxp-."),
-    since: true
+    since: true,
+    reachDays: 90
   },
   google: {
     name: t("Google"),
@@ -545,9 +548,19 @@ export function sinceChoices({ source, configured, since }: Pick<Source, "source
   if (since === null) return [{ id: "everything", label: t("Everything"), since: null }]
   return [
     { id: "kept", label: t("From {date}, as now", { date: dateInWords(new Date(since), now) }), since },
-    // Moving the time back has the core read every stream again from its start, which the choice says.
-    { id: "everything", label: t("Everything, read again from the start"), since: null }
+    { id: "everything", label: everythingInWords(source, since, now), since: null }
   ]
+}
+
+/** What the choice of everything says to an account set up with a time: how far back it reads, and whether from the start again. */
+function everythingInWords(source: string, since: string, now: Date): string {
+  const reachDays = sourceKind(source)?.reachDays
+  // Moving the time back has the core read every stream again from its start, which the choice says.
+  if (reachDays === undefined) return t("Everything, read again from the start")
+  // The core's own comparison: a source of a reach starts again only where the old time lies within it, so not at its very edge.
+  return Date.parse(since) > now.getTime() - reachDays * DAY_MS
+    ? t("The last {days} days, read again from the start", { days: reachDays })
+    : t("The last {days} days, nothing read again", { days: reachDays })
 }
 
 /** The ids `sources.configure` is sent: the ticked ones among those the last check offered, in the check's order. */
