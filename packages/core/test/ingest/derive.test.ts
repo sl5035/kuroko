@@ -2,9 +2,10 @@ import { createHash } from "node:crypto"
 import { describe, expect, test } from "vitest"
 import { eventIdOf } from "../../src/ingest/append"
 import { CHUNKER_VERSION } from "../../src/ingest/chunker"
-import { DERIVE_JOB, derivationHandlers, deriveUnit } from "../../src/ingest/derive"
+import { DERIVE_JOB, derivationHandlers, deriveUnit, type DeriveSeams } from "../../src/ingest/derive"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { drain, enqueue } from "../../src/ingest/jobs"
+import type { UnitKind } from "../../src/ingest/units"
 import { KurokoError } from "../../src/platform/errors"
 import {
   ACCOUNT,
@@ -77,6 +78,21 @@ function texts(bench: Bench, unitKey: string): string[] {
 }
 
 type OfChunk = [ordinal: number, objectId: string]
+
+/** What a cut told of: the unit's key and its kind. */
+type Told = [unitKey: string, kind: UnitKind | undefined]
+
+/** A cut's seams that keep, in `told`, what each cut tells of. */
+function telling(bench: Bench, told: Told[]): DeriveSeams {
+  return { ...bench, onCut: ({ unitKey }, kind) => void told.push([unitKey, kind]) }
+}
+
+/** Cuts every unit that is queued, as `deriveQueued` does, and returns what the cuts told of in the order of the units' keys. */
+async function cutTelling(bench: Bench): Promise<Told[]> {
+  const told: Told[] = []
+  await drain(bench, derivationHandlers(telling(bench, told)), { ignoreDelays: true })
+  return told.toSorted(([first], [second]) => (first < second ? -1 : 1))
+}
 
 /** The objects the spans of a unit's chunks name, each beside the place of its chunk in the unit. */
 function cutFrom(bench: Bench, unitKey: string): OfChunk[] {
@@ -872,6 +888,78 @@ describe("deriving the other kinds", () => {
       { written: 0, deleted: 0, unchanged: 0 }
     ])
     expect(storedChunks(bench.db).map((chunk) => chunk.unitKey)).toEqual(["object:issue-1"])
+  })
+})
+
+describe("what a cut tells of", () => {
+  test("tells of a unit once for a cut that wrote chunks of it, with its kind, and never for a cut that changed nothing of it", async () => {
+    const bench = openBench()
+    append(bench, [document("doc-1", { text: THREE_SECTIONS }), issue("issue-1")])
+
+    const first = await cutTelling(bench)
+    const again: Told[] = []
+    for (const unit of [DOCUMENT_UNIT, ISSUE_UNIT]) deriveUnit(telling(bench, again), unit)
+    // The same words under a later version: the chunk only says anew which version it was cut from.
+    append(bench, [issue("issue-1", {}, { sourceVersion: "v2" })])
+    const sameWords = await cutTelling(bench)
+
+    expect(first).toEqual([
+      ["doc:doc-1", "document"],
+      ["object:issue-1", "issue"]
+    ])
+    expect([again, sameWords]).toEqual([[], []])
+  })
+
+  test("tells of a unit whose cut only deleted chunks of it, with its kind", async () => {
+    const bench = openBench()
+    append(bench, [document("doc-1", { text: THREE_SECTIONS })])
+    await deriveQueued(bench)
+    // Its first section as it was, at the same time: that chunk stays as it is, and the two after it go.
+    append(bench, [document("doc-1", { text: "# Goals\n\nWe launch in two steps.\n\n" }, { sourceVersion: "v2" })])
+    const told: Told[] = []
+
+    const cut = deriveUnit(telling(bench, told), DOCUMENT_UNIT)
+
+    expect(cut).toEqual({ written: 0, deleted: 2, unchanged: 1 })
+    expect(told).toEqual([["doc:doc-1", "document"]])
+  })
+
+  test("tells of a unit it finds with no live member with no kind, whatever it deleted: a deletion, an absence and a message gone to its thread", async () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1"), message("m1"), comment("c1", { parentId: "doc-9" })])
+    await deriveQueued(bench)
+    append(bench, [
+      removal("tombstone", issue("issue-1"), at(30)),
+      removal("absent", comment("c1"), at(30)),
+      message("m2", { parentId: "m1", createdAt: at(20), text: "On Monday." })
+    ])
+    const beforeTheCut = storedChunks(bench.db).map((chunk) => chunk.unitKey)
+
+    const told = await cutTelling(bench)
+
+    // The deletion and the absence took their objects' chunks in their own transactions: their cuts delete nothing.
+    expect(beforeTheCut).toEqual([WINDOW_KEY])
+    expect(told).toEqual([
+      ["object:c1", undefined],
+      ["object:issue-1", undefined],
+      ["thread:m1", "thread"],
+      [WINDOW_KEY, undefined]
+    ])
+  })
+
+  test("tells inside the cut's transaction: what fails there leaves the unit's chunks as they were", () => {
+    const bench = openBench()
+    append(bench, [issue("issue-1")])
+    const refusing: DeriveSeams = {
+      ...bench,
+      onCut: () => {
+        throw new KurokoError("refused by the test")
+      }
+    }
+
+    expect(() => deriveUnit(refusing, ISSUE_UNIT)).toThrow("refused by the test")
+
+    expect(storedChunks(bench.db)).toEqual([])
   })
 })
 

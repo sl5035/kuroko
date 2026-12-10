@@ -2,31 +2,43 @@ import { EXTRACTION_DROP_REASONS } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
 import { eventIdOf } from "../../src/ingest/append"
+import { derivationHandlers } from "../../src/ingest/derive"
 import {
   enqueueExtraction,
+  enqueueExtractionOwed,
+  EXTRACT_GONE_JOB,
   EXTRACT_JOB,
+  extractionAfterCut,
   extractionHandlers,
   EXTRACTOR_VERSION,
   extractUnit,
+  OWED_PAGE,
+  servingExtractionModel,
   type ExtractOutcome,
   type ExtractSeams
 } from "../../src/ingest/extract"
 import { MAX_UNIT_CHARS } from "../../src/ingest/extractContext"
 import { EXTRACT_PROMPT, type ExtractedStatement } from "../../src/ingest/extractPrompt"
 import { deriveFacts } from "../../src/ingest/facts"
-import { drain } from "../../src/ingest/jobs"
+import { drain, type RunSummary } from "../../src/ingest/jobs"
+import type { UnitKind } from "../../src/ingest/units"
 import { entityIdOf, extractionDerivationIdOf, identityIdOf } from "../../src/ledger/ids"
 import { removeTimelineStep } from "../../src/ledger/removal"
+import { CATALOG as SHIPPED_CATALOG } from "../../src/models/catalog"
 import { servingModel } from "../../src/models/config"
 import { ProviderError, type ProviderName } from "../../src/models/types"
 import { seededRandom } from "../../src/platform/random"
-import { setAccountStatus } from "../../src/store/accounts"
-import type { UnitRef } from "../../src/store/chunks"
+import { memorySecrets } from "../../src/platform/secrets"
+import { insertManagedAccount, setAccountStatus } from "../../src/store/accounts"
+import { writeChunk, type ChunkRow, type UnitRef } from "../../src/store/chunks"
 import { insertClaim, type FactKey } from "../../src/store/claims"
-import { openDatabase } from "../../src/store/database"
+import { openDatabase, type Db } from "../../src/store/database"
 import { readHead, type ObjectRef } from "../../src/store/events"
+import { insertExtractionRun } from "../../src/store/extractionRuns"
+import { MEETINGS_ACCOUNT } from "../../src/store/meetings"
 import type { BudgetClass } from "../../src/store/modelCalls"
 import { readIdentity, readPrincipal } from "../../src/store/people"
+import { readSettings, writeSetting } from "../../src/store/settings"
 import { FakeClock, MemoryLogger, type ReplyStep } from "../../src/testing/index"
 import { said } from "../ledger/support"
 import { calls, CATALOG, openModelBench, type ModelBench } from "../models/support"
@@ -40,11 +52,14 @@ import {
   connect,
   document,
   issue,
+  line,
   message,
+  openBench,
   OTHER_ACCOUNT,
   person,
   removal,
   START,
+  TurnCountingClock,
   type Bench
 } from "./support"
 
@@ -141,11 +156,19 @@ interface ReadingBench extends Bench {
   told: string[][]
 }
 
-/** Opens a bench whose clock is in New York, with the bench's account and a key for OpenAI unless the test names other keys. */
-function openReadingBench(keys?: ProviderName[]): ReadingBench {
+/** Stores an account as one the core connected itself, and so runs. */
+function runAccount(db: Db, id: string): void {
+  insertManagedAccount(db, { id, source: "fixture", label: "A made-up workspace", config: {}, status: "connected", createdAt: at(0) })
+}
+
+/**
+ * Opens a bench whose clock is in New York, with the bench's account and a key for OpenAI unless the test names other keys. The
+ * account is a loaded one unless the test stores it as one the core runs.
+ */
+function openReadingBench(keys?: ProviderName[], store: (db: Db, id: string) => void = connect): ReadingBench {
   const clock = new FakeClock(START, ZONE)
   const models = openModelBench({ clock, keys })
-  connect(models.db, ACCOUNT)
+  store(models.db, ACCOUNT)
   const bench: Bench = { db: models.db, clock, random: seededRandom(1), logger: models.logger }
   const told: string[][] = []
   const seams: ExtractSeams = {
@@ -157,13 +180,19 @@ function openReadingBench(keys?: ProviderName[]): ReadingBench {
   return { ...bench, models, seams, told }
 }
 
-/** A bench whose log holds ENG-101 with its facts read and its people, and the thread Maya opened on it with one reply. */
-function withThread(keys?: ProviderName[]): ReadingBench {
-  const bench = openReadingBench(keys)
+/** A bench whose log holds ENG-101 with its facts read and its people. */
+function withItem(keys?: ProviderName[], store: (db: Db, id: string) => void = connect): ReadingBench {
+  const bench = openReadingBench(keys, store)
   connect(bench.db, OTHER_ACCOUNT)
   append(bench, [MAYA_IN_CHAT, THEO_IN_TRACKER, ticket()])
   append(bench, [MAYA_TRACKED], { accountId: OTHER_ACCOUNT })
   deriveFacts(bench, ITEM)
+  return bench
+}
+
+/** A bench whose log holds ENG-101 with its facts read and its people, and the thread Maya opened on it with one reply. */
+function withThread(keys?: ProviderName[]): ReadingBench {
+  const bench = withItem(keys)
   append(bench, [SLIPPING, AGREEING])
   return bench
 }
@@ -245,6 +274,38 @@ function retracted({ db }: Bench, { subjectId, predicate }: FactKey): string[] {
       predicate
     )
     .map(({ value }) => value)
+}
+
+/** The jobs queued to read a unit, or to take what a gone unit's readings gave, in the order of their kinds and keys. */
+function extractionJobs({ db }: Bench): { kind: string; key: string; runAt: string; payload: unknown }[] {
+  return db
+    .all<{ kind: string; key: string; runAt: string; payloadJson: string }>(
+      "SELECT kind, key, run_at AS runAt, payload_json AS payloadJson FROM job WHERE kind IN (?, ?) ORDER BY kind, key",
+      EXTRACT_GONE_JOB,
+      EXTRACT_JOB
+    )
+    .map(({ payloadJson, ...job }) => ({ ...job, payload: JSON.parse(payloadJson) as unknown }))
+}
+
+/** A job queued due at the start, as the core would queue it about a unit. */
+function queuedJob(kind: string, unit: UnitRef): { kind: string; key: string; runAt: string; payload: UnitRef } {
+  return { kind, key: JSON.stringify([unit.accountId, unit.source, unit.unitKey]), runAt: at(0), payload: unit }
+}
+
+/**
+ * Cuts every unit that is queued, each cut queueing what it calls for of extraction as a core does, on the bench's seams unless the
+ * test hands others.
+ */
+function cutQueued(bench: ReadingBench, seams: ExtractSeams = bench.seams): Promise<RunSummary> {
+  const onCut = (unit: UnitRef, kind: UnitKind | undefined): void => extractionAfterCut(seams, unit, kind)
+  // No embedding model: the bench's runner is no part of what is cut.
+  return drain(bench, derivationHandlers({ db: bench.db, clock: bench.clock, onCut }), { ignoreDelays: true })
+}
+
+/** Runs the queued extraction jobs of one kind, and leaves the other kind's waiting. */
+function runJobsOf(bench: ReadingBench, kind: string): Promise<RunSummary> {
+  const handlers = Object.entries(extractionHandlers(bench.seams)).filter(([handled]) => handled === kind)
+  return drain(bench, Object.fromEntries(handlers))
 }
 
 /** The objects in the order `sentTo` gives them. */
@@ -840,5 +901,253 @@ describe("extraction jobs", () => {
     expect(ran).toEqual({ done: 1, failed: 0 })
     expect(calls(bench.db)).toMatchObject([{ role: "extract", purposeRef: readingOf(SLIPPING, AGREEING), budget: "unprompted" }])
     expect(readings(bench)).toMatchObject([{ unitKey: "thread:m1" }])
+  })
+})
+
+describe("extractionAfterCut", () => {
+  test.each<[string, ProviderName[], UnitRef[]]>([
+    [
+      "queues the reading of each written unit",
+      ["openai"],
+      [
+        { accountId: ACCOUNT, source: "gdrive", unitKey: "doc:doc-1" },
+        COMMENT,
+        THREAD,
+        { accountId: ACCOUNT, source: "slack", unitKey: `window:C-launch:${at(30)}` }
+      ]
+    ],
+    ["queues none while no model serves the role", [], []]
+  ])(
+    "after the cuts of an account the core runs, %s, and none of a loaded workspace, a meeting or an item",
+    async (_what, keys, queued) => {
+      const bench = withItem(keys, runAccount)
+      append(bench, [
+        SLIPPING,
+        AGREEING,
+        message("m4", { createdAt: at(30), text: "Lunch is here." }),
+        comment("c1", { parentId: "issue-101" }),
+        document("doc-1"),
+        line(0)
+      ])
+      append(bench, [message("m9", { text: "ENG-101 slips to Friday." })], { accountId: OTHER_ACCOUNT })
+
+      expect(await cutQueued(bench)).toMatchObject({ failed: 0 })
+
+      expect(extractionJobs(bench)).toEqual(queued.map((unit) => queuedJob(EXTRACT_JOB, unit)))
+      expect(bench.models.openai.extractRequests).toHaveLength(0)
+    }
+  )
+
+  test("queues a gone unit that holds a reading under a kind of its own, of a loaded workspace and while no model serves, and none that holds none", async () => {
+    const bench = withThread()
+    await readThread(bench, SLIPS)
+    append(bench, [removal("absent", SLIPPING, at(20)), removal("absent", AGREEING, at(20))])
+    const noModel: ExtractSeams = { ...bench.seams, extractionModel: () => null }
+
+    await cutQueued(bench, noModel)
+    extractionAfterCut(noModel, { accountId: ACCOUNT, source: "slack", unitKey: "thread:m8" }, undefined)
+
+    expect(extractionJobs(bench)).toEqual([queuedJob(EXTRACT_GONE_JOB, THREAD)])
+  })
+
+  test("takes what a comment hidden at its source gave once its cut and its job have run: believed no more, retracted and kept", async () => {
+    const bench = withItem()
+    const said = comment("c1", { parentId: "issue-101", text: "ENG-101 slips to Friday, the review needs another pass." })
+    append(bench, [said])
+    bench.models.openai.extractReply(replying(SLIPS))
+    await read(bench, COMMENT)
+    append(bench, [removal("absent", said, at(20))])
+    // An absence erases nothing: what the comment said stays believed until its unit's job runs.
+    const hidden = [readings(bench).length, believedOf(bench.db, DUE)]
+
+    await cutQueued(bench)
+    const queued = extractionJobs(bench)
+    const ran = await drain(bench, extractionHandlers(bench.seams))
+
+    expect(hidden).toEqual([1, FRIDAY_PROPOSED])
+    expect(queued).toEqual([queuedJob(EXTRACT_GONE_JOB, COMMENT)])
+    expect(ran).toEqual({ done: 1, failed: 0 })
+    expect([readings(bench), modelClaims(bench)]).toEqual([[], []])
+    expect(believedOf(bench.db, DUE)).toBe(DUE_AS_TRACKED)
+    expect(retracted(bench, DUE)).toEqual(["2026-10-16"])
+    expect(bench.models.openai.extractRequests).toHaveLength(1)
+  })
+
+  test("takes the note of a unit left unread for its length once its last member is deleted", async () => {
+    const bench = withItem()
+    const long = comment("c1", { parentId: "issue-101", text: "c".repeat(MAX_UNIT_CHARS + 1) })
+    append(bench, [long])
+    const left = await read(bench, COMMENT)
+    append(bench, [removal("tombstone", long, at(20))])
+    // The note was sent no object, so the deletion's own transaction does not reach it.
+    const deleted = readings(bench).length
+
+    await cutQueued(bench)
+    const ran = await drain(bench, extractionHandlers(bench.seams))
+
+    expect(left).toEqual({ outcome: "skipped", why: "too_long" })
+    expect([deleted, ran]).toEqual([1, { done: 1, failed: 0 }])
+    expect(readings(bench)).toEqual([])
+    expect(bench.models.openai.extractRequests).toHaveLength(0)
+  })
+
+  test.each([
+    ["the thread's reading first", [EXTRACT_JOB, EXTRACT_GONE_JOB]],
+    ["the window's job first", [EXTRACT_GONE_JOB, EXTRACT_JOB]]
+  ])("holds what a message read alone in its window says once after its first reply moves it to a thread, %s", async (_order, kinds) => {
+    const bench = withItem(undefined, runAccount)
+    append(bench, [SLIPPING])
+    await cutQueued(bench)
+    bench.models.openai.extractReply(replying(SLIPS))
+    await drain(bench, extractionHandlers(bench.seams))
+    const alone = [readings(bench), modelClaims(bench)]
+    append(bench, [AGREEING])
+    await cutQueued(bench)
+    const queued = extractionJobs(bench)
+    bench.models.openai.extractReply(replying(SLIPS))
+
+    const ran: RunSummary[] = []
+    for (const kind of kinds) ran.push(await runJobsOf(bench, kind))
+
+    const inThread = readingOf(SLIPPING, AGREEING)
+    expect(alone).toMatchObject([[{ unitKey: WINDOW.unitKey, kept: 1 }], [{ objectId: "m1", derivationId: readingOf(SLIPPING) }]])
+    expect(queued).toEqual([queuedJob(EXTRACT_JOB, THREAD), queuedJob(EXTRACT_GONE_JOB, WINDOW)])
+    expect(ran).toEqual([
+      { done: 1, failed: 0 },
+      { done: 1, failed: 0 }
+    ])
+    expect(readings(bench)).toMatchObject([{ derivationId: inThread, unitKey: THREAD.unitKey, kept: 1 }])
+    expect(modelClaims(bench)).toEqual([
+      {
+        objectId: "m1",
+        subjectId: ITEM_ID,
+        predicate: "due_date",
+        valueKey: "2026-10-16",
+        valueText: "2026-10-16",
+        tier: 2,
+        derivationId: inThread
+      }
+    ])
+    expect(believedOf(bench.db, DUE)).toBe(FRIDAY_PROPOSED)
+  })
+
+  test("puts nothing to a model in a gone unit's job, though one serves: a unit back in sight in another state keeps its reading for its own", async () => {
+    const bench = withThread()
+    await readThread(bench, SLIPS)
+    // As the cut of a thread hidden for a moment would ask; by the time the job runs, the thread is back with a reply more.
+    extractionAfterCut(bench.seams, THREAD, undefined)
+    append(bench, [CORRECTING])
+
+    const ran = await runJobsOf(bench, EXTRACT_GONE_JOB)
+
+    expect(ran).toEqual({ done: 1, failed: 0 })
+    expect([bench.models.openai.extractRequests.length, calls(bench.db).length]).toEqual([1, 1])
+    expect(readings(bench)).toMatchObject([{ derivationId: readingOf(SLIPPING, AGREEING), kept: 1 }])
+    expect(believedOf(bench.db, DUE)).toBe(FRIDAY_PROPOSED)
+  })
+})
+
+describe("enqueueExtractionOwed", () => {
+  const RUN = "acct-run"
+
+  /** The first chunk of a unit, a thread of the account the core runs unless the test says otherwise. */
+  function firstChunk(unitKey: string, rest: Partial<ChunkRow> = {}): ChunkRow {
+    return {
+      accountId: RUN,
+      source: "slack",
+      unitKey,
+      id: JSON.stringify([rest.accountId ?? RUN, rest.source ?? "slack", unitKey]),
+      ordinal: 0,
+      unitKind: "thread",
+      title: "#launch",
+      text: "made-up words",
+      spans: [],
+      textHash: "text-hash",
+      metaHash: "meta-hash",
+      url: null,
+      ts: at(0),
+      visibility: "public",
+      derivationId: "made-up-cut",
+      titleObjectId: null,
+      ...rest
+    }
+  }
+
+  test.each([
+    [1_000, 1],
+    [1_001, 2]
+  ])("queues %i units owed a reading a page at a time, with a turn of the event loop after each: %i", async (owed, turns) => {
+    const clock = new TurnCountingClock(START)
+    const bench = openBench(clock)
+    runAccount(bench.db, RUN)
+    connect(bench.db, MEETINGS_ACCOUNT)
+    // A unit of each other kind read for claims, a kept meeting's stretch the last of them, and threads to make up the number.
+    const others: [UnitRef, UnitKind][] = [
+      [{ accountId: RUN, source: "linear", unitKey: "object:c1" }, "comment"],
+      [{ accountId: RUN, source: "notion", unitKey: "doc:page-1" }, "document"],
+      [{ accountId: RUN, source: "slack", unitKey: `window:C-launch:${at(0)}` }, "window"],
+      [{ accountId: MEETINGS_ACCOUNT, source: "meeting", unitKey: "meeting:meeting-1:0" }, "meeting"]
+    ]
+    const threads = Array.from({ length: owed - others.length }, (_, n) => `thread:m${String(n).padStart(4, "0")}`)
+    // Owed none: a loaded workspace's thread, a direct message, a thread read already, and an item's own text.
+    const read: UnitRef = { accountId: RUN, source: "slack", unitKey: "thread:read" }
+    bench.db.transaction(() => {
+      for (const unitKey of threads) writeChunk(bench.db, firstChunk(unitKey))
+      for (const [{ accountId, source, unitKey }, unitKind] of others)
+        writeChunk(bench.db, firstChunk(unitKey, { accountId, source, unitKind }))
+      writeChunk(bench.db, firstChunk("thread:m1", { accountId: ACCOUNT }))
+      writeChunk(bench.db, firstChunk("thread:dm", { visibility: "dm" }))
+      writeChunk(bench.db, firstChunk(read.unitKey))
+      writeChunk(bench.db, firstChunk("object:issue-101", { source: "linear", unitKind: "issue" }))
+      const note = { derivationId: "made-up-reading", ...read, model: MODEL, promptVersion: EXTRACT_PROMPT.version, proposed: 0, kept: 0 }
+      insertExtractionRun(bench.db, { ...note, at: at(0) }, [])
+    })
+
+    const pass = enqueueExtractionOwed(bench)
+    const firstPage = extractionJobs(bench).length
+    const queued = await pass
+
+    const owedUnits = [...threads.map((unitKey) => ({ accountId: RUN, source: "slack", unitKey })), ...others.map(([unit]) => unit)]
+    expect(OWED_PAGE).toBe(1_000)
+    expect([firstPage, queued, clock.turns]).toEqual([1_000, owed, turns])
+    expect(extractionJobs(bench)).toEqual(
+      owedUnits.map((unit) => queuedJob(EXTRACT_JOB, unit)).toSorted((a, b) => (a.key < b.key ? -1 : 1))
+    )
+  })
+})
+
+describe("servingExtractionModel", () => {
+  const OPENAI_KEY = { "openai.apiKey": "made-up-openai-key" }
+  const BOTH_KEYS = { ...OPENAI_KEY, "anthropic.apiKey": "made-up-anthropic-key" }
+
+  test("names none while no key is set, and the catalog's model for the role with a key for OpenAI", () => {
+    const { db } = openBench()
+
+    expect(servingExtractionModel(db, memorySecrets(), SHIPPED_CATALOG)).toBeNull()
+    expect(servingExtractionModel(db, memorySecrets(OPENAI_KEY), SHIPPED_CATALOG)).toBe("gpt-6-luna")
+  })
+
+  test("names the model the settings choose for the role where its key is set, and none where it is not", () => {
+    const { db } = openBench()
+    const extract = { provider: "anthropic", model: "claude-sonnet-5-5", effort: "low" }
+    writeSetting(db, "models.roles", { "answer.fast": null, "answer.deep": null, classify: null, extract })
+
+    expect(servingExtractionModel(db, memorySecrets(BOTH_KEYS), SHIPPED_CATALOG)).toBe("claude-sonnet-5-5")
+    expect(servingExtractionModel(db, memorySecrets(OPENAI_KEY), SHIPPED_CATALOG)).toBeNull()
+  })
+
+  test("reads a stored choice that no longer fits as the settings give it, with no logger to say so at every cut", () => {
+    const { db } = openBench()
+    writeSetting(db, "models.roles", -1)
+    const logger = new MemoryLogger()
+    const keys = memorySecrets(OPENAI_KEY)
+
+    const asTheSettingsGiveIt = servingModel("extract", readSettings(db, logger), keys, SHIPPED_CATALOG)?.model
+
+    expect(servingExtractionModel(db, keys, SHIPPED_CATALOG)).toBe("gpt-6-luna")
+    expect(asTheSettingsGiveIt).toBe("gpt-6-luna")
+    expect(logger.records).toEqual([{ level: "warn", scope: "store", event: "setting_invalid", fields: { key: "models.roles" } }])
+    // The store, the keys and the catalog: nothing it could log with.
+    expect(servingExtractionModel).toHaveLength(3)
   })
 })

@@ -1,22 +1,25 @@
-import { RpcError, type ExtractionDropReason } from "@kuroko/protocol"
+import { RpcError, SETTINGS, type ExtractionDropReason } from "@kuroko/protocol"
 import { z } from "zod"
 import { resolveDatePhrase } from "../ledger/dates"
 import { replaceReadingClaims } from "../ledger/facts"
 import { extractionDerivationIdOf } from "../ledger/ids"
 import { TIERS } from "../ledger/predicates"
+import { servingModel, type ModelCatalog } from "../models/config"
 import { ProviderError, type ModelRunner } from "../models/types"
 import type { Clock } from "../platform/clock"
 import type { Logger } from "../platform/logger"
 import type { Random } from "../platform/random"
-import { isBeingRemoved } from "../store/accounts"
+import type { Secrets } from "../platform/secrets"
+import { isBeingRemoved, readAccountState } from "../store/accounts"
 import { resolveName } from "../store/aliases"
 import type { UnitRef } from "../store/chunks"
 import { keyClaims, type FactKey, type NewClaim } from "../store/claims"
 import type { Db } from "../store/database"
 import { deletionReceivedSince, isErased } from "../store/events"
-import { deleteExtractionRuns, hasExtractionRun, insertExtractionRun, unitRuns } from "../store/extractionRuns"
+import { deleteExtractionRuns, hasExtractionRun, insertExtractionRun, unitRuns, unitsOwedExtraction } from "../store/extractionRuns"
 import type { BudgetClass } from "../store/modelCalls"
 import { identitiesInUse, readIdentity, readPrincipal } from "../store/people"
+import { readProductSetting } from "../store/settings"
 import { unitMembers } from "./derive"
 import { isoTime } from "./encoding"
 import {
@@ -27,14 +30,16 @@ import {
   type RecordedState,
   type StatementLookups
 } from "./extractChecks"
-import { extractContext, type ExtractContext, type Unread } from "./extractContext"
+import { EXTRACTED_UNIT_KINDS, extractContext, type ExtractContext, type Unread } from "./extractContext"
 import { EXTRACT_PROMPT, extractRequest, readExtractReply, type ExtractReply } from "./extractPrompt"
 import { bringFactsUpToDate } from "./facts"
-import { enqueue, type JobHandlers } from "./jobs"
-import { buildUnit } from "./units"
+import { enqueue, type JobHandlers, type JobRequest } from "./jobs"
+import { buildUnit, type UnitKind } from "./units"
 
 /** The kind of the jobs that read a unit's text for claims. */
 export const EXTRACT_JOB = "extract"
+/** The kind of the jobs that take what a unit's readings gave once its cut finds it gone from sight: they put nothing to a model. */
+export const EXTRACT_GONE_JOB = "extract-gone"
 /** Names the code that makes claims of statements; with the prompt's version and the model, it names a reading of a unit. */
 export const EXTRACTOR_VERSION = "extract-rules-1"
 /** How long a stretch of a kept meeting waits after its last line before it is read, and the longest it waits after its first. */
@@ -101,22 +106,79 @@ interface Stored {
 
 const UNIT_SCHEMA = z.strictObject({ accountId: z.string(), source: z.string(), unitKey: z.string() })
 
+// What people write is read once it is cut. A kept meeting's stretch is queued by the meeting log, a quiet minute after its last
+// line, and an item's own record is read by code.
+const WRITTEN_UNIT_KINDS: readonly UnitKind[] = ["thread", "window", "comment", "document"]
+
 /** Queues the reading of a unit: due at once, or after a quiet period, as `enqueue` puts a request off. */
 export function enqueueExtraction(
   seams: { db: Db; clock: Clock; random: Random },
-  { accountId, source, unitKey }: UnitRef,
+  unit: UnitRef,
   wait?: { delayMs: number; maxWaitMs: number }
 ): void {
-  enqueue(seams, { kind: EXTRACT_JOB, key: JSON.stringify([accountId, source, unitKey]), payload: { accountId, source, unitKey }, ...wait })
+  enqueue(seams, { ...unitJob(EXTRACT_JOB, unit), ...wait })
 }
 
-/** What a job runner needs to read the units that were queued: each as unprompted work. */
+/**
+ * After a cut that changed a unit's chunks or found it gone: queues its reading when it is written text of an account the core runs and a
+ * model serves the role, or when it is gone and holds a stored reading, whose claims then go without a model.
+ */
+export function extractionAfterCut(
+  seams: { db: Db; clock: Clock; random: Random; extractionModel(): string | null },
+  unit: UnitRef,
+  kind: UnitKind | undefined
+): void {
+  const { db, extractionModel } = seams
+  if (kind === undefined) {
+    // Under a kind of its own, which the cap never holds: what a source hid stops being believed whatever was spent.
+    if (unitRuns(db, unit).length > 0) enqueue(seams, unitJob(EXTRACT_GONE_JOB, unit))
+    return
+  }
+  if (!WRITTEN_UNIT_KINDS.includes(kind) || readAccountState(db, unit.accountId)?.managed !== true) return
+  if (extractionModel() !== null) enqueueExtraction(seams, unit)
+}
+
+/** What a job runner needs to read the units that were queued, each as unprompted work, and to take what gone units' readings gave. */
 export function extractionHandlers(seams: ExtractSeams): JobHandlers {
+  // With no model, a reading runs only what needs none: a unit still gone loses what it gave, and one back in sight waits for its own.
+  const withNoModel: ExtractSeams = { ...seams, extractionModel: () => null }
   return {
     [EXTRACT_JOB]: async (payload, signal) => {
       await extractUnit(seams, UNIT_SCHEMA.parse(payload), { budget: "unprompted", signal })
+    },
+    [EXTRACT_GONE_JOB]: async (payload, signal) => {
+      await extractUnit(withNoModel, UNIT_SCHEMA.parse(payload), { budget: "unprompted", signal })
     }
   }
+}
+
+/** Queues every unit a start owes extraction, a page at a time with a turn of the event loop after each, and returns how many. */
+export async function enqueueExtractionOwed(seams: { db: Db; clock: Clock; random: Random }): Promise<number> {
+  const { db, clock } = seams
+  let queued = 0
+  let after: UnitRef | null = null
+  for (;;) {
+    const page = db.transaction(() => {
+      const owed = unitsOwedExtraction(db, { kinds: EXTRACTED_UNIT_KINDS, after, limit: OWED_PAGE })
+      for (const unit of owed) enqueueExtraction(seams, unit)
+      return owed
+    })
+    const last = page.at(-1)
+    if (last === undefined) return queued
+    queued += page.length
+    after = last
+    // One page, then the event loop gets its turn: live work never waits for more than a page of this.
+    await clock.turn()
+  }
+}
+
+/**
+ * The model that serves the `extract` role now, or null while none does. Its setting alone is read, and one that no longer fits goes
+ * unlogged: every cut asks this, and each call of the model logs it already.
+ */
+export function servingExtractionModel(db: Db, secrets: Secrets, catalog: ModelCatalog): string | null {
+  const roles = readProductSetting(db, "models.roles", SETTINGS["models.roles"]).value
+  return servingModel("extract", { "models.roles": roles }, secrets, catalog)?.model ?? null
 }
 
 /**
@@ -292,6 +354,11 @@ function derivationOf(model: string, eventIds: readonly string[]): string {
 /** The kind of a unit that is there, for the log. */
 function kindOf(db: Db, unit: UnitRef): string | null {
   return buildUnit({ key: unit.unitKey, source: unit.source, members: unitMembers(db, unit) })?.kind ?? null
+}
+
+/** A job about one unit, named by its account, source and key. */
+function unitJob(kind: string, { accountId, source, unitKey }: UnitRef): JobRequest {
+  return { kind, key: JSON.stringify([accountId, source, unitKey]), payload: { accountId, source, unitKey } }
 }
 
 function subjectsOf(keys: readonly FactKey[]): string[] {

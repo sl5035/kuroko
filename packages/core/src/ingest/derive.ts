@@ -21,7 +21,17 @@ import { CHUNKER_VERSION, chunkUnit } from "./chunker"
 import { embeddingText, vectorIndexInUse } from "./embed"
 import { isoTime, sha256 } from "./encoding"
 import { enqueue, type JobHandlers } from "./jobs"
-import { buildUnit, hasUnit, isMessageUnitKey, parseUnitKey, unitKeyOf, type Member, type Unit, type UnitSelector } from "./units"
+import {
+  buildUnit,
+  hasUnit,
+  isMessageUnitKey,
+  parseUnitKey,
+  unitKeyOf,
+  type Member,
+  type Unit,
+  type UnitKind,
+  type UnitSelector
+} from "./units"
 
 /** The kind of the jobs that derive a unit. */
 export const DERIVE_JOB = "derive"
@@ -36,6 +46,11 @@ export interface DeriveSeams {
   db: Db
   clock: Clock
   models?: Pick<ModelRunner, "embedding">
+  /**
+   * Told, inside the cut's transaction, of each unit a cut wrote or deleted a chunk of, with its kind, and of each unit it finds with no
+   * live member, with undefined, whatever it deleted: an absence takes such a unit's chunks before its cut.
+   */
+  onCut?(unit: UnitRef, kind: UnitKind | undefined): void
 }
 
 export interface DeriveResult {
@@ -85,20 +100,25 @@ export function derivationHandlers(seams: DeriveSeams): JobHandlers {
  * Makes a unit's chunks say what its live members say now, and name the versions they say it in. Unless told to rewrite, it
  * writes a chunk only when its text or metadata changed, so running it again changes nothing. A unit with no live member loses its chunks.
  */
-export function deriveUnit({ db, clock, models }: DeriveSeams, ref: UnitRef, { rewrite = false }: DeriveOptions = {}): DeriveResult {
+export function deriveUnit({ db, clock, models, onCut }: DeriveSeams, ref: UnitRef, { rewrite = false }: DeriveOptions = {}): DeriveResult {
   return db.transaction(() => {
     // An account on its way out is cut no more: the chunks it still has go with it, and one written now would have to go too.
     if (isBeingRemoved(db, ref.accountId)) return { written: 0, deleted: 0, unchanged: 0 }
     const members = unitMembers(db, ref)
     const parent = unitParent(db, ref, members)
     const unit = buildUnit({ key: ref.unitKey, source: ref.source, members, parent })
-    if (unit === undefined) return { written: 0, deleted: deleteChunksFrom(db, ref, 0), unchanged: 0 }
+    if (unit === undefined) {
+      const deleted = deleteChunksFrom(db, ref, 0)
+      onCut?.(ref, undefined)
+      return { written: 0, deleted, unchanged: 0 }
+    }
     const eventIds = members.map((member) => member.eventId).concat(parent?.eventId ?? [])
     const derivationId = sha256(JSON.stringify([CHUNKER_VERSION, ...eventIds.toSorted()]))
     const result = storeChunks(db, ref, unit, derivationId, rewrite ? [] : unitChunkHashes(db, ref))
     // A chunk written with another title or text has lost its vector: it is queued for one of what it says now.
     const index = result.written === 0 || models === undefined ? undefined : vectorIndexInUse({ db, clock, models })
     if (index !== undefined) queueUnit(db, index, ref, isoTime(clock.now()))
+    if (result.written + result.deleted > 0) onCut?.(ref, unit.kind)
     return result
   })
 }
