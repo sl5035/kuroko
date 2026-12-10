@@ -3,7 +3,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { connectCore, homePaths, type CoreConnection } from "@kuroko/core/client"
-import { launches } from "./launches"
+import { launchEnvironment, launches } from "./launches"
 import { linearStandInServer, type LinearStandInServer } from "./linearServer"
 import { standInMicrophone, toneWav, UNSANDBOXED_AUDIO_SERVICE } from "./microphone"
 import { scriptedModelServer, type ScriptedModelServer } from "./modelServer"
@@ -119,7 +119,7 @@ export const test = base.extend<AppFixtures>({
       await use((env = process.env, switches = [], loadedFirst = []) => {
         // Electron loads a module before the app only when it is named ahead of the app's folder.
         const args = [...loadedFirst.flatMap((module) => ["--require", module]), APP_FOLDER, MOCK_KEYCHAIN, ...switches]
-        return launched.note(electron.launch({ args, env: { ...env, KUROKO_HOME: home } }))
+        return launched.note(electron.launch({ args, env: launchEnvironment(env, home) }))
       })
     } finally {
       await launched.quitAll()

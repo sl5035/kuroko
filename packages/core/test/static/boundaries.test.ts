@@ -628,6 +628,7 @@ describe("the real seams", () => {
   const SESSION_OPENERS = ["openSession", "runRecorder"]
   const REAL = [
     ...["systemClock", "entropySeed", "monitorLoopDelay", "fileLogger", "createHttp", "createWebSockets", "createPlatform"],
+    "tmutilTimeMachine",
     ...RECORDER_NETWORK,
     ...SESSION_OPENERS
   ]

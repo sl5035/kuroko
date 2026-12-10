@@ -263,7 +263,15 @@ export const METHODS = {
       // Whether a model that answers and a model that embeds are set up, each with the key of its provider.
       models: z.strictObject({ answer: z.boolean(), embedding: z.boolean() }),
       // The chunks whose vector the embedding model's index holds, and the chunks that wait for one.
-      vectors: z.strictObject({ embedded: COUNT_SCHEMA, waiting: COUNT_SCHEMA })
+      vectors: z.strictObject({ embedded: COUNT_SCHEMA, waiting: COUNT_SCHEMA }),
+      // When the newest backup was taken, whether an erasure still waits for a fresh one, whether the latest rewrite or copy
+      // failed, and how the second folder stands.
+      backups: z.strictObject({
+        newestAt: TIME_SCHEMA.nullable(),
+        owed: z.boolean(),
+        failed: z.boolean(),
+        secondFolder: z.enum(["none", "current", "behind", "unreachable"])
+      })
     }),
     window: true,
     dev: false

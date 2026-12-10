@@ -18,7 +18,7 @@ import { reconnectDelayMs } from "../../src/live/session"
 import { startCore } from "../../src/main"
 import { memorySecrets } from "../../src/platform/secrets"
 import { MEETING_REST_MS } from "../../src/server/scheduler"
-import { appendMeetingLine, insertMeeting, MIGRATIONS, openDatabase, openStore, type Db } from "../../src/store/index"
+import { appendMeetingLine, insertMeeting, MIGRATIONS, openDatabase, openStore, readBackupState, type Db } from "../../src/store/index"
 import {
   createTestPlatform,
   FakeClock,
@@ -1237,4 +1237,60 @@ describe("a core started on such a folder by a build that brings a migration", (
       ])
     }
   )
+
+  test.each(OLDER_SCHEMAS)(
+    "marks for the backups the meeting it erased before the copy of a database of schema %i, and each migration that erases",
+    async (version) => {
+      const testCore = await meetingCore({ clock: new FakeClock(START + 600_000) }, olderFolderWithLiveMeetings(version))
+      const at = new Date(START + 600_000).toISOString()
+
+      // The meeting, and each migration the start ran that erases: the record's own on a folder older than it, and any later one.
+      const erasures = 1 + MIGRATIONS.filter((migration) => migration.version > version && migration.erases === true).length
+      expect(readBackupState(ownConnection(testCore))).toEqual({
+        startedAt: at,
+        erasures,
+        rewrittenThrough: 0,
+        erasedAt: at,
+        owedSince: at
+      })
+    }
+  )
+
+  test("marks only the migrations that erase when a start that migrates finds no meeting to erase", async () => {
+    // The schema before the record's own migration, which erases: the start then marks at least one, whatever migrations follow.
+    const version = MIGRATIONS.findIndex((migration) => migration.name === "backup_state")
+    const temp = ownTempHome()
+    const migrations = MIGRATIONS.slice(0, version)
+    openStore({ paths: temp.paths, clock: new FakeClock(START), logger: new MemoryLogger(), vecExtensionPath: null, migrations }).close()
+
+    const testCore = await meetingCore({ clock: new FakeClock(START + 600_000) }, temp)
+
+    const erasures = MIGRATIONS.filter((migration) => migration.version > version && migration.erases === true).length
+    expect(readBackupState(ownConnection(testCore))?.erasures).toBe(erasures)
+  })
+
+  test("marks for the backups an answer prepared and never shown that it erased before the copy, as it marks a meeting", async () => {
+    // The schema before the record of erasures, which tells an answer shown from one never shown; no meeting is left unkept.
+    const version = MIGRATIONS.findIndex((migration) => migration.name === "backup_state")
+    const temp = ownTempHome()
+    const migrations = MIGRATIONS.slice(0, version)
+    const db = openStore({ paths: temp.paths, clock: new FakeClock(START), logger: new MemoryLogger(), vecExtensionPath: null, migrations })
+    db.run("INSERT INTO meeting (id, title, started_at, status, keep) VALUES (?, ?, ?, 'finished', 1)", KEPT.id, KEPT.title, AT_START)
+    db.run(
+      `INSERT INTO answer (id, meeting_id, asked_at, trigger, question, state, shown_at)
+       VALUES (?, ?, ?, 'suggested', ?, 'not_recorded', NULL)`,
+      UNSHOWN.id,
+      KEPT.id,
+      AT_START,
+      UNSHOWN.question
+    )
+    db.close()
+
+    const testCore = await meetingCore({ clock: new FakeClock(START + 600_000) }, temp)
+
+    // The answer, and each migration the start ran that erases.
+    const erasures = 1 + MIGRATIONS.filter((migration) => migration.version > version && migration.erases === true).length
+    expect(readBackupState(ownConnection(testCore))?.erasures).toBe(erasures)
+    expect(ownConnection(testCore).all("SELECT id FROM answer")).toEqual([])
+  })
 })

@@ -1,7 +1,9 @@
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import type { Random } from "../platform/random"
+import { markErased } from "../store/backupState"
 import { truncateLog, type Db } from "../store/database"
+import { isoTime } from "./encoding"
 import { enqueue, type JobHandlers } from "./jobs"
 
 /** The kind of the job that empties the database's write-ahead log, which holds what was erased until it is emptied. */
@@ -15,8 +17,8 @@ export const TRUNCATE_LONGEST_WAIT_MS = 10_000
 export class LogInUseError extends KurokoError {}
 
 /**
- * Asks for the write-ahead log to be emptied once the erasures have been quiet for a moment: until then it holds the pages
- * as they were. Call it in the transaction that erased, so that the request is stored with the erasure or not at all.
+ * Asks for the write-ahead log to be emptied once the erasures have been quiet for a moment, since until then it holds the pages
+ * as they were, and marks the erasure for the backups. Call it in the transaction that erased: both are stored with it or not at all.
  */
 export function truncateLogSoon(seams: { db: Db; clock: Clock; random: Random }): void {
   enqueue(seams, {
@@ -26,6 +28,7 @@ export function truncateLogSoon(seams: { db: Db; clock: Clock; random: Random })
     delayMs: TRUNCATE_QUIET_MS,
     maxWaitMs: TRUNCATE_LONGEST_WAIT_MS
   })
+  markErased(seams.db, isoTime(seams.clock.now()))
 }
 
 /** What a job runner needs to empty the log. A run that another connection kept from it fails, and so is tried again later. */

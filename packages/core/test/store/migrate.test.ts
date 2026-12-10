@@ -49,6 +49,9 @@ const REBUILD_PARENT: Migration = {
   `
 }
 const ORPHAN_CHILDREN: Migration = { version: 2, name: "orphan_children", sql: "DELETE FROM parent" }
+// Each erases content, as a deletion would: a copy of the database taken before it holds what it took.
+const BLANK_NOTES: Migration = { version: 2, name: "blank_notes", sql: "UPDATE note SET body = ''", erases: true }
+const DROP_TAG: Migration = { version: 4, name: "drop_tag", sql: "DROP TABLE tag", erases: true }
 
 function open(file: string): Db {
   return closing(openDatabase({ file, vecExtensionPath: null, logger: new MemoryLogger() }))
@@ -325,6 +328,58 @@ describe("beforeMigrate", () => {
     const copy = open(path.join(dir, "backups", "kuroko-1970-01-01T00-00-00-000Z.db"))
     expect(version(copy)).toBe(1)
     expect(copy.all("SELECT * FROM note")).toEqual([{ body: "written before the upgrade" }])
+  })
+})
+
+describe("onErasure", () => {
+  test("is called for each migration that erases, after its statements and before its version is written, and for no other", () => {
+    const db = open(path.join(tempDir(), "kuroko.db"))
+    migrate(db, [CREATE_NOTE], { logger: new MemoryLogger() })
+    db.run("INSERT INTO note (body) VALUES (?)", "written before the upgrade")
+    const seen: unknown[] = []
+
+    migrate(db, [CREATE_NOTE, BLANK_NOTES, CREATE_TAG, DROP_TAG], {
+      logger: new MemoryLogger(),
+      onErasure: () => seen.push({ version: version(db), tables: tables(db), notes: db.all("SELECT body FROM note") })
+    })
+
+    expect(seen).toEqual([
+      { version: 1, tables: ["note"], notes: [{ body: "" }] },
+      { version: 3, tables: ["note"], notes: [{ body: "" }] }
+    ])
+    expect(version(db)).toBe(4)
+  })
+
+  test("rolls back the migration it was called for when it throws, as any failure would, and keeps those before", () => {
+    const db = open(path.join(tempDir(), "kuroko.db"))
+    migrate(db, [CREATE_NOTE], { logger: new MemoryLogger() })
+    const onErasure = (): void => {
+      throw new Error("the erasure was not marked")
+    }
+
+    const thrown = thrownBy(() =>
+      migrate(db, [CREATE_NOTE, ADD_PINNED, { ...CREATE_TAG, erases: true }], { logger: new MemoryLogger(), onErasure })
+    )
+
+    expect(thrown).toMatchObject({
+      message: "migration 3 (tag) failed and was rolled back",
+      cause: { message: "the erasure was not marked" }
+    })
+    expect(version(db)).toBe(2)
+    expect(tables(db)).toEqual(["note"])
+  })
+
+  test("is not called for a new database, which held nothing to erase", () => {
+    const db = open(path.join(tempDir(), "kuroko.db"))
+    const calls: number[] = []
+
+    migrate(db, [CREATE_NOTE, BLANK_NOTES, CREATE_TAG, DROP_TAG], {
+      logger: new MemoryLogger(),
+      onErasure: () => calls.push(version(db) ?? -1)
+    })
+
+    expect(calls).toEqual([])
+    expect(version(db)).toBe(4)
   })
 })
 

@@ -6,6 +6,7 @@ import { monitorLoopDelay, type LoopDelay } from "./loopDelay"
 import type { HomePaths } from "./paths"
 import { entropySeed, seededRandom, type Random } from "./random"
 import { memorySecrets, type Secrets } from "./secrets"
+import { tmutilTimeMachine, type TimeMachine } from "./timeMachine"
 import { createWebSockets, type WebSockets } from "./websockets"
 
 /** Every contact the core has with the outside world. Tests replace these and mock nothing else. */
@@ -18,6 +19,7 @@ export interface Platform {
   sockets: WebSockets
   secrets: Secrets
   loopDelay: LoopDelay
+  timeMachine: TimeMachine
   /** Opens one folder for reading and writing. A factory, because the folder is chosen at each use. */
   files(root: string): Files
 }
@@ -49,6 +51,7 @@ export function createPlatform(options: {
     sockets: overrides.sockets ?? createWebSockets({ allowList, clock, logger }),
     secrets,
     loopDelay,
+    timeMachine: overrides.timeMachine ?? tmutilTimeMachine(clock),
     files: overrides.files ?? nodeFiles,
     async close() {
       loopDelay.stop()

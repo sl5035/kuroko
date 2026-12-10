@@ -20,6 +20,7 @@ import { SQL as ANSWER_TRAIL } from "./0018_answer_trail"
 import { SQL as QUESTION_CANDIDATES } from "./0019_question_candidates"
 import { SQL as SUGGESTED_ANSWERS } from "./0020_suggested_answers"
 import { SQL as MODEL_CALL_CLASS } from "./0021_model_call_class"
+import { SQL as BACKUP_STATE } from "./0022_backup_state"
 
 /** Every schema change, oldest first. The SQL is imported as text so the core bundles into one file. */
 export const MIGRATIONS: readonly Migration[] = [
@@ -43,5 +44,6 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 18, name: "answer_trail", sql: ANSWER_TRAIL },
   { version: 19, name: "question_candidates", sql: QUESTION_CANDIDATES },
   { version: 20, name: "suggested_answers", sql: SUGGESTED_ANSWERS },
-  { version: 21, name: "model_call_class", sql: MODEL_CALL_CLASS }
+  { version: 21, name: "model_call_class", sql: MODEL_CALL_CLASS },
+  { version: 22, name: "backup_state", sql: BACKUP_STATE, erases: true }
 ]

@@ -729,11 +729,11 @@ describe("what the row's confirmation of the held sweeps asks", () => {
 })
 
 describe("what a row asks before its account is removed", () => {
-  it("says before a removal what goes with the account and when, where a copy can stay, and that nothing changes at the source", () => {
+  it("says before a removal what goes with the account and when, where a copy stays until Kuroko replaces it, and that nothing changes at the source", () => {
     const asked = removalInWords({ label: "Made-up tracker" })
 
     expect(asked).toBe(
-      "Remove Made-up tracker? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. Its credential is dropped from this Mac. A backup of the database that Kuroko made before an update can still hold what was read until newer backups replace it. To remove it there too, delete the files in the backups folder of Kuroko's data folder. Nothing changes at the source."
+      "Remove Made-up tracker? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. Its credential is dropped from this Mac. Kuroko's backups made before now still hold what was read until it replaces those backups: within the hour once the removal is done, while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it. Nothing changes at the source."
     )
     // A row's removal is all that is promised: nothing is said of what the database file's bytes still hold.
     expect(asked).not.toMatch(/everything|for good|erase/i)
@@ -1448,7 +1448,7 @@ describe("every one of the panel's texts", () => {
       "{count} chosen earlier are not offered by the credential now. Saving leaves them out.",
       "This credential can read no {containers} yet. Give it access at the source, then check again.",
       "parts",
-      "Remove {label}? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. Its credential is dropped from this Mac. A backup of the database that Kuroko made before an update can still hold what was read until newer backups replace it. To remove it there too, delete the files in the backups folder of Kuroko's data folder. Nothing changes at the source."
+      "Remove {label}? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. Its credential is dropped from this Mac. Kuroko's backups made before now still hold what was read until it replaces those backups: within the hour once the removal is done, while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it. Nothing changes at the source."
     ]
     for (const text of told) expect(listed).toContain(text)
   })

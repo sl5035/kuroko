@@ -205,6 +205,7 @@ const SESSION_FILES = { target: `^${CORE_SRC}/testing/recorder/(session|record|p
 // What builds a real seam, a whole platform of them, or takes hold of a data folder and its socket.
 const REAL_SEAMS = [
   ...["systemClock", "entropySeed", "monitorLoopDelay", "fileLogger", "createHttp", "createWebSockets", "createPlatform"],
+  "tmutilTimeMachine",
   ...RECORDER_NETWORK,
   ...SESSION_OPENERS
 ]

@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process"
+import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from "node:child_process"
 import { once } from "node:events"
 import fs from "node:fs"
 import http from "node:http"
@@ -9,6 +9,9 @@ import { onTestFinished } from "vitest"
 import { assertTemporaryHome, FakeClock, tempHome, type TempHome } from "../../src/testing/index"
 
 const PACKAGE_ROOT = path.resolve(import.meta.dirname, "../..")
+const HDIUTIL = "/usr/bin/hdiutil"
+const DF = "/bin/df"
+const CHFLAGS = "/usr/bin/chflags"
 const UPGRADE_REQUEST = [
   "GET / HTTP/1.1",
   "Host: localhost",
@@ -47,6 +50,46 @@ export function ownTempHome(): TempHome {
   const temp = tempHome()
   onTestFinished(() => temp.remove())
   return temp
+}
+
+/**
+ * A folder that is a disk of the current test's own in exFAT, which keeps no hard links, on macOS: an image made, then mounted
+ * where Finder does not show it, and put away when the test finishes.
+ */
+export function exfatDisk(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-exfat-"))
+  const disk = path.join(dir, "disk")
+  fs.mkdirSync(disk)
+  onTestFinished(() => {
+    // Mounted, the folder lies on a disk of its own, which is put away before the folder goes.
+    if (fs.statSync(disk).dev !== fs.statSync(dir).dev) execFileSync(HDIUTIL, ["detach", "-quiet", "-force", disk])
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  const image = path.join(dir, "disk.dmg")
+  execFileSync(HDIUTIL, ["create", "-quiet", "-size", "4m", "-fs", "ExFAT", "-volname", "KUROKOTEST", image])
+  execFileSync(HDIUTIL, ["attach", "-quiet", "-nobrowse", "-noautoopen", "-mountpoint", disk, image])
+  return disk
+}
+
+/**
+ * Locks a file as the Finder does, on macOS, so that nobody can delete it until it is unlocked: by what this returns, or as the test
+ * finishes, so that its folder can go.
+ */
+export function lockFile(file: string): () => void {
+  const unlock = (): void => {
+    if (fs.existsSync(file)) execFileSync(CHFLAGS, ["nouchg", file])
+  }
+  onTestFinished(unlock)
+  execFileSync(CHFLAGS, ["uchg", file])
+  return unlock
+}
+
+/** The bytes the disk that holds a folder has free for this user, as `df` reports them, in whole kibibytes. */
+export function availableBytes(folder: string): number {
+  // The portable form's second line: the disk's name, its kibibytes in all, used and available, then the share used.
+  const available = /\s\d+\s+\d+\s+(\d+)\s+\d+%\s/.exec(execFileSync(DF, ["-Pk", folder], { encoding: "utf8" }))?.[1]
+  if (available === undefined) throw new Error(`df -Pk ${folder} printed no kibibytes available`)
+  return Number(available) * 1024
 }
 
 /**

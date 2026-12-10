@@ -116,7 +116,19 @@ export const SETTINGS = {
   "meeting.suggestions": { schema: z.enum(["off", "chips"]), default: "off", window: true },
   // What work Kuroko starts by itself may cost in any 24 hours, in US dollars. Answers asked for and speech-to-text never count toward it.
   // It decides what is sent unasked, so no window may change it.
-  "cost.dailyCapUsd": { schema: z.number().min(0).max(1_000), default: 5, window: false }
+  "cost.dailyCapUsd": { schema: z.number().min(0).max(1_000), default: 5, window: false },
+  // A folder named by its whole path, in which the core keeps a folder of its own with a second copy of each backup, pruned as
+  // it prunes its own. It decides where a copy of everything the core keeps is written, so no window may change it.
+  "backups.secondFolder": {
+    schema: z
+      .string()
+      .min(2)
+      .max(1_000)
+      .refine((folder) => folder.startsWith("/") && !folder.includes("\0"))
+      .nullable(),
+    default: null,
+    window: false
+  }
 } as const satisfies Record<string, SettingDefinition>
 
 export type SettingKey = keyof typeof SETTINGS

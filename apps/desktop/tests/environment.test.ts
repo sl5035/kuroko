@@ -8,20 +8,26 @@ const SWITCHED_ON = {
   KUROKO_HOME: "/tmp/kuroko-elsewhere",
   KUROKO_LOG_LEVEL: "debug",
   KUROKO_AUTOSTART: "listen",
+  KUROKO_TMUTIL: "off",
   ELECTRON_RENDERER_URL: "http://localhost:5175"
 }
 
 describe("a run from the source tree", () => {
-  it("takes its log level, whether to listen at start, and its development server from the environment", () => {
+  it("takes its log level, whether to listen at start, whether its core runs tmutil, and its development server from the environment", () => {
     expect(developmentSwitches(false, SWITCHED_ON)).toEqual({
       logLevel: "debug",
       listenAtStart: true,
-      rendererUrl: "http://localhost:5175"
+      rendererUrl: "http://localhost:5175",
+      tmutil: false
     })
   })
 
   it("has none of them when the environment names none", () => {
-    expect(developmentSwitches(false, {})).toEqual({ logLevel: "info", listenAtStart: false, rendererUrl: null })
+    expect(developmentSwitches(false, {})).toEqual({ logLevel: "info", listenAtStart: false, rendererUrl: null, tmutil: true })
+  })
+
+  it("has its core run tmutil unless told off", () => {
+    for (const told of ["", "on", "OFF", "0", "false"]) expect(developmentSwitches(false, { KUROKO_TMUTIL: told }).tmutil).toBe(true)
   })
 
   it("logs at info when the level named is not one the log has", () => {
@@ -31,10 +37,11 @@ describe("a run from the source tree", () => {
   })
 })
 
-// Whoever can set a variable for an installed app must not be able to make it listen, log more or show another page.
+// Whoever can set a variable for an installed app must not be able to make it listen, log more, show another page, or
+// have Time Machine keep its database and backups.
 describe("an installed app", () => {
   it("takes none of them, whatever the environment says", () => {
-    expect(developmentSwitches(true, SWITCHED_ON)).toEqual({ logLevel: "info", listenAtStart: false, rendererUrl: null })
+    expect(developmentSwitches(true, SWITCHED_ON)).toEqual({ logLevel: "info", listenAtStart: false, rendererUrl: null, tmutil: true })
   })
 })
 
@@ -90,10 +97,10 @@ describe("the shell's own code", () => {
   })
 
   // HOME and TMPDIR are not read for the shell's own sake: they are all it hands on to the core's process.
-  it("knows six variables, and KUROKO_HOME is the only one an installed app honours for itself", () => {
+  it("knows seven variables, and KUROKO_HOME is the only one an installed app honours for itself", () => {
     const names = shellSource().flatMap(({ text }) => [...text.matchAll(/\benv\.([A-Z][A-Z0-9_]*)/g)].map(([, name]) => name))
     const handedOn = ["HOME", "TMPDIR"]
-    const read = ["ELECTRON_RENDERER_URL", "KUROKO_AUTOSTART", "KUROKO_HOME", "KUROKO_LOG_LEVEL"]
+    const read = ["ELECTRON_RENDERER_URL", "KUROKO_AUTOSTART", "KUROKO_HOME", "KUROKO_LOG_LEVEL", "KUROKO_TMUTIL"]
     expect([...new Set(names)].sort()).toEqual([...read, ...handedOn].sort())
   })
 })

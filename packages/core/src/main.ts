@@ -13,8 +13,8 @@ import { bringFactsUpToDate, enqueueFactsOwed, factDerivationHandlers } from "./
 import { refetchHandlers } from "./ingest/refetch"
 import { onSchedule, queueDailyCheck, queueReads } from "./ingest/schedule"
 import { createSourceHosts } from "./ingest/sourceHosts"
-import { sweepHandlers } from "./ingest/sweep"
-import { createAccountStops, syncHandlers, type SyncJobSeams } from "./ingest/syncJob"
+import { sweepHandlers, sweepNow } from "./ingest/sweep"
+import { createAccountStops, isRead, syncHandlers, type SyncJobSeams } from "./ingest/syncJob"
 import { TRUNCATE_LOG_JOB, truncateLogSoon, truncationHandlers } from "./ingest/truncate"
 import { STT_PROVIDERS } from "./live/stt/index"
 import { createAnthropicProvider } from "./models/anthropic"
@@ -32,8 +32,10 @@ import { HomeInUseError, type HomeLock, lockHome } from "./platform/homeLock"
 import { createPlatform, type Platform } from "./platform/index"
 import type { Logger } from "./platform/logger"
 import { homePaths, prepareHome, type HomePaths } from "./platform/paths"
+import { inertTimeMachine } from "./platform/timeMachine"
 import { clearStaleSocket, listenUnixSocket } from "./platform/unixSocket"
 import { type Answers, createAnswers, tellAnswersChanged } from "./server/answers"
+import { createBackups } from "./server/backups"
 import { createEmbeddingWork, EMBED_JOB, followedBy } from "./server/embedding"
 import { tellFactsChanged } from "./server/facts"
 import { createHandlers } from "./server/handlers"
@@ -50,16 +52,25 @@ import {
   deleteUnshownLeftovers,
   eraseUnshownAnswers,
   failRunningAnswers,
+  finishRestore,
   listAccounts,
+  markErased,
   MIGRATIONS,
   openDatabase,
   openStore,
+  readAccountState,
   readSettings,
   removeOrphanVectors,
   restartUnavailableWaits,
+  RestoreRefusedError,
   schemaVersion,
+  settleOwed,
+  settleRestore,
+  swapInBackup,
+  undoRestore,
   unfinishedMeetings,
-  type Db
+  type Db,
+  type RestoreRequest
 } from "./store/index"
 import { deleteUnkeptLeftovers } from "./store/meetings"
 
@@ -85,6 +96,18 @@ export interface StartCoreOptions {
    * prompts and replies whole: it is for tests and evaluation runs over made-up data, and neither the app nor the command line sets it.
    */
   cassette?: Cassette
+  /**
+   * Whether the core keeps its backups, daily and after each erasure with the file rewritten first: a core that runs until it is
+   * stopped does, and one started for a command or a test does not unless told.
+   */
+  backups?: boolean
+  /** A backup to put in place of the database before the store opens; refused, with nothing changed, unless it passes its checks. */
+  restore?: RestoreRequest
+  /**
+   * Whether the core has tmutil keep its folders out of Time Machine, as it does when this is omitted: false hands it a Time Machine
+   * that runs nothing, whatever its platform brings, which a run from the source tree asks for so that the tests of the whole app run none.
+   */
+  tmutil?: boolean
 }
 
 /** A running core. */
@@ -109,6 +132,17 @@ interface Parts {
   sttProviders: SttProviderTable
   adapters: ProviderAdapters
   connectors: ConnectorRegistry
+  keepsBackups: boolean
+  /** Whether the start put a backup in place of the database: one it was asked to restore, or one a start cut short had swapped in. */
+  restored: boolean
+}
+
+/** A backup swapped in for the database, on which no open of the store has succeeded yet. */
+interface Swap {
+  /** The folder that holds the database and side files it replaced. */
+  replaced: string
+  /** What this start was asked to restore; none for a swap that an earlier start left. */
+  request?: RestoreRequest
 }
 
 export interface UseCoreOptions extends StartCoreOptions {
@@ -129,6 +163,9 @@ const INTERRUPTED = "interrupted"
 // How often `withCore` tries while another core takes the folder up or gives it up, and how long it waits between two tries.
 const HANDOVER_TRIES = 50
 const HANDOVER_WAIT_MS = 100
+// A swap that an earlier start made waits for an open to confirm or undo it, which any start does before it serves.
+const RESTORE_CUT_SHORT =
+  "a restore that was cut short has to be settled first: start Kuroko or run `kuroko status` once, then restore again"
 
 /**
  * Runs `use` against the core serving a data folder or one started here for the call, handing it the caller's clock and which of the two.
@@ -220,19 +257,33 @@ export async function startCore(options: StartCoreOptions): Promise<Core> {
 
 /** Opens the log and the store of a folder whose lock is held, and serves them. */
 async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions): Promise<Core> {
-  const platform = createPlatform({ paths, overrides: options.platform })
-  const startedAt = platform.clock.monotonic()
+  const overrides = options.tmutil === false ? { ...options.platform, timeMachine: inertTimeMachine() } : options.platform
+  const platform = createPlatform({ paths, overrides })
+  const { clock, logger } = platform
+  const startedAt = clock.monotonic()
   let db: Db | undefined
   try {
-    eraseUnkeptBeforeCopy(paths, platform.logger)
-    db = openStore({ paths, clock: platform.clock, logger: platform.logger, vecExtensionPath: options.vecExtensionPath })
+    const swap = swapBeforeOpening(paths, options.restore, platform)
+    const opened = openOrUndo(paths, swap, { clock, logger, vecExtensionPath: options.vecExtensionPath })
+    db = opened.db
+    // Before anything is served: once a core has served on the swap, putting back what it replaced would lose that work.
+    if (swap !== undefined) finishRestore(swap.replaced, logger)
+    // Marked once the store is open: the schema they were erased under may have had no record to mark them in.
+    if (opened.erased > 0) markErased(db, isoTime(clock.now()))
+    if (swap !== undefined) {
+      // Owed no more only when the backup's file was rewritten after its newest erasure, and this open marked none since.
+      settleOwed(db)
+      if (swap.request === undefined) logger.info(SCOPE, "restore_settled", { outcome: "finished" })
+      else logger.info(SCOPE, "restored", { schemaVersion: opened.schemaVersion, forced: swap.request.force })
+    }
     const {
       coreVersion = packageJson.version,
       devMethods = false,
       sttProviders = STT_PROVIDERS,
       adapters = ADAPTERS,
       connectors = CONNECTORS,
-      cassette
+      cassette,
+      backups = false
     } = options
     return await serve({
       paths,
@@ -244,7 +295,9 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       devMethods,
       sttProviders,
       adapters: withCassette(adapters, cassette),
-      connectors
+      connectors,
+      keepsBackups: backups,
+      restored: swap !== undefined
     })
   } catch (err) {
     db?.close()
@@ -255,17 +308,57 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
 }
 
 /**
- * Erases what a process that died left of the meetings not to be kept and of the answers it never showed, in a database about to be
- * migrated. A migration is run behind a copy of the database: erased only once the store is open, either would stay in the copy.
+ * Settles what a restore cut short left, then swaps in the backup this start was asked to restore. Returns the swap on which no
+ * open has succeeded yet, this start's or one an earlier start left; a restore asked for while such a swap waits is refused.
  */
-function eraseUnkeptBeforeCopy(paths: HomePaths, logger: Logger): void {
+function swapBeforeOpening(
+  paths: HomePaths,
+  request: RestoreRequest | undefined,
+  { clock, logger }: Pick<Platform, "clock" | "logger">
+): Swap | undefined {
+  const settled = settleRestore(paths, logger)
+  if (request === undefined) return settled === undefined ? undefined : { replaced: settled }
+  // A second swap would leave two folders of what was replaced, and a start could no longer tell which one to put back.
+  if (settled !== undefined) throw new RestoreRefusedError(RESTORE_CUT_SHORT)
+  return { replaced: swapInBackup(paths, request, { clock, logger, newestVersion: MIGRATIONS.length }), request }
+}
+
+/**
+ * Opens the store, having erased what the meetings not to be kept left, and gives the schema it found before migrating: a restored
+ * backup's own. A swap whose open fails is undone, which loses nothing: no core has served on it.
+ */
+function openOrUndo(
+  paths: HomePaths,
+  swap: Swap | undefined,
+  { clock, logger, vecExtensionPath }: Pick<Platform, "clock" | "logger"> & Pick<StartCoreOptions, "vecExtensionPath">
+): { db: Db; erased: number; schemaVersion: number } {
+  try {
+    const found = eraseUnkeptBeforeCopy(paths, logger)
+    return { db: openStore({ paths, clock, logger, vecExtensionPath }), ...found }
+  } catch (err) {
+    if (swap !== undefined) {
+      undoRestore(paths, swap.replaced)
+      // A restore asked for at this start hears of its failure from the error.
+      if (swap.request === undefined) logger.info(SCOPE, "restore_settled", { outcome: "undone" })
+    }
+    throw err
+  }
+}
+
+/**
+ * Erases what a process that died left of the meetings not to be kept and of the answers it never showed, in a database about to be
+ * migrated. A migration runs behind a copy: erased only once the store is open, either would stay in it.
+ */
+function eraseUnkeptBeforeCopy(paths: HomePaths, logger: Logger): { erased: number; schemaVersion: number } {
   const db = openDatabase({ file: paths.dbFile, vecExtensionPath: null, logger })
   try {
-    if (schemaVersion(db) >= MIGRATIONS.length) return
+    const version = schemaVersion(db)
+    if (version >= MIGRATIONS.length) return { erased: 0, schemaVersion: version }
     const erased = deleteUnkeptLeftovers(db)
     if (erased > 0) logger.info(SCOPE, "unkept_meetings_erased", { meetings: erased })
     const answers = deleteUnshownLeftovers(db)
     if (answers > 0) logger.info("answer", "unshown_erased", { answers })
+    return { erased: erased + answers, schemaVersion: version }
   } finally {
     db.close()
   }
@@ -314,7 +407,7 @@ function prepareMeetings(
 
 /** Puts an open store on the socket, and returns the handle that takes it all down again. */
 async function serve(parts: Parts): Promise<Core> {
-  const { paths, lock, platform, db, startedAt, coreVersion, devMethods, sttProviders, adapters, connectors } = parts
+  const { paths, lock, platform, db, startedAt, coreVersion, devMethods, sttProviders, adapters, connectors, keepsBackups } = parts
   const { clock, logger, random, secrets } = platform
   const uptimeMs = (): number => Math.round(clock.monotonic() - startedAt)
   let follow: (stop: Promise<void>) => void = () => {}
@@ -460,6 +553,8 @@ async function serve(parts: Parts): Promise<Core> {
   // Every stream that is read is read at a start, and each account's daily check is asked for where none waits.
   queueReads({ db, clock, random })
   for (const account of listAccounts(db)) queueDailyCheck({ db, clock, random }, account.id)
+  // A restored backup holds again what a source deleted after it was taken, until a sweep of the stream finds it gone.
+  if (parts.restored) sweepEveryStreamRead({ db, clock, random })
   enqueueFactsOwed({ db, clock, random })
   settleWhatADeadCoreLeft(seams)
   const meetings = prepareMeetings(
@@ -470,6 +565,16 @@ async function serve(parts: Parts): Promise<Core> {
     answers
   )
   embedding.modelMayHaveChanged()
+  const backups = createBackups({
+    db,
+    paths,
+    clock,
+    logger,
+    timeMachine: platform.timeMachine,
+    secondFolder: () => settings()["backups.secondFolder"],
+    // A rewrite or a check holds the loop: no meeting in session and no answer being worked out may wait for it.
+    idle: () => meetings.sessionService.standing().state === "idle" && !answers.answering()
+  })
   const handlers = createHandlers({
     ...state,
     ...seams,
@@ -484,6 +589,7 @@ async function serve(parts: Parts): Promise<Core> {
     ...accounts,
     devMethods,
     startedAt,
+    backups,
     wake() {
       embedding.chunksMayWait()
       scheduler.wake()
@@ -534,6 +640,7 @@ async function serve(parts: Parts): Promise<Core> {
     try {
       // The store stays open until the background work has let go of it.
       await scheduler.stop()
+      await backups.stop()
       db.close()
       logger.info(SCOPE, "stopped", { uptimeMs: uptimeMs() })
     } finally {
@@ -547,6 +654,8 @@ async function serve(parts: Parts): Promise<Core> {
 
   try {
     logger.info(SCOPE, "ready", { ...state, secrets: secrets.names().length, startMs: uptimeMs() })
+    // Within the guard: the backups write their record as they begin, and a start that cannot write it must not go on serving.
+    if (keepsBackups) backups.start()
   } catch (err) {
     // A start that fails this late must not leave the socket serving a core that reported it could not start.
     await closeSocket()
@@ -580,4 +689,16 @@ function settleWhatADeadCoreLeft({ db, clock, random, logger }: Pick<Platform, "
   if (vectors > 0) logger.info("store", "orphan_vectors_removed", { vectors })
   const times = correctVectorTimes(db)
   if (times > 0) logger.info("store", "vector_times_corrected", { vectors: times })
+}
+
+/** Makes the sweep of every stream that is read due now: a sweep under way goes on, and its run decides for any other. */
+function sweepEveryStreamRead(seams: Pick<Platform, "clock" | "random"> & { db: Db }): void {
+  const { db } = seams
+  db.transaction(() => {
+    for (const account of listAccounts(db)) {
+      const state = readAccountState(db, account.id)
+      if (!isRead(account, state)) continue
+      sweepNow(seams, account.id, state.streams)
+    }
+  })
 }

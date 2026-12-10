@@ -11,6 +11,7 @@ import {
   MIGRATIONS,
   openDatabase,
   openStore,
+  readBackupState,
   readSetting,
   schemaVersion,
   writeSetting
@@ -220,6 +221,43 @@ describe("openStore on a database that has a schema and a migration pending", ()
       openDatabase({ file: path.join(paths.backupsDir, copyName(1)), vecExtensionPath: null, logger: new MemoryLogger() })
     )
     expect(schemaVersion(beforeTheFirst)).toBe(BUILT_IN)
+  })
+})
+
+// The copy taken before a migration that erases holds what it took, as a backup taken before a deletion does.
+describe("openStore and the erasures the backups owe a fresh copy for", () => {
+  const RECORD_AT = MIGRATIONS.findIndex((migration) => migration.name === "backup_state") + 1
+
+  test("marks the migration that brings the record as an erasure, at the clock's time, over a database of the schema before it", () => {
+    const paths = preparedPaths(tempDir())
+    const older = openDatabase({ file: paths.dbFile, vecExtensionPath: null, logger: new MemoryLogger() })
+    migrate(older, MIGRATIONS.slice(0, RECORD_AT - 1), { logger: new MemoryLogger() })
+    older.close()
+    const at = new Date(NOON).toISOString()
+
+    // Up to that migration alone: a later one that erases is marked too.
+    const migrations = MIGRATIONS.slice(0, RECORD_AT)
+    const db = closing(openStore({ paths, clock: new FakeClock(NOON), logger: new MemoryLogger(), vecExtensionPath: null, migrations }))
+
+    expect(readBackupState(db)).toEqual({ startedAt: at, erasures: 1, rewrittenThrough: 0, erasedAt: at, owedSince: at })
+  })
+
+  test("writes no record for a new database, which held nothing to erase", () => {
+    const db = closing(
+      openStore({ paths: preparedPaths(tempDir()), clock: new FakeClock(NOON), logger: new MemoryLogger(), vecExtensionPath: null })
+    )
+
+    expect(readBackupState(db)).toBeUndefined()
+  })
+
+  test("marks each later migration that erases, and none that does not", () => {
+    const paths = preparedPaths(tempDir())
+    existingStore(paths, {})
+    const at = new Date(NOON + DAY).toISOString()
+
+    const { db } = upgrade(paths, 1, [ADD_NOTE, { ...ADD_OWNER, erases: true }, ADD_PINNED, { ...ADD_SEEN, erases: true }])
+
+    expect(readBackupState(db)).toEqual({ startedAt: at, erasures: 2, rewrittenThrough: 0, erasedAt: at, owedSince: at })
   })
 })
 

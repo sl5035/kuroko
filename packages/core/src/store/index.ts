@@ -1,7 +1,16 @@
 import type { Clock } from "../platform/clock"
 import type { Logger } from "../platform/logger"
 import type { HomePaths } from "../platform/paths"
-import { clearErasedHashesInBackups, copyBeforeMigrating, pruneBackups, settleCopy, settleUnusedCopies, type UnusedCopy } from "./backup"
+import {
+  BACKUPS_KEPT,
+  clearErasedHashesInBackups,
+  copyBeforeMigrating,
+  pruneBackups,
+  settleCopy,
+  settleUnusedCopies,
+  type UnusedCopy
+} from "./backup"
+import { markErased } from "./backupState"
 import { openDatabase, truncateLog, type Db } from "./database"
 import { clearErasedHashes } from "./events"
 import { migrate, schemaVersion, type Migration } from "./migrate"
@@ -94,7 +103,25 @@ export {
   type StoredAnswer,
   type TrailStep
 } from "./answers"
-export { backupDatabase, pruneBackups, type BackupOptions, type PruneOptions } from "./backup"
+export {
+  backupDatabase,
+  BACKUPS_KEPT,
+  backupTakenAt,
+  checkCopy,
+  CopyAbandonedError,
+  CopyCheckFailedError,
+  immutableUrl,
+  keepOnly,
+  keepOnlyOwn,
+  newestBackup,
+  placeCopy,
+  pruneBackups,
+  takeBackup,
+  type BackupOptions,
+  type PruneOptions,
+  type TakeBackupOptions
+} from "./backup"
+export { markErased, markRewritten, readBackupState, settleOwed, startBackupState, type BackupState } from "./backupState"
 export {
   ASK_KINDS,
   CANDIDATE_OUTCOMES,
@@ -288,6 +315,18 @@ export {
   type NewIdentity,
   type Principal
 } from "./people"
+export { finishRestore, RestoreRefusedError, settleRestore, swapInBackup, undoRestore, type RestoreRequest } from "./restore"
+export {
+  freeBytesAt,
+  fullTextIndexes,
+  hasRoomToRewrite,
+  MERGE_PAGES,
+  MERGE_SPACER_ROWID,
+  MERGE_SPACER_WORD,
+  MERGE_STEPS_AT_MOST,
+  mergeFullTextIndexes,
+  rewriteDatabase
+} from "./rewrite"
 export { readSetting, readSettings, writeSetting, writeSettings } from "./settings"
 export {
   clearUnavailableRuns,
@@ -370,8 +409,6 @@ export {
   type VectorIndex
 } from "./vectors"
 
-const BACKUPS_KEPT = 3
-
 export interface OpenStoreOptions {
   paths: HomePaths
   clock: Clock
@@ -410,7 +447,7 @@ function migrateBehindCopy(db: Db, migrations: readonly Migration[], backups: { 
     copy = copyBeforeMigrating(db, schemaVersion(db), { dir, clock, logger })
   }
   try {
-    migrate(db, migrations, { logger, beforeMigrate: takeCopy })
+    migrate(db, migrations, { logger, beforeMigrate: takeCopy, onErasure: () => markErased(db, new Date(clock.now()).toISOString()) })
   } catch (err) {
     // A start that fails again and again would otherwise leave a copy each time, each the same as the database still is.
     try {

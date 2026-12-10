@@ -22,3 +22,8 @@ export function launches<App>(quit: (app: App) => Promise<void>) {
     }
   }
 }
+
+/** The variables of an app a test launches: the test's own, with its data folder, and a core that runs no tmutil, as no test may. */
+export function launchEnvironment(env: NodeJS.ProcessEnv, home: string): Record<string, string> {
+  return { ...env, KUROKO_HOME: home, KUROKO_TMUTIL: "off" }
+}

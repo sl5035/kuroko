@@ -60,6 +60,9 @@ const NOT_CONFIRMED =
   "not confirmed: the check did not find that a line's sources say it, or could not be made: read each such line with its source"
 // What is said under lines of which one was taken back after it was printed.
 const WITHDRAWN = "withdrawn: the check found against a line printed above: disregard it"
+// What is said after the name of a backup that was put in place of the database.
+const RESTORED =
+  "the database is as it was when that backup was taken; each source is swept again for what it deleted since, once Kuroko runs"
 // What is said after the days of a stretch, of how its first day is known: nothing where the source recorded the change.
 const BEGAN: Readonly<Record<Fact["basis"], string>> = {
   recorded: "",
@@ -94,6 +97,7 @@ export function describeStatus(health: Health, accounts: Account[]): string {
     `background jobs: ${pending} waiting, ${running} running, ${failed} failed`,
     `speech-to-text: ${health.sttProvider ?? "not set up"}`,
     `session: ${health.session}`,
+    backupsLine(health.backups),
     ...(accounts.length === 0 ? ["sources: none"] : ["sources:", ...accounts.flatMap(accountLines).map((line) => `  ${line}`)])
   ])
 }
@@ -278,6 +282,11 @@ export function describeReplay({ meetingId, lines: stored }: MethodResult<"sessi
   return `${held} ${kept ? "stored" : "heard, and erased with the meeting: replay with --keep to keep them"}\n`
 }
 
+/** Which backup was put in place of the database, and what becomes of what the sources deleted since it was taken. */
+export function describeRestored(backup: string): string {
+  return `restored ${printable(backup)}: ${RESTORED}\n`
+}
+
 /** "1 event", "2 events". */
 export function counted(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`
@@ -319,6 +328,13 @@ function factLine({ status, valueKind, text, category, validFrom, validTo, basis
   const named = `${text === "" ? "no name on record" : printable(text)}${category === null ? "" : ` (${printable(category)})`}`
   const days = validTo === null ? `since ${validFrom.slice(0, 10)}` : `${validFrom.slice(0, 10)} to ${validTo.slice(0, 10)}`
   return `  ${valueKind === "none" ? "none" : named}: ${days}${BEGAN[basis]}${status === "asserted" ? "" : `, ${status}`}`
+}
+
+/** When the newest backup was taken; that an erasure waits for a fresh one, and that the latest failed, only when so; the second folder. */
+function backupsLine({ newestAt, owed, failed, secondFolder }: Health["backups"]): string {
+  const owing = owed ? ", a fresh one owed after an erasure" : ""
+  const failing = failed ? ", the latest rewrite or copy failed" : ""
+  return `backups: newest ${newestAt ?? "none"}${owing}${failing}, second folder ${secondFolder}`
 }
 
 function meetingLine({ meetingId, title, startedAt, status, lines: stored }: Meeting): string {

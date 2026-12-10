@@ -10,7 +10,7 @@ import { KurokoError } from "../../src/platform/errors"
 import { memorySecrets } from "../../src/platform/secrets"
 import { MIGRATIONS } from "../../src/store/index"
 import { createTestPlatform, fakeLoopDelay } from "../../src/testing/index"
-import { fakeProcess } from "../cli/support"
+import { fakeProcess, runCommand } from "../cli/support"
 import { ownTempHome, runProcess, temporary } from "../platform/support"
 import { ownTestCore } from "../server/support"
 
@@ -25,7 +25,8 @@ const HEALTHY = {
   sttProvider: null,
   session: "idle",
   models: { answer: false, embedding: false },
-  vectors: { embedded: 0, waiting: 0 }
+  vectors: { embedded: 0, waiting: 0 },
+  backups: { newestAt: null, owed: false, failed: false, secondFolder: "none" }
 }
 
 function ownHost(env?: Record<string, string | undefined>) {
@@ -39,18 +40,24 @@ function homeFlag(folder: string): string[] {
 
 describe("parseEntryArgs", () => {
   test("reads the data folder, and the vector extension when one is named", () => {
-    expect(parseEntryArgs(["--home", "/data/kuroko"])).toEqual({ home: "/data/kuroko", devMethods: false })
+    expect(parseEntryArgs(["--home", "/data/kuroko"])).toEqual({ home: "/data/kuroko", devMethods: false, tmutil: true })
     expect(parseEntryArgs(["--vec-extension=/app/vec0.dylib", "--home=/data/kuroko"])).toEqual({
       home: "/data/kuroko",
       devMethods: false,
+      tmutil: true,
       vecExtensionPath: "/app/vec0.dylib"
     })
   })
 
   test("reads --dev as the wish to serve the development methods, which are off without it", () => {
-    expect(parseEntryArgs(["--home", "/data/kuroko", "--dev"])).toEqual({ home: "/data/kuroko", devMethods: true })
+    expect(parseEntryArgs(["--home", "/data/kuroko", "--dev"])).toEqual({ home: "/data/kuroko", devMethods: true, tmutil: true })
     expect(parseEntryArgs(["--dev", "--home", "/data/kuroko"]).devMethods).toBe(true)
     expect(parseEntryArgs(["--home", "/data/kuroko"]).devMethods).toBe(false)
+  })
+
+  test("reads --no-tmutil as the wish that the core run no tmutil, which it runs without it", () => {
+    expect(parseEntryArgs(["--home", "/data/kuroko", "--no-tmutil"])).toEqual({ home: "/data/kuroko", devMethods: false, tmutil: false })
+    expect(parseEntryArgs(["--no-tmutil", "--dev", "--home", "/data/kuroko"]).tmutil).toBe(false)
   })
 
   test.each([
@@ -60,6 +67,7 @@ describe("parseEntryArgs", () => {
     [["--home", "/data/kuroko", "--vec-extension="], "--vec-extension needs a path"],
     [["--home"], "an option is missing its value, or was given one it does not take"],
     [["--home", "/data/kuroko", "--dev=yes"], "an option is missing its value, or was given one it does not take"],
+    [["--home", "/data/kuroko", "--no-tmutil=yes"], "an option is missing its value, or was given one it does not take"],
     [["--home", "/data/kuroko", "--wombat-value"], "unknown option"],
     [["--home", "/data/kuroko", "wombat-value"], "unexpected argument"]
   ])("%j is a usage error that says what is wrong without repeating what was given", (args, reason) => {
@@ -217,8 +225,51 @@ describe("runEntry", () => {
 
     expect(await runEntry([...homeFlag(untouched), "--wombat-value"], host.io, createTestPlatform())).toBe(2)
 
-    expect(host.stderr()).toBe("kuroko core: unknown option; usage: --home <dir> [--vec-extension <path>] [--dev]\n")
+    expect(host.stderr()).toBe("kuroko core: unknown option; usage: --home <dir> [--vec-extension <path>] [--dev] [--no-tmutil]\n")
     expect(fs.existsSync(untouched)).toBe(false)
+  })
+})
+
+describe("the backups of a core", () => {
+  test("are kept by a core the entry runs, which keeps the database's folder and the backups' out of Time Machine as it starts", async () => {
+    const { home, paths } = ownTempHome()
+    const host = ownHost()
+    const platform = createTestPlatform()
+    const exit = runEntry(homeFlag(home), host.io, platform)
+    await Promise.race([host.listening, exit])
+    await platform.clock.turn()
+    const asked = [...platform.timeMachine.calls]
+    host.signal("SIGTERM")
+
+    expect(await exit).toBe(0)
+    expect(asked).toEqual([[paths.dbDir, paths.backupsDir]])
+  })
+
+  // The tests of the whole app start their app's core so: no test of any kind runs tmutil.
+  test("are kept by a core the entry runs with --no-tmutil, which asks no Time Machine, whichever it was handed", async () => {
+    const { home } = ownTempHome()
+    const host = ownHost()
+    const platform = createTestPlatform()
+    const exit = runEntry([...homeFlag(home), "--no-tmutil"], host.io, platform)
+    await Promise.race([host.listening, exit])
+    await platform.clock.turn()
+    const asked = [...platform.timeMachine.calls]
+    host.signal("SIGTERM")
+
+    expect(await exit).toBe(0)
+    expect(asked).toEqual([])
+  })
+
+  test("are not kept by a core started for a command, nor by one a test starts without asking for them", async () => {
+    const { home } = ownTempHome()
+    const forTheCommand = createTestPlatform()
+
+    expect(await runCommand(["status", ...homeFlag(home)], ownHost(), forTheCommand)).toBe(0)
+    const { platform } = await ownTestCore()
+    await platform.clock.turn()
+
+    expect(forTheCommand.timeMachine.calls).toEqual([])
+    expect(platform.timeMachine.calls).toEqual([])
   })
 })
 
@@ -235,7 +286,7 @@ describe("the entry run as a process of its own", () => {
       expect(ended).toEqual({
         status: 2,
         stdout: "",
-        stderr: "kuroko core: unknown option; usage: --home <dir> [--vec-extension <path>] [--dev]\n"
+        stderr: "kuroko core: unknown option; usage: --home <dir> [--vec-extension <path>] [--dev] [--no-tmutil]\n"
       })
       expect(fs.existsSync(untouched)).toBe(false)
     }

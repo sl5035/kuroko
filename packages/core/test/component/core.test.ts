@@ -37,7 +37,8 @@ const HEALTHY = {
   sttProvider: null,
   session: "idle",
   models: { answer: false, embedding: false },
-  vectors: { embedded: 0, waiting: 0 }
+  vectors: { embedded: 0, waiting: 0 },
+  backups: { newestAt: null, owed: false, failed: false, secondFolder: "none" }
 }
 
 type Extras = Pick<StartCoreOptions, "vecExtensionPath" | "coreVersion">
