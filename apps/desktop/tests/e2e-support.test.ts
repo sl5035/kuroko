@@ -1,6 +1,7 @@
 import { once } from "node:events"
 import fs from "node:fs"
 import http from "node:http"
+import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import vm from "node:vm"
@@ -1188,6 +1189,26 @@ function firstBodyOf(part: StagedReplies | undefined): string {
   return body
 }
 
+/** Sends a stand-in a POST at `path` whose body stops partway, once the stand-in holds it, and gives the end of its connection. */
+async function sentInPart(url: string, path: string): Promise<{ ended: Promise<void> }> {
+  const { host, hostname, port } = new URL(url)
+  const socket = net.connect(Number(port), hostname)
+  onTestFinished(() => {
+    socket.destroy()
+  })
+  const ended = new Promise<void>((resolve) => socket.once("close", () => resolve()))
+  // The stand-in may end the connection with a reset: what counts is that it ends.
+  socket.on("error", () => {})
+  await once(socket, "connect")
+  socket.write(`POST ${path} HTTP/1.1\r\nHost: ${host}\r\nExpect: 100-continue\r\nContent-Length: 10\r\n\r\n`)
+  // Node's server says "100 Continue" once it has handed the request on, whose body it then waits for.
+  const [continued] = await once(socket, "data")
+  expect(String(continued)).toMatch(/^HTTP\/1\.1 100 Continue\r\n/)
+  // Short of its 10 bytes, so that the request is still arriving: a server's own close ends only idle connections.
+  socket.write("{}")
+  return { ended }
+}
+
 // The server a test of the whole app has its core read in Linear's place, reached here on this Mac as a core reaches it.
 describe("the stand-in for Linear", () => {
   const KEY = "made-up-key-for-this-test"
@@ -1252,11 +1273,12 @@ describe("the stand-in for Linear", () => {
     ])
   })
 
-  it("frees its port once it is closed, after a request as well", async () => {
+  it("frees its port once it is closed, ending a request that is still arriving", async () => {
     const { linear, close } = await stoppedAfterTest(linearStandInServer(), ({ close }) => close())
-    await (await post(`${linear.url}/graphql`, "{}")).text()
+    const arriving = await sentInPart(linear.url, "/graphql")
 
     await close()
+    await arriving.ended
     const again = http.createServer()
     onTestFinished(() => new Promise<void>((resolve) => again.close(() => resolve())))
     again.listen(Number(new URL(linear.url).port), "localhost")
@@ -1355,11 +1377,12 @@ describe("the stand-in for Slack", () => {
     ])
   })
 
-  it("frees its port once it is closed, after a request as well", async () => {
+  it("frees its port once it is closed, ending a request that is still arriving", async () => {
     const { slack, close } = await stoppedAfterTest(slackStandInServer(), ({ close }) => close())
-    await (await ask(atStandIn(slack.url, WHOM), WHOM.method)).text()
+    const arriving = await sentInPart(slack.url, "/api/auth.test")
 
     await close()
+    await arriving.ended
     const again = http.createServer()
     onTestFinished(() => new Promise<void>((resolve) => again.close(() => resolve())))
     again.listen(Number(new URL(slack.url).port), "localhost")
