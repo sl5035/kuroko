@@ -89,8 +89,8 @@ export function deriveUnit({ db, clock, models }: DeriveSeams, ref: UnitRef, { r
   return db.transaction(() => {
     // An account on its way out is cut no more: the chunks it still has go with it, and one written now would have to go too.
     if (isBeingRemoved(db, ref.accountId)) return { written: 0, deleted: 0, unchanged: 0 }
-    const members = liveMembers(db, ref)
-    const parent = commentedOn(db, ref, members)
+    const members = unitMembers(db, ref)
+    const parent = unitParent(db, ref, members)
     const unit = buildUnit({ key: ref.unitKey, source: ref.source, members, parent })
     if (unit === undefined) return { written: 0, deleted: deleteChunksFrom(db, ref, 0), unchanged: 0 }
     const eventIds = members.map((member) => member.eventId).concat(parent?.eventId ?? [])
@@ -130,7 +130,7 @@ function storeChunks(db: Db, ref: UnitRef, unit: Unit, derivationId: string, kno
 }
 
 /** The live objects whose unit is this one: the store finds the candidates, and the unit rules decide. */
-function liveMembers(db: Db, ref: UnitRef): Member[] {
+export function unitMembers(db: Db, ref: UnitRef): Member[] {
   return candidates(db, ref, parseUnitKey(ref.unitKey))
     .filter((row) => hasUnit(row.kind) && unitKeyOf(row) === ref.unitKey)
     .map(toMember)
@@ -158,8 +158,8 @@ function candidates(db: Db, { accountId, source }: UnitRef, selector: UnitSelect
   }
 }
 
-/** What a comment was made on, for its unit's title. */
-function commentedOn(db: Db, { accountId, source }: UnitRef, members: Member[]): ObjectName | undefined {
+/** What a comment's unit was made on, by its live version's id, key and title; undefined for every other unit, and while it is not live. */
+export function unitParent(db: Db, { accountId, source }: UnitRef, members: readonly Member[]): ObjectName | undefined {
   const [only] = members
   return only?.kind === "comment" ? liveName(db, { accountId, source, objectId: only.payload.parentId }) : undefined
 }

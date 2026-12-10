@@ -234,6 +234,16 @@ export function eventTimes(db: Db, seqs: readonly number[]): Map<number, string>
   return new Map(rows.map(({ seq, occurredAt }) => [seq, occurredAt]))
 }
 
+/** Who made each stored version, by the id its source gives a person; null where the version names nobody. */
+export function versionActors(db: Db, eventSeqs: readonly number[]): Map<number, string | null> {
+  if (eventSeqs.length === 0) return new Map()
+  const rows = db.all<{ seq: number; actorRef: string | null }>(
+    "SELECT seq, actor_ref AS actorRef FROM source_event WHERE seq IN (SELECT value FROM json_each(?))",
+    JSON.stringify([...new Set(eventSeqs)])
+  )
+  return new Map(rows.map(({ seq, actorRef }) => [seq, actorRef]))
+}
+
 /** The versions of an object whose content the log still holds, oldest first: after a deletion, those newer than it. */
 export function keptVersions(db: Db, { accountId, source, objectId }: ObjectRef): KeptVersion[] {
   return db.all<KeptVersion>(
