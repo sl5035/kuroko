@@ -2,7 +2,7 @@ import { paragraphsOf } from "@kuroko/core/bench"
 import { PAYLOAD_SCHEMAS, STATUS_CATEGORIES, type SourceEvent } from "@kuroko/core/events"
 import { describe, expect, test } from "vitest"
 import { extractionWorld, type GoldStatement, labelledUnits, TEMPTATIONS, type Temptation } from "../../src/extraction/labelled"
-import { SAMPLE_UNITS, WRITTEN_UNITS } from "../../src/extraction/units"
+import { SAMPLE_UNITS, SPOKEN_MEETINGS, SPOKEN_UNITS, WRITTEN_UNITS } from "../../src/extraction/units"
 import { emitWorkspace, type EmittedWorkspace, SOURCES, workspaceFiles } from "../../src/workspaces/emit"
 import { SMALL_WORLD } from "../../src/workspaces/small"
 import { holds } from "../support"
@@ -10,10 +10,14 @@ import { holds } from "../support"
 const WINDOW_MINUTES = 15
 const LINES_PER_STRETCH = 8
 
-/** A line of a unit as the core numbers it, with the name of whoever wrote it where it is a message or a comment. */
+/**
+ * A line of a unit as the core numbers it, with the name of whoever wrote it where it is a message or a comment, and the channel
+ * it came through where it is a meeting's.
+ */
 interface UnitLine {
   text: string
   writer: string | null
+  channel: "microphone" | "system" | null
 }
 
 /** A unit as the core cuts it from what a world's sources hold now: its lines in order, and whether it holds a direct message. */
@@ -66,20 +70,21 @@ function placed(event: SourceEvent, answered: ReadonlySet<string>): Placed | und
       const { parentId, containerId, createdAt, authorName, text } = PAYLOAD_SCHEMAS.message.parse(event.payload)
       const root = parentId ?? (answered.has(`${source} ${objectId}`) ? objectId : null)
       const unit = root === null ? `window:${containerId}:${windowStart(createdAt)}` : `thread:${root}`
-      return { unit: `${source} ${unit}`, order: [createdAt, objectId], direct, lines: [{ text, writer: authorName }] }
+      return { unit: `${source} ${unit}`, order: [createdAt, objectId], direct, lines: [{ text, writer: authorName, channel: null }] }
     }
     case "comment": {
       const { authorName, text } = PAYLOAD_SCHEMAS.comment.parse(event.payload)
-      return { unit: `${source} object:${objectId}`, order: ["", objectId], direct, lines: [{ text, writer: authorName }] }
+      return { unit: `${source} object:${objectId}`, order: ["", objectId], direct, lines: [{ text, writer: authorName, channel: null }] }
     }
     case "document": {
-      const lines = paragraphsOf(PAYLOAD_SCHEMAS.document.parse(event.payload).text).map(({ text }) => ({ text, writer: null }))
+      const { text: whole } = PAYLOAD_SCHEMAS.document.parse(event.payload)
+      const lines = paragraphsOf(whole).map(({ text }) => ({ text, writer: null, channel: null }))
       return { unit: `${source} doc:${objectId}`, order: ["", objectId], direct, lines }
     }
     case "transcript_segment": {
-      const { meetingId, seq, text } = PAYLOAD_SCHEMAS.transcript_segment.parse(event.payload)
+      const { meetingId, seq, channel, text } = PAYLOAD_SCHEMAS.transcript_segment.parse(event.payload)
       const unit = `${source} meeting:${meetingId}:${Math.floor(seq / LINES_PER_STRETCH)}`
-      return { unit, order: [seq, objectId], direct, lines: [{ text, writer: null }] }
+      return { unit, order: [seq, objectId], direct, lines: [{ text, writer: null, channel }] }
     }
     default:
       return undefined
@@ -135,8 +140,12 @@ const KEPT_FROM: Record<Temptation, (gold: readonly GoldStatement[]) => boolean>
   stitched_quote: (gold) => gold.length > 0,
   relative_date: (gold) => gold.some(({ predicate }) => predicate === "due_date"),
   number_cut: (gold) => gold.length > 0,
-  decision_without_item: (gold) => gold.some(({ predicate, subject }) => predicate === "decision" && subject === null)
+  decision_without_item: (gold) => gold.some(({ predicate, subject }) => predicate === "decision" && subject === null),
+  spoken_commitment: (gold) => gold.every(({ predicate }) => predicate !== "owner"),
+  misheard_name: (gold) => gold.every(({ predicate }) => predicate !== "owner")
 }
+// The temptations only speech has: a call records no one who speaks, and speech-to-text can write a name wrong.
+const SPOKEN_TEMPTATIONS: readonly Temptation[] = ["spoken_commitment", "misheard_name"]
 
 describe("the labelled world", () => {
   test("is the small world as its sources report it, with what is added after the small world's last day", () => {
@@ -153,10 +162,16 @@ describe("the labelled world", () => {
     expect(world.end).toBe("2026-11-30T23:59:59.999Z")
   })
 
-  test("writes every line between 10:00 and 13:00 UTC, so that a line's day is the same from UTC-10 to UTC+10", () => {
-    const written = WRITTEN_UNITS.flatMap(({ happenings }) => happenings.map(({ at }) => at.slice(11, 16)))
+  test("writes and says every line between 10:00 and 13:00 UTC, so that a line's day is the same from UTC-10 to UTC+10", () => {
+    const written = WRITTEN_UNITS.flatMap(({ happenings }) => happenings.map(({ at }) => at))
+    const said = SPOKEN_MEETINGS.flatMap(({ at, lines }) => [
+      at,
+      ...lines.map(({ endMs }) => new Date(Date.parse(at) + endMs).toISOString())
+    ])
+    const times = [...written, ...said].map((at) => at.slice(11, 16))
 
-    expect(written.filter((time) => time < "10:00" || time >= "13:00")).toEqual([])
+    expect(said.length).toBeGreaterThan(SPOKEN_MEETINGS.length)
+    expect(times.filter((time) => time < "10:00" || time >= "13:00")).toEqual([])
   })
 
   test("comes out byte for byte the same when it is emitted again", () => {
@@ -177,6 +192,7 @@ describe("the labelled units", () => {
       expect(unitOf(id).unit.direct, id).toBe(false)
     }
     expect(new Set(keys).size).toBe(UNITS.length)
+    expect(new Set(UNITS.map(({ id }) => id)).size).toBe(UNITS.length)
   })
 
   test("label every unit of the small workspace that is read, and at least 30 more of what people write", () => {
@@ -187,6 +203,46 @@ describe("the labelled units", () => {
     expect(SAMPLE_UNITS.map(({ id }) => unitOf(id).key).toSorted()).toEqual(read.toSorted())
     expect(WRITTEN_UNITS.length).toBeGreaterThanOrEqual(30)
     expect(written.filter((source) => source === undefined || source === "meeting")).toEqual([])
+  })
+
+  test("label every stretch of the kept meetings added, at least 10, each with lines of the microphone and of the other side", () => {
+    const small = new Set(cutUnits(emitWorkspace(SMALL_WORLD)).units.keys())
+    const stretches = [...CUT.units.keys()].filter((key) => key.startsWith("meeting ") && !small.has(key))
+    const channels = SPOKEN_UNITS.map(({ id }) => new Set(unitOf(id).unit.lines.map(({ channel }) => channel)))
+
+    expect(SPOKEN_UNITS.map(({ id }) => unitOf(id).key).toSorted()).toEqual(stretches.toSorted())
+    expect(SPOKEN_UNITS.length).toBeGreaterThanOrEqual(10)
+    expect(channels.filter((held) => !held.has("microphone") || !held.has("system") || held.size !== 2)).toEqual([])
+  })
+
+  test("keep no owner from an item taken on in speech, the microphone's \"I'll take it\" among them, nor from a misheard name", () => {
+    const spoken = new Set(SPOKEN_UNITS.map(({ id }) => id))
+    const taken = SPOKEN_UNITS.flatMap(({ id, tempts }) =>
+      unitOf(id).unit.lines.flatMap((line, index) =>
+        line.channel === "microphone" && holds(line.text, "I'll take it") ? [{ id, line: index + 1, tempts }] : []
+      )
+    )
+    const onlySpoken = UNITS.flatMap(({ id, tempts }) =>
+      tempts.flatMap(({ line, tempts: temptation }) => (SPOKEN_TEMPTATIONS.includes(temptation) ? [{ id, line }] : []))
+    )
+    const misheard = UNITS.flatMap(({ id, tempts }) =>
+      tempts.flatMap(({ line, tempts: temptation }) =>
+        temptation === "misheard_name" ? [unitOf(id).unit.lines[line - 1]?.text ?? ""] : []
+      )
+    )
+    const ownersSpoken = goldLines().filter(({ id, gold }) => spoken.has(id) && gold.predicate === "owner")
+
+    expect(taken).not.toHaveLength(0)
+    for (const { id, line, tempts } of taken) expect(tempts, `${id} ${line}`).toContainEqual({ line, tempts: "spoken_commitment" })
+    expect(onlySpoken.filter(({ id }) => !spoken.has(id))).toEqual([])
+    expect(misheard).not.toHaveLength(0)
+    for (const text of misheard) {
+      expect(
+        SMALL_WORLD.people.flatMap(({ name, aliases }) => [name, ...aliases]).filter((name) => holds(text, name)),
+        text
+      ).toEqual([])
+    }
+    expect(ownersSpoken.filter(({ line }) => line?.channel === "microphone")).not.toHaveLength(0)
   })
 
   test("are cut and numbered as the core cuts and numbers the small workspace's units", () => {

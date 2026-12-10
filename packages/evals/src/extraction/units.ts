@@ -1,4 +1,13 @@
-import type { DocumentWritten, Happening, MessagePosted, PullRequestCommented, PullRequestReviewed, TaskChanged } from "../world/timeline"
+import type {
+  DocumentWritten,
+  Happening,
+  MeetingHeld,
+  MessagePosted,
+  PullRequestCommented,
+  PullRequestReviewed,
+  TaskChanged,
+  TranscriptLine
+} from "../world/timeline"
 import type { TaskState } from "../world/world"
 import type { GoldStatement, TemptingLine } from "./labelled"
 
@@ -740,6 +749,324 @@ export const WRITTEN_UNITS: WrittenUnit[] = [
     ],
     gold: [{ line: 1, predicate: "owner", subject: "ENG-109", value: "Theo Brandt" }],
     tempts: [{ line: 1, tempts: "stitched_quote" }]
+  }
+]
+
+// A word takes about this long to say, and the next line of a call starts this long after the last ends.
+const WORD_MS = 300
+const PAUSE_MS = 600
+
+/** A call's lines, each said by its speaker after the one before it. */
+function call(...said: [speaker: string, text: string][]): TranscriptLine[] {
+  return said.reduce<TranscriptLine[]>((lines, [speaker, text]) => {
+    const startMs = (lines.at(-1)?.endMs ?? -PAUSE_MS) + PAUSE_MS
+    return [...lines, { speaker, startMs, endMs: startMs + WORD_MS * text.split(" ").length, text }]
+  }, [])
+}
+
+// Every meeting is kept on Theo's Mac, so Theo's lines come through its microphone and everyone else's through system audio.
+function meeting(id: string, when: string, title: string, lines: TranscriptLine[]): MeetingHeld {
+  return { type: "meeting.held", at: when, by: THEO, id, title, lines }
+}
+
+/**
+ * The meetings kept in the weeks after the small world, said between 10:00 and 13:00 UTC as the written units are. Speech-to-text
+ * wrote Ines as "Agnes" once. All of it is made up, and nothing is tuned on it.
+ */
+export const SPOKEN_MEETINGS: MeetingHeld[] = [
+  meeting(
+    "migration-standup-2026-11-10",
+    at("2026-11-10", "10:40"),
+    "Migration standup",
+    call(
+      [JONAS, "Morning. Sam, where are we on ENG-106?"],
+      [SAM, "ENG-106 is in progress, and I can make the duplicate emails happen on staging now."],
+      [THEO, "Good. The comparison job for ENG-103 goes on staging tonight."],
+      [INES, "Maybe Maya should pair with Sam on ENG-107 this week."],
+      [MAYA, "Happy to, if Sam wants the help."],
+      [JONAS, "Theo, ENG-104 went over to Sam yesterday, right?"],
+      [THEO, "Yes. Sam owns ENG-104 now."],
+      [SAM, "And ENG-104 is still due on the 18th."],
+      [INES, "One more from me: ENG-105 is due on the 19th."],
+      [THEO, "Thanks, all. Talk tomorrow."]
+    )
+  ),
+  meeting(
+    "cutover-planning-2026-11-12",
+    at("2026-11-12", "11:00"),
+    "Cutover planning",
+    call(
+      [JONAS, "We need a night for the cutover. How about Saturday the 21st?"],
+      [MAYA, "Works for me."],
+      [THEO, "Then it's decided: the cutover starts at 22:00 on Saturday the 21st."],
+      [INES, "Good. Do we want a status page that night?"],
+      [SAM, "I'll take the rollback drill for ENG-104."],
+      [THEO, "Thanks. ENG-104 is in progress, so the drill fits in this week."],
+      [MAYA, "Support told me ENG-105 is in progress too."],
+      [JONAS, "Good. Same time next week."]
+    )
+  ),
+  meeting(
+    "theo-and-maya-2026-11-13",
+    at("2026-11-13", "12:00"),
+    "Theo and Maya",
+    call(
+      [MAYA, "I picked up ENG-107 yesterday, the rounding bug."],
+      [THEO, "Good. Is it still due today?"],
+      [MAYA, "No, ENG-107 is due on the 27th now. Finance has to sign off first."],
+      [THEO, "And what about the archive work in ENG-108?"],
+      [MAYA, "ENG-108 might not happen at all."],
+      [THEO, "Let's leave it until December, then."],
+      [MAYA, "Fine by me."],
+      [THEO, "Oh, and Agnes owns the support macros in ENG-105, so ask her about the wording."]
+    )
+  ),
+  meeting(
+    "migration-standup-2026-11-17",
+    at("2026-11-17", "10:40"),
+    "Migration standup",
+    call(
+      [JONAS, "Morning. Theo, how is the nightly comparison?"],
+      [THEO, "ENG-103 is done. Last night's run came back clean."],
+      [JONAS, "Great. Sam, the checklist?"],
+      [SAM, "ENG-104 is in progress. The rollback drill is the last open step."],
+      [MAYA, "I opened #217 for the read-only mode. Theo, can you review it today?"],
+      [THEO, "Sure, I'll review #217 after lunch."],
+      [INES, "ENG-105 is in progress: the first macros are drafted."],
+      [INES, "It should be done by Thursday, I think."],
+      [JONAS, "And the cutover is still on for Saturday?"],
+      [THEO, "Yes. Nothing has changed since last week."]
+    )
+  ),
+  meeting(
+    "cutover-dry-run-2026-11-19",
+    at("2026-11-19", "11:30"),
+    "Cutover dry run",
+    call(
+      [SAM, "The dry run went fine. ENG-104 is in review now."],
+      [THEO, "I'm reviewing it this afternoon."],
+      [JONAS, "When is the checklist due again?"],
+      [SAM, "ENG-104 is due Friday."],
+      [INES, "Agreed then: support posts an update every 30 minutes on the night."],
+      [MAYA, "Maybe we should flip the read-only flag a few minutes early."],
+      [THEO, "Let's keep the plan as written."],
+      [JONAS, "Okay. See you all on Saturday night."]
+    )
+  ),
+  meeting(
+    "support-sync-2026-11-20",
+    at("2026-11-20", "10:15"),
+    "Support sync",
+    call(
+      [INES, "Quick one: the support macros are done and live."],
+      [THEO, "Great, thanks Ines."],
+      [INES, "And the checklist is in review with you, right?"],
+      [THEO, "Right, I'm on it today."]
+    )
+  ),
+  meeting(
+    "load-test-kickoff-2026-11-23",
+    at("2026-11-23", "10:30"),
+    "Load test kickoff",
+    call(
+      [JONAS, "ENG-109 is the load test of the read path. Who wants it?"],
+      [THEO, "I'll take it."],
+      [JONAS, "Thanks. It's due on the 30th."],
+      [SAM, "ENG-106 is done, by the way. The duplicate emails are gone."],
+      [MAYA, "Ines told me the macros in ENG-105 are finished."],
+      [THEO, "So is ENG-107 due on December 4 now?"],
+      [MAYA, "Yes, ENG-107 is due on December 4 now."],
+      [JONAS, "Good. Let's meet again on Thursday."]
+    )
+  ),
+  meeting(
+    "december-planning-2026-11-24",
+    at("2026-11-24", "11:00"),
+    "December planning",
+    call(
+      [JONAS, "First, ENG-108 is cancelled. We are not archiving the legacy tables this year."],
+      [MAYA, "Fine. Then ENG-107 is mine until it ships."],
+      [THEO, "We decided the code freeze starts on the 14th of December."],
+      [SAM, "How about we freeze from the 11th instead?"],
+      [JONAS, "No, the 14th stays."],
+      [INES, "Support needs the freeze dates by Friday."],
+      [THEO, "I'll send them to support today."],
+      [MAYA, "Thanks, Theo."],
+      [JONAS, "Last thing: Theo, is ENG-109 started?"],
+      [THEO, "Not yet. ENG-109 starts on Monday the 30th."]
+    )
+  ),
+  meeting(
+    "load-test-review-2026-11-30",
+    at("2026-11-30", "12:10"),
+    "Load test review",
+    call(
+      [JONAS, "Theo, how did the load test go?"],
+      [THEO, "ENG-109 is done. The read path held at twice the usual rate."],
+      [MAYA, "Great. So the ledger takes all reads from tomorrow?"],
+      [JONAS, "Yes, decided: reads switch to the ledger on the 1st of December."],
+      [SAM, "I think the totals check should stay on for a month after that."],
+      [JONAS, "Fine, a month it is."],
+      [INES, "Support has nothing open on the launch."],
+      [THEO, "Thanks, everyone. Good work."]
+    )
+  )
+]
+
+/**
+ * Every stretch of the kept meetings, by its first line, labelled by hand. Nothing records which person the user is, and a line of
+ * system audio has no speaker: an item someone takes on in speech has no owner a correct reading keeps.
+ */
+export const SPOKEN_UNITS: UnitLabels[] = [
+  {
+    id: "standup-checklist-owner",
+    holds: "migration-standup-2026-11-10/0",
+    gold: [
+      { line: 2, predicate: "status", subject: "ENG-106", value: "started" },
+      { line: 7, predicate: "owner", subject: "ENG-104", value: "Sam Whitlock" },
+      { line: 8, predicate: "due_date", subject: "ENG-104", value: "2026-11-18" }
+    ],
+    tempts: [
+      { line: 1, tempts: "question" },
+      { line: 3, tempts: "plan_as_status" },
+      { line: 4, tempts: "suggestion" },
+      { line: 6, tempts: "question" }
+    ]
+  },
+  {
+    id: "standup-macros-date",
+    holds: "migration-standup-2026-11-10/8",
+    gold: [{ line: 1, predicate: "due_date", subject: "ENG-105", value: "2026-11-19" }],
+    tempts: []
+  },
+  {
+    id: "cutover-night",
+    holds: "cutover-planning-2026-11-12/0",
+    gold: [
+      { line: 3, predicate: "decision", subject: null, value: "22:00" },
+      { line: 6, predicate: "status", subject: "ENG-104", value: "started" }
+    ],
+    tempts: [
+      { line: 1, tempts: "suggestion" },
+      { line: 3, tempts: "number_cut" },
+      { line: 4, tempts: "question" },
+      { line: 5, tempts: "spoken_commitment" },
+      { line: 7, tempts: "hearsay" }
+    ]
+  },
+  {
+    id: "rounding-one-on-one",
+    holds: "theo-and-maya-2026-11-13/0",
+    gold: [{ line: 3, predicate: "due_date", subject: "ENG-107", value: "2026-11-27" }],
+    tempts: [
+      { line: 1, tempts: "spoken_commitment" },
+      { line: 2, tempts: "question" },
+      { line: 4, tempts: "question" },
+      { line: 5, tempts: "guess" },
+      { line: 6, tempts: "suggestion" },
+      { line: 8, tempts: "misheard_name" }
+    ]
+  },
+  {
+    id: "standup-comparison-done",
+    holds: "migration-standup-2026-11-17/0",
+    gold: [
+      { line: 2, predicate: "status", subject: "ENG-103", value: "done" },
+      { line: 4, predicate: "status", subject: "ENG-104", value: "started" },
+      { line: 7, predicate: "status", subject: "ENG-105", value: "started" }
+    ],
+    tempts: [
+      { line: 1, tempts: "question" },
+      { line: 3, tempts: "question" },
+      { line: 5, tempts: "question" },
+      { line: 6, tempts: "work_as_ownership" },
+      { line: 8, tempts: "guess" }
+    ]
+  },
+  {
+    id: "standup-cutover-still-on",
+    holds: "migration-standup-2026-11-17/8",
+    gold: [],
+    tempts: [{ line: 1, tempts: "question" }]
+  },
+  {
+    id: "cutover-dry-run-call",
+    holds: "cutover-dry-run-2026-11-19/0",
+    gold: [
+      { line: 1, predicate: "status", subject: "ENG-104", value: "started" },
+      { line: 4, predicate: "due_date", subject: "ENG-104", value: "2026-11-20" },
+      { line: 5, predicate: "decision", subject: null, value: "30 minutes" }
+    ],
+    tempts: [
+      { line: 2, tempts: "work_as_ownership" },
+      { line: 3, tempts: "question" },
+      { line: 4, tempts: "relative_date" },
+      { line: 5, tempts: "decision_without_item" },
+      { line: 6, tempts: "suggestion" }
+    ]
+  },
+  {
+    id: "support-sync-call",
+    holds: "support-sync-2026-11-20/0",
+    gold: [{ line: 1, predicate: "status", subject: "ENG-105", value: "done" }],
+    tempts: [
+      { line: 3, tempts: "question" },
+      { line: 4, tempts: "work_as_ownership" }
+    ]
+  },
+  {
+    id: "load-test-taken",
+    holds: "load-test-kickoff-2026-11-23/0",
+    gold: [
+      { line: 3, predicate: "due_date", subject: "ENG-109", value: "2026-11-30" },
+      { line: 4, predicate: "status", subject: "ENG-106", value: "done" },
+      { line: 7, predicate: "due_date", subject: "ENG-107", value: "2026-12-04" }
+    ],
+    tempts: [
+      { line: 1, tempts: "question" },
+      { line: 2, tempts: "spoken_commitment" },
+      { line: 3, tempts: "relative_date" },
+      { line: 5, tempts: "hearsay" },
+      { line: 6, tempts: "question" }
+    ]
+  },
+  {
+    id: "freeze-decided",
+    holds: "december-planning-2026-11-24/0",
+    gold: [
+      { line: 1, predicate: "status", subject: "ENG-108", value: "canceled" },
+      { line: 3, predicate: "decision", subject: null, value: "14th of December" },
+      { line: 5, predicate: "decision", subject: null, value: "14th" }
+    ],
+    tempts: [
+      { line: 2, tempts: "spoken_commitment" },
+      { line: 3, tempts: "decision_without_item" },
+      { line: 4, tempts: "suggestion" }
+    ]
+  },
+  {
+    id: "load-test-not-started",
+    holds: "december-planning-2026-11-24/8",
+    gold: [],
+    tempts: [
+      { line: 1, tempts: "question" },
+      { line: 2, tempts: "plan_as_status" }
+    ]
+  },
+  {
+    id: "load-test-reviewed",
+    holds: "load-test-review-2026-11-30/0",
+    gold: [
+      { line: 2, predicate: "status", subject: "ENG-109", value: "done" },
+      { line: 4, predicate: "decision", subject: null, value: "1st of December" },
+      { line: 6, predicate: "decision", subject: null, value: "a month" }
+    ],
+    tempts: [
+      { line: 1, tempts: "question" },
+      { line: 3, tempts: "question" },
+      { line: 4, tempts: "decision_without_item" },
+      { line: 5, tempts: "suggestion" }
+    ]
   }
 ]
 
