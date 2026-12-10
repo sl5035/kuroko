@@ -387,7 +387,7 @@
  "Provider",
  "Question",
  "Questions for a deeper answer, with numbered excerpts from your sources, your notes, a meeting's last lines when asked in one, and a picture of your screen when you asked about it",
- "Questions to answer, with numbered excerpts from your sources, your notes, a meeting's last lines when asked in one, and a picture of your screen when you asked about it",
+ "Questions to answer, with numbered excerpts from your sources, your notes, a meeting's last lines when asked in one, the meeting's brief when it is matched to an event of your Google calendar while the brief is on, and a picture of your screen when you asked about it",
  "Quit Kuroko",
  "Read again",
  "Read around {title} · {found} shown",

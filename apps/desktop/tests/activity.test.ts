@@ -15,7 +15,7 @@ const GONE: Excerpt = { source: null, title: null }
 
 /** What a call of each role carries, as its row says it. */
 const QUESTIONS =
-  "Questions to answer, with numbered excerpts from your sources, your notes, a meeting's last lines when asked in one, and a picture of your screen when you asked about it"
+  "Questions to answer, with numbered excerpts from your sources, your notes, a meeting's last lines when asked in one, the meeting's brief when it is matched to an event of your Google calendar while the brief is on, and a picture of your screen when you asked about it"
 const CHECKS = "Lines of answers, with their excerpts, to check them, and lines of meetings, to tell a question"
 const EMBEDDINGS = "The text of your sources' items and meetings, and questions, to search by meaning"
 const NOTHING_SENT = "Nothing sent in the last seven days."
