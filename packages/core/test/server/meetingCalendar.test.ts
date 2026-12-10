@@ -10,13 +10,14 @@ import {
   readMeeting,
   replaceCalendarWindow,
   saveCalendarRead,
+  setAccountStatus,
   writeSettings,
   type CalendarAttendeeRow,
   type CalendarRow,
   type Db
 } from "../../src/store/index"
 import { FakeClock, type MemoryLogger } from "../../src/testing/index"
-import { openBench, type Bench } from "../ingest/support"
+import { ACCOUNT, append, at, numberFourteen, openBench, removal, type Bench } from "../ingest/support"
 import { errorOf, greetedPeer, sampleBench, serveRpc, successOf } from "./support"
 
 // Made up: every event, person and address.
@@ -771,7 +772,7 @@ describe("a match that waits for a calendar read that ends well", () => {
 })
 
 describe("the brief of the meeting in session", () => {
-  test("is its matched event's brief, the same object at each call, and none for another meeting, while idle or with the brief off", () => {
+  test("is its matched event's brief at each call, and none for another meeting, while idle or with the brief off", () => {
     const { calendar, db, logger, session } = calendarBench(START, [review()], { brief: true, cue: true })
     expect(calendar.briefFor(MEETING)).toBeUndefined()
     begun(db, START)
@@ -780,26 +781,25 @@ describe("the brief of the meeting in session", () => {
     const brief = calendar.briefFor(MEETING)
 
     expect(brief).toEqual(REVIEW_BRIEF)
-    expect(calendar.briefFor(MEETING)).toBe(brief)
+    expect(calendar.briefFor(MEETING)).toEqual(REVIEW_BRIEF)
     expect(calendar.briefFor("made-up-meeting-other")).toBeUndefined()
     session.standing = { state: "live", meetingId: "made-up-meeting-other" }
     expect(calendar.briefFor(MEETING)).toBeUndefined()
     session.standing = IDLE
     expect(calendar.briefFor(MEETING)).toBeUndefined()
     session.standing = { state: "paused", meetingId: MEETING }
-    expect(calendar.briefFor(MEETING)).toBe(brief)
+    expect(calendar.briefFor(MEETING)).toEqual(REVIEW_BRIEF)
     writeSettings(db, { "meeting.brief": false }, logger)
     expect(calendar.briefFor(MEETING)).toBeUndefined()
     writeSettings(db, { "meeting.brief": true }, logger)
-    expect(calendar.briefFor(MEETING)).toBe(brief)
+    expect(calendar.briefFor(MEETING)).toEqual(REVIEW_BRIEF)
   })
 
   test("is none after a read of its account that failed and once its row is gone, and the same again after a read that ended well", () => {
     const { calendar, clock, db } = calendarBench(START, [review(), standup()], { brief: true, cue: true })
     begun(db, START)
     calendar.started(MEETING, ref(review()))
-    const brief = calendar.briefFor(MEETING)
-    expect(brief).toEqual(REVIEW_BRIEF)
+    expect(calendar.briefFor(MEETING)).toEqual(REVIEW_BRIEF)
 
     clock.advance(60_000)
     saveCalendarRead(db, GOOGLE_ACCOUNT, { at: iso(clock.now()), error: "unavailable", limitedUntil: null })
@@ -809,7 +809,7 @@ describe("the brief of the meeting in session", () => {
     clock.advance(60_000)
     saveCalendarRead(db, GOOGLE_ACCOUNT, { at: iso(clock.now()), error: null, limitedUntil: null })
     calendar.changed()
-    expect(calendar.briefFor(MEETING)).toBe(brief)
+    expect(calendar.briefFor(MEETING)).toEqual(REVIEW_BRIEF)
 
     clock.advance(60_000)
     readWell(db, [standup()], clock.now())
@@ -817,12 +817,13 @@ describe("the brief of the meeting in session", () => {
     expect(calendar.briefFor(MEETING)).toBeUndefined()
   })
 
-  test("is built only while the brief is on, at a start or a choice: a choice of another event gives its brief, and one of none gives none", () => {
+  test("is that of the event a start or a choice matched, while the brief is on: a choice of another event gives its brief, and one of none gives none", () => {
     const { calendar, db, logger } = calendarBench(START + 60_000, [review(), standup()], { brief: false, cue: true })
     begun(db, START + 60_000)
     calendar.started(MEETING, ref(review()))
-    writeSettings(db, { "meeting.brief": true }, logger)
     expect(calendar.briefFor(MEETING)).toBeUndefined()
+    writeSettings(db, { "meeting.brief": true }, logger)
+    expect(calendar.briefFor(MEETING)).toEqual(REVIEW_BRIEF)
 
     calendar.match(ref(standup()))
     expect(calendar.briefFor(MEETING)).toEqual({ ...REVIEW_BRIEF, title: "Made-up standup" })
@@ -833,33 +834,70 @@ describe("the brief of the meeting in session", () => {
 
     writeSettings(db, { "meeting.brief": false }, logger)
     calendar.match(ref(standup()))
-    writeSettings(db, { "meeting.brief": true }, logger)
     expect(calendar.briefFor(MEETING)).toBeUndefined()
+    writeSettings(db, { "meeting.brief": true }, logger)
+    expect(calendar.briefFor(MEETING)).toEqual({ ...REVIEW_BRIEF, title: "Made-up standup" })
+  })
+
+  test.each(["tombstone", "absent"] as const)(
+    "links no more, from the next call on, an item the invitation names once its source's %s of it is stored",
+    async (op) => {
+      const bench = await sampleBench()
+      const fourteen = numberFourteen("pull_request", 0)
+      append(bench, [fourteen])
+      bench.clock.advance(START - bench.clock.now())
+      const planned = review({ description: "Made-up: https://github.com/tallybrook/ledger-service/pull/14" })
+      const { calendar, db } = calendarOn(bench, [planned], { brief: true, cue: true })
+      begun(db, START)
+      calendar.started(MEETING, ref(planned))
+      expect(calendar.briefFor(MEETING)?.links).toEqual([{ type: "pull_request", label: "#14", title: "Move the writes to the ledger" }])
+
+      append(bench, [removal(op, fourteen, at(1))])
+
+      expect(calendar.briefFor(MEETING)).toEqual(REVIEW_BRIEF)
+    }
+  )
+
+  test("names nobody and links nothing a source's account gave, from the next call on, once that account is being removed", async () => {
+    const bench = await sampleBench()
+    bench.clock.advance(START - bench.clock.now())
+    const planned = review({
+      title: "Made-up ENG-101 review",
+      attendees: [invited("user@example.com", null, true), invited("maya@tallybrook.example", null)]
+    })
+    const { calendar, db } = calendarOn(bench, [planned], { brief: true, cue: true })
+    begun(db, START)
+    calendar.started(MEETING, ref(planned))
+    expect(calendar.briefFor(MEETING)).toMatchObject({ people: [{ name: "Maya Okafor" }], links: [{ label: "ENG-101" }] })
+    expect(calendar.attendeeNames()).toEqual(["Maya Okafor"])
+
+    setAccountStatus(db, ACCOUNT, "disconnected")
+
+    expect(calendar.briefFor(MEETING)).toEqual({ title: "Made-up ENG-101 review", people: [], others: 2, links: [] })
+    expect(calendar.attendeeNames()).toEqual([])
   })
 })
 
 describe("keeping the brief in step", () => {
-  test("builds it once told that the brief came on in a meeting matched while it was off, and drops it once told it went off", () => {
+  test("follows the switch from the next call on in a meeting matched while it was off, whether or not it was told of the change", () => {
     const { calendar, db, logger } = calendarBench(START, [review()], { brief: false, cue: true })
     begun(db, START)
     calendar.started(MEETING, ref(review()))
     expect(calendar.view().match).toEqual(shown(review()))
-
-    writeSettings(db, { "meeting.brief": true }, logger)
-    calendar.changed()
-    const brief = calendar.briefFor(MEETING)
-    expect(brief).toEqual(REVIEW_BRIEF)
-
-    writeSettings(db, { "meeting.brief": false }, logger)
-    calendar.changed()
-    writeSettings(db, { "meeting.brief": true }, logger)
     expect(calendar.briefFor(MEETING)).toBeUndefined()
+
+    writeSettings(db, { "meeting.brief": true }, logger)
+    expect(calendar.briefFor(MEETING)).toEqual(REVIEW_BRIEF)
     calendar.changed()
     expect(calendar.briefFor(MEETING)).toEqual(REVIEW_BRIEF)
-    expect(calendar.briefFor(MEETING)).not.toBe(brief)
+
+    writeSettings(db, { "meeting.brief": false }, logger)
+    expect(calendar.briefFor(MEETING)).toBeUndefined()
+    calendar.changed()
+    expect(calendar.briefFor(MEETING)).toBeUndefined()
   })
 
-  test("builds a new one when the invitation's title, description or people change, and keeps it when a read only confirms them", () => {
+  test("follows the invitation as reads rewrite its title or people, and stays the same when a read changes nothing the brief holds", () => {
     const { calendar, clock, db } = calendarBench(START, [reviewWithTheo()], { brief: true, cue: false })
     begun(db, START)
     calendar.started(MEETING, ref(reviewWithTheo()))
@@ -875,14 +913,14 @@ describe("keeping the brief in step", () => {
       return calendar.briefFor(MEETING)
     }
 
-    expect(readAgain(reviewWithTheo())).toBe(first)
-    expect(readAgain({ ...reviewWithTheo(), conferenceUrl: "https://meet.example.com/made-up-moved", updatedAt: iso(START) })).toBe(first)
+    expect(readAgain(reviewWithTheo())).toEqual(first)
+    expect(readAgain({ ...reviewWithTheo(), conferenceUrl: "https://meet.example.com/made-up-moved", updatedAt: iso(START) })).toEqual(
+      first
+    )
     const lessTheo = readAgain(review())
     expect(lessTheo).toEqual(REVIEW_BRIEF)
     expect(JSON.stringify(lessTheo)).not.toContain("Theo Brandt")
-    const described = readAgain(review({ description: "Made-up notes for the review" }))
-    expect(described).toEqual(REVIEW_BRIEF)
-    expect(described).not.toBe(lessTheo)
+    expect(readAgain(review({ description: "Made-up notes for the review" }))).toEqual(REVIEW_BRIEF)
     expect(readAgain(review({ description: "Made-up notes for the review", title: "Made-up ledger review, moved" }))).toEqual({
       ...REVIEW_BRIEF,
       title: "Made-up ledger review, moved"

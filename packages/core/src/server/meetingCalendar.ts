@@ -58,8 +58,8 @@ export interface MeetingCalendar {
   /** The names of the people the brief of the meeting in session names, in its order; none without a brief. */
   attendeeNames(): string[]
   /**
-   * Told after a calendar read ended, a setting changed or the Mac woke: makes a match that waits, keeps the brief in step with the
-   * switch and its event's row, tells windows when what calendar.events answers changed, and times the next change. Never throws.
+   * Told after a calendar read ended, a setting changed or the Mac woke: makes a match that waits, tells windows when what
+   * calendar.events answers changed, and times the next change. Never throws.
    */
   changed(): void
   /** Cancels the timer, as the core stops and before its store closes. */
@@ -73,20 +73,13 @@ interface Look {
   now: number
 }
 
-/** The meeting that started last: the cue the user clicked to start it, the event it is matched to, and that event's brief. */
+/** The meeting that started last: the cue the user clicked to start it, and the event it is matched to. */
 interface Held {
   meetingId: string
   clicked: CalendarEventRef | null
   event: CalendarEventRef | null
   /** Whether a match that found nothing while a read had not ended well is made again once one has. */
   waiting: boolean
-  brief: HeldBrief | undefined
-}
-
-/** A brief, and what of its event's row it was built from: a row that says something else builds it again. */
-interface HeldBrief {
-  brief: MeetingBrief
-  from: string
 }
 
 /** The meeting calendar of a core: of the calendar's rows it trusts only those the latest read of their account ended well with. */
@@ -152,38 +145,26 @@ export function createMeetingCalendar({ db, clock, logger, standing, publish }: 
     }
   }
 
-  /** Makes the held meeting's match while it waits, and keeps its brief in step with the switch and its event's row. */
+  /** Makes the held meeting's match while it waits, and ends the wait while both switches are off. */
   function keepHeldInStep(settings: Settings): void {
     if (held === undefined) return
     if (!calendarWanted(settings)) {
-      held = { ...held, waiting: false, brief: undefined }
+      held = { ...held, waiting: false }
       return
     }
     const { state, meetingId } = standing()
-    if (state === "idle" || meetingId !== held.meetingId) return
-    if (held.waiting) {
-      const { next, how } = attempted(held, settings)
-      held = next
-      if (next.event !== null) lastMatched = next.event
-      if (!next.waiting) logMatched(next, how)
-    }
-    if (!settings["meeting.brief"]) {
-      held = { ...held, brief: undefined }
-      return
-    }
-    if (held.event === null) return
-    const row = readCalendarEvent(db, held.event.accountId, held.event.eventId)
-    if (row !== undefined && eventHolds(row, readCalendarReads(db)) && held.brief?.from !== contentOf(row)) {
-      held = { ...held, brief: briefOf(row) }
-    }
+    if (!held.waiting || state === "idle" || meetingId !== held.meetingId) return
+    const { next, how, matched } = attempted(held)
+    held = next
+    if (next.event !== null) lastMatched = next.event
+    if (!next.waiting) logMatched(next, how, settings["meeting.brief"] ? matched : undefined)
   }
 
-  /** The held meeting after a match attempt: matched, with its brief while the brief is on, or still without its event. */
-  function attempted(current: Held, settings: Settings): { next: Held; how: MatchHow } {
+  /** The held meeting after a match attempt, matched or still without its event, and the row of the event it was matched to. */
+  function attempted(current: Held): { next: Held; how: MatchHow; matched: CalendarRow | undefined } {
     const { event, how, waiting } = attempt(current)
-    if (event === undefined) return { next: { ...current, waiting }, how }
-    const brief = settings["meeting.brief"] ? briefOf(event) : undefined
-    return { next: { ...current, event: refOf(event), waiting: false, brief }, how }
+    if (event === undefined) return { next: { ...current, waiting }, how, matched: undefined }
+    return { next: { ...current, event: refOf(event), waiting: false }, how, matched: event }
   }
 
   /**
@@ -205,37 +186,34 @@ export function createMeetingCalendar({ db, clock, logger, standing, publish }: 
     return { ...found, waiting: found.event === undefined && readsUnsettled(reads) }
   }
 
-  function briefOf(row: CalendarRow): HeldBrief {
-    return { brief: buildBrief(db, row), from: contentOf(row) }
-  }
-
-  /** Logs how the meeting was matched, by counts alone: nothing of the invitation. */
-  function logMatched({ meetingId, event, waiting, brief }: Held, how: MatchHow): void {
-    const { people, links } = brief?.brief ?? { people: [], links: [] }
+  /** Logs how the meeting was matched, by counts alone: those of the brief of `briefed`, the event matched while the brief is on. */
+  function logMatched({ meetingId, event, waiting }: Held, how: MatchHow, briefed: CalendarRow | undefined): void {
+    const { people, links } = briefed === undefined ? { people: [], links: [] } : buildBrief(db, briefed)
     logger.info("calendar", "matched", { meetingId, how, matched: event !== null, waiting, people: people.length, links: links.length })
   }
 
   function briefFor(meetingId: string): MeetingBrief | undefined {
     const current = held
-    if (current?.brief === undefined || current.event === null || current.meetingId !== meetingId) return undefined
+    if (current === undefined || current.event === null || current.meetingId !== meetingId) return undefined
     const { state, meetingId: inSession } = standing()
     if (state === "idle" || inSession !== meetingId || !readSettings(db, logger)["meeting.brief"]) return undefined
     const row = readCalendarEvent(db, current.event.accountId, current.event.eventId)
-    return row !== undefined && eventHolds(row, readCalendarReads(db)) ? current.brief.brief : undefined
+    // Built at each call, never kept: what a source deleted or hid since, or what left with its account, is sent no more.
+    return row !== undefined && eventHolds(row, readCalendarReads(db)) ? buildBrief(db, row) : undefined
   }
 
   return {
     view: () => look().view,
     started(meetingId, clicked) {
-      held = { meetingId, clicked: clicked ?? null, event: null, waiting: false, brief: undefined }
+      held = { meetingId, clicked: clicked ?? null, event: null, waiting: false }
       // The session has started either way: a meeting a failure left with no event can still be matched by hand.
       try {
         const settings = readSettings(db, logger)
         if (calendarWanted(settings)) {
-          const { next, how } = attempted(held, settings)
+          const { next, how, matched } = attempted(held)
           held = next
           if (next.event !== null) lastMatched = next.event
-          logMatched(next, how)
+          logMatched(next, how, settings["meeting.brief"] ? matched : undefined)
         }
       } catch (err) {
         logger.error("calendar", "match_failed", errorFields(err))
@@ -254,10 +232,9 @@ export function createMeetingCalendar({ db, clock, logger, standing, publish }: 
         throw new RpcError("not_found", "that event is no meeting on the calendar now")
       }
       const chosen = row === undefined ? null : refOf(row)
-      const brief = row !== undefined && settings["meeting.brief"] ? briefOf(row) : undefined
-      held = { ...held, event: chosen, waiting: false, brief }
+      held = { ...held, event: chosen, waiting: false }
       lastMatched = chosen
-      if (wanted) logMatched(held, "chosen")
+      if (wanted) logMatched(held, "chosen", settings["meeting.brief"] ? row : undefined)
       tellNow()
     },
     briefFor,
@@ -294,9 +271,4 @@ function shown({ accountId, eventId, title, startsAt, endsAt }: StoredCalendarEv
 
 function refOf({ accountId, eventId }: CalendarEventRef): CalendarEventRef {
   return { accountId, eventId }
-}
-
-/** What of an event's row its brief is built from. */
-function contentOf({ title, description, attendees }: CalendarRow): string {
-  return JSON.stringify([title, description, attendees])
 }
