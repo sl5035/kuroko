@@ -12,7 +12,7 @@ import {
   type MethodParams,
   type MethodResult
 } from "@kuroko/protocol"
-import type { CoreFailure, MeetingReply } from "../../shared/ipc"
+import type { CalendarEventRef, CoreFailure, MeetingReply, MeetingStartOptions } from "../../shared/ipc"
 import type { MeetingEnd, MeetingNotice } from "../../shared/meeting"
 import type { CaptureManager, CaptureManagerStatus, CaptureOptions } from "../capture/manager"
 import type { Logger } from "../services/logger"
@@ -67,6 +67,8 @@ interface Meeting {
   /** The core's id for it. A meeting that is not kept gets another when it is begun again after its core went. */
   id: string
   keep: boolean
+  /** The calendar event whose cue started it: a core it is carried on in matches it to that event again. */
+  event?: CalendarEventRef
   /** How a meeting that waits for its core stood when the core went, which is how it is to stand again. */
   resumeAs: "live" | "paused"
 }
@@ -160,7 +162,7 @@ export class MeetingController {
   }
 
   /** Starts a meeting in the core and, once the core has accepted it, the capture. A refusal leaves nothing running. */
-  async start({ keep }: { keep: boolean }): Promise<MeetingReply> {
+  async start({ keep, event }: MeetingStartOptions): Promise<MeetingReply> {
     if (DECISIONS[this.current].start !== "begin") return refused("conflict")
     const followed = this.followed
     if (followed === null || followed.client !== this.deps.core.client) return refused("unavailable")
@@ -172,7 +174,7 @@ export class MeetingController {
     await this.deps.keys.handedOver(client)
     // The user is told that a start which was given up did not happen, so a session it leads to after all is erased.
     const begunLate = (began: MethodResult<"session.start">): void => void this.endLate(client, began.meetingId, "session.discard")
-    const answer = subscribed.ok ? await this.ask(client, "session.start", { keep, source: "audio" }, begunLate) : subscribed
+    const answer = subscribed.ok ? await this.ask(client, "session.start", { keep, source: "audio", event }, begunLate) : subscribed
     if (!answer.ok) {
       this.current = "idle"
       this.deps.logger.warn(SCOPE, "start refused", { code: answer.error.code })
@@ -184,7 +186,7 @@ export class MeetingController {
       this.current = "idle"
       return refused("unavailable")
     }
-    this.meeting = { id: answer.result.meetingId, keep, resumeAs: "live" }
+    this.meeting = { id: answer.result.meetingId, keep, event, resumeAs: "live" }
     this.client = client
     this.deps.logger.info(SCOPE, "started", { meetingId: answer.result.meetingId, keep })
     this.catchUp(client, answer.result.meetingId)
@@ -450,8 +452,8 @@ export class MeetingController {
       return
     }
     const params = meeting.keep
-      ? { keep: true, source: "audio" as const, continues: meeting.id }
-      : { keep: false, source: "audio" as const }
+      ? { keep: true, source: "audio" as const, continues: meeting.id, event: meeting.event }
+      : { keep: false, source: "audio" as const, event: meeting.event }
     // A meeting that is carried on only after that was given up has ended here. Its lines are stored, so it is finished.
     const begunLate = (began: MethodResult<"session.start">): void => void this.endLate(client, began.meetingId, "session.finish")
     const answer = subscribed.ok ? await this.ask(client, "session.start", params, begunLate) : subscribed

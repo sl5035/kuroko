@@ -44,6 +44,7 @@ import {
   type DiagnosticsExportReply,
   type GoogleConnectReply,
   type MeetingReply,
+  type MeetingStartOptions,
   type ScreenAskReply,
   type SourceConnectReply,
   type SourceCredentialReply,
@@ -102,7 +103,7 @@ function bridge() {
   /** The meeting controller, as much as the bridge uses: its controls, which answer as the test says, and its one listener. */
   const meeting = {
     reply: { ok: true } as MeetingReply,
-    start: vi.fn(async (_options: { keep: boolean }) => meeting.reply),
+    start: vi.fn(async (_options: MeetingStartOptions) => meeting.reply),
     pause: vi.fn(async () => meeting.reply),
     resume: vi.fn(async () => meeting.reply),
     finish: vi.fn(async () => meeting.reply),
@@ -391,6 +392,29 @@ describe("a meeting's controls", () => {
     // And nothing else a window sends with the choice reaches the controller.
     await invoke("meeting:start", { keep: true, continues: "another-meeting", source: "transcript" })
     expect(meeting.start).toHaveBeenCalledExactlyOnceWith({ keep: true })
+  })
+
+  // The core matches the meeting to the event a cue was clicked for, so a window may name it, and only as the core takes one.
+  it("start one with the calendar event a window names, whole, and nothing for an event the core would not take", async () => {
+    const { meeting, invoke } = bridge()
+    const event = { accountId: "acct-google", eventId: "evt-made-up-1" }
+
+    for (const refused of [
+      "evt",
+      { accountId: "acct-google" },
+      { ...event, title: "Planted title" },
+      { accountId: "acct-google", eventId: "e".repeat(1_025) }
+    ]) {
+      expect(await invoke("meeting:start", { keep: true, event: refused })).toEqual({ ok: false, error: { code: "invalid_params" } })
+    }
+    expect(meeting.start).not.toHaveBeenCalled()
+
+    expect(await invoke("meeting:start", { keep: true, event, continues: "another-meeting" })).toEqual({ ok: true })
+    expect(meeting.start).toHaveBeenLastCalledWith({ keep: true, event })
+    const longest = { accountId: "acct-google", eventId: "e".repeat(1_024) }
+    expect(await invoke("meeting:start", { keep: false, event: longest })).toEqual({ ok: true })
+    expect(meeting.start).toHaveBeenLastCalledWith({ keep: false, event: longest })
+    expect(meeting.start).toHaveBeenCalledTimes(2)
   })
 
   it("are refused to a sender that is not one of the app's own top-level frames", async () => {

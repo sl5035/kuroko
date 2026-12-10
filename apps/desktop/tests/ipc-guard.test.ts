@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import {
   dragStep,
+  meetingOptions,
   panelLayout,
   questionAsked,
   rendererSettingsPatch,
@@ -128,6 +129,30 @@ describe("IPC boundaries", () => {
     expect(questionAsked("x".repeat(2_000))).toHaveLength(2_000)
     for (const input of [null, undefined, 42, "", "x".repeat(2_001), ["What?"], { question: "What?" }]) {
       expect(questionAsked(input)).toBeNull()
+    }
+  })
+  // A start names the calendar event a cue was clicked for only as the core would take one: its own schema, limits and all.
+  it("accepts a meeting's start as a choice of keeping it, with a calendar event the core would take, and keeps nothing else", () => {
+    const event = { accountId: "acct-google", eventId: "evt-made-up-1" }
+    expect(meetingOptions({ keep: true })).toStrictEqual({ keep: true })
+    expect(meetingOptions({ keep: true, event: undefined })).toStrictEqual({ keep: true })
+    expect(meetingOptions({ keep: false, event, continues: "another-meeting", source: "transcript" })).toStrictEqual({ keep: false, event })
+    const longest = { accountId: "a".repeat(100), eventId: "e".repeat(1_024) }
+    expect(meetingOptions({ keep: true, event: longest })).toStrictEqual({ keep: true, event: longest })
+    for (const refused of [
+      null,
+      "evt-made-up-1",
+      [event],
+      { accountId: "acct-google" },
+      { eventId: "evt-made-up-1" },
+      { ...event, title: "Planted title" },
+      { accountId: "acct-google", eventId: "" },
+      { accountId: "", eventId: "evt-made-up-1" },
+      { accountId: "acct-google", eventId: "e".repeat(1_025) },
+      { accountId: "a".repeat(101), eventId: "evt-made-up-1" },
+      { accountId: "acct-google", eventId: 1 }
+    ]) {
+      expect(meetingOptions({ keep: true, event: refused })).toBeNull()
     }
   })
   // A window names a source by the answer and the number it is cited under. An address is never part of it.
