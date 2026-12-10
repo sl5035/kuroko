@@ -1,10 +1,11 @@
 import { describe, expect, test } from "vitest"
 import { MAX_JOB_ATTEMPTS, runDue } from "../../src/ingest/jobs"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
-import { recomputeKey } from "../../src/ledger/facts"
+import { ensureEntity, recomputeKey } from "../../src/ledger/facts"
 import { CATCH_UP_JOB, CATCH_UP_WAIT_MS, type MeetingLog } from "../../src/server/meetingLog"
 import {
   appendMeetingLine,
+  insertAnswer,
   insertClaim,
   insertMeeting,
   meetingLines,
@@ -16,7 +17,7 @@ import {
   type MeetingLine,
   type NewMeetingLine
 } from "../../src/store/index"
-import { assertIndexInStep, at, deriveQueued, openBench, search, storedChunks, storedEvents, type Bench } from "../ingest/support"
+import { ACCOUNT, assertIndexInStep, at, deriveQueued, openBench, search, storedChunks, storedEvents, type Bench } from "../ingest/support"
 import { said as claimOf } from "../ledger/support"
 import { insert } from "../store/migrations/support"
 import { thrownBy } from "../store/support"
@@ -323,6 +324,36 @@ describe("erasing a meeting", () => {
     expect(counts.answersEnded).toEqual(["meeting-1", "a-meeting-that-was-not-kept"])
   })
 
+  test("returns the answers asked in it beside the subjects whose facts changed with its lines' claims, and no subject for lines that held none", async () => {
+    const { bench, meetingLog } = await twoMeetings()
+    const issue = ensureEntity(
+      bench.db,
+      { accountId: ACCOUNT, source: "linear", objectId: "issue:ENG-101", type: "issue", label: "ENG-101" },
+      at(0)
+    )
+    const owner: FactKey = { subjectId: issue, predicate: "owner" }
+    const line = { accountId: MEETINGS_ACCOUNT, source: "meeting", objectId: "transcript_segment:meeting-1/1" }
+    insertClaim(bench.db, claimOf({ key: owner, tier: 3, value: "identity-okapi", at: at(0, 10), object: line }))
+    recomputeKey(bench.db, owner, at(0, 10))
+    insertAnswer(bench.db, {
+      id: "answer-1",
+      meetingId: "meeting-1",
+      askedAt: at(0, 20),
+      trigger: "typed",
+      question: QUESTION,
+      promptVersion: "p"
+    })
+    const factsOf = (): unknown[] => bench.db.all("SELECT id FROM fact WHERE subject_id = ?", issue)
+    const factsBefore = factsOf().length
+
+    const erased = meetingLog.erase("meeting-1")
+
+    expect(factsBefore).toBe(1)
+    expect(erased).toEqual({ answerIds: ["answer-1"], subjectIds: [issue] })
+    expect(factsOf()).toEqual([])
+    expect(meetingLog.erase("meeting-2")).toEqual({ answerIds: [], subjectIds: [] })
+  })
+
   test("appends a removal for each of its lines, which takes what they said out of the log at once", async () => {
     const { bench, meetingLog } = await twoMeetings()
     bench.clock.advance(60_000)
@@ -448,7 +479,7 @@ describe("erasing a meeting", () => {
     recomputeKey(bench.db, decision, at(0, 10))
     const factsBefore = bench.db.all("SELECT id FROM fact").length
 
-    expect(meetingLog.erase("meeting-1")).toEqual([])
+    expect(meetingLog.erase("meeting-1")).toEqual({ answerIds: [], subjectIds: ["topic-census"] })
 
     expect(factsBefore).toBe(1)
     expect(storedEvents(bench.db).flatMap((event) => (event.payload === null ? [] : [event.objectId]))).toEqual([
