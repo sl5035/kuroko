@@ -1022,7 +1022,7 @@ describe("giving up the grant of a removed account", () => {
     expect(desk.logger.records).toStrictEqual([revokeRecord("unavailable")])
   })
 
-  test("asks Google nothing for an account of another source, or for a Google account missing any one of its three secrets", async () => {
+  test("asks Google nothing for an account of another source, or for a Google account missing any one of its three secrets, logged as not held", async () => {
     const desk = openDesk()
     connectBeside(desk, TRACKER, "linear")
 
@@ -1034,6 +1034,8 @@ describe("giving up the grant of a removed account", () => {
     }
     await turns(desk)
 
-    expect([asked(desk), desk.logger.records]).toEqual([[], []])
+    expect(asked(desk)).toEqual([])
+    expect(desk.logger.records).toStrictEqual(Object.keys(CREDENTIAL).map(() => revokeRecord("secret_not_held")))
+    desk.logger.assertNoContent([...Object.values(CREDENTIAL), REVOKE_URL])
   })
 })

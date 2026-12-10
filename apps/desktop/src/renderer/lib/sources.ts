@@ -604,11 +604,18 @@ export function whenReadInWords({ source }: Pick<Source, "source">): string | nu
 }
 
 /** What removing an account takes away, which is asked before it is done. */
-export function removalInWords({ source, label }: Pick<Source, "source" | "label">): string {
+export function removalInWords({ source, label, secrets }: Pick<Source, "source" | "label" | "secrets">): string {
   // Its removal has Google revoke the grant a sign-in made: the one request of Kuroko's that changes anything at a source.
-  if (signsIn(source)) {
+  if (signsIn(source) && secrets.every(({ held }) => held)) {
     return t(
       "Remove {label}? Kuroko erases its calendar rows at once, drops its credential from this Mac and asks Google to end Kuroko's access. A backup of the database that Kuroko made before an update can still hold calendar rows until newer backups replace it. To remove them there too, delete the files in the backups folder of Kuroko's data folder.",
+      { label }
+    )
+  }
+  // The core asks for the revocation only with the grant's three secrets: without them only the user can end the grant at Google.
+  if (signsIn(source)) {
+    return t(
+      "Remove {label}? Kuroko erases its calendar rows at once and drops its credential from this Mac. It cannot ask Google to end Kuroko's access, since it holds no credential for this account right now: remove Kuroko under your Google Account's third-party access. A backup of the database that Kuroko made before an update can still hold calendar rows until newer backups replace it. To remove them there too, delete the files in the backups folder of Kuroko's data folder.",
       { label }
     )
   }

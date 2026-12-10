@@ -938,7 +938,7 @@ describe("what the row's confirmation of the held sweeps asks", () => {
 
 describe("what a row asks before its account is removed", () => {
   it("says before a removal what goes with the account and when, where a copy stays until Kuroko replaces it, and that nothing changes at the source", () => {
-    const asked = removalInWords({ source: "linear", label: "Made-up tracker" })
+    const asked = removalInWords({ source: "linear", label: "Made-up tracker", secrets: [{ slot: "apiKey", held: true }] })
 
     expect(asked).toBe(
       "Remove Made-up tracker? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. Its credential is dropped from this Mac. Kuroko's backups made before now still hold what was read until it replaces those backups: within the hour once the removal is done, while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it. Nothing changes at the source."
@@ -949,7 +949,7 @@ describe("what a row asks before its account is removed", () => {
 
   // Removing an account a sign-in made revokes its grant at Google, the one request of Kuroko's that changes anything at a source.
   it("says of an account a sign-in made that its calendar rows go at once, where a copy can stay, and that Kuroko asks Google to end its access", () => {
-    const asked = removalInWords({ source: "google", label: "Made-up calendar" })
+    const asked = removalInWords({ source: "google", label: "Made-up calendar", secrets: googleSecrets(true) })
 
     expect(asked).toBe(
       "Remove Made-up calendar? Kuroko erases its calendar rows at once, drops its credential from this Mac and asks Google to end Kuroko's access. A backup of the database that Kuroko made before an update can still hold calendar rows until newer backups replace it. To remove them there too, delete the files in the backups folder of Kuroko's data folder."
@@ -957,12 +957,30 @@ describe("what a row asks before its account is removed", () => {
     expect(asked).not.toMatch(/Nothing changes at the source/)
   })
 
+  // The core asks Google to revoke a grant only with its three secrets, so the user alone can end one whose secrets it lacks.
+  it("says of an account a sign-in made whose credential Kuroko does not hold, a secret of three or all of them, that Kuroko cannot ask Google to end its access, and where the user ends it", () => {
+    const lacking = SOURCE_SECRET_SLOTS.google.map((missing) =>
+      googleSecrets(true).map((held) => ({ ...held, held: held.slot !== missing }))
+    )
+
+    expect(
+      [...lacking, googleSecrets(false)].map((secrets) => removalInWords({ source: "google", label: "Made-up calendar", secrets }))
+    ).toEqual(
+      Array(4).fill(
+        "Remove Made-up calendar? Kuroko erases its calendar rows at once and drops its credential from this Mac. It cannot ask Google to end Kuroko's access, since it holds no credential for this account right now: remove Kuroko under your Google Account's third-party access. A backup of the database that Kuroko made before an update can still hold calendar rows until newer backups replace it. To remove them there too, delete the files in the backups folder of Kuroko's data folder."
+      )
+    )
+  })
+
   // A label is the user's own text, and is put into the sentence as it is.
   it("names the account by its label as it was typed, also where the label reads like a placeholder", () => {
     const label = "{label} & <b>co</b>"
 
-    expect(removalInWords({ source: "linear", label }).startsWith(`Remove ${label}? What Kuroko read from it leaves search `)).toBe(true)
-    expect(removalInWords({ source: "google", label }).startsWith(`Remove ${label}? Kuroko erases its calendar rows `)).toBe(true)
+    const linear = removalInWords({ source: "linear", label, secrets: [] })
+    const google = removalInWords({ source: "google", label, secrets: googleSecrets(true) })
+
+    expect(linear.startsWith(`Remove ${label}? What Kuroko read from it leaves search `)).toBe(true)
+    expect(google.startsWith(`Remove ${label}? Kuroko erases its calendar rows `)).toBe(true)
   })
 })
 

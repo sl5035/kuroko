@@ -174,16 +174,21 @@ export function requestCalendarRead(seams: Asking, accountId?: string): void {
 
 /**
  * Forgets the account's access token and, for a Google account with its three secrets, hands the HTTP seam the revocation of its grant
- * before it returns, and only logs how that ends; called once the removal is stored and before the secrets are forgotten.
+ * before it returns, and only logs how that ends, or that it was not made; called once the removal is stored and before the secrets go.
  */
 export function releaseGoogleGrant(seams: ReleaseSeams, account: Pick<SourceAccount, "id" | "source">): void {
   const { http, clock, logger, secrets, tokens } = seams
   const accountId = account.id
   tokens.drop(accountId)
-  const credential = account.source === GOOGLE_SOURCE ? credentialOf(secrets, accountId) : undefined
-  if (credential === undefined) return
-  const { revoke } = googleAddresses(seams.settings()["sources.endpoints"].google)
+  if (account.source !== GOOGLE_SOURCE) return
   const ended = (outcome: string): void => logger.info("calendar", "revoke", { accountId, outcome })
+  const credential = credentialOf(secrets, accountId)
+  // Left unmade, the revocation leaves the grant alive at Google as a failed one does, and is logged alike.
+  if (credential === undefined) {
+    ended("secret_not_held")
+    return
+  }
+  const { revoke } = googleAddresses(seams.settings()["sources.endpoints"].google)
   // On a signal of its own that nothing aborts: nothing waits for the revocation, and the transport's limit ends one left unanswered.
   void revokeGrant({ http, clock }, revoke, credential.refreshToken, new AbortController().signal).then(
     () => ended("ok"),
