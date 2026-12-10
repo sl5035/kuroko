@@ -47,6 +47,11 @@ const LISTED_MS = 10_000
 const CAPTURE_READY_MS = 20_000
 /** The words of General's switch that asks macOS to leave Kuroko's windows out of screen captures. */
 const CAPTURE_HIDING_SWITCH = "Ask macOS to leave Kuroko out of screen captures"
+/** Nobody's Notion token, typed into the form that adds a source and never sent: no Notion stand-in exists. */
+const NOTION_TOKEN = "made-up-notion-token-for-the-consent-form"
+/** How Notion's notice begins, and the agreement to it that the form asks for before it sends. */
+const NOTION_NOTICE = /^Kuroko copies to this Mac the text of the pages you choose/
+const NOTION_AGREEMENT = "I agree that Kuroko reads, keeps and sends what this notice describes."
 
 /** The roles a row of Usage can be of, in the order the section lists them, each under its name there. */
 const USAGE_ROLES: ReadonlyArray<{ role: string; label: string }> = [
@@ -658,6 +663,55 @@ test("the Sources section lists a source once the core holds it and keeps it thr
   await settings.screenshot({ path: test.info().outputPath("sources-core-away.png") })
   await expect(settings.getByText(/^Kuroko's core is /)).toHaveCount(0, { timeout: CORE_READY_MS })
   await expect(source.getByRole("status")).toHaveText("Connected")
+})
+
+test("the form that adds a source asks for Notion's consent before anything is sent, also when Enter is pressed, and forgets it with the token", async ({
+  home,
+  launchApp
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  await showSection(settings, "Sources")
+
+  // With Notion chosen, its notice stands above the token's field, and the box that agrees to it is described by it and not ticked.
+  const adding = settings.getByRole("form", { name: "Add a source" })
+  const chosen = adding.getByRole("combobox", { name: "Source", exact: true })
+  await chosen.selectOption({ label: "Notion" })
+  const notice = adding.getByText(NOTION_NOTICE)
+  const tokenField = adding.getByLabel("Notion token", { exact: true })
+  const agreement = adding.getByRole("checkbox", { name: NOTION_AGREEMENT, exact: true })
+  const add = adding.getByRole("button", { name: "Add", exact: true })
+  await expect(notice).toBeVisible()
+  const places = await Promise.all([notice.boundingBox(), tokenField.boundingBox()])
+  expect(places[0]?.y).toBeLessThan(places[1]?.y ?? 0)
+  await expect(agreement).not.toBeChecked()
+  await expect(agreement).toHaveAccessibleDescription(await notice.innerText())
+  await settings.screenshot({ path: test.info().outputPath("sources-notion-notice.png") })
+
+  // A token alone sends nothing, by the button or by Enter in its field: the token stays where it was typed, and nothing is said.
+  await tokenField.fill(NOTION_TOKEN)
+  await expect(add).toBeDisabled()
+  await tokenField.press("Enter")
+  await expect(tokenField).toHaveValue(NOTION_TOKEN)
+  await expect(adding.getByRole("alert")).toHaveCount(0)
+  await agreement.check()
+  await expect(add).toBeEnabled()
+
+  // A consent given for one source is none for another: choosing Linear and then Notion again drops the token and the tick.
+  await chosen.selectOption({ label: "Linear" })
+  await chosen.selectOption({ label: "Notion" })
+  await expect(tokenField).toHaveValue("")
+  await expect(agreement).not.toBeChecked()
+  await expect(add).toBeDisabled()
+
+  // Add was never pressed, so the core holds no account. Searched once the app has quit, so that what it writes as it quits is
+  // searched too: no file of the data folder holds what was typed.
+  const client = await connectWhenServed(homePaths(home).socket)
+  expect(await client.call("sources.list", {})).toEqual({ accounts: [] })
+  client.close()
+  await quitApp(app)
+  expect(filesHolding(home, NOTION_TOKEN)).toEqual([])
 })
 
 test("the Usage section lists what the model calls used under each column, by role, for today and for the last seven days", async ({
