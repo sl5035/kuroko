@@ -169,7 +169,8 @@ const BUILDABLE: Record<SourceName, () => unknown> = {
   linear: () => configOf({}, []),
   github: () => configOf({}, []),
   slack: () => configOf({}, []),
-  google: () => configOf({}, [])
+  google: () => configOf({}, []),
+  notion: () => configOf({}, [])
 }
 
 async function collect(batches: AsyncIterable<Batch>): Promise<Batch[]> {
@@ -212,6 +213,8 @@ describe("CONNECTORS", () => {
     expectTypeOf<Parameters<ConnectorOptions<"slack">["secret"]>[0]>().toEqualTypeOf<"userToken">()
     expectTypeOf<Parameters<BuildOptions<"google">["secret"]>[0]>().toEqualTypeOf<"clientId" | "clientSecret" | "refreshToken">()
     expectTypeOf<Parameters<ConnectorOptions<"google">["secret"]>[0]>().toEqualTypeOf<"clientId" | "clientSecret" | "refreshToken">()
+    expectTypeOf<Parameters<BuildOptions<"notion">["secret"]>[0]>().toEqualTypeOf<"token">()
+    expectTypeOf<Parameters<ConnectorOptions<"notion">["secret"]>[0]>().toEqualTypeOf<"token">()
   })
 
   // The fixture reads a folder: it makes no request, so no response of its source tells of a rate limit.
@@ -509,7 +512,7 @@ describe("createConnector", () => {
       expect(refusal).toBeInstanceOf(RpcError)
       expect(refusal).toMatchObject({
         code: "not_found",
-        message: "no connector exists for that source; the sources are: fixture, linear, github, slack, google"
+        message: "no connector exists for that source; the sources are: fixture, linear, github, slack, google, notion"
       })
       expect(opened).toEqual([])
     }

@@ -52,8 +52,8 @@ export interface Session {
   /** A new tape of what the source says; `keeps` says which statuses it may hold, a recording's own when omitted. */
   tape(keeps?: (status: number) => boolean): Tape
   /**
-   * The source's connector for one life, each kind of read on its section of the tape. Its clock tells the platform's time.
-   * A batch that asks for a pause stops the tape's recording, unless `pauses` is "kept", as a probe keeps them.
+   * The source's connector for one life, each kind of read on its section of the tape. Its clock tells the platform's time; a pause
+   * it asks for is waited out up to a minute past that time, else stops the recording, unless `pauses` is "kept": then it is handed on.
    */
   connector(tape: Tape, platform: TestPlatform, sections: TapeSections, pauses?: "kept"): Connector
   /** A platform of doubles whose clock stands at a moment: the connector takes its log, its files and its sockets from it. */
@@ -62,6 +62,8 @@ export interface Session {
 
 // The headers that carry a credential: none is kept, whoever asks for it.
 const NEVER_KEPT: ReadonlySet<string> = new Set(["set-cookie", "set-cookie2", "cookie", "authorization", "proxy-authorization"])
+// The longest pause a recording waits out: a pace a connector keeps asks for seconds, and a spent budget for far longer.
+const LONGEST_WAITED_PAUSE_MS = 60_000
 
 /** Allows the source's hosts on a list of the recorder's own, and prepares how what it says is written down. */
 export function openSession(request: AskedSource, seams: RecorderSeams): Session {
@@ -120,11 +122,19 @@ export function openSession(request: AskedSource, seams: RecorderSeams): Session
         streams: () => feed.streams(),
         async *sync(stream, cursor, window, signal) {
           for await (const batch of feed.sync(stream, cursor, window, signal)) {
-            // A pause the connector asks for leaves a read short: what followed would be recorded of a source half read.
-            if (batch.resumeAt !== undefined && pauses !== "kept") {
-              throw tape.stop(`the connector asks not to be read again before ${batch.resumeAt}: record then`)
+            const { resumeAt } = batch
+            if (resumeAt === undefined || pauses === "kept") {
+              yield batch
+              continue
+            }
+            // The moment a read is made at stands still: a pause is reckoned from it, and waited out on the recorder's own timers.
+            const wait = Date.parse(resumeAt) - clock.now()
+            // A longer pause, or one at no moment, is not waited out: what followed it would be recorded of a source half read.
+            if (!(wait <= LONGEST_WAITED_PAUSE_MS)) {
+              throw tape.stop(`the connector asks not to be read again before ${resumeAt}: record then`)
             }
             yield batch
+            await seams.clock.sleep(wait, signal)
           }
         },
         // No member at all where the connector has none or no section is named for it: a capability is told by its member alone.

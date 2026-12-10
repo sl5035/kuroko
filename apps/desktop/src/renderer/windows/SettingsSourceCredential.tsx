@@ -8,10 +8,13 @@ import {
   afterReply,
   connectFailureInWords,
   connectingInWords,
+  emptyEntry,
+  mayAdd,
   MOST_LABEL_CHARACTERS,
   sourceKind,
   typedLabel,
   typedSecrets,
+  type AddEntry,
   type Source
 } from "@/lib/sources"
 import { cn } from "@/lib/utils"
@@ -70,32 +73,35 @@ interface AddSourceProps {
 }
 
 /**
- * Adds an account of a source. Its credential goes to the shell with the request and never comes back: what was typed
- * is dropped from here once the shell took it.
+ * Adds an account of a source, once the user agreed to its notice where its terms ask for consent. Its credential goes to the
+ * shell with the request and never comes back: what was typed is dropped from here once the shell took it, and the box with it.
  */
 export function AddSource({ offered, onAdded }: AddSourceProps) {
   const id = useId()
   const [source, setSource] = useState(offered[0])
   const [name, setName] = useState("")
-  const [typed, setTyped] = useState<Typed>({})
+  const [entry, setEntry] = useState<AddEntry>(emptyEntry)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   // What the shell said of the account it made last, until another is added or another source chosen.
   const [notice, setNotice] = useState<string | null>(null)
-  const slots = Object.keys(sourceKind(source)?.secrets ?? {})
-  const secrets = typedSecrets(slots, typed)
+  const kind = sourceKind(source)
+  const slots = Object.keys(kind?.secrets ?? {})
+  const secrets = typedSecrets(slots, entry.typed)
+  // Neither the button nor Enter in a field sends before every secret is typed and, where the source asks, the box is ticked.
+  const ready = mayAdd(kind, secrets, entry.agreed)
 
   const choose = (chosen: string): void => {
     const next = offered.find((one) => one === chosen)
     if (next === undefined) return
     setSource(next)
-    // A credential typed for one source is none for another.
-    setTyped({})
+    // A credential typed for one source is none for another, and so is a consent given for it.
+    setEntry(emptyEntry())
     setNotice(null)
   }
 
   const add = async (): Promise<void> => {
-    if (secrets === null) return
+    if (secrets === null || !ready) return
     setBusy(true)
     setProblem(null)
     setNotice(null)
@@ -109,7 +115,7 @@ export function AddSource({ offered, onAdded }: AddSourceProps) {
     setBusy(false)
     const { emptied, check } = afterReply(reply)
     if (emptied) {
-      setTyped({})
+      setEntry(emptyEntry())
       setName("")
     }
     if (!reply.ok) {
@@ -160,8 +166,29 @@ export function AddSource({ offered, onAdded }: AddSourceProps) {
           maxLength={MOST_LABEL_CHARACTERS}
         />
       </div>
-      <SecretFields source={source} slots={slots} typed={typed} onTyped={setTyped}>
-        <Button type="submit" variant="secondary" size="md" disabled={busy || secrets === null}>
+      {kind?.notice && (
+        <>
+          <p id={`${id}-notice`} className="max-w-prose text-body text-fg-2">
+            {kind.notice.text}
+          </p>
+          <label className="flex max-w-prose items-start gap-2 text-body text-fg">
+            <input
+              type="checkbox"
+              // Level with the first line of an agreement that wraps: a box of 14 px on a line of 20.
+              className="mt-[3px] h-3.5 w-3.5 shrink-0 accent-white [color-scheme:dark]"
+              checked={entry.agreed}
+              onChange={(event) => {
+                const agreed = event.target.checked
+                setEntry((before) => ({ ...before, agreed }))
+              }}
+              aria-describedby={`${id}-notice`}
+            />
+            <span>{kind.notice.agreement}</span>
+          </label>
+        </>
+      )}
+      <SecretFields source={source} slots={slots} typed={entry.typed} onTyped={(typed) => setEntry((before) => ({ ...before, typed }))}>
+        <Button type="submit" variant="secondary" size="md" disabled={busy || !ready}>
           {t("Add")}
         </Button>
       </SecretFields>

@@ -16,6 +16,9 @@ type Build = ConnectorEntry<"fixture">["build"]
 const AT = "2026-10-10T10:00:00.000Z"
 const DURING = "2026-10-10T09:04:00.000Z"
 const PAUSED_UNTIL = "2026-10-10T11:00:00.000Z"
+// A minute after the recording's moment, the longest pause a recording waits out, and a millisecond after that.
+const A_MINUTE_ON = "2026-10-10T10:01:00.000Z"
+const JUST_PAST_A_MINUTE = "2026-10-10T10:01:00.001Z"
 const API = "https://api.example.test"
 const ME = `${API}/v1/me`
 const VIEWER = '{"query":"query Viewer { viewer { id } }"}'
@@ -66,6 +69,11 @@ async function readAll(connector: Connector, stream: string, batches: Batch[] = 
   return batches
 }
 
+/** What one step of a read came to: the batch it yielded, or none at the read's end. */
+function yielded(result: IteratorResult<Batch>): Batch[] {
+  return result.done === true ? [] : [result.value]
+}
+
 /** The example's connector with one member replaced: what a test's own registry builds. */
 function withMember(member: (options: Parameters<Build>[0], connector: Connector) => Partial<Connector>): ConnectorRegistry {
   return registryOf((options) => {
@@ -74,13 +82,22 @@ function withMember(member: (options: Parameters<Build>[0], connector: Connector
   })
 }
 
-/** The example source with every batch of a read asking not to be read again before an hour after the recording. */
-function pausing(): ConnectorRegistry {
-  return withMember((_options, connector) => ({
+/**
+ * The example source with every batch of a read asking not to be read again before `until`. `asks` counts the batches a reader
+ * asked its connector for, each as it is asked, before the request for it goes out.
+ */
+function pausing(until: string): { registry: ConnectorRegistry; asks(): number } {
+  let asks = 0
+  const registry = withMember((_options, connector) => ({
     async *sync(stream, cursor, window, signal) {
-      for await (const batch of connector.sync(stream, cursor, window, signal)) yield { ...batch, resumeAt: PAUSED_UNTIL }
+      asks += 1
+      for await (const batch of connector.sync(stream, cursor, window, signal)) {
+        yield { ...batch, resumeAt: until }
+        asks += 1
+      }
     }
   }))
+  return { registry, asks: () => asks }
 }
 
 /** The example source with a check that is one request of the connector's own seam to `address`, and answers nothing of it. */
@@ -463,23 +480,62 @@ describe("openSession", () => {
     expect(asked).toEqual(["/v1/me"])
   })
 
-  test("stops the recording at a batch that asks for a pause", async () => {
+  // Waited out, a longer pause would hold the recording up; not waited out, it would leave a read short.
+  test.each([JUST_PAST_A_MINUTE, PAUSED_UNTIL, "soon"])(
+    "stops the recording at a batch that asks for a pause until %s, which is no moment a minute after the recording's or sooner",
+    async (until) => {
+      const { address, asked } = await exampleSourceServer()
+      const session = opened(address, { registry: pausing(until).registry })
+      const tape = session.tape()
+      const stop = new RecordingStoppedError(`the connector asks not to be read again before ${until}: record then`)
+      const handed: Batch[] = []
+
+      await expect(readAll(session.connector(tape, session.standingAt(AT), FEED), "chat", handed)).rejects.toThrow(stop)
+
+      expect(handed).toEqual([])
+      expect(tape.stopped).toEqual(stop)
+      expect(asked).toEqual(["/v1/streams/chat/pages/0"])
+    }
+  )
+
+  test("waits out a pause that ends 60,000 ms after the recording's moment on the recorder's own timers, then reads on", async () => {
     const { address, asked } = await exampleSourceServer()
-    const session = opened(address, { registry: pausing() })
+    const { registry, asks } = pausing(A_MINUTE_ON)
+    // The recorder's own timers tell another time than the moment the read is made at, which a pause is reckoned from.
+    const timers = new FakeClock()
+    const session = openSession(asking(address, { registry }), { clock: timers, say: () => {} })
     const tape = session.tape()
-    const stop = new RecordingStoppedError(`the connector asks not to be read again before ${PAUSED_UNTIL}: record then`)
-    const handed: Batch[] = []
+    const batches = session.connector(tape, session.standingAt(AT), FEED).sync("chat", null, { end: AT }, UNCALLED)[Symbol.asyncIterator]()
 
-    await expect(readAll(session.connector(tape, session.standingAt(AT), FEED), "chat", handed)).rejects.toThrow(stop)
+    const read = yielded(await batches.next())
+    const second = batches.next()
+    await timers.turn()
+    timers.advance(59_999)
+    await timers.turn()
+    const waiting = [asks(), [...asked]]
+    timers.advance(1)
+    read.push(...yielded(await second))
+    // Each batch asks for a pause until that same minute, which the moment the read is made at never reaches: each is a minute.
+    for (;;) {
+      const next = batches.next()
+      await timers.turn()
+      timers.advance(60_000)
+      const result = await next
+      if (result.done === true) break
+      read.push(result.value)
+    }
 
-    expect(handed).toEqual([])
-    expect(tape.stopped).toEqual(stop)
-    expect(asked).toEqual(["/v1/streams/chat/pages/0"])
+    // A millisecond short of the minute, the connector has not been asked for its next batch, nor the source for its next page.
+    expect(waiting).toEqual([1, CHAT_PAGES.slice(0, 1)])
+    expect(read.map(({ resumeAt }) => resumeAt)).toEqual([A_MINUTE_ON, A_MINUTE_ON, A_MINUTE_ON, A_MINUTE_ON])
+    expect(read.flatMap(({ events }) => events)).toHaveLength(7)
+    expect([asks(), asked, tape.stopped]).toEqual([5, CHAT_PAGES, undefined])
+    expect(tape.of("exchanges").map(({ request }) => request.url)).toEqual(CHAT_PAGES.map((path) => `${API}${path}`))
   })
 
   test("hands a pause on where it is to be kept", async () => {
     const { address, asked } = await exampleSourceServer()
-    const session = opened(address, { registry: pausing() })
+    const session = opened(address, { registry: pausing(PAUSED_UNTIL).registry })
     const tape = session.tape()
 
     const batches = await readAll(session.connector(tape, session.standingAt(AT), FEED, "kept"), "chat")

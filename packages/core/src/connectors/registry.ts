@@ -13,6 +13,8 @@ import { createGoogleConnector, googleCredential, googleOptionsSchema } from "./
 import { GOOGLE_HOSTS, GOOGLE_RATE_PROFILE } from "./google/token"
 import { LINEAR_HOSTS, LINEAR_RATE_PROFILE } from "./linear/client"
 import { createLinearConnector, linearOptionsSchema } from "./linear/index"
+import { NOTION_HOSTS, NOTION_RATE_PROFILE } from "./notion/client"
+import { createNotionConnector, notionOptionsSchema } from "./notion/index"
 import { SLACK_HOSTS, SLACK_RATE_PROFILE } from "./slack/client"
 import { HISTORY_MS } from "./slack/cursor"
 import { createSlackConnector, slackOptionsSchema } from "./slack/index"
@@ -137,6 +139,24 @@ export const CONNECTORS: ConnectorRegistry = {
     optionsSchema: googleOptionsSchema,
     build({ http, clock, secret, baseUrl }) {
       return createGoogleConnector({ http, clock, credential: () => googleCredential(secret), baseUrl })
+    }
+  },
+  notion: {
+    hosts: NOTION_HOSTS,
+    rateProfile: NOTION_RATE_PROFILE,
+    optionsSchema: notionOptionsSchema,
+    build({ http, clock, logger, secret, config, baseUrl }) {
+      const { pageSize } = notionOptionsSchema.parse(config.options)
+      return createNotionConnector({
+        http,
+        clock,
+        logger,
+        token: () => secret("token"),
+        pages: config.containers,
+        since: config.since,
+        pageSize,
+        baseUrl
+      })
     }
   }
 }

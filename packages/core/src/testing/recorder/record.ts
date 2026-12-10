@@ -325,7 +325,8 @@ function askedLines(seen: readonly Seen[], { live, deleted, hidden, moved }: Ask
  */
 async function judged(session: Session, tape: Tape, { shown, sections }: Pass, reads: string[], seams: RecorderSeams): Promise<number> {
   const checks: { name: string; run(): Promise<void> }[] = []
-  const build = (platform: TestPlatform): Connector => session.connector(tape, platform, sections)
+  // The suite reads as the ingest's sync does, which never looks at a pause: one the connector asks for is handed on, not waited out.
+  const build = (platform: TestPlatform): Connector => session.connector(tape, platform, sections, "kept")
   connectorSuite((name, run) => checks.push({ name, run }), { build, hosts: [...session.hosts], reads, recorded: shown })
   let failed = 0
   for (const { name, run } of checks) {

@@ -28,12 +28,14 @@ import {
   credentialInWords,
   credentialReplyInWords,
   droppedInWords,
+  emptyEntry,
   failuresInWords,
   FIRST_READ_DAYS,
   holdingsInWords,
   lagInWords,
   lastReadInWords,
   leftOutInWords,
+  mayAdd,
   MOST_LABEL_CHARACTERS,
   nothingOfferedInWords,
   offeredSources,
@@ -55,6 +57,7 @@ import {
   type ConfirmSweep,
   type CredentialWords,
   type Source,
+  type SourceKind,
   type SourceStream
 } from "../src/renderer/lib/sources"
 import { failureInWords, unreadOf } from "../src/renderer/lib/unread"
@@ -1267,6 +1270,70 @@ describe("what the form that connects Google says of a sign-in that connected no
   })
 })
 
+describe("the consent the form that adds a source asks for", () => {
+  /** A made-up source whose terms ask for the user's consent before anything of it is collected. */
+  const ASKING: SourceKind = {
+    name: "Made-up notes",
+    offered: true,
+    signsIn: false,
+    containers: "notebooks",
+    secrets: { token: "made-up token" },
+    credential: "Make a made-up token that can only read.",
+    notice: { text: "Kuroko copies the made-up notes you choose to this Mac.", agreement: "I agree that Kuroko reads them." }
+  }
+  const TYPED = { token: "made-up-token" }
+
+  it("lets the form send for a source with a notice only once every secret is typed and the box is ticked", () => {
+    expect(mayAdd(ASKING, TYPED, true)).toBe(true)
+    expect(mayAdd(ASKING, TYPED, false)).toBe(false)
+    expect(mayAdd(ASKING, null, true)).toBe(false)
+    expect(mayAdd(ASKING, null, false)).toBe(false)
+  })
+
+  it("lets the form send for a source with no notice once every secret is typed, whether a box was ticked or not", () => {
+    const linear = sourceKind("linear")
+
+    expect(linear?.notice).toBeUndefined()
+    expect(mayAdd(linear, { apiKey: "made-up-key" }, false)).toBe(true)
+    expect(mayAdd(linear, { apiKey: "made-up-key" }, true)).toBe(true)
+    expect(mayAdd(linear, null, false)).toBe(false)
+    expect(mayAdd(linear, null, true)).toBe(false)
+    // A source the panel has no words for has no notice either; its form has no field, so it never holds every secret.
+    expect(mayAdd(undefined, TYPED, false)).toBe(true)
+  })
+
+  // So the box never outlives the credential it was ticked for: each is emptied wherever the other is.
+  it("starts the form, and starts it again, with nothing typed and nothing ticked, in an entry of its own each time", () => {
+    const first = emptyEntry()
+    const second = emptyEntry()
+
+    expect(first).toStrictEqual({ typed: {}, agreed: false })
+    expect(second).toStrictEqual(first)
+    expect(second).not.toBe(first)
+    expect(second.typed).not.toBe(first.typed)
+  })
+
+  // Notion's developer terms ask for the user's consent before anything of a workspace is collected.
+  it("is asked by Notion alone of the sources the protocol lists", () => {
+    expect(SOURCE_NAMES.filter((name) => sourceKind(name)?.notice !== undefined)).toEqual(["notion"])
+  })
+
+  it("lets the form send for Notion only once its token is typed and the box is ticked", () => {
+    const notion = sourceKind("notion")
+
+    expect(mayAdd(notion, TYPED, false)).toBe(false)
+    expect(mayAdd(notion, TYPED, true)).toBe(true)
+    expect(mayAdd(notion, null, true)).toBe(false)
+  })
+
+  it("says Notion's notice and what the box agrees to, each in sentences of its own", () => {
+    const notice = sourceKind("notion")?.notice
+
+    expect([notice?.text, notice?.agreement].filter((said) => said === undefined || !/^[A-Z].*\.$/.test(said))).toEqual([])
+    expect(notice?.text).not.toBe(notice?.agreement)
+  })
+})
+
 describe("how far back an account can be set to read", () => {
   const NOT_SET_UP = { configured: false, since: null }
 
@@ -1690,6 +1757,8 @@ describe("every one of the panel's texts", () => {
       ...SOURCE_NAMES.map((name) => sourceKind(name)?.containers),
       ...SOURCE_NAMES.flatMap((name) => Object.values(sourceKind(name)?.secrets ?? {})),
       ...SOURCE_NAMES.map((name) => sourceKind(name)?.credential),
+      sourceKind("notion")?.notice?.text,
+      sourceKind("notion")?.notice?.agreement,
       connectingInWords(),
       ...sinceChoices({ configured: false, since: null }, NOW).map(({ label }) => label),
       sinceChoices({ configured: true, since: at(2025, 12, 6) }, NOW)[1].label,
