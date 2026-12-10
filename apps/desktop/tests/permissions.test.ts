@@ -74,6 +74,11 @@ describe("what the capture window is given while it shows the capture page", () 
     expect(ask({ permission: "display-capture", media: ["audio", "video"] })).toBe(true)
     expect(ask({ permission: "display-capture", media: null })).toBe(true)
   })
+
+  // However it is asked for, the capture is answered with the Mac's sound and the window's own picture, and nothing more.
+  it("a display capture, whatever devices it names", () => {
+    for (const media of [["audio"], ["video"], []]) expect(ask({ permission: "display-capture", media })).toBe(true)
+  })
 })
 
 describe("what the capture window is refused", () => {
@@ -124,6 +129,10 @@ describe("what the panel is refused", () => {
     expect(ask({ ...panel, media: ["video"] })).toBe(false)
   })
 
+  it("media that names no device", () => {
+    expect(ask({ ...panel, media: [] })).toBe(false)
+  })
+
   it.each(NEVER_GRANTED)("%s", (permission) => {
     expect(ask({ ...panel, permission, media: null })).toBe(false)
   })
@@ -136,7 +145,9 @@ describe("who is refused everything", () => {
     { permission: "display-capture", media: ["audio", "video"] },
     { permission: "display-capture", media: null }
   ]
-  const refusedAudio = (change: Partial<PermissionQuestion>): boolean => AUDIO.every((wanted) => !ask({ ...wanted, ...change }))
+  // Media that names no device is how an Electron before 45 asked for system audio, and no window is given it.
+  const refusedAudio = (change: Partial<PermissionQuestion>): boolean =>
+    [...AUDIO, { media: [] }].every((wanted) => !ask({ ...wanted, ...change }))
   const refusedAll = (change: Partial<PermissionQuestion>): boolean => refusedAudio(change) && !ask({ ...COPY, ...change })
 
   it("the toolbar, which captures nothing", () => {
