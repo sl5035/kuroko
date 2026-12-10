@@ -42,8 +42,8 @@ Kuroko reads the Markdown, text and PDF files of a folder on this Mac that you a
 ## A PDF
 
 - **Each PDF is read in a thread of Kuroko's core, one at a time,** within three bounds: 30 seconds, a heap of 256 MB, and 1 GiB of growth of the core's memory while it is read. The last bound is there because a PDF's streams are decoded into memory the heap does not count: a PDF of 1 MB whose stream inflates to 1 GB took the core past 2 GB before the bound existed. A PDF past any bound is recorded as not read, the thread is ended, and the next PDF is read in a new one. In that thread `fetch`, `WebSocket` and `EventSource` throw, and the parser uses no other way to the network.
-- Its text is at most 4,000,000 characters, counted in the thread, so a longer one never reaches the rest of the core.
-- A PDF that was read is parsed again only when its content changed: one that was only saved again is not.
+- The text of its pages is at most 4,000,000 characters, counted in the thread, so a longer one never reaches the rest of the core.
+- A PDF that was read is parsed again when its content changed, when it was renamed or moved inside the folder, or when it comes back after it could not be read or was hidden: one that was only saved again is not.
 
 ## A large folder
 

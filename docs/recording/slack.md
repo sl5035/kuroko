@@ -1,6 +1,6 @@
 # Recording Slack
 
-A recording is what a throwaway Slack workspace answered when Kuroko's Slack connector read it, as the connector's tests read a source. The tests play it back to the connector, so the connector is held to what Slack really says and not only to Slack's reference. This page is the scenario the recording is made by: what to stage in the workspace, the commands that read it, and what they must print. You stage the workspace and run the commands; whoever builds Kuroko with you runs the tests on what they wrote, and commits it.
+A recording is what a throwaway Slack workspace answered when Kuroko's Slack connector read it, as the connector's tests read a source. Once the connector's suite test names the file, as it names the one written from Slack's reference, the tests play it back to the connector, so the connector is held to what Slack really says and not only to Slack's reference. This page is the scenario the recording is made by: what to stage in the workspace, the commands that read it, and what they must print. You stage the workspace and run the commands; whoever builds Kuroko with you runs the tests on what they wrote, and commits it.
 
 The commands send Slack nothing but reads, and write nothing but `fixtures/recordings/slack/recorded.json` and, beside it, the shape of Slack's answers in `recorded.shape.json`. Run them from the root of a checkout of Kuroko once `pnpm install` has run, on a Mac whose clock is set automatically.
 
@@ -141,7 +141,7 @@ A command that stops says why in one line that begins `kuroko recorder:`, and wr
 - `slack.com answered GET … with <status>: a recording holds no refusal`: Slack refused or limited a request, as a `429` says. Wait a minute, and make the pass again.
 - `the credential does not offer 1 of the containers named`: an id is not one the first probe printed.
 - `… of the planted texts are in nothing the source said`: your display name, the private channel's name, or message 5 or 10 is not as the tables give it.
-- `1 of the texts to replace are in nothing the source said`: the line above it names the made-up text whose own was never met: `<name>` or `<address>` was mistyped.
+- `1 of the texts to replace are in nothing the source said`: the line above it names the made-up text whose own was never met: `<name>` was mistyped. With both `--replace`, it says `2 of` where both were mistyped. Both write `tallybrook-dev`, so where only one of the two was mistyped the pass goes on: run the `grep` above with `<address>` too.
 - `a made-up text holds a text of the account that is to be replaced: choose another`: `tallybrook-dev` holds the workspace's name, which needs another name.
 - `the connector asks not to be read again before …: record then`: a channel holds more than the tables put into it, and its read asks Slack more than its pace lets go at once.
 - `the connector of slack neither lists what it holds nor answers by id: its first pass is its recording`: `--after-removals` was typed, which Slack has no use for.
