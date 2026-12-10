@@ -1,4 +1,4 @@
-import type { Batch, SyncWindow } from "../contract"
+import type { Batch, SourceEvent, SyncWindow } from "../contract"
 import { SchemaDriftError, StreamGoneError } from "../errors"
 import { readBody, readItems, serverDate, type Reply } from "../transport"
 import { editedRowsBody, searchBody } from "./bodies"
@@ -49,13 +49,6 @@ export function pagesOfStream(
   known: StreamCursor["known"],
   results: readonly { id: string; above: string | null | "too_deep" }[]
 ): { taken: string[]; dropped: string[] } {
-  const held = new Map<string, string[]>()
-  for (const [id, [, above]] of Object.entries(known)) {
-    if (above === null) continue
-    const pages = held.get(above)
-    if (pages === undefined) held.set(above, [id])
-    else pages.push(id)
-  }
   const dropped = new Set<string>()
   for (;;) {
     const taken = takenOf(root, known, results, dropped)
@@ -64,10 +57,23 @@ export function pagesOfStream(
       ({ id, above }) => id !== root && above !== "too_deep" && Object.hasOwn(known, id) && !taken.has(id) && !dropped.has(id)
     )
     if (moved.length === 0) return { taken: [...taken].sort(), dropped: [...dropped].sort() }
-    const leaving = new Set(moved.map(({ id }) => id))
-    for (const id of leaving) for (const under of held.get(id) ?? []) leaving.add(under)
-    for (const id of leaving) if (id !== root) dropped.add(id)
+    const leaving = moved.map(({ id }) => id)
+    for (const id of withHeldUnder(known, leaving)) if (id !== root) dropped.add(id)
   }
+}
+
+/** `pages`, and every page the stream holds under one of them through the pages it holds in between. */
+function withHeldUnder(known: StreamCursor["known"], pages: readonly string[]): Set<string> {
+  const held = new Map<string, string[]>()
+  for (const [id, [, above]] of Object.entries(known)) {
+    if (above === null) continue
+    const under = held.get(above)
+    if (under === undefined) held.set(above, [id])
+    else under.push(id)
+  }
+  const all = new Set(pages)
+  for (const id of all) for (const under of held.get(id) ?? []) all.add(under)
+  return all
 }
 
 /** The results that lie in the stream while `dropped` is out of it: the chosen page, and each whose page above it holds. */
@@ -92,8 +98,8 @@ function takenOf(
 }
 
 /**
- * A poll of a stream its first read has read through: the chosen page, search, each database's query and the trash, back to ten
- * minutes before `through`. What changed is read oldest first, then `todo`; the trash's pages are deleted; what moved out is read no more.
+ * A poll of a stream read through: the chosen page, search, each database's query and the trash, back to ten minutes before `through`.
+ * What changed is read oldest first, then `todo`; the trash's pages are deleted with what lies under them; what moved out is read no more.
  */
 export async function* pollStream(
   seams: StreamSeams,
@@ -107,18 +113,21 @@ export async function* pollStream(
   const call = startCall(seams, root, cursor, window, signal, "poll")
   const stopAt = new Date(Date.parse(through) - SEARCH_OVERLAP_MS).toISOString()
   const chosen = await chosenPage(call)
+  // The chosen page took the whole stream to the trash with it: nothing more is asked for while it stays there.
+  if (deleteTrashed(call, chosen.shown).has(root)) {
+    yield lastBatch(call, through, chosen.date)
+    return
+  }
   const shown = await placed(call, [...chosen.shown, ...(await searched(call, stopAt, false))])
-  const { taken, dropped } = pagesOfStream(
-    root,
-    call.cursor.known,
-    shown.map(({ page, above }) => ({ id: page.id, above }))
-  )
+  const { dropped } = pagesOfStream(root, call.cursor.known, placesOf(shown))
   leave(call.cursor, dropped)
   // Asked once the pages that moved out have left the stream: a database that lies in one of them is asked nothing.
   const rows = await editedRows(call, stopAt, new Set(dropped))
   const trashed = deleteTrashed(call, await searched(call, stopAt, true))
-  const results = joined(shown, rows).filter(({ page }) => !trashed.has(page.id))
-  const due = dueOf(call, results, new Set([...taken, ...rows.map(({ page }) => page.id)]))
+  // Put in the trash since its own reply, the chosen page took every result with it.
+  const results = trashed.has(root) ? [] : joined(shown, rows).filter(({ page }) => !trashed.has(page.id))
+  // Taken once what went to the trash has left the stream: a result that lies under it is read no more.
+  const due = dueOf(call, results, takenOf(root, call.cursor.known, placesOf(results), new Set(dropped)))
   const left = (): boolean => due.length > 0 || readLeft(call)
   // The results first; then, as the first read reads them, `todo` before the rows a query has still to name.
   while (left()) {
@@ -128,11 +137,16 @@ export async function* pollStream(
     else await readRows(call)
     if (left() && batchFull(call)) yield cutBatch(call, false)
   }
+  yield lastBatch(call, through, chosen.date)
+}
+
+/** A poll's last batch, under a cursor read through to 90 seconds before `date`, its first reply's, or to the window's end. */
+function lastBatch(call: StreamCall, through: string, date: string): Batch {
   // An edit less than 90 seconds old by the first reply's clock was not read: the next poll's lists show it again.
-  const looked = new Date(Date.parse(chosen.date) - READ_AFTER_MS).toISOString()
-  const reached = looked < window.end ? looked : window.end
+  const looked = new Date(Date.parse(date) - READ_AFTER_MS).toISOString()
+  const reached = looked < call.window.end ? looked : call.window.end
   call.cursor.through = reached > through ? reached : through
-  yield cutBatch(call, true)
+  return cutBatch(call, true)
 }
 
 /** The chosen page as Notion answers for it now, as a result of the poll, and the `date` of that answer, the poll's first. */
@@ -211,6 +225,11 @@ async function placed(call: StreamCall, shown: readonly Shown[]): Promise<Placed
   return placed
 }
 
+/** Each result by its id, with the page it lies in. */
+function placesOf(results: readonly Placed[]): { id: string; above: string | null | "too_deep" }[] {
+  return results.map(({ page, above }) => ({ id: page.id, above }))
+}
+
 /** Takes the pages that left the stream out of what it holds and has to read, with the databases that lie in them. */
 function leave(cursor: StreamCursor, dropped: readonly string[]): void {
   const gone = new Set(dropped)
@@ -237,25 +256,35 @@ async function editedRows(call: StreamCall, stopAt: string, dropped: ReadonlySet
 }
 
 /**
- * Writes the deletion of each page the stream holds that the trash shows by the window's end, and takes it out of the stream with
- * the databases in it, but for the chosen page, which stays the stream's. Gives every page the trash shows: the poll reads none.
+ * Writes the deletion of each page the stream holds that the trash shows by the window's end and of all it holds under it, which leave
+ * the stream with their databases and what is left to read under them. Gives every page shown or deleted: the poll reads none.
  */
 function deleteTrashed(call: StreamCall, shown: readonly Shown[]): Set<string> {
-  const { root, cursor, window } = call
+  const { root, cursor, window, via } = call
   const trashed = new Set<string>()
-  const deleted: string[] = []
+  const deletions: SourceEvent[] = []
+  const deleted = new Set<string>()
   for (const { page } of shown) {
     // One the list shows out of the trash was taken back out after search's index saw it there.
     if (!page.in_trash || trashed.has(page.id)) continue
     trashed.add(page.id)
     // Put there after the window's end, a page is deleted by a later poll, whose list of the trash shows it again.
-    if (!Object.hasOwn(cursor.known, page.id) || page.last_edited_time > window.end) continue
-    call.batch.events.push(tombstoneOf(page, call.via))
-    // Out of `known`, the chosen page would leave unread each page found under it, and its databases unfollowed.
-    if (page.id !== root) deleted.push(page.id)
+    if (page.last_edited_time > window.end) continue
+    if (Object.hasOwn(cursor.known, page.id)) deletions.push(tombstoneOf(page, via))
+    deleted.add(page.id)
   }
-  leave(cursor, deleted)
-  return trashed
+  // Every page the stream holds lies under the chosen page, wherever its map places it.
+  const under = deleted.has(root) ? Object.keys(cursor.known) : withHeldUnder(cursor.known, [...deleted])
+  for (const id of under) {
+    const read = cursor.known[id]
+    // It went to the trash with a page above it, which need not have moved its own last edit: named after the edit read.
+    if (read !== undefined && !deleted.has(id)) deletions.push(tombstoneOf({ id, last_edited_time: read[0] }, via))
+    deleted.add(id)
+  }
+  call.batch.events.push(...deletions)
+  leave(cursor, [...deleted])
+  cursor.todo = cursor.todo.filter(([, above]) => above === null || !deleted.has(above))
+  return new Set([...trashed, ...deleted])
 }
 
 /** The results of search and of the queries, each page once: a row both show is taken as the showing of its later edit. */

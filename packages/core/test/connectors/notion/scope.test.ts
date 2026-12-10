@@ -52,6 +52,9 @@ const AGENT = "6e368c8bc5f54be081f34fa70b28de5c"
 
 type Link = "block" | "page"
 
+/** The chosen page as Notion answers for it, out of the trash. */
+const HANDBOOK_PAGE = pageAt(HANDBOOK, "Engineering handbook", AT_TOP)
+
 /** A page as a reply showed it, read by its schema. */
 function page(reply: Record<string, unknown>): NotionPage {
   return pageSchema.parse(reply)
@@ -273,10 +276,11 @@ describe("whether a Notion page lies under the chosen page", () => {
     expect(asked(platform)).toEqual([])
   })
 
-  test("asks for each page between a page and the chosen one, and for none above a page that lies in it", async () => {
+  test("asks for each page between a page and the chosen one, and for the chosen page once a read, and for none above it", async () => {
     const platform = platformOn([
       pageAt(CHECKLIST, "Release checklist", underPage(RELEASE)),
-      pageAt(RELEASE, "Release process", underPage(HANDBOOK))
+      pageAt(RELEASE, "Release process", underPage(HANDBOOK)),
+      HANDBOOK_PAGE
     ])
     const scope = scopeOn(platform)
 
@@ -286,27 +290,30 @@ describe("whether a Notion page lies under the chosen page", () => {
     ]
 
     expect(answers).toEqual([true, true])
-    expect(asked(platform)).toEqual([`GET /v1/pages/${CHECKLIST}`, `GET /v1/pages/${RELEASE}`])
+    expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, `GET /v1/pages/${CHECKLIST}`, `GET /v1/pages/${RELEASE}`])
     // Only blocks and data sources are kept: a page is asked for again by the next walk that meets it.
     expect(scope.above.size).toBe(0)
   })
 
   test("holds a row of a database in the chosen page under it, asking once for its data source, or not where it is placed", async () => {
-    const platform = platformOn([roadmapIn(underPage(HANDBOOK))])
-    const placed = platformOn([])
+    const platform = platformOn([roadmapIn(underPage(HANDBOOK)), HANDBOOK_PAGE])
+    const placed = platformOn([HANDBOOK_PAGE])
     const row = page(rowReply(ROW, "Ship the release notes", ROW_PROPERTIES))
 
     expect(await liesUnder(scopeOn(platform), row, HANDBOOK)).toBe(true)
     expect(await liesUnder(scopeOn(placed, [[ROADMAP_ROWS, HANDBOOK]]), row, HANDBOOK)).toBe(true)
-    expect([asked(platform), asked(placed)]).toEqual([[`GET /v1/data_sources/${ROADMAP_ROWS}`], []])
+    expect([asked(platform), asked(placed)]).toEqual([
+      [`GET /v1/data_sources/${ROADMAP_ROWS}`, `GET /v1/pages/${HANDBOOK}`],
+      [`GET /v1/pages/${HANDBOOK}`]
+    ])
   })
 
-  test("holds a page in a toggle of the chosen page under it after one request for the toggle", async () => {
-    const platform = platformOn([blockAt(TOGGLE, underPage(HANDBOOK))])
+  test("holds a page in a toggle of the chosen page under it after one request for the toggle and one for the chosen page", async () => {
+    const platform = platformOn([blockAt(TOGGLE, underPage(HANDBOOK)), HANDBOOK_PAGE])
     const scope = scopeOn(platform)
 
     expect(await liesUnder(scope, page(pageReply(ON_CALL, "On-call rota", underBlock(TOGGLE))), HANDBOOK)).toBe(true)
-    expect(asked(platform)).toEqual([`GET /v1/blocks/${TOGGLE}`])
+    expect(asked(platform)).toEqual([`GET /v1/blocks/${TOGGLE}`, `GET /v1/pages/${HANDBOOK}`])
     expect(scope.above).toEqual(new Map([[TOGGLE, HANDBOOK]]))
   })
 
@@ -338,21 +345,47 @@ describe("whether a Notion page lies under the chosen page", () => {
     expect([asked(inTrash), asked(gone)]).toEqual([[`GET /v1/pages/${CHECKLIST}`], [`GET /v1/pages/${CHECKLIST}`]])
   })
 
-  test("answers a walk its 32nd request ends, and too_deep where one would need a 33rd, counting blocks and pages together", async () => {
-    // A page in a toggle of a page in a toggle, and so on: 16 blocks and 16 pages between the page and the handbook.
-    const pairs = Array.from({ length: 16 }, (): Link[] => ["block", "page"]).flat()
-    const fits = chainOf(pairs)
-    const blockMore = chainOf([...pairs, "block"])
-    const pageMore = chainOf([...pairs, "page"])
+  test("is trashed under the chosen page while Notion has it in the trash, asking for it once a read", async () => {
+    const platform = platformOn([
+      get(`/v1/pages/${HANDBOOK}`, json(200, { ...pageReply(HANDBOOK, "Engineering handbook", AT_TOP), in_trash: true })),
+      blockAt(TOGGLE, underPage(HANDBOOK))
+    ])
+    const scope = scopeOn(platform)
+
+    const answers = [
+      await liesUnder(scope, page(pageReply(RELEASE, "Release process", underPage(HANDBOOK))), HANDBOOK),
+      await liesUnder(scope, page(pageReply(ON_CALL, "On-call rota", underBlock(TOGGLE))), HANDBOOK)
+    ]
+
+    expect(answers).toEqual(["trashed", "trashed"])
+    expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, `GET /v1/blocks/${TOGGLE}`])
+  })
+
+  test("rejects as stream_gone where Notion does not find the chosen page, which is the stream itself", async () => {
+    const platform = platformOn([notFound(`/v1/pages/${HANDBOOK}`, "page", HANDBOOK)])
+
+    expect(
+      wordOf(await failureOf(liesUnder(scopeOn(platform), page(pageReply(RELEASE, "Release process", underPage(HANDBOOK))), HANDBOOK)))
+    ).toBe("stream_gone")
+  })
+
+  test("answers a walk its 32nd request ends, and too_deep where one would need a 33rd, counting blocks, pages and the chosen page", async () => {
+    // A page in a page in a toggle, and so on: 16 pages and 15 blocks between the page and the handbook, which is asked for last.
+    const links = Array.from({ length: 16 }, (): Link[] => ["block", "page"])
+      .flat()
+      .slice(1)
+    const fits = chainOf(links)
+    const blockMore = chainOf([...links, "block"])
+    const pageMore = chainOf([...links, "page"])
 
     const ends: unknown[] = []
     for (const chain of [fits, blockMore, pageMore]) {
-      const platform = platformOn(chain.replies)
+      const platform = platformOn([...chain.replies, HANDBOOK_PAGE])
       ends.push([await liesUnder(scopeOn(platform), chain.page, HANDBOOK), asked(platform)])
     }
 
     expect(ends).toEqual([
-      [true, pathsOf(fits.replies)],
+      [true, [...pathsOf(fits.replies), `GET /v1/pages/${HANDBOOK}`]],
       ["too_deep", pathsOf(blockMore.replies.slice(0, 32))],
       ["too_deep", pathsOf(pageMore.replies.slice(0, 32))]
     ])

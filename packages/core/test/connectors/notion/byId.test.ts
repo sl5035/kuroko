@@ -84,6 +84,8 @@ const EDITED = "2026-10-10T09:00:00.000Z"
 const AT_NOW = new Date(NOW).toISOString()
 /** The time of a reading that took none from any reply. */
 const NO_TIME = "1970-01-01T00:00:00.000Z"
+/** The chosen page as Notion answers for it, out of the trash: a walk up from a page under it asks for it once a call. */
+const HANDBOOK_PAGE = pageAt(HANDBOOK, "Engineering handbook", AT_TOP)
 /** Tomás as Notion answers for him: a people property of the roadmap's rows names him. */
 const TOMAS_REPLY = get(`/v1/users/${TOMAS}`, json(200, personReply(TOMAS, "Tomás Okafor")))
 /** Items no stream of pages holds, each refused before anything is asked. */
@@ -174,7 +176,7 @@ describe("the asking of Notion for pages by id", () => {
       markdownOf(RELEASE, ["Steps for a release.", subpage(CHECKLIST, "Release checklist")].join("\n\n"))
     ]
     // The handbook's Markdown no longer shows its tag, so a listing names it no more: Notion still answers for it in the handbook.
-    const { platform, fetch } = askOn([...release, ...PEOPLE])
+    const { platform, fetch } = askOn([...release, HANDBOOK_PAGE, ...PEOPLE])
     // The same page as a first read stored it, while the handbook still showed it.
     const reading = platformOn([
       pageAt(HANDBOOK, "Engineering handbook", AT_TOP),
@@ -194,9 +196,10 @@ describe("the asking of Notion for pages by id", () => {
 
     expect(stored.map(({ objectId }) => objectId)).toEqual([`notion:user:${MAYA}`, `notion:user:${PRIYA}`, `page:${RELEASE}`])
     expect(answer).toStrictEqual({ events: stored.map((event) => ({ ...event, via: "poll" })), gone: [], failures: [], at: AT_NOW })
-    // Once, by its id alone: nothing above it is asked for, and the checklist it shows is not read.
+    // Once, by its id, with the chosen page it lies in: nothing else is asked for, and the checklist it shows is not read.
     expect(asked(platform)).toEqual([
       `GET /v1/pages/${RELEASE}`,
+      `GET /v1/pages/${HANDBOOK}`,
       `GET ${markdownPath(RELEASE)}`,
       `GET /v1/users/${MAYA}`,
       `GET /v1/users/${PRIYA}`
@@ -232,6 +235,7 @@ describe("the asking of Notion for pages by id", () => {
     const { platform, fetch } = askOn([
       pageAt(ON_CALL, "On-call rota", underBlock(TOGGLE)),
       blockAt(TOGGLE, underPage(HANDBOOK)),
+      HANDBOOK_PAGE,
       markdownOf(ON_CALL, "Who answers the pager this week."),
       ...PEOPLE,
       get(`/v1/pages/${ROW}`, json(200, rowReply(ROW, "Ship the release notes", ROW_PROPERTIES))),
@@ -260,10 +264,11 @@ describe("the asking of Notion for pages by id", () => {
     expect(textIn(answer, ROW)).toBe(
       "Done: no\nDue date: 2026-12-16 to 2026-12-18\nID: ENG-42\nOwner: Priya Raman, Tomás Okafor\nStatus: In progress\n\nDraft the notes."
     )
-    // The toggle, the data source and each person are asked for once in the call, whichever of its pages meet them.
+    // The toggle, the data source, the chosen page and each person are asked for once in the call, whichever of its pages meet them.
     expect(asked(platform)).toEqual([
       `GET /v1/pages/${ON_CALL}`,
       `GET /v1/blocks/${TOGGLE}`,
+      `GET /v1/pages/${HANDBOOK}`,
       `GET ${markdownPath(ON_CALL)}`,
       `GET /v1/users/${MAYA}`,
       `GET /v1/users/${PRIYA}`,
@@ -279,6 +284,7 @@ describe("the asking of Notion for pages by id", () => {
     expect(platform.http.requests.map(({ method, url }) => readOf(method, new URL(url).pathname))).toEqual([
       "page",
       "block",
+      "page",
       "markdown",
       "user",
       "user",
@@ -347,6 +353,20 @@ describe("the asking of Notion for pages by id", () => {
     ])
   })
 
+  test("says deleted for a page under the chosen page while Notion has the chosen page in the trash, asking for it once a call", async () => {
+    const { platform, fetch } = askOn([
+      pageAt(RELEASE, "Release process", underPage(HANDBOOK)),
+      pageWith(HANDBOOK, "Engineering handbook", AT_TOP, { in_trash: true }),
+      pageAt(INCIDENTS, "Incident notes", underPage(HANDBOOK))
+    ])
+
+    const answer = await fetch([RELEASE, INCIDENTS].map(pageItem))
+
+    // Everything under the chosen page went to the trash with it, as under any other page there: nothing of it is read.
+    expect(answer).toStrictEqual({ events: [], gone: [goneAs(RELEASE, "deleted"), goneAs(INCIDENTS, "deleted")], failures: [], at: AT_NOW })
+    expect(asked(platform)).toEqual([RELEASE, HANDBOOK, INCIDENTS].map((id) => `GET /v1/pages/${id}`))
+  })
+
   test("says hidden for a page now under another page at the top of the workspace, once it has asked for each page above it", async () => {
     const { platform, fetch } = askOn([
       pageAt(AGENDA, "Offsite agenda", underPage(HIRING)),
@@ -361,15 +381,15 @@ describe("the asking of Notion for pages by id", () => {
     expect(asked(platform)).toEqual([`GET /v1/pages/${AGENDA}`, `GET /v1/pages/${HIRING}`, `GET /v1/pages/${PLANNING}`])
   })
 
-  test("sets aside as scope_unread a page whose blocks run past 32 requests, and reads one whose 32nd lies in the chosen page", async () => {
-    const deeper = askOn(underBlocks(DEEP, SCOPE_DEPTH + 1))
-    const deep = askOn([...underBlocks(DEEP, SCOPE_DEPTH), markdownOf(DEEP, "Kept far down."), ...PEOPLE])
+  test("sets aside as scope_unread a page whose walk runs past 32 requests, and reads one whose 32nd is for the chosen page", async () => {
+    const deeper = askOn([...underBlocks(DEEP, SCOPE_DEPTH), HANDBOOK_PAGE])
+    const deep = askOn([...underBlocks(DEEP, SCOPE_DEPTH - 1), HANDBOOK_PAGE, markdownOf(DEEP, "Kept far down."), ...PEOPLE])
 
     const unread = await deeper.fetch([pageItem(DEEP)])
     const read = await deep.fetch([pageItem(DEEP)])
 
     expect(unread).toStrictEqual({ events: [], gone: [], failures: [failed(DEEP, "scope_unread")], at: AT_NOW })
-    // The page, then 32 blocks: the 33rd is never asked for.
+    // The page, then 32 blocks: the chosen page, which would be the 33rd, is never asked for.
     expect(asked(deeper.platform)).toHaveLength(1 + SCOPE_DEPTH)
     expect(told(read).at(-1)).toBe(`document page:${DEEP}`)
     expect(read.failures).toEqual([])
@@ -380,6 +400,7 @@ describe("the asking of Notion for pages by id", () => {
     // Every reply is sent at ten: the newest last edit that is read is 09:58:30.
     const { platform, fetch } = askOn([
       pageWith(RELEASE, "Release process", underPage(HANDBOOK), { last_edited_time: "2026-10-10T09:58:30.000Z" }),
+      HANDBOOK_PAGE,
       markdownOf(RELEASE, "Steps for a release."),
       ...PEOPLE,
       pageWith(INCIDENTS, "Incident notes", underPage(HANDBOOK), { last_edited_time: "2026-10-10T09:58:30.001Z" })
@@ -395,14 +416,15 @@ describe("the asking of Notion for pages by id", () => {
     // Asked for again later: a further edit of its minute would come under this version's name.
     expect(answer.failures).toEqual([failed(INCIDENTS, "item_unread")])
     expect(answer.gone).toEqual([])
-    expect(asked(platform).slice(4)).toEqual([`GET /v1/pages/${INCIDENTS}`])
+    expect(asked(platform).slice(5)).toEqual([`GET /v1/pages/${INCIDENTS}`])
   })
 
   test("judges how new a page is by its own reply alone", async () => {
     // The first reply of the call was sent half a minute after the second: the newest time of a call ages no page of it.
     const { fetch } = askOn([
       get(`/v1/pages/${RETIRED}`, sentAt(notFoundReply("page", RETIRED), "10:00:30")),
-      pageWith(INCIDENTS, "Incident notes", underPage(HANDBOOK), { last_edited_time: "2026-10-10T09:58:30.001Z" })
+      pageWith(INCIDENTS, "Incident notes", underPage(HANDBOOK), { last_edited_time: "2026-10-10T09:58:30.001Z" }),
+      HANDBOOK_PAGE
     ])
 
     expect(await fetch([pageItem(RETIRED), pageItem(INCIDENTS)])).toStrictEqual({
@@ -444,6 +466,7 @@ describe("the asking of Notion for pages by id", () => {
     const later = "2026-10-10T09:30:00.000Z"
     const replies = [
       pageAt(RELEASE, "Release process", underPage(HANDBOOK)),
+      HANDBOOK_PAGE,
       markdownOf(RELEASE, "Steps for a release."),
       ...PEOPLE,
       pageWith(INCIDENTS, "Incident notes", underPage(HANDBOOK), { last_edited_time: later }),
@@ -483,6 +506,7 @@ describe("the asking of Notion for pages by id", () => {
       get(`/v1/pages/${CHECKLIST}`, sentAt(json(200, edited), "11:00:00")),
       // The page above it, its Markdown and its people are answered later still: none of them is a page's own reply.
       get(`/v1/pages/${RELEASE}`, sentAt(json(200, pageReply(RELEASE, "Release process", underPage(HANDBOOK))), "11:30:00")),
+      get(`/v1/pages/${HANDBOOK}`, sentAt(json(200, pageReply(HANDBOOK, "Engineering handbook", AT_TOP)), "11:30:00")),
       get(markdownPath(CHECKLIST), sentAt(json(200, markdownReply(CHECKLIST, "Check each step.")), "11:30:00")),
       ...PEOPLE.map(({ request, response }) => ({ request, response: sentAt(response, "11:30:00") }))
     ]
@@ -501,10 +525,11 @@ describe("the asking of Notion for pages by id", () => {
   test("sets aside a page whose child tag yields no id, and one whose Markdown went after the page answered, and reads the others", async () => {
     const { platform, fetch } = askOn([
       pageAt(RELEASE, "Release process", underPage(HANDBOOK)),
+      HANDBOOK_PAGE,
       markdownOf(RELEASE, ["Steps for a release.", '<page url="https://app.notion.com/p/no-id-here">\nNotes\n</page>'].join("\n\n")),
       pageAt(INCIDENTS, "Incident notes", underPage(HANDBOOK)),
       get(markdownPath(INCIDENTS), notFoundReply("page", INCIDENTS)),
-      pageAt(HANDBOOK, "Engineering handbook", AT_TOP),
+      HANDBOOK_PAGE,
       markdownOf(HANDBOOK, "What the team keeps."),
       ...PEOPLE
     ])
@@ -521,6 +546,7 @@ describe("the asking of Notion for pages by id", () => {
     // Nobody the two pages name is asked for.
     expect(asked(platform)).toEqual([
       `GET /v1/pages/${RELEASE}`,
+      `GET /v1/pages/${HANDBOOK}`,
       `GET ${markdownPath(RELEASE)}`,
       `GET /v1/pages/${INCIDENTS}`,
       `GET ${markdownPath(INCIDENTS)}`,
@@ -561,6 +587,7 @@ describe("the asking of Notion for pages by id", () => {
     const { fetch } = askOn([
       pageAt(CHECKLIST, "Release checklist", underPage(RELEASE)),
       get(`/v1/pages/${RELEASE}`, { ...json(200, pageReply(RELEASE, "Release process", underPage(HANDBOOK))), headers: {} }),
+      get(`/v1/pages/${HANDBOOK}`, { ...json(200, pageReply(HANDBOOK, "Engineering handbook", AT_TOP)), headers: {} }),
       get(markdownPath(CHECKLIST), { ...json(200, markdownReply(CHECKLIST, "Check each step.")), headers: {} }),
       ...PEOPLE.map(({ request, response }) => ({ request, response: { ...response, headers: {} } }))
     ])
@@ -586,7 +613,7 @@ describe("the asking of Notion for pages by id", () => {
       [RELEASE, [get(`/v1/pages/${RELEASE}`, json(401, errorReply(401, "unauthorized", "API token is invalid.")))]],
       [RELEASE, [get(`/v1/pages/${RELEASE}`, json(500, errorReply(500, "internal_server_error", "Unexpected error occurred.")))]],
       [RELEASE, [get(`/v1/pages/${RELEASE}`, limited)]],
-      [RELEASE, [pageAt(RELEASE, "Release process", underPage(HANDBOOK)), get(markdownPath(RELEASE), forbidden)]],
+      [RELEASE, [pageAt(RELEASE, "Release process", underPage(HANDBOOK)), HANDBOOK_PAGE, get(markdownPath(RELEASE), forbidden)]],
       [CHECKLIST, [pageAt(CHECKLIST, "Release checklist", underPage(RELEASE)), unplaced]]
     ]
 
@@ -604,6 +631,7 @@ describe("the asking of Notion for pages by id", () => {
     const { platform, fetch } = askOn(
       [
         pageWith(RELEASE, "Release process", underPage(HANDBOOK), { last_edited_time: "2026-10-10T09:29:59.999Z" }),
+        HANDBOOK_PAGE,
         markdownOf(RELEASE, "Steps for a release."),
         pageWith(INCIDENTS, "Incident notes", underPage(HANDBOOK), { last_edited_time: since }),
         markdownOf(INCIDENTS, "What went wrong, and when."),
@@ -623,6 +651,7 @@ describe("the asking of Notion for pages by id", () => {
     // Nobody the older page names is asked for on its account.
     expect(asked(platform)).toEqual([
       `GET /v1/pages/${RELEASE}`,
+      `GET /v1/pages/${HANDBOOK}`,
       `GET ${markdownPath(RELEASE)}`,
       `GET /v1/pages/${INCIDENTS}`,
       `GET ${markdownPath(INCIDENTS)}`,
@@ -642,6 +671,7 @@ describe("the asking of Notion for pages by id", () => {
     const notes = Array.from({ length: 25 }, (_, place) => noteId(place))
     const { platform, fetch } = askOn([
       ...notes.flatMap((id, place) => [pageAt(id, `Note ${place}`, underPage(HANDBOOK)), markdownOf(id, "A note.")]),
+      HANDBOOK_PAGE,
       ...PEOPLE
     ])
 
@@ -649,8 +679,8 @@ describe("the asking of Notion for pages by id", () => {
 
     expect(answer.failures).toEqual([])
     expect(told(answer).filter((line) => line.startsWith("document"))).toEqual(notes.map((id) => `document page:${id}`))
-    // Fifty-two requests, more than a batch of a sync makes before it asks for a pause, on a clock that has not moved.
-    expect(platform.http.requests).toHaveLength(52)
+    // Fifty-three requests, more than a batch of a sync makes before it asks for a pause, on a clock that has not moved.
+    expect(platform.http.requests).toHaveLength(53)
     expect(platform.clock.now()).toBe(NOW)
   })
 
@@ -660,6 +690,7 @@ describe("the asking of Notion for pages by id", () => {
     const replies: RecordedExchange[] = [
       pageAt(ON_CALL, "On-call rota", underBlock(TOGGLE)),
       blockAt(TOGGLE, underPage(HANDBOOK)),
+      HANDBOOK_PAGE,
       markdownOf(ON_CALL, "Who answers the pager this week."),
       ...PEOPLE,
       pageAt(CHECKLIST, "Release checklist", underPage(RELEASE)),

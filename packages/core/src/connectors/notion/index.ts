@@ -12,7 +12,8 @@ import { notionId, SOURCE } from "./names"
 import { pollStream } from "./poll"
 import { firstRead, PAGE_SIZE, readStreamCursor, type StreamSeams } from "./stream"
 
-// The shortest wait between two polls of a stream, in seconds: a poll asks three times at least, and once more for each database.
+// The shortest wait between two polls of a stream, in seconds: while the chosen page is out of the trash, a poll asks three times
+// at least, and once more for each database.
 const POLL_SECONDS = 300
 
 /** An account's own options. No user sets one: `pageSize` is for a recording of a workspace too small to fill a page. */

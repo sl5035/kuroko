@@ -104,10 +104,10 @@ export async function readPage(context: PageContext, page: NotionPage, via: Via)
 }
 
 /**
- * The deletion of a page the trash shows, at its last edit and with no actor, named apart from the version it deletes: under
- * that version's name the log would take it for that version.
+ * The deletion of a page in the trash, or under one there, at its last edit and with no actor, named apart from the version it
+ * deletes: under that version's name the log would take it for that version.
  */
-export function tombstoneOf(page: NotionPage, via: Via): SourceEvent {
+export function tombstoneOf(page: Pick<NotionPage, "id" | "last_edited_time">, via: Via): SourceEvent {
   const version = page.last_edited_time
   return {
     source: SOURCE,

@@ -1,3 +1,4 @@
+import { StreamGoneError } from "../errors"
 import { readBody } from "../transport"
 import type { NotionClient } from "./client"
 import { blockSchema, dataSourceSchema, pageSchema, type NotionPage, type Parent } from "./schemas"
@@ -14,6 +15,8 @@ export interface Scope {
    * lies in, null where it lies in none, "trashed" where it or one above it is in the trash.
    */
   above: Map<string, string | null | "trashed">
+  /** Whether the chosen page is in the trash, once a walk of this read has asked for it. */
+  chosenInTrash?: boolean
 }
 
 /** The requests a walk may still make. */
@@ -26,7 +29,7 @@ export async function pageAbove(scope: Scope, parent: Parent): Promise<string | 
   return walkUp(scope, parent, { left: SCOPE_DEPTH })
 }
 
-/** Whether a page lies under the chosen one, following the pages above it. */
+/** Whether a page lies under the chosen one, following the pages above it; "trashed" while the chosen page is in the trash too. */
 export async function liesUnder(scope: Scope, page: NotionPage, root: string): Promise<boolean | "trashed" | "too_deep"> {
   if (page.id === root) return true
   // One budget for the whole walk: what it asks of blocks and data sources counts with what it asks of pages.
@@ -34,7 +37,7 @@ export async function liesUnder(scope: Scope, page: NotionPage, root: string): P
   let parent = page.parent
   for (;;) {
     const above = await walkUp(scope, parent, budget)
-    if (above === root) return true
+    if (above === root) return chosenStands(scope, root, budget)
     if (above === null) return false
     if (above === "trashed" || above === "too_deep") return above
     if (budget.left === 0) return "too_deep"
@@ -46,6 +49,19 @@ export async function liesUnder(scope: Scope, page: NotionPage, root: string): P
     if (shown.in_trash) return "trashed"
     parent = shown.parent
   }
+}
+
+/** True while the chosen page is out of the trash, and "trashed" while it is in it, which the read asks once within `budget`. */
+async function chosenStands(scope: Scope, root: string, budget: Budget): Promise<true | "trashed" | "too_deep"> {
+  if (scope.chosenInTrash === undefined) {
+    if (budget.left === 0) return "too_deep"
+    budget.left -= 1
+    const reply = await scope.client.ask("GET", `/v1/pages/${root}`, scope.signal, { reads: [404] })
+    // The chosen page is the stream itself: gone, it keeps what was read under it rather than hiding all of it.
+    if (reply.status === 404) throw new StreamGoneError()
+    scope.chosenInTrash = readBody(reply, pageSchema).in_trash
+  }
+  return scope.chosenInTrash ? "trashed" : true
 }
 
 /** The page a parent lies in, asking within `budget` for each block and data source on the way that the read has not placed. */

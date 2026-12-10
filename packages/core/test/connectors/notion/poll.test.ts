@@ -603,14 +603,27 @@ describe("a poll of a Notion stream", () => {
     expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`])
   })
 
-  test("reads nothing of the chosen page while Notion has it in the trash", async () => {
-    const trashed = { ...editedAt(HANDBOOK, "Engineering handbook", AT_TOP, CHANGED), in_trash: true }
-    const platform = platformOn([get(`/v1/pages/${HANDBOOK}`, json(200, trashed)), searchShowing(), trashShowing()])
+  test("deletes every page the stream holds once Notion has the chosen page in the trash, and asks nothing more while it stays there", async () => {
+    // The stream follows the roadmap in the handbook, and has the drafts still to read.
+    const holding: StreamCursor = { ...FOLLOWING, todo: [[DRAFTS, RELEASE]] }
+    const trashed = get(`/v1/pages/${HANDBOOK}`, json(200, inTrash(HANDBOOK, "Engineering handbook", AT_TOP, CHANGED)))
+    const platform = platformOn([trashed, trashed])
+    const seams = seamsOn(platform)
 
-    const batches = await pollAll(seamsOn(platform))
+    const batches = await pollAll(seams, holding)
+    const next = await pollAll(seams, cursorOf(batches.at(-1)))
 
-    expect(batches).toStrictEqual([{ events: [], cursor: { ...READ, through: POLLED }, failures: [] }])
-    expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search", TRASH_SEARCH])
+    expect(
+      batches.flatMap(({ events }) =>
+        events.map(({ op, objectId, sourceVersion, occurredAt }) => [op, objectId, sourceVersion, occurredAt])
+      )
+    ).toEqual([
+      ["tombstone", `page:${HANDBOOK}`, `${CHANGED}+trashed`, CHANGED],
+      ...[RELEASE, CHECKLIST, ROW].map((id) => ["tombstone", `page:${id}`, `${EDITED}+trashed`, EDITED])
+    ])
+    expect(cursorOf(batches.at(-1))).toStrictEqual({ ...READ, known: {}, through: POLLED })
+    expect(next).toStrictEqual([{ events: [], cursor: { ...READ, known: {}, through: POLLED }, failures: [] }])
+    expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, `GET /v1/pages/${HANDBOOK}`])
   })
 
   test("reads the chosen page from its own reply, once, whatever search shows of it, asking nothing of what lies above it", async () => {
@@ -810,7 +823,12 @@ describe("a poll of a Notion stream", () => {
     expect(whole).toHaveLength(2)
     // Twenty requests from the clock's moment, two a second.
     expect(whole.map(({ resumeAt }) => resumeAt)).toEqual(["2026-10-10T10:00:10.000Z", undefined])
-    expect(documents(whole)).toEqual([`page:${RELEASE}`, ...notes.map((_, place) => `page:${noteId(place)}`), `page:${APPENDIX}`])
+    expect(documents(whole)).toEqual([
+      `page:${RELEASE}`,
+      `page:${CHECKLIST}`,
+      ...notes.map((_, place) => `page:${noteId(place)}`),
+      `page:${APPENDIX}`
+    ])
     expect(whole[0]?.events[0]).toMatchObject({ objectId: `page:${RELEASE}`, op: "tombstone" })
     for (let stopAfter = 1; stopAfter < whole.length; stopAfter++) {
       // The poll taken up asks for the chosen page, search, the trash and the people again.
@@ -1039,7 +1057,7 @@ describe("the databases and the trash in a poll of a Notion stream", () => {
     }
   })
 
-  test("deletes a page it read that the trash shows, by a removal named after its last edit, and holds it no more", async () => {
+  test("deletes a page it read that the trash shows, named after its last edit, with each page it holds under it, named after the edit read", async () => {
     const platform = platformOn([
       HANDBOOK_PAGE,
       searchShowing(),
@@ -1048,28 +1066,56 @@ describe("the databases and the trash in a poll of a Notion stream", () => {
 
     const batches = await pollAll(seamsOn(platform))
 
-    // The checklist held under it waits for a poll that shows it, or for the sweep's read by id.
+    // The checklist held under it went to the trash with it, which its own last edit may not show.
+    const deletion = {
+      source: "notion",
+      kind: "document",
+      op: "tombstone",
+      via: "poll",
+      actorRef: null,
+      visibility: "private",
+      payload: null
+    }
     expect(batches).toStrictEqual([
       {
         events: [
-          {
-            source: "notion",
-            kind: "document",
-            objectId: `page:${RELEASE}`,
-            op: "tombstone",
-            sourceVersion: `${CHANGED}+trashed`,
-            via: "poll",
-            occurredAt: CHANGED,
-            actorRef: null,
-            visibility: "private",
-            payload: null
-          }
+          { ...deletion, objectId: `page:${RELEASE}`, sourceVersion: `${CHANGED}+trashed`, occurredAt: CHANGED },
+          { ...deletion, objectId: `page:${CHECKLIST}`, sourceVersion: `${EDITED}+trashed`, occurredAt: EDITED }
         ],
-        cursor: { ...READ, known: { [HANDBOOK]: [EDITED, null], [CHECKLIST]: [EDITED, RELEASE] }, through: POLLED },
+        cursor: { ...READ, known: { [HANDBOOK]: [EDITED, null] }, through: POLLED },
         failures: []
       }
     ])
     expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search", TRASH_SEARCH])
+  })
+
+  test("reads nothing under a page the trash shows, neither what the stream held nor a page or a row new there, and follows its databases no more", async () => {
+    // The release process holds the roadmap; search shows the checklist edited and drafts new in it, and the query a row new.
+    const holding: StreamCursor = {
+      ...READ,
+      known: { ...READ.known, [ROW]: [EDITED, RELEASE] },
+      sources: { [ROADMAP_ROWS]: { page: RELEASE, reading: null } }
+    }
+    const platform = platformOn([
+      HANDBOOK_PAGE,
+      searchShowing(
+        editedAt(DRAFTS, "Drafts", underPage(CHECKLIST), CHANGED),
+        editedAt(CHECKLIST, "Release checklist", underPage(RELEASE), "2026-10-10T09:56:00.000Z")
+      ),
+      editedRowsAt(
+        ROADMAP_ROWS,
+        json(200, listReply([rowAt(EXPORTER, "Ship the exporter", CHANGED), rowAt(ROW, "Ship the importer", EDITED)]))
+      ),
+      trashShowing(inTrash(RELEASE, "Release process", underPage(HANDBOOK), CHANGED))
+    ])
+
+    const batches = await pollAll(seamsOn(platform), holding)
+
+    expect(batches.flatMap(({ events }) => events.map(({ op, objectId }) => `${op} ${objectId}`))).toEqual(
+      [RELEASE, CHECKLIST, ROW].map((id) => `tombstone page:${id}`)
+    )
+    expect(cursorOf(batches.at(-1))).toStrictEqual({ ...READ, known: { [HANDBOOK]: [EDITED, null] }, through: POLLED })
+    expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search", `POST ${queryPath(ROADMAP_ROWS)}`, TRASH_SEARCH])
   })
 
   test("takes a page the trash shows out of what is still to read, with the databases that lie in it", async () => {
@@ -1092,12 +1138,8 @@ describe("the databases and the trash in a poll of a Notion stream", () => {
 
     const batches = await pollAll(seamsOn(platform), holding)
 
-    expect(objects(batches)).toEqual([`page:${RELEASE}`, `page:${ROW}`])
-    expect(cursorOf(batches.at(-1))).toStrictEqual({
-      ...READ,
-      known: { [HANDBOOK]: [EDITED, null], [CHECKLIST]: [EDITED, RELEASE] },
-      through: POLLED
-    })
+    expect(objects(batches)).toEqual([`page:${RELEASE}`, `page:${ROW}`, `page:${CHECKLIST}`])
+    expect(cursorOf(batches.at(-1))).toStrictEqual({ ...READ, known: { [HANDBOOK]: [EDITED, null] }, through: POLLED })
     expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search", TRASH_SEARCH])
   })
 
@@ -1111,7 +1153,7 @@ describe("the databases and the trash in a poll of a Notion stream", () => {
       searchAt(json(200, listReply([trashed])), { trash: true, pageSize: 1, startCursor: SECOND_PAGE })
     ])
 
-    expect(objects(await pollAll({ ...seamsOn(platform), pageSize: 1 }))).toEqual([`page:${RELEASE}`])
+    expect(objects(await pollAll({ ...seamsOn(platform), pageSize: 1 }))).toEqual([`page:${RELEASE}`, `page:${CHECKLIST}`])
   })
 
   test("writes nothing for a page of the trash the stream never read", async () => {
@@ -1146,7 +1188,10 @@ describe("the databases and the trash in a poll of a Notion stream", () => {
 
     const batches = await pollAll(seamsOn(platform))
 
-    expect(batches.flatMap(({ events }) => events.map(({ op, objectId }) => `${op} ${objectId}`))).toEqual([`tombstone page:${RELEASE}`])
+    expect(batches.flatMap(({ events }) => events.map(({ op, objectId }) => `${op} ${objectId}`))).toEqual([
+      `tombstone page:${RELEASE}`,
+      `tombstone page:${CHECKLIST}`
+    ])
     expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search", TRASH_SEARCH])
   })
 
@@ -1170,26 +1215,31 @@ describe("the databases and the trash in a poll of a Notion stream", () => {
 
     const [atEnd, after] = [await pollTrashedAt(end), await pollTrashedAt("2026-10-10T09:58:00.001Z")]
 
-    expect(objects(atEnd)).toEqual([`page:${RELEASE}`])
+    expect(objects(atEnd)).toEqual([`page:${RELEASE}`, `page:${CHECKLIST}`])
     // Read through to the window's end alone, the next poll lists the trash back past the page again.
     expect(after).toStrictEqual([{ events: [], cursor: { ...READ, through: end }, failures: [] }])
   })
 
-  test("deletes the chosen page the trash shows, and keeps it the stream's page with the databases that lie in it", async () => {
-    const trashed = inTrash(HANDBOOK, "Engineering handbook", AT_TOP, CHANGED)
+  test("deletes every page the stream holds where the trash shows the chosen page put there since its own reply, and reads nothing", async () => {
+    // Search shows the rollback steps new in the handbook, and the roadmap's query a row new in it.
     const platform = platformOn([
-      get(`/v1/pages/${HANDBOOK}`, json(200, trashed)),
-      searchAt(json(200, listReply([]))),
-      editedRowsAt(ROADMAP_ROWS, json(200, listReply([rowAt(ROW, "Ship the importer", EDITED)]))),
-      trashShowing(trashed)
+      HANDBOOK_PAGE,
+      searchShowing(editedAt(ROLLBACK, "Rollback steps", underPage(HANDBOOK), CHANGED)),
+      editedRowsAt(
+        ROADMAP_ROWS,
+        json(200, listReply([rowAt(EXPORTER, "Ship the exporter", CHANGED), rowAt(ROW, "Ship the importer", EDITED)]))
+      ),
+      trashShowing(inTrash(HANDBOOK, "Engineering handbook", AT_TOP, CHANGED))
     ])
 
     const batches = await pollAll(seamsOn(platform), FOLLOWING)
 
     expect(batches.flatMap(({ events }) => events.map(({ op, objectId, sourceVersion }) => `${op} ${objectId} ${sourceVersion}`))).toEqual([
-      `tombstone page:${HANDBOOK} ${CHANGED}+trashed`
+      `tombstone page:${HANDBOOK} ${CHANGED}+trashed`,
+      ...[RELEASE, CHECKLIST, ROW].map((id) => `tombstone page:${id} ${EDITED}+trashed`)
     ])
-    expect(cursorOf(batches.at(-1))).toStrictEqual({ ...FOLLOWING, through: POLLED })
+    expect(cursorOf(batches.at(-1))).toStrictEqual({ ...READ, known: {}, through: POLLED })
+    expect(asked(platform)).toEqual([`GET /v1/pages/${HANDBOOK}`, "POST /v1/search", `POST ${queryPath(ROADMAP_ROWS)}`, TRASH_SEARCH])
   })
 
   test("rejects a list of the trash cut short before ten minutes before through, and takes one that reached past it", async () => {
@@ -1214,7 +1264,7 @@ describe("the databases and the trash in a poll of a Notion stream", () => {
     ])
 
     expect(await ended(seamsOn(cut))).toEqual({ batches: [], failure: "schema_drift at request_status" })
-    expect(objects(await pollAll({ ...seamsOn(reached), pageSize: 1 }))).toEqual([`page:${RELEASE}`])
+    expect(objects(await pollAll({ ...seamsOn(reached), pageSize: 1 }))).toEqual([`page:${RELEASE}`, `page:${CHECKLIST}`])
   })
 })
 

@@ -48,8 +48,9 @@ const REPLIES: RecordedExchange[] = [
   RELEASE_TEXT,
   // The sweep's listing: the handbook's Markdown no longer shows the release process.
   markdownOf(HANDBOOK, "What the team keeps."),
-  // The re-read by id of the page the listing left out, and the people its version names.
+  // The re-read by id of the page the listing left out, the chosen page it lies in, and the people its version names.
   RELEASE_PAGE,
+  HANDBOOK_PAGE,
   RELEASE_TEXT,
   ...PEOPLE
 ]
@@ -84,10 +85,12 @@ describe("a core that sweeps a Notion stream", () => {
       sourceVersion: "2026-10-10T09:00:00.000Z"
     })
     expect(hits.map(({ title }) => title)).toEqual(["Release process"])
-    // The listing reads the handbook's Markdown alone; the re-read asks for the page it left out, once, and reads it again.
+    // The listing reads the handbook's Markdown alone; the re-read asks for the page it left out, once, and for the chosen page
+    // it lies in, and reads it again.
     expect(askedFrom(platform, readBefore)).toEqual([
       markdownPath(HANDBOOK),
       `/v1/pages/${RELEASE}`,
+      `/v1/pages/${HANDBOOK}`,
       markdownPath(RELEASE),
       `/v1/users/${MAYA}`,
       `/v1/users/${PRIYA}`
