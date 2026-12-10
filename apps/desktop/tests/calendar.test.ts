@@ -168,8 +168,8 @@ describe("the menu that corrects the meeting's event", () => {
 })
 
 describe("what the toolbar says of a correction the core refused", () => {
-  it("says that the event is gone, for not_found", () => {
-    expect(matchFailureInWords({ code: "not_found" })).toBe("That event is no longer on your calendar.")
+  it("says that the event is gone and to choose another, for not_found", () => {
+    expect(matchFailureInWords({ code: "not_found" })).toBe("That event is no longer on your calendar. Choose another from the menu.")
   })
 
   it("says of any other code what the other windows say", () => {

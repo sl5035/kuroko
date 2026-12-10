@@ -72,7 +72,7 @@ export function matchChoices(view: CalendarView): MatchChoice[] {
 
 /** What the toolbar says of a correction of the match that the core refused. */
 export function matchFailureInWords(error: CoreFailure): string {
-  return error.code === "not_found" ? t("That event is no longer on your calendar.") : failureInWords(error)
+  return error.code === "not_found" ? t("That event is no longer on your calendar. Choose another from the menu.") : failureInWords(error)
 }
 
 /** What the brief's switch sends while it is on, and to whom. */
