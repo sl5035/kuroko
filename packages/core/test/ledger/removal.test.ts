@@ -1,11 +1,12 @@
 import { describe, expect, test } from "vitest"
-import { ensureEntity, recomputeKey } from "../../src/ledger/facts"
+import { ensureEntity, recomputeKey, replaceObjectClaims } from "../../src/ledger/facts"
 import { removeTimelineStep, TIMELINE_STEP, type TimelineStep } from "../../src/ledger/removal"
 import { insertAccount, setAccountStatus } from "../../src/store/accounts"
 import type { AliasTarget } from "../../src/store/aliases"
-import { insertClaim, type FactKey } from "../../src/store/claims"
+import { insertClaim, type FactKey, type NewClaim } from "../../src/store/claims"
 import type { Db, SqlValue } from "../../src/store/database"
 import type { ObjectRef } from "../../src/store/events"
+import { insertExtractionRun } from "../../src/store/extractionRuns"
 import { appendIdentityDecision } from "../../src/store/identityDecisions"
 import { readPrincipal } from "../../src/store/people"
 import { insert, rowsOf, TIMELINE_TABLES } from "../store/migrations/support"
@@ -23,6 +24,11 @@ const AFTER = "2026-12-01T00:00:00.000Z"
 const NOTHING: TimelineStep = { taken: false, subjectIds: [] }
 // The index's own check of itself against the table of names: it throws when the two disagree.
 const CHECK_INDEX = "INSERT INTO alias_tri(alias_tri, rank) VALUES ('integrity-check', 1)"
+/** The tables of the timeline, with those that name the keys an object spoke of and the objects a reading was sent. */
+const EVERY_TABLE = [...TIMELINE_TABLES, "object_key", "extraction_object"]
+/** A second workspace of the tracker, with an issue of its own. */
+const SIDE = "acct-side"
+const SIDE_ISSUE_OBJECT: ObjectRef = { accountId: SIDE, source: "linear", objectId: "issue:ENG-7" }
 
 /** A message of the chat: an object of its own, which a model reads claims from. */
 function message(id: string): ObjectRef {
@@ -113,6 +119,40 @@ function extractionRun(db: Db, accountId: string, unit: string): void {
   })
 }
 
+/** Stores the note of one reading of a unit of an account by a model, with every object the model was sent. */
+function reading(db: Db, derivationId: string, accountId: string, sent: readonly ObjectRef[]): void {
+  insertExtractionRun(
+    db,
+    {
+      derivationId,
+      accountId,
+      source: accountId === CHAT ? "slack" : "linear",
+      unitKey: `thread:${derivationId}`,
+      model: "made-up-model",
+      promptVersion: "made-up-prompt-1",
+      proposed: 1,
+      kept: 1,
+      at: CREATED
+    },
+    sent
+  )
+}
+
+/** A claim one reading gave. */
+function readIn(derivationId: string, claim: Said): NewClaim {
+  return { ...said(claim), derivationId }
+}
+
+/** Every reading whose note is stored, with each object it was sent, as "derivation object", in that order. */
+function readings(db: Db): string[] {
+  return db
+    .all<{ row: string }>(
+      `SELECT r.derivation_id || ' ' || o.object_id AS row FROM extraction_run r JOIN extraction_object o USING (derivation_id)
+       ORDER BY r.derivation_id, o.object_id`
+    )
+    .map(({ row }) => row)
+}
+
 /** Every stored name, in the order of the names. */
 function names(db: Db): string[] {
   return db.all<{ alias: string }>("SELECT alias FROM alias ORDER BY alias").map((row) => row.alias)
@@ -179,7 +219,65 @@ describe("removeTimelineStep", () => {
     expect(removeTimelineStep(db, ACCOUNT, AFTER)).toEqual(NOTHING)
   })
 
-  test("then erases, two objects to a step, what its other objects said of a topic and of another account's item, and folds those again", () => {
+  test("then erases the readings that were sent any of its objects, four to a step, and leaves a reading that was sent none", () => {
+    const db = withTopic()
+    for (const n of [1, 2, 3, 4, 5]) reading(db, `reading-${n}`, CHAT, [message(`${n}`)])
+    reading(db, "reading-of-the-tracker", ACCOUNT, [ISSUE_OBJECT])
+    setAccountStatus(db, CHAT, "disconnected")
+    expect(TIMELINE_STEP.readings).toBe(4)
+
+    const left = [1, 2].map(() => {
+      expect(removeTimelineStep(db, CHAT, AFTER)).toEqual({ taken: true, subjectIds: [] })
+      return count(db, "extraction_run WHERE account_id = ?", CHAT)
+    })
+
+    expect(left).toEqual([1, 0])
+    expect(removeTimelineStep(db, CHAT, AFTER)).toEqual(NOTHING)
+    expect(readings(db)).toEqual(["reading-of-the-tracker issue:ENG-101"])
+  })
+
+  test("a reading of another account that was told of its item goes whole: what it read of a third account's item, with every version of that key, folded again", () => {
+    const db = withTopic()
+    insertAccount(db, {
+      id: SIDE,
+      source: "linear",
+      label: "Another made-up workspace",
+      config: {},
+      status: "connected",
+      createdAt: CREATED
+    })
+    const sideIssue = ensureEntity(db, { ...SIDE_ISSUE_OBJECT, type: "issue", label: "ENG-7" }, CREATED)
+    const sideOwner: FactKey = { subjectId: sideIssue, predicate: "owner" }
+    insertClaim(db, said({ value: "maya", at: CREATED, key: sideOwner, object: SIDE_ISSUE_OBJECT }))
+    // A thread of the chat was told of the tracker's ENG-101, and a line of it says who has ENG-7. Another thread was told
+    // of nothing of the tracker's.
+    insertClaim(db, readIn("reading-1", { value: "ines", at: CHANGED, tier: 2, key: sideOwner, object: message("A") }))
+    reading(db, "reading-1", CHAT, [message("A"), ISSUE_OBJECT])
+    insertClaim(db, readIn("reading-2", decided("5", CREATED, message("C"))))
+    reading(db, "reading-2", CHAT, [message("C")])
+    recomputeKey(db, sideOwner, RECORDED)
+    recomputeKey(db, DECISION, RECORDED)
+    // ENG-7's tracker hands it to Sam later, and the version of the proposal that was believed then is believed no longer.
+    insertClaim(db, said({ value: "sam", at: "2026-10-20T08:00:00.000Z", key: sideOwner, object: SIDE_ISSUE_OBJECT, ordinal: 1 }))
+    recomputeKey(db, sideOwner, "2026-10-20T08:01:00.000Z")
+    const retracted = count(db, "fact WHERE value_key = 'ines' AND retracted_at IS NOT NULL")
+    setAccountStatus(db, ACCOUNT, "disconnected")
+
+    const steps = [1, 2, 3].map(() => removeTimelineStep(db, ACCOUNT, AFTER))
+
+    expect(retracted).toBe(1)
+    expect(steps).toEqual([{ taken: true, subjectIds: [ISSUE] }, { taken: true, subjectIds: [sideIssue] }, NOTHING])
+    expect(believedOf(db, sideOwner)).toBe("maya[10-01T09:30,10-20T08:00) sam[10-20T08:00,open)")
+    expect(count(db, "fact WHERE value_key = 'ines' OR valid_from = ?1 OR valid_to = ?1", CHANGED)).toBe(0)
+    expect(db.all("SELECT DISTINCT recorded_at AS recorded, retracted_at AS retracted FROM fact WHERE subject_id = ?", sideIssue)).toEqual([
+      { recorded: AFTER, retracted: null }
+    ])
+    expect(count(db, "claim WHERE derivation_id = 'reading-1'")).toBe(0)
+    expect(readings(db)).toEqual(["reading-2 message:C"])
+    expect(believedOf(db, DECISION)).toBe("5[10-01T09:30,open)")
+  })
+
+  test("then erases, two objects to a step, what its other objects ever said of a topic and of another account's item, also before they were read again, and folds those again", () => {
     const db = withTopic()
     const topicOwner: FactKey = { subjectId: TOPIC, predicate: "owner" }
     const reviewer: FactKey = { subjectId: "topic-other", predicate: "decision" }
@@ -195,17 +293,20 @@ describe("removeTimelineStep", () => {
     insertClaim(db, said({ value: "ines", at: CHANGED, tier: 2, key: topicOwner, object: message("2") }))
     insertClaim(db, said(decided("sam", CREATED, message("3"), reviewer)))
     for (const key of [OWNER, DECISION, topicOwner, reviewer]) recomputeKey(db, key, RECORDED)
+    // The third is read again and says nothing any more: the version it gave is retracted, and holds what it said.
+    replaceObjectClaims(db, message("3"), [], RECORDED)
     expect(believedOf(db, OWNER)).toBe("maya[10-01T09:30,open) ines[10-10T10:05,open):proposed")
     expect(believedOf(db, DECISION)).toBe("3[10-01T09:30,10-10T10:05) 5[10-10T10:05,open)")
+    expect(count(db, "fact WHERE value_key = 'sam' AND retracted_at IS NOT NULL")).toBe(1)
     setAccountStatus(db, CHAT, "disconnected")
     expect(TIMELINE_STEP.objects).toBe(2)
 
     const first = removeTimelineStep(db, CHAT, AFTER)
-    const between = count(db, "claim WHERE account_id = ?", CHAT)
+    const between = [count(db, "claim WHERE account_id = ?", CHAT), count(db, "object_key WHERE account_id = ?", CHAT)]
     const second = removeTimelineStep(db, CHAT, AFTER)
 
     expect(first).toEqual({ taken: true, subjectIds: [ISSUE, TOPIC] })
-    expect(between).toBe(1)
+    expect(between).toEqual([0, 1])
     expect(second).toEqual({ taken: true, subjectIds: ["topic-other"] })
     expect(removeTimelineStep(db, CHAT, AFTER)).toEqual(NOTHING)
     expect(believedOf(db, OWNER)).toBe("maya[10-01T09:30,open)")
@@ -218,6 +319,25 @@ describe("removeTimelineStep", () => {
     // The topic that the chat alone spoke of went with its name, and the one the tracker's comment decided stays.
     expect(db.all("SELECT id FROM entity WHERE type = 'topic'")).toEqual([{ id: TOPIC }])
     expect(names(db)).toEqual([])
+  })
+
+  test("reaches an object that spoke of another account's item only before it was read again, and takes the versions that hold what it said, retracted too", () => {
+    const db = withTopic()
+    insertClaim(db, said({ value: "maya", at: CREATED }))
+    insertClaim(db, said({ value: "ines", at: CHANGED, tier: 2, object: message("1") }))
+    recomputeKey(db, OWNER, RECORDED)
+    // The message is edited, and says nothing of the issue any more.
+    replaceObjectClaims(db, message("1"), [], "2026-10-11T00:00:00.000Z")
+    const before = db.all("SELECT value_key AS value, retracted_at IS NOT NULL AS retracted FROM fact WHERE value_key = 'ines'")
+    setAccountStatus(db, CHAT, "disconnected")
+
+    const steps = [1, 2].map(() => removeTimelineStep(db, CHAT, AFTER))
+
+    expect(before).toEqual([{ value: "ines", retracted: 1 }])
+    expect(steps).toEqual([{ taken: true, subjectIds: [ISSUE] }, NOTHING])
+    expect(believedOf(db, OWNER)).toBe("maya[10-01T09:30,open)")
+    expect(count(db, "fact WHERE value_key = 'ines' OR valid_from = ?1 OR valid_to = ?1", CHANGED)).toBe(0)
+    expect(count(db, "object_key WHERE account_id = ?", CHAT)).toBe(0)
   })
 
   test("then takes its people, four to a step: an identity with its names, and a person no source knows any more with the names the user gave", () => {
@@ -345,15 +465,19 @@ describe("removeTimelineStep", () => {
 
   test("takes of one kind in a step and of no second, the kinds in turn, and after the last nothing of the account is in any table of the timeline", () => {
     const db = withTopic()
-    // One of each kind, all of the chat's account: a document that states its own status, a message that decides the
-    // topic, a person, and the note of an extraction.
+    // One of each kind, all of the chat's account but one: a document that states its own status, a reading of the
+    // tracker's that was sent the document, a message that decides the topic, a person, and the note of an extraction.
     const document: ObjectRef = { accountId: CHAT, source: "gdrive", objectId: "document:7" }
     const id = ensureEntity(db, { ...document, type: "document", label: "Quokka census plan" }, CREATED)
     const status: FactKey = { subjectId: id, predicate: "status" }
+    const comment: ObjectRef = { ...ISSUE_OBJECT, objectId: "comment:c-1" }
     name(db, "entity", id, "Quokka census plan")
     insertClaim(db, said({ value: "draft", at: CREATED, kind: "category", text: "Quokka draft", key: status, object: document }))
+    insertClaim(db, readIn("reading-1", { value: "ines", at: CHANGED, tier: 2, object: comment }))
+    reading(db, "reading-1", ACCOUNT, [comment, document])
     insertClaim(db, said({ ...decided("quokka-5", CREATED, message("2")), text: "The quokka cap is 5" }))
     recomputeKey(db, status, RECORDED)
+    recomputeKey(db, OWNER, RECORDED)
     recomputeKey(db, DECISION, RECORDED)
     person(db, "wren", "Wren Quokka")
     identity(db, "wren-chat", CHAT, "wren", "Wren Quokka")
@@ -368,28 +492,33 @@ describe("removeTimelineStep", () => {
     })
     setAccountStatus(db, CHAT, "disconnected")
     const ofTheChat = (): number[] =>
-      ["entity", "claim", "identity", "extraction_run"].map((table) => count(db, `${table} WHERE account_id = ?`, CHAT))
+      ["entity", "extraction_object", "claim", "identity", "extraction_run"].map((table) =>
+        count(db, `${table} WHERE account_id = ?`, CHAT)
+      )
     expect(found(db, "quokka")).toBe(2)
 
-    // Four steps, one for each kind, and a fifth that finds nothing more.
+    // Five steps, one for each kind, and a sixth that finds nothing more.
     const left = [ofTheChat()]
-    for (let step = 1; step <= 4; step += 1) {
+    for (let step = 1; step <= 5; step += 1) {
       removeTimelineStep(db, CHAT, AFTER)
       left.push(ofTheChat())
     }
 
     expect(left).toEqual([
-      [1, 2, 1, 1],
-      [0, 1, 1, 1],
-      [0, 0, 1, 1],
-      [0, 0, 0, 1],
-      [0, 0, 0, 0]
+      [1, 1, 2, 1, 1],
+      [0, 1, 1, 1, 1],
+      [0, 0, 1, 1, 1],
+      [0, 0, 0, 1, 1],
+      [0, 0, 0, 0, 1],
+      [0, 0, 0, 0, 0]
     ])
     expect(removeTimelineStep(db, CHAT, AFTER)).toEqual(NOTHING)
-    const rows = JSON.stringify(rowsOf(db, TIMELINE_TABLES))
+    const rows = JSON.stringify(rowsOf(db, EVERY_TABLE))
     expect(rows.toLowerCase()).not.toContain("quokka")
     expect(rows).not.toContain(CHAT)
     expect(found(db, "quokka")).toBe(0)
+    // The tracker's reading went whole, with what it read of the tracker's own comment: no reading was sent the account's words.
+    expect([count(db, "extraction_run"), count(db, "claim")]).toEqual([0, 0])
     // What the user decided of the account's people goes with them.
     expect(db.all("SELECT identity_id AS identityId FROM identity_decision")).toEqual([])
     // The topic lost the last word that was said of it, and the tracker's issue is as it was.
@@ -412,6 +541,39 @@ describe("removeTimelineStep", () => {
     expect(JSON.stringify(rowsOf(db, TIMELINE_TABLES))).not.toContain(CHAT)
     expect(held(db)).toEqual([0, 0, 0, 0])
     expect(db.all("SELECT id FROM entity")).toEqual([{ id: ISSUE }])
+  })
+
+  test("goes past a reading that gave a claim under a name the table no longer has, and every step of that removal ends, the last taking nothing", () => {
+    const db = withTopic()
+    const reviewer: FactKey = { subjectId: TOPIC, predicate: "reviewer" }
+    // The tracker's comment decided the topic, which stays when what the chat said of it goes.
+    insertClaim(db, said(decided("3", CREATED, { ...ISSUE_OBJECT, objectId: "comment:c-1" })))
+    recomputeKey(db, DECISION, RECORDED)
+    insertClaim(db, readIn("reading-1", decided("sam", CHANGED, message("1"), reviewer)))
+    reading(db, "reading-1", CHAT, [message("1")])
+    // A version the key was given while its name was in the table.
+    insert(db, "fact", {
+      episode_id: "reviewer-sam",
+      subject_id: TOPIC,
+      predicate: "reviewer",
+      single: 1,
+      value_kind: "text",
+      value_key: "sam",
+      value_text: "sam",
+      valid_from: CHANGED,
+      status: "asserted",
+      tier: 2,
+      recorded_at: RECORDED
+    })
+    setAccountStatus(db, CHAT, "disconnected")
+
+    const steps = [1, 2, 3].map(() => removeTimelineStep(db, CHAT, AFTER))
+
+    // The reading goes first, and then the line it read, which still names the key it spoke of.
+    expect(steps).toEqual([{ taken: true, subjectIds: [TOPIC] }, { taken: true, subjectIds: [TOPIC] }, NOTHING])
+    expect(count(db, "fact WHERE predicate = 'reviewer'")).toBe(0)
+    expect(believedOf(db, DECISION)).toBe("3[10-01T09:30,open)")
+    expect(JSON.stringify(rowsOf(db, EVERY_TABLE))).not.toContain(CHAT)
   })
 
   test("takes nothing of another account, and gives nothing for an account the timeline holds nothing of", () => {

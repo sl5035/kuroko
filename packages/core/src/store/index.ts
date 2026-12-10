@@ -179,7 +179,6 @@ export {
   type UnitRef
 } from "./chunks"
 export {
-  accountClaimObjects,
   accountSpeakers,
   deleteDerivationClaims,
   deleteObjectClaims,

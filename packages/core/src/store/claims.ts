@@ -204,19 +204,6 @@ export function liveObjectsWithoutClaims(db: Db, kinds: readonly string[]): Obje
 }
 
 /**
- * Some of the objects an account's claims were read from, at most `limit`, in the order of source and id: for a removal,
- * which takes them a few at a time.
- */
-export function accountClaimObjects(db: Db, accountId: string, limit: number): ObjectRef[] {
-  return db.all<ObjectRef>(
-    `SELECT DISTINCT account_id AS accountId, source, object_id AS objectId FROM claim
-     WHERE account_id = ? ORDER BY source, object_id LIMIT ?`,
-    accountId,
-    limit
-  )
-}
-
-/**
  * Some of the objects of an account that spoke of a key, at most `limit`, in the order of source and id: for a removal, a few
  * at a time.
  */
