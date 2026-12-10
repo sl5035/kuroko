@@ -183,6 +183,31 @@ describe("what Diagnostics says a check of the core's found", () => {
     )
   })
 
+  it("words the check of a folder as a folder's, and never as a credential's", () => {
+    const accounts = new Map([[ACCOUNT, "Team notes"]])
+    const folder = (code: string): DoctorCheck => found(`source.${ACCOUNT}`, code, { source: "localfs", missing: 1, error: "schema_drift" })
+    const worded = ["source_ok", "key_restricted", "unavailable", "no_reply", "check_failed"]
+    const shownByCode = ["key_rejected", "rate_limited", "no_credential", "other_identity"]
+
+    expect(said(folder("source_ok"), accounts)).toEqual({ label: "Team notes", sentence: "Kuroko can read Team notes." })
+    expect(said(folder("key_restricted"), accounts).sentence).toBe(
+      "macOS does not let Kuroko read Team notes. Allow Kuroko in System Settings → Privacy & Security → Files & Folders."
+    )
+    expect(said(folder("unavailable"), accounts).sentence).toBe(
+      "Kuroko could not find Team notes where it was added, or could not look at it."
+    )
+    for (const code of worded) {
+      const { sentence } = said(folder(code), accounts)
+      expect(sentence).not.toBe(code)
+      expect(sentence).not.toMatch(/credential/i)
+    }
+    for (const code of shownByCode) expect(said(folder(code), accounts).sentence).toBe(code)
+    expect([...worded, ...shownByCode].sort()).toEqual([...DOCTOR_CODES.source].sort())
+    expect(said(found(`source.${OTHER_ACCOUNT}`, "key_restricted", { source: "github", missing: 1 }), accounts).sentence).toBe(
+      "GitHub refuses part of what Kuroko reads with this credential. Permissions it names as missing: 1."
+    )
+  })
+
   // A newer core's: the protocol takes any id and any code of their forms, so that an older window can show them.
   it("shows a check it has no words for by its id and its code", () => {
     expect(said(found("backups.daily", "backup_unread", { missing: 1 }))).toEqual({ label: "backups.daily", sentence: "backup_unread" })

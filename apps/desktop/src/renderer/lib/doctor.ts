@@ -4,7 +4,7 @@ import { t } from "@shared/i18n"
 import type { CoreFailure, DiagnosticsExportReply } from "@shared/ipc"
 import { counted } from "./diagnostics"
 import { loginItemInWords } from "./general"
-import { sourceKind } from "./sources"
+import { isFolderSource, sourceKind } from "./sources"
 import { durationInDigits } from "./usage"
 
 type Fields = DoctorCheck["fields"]
@@ -167,6 +167,19 @@ const SOURCE_WORDS: Record<DoctorCodes["source"], Words> = {
   }
 }
 
+// A folder holds no credential and asks no service, so it inherits none of a source's words: a code it never gives shows as itself.
+const FOLDER_WORDS: Pick<
+  Record<DoctorCodes["source"], Words>,
+  "source_ok" | "key_restricted" | "unavailable" | "no_reply" | "check_failed"
+> = {
+  source_ok: (_fields, label) => t("Kuroko can read {label}.", { label }),
+  key_restricted: (_fields, label) =>
+    t("macOS does not let Kuroko read {label}. Allow Kuroko in System Settings → Privacy & Security → Files & Folders.", { label }),
+  unavailable: (_fields, label) => t("Kuroko could not find {label} where it was added, or could not look at it.", { label }),
+  no_reply: SOURCE_WORDS.no_reply,
+  check_failed: SOURCE_WORDS.check_failed
+}
+
 const FILE_VAULT_WORDS: Record<ShellDoctorCodes["filevault"], Words> = {
   on: () => t("FileVault is on."),
   off: () => t("FileVault is off, so what Kuroko keeps is not encrypted on disk. Turn it on in System Settings → Privacy & Security."),
@@ -284,7 +297,10 @@ function knownCheck(
   if (keyed === null) return null
   const [, kind, checked] = keyed
   if (kind === "key") return { label: providerInWords(checked), words: KEY_WORDS }
-  if (kind === "source") return { label: accounts.get(checked) ?? sourceNameIn(fields) ?? id, words: SOURCE_WORDS }
+  if (kind === "source") {
+    const words = isFolderSource(textIn(fields, "source") ?? "") ? FOLDER_WORDS : SOURCE_WORDS
+    return { label: accounts.get(checked) ?? sourceNameIn(fields) ?? id, words }
+  }
   return null
 }
 
