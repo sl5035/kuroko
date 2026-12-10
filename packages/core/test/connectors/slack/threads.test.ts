@@ -9,7 +9,7 @@ import type { SlackMessage } from "../../../src/connectors/slack/schemas"
 import type { Names } from "../../../src/connectors/slack/text"
 import { readThread, type ThreadRead } from "../../../src/connectors/slack/threads"
 import type { RecordedExchange, RecordedResponse, TestPlatform } from "../../../src/testing/index"
-import { askedOf, clientOf, failureOf, get, json, NEVER, platformOn, wordOf } from "./scripted"
+import { askedOf, clientOf, failureOf, get, json, NEVER, neverWaits, platformOn, wordOf } from "./scripted"
 
 // Slack's replies here are written from its reference as it stood on 2026-12-06, not recorded: conversations.replies and history,
 // the event `thread_broadcast` and users.info. Made up: Maya and Theo of tallybrook.slack.com, and a thread of its channel `ledger`.
@@ -126,7 +126,7 @@ async function readOn(
   const count = (): void => {
     counted.push(platform.http.requests.length)
   }
-  const names = createNames(client, LEDGER, NEVER, count)
+  const names = createNames(client, LEDGER, NEVER, count, neverWaits)
   const read = await readThread(client, names, LEDGER, walk, POSTED, cursor, NEVER, pageSize, count)
   platform.http.assertAllUsed()
   return { read, platform, counted }
@@ -467,7 +467,7 @@ describe("a Slack thread read whole", () => {
     async function readHistory(from: ConversationCursor, recordings: RecordedExchange[] = []): Promise<PageRead> {
       const platform = platformOn([get(historyPage, json({ ok: true, messages: [inHistory], has_more: false })), ...recordings])
       const client = clientOf(platform)
-      const names = createNames(client, LEDGER, NEVER, () => undefined)
+      const names = createNames(client, LEDGER, NEVER, () => undefined, neverWaits)
       const read = await readPage(client, names, LEDGER, historyWalk, from, NEVER, PAGE_SIZE)
       platform.http.assertAllUsed()
       return read

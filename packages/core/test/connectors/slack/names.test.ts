@@ -5,7 +5,7 @@ import type { SlackMessage } from "../../../src/connectors/slack/schemas"
 import { mentionedUsers, textOf } from "../../../src/connectors/slack/text"
 import { KurokoError } from "../../../src/platform/errors"
 import type { RecordedExchange, RecordedResponse, TestPlatform } from "../../../src/testing/index"
-import { askedOf, clientOf, failureOf, get, json, NEVER, platformOn, turns, wordOf } from "./scripted"
+import { askedOf, clientOf, failureOf, get, json, NEVER, neverWaits, platformOn, turns, wordOf } from "./scripted"
 
 // Slack's replies here are written from its reference as it stood on 2026-12-06, not recorded: users.info and the page on people.
 // Made up: the people of the workspace at tallybrook.slack.com, and its private channel `ledger`, where the messages are read.
@@ -59,11 +59,16 @@ interface Reading {
   counted: number[]
 }
 
-/** The names of one read of `place`, on a platform that plays `recordings` back. */
-function readOn(recordings: RecordedExchange[], place = LEDGER, signal = NEVER): Reading {
+/** The names of one read of `place`, on a platform that plays `recordings` back, whose pace never asks a wait unless `wouldWait` says. */
+function readOn(
+  recordings: RecordedExchange[],
+  place = LEDGER,
+  signal = NEVER,
+  wouldWait: (more: number) => boolean = neverWaits
+): Reading {
   const platform = platformOn(recordings)
   const counted: number[] = []
-  const names = createNames(clientOf(platform), place, signal, () => counted.push(platform.http.requests.length))
+  const names = createNames(clientOf(platform), place, signal, () => counted.push(platform.http.requests.length), wouldWait)
   return { platform, names, counted }
 }
 
@@ -188,8 +193,8 @@ describe("the names a read of Slack meets", () => {
     expect(text).toBe("Moved from #ledger to #channel, then #general and #channel.")
     expect([names.conversation(LEDGER.id), names.conversation("C0456EFGH"), names.conversation("ledger")]).toEqual(["ledger", null, null])
     // A direct message is named by the other person, and one among several by nothing.
-    expect(createNames(clientOf(platform), im, NEVER, () => undefined).conversation(im.id)).toBe("Theo Brandt")
-    expect(createNames(clientOf(platform), group, NEVER, () => undefined).conversation(group.id)).toBeNull()
+    expect(createNames(clientOf(platform), im, NEVER, () => undefined, neverWaits).conversation(im.id)).toBe("Theo Brandt")
+    expect(createNames(clientOf(platform), group, NEVER, () => undefined, neverWaits).conversation(group.id)).toBeNull()
     // Only the author was asked for.
     expect(askedOf(platform)).toEqual([`users.info?user=${MAYA}`])
   })
@@ -211,6 +216,30 @@ describe("the names a read of Slack meets", () => {
     // Each request is counted before it is sent, a failing one too: so many had gone at each count.
     expect(counted).toEqual([0, 1, 2, 3])
     expect(platform.http.requests).toHaveLength(4)
+  })
+
+  test("where it may stop, asks no one and answers false when the last of those not yet asked would wait for the pace", async () => {
+    const more: number[] = []
+    const wouldWait = (count: number): boolean => {
+      more.push(count)
+      return count > 1
+    }
+    const { platform, names, counted } = readOn([info(MAYA, json(MAYA_INFO)), info(THEO, json(THEO_INFO))], LEDGER, NEVER, wouldWait)
+
+    expect(await names.prepare([MAYA, THEO, MAYA], true)).toBe(false)
+    expect(askedOf(platform)).toEqual([])
+    expect(await names.prepare([MAYA], true)).toBe(true)
+    expect(await names.prepare([THEO, MAYA], true)).toBe(true)
+    expect(await names.prepare([MAYA, THEO], true)).toBe(true)
+    // The pace is asked of the people not yet asked alone, each counted once, and of none where there are none.
+    expect(more).toEqual([2, 1, 1])
+    expect(askedOf(platform)).toEqual([`users.info?user=${MAYA}`, `users.info?user=${THEO}`])
+    expect(counted).toEqual([0, 1])
+
+    // Where it may not stop, it asks whatever the pace says.
+    const always = readOn([info(MAYA, json(MAYA_INFO)), info(THEO, json(THEO_INFO))], LEDGER, NEVER, () => true)
+    expect(await always.names.prepare([MAYA, THEO])).toBe(true)
+    expect(askedOf(always.platform)).toEqual([`users.info?user=${MAYA}`, `users.info?user=${THEO}`])
   })
 
   test("asks one person after another, and is called off by the read's signal", async () => {

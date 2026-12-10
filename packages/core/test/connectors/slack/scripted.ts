@@ -96,6 +96,11 @@ export function askedOf(platform: TestPlatform): string[] {
   return platform.http.requests.map(({ url }) => url.slice(url.indexOf("/api/") + "/api/".length))
 }
 
+/** A read's check of its pace that never finds a wait. */
+export function neverWaits(): boolean {
+  return false
+}
+
 /** What a promise rejects with, or undefined when it resolves. */
 export function failureOf(promise: Promise<unknown>): Promise<unknown> {
   return promise.then(

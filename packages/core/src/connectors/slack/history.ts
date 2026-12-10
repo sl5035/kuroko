@@ -40,6 +40,8 @@ const HISTORY_MEANINGS: ErrorMeanings = { channel_not_found: "stream_gone", not_
 const labelsSchema = z.object({ ts: tsSchema, thread_ts: tsSchema.optional().catch(undefined) })
 // What memory holds of the thread of a first message whose thread was never read.
 const NO_THREAD: Pick<Remembered, "replies" | "latestReply" | "reread"> = { replies: 0, latestReply: null, reread: false }
+// What judging a message comes to where the names it needs would wait for the pace and its page may stop before it.
+const WAITS = "waits"
 
 /** What reading one page of a conversation's history came to. */
 export interface PageRead {
@@ -61,9 +63,16 @@ export interface Judgement {
   memory: RememberedReply
 }
 
+/** Where a message is judged, by the names of which read, and in which walk. */
+export interface Judging {
+  place: Place
+  names: ReadNames
+  walk: Walk
+}
+
 /**
- * Asks Slack for the walk's next page of history and judges each message on it, newest first, against memory: what changed
- * since it was last read is yielded, and a deleted first message's deletion once.
+ * Asks Slack for the walk's next page of history and judges its messages, newest first, against memory, up to one whose names would
+ * wait for the pace: what changed since it was last read is yielded, and a deleted first message's deletion once.
  */
 export async function readPage(
   client: SlackClient,
@@ -104,29 +113,28 @@ export async function readPage(
     if (memory !== null) write({ ...memory, failing: true })
   }
 
-  /** A reply also sent to the channel, judged against its thread's memory as the thread's own read judges it. */
-  async function judgeReply(message: SlackMessage | undefined, parent: string, ts: string): Promise<void> {
+  /** A reply also sent to the channel, judged against its thread's memory as the thread's own read judges it; false where it waits. */
+  async function judgeReply(message: SlackMessage | undefined, parent: string, ts: string, mayStop: boolean): Promise<boolean> {
     const memory = rememberedReply(cursor, parent, ts)
     const write = (next: RememberedReply): void => {
       threads = { ...threads, [parent]: { ...threads[parent], [ts]: replyMemoryOf(ts, next) } }
     }
-    if (message === undefined) return misfit(ts, memory, write)
-    if (messageKind(message) !== "kept") {
-      skipped += 1
-      return
+    if (message === undefined) misfit(ts, memory, write)
+    else if (messageKind(message) !== "kept") skipped += 1
+    else {
+      const judged = await judgeKept(message, memory, judging, mayStop)
+      if (judged === WAITS) return false
+      if (judged !== null) write(take(judged))
     }
-    const judged = await judgeKept(message, memory, judging)
-    if (judged !== null) write(take(judged))
+    return true
   }
 
-  /** A first message, kept, left out or a deleted one's placeholder, and its thread due or not. */
-  async function judgeFirst(message: SlackMessage | undefined, ts: string): Promise<void> {
+  /** A first message, kept, left out or a deleted one's placeholder, and its thread due or not; false where it waits. */
+  async function judgeFirst(message: SlackMessage | undefined, ts: string, mayStop: boolean): Promise<boolean> {
     const memory = remembered(cursor, ts)
     const write = (next: RememberedReply & Partial<Remembered>): void => {
       messages[ts] = memoryOf(ts, { ...NO_THREAD, ...memory, ...next })
     }
-    const threadIsDue = message !== undefined && threadDue(message, memory, walk.kind, walk.plannedAt)
-    if (threadIsDue) due.push(ts)
     const kind = message === undefined ? null : messageKind(message)
     if (message === undefined) misfit(ts, memory, write)
     else if (kind === "deletedParent") {
@@ -144,21 +152,31 @@ export async function readPage(
         write(memory !== null && memory.hash !== null ? { ...memory, ...counts } : { version: LEFT, hash: null, ...counts, failing: false })
       }
     } else {
-      const judged = await judgeKept(message, memory, judging)
+      const judged = await judgeKept(message, memory, judging, mayStop)
+      if (judged === WAITS) return false
       if (judged !== null) write(take(judged))
     }
+    const threadIsDue = message !== undefined && threadDue(message, memory, walk.kind, walk.plannedAt)
+    if (threadIsDue) due.push(ts)
     // A first message whose thread is due counts as seen too: the thread's read may yet remember it.
     if (threadIsDue || Object.hasOwn(messages, ts)) seen.push(ts)
+    return true
   }
 
   let oldestRead: string | null = null
+  // Whether the page stopped before a message whose names would wait: the next batch asks for the page again from there.
+  let stopped = false
   for (const [index, item] of items.entries()) {
     const [message] = readItems([item], messageSchema).items
     const { ts, thread_ts: threadTs } = message ?? labelsOf(item, index)
-    if (oldestRead === null || ts < oldestRead) oldestRead = ts
+    // The first message a page judges goes whatever its names cost, so that a walk always moves.
+    const mayStop = oldestRead !== null
     // A reply also sent to the channel shows in history with its thread's ts, and is never a first message.
-    if (threadTs !== undefined && threadTs !== ts) await judgeReply(message, threadTs, ts)
-    else await judgeFirst(message, ts)
+    const judged =
+      threadTs !== undefined && threadTs !== ts ? await judgeReply(message, threadTs, ts, mayStop) : await judgeFirst(message, ts, mayStop)
+    stopped = !judged
+    if (stopped) break
+    if (oldestRead === null || ts < oldestRead) oldestRead = ts
   }
   const slackCursor = body.response_metadata?.next_cursor ?? ""
   // Only `has_more` ends the range: a page may hold fewer messages than asked, or none, and an empty one goes on by Slack's cursor.
@@ -173,7 +191,7 @@ export async function readPage(
       ...walk,
       next: oldestRead ?? walk.next,
       pageCursor,
-      read: !hasMore || stuck,
+      read: !stopped && (!hasMore || stuck),
       whole: walk.whole && !stuck,
       threads: [...walk.threads, ...due],
       seen: [...walk.seen, ...seen],
@@ -191,17 +209,27 @@ export async function readPage(
  * Judges a person's message, first or reply, against its memory: its content is yielded where memory holds no version of it or a
  * stored failure waits for a good read; null, with nothing yielded and memory as it was, where its edit lies after the walk's `latest`.
  */
+export function judgeKept(message: SlackMessage, memory: RememberedReply | null, judging: Judging): Promise<Judgement | null>
+/** The same; with `mayStop`, `WAITS`, and nothing asked, where the names its content needs would wait for the pace. */
+export function judgeKept(
+  message: SlackMessage,
+  memory: RememberedReply | null,
+  judging: Judging,
+  mayStop: boolean
+): Promise<Judgement | typeof WAITS | null>
 export async function judgeKept(
   message: SlackMessage,
   memory: RememberedReply | null,
-  { place, names, walk }: { place: Place; names: ReadNames; walk: Walk }
-): Promise<Judgement | null> {
+  { place, names, walk }: Judging,
+  mayStop = false
+): Promise<Judgement | typeof WAITS | null> {
   // Slack writes an edit's time as a whole second, of which another edit may still come: a later walk reads it.
   if (message.edited !== undefined && message.edited.ts > walk.latest) return null
   const base = baseVersion(message)
   const hash = contentHash(message, place.visibility)
-  const yielded = async (version: string): Promise<Judgement> => {
-    await names.prepare([...(message.user === undefined ? [] : [message.user]), ...mentionedUsers(message.text)])
+  const yielded = async (version: string): Promise<Judgement | typeof WAITS> => {
+    const named = await names.prepare([...(message.user === undefined ? [] : [message.user]), ...mentionedUsers(message.text)], mayStop)
+    if (!named) return WAITS
     const event = messageEvent(place, message, { version, names, via: viaOf(walk) })
     return { event, failure: null, memory: { version, hash, failing: false, missingSince: null } }
   }

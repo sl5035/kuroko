@@ -10,8 +10,11 @@ const NO_SUCH_PERSON = { user_not_found: "answer", user_not_visible: "answer" } 
 
 /** The names one read meets: each person's is asked of Slack once a read, before a message's text is made from it. */
 export interface ReadNames extends Names {
-  /** Asks Slack, one request after another, for each person of `ids` this read has not asked for yet. */
-  prepare(ids: readonly string[]): Promise<void>
+  /**
+   * Asks Slack, one request after another, for each person of `ids` this read has not asked for yet, and answers true; with
+   * `mayStop`, asks none and answers false where the last of those requests would wait for the pace.
+   */
+  prepare(ids: readonly string[], mayStop?: boolean): Promise<boolean>
 }
 
 /** A person's name as the people's read gives it, by one `users.info` its caller counts in its pace; null for one Slack does not show. */
@@ -21,18 +24,26 @@ export async function askName(client: SlackClient, id: string, signal: AbortSign
 }
 
 /**
- * The names of one read of the conversation `place`: a person's by `users.info`, and a conversation's only for the place
- * itself. `countRequest` is called as each request goes, so that the read keeps it in its pace.
+ * The names of one read of the conversation `place`: a person's by `users.info`, and a conversation's only for the place itself.
+ * `countRequest` counts each request in the read's pace as it goes, and `wouldWait(n)` says whether the last of n more would wait.
  */
-export function createNames(client: SlackClient, place: Place, signal: AbortSignal, countRequest: () => void): ReadNames {
+export function createNames(
+  client: SlackClient,
+  place: Place,
+  signal: AbortSignal,
+  countRequest: () => void,
+  wouldWait: (more: number) => boolean
+): ReadNames {
   const asked = new Map<string, string | null>()
   return {
-    async prepare(ids) {
-      for (const id of ids) {
-        if (asked.has(id)) continue
+    async prepare(ids, mayStop = false) {
+      const unasked = [...new Set(ids)].filter((id) => !asked.has(id))
+      if (mayStop && unasked.length > 0 && wouldWait(unasked.length)) return false
+      for (const id of unasked) {
         countRequest()
         asked.set(id, await askName(client, id, signal))
       }
+      return true
     },
     user(id) {
       const name = asked.get(id)

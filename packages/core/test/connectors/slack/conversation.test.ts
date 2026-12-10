@@ -93,6 +93,13 @@ const M6 = message(M6_TS, THEO, "The export moves to one from Monday.", { thread
 const R6 = message(R6_TS, MAYA, "Thanks, I will tell finance.", { thread_ts: M6_TS })
 const M7 = message(M7_TS, MAYA, "Finance agreed to the new time.")
 
+// Thirty people no read has asked about yet, each the writer of one of thirty messages a second apart, which one page holds.
+const STRANGERS = Array.from({ length: 30 }, (_, index) => `U${String(index + 1).padStart(8, "0")}`)
+const BY_STRANGERS = STRANGERS.map((user, index) => message(tsAt(1733400000 + index), user, `Note ${index + 1} on the export.`))
+const STRANGERS_NEWEST_FIRST = STRANGERS.toReversed()
+/** The 17th message of the thirty, newest first. */
+const SEVENTEENTH_TS = tsAt(1733400013)
+
 /** The three pages of the backfill planned at END, and the page of the poll planned a minute on. */
 const P1 = historyAt(BACKFILL_OLDEST, TOP, 2)
 const P2 = historyAt(BACKFILL_OLDEST, M5_TS, 2)
@@ -219,6 +226,16 @@ function info(id: string, response: RecordedResponse): RecordedExchange {
   return get(`users.info?user=${id}`, response)
 }
 
+/** users.info of one of the thirty strangers, whom Slack names by their id. */
+function named(user: string): RecordedExchange {
+  return info(user, json({ ok: true, user: { id: user, name: user.toLowerCase(), profile: { real_name: user } } }))
+}
+
+/** The page of the backfill planned at END that holds the strangers' messages, or `messages`, older than `latest`, newest first. */
+function strangersBefore(latest: string, messages = BY_STRANGERS): RecordedExchange {
+  return get(historyAt(BACKFILL_OLDEST, latest), json(page(messages.filter(({ ts }) => ts < latest).toReversed())))
+}
+
 /** What conversations.info answers of `ledger`: private, with members the walk does not read, unless `members` say otherwise. */
 function ledgerInfo(members: Record<string, unknown> = {}): RecordedResponse {
   const flags = { is_channel: true, is_group: false, is_im: false, is_mpim: false, is_private: true, is_archived: false, is_general: false }
@@ -289,6 +306,11 @@ function lastCursor({ batches }: Run): Cursor {
 /** Every event the runs yielded, in their order. */
 function eventsOf(...runs: Run[]): SourceEvent[] {
   return runs.flatMap(({ batches }) => batches.flatMap(({ events }) => events))
+}
+
+/** The version of every event a run yielded, in their order. */
+function versionsOf(run: Run): string[] {
+  return eventsOf(run).map(({ sourceVersion }) => sourceVersion)
 }
 
 /** What each walk that ended on the platform told of itself, in their order. */
@@ -457,6 +479,115 @@ describe("the walk of a Slack conversation", () => {
       cursor: { walk: { threads: [], next: M5_TS, paceUntil: "2024-12-06T12:00:36.000Z" } }
     })
     platform.http.assertAllUsed()
+  })
+
+  test("stores what a page's names let it judge within the pace, and after a limit among them asks only for the rest", async () => {
+    const limited = info(STRANGERS_NEWEST_FIRST[24] ?? "", json({ ok: false, error: "ratelimited" }, 429, { "retry-after": "30" }))
+    const platform = platformOn([
+      authTest(json(ME)),
+      get(`conversations.info?channel=${LEDGER.id}`, ledgerInfo()),
+      strangersBefore(TOP),
+      ...STRANGERS_NEWEST_FIRST.slice(0, 17).map(named),
+      strangersBefore(SEVENTEENTH_TS),
+      ...STRANGERS_NEWEST_FIRST.slice(17, 24).map(named),
+      limited,
+      strangersBefore(SEVENTEENTH_TS),
+      ...STRANGERS_NEWEST_FIRST.slice(17).map(named),
+      // The walk that ends a minute on is followed by a poll, which finds the thirty as they were.
+      get(historyAt(POLL_OLDEST_A_MINUTE_ON, TOP_A_MINUTE_ON), json(page(BY_STRANGERS.toReversed())))
+    ])
+
+    const first = await run(platform, null)
+    const askedFirst = askedOf(platform).length
+    platform.clock.advance(30_000)
+    const limitedRun = await run(platform, lastCursor(first))
+    const askedLimited = askedOf(platform).length
+    platform.clock.advance(30_000)
+    const last = await run(platform, lastCursor(first))
+
+    platform.http.assertAllUsed()
+    // On a clock that stands, the look-up, the page and 17 names are the 20 requests the pace lets go: the 18th message waits.
+    expect(askedFirst).toBe(20)
+    expect(first.batches.map(({ resumeAt }) => resumeAt)).toEqual(["2024-12-06T12:00:01.500Z"])
+    expect(versionsOf(first)).toEqual(
+      BY_STRANGERS.toReversed()
+        .slice(0, 17)
+        .map(({ ts }) => ts)
+    )
+    expect(lastCursor(first)).toMatchObject({ walk: { next: SEVENTEENTH_TS, read: false, counts: { pages: 1, upserts: 17 } } })
+    // The 25th name meets Slack's limit, and that run stores nothing; the next asks for the page again from the 17th message.
+    expect(wordOf(limitedRun.failure)).toBe("rate_limited")
+    expect(limitedRun.batches).toHaveLength(0)
+    expect(askedLimited - askedFirst).toBe(9)
+    expect(askedOf(platform).slice(askedLimited, askedLimited + 2)).toEqual([
+      historyAt(BACKFILL_OLDEST, SEVENTEENTH_TS),
+      `users.info?user=${STRANGERS_NEWEST_FIRST[17] ?? ""}`
+    ])
+    expect(versionsOf(last)).toEqual(
+      BY_STRANGERS.toReversed()
+        .slice(17)
+        .map(({ ts }) => ts)
+    )
+    expect(lastCursor(last)).toMatchObject({ caughtUp: true, walkedAt: A_MINUTE_ON, walk: null })
+    expect(Object.keys(readCursor(lastCursor(last))?.messages ?? {})).toHaveLength(30)
+  })
+
+  test("judges the first message of a batch whatever its names cost, so a walk taken up at the time it asked moves on", async () => {
+    const platform = platformOn([
+      authTest(json(ME)),
+      get(`conversations.info?channel=${LEDGER.id}`, ledgerInfo()),
+      strangersBefore(TOP),
+      ...STRANGERS_NEWEST_FIRST.slice(0, 18).map(named),
+      strangersBefore(SEVENTEENTH_TS)
+    ])
+
+    const first = await run(platform, null)
+    platform.clock.advance(1_500)
+    const resumed = await run(platform, lastCursor(first))
+
+    platform.http.assertAllUsed()
+    // At 1,500 ms one request may go, the page; its first message's name goes too, and the second message waits for both.
+    expect(askedOf(platform).slice(20)).toEqual([
+      historyAt(BACKFILL_OLDEST, SEVENTEENTH_TS),
+      `users.info?user=${STRANGERS_NEWEST_FIRST[17] ?? ""}`
+    ])
+    expect(resumed.batches.map(({ resumeAt }) => resumeAt)).toEqual(["2024-12-06T12:00:04.500Z"])
+    expect(versionsOf(resumed)).toEqual([BY_STRANGERS[12]?.ts])
+    expect(lastCursor(resumed)).toMatchObject({ walk: { next: BY_STRANGERS[12]?.ts, read: false, counts: { pages: 2, upserts: 18 } } })
+  })
+
+  test("asks for a message's names together or not at all, and where they would not all go, asks for the page again from it", async () => {
+    // The 17th message also names a 31st person, so it needs two names where the pace lets one more request go.
+    const newcomer = "U00000031"
+    const messages = BY_STRANGERS.map((sent) => (sent.ts === SEVENTEENTH_TS ? { ...sent, text: `Note 14, for <@${newcomer}>.` } : sent))
+    const fromSixteenth = tsAt(1733400014)
+    const platform = platformOn([
+      authTest(json(ME)),
+      get(`conversations.info?channel=${LEDGER.id}`, ledgerInfo()),
+      strangersBefore(TOP, messages),
+      ...STRANGERS_NEWEST_FIRST.slice(0, 17).map(named),
+      named(newcomer),
+      strangersBefore(fromSixteenth, messages)
+    ])
+
+    const { batches, failure } = await run(platform, null)
+
+    platform.http.assertAllUsed()
+    expect(failure).toBeUndefined()
+    expect(askedOf(platform).slice(19)).toEqual([
+      historyAt(BACKFILL_OLDEST, fromSixteenth),
+      `users.info?user=${STRANGERS_NEWEST_FIRST[16] ?? ""}`,
+      `users.info?user=${newcomer}`
+    ])
+    // The first batch ends before the 17th message with no wait, since one request may still go: the page asked again is it.
+    expect(batches.map(({ resumeAt }) => resumeAt)).toEqual([undefined, "2024-12-06T12:00:04.500Z"])
+    expect(batches.map(({ events }) => events.map(({ sourceVersion }) => sourceVersion))).toEqual([
+      messages
+        .toReversed()
+        .slice(0, 16)
+        .map(({ ts }) => ts),
+      [SEVENTEENTH_TS]
+    ])
   })
 
   test("ends a walk planned before its window after 15 requests, plans the next at once on the same pace, and sends 5 more", async () => {

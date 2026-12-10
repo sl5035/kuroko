@@ -8,7 +8,7 @@ import { createNames } from "../../../src/connectors/slack/names"
 import type { SlackMessage } from "../../../src/connectors/slack/schemas"
 import type { Names } from "../../../src/connectors/slack/text"
 import type { RecordedExchange, RecordedResponse, TestPlatform } from "../../../src/testing/index"
-import { askedOf, clientOf, failureOf, get, json, NEVER, platformOn, wordOf } from "./scripted"
+import { askedOf, clientOf, failureOf, get, json, NEVER, neverWaits, platformOn, wordOf } from "./scripted"
 
 // Slack's replies here are written from its reference as it stood on 2026-12-06, not recorded: conversations.history, the events
 // `message` and `thread_broadcast`, and users.info. Made up: Maya and Theo of tallybrook.slack.com, and its private channel `ledger`.
@@ -111,7 +111,7 @@ async function readOn(
   const platform = platformOn(recordings)
   const client = clientOf(platform)
   const counted: number[] = []
-  const names = createNames(client, LEDGER, NEVER, () => counted.push(platform.http.requests.length))
+  const names = createNames(client, LEDGER, NEVER, () => counted.push(platform.http.requests.length), neverWaits)
   const read = await readPage(client, names, LEDGER, walk, cursor, NEVER, pageSize)
   platform.http.assertAllUsed()
   return { read, platform, counted }

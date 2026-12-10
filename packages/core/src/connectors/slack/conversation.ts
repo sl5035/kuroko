@@ -77,8 +77,8 @@ export interface ConversationSeams {
 }
 
 /**
- * Reads a conversation from its cursor (the walk under way, else the one due at the window's end) in batches of a page and the threads
- * it made due; where the account's pace asks for a wait, the batch says until when, and the read ends there.
+ * Reads a conversation from its cursor (the walk under way, else the one due at the window's end) in batches of a page, or of its newest
+ * messages up to one whose names would wait, and their threads; a wait the pace asks for ends the read with a batch that says until when.
  */
 export async function* syncConversation(
   { client: slack, clock, logger, since, directMessages, pace, pageSize = PAGE_SIZE }: ConversationSeams,
@@ -106,6 +106,14 @@ export async function* syncConversation(
   /** Counts one more request in the pace, as it goes. */
   const countRequest = (): void => {
     paceUntil = paced(paceUntil, clock.now(), pace)
+  }
+
+  /** Whether the last of `more` requests sent one after another now would wait for the pace. */
+  const wouldWait = (more: number): boolean => {
+    const now = clock.now()
+    let owed = paceUntil
+    for (let sent = 1; sent < more; sent += 1) owed = paced(owed, now, pace)
+    return paceWait(owed, now, pace) > 0
   }
 
   /** When Slack sent its reply to the last request: a walk ends in the run that sent its last request. */
@@ -139,7 +147,7 @@ export async function* syncConversation(
       state = placed(state, place)
     }
     const conversation: Place = { id, name: place.name, visibility: place.visibility, workspaceUrl: place.workspaceUrl }
-    const names = createNames(client, conversation, signal, countRequest)
+    const names = createNames(client, conversation, signal, countRequest, wouldWait)
     while (!walk.read || walk.threads.length > 0) {
       const wait = paceWait(paceUntil, clock.now(), pace)
       if (wait > 0) {
