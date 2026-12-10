@@ -334,6 +334,25 @@ describe("telling windows that what calendar.events answers changed", () => {
     expect(told).toHaveLength(2)
   })
 
+  test("told of a change three times before the cue shows, looks at the calendar once as it shows, not once for each telling", () => {
+    const { db, clock, logger, publish, told } = calendarBench(START - 120_000, [review()], { brief: false, cue: true })
+    const looked = { times: 0 }
+    const standing = (): SessionStanding => {
+      looked.times += 1
+      return IDLE
+    }
+    const calendar = createMeetingCalendar({ db, clock, logger, standing, publish })
+    calendar.changed()
+    calendar.changed()
+    calendar.changed()
+    looked.times = 0
+
+    clock.advance(60_000)
+
+    expect(told).toEqual([changedAt(START - 60_000)])
+    expect(looked.times).toBe(1)
+  })
+
   test("tells as a read that failed takes the cue away, and as a read that ended well brings it back", () => {
     const { calendar, clock, db, session, told } = calendarBench(START, [review()], { brief: false, cue: true })
     session.standing = IDLE
@@ -484,6 +503,39 @@ describe("matching a meeting at its start", () => {
 
     expect(calendar.view()).toEqual({ ...NOTHING, candidates: [shown(review())] })
     expect(calendarRecords(logger)).toMatchObject([matchedLine("only", true), matchedLine("none", false, "made-up-meeting-late")])
+  })
+
+  test("leaves the event a start matched out of the cue through a later start that matched nothing, and a later wait that ended with nothing", () => {
+    const { calendar, db, logger, session } = calendarBench(START, [review()], { brief: false, cue: true })
+    const [carried, waited] = ["made-up-meeting-carried", "made-up-meeting-waited"]
+    begun(db, START)
+    calendar.started(MEETING, undefined)
+    session.standing = IDLE
+    expect(calendar.view().cue).toBeNull()
+
+    // Carried on from two hours before, when nothing was cued: the rules find no event, and no read is left to wait for.
+    begun(db, START - 7_200_000, carried)
+    session.standing = { state: "live", meetingId: carried }
+    calendar.started(carried, undefined)
+    session.standing = IDLE
+    expect(calendar.view().cue).toBeNull()
+
+    connectGoogle(db, SIDE_ACCOUNT)
+    saveCalendarRead(db, SIDE_ACCOUNT, { at: iso(START - 60_000), error: "unavailable", limitedUntil: null })
+    begun(db, START - 7_200_000, waited)
+    session.standing = { state: "live", meetingId: waited }
+    calendar.started(waited, undefined)
+    readWell(db, [], START, SIDE_ACCOUNT)
+    calendar.changed()
+    session.standing = IDLE
+
+    expect(calendar.view().cue).toBeNull()
+    expect(calendarRecords(logger)).toMatchObject([
+      matchedLine("only", true),
+      matchedLine("none", false, carried),
+      waitingLine(waited),
+      { fields: { meetingId: waited, how: "none", matched: false, waiting: false } }
+    ])
   })
 
   test("matches a meeting that is carried on as at the moment its row says it began, not the moment it is carried on", () => {
@@ -768,6 +820,22 @@ describe("a match that waits for a calendar read that ends well", () => {
     expect(calendarRecords(logger)).toMatchObject([waitingLine()])
     expect(calendarRecords(logger)).toHaveLength(1)
   })
+
+  test("waits no more once its meeting has left the session: a read that ends well then matches nothing, and the cue still shows the event", () => {
+    const { calendar, clock, db, logger, session } = calendarBench(START, [review()], { brief: true, cue: true })
+    saveCalendarRead(db, GOOGLE_ACCOUNT, { at: iso(START - 60_000), error: "secret_not_held", limitedUntil: null })
+    begun(db, START)
+    calendar.started(MEETING, ref(review()))
+
+    session.standing = IDLE
+    clock.advance(30_000)
+    readWell(db, [review()], clock.now())
+    calendar.changed()
+
+    expect(calendar.view()).toEqual({ ...NOTHING, cue: shown(review()) })
+    expect(calendarRecords(logger)).toMatchObject([waitingLine()])
+    expect(calendarRecords(logger)).toHaveLength(1)
+  })
 })
 
 describe("the brief of the meeting in session", () => {
@@ -784,6 +852,7 @@ describe("the brief of the meeting in session", () => {
     expect(calendar.briefFor("made-up-meeting-other")).toBeUndefined()
     session.standing = { state: "live", meetingId: "made-up-meeting-other" }
     expect(calendar.briefFor(MEETING)).toBeUndefined()
+    expect(calendar.briefFor("made-up-meeting-other")).toBeUndefined()
     session.standing = IDLE
     expect(calendar.briefFor(MEETING)).toBeUndefined()
     session.standing = { state: "paused", meetingId: MEETING }
