@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { readHead } from "../../src/store/index"
+import { readHead, readSweep } from "../../src/store/index"
 import { FakeClock, type RecordedExchange, type TestPlatform } from "../../src/testing/index"
 import {
   AT_TOP,
@@ -55,6 +55,10 @@ const REPLIES: RecordedExchange[] = [
   ...PEOPLE
 ]
 
+/** The incident notes and the release checklist, two more pages in the handbook. */
+const INCIDENTS = "f037aa3c1a03428b9e90a2f9d976896b"
+const CHECKLIST = "8a97b96b1ee7f21696c47c12a71e34a6"
+
 /** The requests a core's HTTP seam saw from the one at `from` on, each by its path and what follows it. */
 function askedFrom({ http }: TestPlatform, from: number): string[] {
   return http.requests.slice(from).map(({ url }) => {
@@ -95,6 +99,53 @@ describe("a core that sweeps a Notion stream", () => {
       `/v1/users/${MAYA}`,
       `/v1/users/${PRIYA}`
     ])
+    expect(failedJobs(testCore)).toEqual([])
+  })
+
+  test("compares a stream where two tags show one page, which its listing names once, rather than give the sweep up", async () => {
+    // The release checklist shows the release process again, as a link may; each page of the listing names one id, so the
+    // sweep's runs could begin at the page named twice.
+    const handbookText = markdownOf(
+      HANDBOOK,
+      [subpage(RELEASE, "Release process"), subpage(INCIDENTS, "Incident notes"), subpage(CHECKLIST, "Release checklist")].join("\n\n")
+    )
+    const checklistText = markdownOf(CHECKLIST, ["Tag the build.", subpage(RELEASE, "Release process")].join("\n\n"))
+    const testCore = await ownTestCore({
+      clock: new FakeClock(NOW),
+      recordings: [
+        get("/v1/users/me", json(200, meReply("person"))),
+        searchAt(json(200, listReply([pageReply(HANDBOOK, "Engineering handbook", AT_TOP)]))),
+        HANDBOOK_PAGE,
+        // The first read.
+        HANDBOOK_PAGE,
+        handbookText,
+        ...PEOPLE,
+        RELEASE_PAGE,
+        markdownOf(RELEASE, "Steps."),
+        pageAt(INCIDENTS, "Incident notes", underPage(HANDBOOK)),
+        markdownOf(INCIDENTS, "Notes."),
+        pageAt(CHECKLIST, "Release checklist", underPage(HANDBOOK)),
+        checklistText,
+        // The sweep's listing, which reads each page's Markdown once.
+        handbookText,
+        markdownOf(RELEASE, "Steps."),
+        markdownOf(INCIDENTS, "Notes."),
+        checklistText
+      ]
+    })
+    const { client } = testCore
+    const db = ownConnection(testCore)
+    await client.subscribe(["sources.changed"])
+    const { accountId } = await client.call("sources.connect", { source: "notion", options: { pageSize: 1 } })
+    await client.call("sources.setSecret", { accountId, slot: "token", value: TOKEN })
+    await checked(client, accountId)
+    await client.call("sources.configure", { accountId, containers: [HANDBOOK], since: null })
+    await caughtUp(testCore, db)
+
+    await client.call("sources.sweepNow", { accountId })
+    await caughtUp(testCore, db)
+
+    expect(readSweep(db, { accountId, stream: HANDBOOK })).toMatchObject({ phase: "idle", failed: null })
     expect(failedJobs(testCore)).toEqual([])
   })
 })

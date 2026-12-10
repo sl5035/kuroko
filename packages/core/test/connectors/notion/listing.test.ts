@@ -190,9 +190,18 @@ describe("the listing of what a Notion stream holds", () => {
     expect(pages).toStrictEqual([
       {
         ids: [HANDBOOK, RELEASE, INCIDENTS].map(document),
-        cursor: { v: 1, todo: [], sources: [{ id: ROADMAP_ROWS, read: QUERY_START }], seen: [ROADMAP_ROWS] }
+        cursor: {
+          v: 2,
+          todo: [],
+          sources: [{ id: ROADMAP_ROWS, read: QUERY_START }],
+          seen: [ROADMAP_ROWS],
+          walked: [HANDBOOK, RELEASE, INCIDENTS]
+        }
       },
-      { ids: ROWS.map(document), cursor: { v: 1, todo: [], sources: [], seen: [ROADMAP_ROWS] } }
+      {
+        ids: ROWS.map(document),
+        cursor: { v: 2, todo: [], sources: [], seen: [ROADMAP_ROWS], walked: [HANDBOOK, RELEASE, INCIDENTS, ...ROWS] }
+      }
     ])
     // No page is asked for by its id, and nobody it names: a page's Markdown says what lies under it, and a row is read for that too.
     expect(asked(platform)).toEqual([
@@ -216,13 +225,14 @@ describe("the listing of what a Notion stream holds", () => {
 
     expect(idsOf(pages)).toEqual([[HANDBOOK, RELEASE], [INCIDENTS], [ROW, SECOND_ROW], [THIRD_ROW]].map((ids) => ids.map(document)))
     expect(pages[2]?.cursor).toStrictEqual({
-      v: 1,
+      v: 2,
       todo: [
         { id: ROW, named: true },
         { id: SECOND_ROW, named: true }
       ],
       sources: [{ id: ROADMAP_ROWS, read: { next: cursorAfter(0), from: null, newest: { at: minute(1), ids: [SECOND_ROW] } } }],
-      seen: [ROADMAP_ROWS]
+      seen: [ROADMAP_ROWS],
+      walked: [HANDBOOK, RELEASE, INCIDENTS, ROW, SECOND_ROW]
     })
   })
 
@@ -258,7 +268,13 @@ describe("the listing of what a Notion stream holds", () => {
 
     const beyond = await listed(after, seamsOn(after), pages.at(-1)?.cursor ?? null)
 
-    expect(pages.at(-1)?.cursor).toStrictEqual({ v: 1, todo: [], sources: [], seen: [ROADMAP_ROWS] })
+    expect(pages.at(-1)?.cursor).toStrictEqual({
+      v: 2,
+      todo: [],
+      sources: [],
+      seen: [ROADMAP_ROWS],
+      walked: [HANDBOOK, RELEASE, INCIDENTS, ...ROWS]
+    })
     expect(beyond.pages).toEqual([])
     expect(after.http.requests).toEqual([])
   })
@@ -267,7 +283,9 @@ describe("the listing of what a Notion stream holds", () => {
     const unfit: (Cursor | null)[] = [
       null,
       "a cursor no connector wrote",
+      { v: 3, todo: [{ id: RELEASE, named: false }], sources: [], seen: [], walked: [] },
       { v: 2, todo: [{ id: RELEASE, named: false }], sources: [], seen: [] },
+      { v: 1, todo: [{ id: RELEASE, named: false }], sources: [], seen: [], walked: [] },
       { v: 1, todo: [{ id: dashed(RELEASE), named: false }], sources: [], seen: [] },
       { v: 1, todo: [{ id: RELEASE }], sources: [], seen: [] },
       { v: 1, todo: [], sources: [{ id: ROADMAP_ROWS, read: { next: null } }], seen: [ROADMAP_ROWS] },
@@ -283,7 +301,7 @@ describe("the listing of what a Notion stream holds", () => {
       listings.push((await listed(platform, seamsOn(platform), cursor)).pages)
     }
 
-    const fromTheStart = [{ ids: [document(HANDBOOK)], cursor: { v: 1, todo: [], sources: [], seen: [] } }]
+    const fromTheStart = [{ ids: [document(HANDBOOK)], cursor: { v: 2, todo: [], sources: [], seen: [], walked: [HANDBOOK] } }]
     expect(listings).toStrictEqual(unfit.map(() => fromTheStart))
   })
 
@@ -306,7 +324,13 @@ describe("the listing of what a Notion stream holds", () => {
 
     // Deleted, or closed to the token: the sweep finds the page missing, and asking Notion for it by its id says which.
     expect(idsOf(pages)).toEqual([[document(HANDBOOK), document(INCIDENTS)], [document(ROW)]])
-    expect(pages.at(-1)?.cursor).toStrictEqual({ v: 1, todo: [], sources: [], seen: [ROADMAP_ROWS] })
+    expect(pages.at(-1)?.cursor).toStrictEqual({
+      v: 2,
+      todo: [],
+      sources: [],
+      seen: [ROADMAP_ROWS],
+      walked: [HANDBOOK, RETIRED, INCIDENTS, ROW]
+    })
     expect(asked(platform)).toContain(`GET ${markdownPath(RETIRED)}`)
   })
 
@@ -384,12 +408,19 @@ describe("the listing of what a Notion stream holds", () => {
     expect(idsOf(pages)).toEqual([[HANDBOOK, RELEASE], [INCIDENTS], [ROW], [BUG]].map((ids) => ids.map(document)))
     // Yielded before the incident notes were read, the first page goes on from a cursor that has seen the roadmap alone.
     expect(pages[0]?.cursor).toStrictEqual({
-      v: 1,
+      v: 2,
       todo: [{ id: INCIDENTS, named: false }],
       sources: [{ id: ROADMAP_ROWS, read: QUERY_START }],
-      seen: [ROADMAP_ROWS]
+      seen: [ROADMAP_ROWS],
+      walked: [HANDBOOK, RELEASE, INCIDENTS]
     })
-    expect(pages.at(-1)?.cursor).toStrictEqual({ v: 1, todo: [], sources: [], seen: [ROADMAP_ROWS, BUGS_ROWS] })
+    expect(pages.at(-1)?.cursor).toStrictEqual({
+      v: 2,
+      todo: [],
+      sources: [],
+      seen: [ROADMAP_ROWS, BUGS_ROWS],
+      walked: [HANDBOOK, RELEASE, INCIDENTS, ROW, BUG]
+    })
     // Each data source is asked where it lies once, and each query once.
     expect(asked(platform)).toEqual([
       `GET ${markdownPath(HANDBOOK)}`,
@@ -404,22 +435,66 @@ describe("the listing of what a Notion stream holds", () => {
     ])
   })
 
-  test("queries once the database in a page whose Markdown it reads twice, where two tags show that page", async () => {
-    // The incident notes show the release process again, as a wiki may show its pages: the walk takes each tag at its word.
+  test("walks and names once a page that two tags show, and queries the database in it once", async () => {
+    // The incident notes show the release process again, as a wiki may show its pages.
     const platform = platformOn([
       showing(HANDBOOK, subpage(RELEASE, "Release process"), subpage(INCIDENTS, "Incident notes")),
       showing(RELEASE, databaseTag(BUGS, BUGS_ROWS, "Bugs")),
       get(`/v1/data_sources/${BUGS_ROWS}`, json(200, dataSourceReply(BUGS_ROWS, BUGS, underPage(RELEASE)))),
       showing(INCIDENTS, subpage(RELEASE, "Release process")),
-      showing(RELEASE, databaseTag(BUGS, BUGS_ROWS, "Bugs")),
       queryAt(BUGS_ROWS, json(200, listReply([BUG_ROW]))),
       showing(BUG)
     ])
 
     const { pages } = await listed(platform, seamsOn(platform))
 
-    expect(idsOf(pages)).toEqual([[HANDBOOK, RELEASE, INCIDENTS, RELEASE], [BUG]].map((ids) => ids.map(document)))
+    expect(idsOf(pages)).toEqual([[HANDBOOK, RELEASE, INCIDENTS], [BUG]].map((ids) => ids.map(document)))
+    expect(asked(platform).filter((request) => request === `GET ${markdownPath(RELEASE)}`)).toHaveLength(1)
     expect(asked(platform).filter((request) => request.startsWith("POST"))).toEqual([`POST ${queryPath(BUGS_ROWS)}`])
+  })
+
+  test("ends where two pages show each other, and where a page shows the chosen one, asking each page's Markdown once", async () => {
+    // Played three times each, so that a walk that went round would run out of replies rather than hang the run.
+    const platform = platformOn(
+      Array.from({ length: 3 }, () => [
+        showing(HANDBOOK, subpage(RELEASE, "Release process")),
+        showing(RELEASE, subpage(INCIDENTS, "Incident notes")),
+        showing(INCIDENTS, subpage(RELEASE, "Release process"), subpage(HANDBOOK, "Engineering handbook"))
+      ]).flat()
+    )
+
+    const ended = await cut(seamsOn(platform))
+
+    expect(ended).toEqual({
+      pages: [
+        {
+          ids: [HANDBOOK, RELEASE, INCIDENTS].map(document),
+          cursor: { v: 2, todo: [], sources: [], seen: [], walked: [HANDBOOK, RELEASE, INCIDENTS] }
+        }
+      ],
+      ended: undefined
+    })
+    expect(asked(platform)).toEqual([HANDBOOK, RELEASE, INCIDENTS].map((id) => `GET ${markdownPath(id)}`))
+  })
+
+  test("goes on from a cursor that a build before the pages walked were kept wrote, as one that has walked no page", async () => {
+    // The earlier listing had the release process still to read; it shows the incident notes, and they show the handbook.
+    const earlier: Cursor = { v: 1, todo: [{ id: RELEASE, named: false }], sources: [], seen: [] }
+    const platform = platformOn([
+      showing(RELEASE, subpage(INCIDENTS, "Incident notes")),
+      showing(INCIDENTS, subpage(HANDBOOK, "Engineering handbook")),
+      showing(HANDBOOK)
+    ])
+
+    const { pages } = await listed(platform, seamsOn(platform), earlier)
+
+    // The handbook it walked before is walked, and named, once more.
+    expect(pages).toStrictEqual([
+      {
+        ids: [RELEASE, INCIDENTS, HANDBOOK].map(document),
+        cursor: { v: 2, todo: [], sources: [], seen: [], walked: [INCIDENTS, HANDBOOK] }
+      }
+    ])
   })
 
   test("queries no database a page shows where it does not lie: a linked view of one kept elsewhere, or one not found", async () => {
@@ -431,7 +506,7 @@ describe("the listing of what a Notion stream holds", () => {
 
     const { pages } = await listed(platform, seamsOn(platform))
 
-    expect(pages).toStrictEqual([{ ids: [document(HANDBOOK)], cursor: { v: 1, todo: [], sources: [], seen: [] } }])
+    expect(pages).toStrictEqual([{ ids: [document(HANDBOOK)], cursor: { v: 2, todo: [], sources: [], seen: [], walked: [HANDBOOK] } }])
     expect(asked(platform)).toEqual([
       `GET ${markdownPath(HANDBOOK)}`,
       `GET /v1/data_sources/${BOARD_ROWS}`,
@@ -453,7 +528,7 @@ describe("the listing of what a Notion stream holds", () => {
 
     // Deleted, or closed to the token: the rows of it that the stream stored are left to the read by id, which hides them.
     expect(idsOf(pages)).toEqual([[document(HANDBOOK)], [document(BUG)]])
-    expect(pages.at(-1)?.cursor).toStrictEqual({ v: 1, todo: [], sources: [], seen: [ROADMAP_ROWS, BUGS_ROWS] })
+    expect(pages.at(-1)?.cursor).toStrictEqual({ v: 2, todo: [], sources: [], seen: [ROADMAP_ROWS, BUGS_ROWS], walked: [HANDBOOK, BUG] })
     expect(asked(platform).filter((request) => request.startsWith("POST"))).toEqual([
       `POST ${queryPath(ROADMAP_ROWS)}`,
       `POST ${queryPath(BUGS_ROWS)}`
@@ -491,7 +566,7 @@ describe("the listing of what a Notion stream holds", () => {
       pages: [
         {
           ids: [document(HANDBOOK)],
-          cursor: { v: 1, todo: [], sources: [{ id: ROADMAP_ROWS, read: QUERY_START }], seen: [ROADMAP_ROWS] }
+          cursor: { v: 2, todo: [], sources: [{ id: ROADMAP_ROWS, read: QUERY_START }], seen: [ROADMAP_ROWS], walked: [HANDBOOK] }
         }
       ],
       ended: "schema_drift at request_status"
@@ -583,7 +658,9 @@ describe("the listing of what a Notion stream holds", () => {
 
     const { pages, askedByThen } = await listed(platform, seamsOn(platform))
 
-    expect(pages).toStrictEqual([{ ids: [HANDBOOK, ...notes].map(document), cursor: { v: 1, todo: [], sources: [], seen: [] } }])
+    expect(pages).toStrictEqual([
+      { ids: [HANDBOOK, ...notes].map(document), cursor: { v: 2, todo: [], sources: [], seen: [], walked: [HANDBOOK, ...notes] } }
+    ])
     expect(askedByThen).toEqual([20])
   })
 
