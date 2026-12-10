@@ -17,6 +17,7 @@ import { launchEnvironment, launches } from "../e2e/support/launches"
 import { linearStandInServer } from "../e2e/support/linearServer"
 import { heardAs, toneWav, UNSANDBOXED_AUDIO_SERVICE } from "../e2e/support/microphone"
 import { LISTED_MODELS, scriptedModelServer } from "../e2e/support/modelServer"
+import { modulesLoaded } from "../e2e/support/modulesLoaded"
 import { filesHolding } from "../e2e/support/scan"
 import { SHORTCUTS_IN_TEST, type ShortcutsInTest } from "../e2e/support/shortcuts"
 import { slackStandInServer } from "../e2e/support/slackServer"
@@ -354,6 +355,20 @@ describe("the search of a data folder for a key", () => {
       expect(() => filesHolding(folder, key)).toThrow(`the shell's logger cuts ${key} short`)
     }
   )
+})
+
+// A test of the whole app reads the built core for the modules it loads, which bundles code that shows such a call without making it.
+describe("the modules a script loads", () => {
+  it("are the names its require() and import() calls are handed, and none that a comment or a string shows", () => {
+    const script = [
+      'const fs = require("node:fs")',
+      "const pdf = () => import(`./pdf.mjs`)",
+      "// definePDFJSModule(() => import('pdfjs-dist/legacy/build/pdf.mjs'))",
+      'const page = `await import("${new URL(source, window.location).href}");`'
+    ].join("\n")
+
+    expect(modulesLoaded(script)).toEqual(["node:fs", "./pdf.mjs"])
+  })
 })
 
 // A test of the whole app reads the vault's file as the shell sealed it, and writes one for the shell to find at its start.
