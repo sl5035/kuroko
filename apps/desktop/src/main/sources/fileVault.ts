@@ -48,9 +48,9 @@ export const runProgram: RunProgram = (file, args, limitMs) =>
 export function fileVaultNotice(state: "off" | "unknown"): string {
   return state === "off"
     ? t(
-        "FileVault is off, so what Kuroko reads from this source is kept unencrypted on this Mac. Turn FileVault on in System Settings, Privacy & Security."
+        "FileVault is off, so what Kuroko reads from this source is kept unencrypted on this Mac. Turn FileVault on in System Settings → Privacy & Security."
       )
     : t(
-        "Kuroko could not tell whether FileVault is on, so what it reads from this source may be kept unencrypted on this Mac. FileVault is in System Settings, Privacy & Security."
+        "Kuroko could not tell whether FileVault is on, so what it reads from this source may be kept unencrypted on this Mac. FileVault is in System Settings → Privacy & Security."
       )
 }

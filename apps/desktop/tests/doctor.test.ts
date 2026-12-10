@@ -211,7 +211,7 @@ describe("what Diagnostics says a check of the shell's found", () => {
 
   it.each([
     ["on", "FileVault is on."],
-    ["off", "FileVault is off, so what Kuroko keeps is not encrypted on disk. Turn it on in System Settings, Privacy & Security."],
+    ["off", "FileVault is off, so what Kuroko keeps is not encrypted on disk. Turn it on in System Settings → Privacy & Security."],
     ["unknown", "Kuroko could not tell whether FileVault is on."]
   ])("says of FileVault, for the code %s, whether what Kuroko keeps is encrypted and where to turn it on", (code, sentence) => {
     expect(said(found("filevault", code))).toEqual({ label: "FileVault", sentence })
@@ -237,7 +237,7 @@ describe("what Diagnostics says a check of the shell's found", () => {
   it.each([
     ["granted", "Kuroko may use the microphone."],
     ["not_determined", "macOS has not been asked yet whether Kuroko may use the microphone. It asks at the first meeting."],
-    ["denied", "macOS does not let Kuroko use the microphone. Allow Kuroko in System Settings, Privacy & Security, Microphone."],
+    ["denied", "macOS does not let Kuroko use the microphone. Allow Kuroko in System Settings → Privacy & Security → Microphone."],
     ["restricted", "This Mac's settings do not let Kuroko use a microphone."],
     ["unknown", "macOS did not say whether Kuroko may use the microphone."]
   ])("says of the microphone, for the code %s, what macOS lets Kuroko do and where to change it", (code, sentence) => {
@@ -253,7 +253,7 @@ describe("what Diagnostics says a check of the shell's found", () => {
     ],
     [
       "denied",
-      "macOS does not let Kuroko capture the screen for a question about your screen. Allow Kuroko in System Settings, Privacy & Security, Screen & System Audio Recording, then quit and open Kuroko again: macOS tells a running app only after a restart."
+      "macOS does not let Kuroko capture the screen for a question about your screen. Allow Kuroko in System Settings → Privacy & Security → Screen & System Audio Recording, then quit and open Kuroko again: macOS tells a running app only after a restart."
     ],
     ["restricted", "This Mac's settings do not let Kuroko capture the screen for a question about your screen."],
     ["unknown", "macOS did not say whether Kuroko may capture the screen."]
@@ -271,7 +271,7 @@ describe("what Diagnostics says a check of the shell's found", () => {
     ["heard", "The last meeting that listened to system audio since Kuroko started heard sound from it."],
     [
       "silent",
-      "The last meeting that listened to system audio heard only silence from it. If a call was going on, macOS may not let Kuroko record it: check Screen & System Audio Recording in System Settings."
+      "The last meeting that listened to system audio heard only silence from it. If a call was going on, macOS may not let Kuroko record it: check System Settings → Privacy & Security → Screen & System Audio Recording."
     ],
     ["refused", "macOS refused system audio to the last meeting."],
     ["failed", "System audio failed to open in the last meeting."],

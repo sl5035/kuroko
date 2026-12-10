@@ -55,7 +55,7 @@ Slack uninstalls such an app when the member who installed it leaves the workspa
 
 ## Give the token to Kuroko
 
-- **In the app:** Settings, Sources, Add a source: choose Slack, paste the token as its User OAuth Token, and click Add. Before the account is made, Kuroko asks macOS whether FileVault is on. The account is made either way. When FileVault is off, or Kuroko cannot tell, the form says that what Kuroko reads from Slack is kept unencrypted on this Mac, and that FileVault is in System Settings, Privacy & Security. Then Choose what to read offers the channels you are in that are not archived, by name, with How far back.
+- **In the app:** Settings, Sources, Add a source: choose Slack, paste the token as its User OAuth Token, and click Add. Before the account is made, Kuroko asks macOS whether FileVault is on. The account is made either way. When FileVault is off, or Kuroko cannot tell, the form says that what Kuroko reads from Slack is kept unencrypted on this Mac, and that FileVault is in System Settings → Privacy & Security. Then Choose what to read offers the channels you are in that are not archived, by name, with How far back.
 - **From the command line,** for development: `sources connect slack` takes the token from the variable `KUROKO_SOURCE_SLACK_USER_TOKEN` ([command-line.md](../command-line.md)). It asks nothing about FileVault.
 
 ## Direct messages, for development only

@@ -11,7 +11,7 @@ Kuroko reads the Markdown, text and PDF files of a folder on this Mac that you a
 3. Kuroko checks the folder, then offers what to read: the whole folder, or for a large one its parts (below). How far back offers only **Everything**: a folder is read whole.
 4. Save the choice. The first read begins at once.
 
-**macOS may ask whether Kuroko may read the folder,** naming Kuroko, when it is in one of the six places it protects: Documents, Desktop, Downloads, iCloud Drive or another file provider, a removable volume and a network volume. Each has its sentence in the app: "Kuroko reads the folders you add here, to answer from the files in them." If it may not, the folder's row says so: allow it under **System Settings > Privacy & Security > Files and Folders**, then press **Check the folder**. A `pnpm kuroko` command that starts a core of its own reads the folder as the terminal does, so macOS asks about the terminal app there, not about Kuroko ([command-line.md](../command-line.md)).
+**macOS may ask whether Kuroko may read the folder,** naming Kuroko, when it is in one of the six places it protects: Documents, Desktop, Downloads, iCloud Drive or another file provider, a removable volume and a network volume. Each has its sentence in the app: "Kuroko reads the folders you add here, to answer from the files in them." If it may not, the folder's row says so: allow it under **System Settings → Privacy & Security → Files & Folders**, then press **Check the folder**. A `pnpm kuroko` command that starts a core of its own reads the folder as the terminal does, so macOS asks about the terminal app there, not about Kuroko ([command-line.md](../command-line.md)).
 
 ## What Kuroko reads
 

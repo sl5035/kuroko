@@ -70,8 +70,8 @@ const WHOLE_FOLDER = "."
 const OWN_FILES = "top"
 // A scan finds what changed whatever told it to look, and one that finds nothing changed writes nothing.
 const POLL_SECONDS = 600
-// What macOS calls the permission, under Privacy & Security, that lets an app read a folder the user chose.
-const FILES_AND_FOLDERS = "Files and Folders"
+// What macOS calls the pane, under Privacy & Security, of the permission that lets an app read a folder the user chose.
+const FILES_AND_FOLDERS = "Files & Folders"
 const PDF = /\.pdf$/i
 
 /** What a read of one file left: the file as read, what it leaves, its text where a version is yielded, and whether it failed. */

@@ -224,7 +224,7 @@ const FOLDER_LINES = {
   another: { words: "The folder at that place is not the one you added. Remove it and add it again.", wrong: true },
   mayNotRead: {
     words:
-      "Kuroko may not read this folder. Allow it under System Settings, Privacy & Security, Files and Folders, then press Check the folder.",
+      "Kuroko may not read this folder. Allow it under System Settings → Privacy & Security → Files & Folders, then press Check the folder.",
     wrong: true
   }
 } satisfies Record<string, CredentialWords>
@@ -425,7 +425,7 @@ describe("the line of an account's credential", () => {
     const checks: Array<Partial<Source>> = [
       { checking: true },
       { configured: false, check: null },
-      { check: checked(answered({ problem: "forbidden", missing: ["Files and Folders"] })) },
+      { check: checked(answered({ problem: "forbidden", missing: ["Files & Folders"] })) },
       { check: checked(answered(), "unavailable") },
       { check: checked(answered(), "stream_gone") },
       { check: checked(answered(), "internal") },
@@ -447,7 +447,7 @@ describe("the line of an account's credential", () => {
 
   // The core keeps the folder's last answer beside a later check that could not be made, which says where the folder is now.
   it("says what the last check of a folder found, over what an earlier one answered", () => {
-    const forbidden = answered({ problem: "forbidden", missing: ["Files and Folders"] })
+    const forbidden = answered({ problem: "forbidden", missing: ["Files & Folders"] })
     const after = (error: string): CredentialWords | null => credentialInWords(folder({ check: checked(forbidden, error) }), NOW)
 
     expect(after("unavailable")).toEqual(FOLDER_LINES.notFound)

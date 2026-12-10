@@ -34,12 +34,10 @@ export function loginItemInWords(state: LoginItemState): string {
     case "not-registered":
       return t("Kuroko does not start at login.")
     case "requires-approval":
-      return t(
-        "macOS waits for you to allow it: open System Settings, then General, then Login Items & Extensions, and switch Kuroko on there."
-      )
+      return t("macOS waits for you to allow it: open System Settings → General → Login Items & Extensions, and switch Kuroko on there.")
     case "not-found":
       return t(
-        "macOS could not find Kuroko's login item, so Kuroko does not start at login. Check Login Items & Extensions in System Settings."
+        "macOS could not find Kuroko's login item, so Kuroko does not start at login. Check System Settings → General → Login Items & Extensions."
       )
     case "not-packaged":
       return t("Only the installed Kuroko can start at login. This copy runs from its source folder.")

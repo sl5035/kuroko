@@ -169,7 +169,7 @@ const SOURCE_WORDS: Record<DoctorCodes["source"], Words> = {
 
 const FILE_VAULT_WORDS: Record<ShellDoctorCodes["filevault"], Words> = {
   on: () => t("FileVault is on."),
-  off: () => t("FileVault is off, so what Kuroko keeps is not encrypted on disk. Turn it on in System Settings, Privacy & Security."),
+  off: () => t("FileVault is off, so what Kuroko keeps is not encrypted on disk. Turn it on in System Settings → Privacy & Security."),
   unknown: () => t("Kuroko could not tell whether FileVault is on.")
 }
 
@@ -193,7 +193,7 @@ const DISK_WORDS: Record<ShellDoctorCodes["disk"], Words> = {
 const MICROPHONE_WORDS: Record<ShellDoctorCodes["microphone"], Words> = {
   granted: () => t("Kuroko may use the microphone."),
   not_determined: () => t("macOS has not been asked yet whether Kuroko may use the microphone. It asks at the first meeting."),
-  denied: () => t("macOS does not let Kuroko use the microphone. Allow Kuroko in System Settings, Privacy & Security, Microphone."),
+  denied: () => t("macOS does not let Kuroko use the microphone. Allow Kuroko in System Settings → Privacy & Security → Microphone."),
   restricted: () => t("This Mac's settings do not let Kuroko use a microphone."),
   unknown: () => t("macOS did not say whether Kuroko may use the microphone.")
 }
@@ -205,7 +205,7 @@ const SCREEN_WORDS: Record<ShellDoctorCodes["screen"], Words> = {
     t("macOS has not been asked yet whether Kuroko may capture the screen. It asks at the first question about your screen."),
   denied: () =>
     t(
-      "macOS does not let Kuroko capture the screen for a question about your screen. Allow Kuroko in System Settings, Privacy & Security, Screen & System Audio Recording, then quit and open Kuroko again: macOS tells a running app only after a restart."
+      "macOS does not let Kuroko capture the screen for a question about your screen. Allow Kuroko in System Settings → Privacy & Security → Screen & System Audio Recording, then quit and open Kuroko again: macOS tells a running app only after a restart."
     ),
   restricted: () => t("This Mac's settings do not let Kuroko capture the screen for a question about your screen."),
   unknown: () => t("macOS did not say whether Kuroko may capture the screen.")
@@ -216,7 +216,7 @@ const SYSTEM_AUDIO_WORDS: Record<ShellDoctorCodes["system_audio"], Words> = {
   heard: () => t("The last meeting that listened to system audio since Kuroko started heard sound from it."),
   silent: () =>
     t(
-      "The last meeting that listened to system audio heard only silence from it. If a call was going on, macOS may not let Kuroko record it: check Screen & System Audio Recording in System Settings."
+      "The last meeting that listened to system audio heard only silence from it. If a call was going on, macOS may not let Kuroko record it: check System Settings → Privacy & Security → Screen & System Audio Recording."
     ),
   refused: () => t("macOS refused system audio to the last meeting."),
   failed: () => t("System audio failed to open in the last meeting."),

@@ -253,7 +253,7 @@ describe("the connector of a folder on this Mac", () => {
     expect(platform.logger.records).toEqual([])
   })
 
-  test.skipIf(AS_ROOT)("answers forbidden with Files and Folders for a folder it may not read", async () => {
+  test.skipIf(AS_ROOT)("answers forbidden with Files & Folders for a folder it may not read", async () => {
     const folder = folderOf({ "plan.md": "# Plan\n" })
     onTestFinished(() => fs.chmodSync(folder, 0o700))
     fs.chmodSync(folder, 0o000)
@@ -261,7 +261,7 @@ describe("the connector of a folder on this Mac", () => {
     expect(await connectorOf(folder).connector.check(NEVER)).toEqual({
       problem: "forbidden",
       identity: null,
-      missing: ["Files and Folders"],
+      missing: ["Files & Folders"],
       containers: [],
       expiresAt: null
     })

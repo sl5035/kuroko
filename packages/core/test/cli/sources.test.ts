@@ -1084,10 +1084,10 @@ describe("describeCheck", () => {
 
   // A folder's check says so of a folder Kuroko may not read, naming the place in macOS's privacy settings that allows it.
   test("says that the core lacks a permission, and not a credential, of an account whose source keeps no secret", () => {
-    const answer = { problem: "forbidden" as const, missing: ["Files and Folders"], containers: [], expiresAt: null }
+    const answer = { problem: "forbidden" as const, missing: ["Files & Folders"], containers: [], expiresAt: null }
     const folder: Listed = { ...LISTED, source: "localfs", secrets: [], check: { at: NOW, error: null, answer } }
 
-    expect(describeCheck(folder, false).problem).toBe("the core lacks a permission: Files and Folders")
+    expect(describeCheck(folder, false).problem).toBe("the core lacks a permission: Files & Folders")
     expect(describeCheck({ ...folder, check: { at: NOW, error: null, answer: { ...answer, missing: [] } } }, false).problem).toBe(
       "the core lacks a permission"
     )

@@ -256,7 +256,7 @@ function folderCheckInWords({ checking, check }: Pick<Source, "checking" | "chec
   if (check.answer?.problem !== "forbidden") return null
   return {
     words: t(
-      "Kuroko may not read this folder. Allow it under System Settings, Privacy & Security, Files and Folders, then press Check the folder."
+      "Kuroko may not read this folder. Allow it under System Settings → Privacy & Security → Files & Folders, then press Check the folder."
     ),
     wrong: true
   }
