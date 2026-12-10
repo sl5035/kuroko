@@ -667,10 +667,15 @@ test("the Sources section lists a source once the core holds it and keeps it thr
 
 test("the form that adds a source asks for Notion's consent before anything is sent, also when Enter is pressed, and forgets it with the token", async ({
   home,
-  launchApp
+  launchApp,
+  linear
 }) => {
   const app = await launchApp()
   const toolbar = await app.firstWindow()
+  // Nothing plays Notion's part, so a client of the test's own sends its requests to Linear's stand-in, which answers each with
+  // a 404: a form that sent anyway fails the test on this Mac, and nothing reaches Notion.
+  const client = await connectWhenServed(homePaths(home).socket)
+  await client.call("settings.set", { changes: { "sources.endpoints": { notion: linear.url } } })
   const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
   await showSection(settings, "Sources")
 
@@ -692,6 +697,10 @@ test("the form that adds a source asks for Notion's consent before anything is s
   // A token alone sends nothing, by the button or by Enter in its field: the token stays where it was typed, and nothing is said.
   await tokenField.fill(NOTION_TOKEN)
   await expect(add).toBeDisabled()
+  // Chromium sends no form by Enter while its button is disabled, so the attribute is taken off in the page: Enter then reaches
+  // the form's own handler, which is what must refuse. React sets the attribute again only once the tick changes it.
+  await add.evaluate((button: { removeAttribute(name: string): void }) => button.removeAttribute("disabled"))
+  await expect(add).toBeEnabled()
   await tokenField.press("Enter")
   await expect(tokenField).toHaveValue(NOTION_TOKEN)
   await expect(adding.getByRole("alert")).toHaveCount(0)
@@ -705,9 +714,8 @@ test("the form that adds a source asks for Notion's consent before anything is s
   await expect(agreement).not.toBeChecked()
   await expect(add).toBeDisabled()
 
-  // Add was never pressed, so the core holds no account. Searched once the app has quit, so that what it writes as it quits is
+  // Nothing was sent, so the core holds no account. Searched once the app has quit, so that what it writes as it quits is
   // searched too: no file of the data folder holds what was typed.
-  const client = await connectWhenServed(homePaths(home).socket)
   expect(await client.call("sources.list", {})).toEqual({ accounts: [] })
   client.close()
   await quitApp(app)
