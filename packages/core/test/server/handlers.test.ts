@@ -67,6 +67,11 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     secondFolder: () => null,
     idle: () => true
   })
+  const meetingCalendar = createMeetingCalendar({
+    ...bench,
+    standing: sessionService.standing,
+    publish: (event, params) => relay.publish(event, params)
+  })
   const dependencies: HandlerDependencies = {
     coreVersion: "9.8.7",
     pid: 4242,
@@ -89,14 +94,11 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
       retrieve,
       bringUpToDate: upToDateOn(bench),
       sink: () => {},
-      saidTo: (id) => sessionService.session.saidTo(id)
+      saidTo: (id) => sessionService.session.saidTo(id),
+      briefFor: (id) => meetingCalendar.briefFor(id)
     }),
     suggestions,
-    meetingCalendar: createMeetingCalendar({
-      ...bench,
-      standing: sessionService.standing,
-      publish: (event, params) => relay.publish(event, params)
-    }),
+    meetingCalendar,
     files,
     connectors: CONNECTORS,
     http,

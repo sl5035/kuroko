@@ -1,11 +1,21 @@
 import type { EventName } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import { FAST_PROMPT } from "../../src/answer/prompts/fast"
 import { isoTime } from "../../src/ingest/encoding"
+import { entityIdOf } from "../../src/ledger/ids"
+import type { LlmRequest } from "../../src/models/types"
 import { memorySecrets } from "../../src/platform/secrets"
-import { insertAccount, readCalendarEvents, replaceCalendarWindow, saveCalendarRead, type CalendarRow } from "../../src/store/index"
+import {
+  insertAccount,
+  readCalendarEvents,
+  replaceCalendarWindow,
+  saveCalendarRead,
+  subjectFacts,
+  type CalendarRow
+} from "../../src/store/index"
 import { FakeClock, ScriptedStt, type TestCore } from "../../src/testing/index"
-import { ownTestCore, STT_KEYS } from "../server/support"
-import { ownConnection } from "./support"
+import { clockAfter, ownTestCore, SMALL_WORKSPACE, STT_KEYS } from "../server/support"
+import { ownConnection, until } from "./support"
 
 // Made up: the account, the meeting, its people and their addresses.
 
@@ -119,5 +129,94 @@ describe("the cue of a meeting on the calendar, in a core", () => {
     await at(testCore, 720_000)
     await at(testCore, HOUR)
     expect(heard).toHaveLength(2)
+  })
+})
+
+describe("the brief of a meeting matched to its calendar event, in a core", () => {
+  const KEY = "made-up-openai-key-0123456789"
+  // Its words are in the workspace and its answer is not: the search finds chunks, and only the model can say they do not answer.
+  const QUESTION = "What is the budget for the billing migration?"
+  const TICKET = { accountId: "fixture-small", source: "linear", objectId: "issue:ENG-101" }
+  // Two of the small workspace's people, whose names the brief gives as the key terms name them, and an event named after its ticket.
+  const REVIEW: CalendarRow = {
+    ...MEETING,
+    eventId: "evt-made-up-eng-101-review",
+    title: "ENG-101 review",
+    attendees: [
+      { email: "ines@tallybrook.example", name: null, self: true, response: "accepted", optional: false, organizer: true },
+      { email: "jonas@tallybrook.example", name: null, self: false, response: "needsAction", optional: false, organizer: false }
+    ]
+  }
+
+  /**
+   * A whole core that has loaded the small workspace, with the brief and the cue on, the review on its calendar from a read that
+   * ended well, and a meeting in session started with the review's cue. `ended` holds every answer whose end it has told.
+   */
+  async function briefedCore() {
+    const testCore = await ownTestCore({
+      devMethods: true,
+      clock: clockAfter(SMALL_WORKSPACE),
+      secrets: memorySecrets({ "openai.apiKey": KEY })
+    })
+    const { client, platform, providers } = testCore
+    const ended = new Set<string>()
+    client.on("answer.done", ({ answerId }) => void ended.add(answerId))
+    await client.subscribe(["answer.done"])
+    await client.call("dev.seed", { path: SMALL_WORKSPACE })
+    // Before any row is written: a change of a setting while both switches are off erases every row.
+    await client.call("settings.update", { changes: { "meeting.brief": true, "meeting.cue": true } })
+    const db = ownConnection(testCore)
+    const now = platform.clock.now()
+    const review = { ...REVIEW, startsAt: isoTime(now + 60_000), endsAt: isoTime(now + 1_860_000) }
+    insertAccount(db, { id: GOOGLE_ACCOUNT, source: "google", label: "google", config: {}, status: "connected", createdAt: isoTime(now) })
+    const window = { from: isoTime(now - 1_800_000), to: isoTime(now + 64_800_000) }
+    replaceCalendarWindow(db, GOOGLE_ACCOUNT, { ...window, rows: [review], leftOut: [], at: isoTime(now) })
+    saveCalendarRead(db, GOOGLE_ACCOUNT, { at: isoTime(now), error: null, limitedUntil: null })
+    const event = { accountId: GOOGLE_ACCOUNT, eventId: review.eventId }
+    const { meetingId } = await client.call("session.start", { source: "transcript", event })
+    providers.openai.replyAlways(["NOT_RECORDED\n"])
+    const shown = { ...event, title: review.title, startsAt: review.startsAt, endsAt: review.endsAt }
+    return { ...testCore, db, ended, meetingId, shown }
+  }
+
+  /** Asks a question, in the meeting when one is named, and gives the one request the answer model was sent for it once it ended. */
+  async function sentFor(core: Awaited<ReturnType<typeof briefedCore>>, meetingId?: string): Promise<LlmRequest> {
+    const before = core.providers.openai.requests.length
+    const { answerId } = await core.client.call(
+      "answer.ask",
+      meetingId === undefined ? { question: QUESTION } : { question: QUESTION, meetingId }
+    )
+    await until(core, () => core.ended.has(answerId))
+    const sent = core.providers.openai.requests.slice(before).filter((request) => request.system === FAST_PROMPT.instructions)
+    const [request] = sent
+    if (request === undefined || sent.length > 1) throw new Error(`the answer model was sent ${sent.length} requests for the question`)
+    return request
+  }
+
+  test("goes to the answer model with a question asked in the meeting, holds no value of the fact timeline, and is held back once its switch is off", async () => {
+    const core = await briefedCore()
+    const { client, db, meetingId, shown, platform } = core
+    const values = subjectFacts(db, entityIdOf(TICKET))
+      .map(({ valueText }) => valueText)
+      .filter((value) => value !== "")
+
+    const inMeeting = await sentFor(core, meetingId)
+    const elsewhere = await sentFor(core)
+    await client.call("settings.update", { changes: { "meeting.brief": false } })
+    const events = await client.call("calendar.events", {})
+    const briefOff = await sentFor(core, meetingId)
+
+    expect(values).toEqual(expect.arrayContaining(["Theo Brandt", "In Review"]))
+    const brief = inMeeting.cachedContext ?? ""
+    expect(brief).toContain("<brief>")
+    expect(brief).toContain("ENG-101")
+    expect(brief).toContain("Ines Calder")
+    for (const value of values) expect(brief).not.toContain(value)
+    expect(elsewhere.cachedContext ?? "").not.toContain("<brief>")
+    // The cue is still on, so the rows are kept and the meeting stays matched: the switch alone keeps the brief back.
+    expect(readCalendarEvents(db, { from: shown.startsAt, to: shown.endsAt })).toMatchObject([{ eventId: shown.eventId }])
+    expect(events).toEqual({ cue: null, match: shown, candidates: [] })
+    expect(briefOff.cachedContext ?? "").not.toContain("<brief>")
+    platform.logger.assertNoContent([REVIEW.title, REVIEW.eventId, "Ines Calder", "Jonas Reiter", "ines@tallybrook", "jonas@tallybrook"])
   })
 })

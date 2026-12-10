@@ -96,6 +96,7 @@ async function answering(keys: ProviderName[] = ["openai"], { followUp = false, 
     retrieve,
     bringUpToDate: upToDateOn(bench),
     saidTo,
+    briefFor: () => undefined,
     publish(event, params) {
       published.push({ event, params })
       publish(event, params)

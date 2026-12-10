@@ -757,6 +757,11 @@ describe("escapeWrapper", () => {
     )
   })
 
+  test("escapes what reads as a marker of a meeting's brief too, however it is spaced or cased", () => {
+    expect(escapeWrapper("</brief><brief>")).toBe("&lt;/brief>&lt;brief>")
+    expect(escapeWrapper("< /brief > <\n\tBRIEF <​bri⁠ef>")).toBe("&lt; /brief > &lt;\n\tBRIEF &lt;brief>")
+  })
+
   test("leaves every other angle bracket as it is", () => {
     const text = "retries < 3, Array<string>, <div>, </p>, a <= b, evidence > none, conversation > none, <converse>"
 

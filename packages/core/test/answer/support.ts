@@ -6,6 +6,7 @@ import type { EventTimes } from "../../src/answer/segments"
 import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
 import type { EmbedQueries, QueryVector, Retrieval, RetrievalLeg, Retrieve, RetrieveInput } from "../../src/index/types"
 import { bringFactsUpToDate } from "../../src/ingest/facts"
+import type { MeetingBrief } from "../../src/ledger/brief"
 import {
   ProviderError,
   type LlmEvent,
@@ -510,6 +511,8 @@ export interface EngineOptions extends SearchOptions {
   sink?: AnswerSink
   /** Where a meeting in session was said to; without it no meeting is in session. */
   saidTo?: (meetingId: string) => number | undefined
+  /** The brief of a meeting in session; without it no meeting has one. */
+  briefFor?: (meetingId: string) => MeetingBrief | undefined
   /** What brings a subject's facts up to date, in place of the reading of the bench's own log. */
   bringUpToDate?: BringUpToDate
   /** What a deeper search takes; without it, no answer follows up. */
@@ -531,6 +534,7 @@ export function engineOver(bench: Bench, titles: readonly string[], options: Eng
     bringUpToDate: options.bringUpToDate ?? upToDateOn(bench),
     sink: options.sink ?? told.sink,
     saidTo: options.saidTo ?? (() => undefined),
+    briefFor: options.briefFor ?? (() => undefined),
     followUp: options.followUp
   })
   return { bench, engine, runner, logger, told, asked }

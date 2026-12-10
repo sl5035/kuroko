@@ -328,6 +328,24 @@ describe("the turns of a deeper search", () => {
     // A search leaves out the lines of the meeting the question was asked in.
     expect(run.asked.map(({ filters }) => filters)).toEqual([{ exceptMeeting: "meeting-1" }])
   })
+
+  test("carry the user's notes alone on every turn, though the request they follow holds the brief of the meeting it was asked in", async () => {
+    const bench = await seededBench()
+    writeSetting(bench.db, "answer.notes", "I lead the payments team.")
+    const run = followUpOver(bench)
+    const brief = { title: "Billing sync", people: [{ name: "Pat Quill", self: false }], others: 0, links: [] }
+    run.runner.reply(...asking([searchCall("call-1", "owner")], NO_NEW_ROUND_FROM_MS))
+    run.runner.reply(...replyOf("NOT_RECORDED"))
+
+    await run.start({ brief, meetingId: "meeting-1" })
+
+    expect(run.turns().map(({ cachedContext }) => cachedContext)).toEqual([
+      fastNotes("I lead the payments team."),
+      fastNotes("I lead the payments team.")
+    ])
+    expect(JSON.stringify(run.turns())).not.toContain("<brief>")
+    expect(JSON.stringify(run.turns())).not.toContain("Pat Quill")
+  })
 })
 
 describe("the date a deeper search tells its model", () => {

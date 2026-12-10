@@ -560,6 +560,7 @@ async function serve(parts: Parts): Promise<Core> {
       bringFactsUpToDate({ db, clock, logger, onFactsChanged }, subjectId)
     },
     saidTo: (meetingId) => meetings.sessionService.session.saidTo(meetingId),
+    briefFor: (meetingId) => meetings.meetingCalendar.briefFor(meetingId),
     publish: (event, params) => rpc.publish(event, params),
     followUp: {
       embedQueries: createQueryEmbedder({ db, clock, logger, models }),

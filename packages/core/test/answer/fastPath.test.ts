@@ -21,10 +21,11 @@ import {
   type SettledLine
 } from "../../src/answer/fastPath"
 import { createReplyReader, type ReplyLine } from "../../src/answer/parse"
-import { FAST_PROMPT, fastNotes } from "../../src/answer/prompts/fast"
+import { FAST_PROMPT, fastBrief, fastNotes } from "../../src/answer/prompts/fast"
 import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
 import type { Retrieval } from "../../src/index/types"
 import { disconnectAccount } from "../../src/ingest/disconnect"
+import type { MeetingBrief } from "../../src/ledger/brief"
 import { entityIdOf } from "../../src/ledger/ids"
 import { subjectTimeline } from "../../src/ledger/timeline"
 import { ProviderError, type LlmImage } from "../../src/models/types"
@@ -99,6 +100,13 @@ const HEADLINE_LINE: ReplyLine = {
 }
 const BULLET_LINE: ReplyLine = { kind: "bullet", text: "ENG-101 is In Review and due on 2026-11-21", excerpts: [1], screen: false }
 const SCREEN: LlmImage = { mediaType: "image/png", base64: "bWFkZS11cCBwaXhlbHM=" }
+// What a made-up meeting's calendar event says it is about, as the plan is handed it.
+const BRIEF: MeetingBrief = {
+  title: "Billing sync",
+  people: [{ name: "Pat Quill", self: false }],
+  others: 1,
+  links: [{ type: "project", label: "Billing migration", title: null }]
+}
 // The last lines of a made-up meeting, as the plan is handed them: wrapped already, and nothing it reads into.
 const CONVERSATION = "<conversation>\nThem: Is the billing migration on track?\nYou: Sam Whitlock says so.\n</conversation>"
 
@@ -508,6 +516,39 @@ describe("the request of the fast path", () => {
       withoutNotes !== undefined && "cachedContext" in withoutNotes
     ]).toEqual([false, false])
   })
+
+  test.each(["asked", "unprompted"] as const)(
+    "carries the brief of the meeting it was asked in as cached context after the notes, and changes nothing else of the request: %s",
+    async (budget) => {
+      const bench = await seededBench()
+      const requestWith = async (notes: string, brief?: MeetingBrief) => {
+        writeSetting(bench.db, "answer.notes", notes)
+        const plan = planOver(bench, idsOf(bench, ALL_TITLES))
+        plan.runner.reply(said("NOT_RECORDED"), ended())
+        await plan.start({ budget, ...(brief === undefined ? {} : { brief }) })
+        const request = plan.runner.calls[0]?.request
+        if (request === undefined) throw new Error("the model was sent no request")
+        return request
+      }
+
+      const withBoth = await requestWith("I lead QA at Tallybrook.", BRIEF)
+      const withBrief = await requestWith("", BRIEF)
+      const withNotes = await requestWith("I lead QA at Tallybrook.")
+      const withNeither = await requestWith("")
+
+      expect(withBoth.cachedContext).toBe(`${fastNotes("I lead QA at Tallybrook.")}\n\n${fastBrief(BRIEF)}`)
+      expect(withBrief.cachedContext).toBe(fastBrief(BRIEF))
+      expect(withNotes.cachedContext).toBe(fastNotes("I lead QA at Tallybrook."))
+      expect("cachedContext" in withNeither).toBe(false)
+      for (const request of [withBoth, withBrief]) {
+        expect(request.system).toBe(withNeither.system)
+        expect(request.messages).toEqual(withNeither.messages)
+        // No tools and no marked turns: the provider's one mark of the cache stays after the whole cached context.
+        expect(Object.keys(request).sort()).toEqual(["budget", "cachedContext", "maxOutputTokens", "messages", "signal", "system"])
+        expect(request.budget).toBe(budget)
+      }
+    }
+  )
 
   test("is sent only once a read of every chunk in the pack is on record, cited or not", async () => {
     const bench = await seededBench()

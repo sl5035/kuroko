@@ -1,5 +1,6 @@
 import { RpcError, type ANSWER_LINE_REASONS, type ANSWER_LINE_STATES } from "@kuroko/protocol"
 import type { Retrieval, RetrievedChunk, Retrieve } from "../index/types"
+import type { MeetingBrief } from "../ledger/brief"
 import type { LlmEvent, LlmImage, ModelRunner, RoleRequest } from "../models/types"
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
@@ -19,7 +20,7 @@ import { buildEvidencePack, escapeWrapper, type EvidencePack, type PackedRecord 
 import { recordStretches, type FactLine, type StretchLine } from "./factLine"
 import { factQuestion } from "./factQuestion"
 import { createReplyReader, type ReplyLine, type ReplyPart, type ReplyWord } from "./parse"
-import { FAST_PROMPT, fastMessage, fastNotes } from "./prompts/fast"
+import { FAST_PROMPT, fastBrief, fastMessage, fastNotes } from "./prompts/fast"
 import { segmentPack, type SegmentedExcerpt } from "./segments"
 
 /** Why an answer says that nothing is recorded. */
@@ -49,6 +50,8 @@ export interface FastPathRequest {
   query?: string
   /** The last lines of the meeting the question was asked in, wrapped: context for the model, which no line may cite. */
   conversation?: string
+  /** The brief of the meeting the question was asked in, when it has one: context for the fast path's model, which no line may cite. */
+  brief?: MeetingBrief
   /** The meeting the question was asked in: the search leaves out its own lines, which are context and never an excerpt. */
   meetingId?: string
   /** The user's screen, when the question is about it. */
@@ -362,14 +365,15 @@ async function generate(
   hooks: FastPathHooks
 ): Promise<FastPathEnding> {
   const { db, clock, logger, runner } = seams
-  const { answerId, question, conversation, image, budget, signal } = asked
+  const { answerId, question, conversation, brief, image, budget, signal } = asked
   const screen = image !== undefined
   const notes = readSettings(db, logger)["answer.notes"].trim()
+  const cached = [...(notes === "" ? [] : [fastNotes(notes)]), ...(brief === undefined ? [] : [fastBrief(brief)])]
   const today = new Date(clock.now()).toISOString().slice(0, 10)
   const text = fastMessage({ today, evidence: pack.text, conversation, question: escapeWrapper(question), screen })
   const request: RoleRequest = {
     system: FAST_PROMPT.instructions,
-    ...(notes === "" ? {} : { cachedContext: fastNotes(notes) }),
+    ...(cached.length === 0 ? {} : { cachedContext: cached.join("\n\n") }),
     messages: [{ role: "user", text, ...(image === undefined ? {} : { images: [image] }) }],
     maxOutputTokens: MAX_OUTPUT_TOKENS,
     budget,

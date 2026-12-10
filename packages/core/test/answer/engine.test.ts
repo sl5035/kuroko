@@ -3,9 +3,11 @@ import { describe, expect, test } from "vitest"
 import { shownLines, type AnswerEvent, type AnswerLine, type FollowUpSeams } from "../../src/answer/engine"
 import type { BringUpToDate } from "../../src/answer/entityRoute"
 import { CHECK_PROMPT } from "../../src/answer/prompts/check"
+import { fastBrief } from "../../src/answer/prompts/fast"
 import type { Retrieval } from "../../src/index/types"
 import { disconnectAccount, disconnectHandlers } from "../../src/ingest/disconnect"
 import { drain } from "../../src/ingest/jobs"
+import type { MeetingBrief } from "../../src/ledger/brief"
 import { entityIdOf } from "../../src/ledger/ids"
 import { subjectTimeline } from "../../src/ledger/timeline"
 import type { BudgetStanding } from "../../src/models/budget"
@@ -218,7 +220,7 @@ describe("ask", () => {
         text: null,
         lines: null,
         trail: null,
-        promptVersion: "fast-4",
+        promptVersion: "fast-5",
         checkVersion: null,
         timings: null,
         citations: [],
@@ -336,7 +338,7 @@ describe("ask", () => {
         { n: 2, kind: "bullet", state: "not_confirmed", reason: "not_stated" }
       ],
       trail: null,
-      promptVersion: "fast-4",
+      promptVersion: "fast-5",
       checkVersion: "check-1",
       timings: NO_TIMINGS,
       citations: citations(bench).stored,
@@ -1459,6 +1461,30 @@ describe("an answer asked in a meeting", () => {
     await told.end(engine.ask({ question: QUESTION, trigger: "typed" }))
 
     expect(asked.map((input) => input.filters)).toEqual([{ exceptMeeting: "meeting-1" }, undefined])
+  })
+
+  test("sends the model the brief of its meeting, asked for once by the meeting's id, also for a chip's question; one asked in no meeting asks for none", async () => {
+    const bench = await seededBench()
+    const brief: MeetingBrief = { title: "Billing sync", people: [{ name: "Pat Quill", self: true }], others: 0, links: [] }
+    const briefsAsked: string[] = []
+    const briefFor = (meetingId: string): MeetingBrief | undefined => {
+      briefsAsked.push(meetingId)
+      return brief
+    }
+    const { engine, runner, told } = engineOver(bench, ALL_TITLES, { briefFor })
+    for (let answer = 0; answer < 3; answer++) runner.reply(said("NOT_RECORDED"), ended())
+    const meetingId = meeting(bench)
+
+    await told.end(engine.ask({ question: QUESTION, trigger: "typed", meetingId }))
+    await told.end(engine.ask({ question: QUESTION, trigger: "suggested", meetingId }))
+    await told.end(engine.ask({ question: QUESTION, trigger: "typed" }))
+
+    expect(briefsAsked).toEqual([meetingId, meetingId])
+    expect(runner.callsTo("answer.fast").map(({ request }) => request.cachedContext)).toEqual([
+      fastBrief(brief),
+      fastBrief(brief),
+      undefined
+    ])
   })
 
   test("is stopped when it is told that its meeting is erased while its search is under way: it ends as cancelled, and the model is not asked", async () => {
@@ -3805,7 +3831,7 @@ describe("an answer that code composed from the record", () => {
       lines: [{ n: 1, kind: "headline", state: "confirmed", reason: "record" }],
       trail: null,
       // Written as the question is asked, before anything knows which path answers it.
-      promptVersion: "fast-4",
+      promptVersion: "fast-5",
       checkVersion: null,
       timings: { retrievalMs: null, firstTextMs: null, firstLineMs: 0, firstConfirmedMs: 0, totalMs: 0 },
       citations: [{ n: 1, chunkId: chunkTitled(bench.db, TRACKED_TITLE), source: "linear", objectId: "issue-142", eventSeq: 3 }],
@@ -4346,7 +4372,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
         text: SLOW_LINE,
         lines: [{ n: 1, kind: "headline", ...NOT_STATED }],
         trail: TRAIL,
-        promptVersion: "fast-4",
+        promptVersion: "fast-5",
         checkVersion: "check-1",
         timings: NO_TIMINGS,
         citations: [{ ...stored, n: 2 }],
