@@ -11,6 +11,9 @@ import { PROTOCOL_VERSION } from "../src/version"
 // fact timeline (its method and its event), no development method that checks a line, and no setting to withdraw a line or send key terms.
 // Version 8 had no deeper search (its state, steps and trail, and two reasons to abstain), no chips (their setting, methods and event,
 // and answers hidden until shown), no cap and its usage.budget, no backups in health or their folder, and no list of a provider's models.
-it("speaks protocol version 9", () => {
-  expect(PROTOCOL_VERSION).toBe(9)
+// Version 9 had no Slack, Google, Notion or folder source, no visibility on a citation, no secret of more than 500 characters, no
+// meeting brief or cue (their settings, calendar.events, calendar.match, calendar.changed and an event on session.start), no doctor,
+// no diagnostics report and no record of sends and reads.
+it("speaks protocol version 10", () => {
+  expect(PROTOCOL_VERSION).toBe(10)
 })
