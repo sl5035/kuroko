@@ -1,6 +1,6 @@
 import fs from "node:fs"
 import { describe, expect, test } from "vitest"
-import type { GoneItem, Reading } from "../../src/connectors/contract"
+import { personRef, type GoneItem, type Reading } from "../../src/connectors/contract"
 import { appendReading, type AppendResult } from "../../src/ingest/append"
 import { drain } from "../../src/ingest/jobs"
 import { syncStream } from "../../src/ingest/sync"
@@ -9,8 +9,9 @@ import { ensureEntity, recomputeKey, replaceObjectClaims } from "../../src/ledge
 import { insertClaim, type FactKey } from "../../src/store/claims"
 import { openDatabase, type SqlValue } from "../../src/store/database"
 import type { ObjectRef } from "../../src/store/events"
+import { insertExtractionRun } from "../../src/store/extractionRuns"
 import { MemoryLogger } from "../../src/testing/index"
-import { said } from "../ledger/support"
+import { said, type Said } from "../ledger/support"
 import { insert } from "../store/migrations/support"
 import { closing } from "../store/support"
 import { believedOf } from "../store/timelineTables/support"
@@ -27,6 +28,7 @@ import {
   openBench,
   OTHER_ACCOUNT,
   pagedConnector,
+  person,
   refuseObject,
   removal,
   STREAM,
@@ -40,6 +42,21 @@ const DECISION: FactKey = { subjectId: TOPIC, predicate: "decision" }
 const SECRET = "The retry cap is xylophonequartzzebra until plumbobwidgetquokka says otherwise."
 // Stretches of the sentence, and three letters of the name as the index of name parts keeps them.
 const TRACES = ["xylophonequartzzebra", "plumbobwidgetquokka", "retry cap is", "xyl"]
+
+/** A version of what the topic's reviewer was, written while the name was one the table had. */
+const REVIEWER_VERSION = {
+  episode_id: "reviewer-theo",
+  subject_id: TOPIC,
+  predicate: "reviewer",
+  single: 1,
+  value_kind: "text",
+  value_key: "theo",
+  value_text: "theo",
+  valid_from: at(2),
+  status: "asserted",
+  tier: 2,
+  recorded_at: at(3)
+}
 
 /** An object of the bench's account. */
 function object(source: string, objectId: string): ObjectRef {
@@ -94,6 +111,31 @@ function tracesInFile({ db }: Bench): string[] {
 /** Makes the database refuse to give up a claim, so a test can make the erasure of the timeline's part of an object fail. */
 function refuseClaims({ db }: Bench): void {
   db.exec("CREATE TRIGGER refuse_claim BEFORE DELETE ON claim BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
+}
+
+/** Stores a reading of the thread m1 opened, with the one claim it read from m1 and every object it was sent: m1 and those named. */
+function readThread({ db }: Bench, claim: Omit<Said, "object">, sent: readonly ObjectRef[]): void {
+  insertClaim(db, { ...said({ ...claim, tier: 2, object: object("slack", "m1") }), derivationId: "reading-1" })
+  insertExtractionRun(
+    db,
+    {
+      derivationId: "reading-1",
+      accountId: ACCOUNT,
+      source: "slack",
+      unitKey: "thread:m1",
+      model: "made-up-model",
+      promptVersion: "made-up-1",
+      proposed: 1,
+      kept: 1,
+      at: at(3)
+    },
+    [object("slack", "m1"), ...sent]
+  )
+}
+
+/** How many claims the thread's reading gave, how many readings are noted, and how many objects they were sent. */
+function leftOfTheReading(bench: Bench): number[] {
+  return [count(bench, "claim WHERE derivation_id = 'reading-1'"), count(bench, "extraction_run"), count(bench, "extraction_object")]
 }
 
 describe("a deletion and the timeline", () => {
@@ -269,6 +311,70 @@ describe("a deletion and the timeline", () => {
     expect(believedOf(bench.db, DECISION)).toBe("5[10-10T09:01,open)")
   })
 
+  test("a deletion of an object a reading was sent erases, as it is stored, what the reading gave from another line and the reading's note, and asks for the log to be emptied", () => {
+    const bench = withFacts()
+    const owner = { subjectId: bench.issueId, predicate: "owner" }
+    readThread(bench, { key: owner, value: "ines", at: at(2) }, [object("slack", "m3")])
+    recomputeKey(bench.db, owner, at(3))
+    const before = [believedOf(bench.db, owner), leftOfTheReading(bench)]
+
+    const deleted = append(bench, [removal("tombstone", message("m3"), at(5))])
+
+    expect(before).toEqual(["theo[10-10T09:01,open) ines[10-10T09:02,open):proposed", [1, 1, 2]])
+    // m1 spoke of the topic too: every key the reading's lines spoke of is folded again, at the time the deletion was received.
+    expect(deleted).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [bench.issueId, TOPIC] })
+    expect(believedOf(bench.db, owner)).toBe("theo[10-10T09:01,open)")
+    expect(count(bench, "fact WHERE value_key = 'ines'")).toBe(0)
+    expect(leftOfTheReading(bench)).toEqual([0, 0, 0])
+    expect(jobs(bench)).toEqual([TRUNCATE_LOG_JOB])
+  })
+
+  test("a deletion whose erasure of a reading throws is not stored, and erases the reading when it arrives again", () => {
+    const bench = withFacts()
+    readThread(bench, { key: DECISION, kind: "text", value: "4", at: at(4) }, [object("slack", "m3")])
+    recomputeKey(bench.db, DECISION, at(4))
+    const gone = removal("tombstone", message("m3"), at(5))
+    bench.db.exec("CREATE TRIGGER refuse_reading BEFORE DELETE ON extraction_run BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
+
+    expect(() => append(bench, [gone])).toThrow("refused by the test")
+
+    expect(count(bench, "source_event WHERE op = 'tombstone'")).toBe(0)
+    expect(leftOfTheReading(bench)).toEqual([1, 1, 2])
+    expect(believedOf(bench.db, DECISION)).toBe("5[10-10T09:01,10-10T09:02) secret[10-10T09:02,10-10T09:04) 4[10-10T09:04,open)")
+    expect(jobs(bench)).toEqual([])
+    bench.db.exec("DROP TRIGGER refuse_reading")
+    expect(append(bench, [gone])).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [TOPIC] })
+    expect(leftOfTheReading(bench)).toEqual([0, 0, 0])
+    expect(believedOf(bench.db, DECISION)).toBe("5[10-10T09:01,10-10T09:02) secret[10-10T09:02,open)")
+  })
+
+  test("a deleted person takes the readings they were named in, with all those readings gave", () => {
+    const bench = withFacts()
+    append(bench, [person("u-7")])
+    readThread(bench, { key: DECISION, kind: "text", value: "4", at: at(4) }, [object("linear", personRef("linear", "u-7"))])
+    recomputeKey(bench.db, DECISION, at(4))
+
+    const deleted = append(bench, [removal("tombstone", person("u-7"), at(5))])
+
+    expect(deleted.changedSubjects).toEqual([TOPIC])
+    expect(leftOfTheReading(bench)).toEqual([0, 0, 0])
+    expect(believedOf(bench.db, DECISION)).toBe("5[10-10T09:01,10-10T09:02) secret[10-10T09:02,open)")
+  })
+
+  test("is stored also when a reading the object was sent spoke under a name the table no longer has, and takes every version of that key", () => {
+    const bench = withFacts()
+    const reviewer: FactKey = { subjectId: TOPIC, predicate: "reviewer" }
+    readThread(bench, { key: reviewer, kind: "text", value: "theo", at: at(2) }, [object("slack", "m3")])
+    insert(bench.db, "fact", REVIEWER_VERSION)
+
+    const deleted = append(bench, [removal("tombstone", message("m3"), at(5))])
+
+    expect(deleted).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [TOPIC] })
+    expect([count(bench, "claim WHERE predicate = 'reviewer'"), count(bench, "fact WHERE predicate = 'reviewer'")]).toEqual([0, 0])
+    expect(leftOfTheReading(bench)).toEqual([0, 0, 0])
+    expect(believedOf(bench.db, DECISION)).toBe("5[10-10T09:01,10-10T09:02) secret[10-10T09:02,open)")
+  })
+
   test("leaves the timeline's part of an object of the same id in another account alone", () => {
     const bench = withFacts()
     connect(bench.db, OTHER_ACCOUNT)
@@ -343,6 +449,22 @@ describe("appendReading and the timeline", () => {
     expect(stored).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [bench.issueId, TOPIC] })
     expect(leftOfTheIssue(bench)).toEqual([0, 0, 0])
     expect(count(bench, "claim WHERE predicate = 'reviewer'")).toBe(0)
+  })
+
+  test("a deletion that a reading reports is stored also when a reading the item was sent spoke under a name the table no longer has, and takes every version of that key", () => {
+    const bench = withFacts()
+    append(bench, [issue("issue-1")])
+    const reviewer: FactKey = { subjectId: TOPIC, predicate: "reviewer" }
+    readThread(bench, { key: reviewer, kind: "text", value: "theo", at: at(2) }, [object("linear", "issue-1")])
+    insert(bench.db, "fact", REVIEWER_VERSION)
+    bench.clock.advance(7 * MINUTE)
+
+    const stored = readGone(bench, "deleted", at(7))
+
+    expect(stored).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [bench.issueId, TOPIC] })
+    expect([count(bench, "claim WHERE predicate = 'reviewer'"), count(bench, "fact WHERE predicate = 'reviewer'")]).toEqual([0, 0])
+    expect(leftOfTheReading(bench)).toEqual([0, 0, 0])
+    expect(leftOfTheIssue(bench)).toEqual([0, 0, 0])
   })
 
   test("a deletion that a reading reports is not stored either when its erasure of the timeline's part throws, and erases when it is read again", () => {
