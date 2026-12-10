@@ -224,6 +224,15 @@ describe("CONNECTORS", () => {
   test("declares for Slack the rate profile its replies are read by", () => {
     expect(CONNECTORS.slack.rateProfile).toBe(SLACK_RATE_PROFILE)
   })
+
+  // An earlier `since` restarts no stream of a source that would read nothing older for it.
+  test("declares how far back a read reaches at most for Slack alone: 90 days, whatever `since` says", () => {
+    const bounded = Object.entries(CONNECTORS).flatMap(([source, entry]) =>
+      entry.historyMs === undefined ? [] : [[source, entry.historyMs]]
+    )
+
+    expect(bounded).toEqual([["slack", 7_776_000_000]])
+  })
 })
 
 describe("createConnector", () => {
