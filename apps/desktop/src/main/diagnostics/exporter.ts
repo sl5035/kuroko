@@ -8,7 +8,7 @@ import { t } from "../../shared/i18n"
 import type { DiagnosticsExportReply } from "../../shared/ipc"
 import type { CoreState } from "../../shared/types"
 import { errorLabel, type Logger } from "../services/logger"
-import { exportedLogs, exportFiles, linesLeftOut, type CoreReportFile, type ExportInput } from "./files"
+import { exportedLogs, exportFiles, linesLeftOut, unknownHosts, type CoreReportFile, type ExportInput } from "./files"
 import type { Identity } from "./scrub"
 
 /** What the shell asks the core for an export, side by side: its health, its report, and the endpoints of its settings. */
@@ -85,9 +85,12 @@ async function exportOnce(deps: ExporterDeps): Promise<DiagnosticsExportReply> {
   let written: { files: number; bytes: number; coreLinesLeftOut: number; shellLinesLeftOut: number }
   try {
     const { core, endpoints } = await coreReport(deps)
-    const identity = { ...deps.identity(), endpoints }
+    const coreLogs = logsBeside(homePaths(deps.home).coreLog)
+    // The logs keep the host of an address set before the settings now, which none of Kuroko's own tables name.
+    const logged = core.answered ? await unknownHosts(coreLogs, core.report.knownHosts, deps.turn) : []
+    const identity = { ...deps.identity(), endpoints: endpoints === null ? null : [...endpoints, ...logged] }
     const facts = await deps.facts()
-    const logs = await exportedLogs([...logsBeside(homePaths(deps.home).coreLog), ...logsBeside(deps.shellLog)], identity, deps.turn)
+    const logs = await exportedLogs([...coreLogs, ...logsBeside(deps.shellLog)], identity, deps.turn)
     const files = exportFiles({ createdAt, identity, ...facts, core, logs })
     stageFiles(folder, staged, files)
     stage = "archive"

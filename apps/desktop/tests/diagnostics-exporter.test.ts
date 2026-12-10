@@ -62,7 +62,8 @@ const REPORT: MethodResult<"diagnostics.report"> = {
   speech: [],
   vectors: { model: "made-up-numbat-embedding", dimensions: 512, embedded: 388, waiting: 2 },
   hosts: ["api.deepgram.com", "api.openai.com"],
-  otherHosts: 0
+  otherHosts: 0,
+  knownHosts: ["api.anthropic.com", "api.deepgram.com", "api.openai.com"]
 }
 /** 14:03:22.123 on 8 December 2026, UTC: an export made then is named to the second. */
 const NOW = Date.UTC(2026, 11, 8, 14, 3, 22, 123)
@@ -429,6 +430,22 @@ describe("the core's logs in a diagnostics export", () => {
     await exportDiagnostics()
 
     expect(fileIn(archived[0], "logs/core.log")).toBe(`${coreLine({ host: "<endpoint>:8443" })}\n`)
+  })
+
+  // The core's logs keep a host after the setting that named it is gone, so any host but Kuroko's own may be one the user set.
+  it("say <endpoint> for each host that none of Kuroko's own tables hold, wherever the logs name it, and keep Kuroko's own", async () => {
+    const { coreLog, shellLog, archived, exportDiagnostics } = exporterOn()
+    fs.writeFileSync(`${coreLog}.2`, `${coreLine({ host: "Old-Proxy.Example:8443" })}\n`)
+    const refused = (host: string): string =>
+      coreLine({ level: "error", scope: "rpc", event: "handler_failed", message: `request to ${host}:8443 refused` })
+    fs.writeFileSync(coreLog, `${coreLine({ host: "api.openai.com" })}\n${refused("old-proxy.example")}\n`)
+    fs.writeFileSync(shellLog, `${shellLine("core", "start failed: old-proxy.example")}\n`)
+
+    await exportDiagnostics()
+
+    expect(fileIn(archived[0], "logs/core.log.2")).toBe(`${coreLine({ host: "<endpoint>:8443" })}\n`)
+    expect(fileIn(archived[0], "logs/core.log")).toBe(`${coreLine({ host: "api.openai.com" })}\n${refused("<endpoint>")}\n`)
+    expect(fileIn(archived[0], "logs/shell.log")).toBe(`${shellLine("core", "start failed: <endpoint>")}\n`)
   })
 
   // The core names an address set in a provider's stead in these, and it alone could have said which addresses are set.

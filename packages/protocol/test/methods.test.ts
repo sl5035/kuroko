@@ -210,7 +210,8 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       ],
       vectors: { model: "made-up-numbat-embedding", dimensions: 512, embedded: 1_180, waiting: 24 },
       hosts: ["api.github.com", "api.openai.com"],
-      otherHosts: 2
+      otherHosts: 2,
+      knownHosts: ["api.anthropic.com", "api.github.com", "api.openai.com"]
     }
   },
   "events.subscribe": { params: { topics: ["core.status"] }, result: { topics: ["core.status"] } },
@@ -939,7 +940,8 @@ describe("the method table", () => {
       ],
       ["vectors of no dimensions", withMember({ vectors: { ...REPORT.vectors, dimensions: 0 } })],
       ["a negative count of the hosts it does not name", withMember({ otherHosts: -1 })],
-      ["no list of the hosts it names", withMember({ hosts: undefined })]
+      ["no list of the hosts it names", withMember({ hosts: undefined })],
+      ["no list of the hosts Kuroko's own tables name", withMember({ knownHosts: undefined })]
     ])("its result rejects %s", (_label, value) => {
       expect(result.safeParse(value).success).toBe(false)
     })
@@ -2939,6 +2941,7 @@ describe("the method table", () => {
       vectors: { model: string; dimensions: number; embedded: number; waiting: number } | null
       hosts: string[]
       otherHosts: number
+      knownHosts: string[]
     }>()
   })
 

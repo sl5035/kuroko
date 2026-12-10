@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import type { DoctorCheck, MethodResult } from "@kuroko/protocol"
 import { t } from "../../shared/i18n"
 import type { CoreState, SettingsView } from "../../shared/types"
-import { exportedCoreLine, exportedShellLine, scrub, type Identity } from "./scrub"
+import { exportedCoreLine, exportedShellLine, loggedHosts, scrub, type Identity } from "./scrub"
 
 /** The version of the rules of what an export may hold, which its manifest names: a change to them raises it. */
 const RULES = 1
@@ -104,6 +104,28 @@ export async function exportedLogs(
   return exported
 }
 
+/**
+ * The hostnames the core's logs name in a `host` or `hosts` member that are none of `knownHosts`, Kuroko's own: an address
+ * set in a provider's stead, now or before. The event loop turns after every 5,000 lines, as in `exportedLogs`.
+ */
+export async function unknownHosts(
+  logs: ReadonlyArray<{ name: string; text: string }>,
+  knownHosts: readonly string[],
+  turn: () => Promise<void>
+): Promise<string[]> {
+  const known = new Set(knownHosts.map((host) => host.toLowerCase()))
+  const found = new Set<string>()
+  let read = 0
+  for (const { text } of logs) {
+    for (const line of linesOf(text)) {
+      for (const host of loggedHosts(line)) if (!known.has(host)) found.add(host)
+      read += 1
+      if (read % LINES_PER_TURN === 0) await turn()
+    }
+  }
+  return [...found]
+}
+
 /** A log's lines: the break that ends the last one starts none. */
 function linesOf(text: string): string[] {
   const lines = text.split("\n")
@@ -126,7 +148,7 @@ function shellSettings(settings: SettingsView): ShellSettingsFile {
 // One text, so that a translation replaces it whole.
 function readme(createdAt: string): string {
   return `${t(
-    "Kuroko diagnostics, written {createdAt}.\n\nThis zip holds what Kuroko could say of itself and of this Mac when you asked for it: versions, settings, counts, sizes and codes, and its two logs with keys, names and long texts taken out. It is for finding out what went wrong. Kuroko wrote it into its own data folder, and sends it nowhere.\n\nIt holds no meeting, transcript, question, answer, note, source text or key. Names are replaced: ~ stands for your home folder, <user> for your user name, <mac> for this Mac's name, <microphone> for the microphone you chose, and <endpoint> for an address you set in place of a provider's.\n\nEvery file in it is text, and manifest.json lists the others, each with its size and SHA-256. Read them before you share this zip with anyone.",
+    "Kuroko diagnostics, written {createdAt}.\n\nThis zip holds what Kuroko could say of itself and of this Mac when you asked for it: versions, settings, counts, sizes and codes, and its two logs with keys, names and long texts taken out. It is for finding out what went wrong. Kuroko wrote it into its own data folder, and sends it nowhere.\n\nIt holds no meeting, transcript, question, answer, note, source text or key. Names are replaced: ~ stands for your home folder, <user> for your user name, <mac> for this Mac's name, <microphone> for a microphone you chose, and <endpoint> for a host that is none of Kuroko's own, such as an address you set in place of a provider's.\n\nEvery file in it is text, and manifest.json lists the others, each with its size and SHA-256. Read them before you share this zip with anyone.",
     { createdAt }
   )}\n`
 }

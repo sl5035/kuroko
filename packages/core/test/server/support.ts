@@ -138,7 +138,8 @@ export const REPORT: MethodResult<"diagnostics.report"> = {
   speech: [],
   vectors: null,
   hosts: [],
-  otherHosts: 0
+  otherHosts: 0,
+  knownHosts: ["api.openai.com"]
 }
 
 /** The meeting the stand-ins for the session and meetings methods answer with, whatever is asked. */

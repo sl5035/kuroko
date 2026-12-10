@@ -11,7 +11,10 @@ export interface Identity {
   host: string
   /** The id of the microphone the shell's settings hold, or null for the default: an export says `<microphone>`. */
   microphoneId: string | null
-  /** The hostnames `endpointHosts` gives of the core's settings: an export says `<endpoint>`. Null when the core did not answer. */
+  /**
+   * The hostnames `endpointHosts` gives of the core's settings, and those `unknownHosts` finds in its logs: an export says
+   * `<endpoint>`. Null when the core did not answer.
+   */
   endpoints: readonly string[] | null
 }
 
@@ -44,6 +47,8 @@ const OWN_SCOPES: ReadonlySet<string> = new Set([
   "sources",
   "vault"
 ])
+/** A member naming a microphone by its id, as a change of settings once did: a line older than the choice now names another. */
+const DEVICE_MEMBER = /"device":"(?!default")(?:[^"\\]|\\.)*"/g
 
 /** The hostnames of the addresses the settings put in place of the model and speech-to-text providers' own, lowercased. */
 export function endpointHosts(settings: Pick<Settings, "models.endpoints" | "stt.endpoints">): string[] {
@@ -55,10 +60,10 @@ export function endpointHosts(settings: Pick<Settings, "models.endpoints" | "stt
 /** Cuts keys short (the core's `redact`), then puts `<microphone>`, `<endpoint>`, `~`, `<mac>` and `<user>` for what `identity` names. */
 export function scrub(text: string, identity: Identity): string {
   const { home, user, host, microphoneId, endpoints } = identity
-  // The longer names first: a device's id may hold an address's host, the home folder holds the user's name, and this Mac's name may.
+  // The longer names first: a device's id or a host may hold a host, the home folder holds the user's name, and this Mac's name may.
   const names: ReadonlyArray<readonly [name: string, mark: string, wordOnly: boolean]> = [
     [microphoneId ?? "", "<microphone>", false],
-    ...(endpoints ?? []).map((endpoint) => [endpoint, "<endpoint>", false] as const),
+    ...[...(endpoints ?? [])].sort((one, other) => other.length - one.length).map((endpoint) => [endpoint, "<endpoint>", false] as const),
     [home, "~", false],
     [host, "<mac>", true],
     [host.split(".")[0], "<mac>", true],
@@ -83,13 +88,23 @@ export function exportedCoreLine(line: string, identity: Identity): string | nul
   return JSON.stringify(Object.fromEntries([["t", t], ["level", level], ["scope", scope], ["event", event], ...kept]))
 }
 
+/** The hostnames a line of the core's log names in its `host` and `hosts` members, lowercased and without a port. */
+export function loggedHosts(line: string): string[] {
+  return (membersOf(line) ?? [])
+    .flatMap(([name, value]) => ((name === "host" || name === "hosts") && typeof value === "string" ? value.split(" ") : []))
+    .filter((host) => host !== "")
+    .map((host) => host.replace(/:\d+$/, "").toLowerCase())
+}
+
 /** A line of the shell's log as an export holds it, or null for a line that is not of that log's form. */
 export function exportedShellLine(line: string, identity: Identity): string | null {
   const match = SHELL_LINE.exec(line)
   if (match === null) return null
   const [, time, level, scope, rest] = match
   // A window's text and the console's are written as they came, and may quote anything a meeting or a source said.
-  const kept = OWN_SCOPES.has(scope) ? cut(scrub(rest, identity), LONGEST_SHELL_REST) : `[${rest.length} characters left out]`
+  const kept = OWN_SCOPES.has(scope)
+    ? cut(scrub(rest, identity).replace(DEVICE_MEMBER, '"device":"<microphone>"'), LONGEST_SHELL_REST)
+    : `[${rest.length} characters left out]`
   return `${time} ${level} [${scope}] ${kept}`
 }
 

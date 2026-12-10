@@ -60,6 +60,13 @@ describe("what an export writes in place of what names this Mac, its user and th
     expect(scrub("request to https://proxy.example/v1/chat refused", IDENTITY)).toBe("request to https://<endpoint>/v1/chat refused")
   })
 
+  // Taken after the shorter, the longer host would keep every letter around the shorter's.
+  it("takes the longer of two hosts whole, when its letters hold the shorter", () => {
+    expect(scrub("old-proxy.example and proxy.example", { ...IDENTITY, endpoints: ["proxy.example", "old-proxy.example"] })).toBe(
+      "<endpoint> and <endpoint>"
+    )
+  })
+
   it("is nothing for an address set in a provider's stead while the core has not said which", () => {
     expect(scrub("proxy.example", { ...IDENTITY, endpoints: null })).toBe("proxy.example")
   })
@@ -226,6 +233,25 @@ describe("a line of the shell's log as an export holds it", () => {
     const rest = `${"a".repeat(481)} ghp_${TAIL}`
 
     expect(exportedShellLine(shellLine("app", rest), IDENTITY)).toBe(shellLine("app", `${"a".repeat(481)} ghp_Fixt…`))
+  })
+
+  // Until the shell said only whether a microphone was chosen, each change of settings named the one chosen then by its id.
+  it.each([
+    ["a microphone chosen before the one chosen now", "f00dfeedcafe1234", IDENTITY],
+    ["a microphone chosen before the default one now", "f00dfeedcafe1234", { ...IDENTITY, microphoneId: null }],
+    ["a microphone whose id holds a quote", 'f00d"feed', IDENTITY]
+  ])("is <microphone> for the id of %s", (_what, device, identity) => {
+    const line = shellLine("settings", `changed ${JSON.stringify({ source: "both", device, stealth: true })}`)
+
+    expect(exportedShellLine(line, identity)).toBe(
+      shellLine("settings", 'changed {"source":"both","device":"<microphone>","stealth":true}')
+    )
+  })
+
+  it("keeps the default microphone as the shell named it", () => {
+    const line = shellLine("settings", 'changed {"source":"both","device":"default","stealth":true}')
+
+    expect(exportedShellLine(line, { ...IDENTITY, microphoneId: null })).toBe(line)
   })
 
   // A window's text and the console's are written as they came, and may quote anything a meeting or a source said.

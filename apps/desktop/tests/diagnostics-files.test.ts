@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest"
 import {
   exportedLogs,
   exportFiles,
+  unknownHosts,
   type AppFacts,
   type CoreReportFile,
   type ExportedLog,
@@ -79,7 +80,8 @@ const REPORT: MethodResult<"diagnostics.report"> = {
   speech: [],
   vectors: null,
   hosts: ["api.openai.com"],
-  otherHosts: 1
+  otherHosts: 1,
+  knownHosts: ["api.anthropic.com", "api.openai.com"]
 }
 const CREATED_AT = "2026-12-08T14:03:22.123Z"
 /** A user, a Mac, the microphone the settings above chose and an address set in place of a provider's, made up. */
@@ -130,6 +132,8 @@ const PLANTED = {
   key: "dunlinmarsh",
   token: "whimbrelquay",
   microphone: "wagtailmoor",
+  earlierMicrophone: "pipitridge",
+  earlierEndpoint: "shearwaterspit",
   window: "kestrelfen",
   ui: "ploverbank",
   console: "sanderlingcove",
@@ -141,6 +145,8 @@ const PLANTED = {
 } as const
 /** The host of the address the canary sweep sets in place of OpenAI's. */
 const ENDPOINT_HOST = `${PLANTED.endpoint}.example`
+/** The host of an address set in place of Anthropic's before the export, and since removed. */
+const EARLIER_ENDPOINT_HOST = `${PLANTED.earlierEndpoint}.example`
 // Key-shaped values are assembled here, so that no file in the repository holds anything a secret scanner would flag.
 const KEY = `sk-Fixture0${PLANTED.key.repeat(2)}`
 const TOKEN = `ghp_Fixt${PLANTED.token.repeat(2)}`
@@ -426,8 +432,63 @@ describe("the logs of a diagnostics export", () => {
   })
 })
 
+describe("the hosts the core's logs name that are none of Kuroko's own", () => {
+  /** A record of the core's log with the members the test gives. */
+  function record(members: Record<string, unknown>): string {
+    return JSON.stringify({ t: CREATED_AT, level: "info", scope: "http", event: "request", ...members })
+  }
+
+  it("are the hostname of each host and hosts member that Kuroko's own tables do not hold, lowercased, once, across the logs", async () => {
+    const hosts = await unknownHosts(
+      [
+        {
+          name: "core.log",
+          text: [
+            record({ host: "API.OpenAI.com" }),
+            record({ host: "Old-Proxy.Example:8443" }),
+            record({ message: "request to else.example refused" }),
+            record({ host: null })
+          ].join("\n")
+        },
+        { name: "core.log.2", text: `${record({ hosts: "old-proxy.example old-stt.example" })}\nnot a record of the core's\n` }
+      ],
+      ["api.openai.com"],
+      async () => {}
+    )
+
+    expect(hosts).toEqual(["old-proxy.example", "old-stt.example"])
+  })
+
+  // Reading a whole log at once held a thread for a second or more, and the shell's thread carries a meeting's audio.
+  it("let the event loop turn after every 5,000 lines, counted across the logs: not after 4,999", async () => {
+    let turns = 0
+    const turn = async (): Promise<void> => void (turns += 1)
+    const lines = (count: number): string => `${record({ host: "api.openai.com" })}\n`.repeat(count)
+
+    await unknownHosts(
+      [
+        { name: "core.log", text: lines(2_500) },
+        { name: "core.log.1", text: lines(2_499) }
+      ],
+      ["api.openai.com"],
+      turn
+    )
+    expect(turns).toBe(0)
+
+    await unknownHosts(
+      [
+        { name: "core.log", text: lines(2_500) },
+        { name: "core.log.1", text: lines(2_500) }
+      ],
+      ["api.openai.com"],
+      turn
+    )
+    expect(turns).toBe(1)
+  })
+})
+
 describe("the shell half of the canary sweep", () => {
-  it("leaves nothing planted in any file of the zip, with the hosts the core set in providers' stead known and with none", async () => {
+  it("leaves nothing planted in any file of the zip, of earlier settings too, with the hosts the core set known and with none", async () => {
     const { client, home } = await ownTestCore()
     await client.call("settings.set", { changes: { "models.endpoints": { openai: `https://${ENDPOINT_HOST}/v1` } } })
     await client.call("secrets.set", { name: "openai.apiKey", value: `sk-Fixture0${PLANTED.coreKey.repeat(2)}` })
@@ -451,6 +512,25 @@ describe("the shell half of the canary sweep", () => {
         ownAddress: false
       },
       { t: CREATED_AT, level: "info", scope: "http", event: "request", host: ENDPOINT_HOST, method: "POST", status: 200, durationMs: 412 },
+      // An address set before the settings the core holds now, which they no longer name.
+      {
+        t: CREATED_AT,
+        level: "info",
+        scope: "models",
+        event: "provider_built",
+        provider: "anthropic",
+        hosts: EARLIER_ENDPOINT_HOST,
+        ownAddress: false
+      },
+      {
+        t: CREATED_AT,
+        level: "warn",
+        scope: "ws",
+        event: "error",
+        host: `${EARLIER_ENDPOINT_HOST}:8443`,
+        error: "HostNotAllowedError",
+        message: `request to ${EARLIER_ENDPOINT_HOST}:8443 refused: the host is not on the allow-list`
+      },
       {
         t: CREATED_AT,
         level: "error",
@@ -481,7 +561,8 @@ describe("the shell half of the canary sweep", () => {
     const file = path.join(home, "logs", "shell.log")
     const logger = new Logger(file, "info", false)
     logger.info("app", "starting", { version: "0.1.0", electron: "44.12.1", packaged: true })
-    // As the shell wrote a change of settings before it named the microphone as chosen or not.
+    // As the shell wrote a change of settings before it named the microphone as chosen or not, the earlier choice first.
+    logger.info("settings", "changed", { source: "both", device: PLANTED.earlierMicrophone, stealth: true })
     logger.info("settings", "changed", { source: "both", device: PLANTED.microphone, stealth: true })
     logger.warn("renderer:chat", `Uncaught Error: ${PLANTED.window}\n${CREATED_AT} INFO  [app] ${PLANTED.window} (index.js:12)`)
     logger.error("ui:settings", "diagnostics not exported", { name: "Error", message: `${PLANTED.ui} refused` })
@@ -528,9 +609,17 @@ describe("the shell half of the canary sweep", () => {
     // A line of a stack the shell's logger once wrote as it came, and one cut short as the app stopped.
     const shellText = `${logged}    at quokka (/Users/canary-user/index.js:12:5)\n${CREATED_AT.slice(0, 15)}`
 
-    /** The files of an export of the two logs and of what the core answered, with the hosts it set in providers' stead or none. */
+    /**
+     * The files of an export of the two logs and of what the core answered, with the hosts it set in providers' stead and those
+     * its log names that are none of Kuroko's own, as an export finds them; or none.
+     */
     const exported = async (endpoints: string[] | null): Promise<Map<string, string>> => {
-      const identity: Identity = { ...IDENTITY, microphoneId: PLANTED.microphone, endpoints }
+      const earlier = await unknownHosts([{ name: "core.log", text: coreText }], report.knownHosts, async () => {})
+      const identity: Identity = {
+        ...IDENTITY,
+        microphoneId: PLANTED.microphone,
+        endpoints: endpoints === null ? null : [...endpoints, ...earlier]
+      }
       const logs = await exportedLogs(
         [
           { name: "core.log", text: coreText },
@@ -558,8 +647,8 @@ describe("the shell half of the canary sweep", () => {
     expect(textOf(known, "logs/core.log")).toContain('"hosts":"<endpoint>"')
     expect(textOf(unknown, "logs/core.log")).toContain('"hosts":"[20 characters left out]"')
     for (const files of [known, unknown]) {
-      expect(textOf(files, "logs/core.log").split("\n")).toHaveLength(7)
-      expect(textOf(files, "logs/shell.log").split("\n")).toHaveLength(12)
+      expect(textOf(files, "logs/core.log").split("\n")).toHaveLength(9)
+      expect(textOf(files, "logs/shell.log").split("\n")).toHaveLength(13)
       expect(textOf(files, "logs/shell.log")).toContain(
         'INFO  [settings] changed {"source":"both","device":"<microphone>","stealth":true}\n'
       )

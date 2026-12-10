@@ -473,7 +473,10 @@ export const METHODS = {
       // The hosts the core may reach now that Kuroko's own tables name (the model providers', the speech-to-text
       // providers' and the sources'), sorted; and how many others it may reach, never named: an address set in place of one.
       hosts: z.array(z.string()),
-      otherHosts: COUNT_SCHEMA
+      otherHosts: COUNT_SCHEMA,
+      // Every host those tables name, whether the core may reach it now or not, sorted: of the hosts the core's log names, a
+      // diagnostics export keeps these alone by name.
+      knownHosts: z.array(z.string())
     }),
     window: false,
     dev: false

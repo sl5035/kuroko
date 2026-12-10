@@ -71,17 +71,22 @@ const SETTINGS_TEXT = [
 interface ReportOptions {
   /** The hosts the core may reach; none when omitted. */
   allowed?: string[]
+  /** The hosts of Kuroko's own tables; `KNOWN_HOSTS` when omitted. */
+  known?: string[]
   /** The providers the models hold a made-up key for; none when omitted. */
   keys?: readonly ProviderName[]
 }
 
 /**
  * The report's method on a socket, over a bench and the models a bench builds, with `KNOWN_HOSTS` as the hosts of Kuroko's
- * own tables: each call of what it answers with asks for the report once.
+ * own tables unless the test says: each call of what it answers with asks for the report once.
  */
-async function reportOver(bench: Bench, { allowed = [], keys = [] }: ReportOptions = {}): Promise<() => Promise<Report>> {
+async function reportOver(
+  bench: Bench,
+  { allowed = [], known = KNOWN_HOSTS, keys = [] }: ReportOptions = {}
+): Promise<() => Promise<Report>> {
   const { models } = modelsOver(bench, keys)
-  const handlers = diagnosticsHandlers({ ...bench, models, allowList: createAllowList(allowed), knownHosts: KNOWN_HOSTS })
+  const handlers = diagnosticsHandlers({ ...bench, models, allowList: createAllowList(allowed), knownHosts: known })
   const { socketPath } = await serveRpc(handlers)
   const peer = await greetedPeer(socketPath)
   return async () => {
@@ -205,6 +210,18 @@ describe("diagnostics.report, over a store", () => {
     expectNoneIn(found, ["proxy.example", "localhost"])
   })
 
+  // The core's log may name a host it reached before it stopped last: the shell tells Kuroko's own from the rest by this list.
+  test("names every host of Kuroko's own tables, sorted and once, those the core may not reach now among them", async () => {
+    const report = await reportOver(openBench(), {
+      allowed: ["api.openai.com", "proxy.example"],
+      known: [...KNOWN_HOSTS, "api.openai.com"]
+    })
+
+    const { knownHosts } = await report()
+
+    expect(knownHosts).toEqual(["api.anthropic.com", "api.deepgram.com", "api.github.com", "api.openai.com"])
+  })
+
   test("names the embedding model in use with its vectors counted as health counts them, no other model's, and none while no model embeds", async () => {
     const bench = openVectorBench()
     const [noModel, openai] = [await reportOver(bench), await reportOver(bench, { keys: ["openai"] })]
@@ -278,6 +295,15 @@ describe("diagnostics.report, called on a whole core over its socket", () => {
     const { hosts, otherHosts } = await client.call("diagnostics.report", {})
 
     expect({ hosts, otherHosts }).toEqual({ hosts: ["api.anthropic.com", "api.openai.com"], otherHosts: 0 })
+  })
+
+  test("names the model providers' hosts among Kuroko's own before the core has built a client for either", async () => {
+    const { client } = await ownTestCore()
+
+    const { hosts, knownHosts } = await client.call("diagnostics.report", {})
+
+    expect(hosts).toEqual([])
+    expect(knownHosts).toEqual(expect.arrayContaining(["api.anthropic.com", "api.openai.com"]))
   })
 
   // Only a client built for the address puts its host on the list: one built before the setting was made is dropped with its host.

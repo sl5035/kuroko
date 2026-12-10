@@ -83,12 +83,12 @@ function vectorFacts({ db, models }: DiagnosticsDependencies): Report["vectors"]
 }
 
 /**
- * The hosts the core may reach that Kuroko's own tables name, and how many others it may reach: the host of an address the
- * user set in place of a provider's or a source's own is counted and never named.
+ * The hosts the core may reach that Kuroko's own tables name, how many others it may reach, and every host those tables
+ * name: the host of an address the user set in place of a provider's or a source's own is counted and never named.
  */
-function hostFacts({ allowList, knownHosts }: DiagnosticsDependencies): Pick<Report, "hosts" | "otherHosts"> {
+function hostFacts({ allowList, knownHosts }: DiagnosticsDependencies): Pick<Report, "hosts" | "otherHosts" | "knownHosts"> {
   const allowed = allowList.hosts()
   const known = new Set(knownHosts)
   const hosts = allowed.filter((host) => known.has(host)).sort()
-  return { hosts, otherHosts: allowed.length - hosts.length }
+  return { hosts, otherHosts: allowed.length - hosts.length, knownHosts: [...known].sort() }
 }
