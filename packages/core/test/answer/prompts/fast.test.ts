@@ -112,6 +112,12 @@ const SAMPLE: MeetingBrief = {
     { type: "pull_request", label: "#88", title: "Rotate the signing keys" },
     { type: "project", label: "Audit readiness", title: null },
     { type: "repository", label: "made-up/audit-vault", title: null }
+  ],
+  objects: [
+    { accountId: "made-up-tracker", source: "linear", objectId: "issue:OPS-91" },
+    { accountId: "made-up-code", source: "github", objectId: "pull_request:made-up/audit-vault#88" },
+    { accountId: "made-up-tracker", source: "linear", objectId: "project:audit-readiness" },
+    { accountId: "made-up-code", source: "github", objectId: "repository:made-up/audit-vault" }
   ]
 }
 
@@ -272,10 +278,10 @@ describe("fastBrief", () => {
 
   /** A brief of nobody and nothing but its title, with these members in place of its own. */
   function brief(members: Partial<MeetingBrief>): MeetingBrief {
-    return { title: "Rollout review", people: [], others: 0, links: [], ...members }
+    return { title: "Rollout review", people: [], others: 0, links: [], objects: [], ...members }
   }
 
-  test("gives the title, the people invited and a line for each thing the invitation names, inside the brief block after its notice", () => {
+  test("gives the title, the people invited and a line for each thing the invitation names, inside the brief block after its notice, and no object's id", () => {
     expect(fastBrief(SAMPLE).split("\n")).toEqual([
       NOTICE,
       "<brief>",

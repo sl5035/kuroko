@@ -105,7 +105,8 @@ const BRIEF: MeetingBrief = {
   title: "Billing sync",
   people: [{ name: "Pat Quill", self: false }],
   others: 1,
-  links: [{ type: "project", label: "Billing migration", title: null }]
+  links: [{ type: "project", label: "Billing migration", title: null }],
+  objects: [{ accountId: ACCOUNT, source: "linear", objectId: "project:billing-migration" }]
 }
 // The last lines of a made-up meeting, as the plan is handed them: wrapped already, and nothing it reads into.
 const CONVERSATION = "<conversation>\nThem: Is the billing migration on track?\nYou: Sam Whitlock says so.\n</conversation>"

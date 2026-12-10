@@ -38,7 +38,13 @@ const DAY = 86_400_000
 const CONFLICT = "no meeting is in session to be matched to a calendar event"
 const NOT_FOUND = "that event is no meeting on the calendar now"
 /** The ledger review's brief on a bench that knows nobody: Maya Okafor as the invitation names her, and the user, whom it does not name. */
-const REVIEW_BRIEF: MeetingBrief = { title: "Made-up ledger review", people: [{ name: "Maya Okafor", self: false }], others: 1, links: [] }
+const REVIEW_BRIEF: MeetingBrief = {
+  title: "Made-up ledger review",
+  people: [{ name: "Maya Okafor", self: false }],
+  others: 1,
+  links: [],
+  objects: []
+}
 
 /** An event the meeting calendar published, and when, on the bench's clock. */
 interface Told {
@@ -941,7 +947,7 @@ describe("the brief of the meeting in session", () => {
 
     setAccountStatus(db, ACCOUNT, "disconnected")
 
-    expect(calendar.briefFor(MEETING)).toEqual({ title: "Made-up ENG-101 review", people: [], others: 2, links: [] })
+    expect(calendar.briefFor(MEETING)).toEqual({ title: "Made-up ENG-101 review", people: [], others: 2, links: [], objects: [] })
     expect(calendar.attendeeNames()).toEqual([])
   })
 })

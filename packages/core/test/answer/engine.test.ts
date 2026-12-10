@@ -7,7 +7,7 @@ import { fastBrief } from "../../src/answer/prompts/fast"
 import type { Retrieval } from "../../src/index/types"
 import { disconnectAccount, disconnectHandlers } from "../../src/ingest/disconnect"
 import { drain } from "../../src/ingest/jobs"
-import type { MeetingBrief } from "../../src/ledger/brief"
+import { buildBrief, type MeetingBrief } from "../../src/ledger/brief"
 import { entityIdOf } from "../../src/ledger/ids"
 import { subjectTimeline } from "../../src/ledger/timeline"
 import type { BudgetStanding } from "../../src/models/budget"
@@ -15,6 +15,7 @@ import { ProviderError, type LlmImage, type LlmReplay, type LlmToolCall, type Ll
 import { KurokoError } from "../../src/platform/errors"
 import { readAccount } from "../../src/store/accounts"
 import { readAnswer, type AnswerTrigger, type LineCheck } from "../../src/store/answers"
+import type { CalendarRow } from "../../src/store/calendar"
 import { ownUnitChunks, readChunk } from "../../src/store/chunks"
 import { newestVersion, readHead, type ObjectRef } from "../../src/store/events"
 import { appendMeetingLine, type MeetingChannel } from "../../src/store/meetings"
@@ -693,6 +694,83 @@ describe("the objects an answer was cut from", () => {
       { source: "linear", objectId: "issue-101" },
       { source: "slack", objectId: "m-kickoff" }
     ])
+  })
+
+  describe("of an answer asked in a meeting that has a brief", () => {
+    /** A meeting of the calendar whose title names the tracker's ENG-101, and nobody invited. */
+    const REVIEW: CalendarRow = {
+      eventId: "evt-made-up-review",
+      startsAt: ASKED_AT,
+      endsAt: ASKED_AT,
+      title: "ENG-101 review",
+      description: "",
+      organizer: null,
+      attendees: [],
+      conferenceUrl: null,
+      link: null,
+      updatedAt: null
+    }
+
+    function meetingIn(bench: Bench): string {
+      bench.db.run("INSERT INTO meeting (id, title, started_at, status, keep) VALUES ('meeting-1', 'Billing sync', ?, 'live', 1)", ASKED_AT)
+      return "meeting-1"
+    }
+
+    test("are also those its links were read from, which take what it said with them when one is deleted that no excerpt holds", async () => {
+      const bench = await seededBench()
+      const brief = buildBrief(bench.db, REVIEW)
+      const { engine, runner, told } = engineOver(bench, [KICKOFF_TITLE], { briefFor: () => brief })
+      // Of what the model was sent, only the brief holds these words: the issue's title.
+      runner.reply(said("The plan is to migrate billing to the new ledger service [E1]\n"), ended())
+      const id = engine.ask({ question: QUESTION, trigger: "typed", meetingId: meetingIn(bench) })
+      const end = await told.end(id)
+      const stored = { text: readAnswer(bench.db, id)?.text, named: objectsOf(bench) }
+
+      append(bench, [removal("tombstone", OWNER_ISSUE, "2026-12-04T15:01:00.000Z")])
+
+      expect(brief.links).toEqual([{ type: "issue", label: "ENG-101", title: "Migrate billing to the new ledger service" }])
+      expect(runner.callsTo("answer.fast").map(({ request }) => request.cachedContext)).toEqual([fastBrief(brief)])
+      expect(end).toMatchObject({ outcome: "cited", reason: null })
+      expect(stored).toEqual({
+        text: "The plan is to migrate billing to the new ledger service [E1]",
+        named: [
+          { source: "linear", objectId: "issue-101" },
+          { source: "slack", objectId: "m-kickoff" }
+        ]
+      })
+      expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+    })
+
+    test("keep the answer from storing what it said when one its links were read from is deleted after a line of it was shown", async () => {
+      const bench = await seededBench()
+      const brief = buildBrief(bench.db, REVIEW)
+      const { engine, runner, told } = engineOver(bench, [KICKOFF_TITLE], { briefFor: () => brief })
+      const afterTheHeadline = pause()
+      runner.reply(said("The plan is to migrate billing to the new ledger service [E1]\n"), afterTheHeadline.step, ended())
+
+      const id = engine.ask({ question: QUESTION, trigger: "typed", meetingId: meetingIn(bench) })
+      await afterTheHeadline.reached
+      append(bench, [removal("tombstone", OWNER_ISSUE, "2026-12-04T15:00:30.000Z")])
+      afterTheHeadline.resume()
+      const end = await told.end(id)
+
+      expect(end).toMatchObject({ outcome: "cited", reason: null })
+      expect(told.kinds(id)).toContain("line")
+      expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+      expect(objectsOf(bench)).toEqual([])
+    })
+
+    test("are none of the brief's for an answer code composed from the record: no model was sent the brief", async () => {
+      const bench = await trackedBench()
+      append(bench, [OWNER_ISSUE])
+      const brief = buildBrief(bench.db, REVIEW)
+      const { engine, told } = engineOver(bench, [], { briefFor: () => brief })
+
+      await told.end(engine.ask({ question: TRACKED_QUESTION, trigger: "typed", meetingId: meetingIn(bench) }))
+
+      expect(brief.objects).toEqual([{ accountId: ACCOUNT, source: "linear", objectId: "issue-101" }])
+      expect(objectsOf(bench)).toEqual([{ source: "linear", objectId: "issue-142" }])
+    })
   })
 })
 
@@ -1465,7 +1543,7 @@ describe("an answer asked in a meeting", () => {
 
   test("sends the model the brief of its meeting, asked for once by the meeting's id, also for a chip's question; one asked in no meeting asks for none", async () => {
     const bench = await seededBench()
-    const brief: MeetingBrief = { title: "Billing sync", people: [{ name: "Pat Quill", self: true }], others: 0, links: [] }
+    const brief: MeetingBrief = { title: "Billing sync", people: [{ name: "Pat Quill", self: true }], others: 0, links: [], objects: [] }
     const briefsAsked: string[] = []
     const briefFor = (meetingId: string): MeetingBrief | undefined => {
       briefsAsked.push(meetingId)

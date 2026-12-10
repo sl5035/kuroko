@@ -333,7 +333,7 @@ describe("the turns of a deeper search", () => {
     const bench = await seededBench()
     writeSetting(bench.db, "answer.notes", "I lead the payments team.")
     const run = followUpOver(bench)
-    const brief = { title: "Billing sync", people: [{ name: "Pat Quill", self: false }], others: 0, links: [] }
+    const brief = { title: "Billing sync", people: [{ name: "Pat Quill", self: false }], others: 0, links: [], objects: [] }
     run.runner.reply(...asking([searchCall("call-1", "owner")], NO_NEW_ROUND_FROM_MS))
     run.runner.reply(...replyOf("NOT_RECORDED"))
 

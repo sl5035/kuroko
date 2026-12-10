@@ -74,6 +74,8 @@ export interface FastPathProgress {
   stale: number
   /** What the model was given, or the one excerpt a line that code composed cites; null when the run ended before either. */
   pack: EvidencePack | null
+  /** The brief the model was given with the question; null when it was given none. */
+  brief: MeetingBrief | null
   /** Lines of the reply that were not handed on, by the check each failed. */
   dropped: Record<CheckName, number>
   /** Lines that passed their checks and were not handed on: an excerpt had changed at its source since the model was asked. */
@@ -146,6 +148,7 @@ export function newProgress(): FastPathProgress {
     hits: 0,
     stale: 0,
     pack: null,
+    brief: null,
     dropped: { citation: 0, number: 0, name: 0, link: 0 },
     droppedStale: 0,
     droppedHeld: 0,
@@ -379,6 +382,7 @@ async function generate(
     budget,
     signal
   }
+  progress.brief = brief ?? null
   const reader = createReplyReader()
   const reply = checkedReply(seams, asked, pack, checking, progress, hooks)
   let stop: Extract<LlmEvent, { type: "end" }>["stop"] | undefined

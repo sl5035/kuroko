@@ -3,7 +3,7 @@ import { itemsInRepository, repositoryHoldsLiveItem } from "../store/brief"
 import type { CalendarAttendeeRow, CalendarRow } from "../store/calendar"
 import type { Db } from "../store/database"
 import { readEntity, type EntityType } from "../store/entities"
-import { liveName } from "../store/events"
+import { liveName, type ObjectRef } from "../store/events"
 import { spokenName } from "../store/keyterms"
 import { peopleWithAddress, readPrincipal } from "../store/people"
 
@@ -42,6 +42,8 @@ export interface MeetingBrief {
   /** The people invited whom the brief does not name: no name is known, or past the most it names. */
   others: number
   links: BriefLink[]
+  /** The object each link was read from, in the links' order: an answer whose model was sent the brief loses its lines with any of them. */
+  objects: ObjectRef[]
 }
 
 const LINKED_TYPES: readonly EntityType[] = ["issue", "pull_request", "project", "repository"]
@@ -65,7 +67,7 @@ export function descriptionNames(description: string): { keys: string[]; githubI
 
 /** Builds a meeting's brief from its calendar event, reading nothing of the fact timeline. */
 export function buildBrief(db: Db, event: CalendarRow): MeetingBrief {
-  return { title: briefText(event.title), ...peopleOf(db, event.attendees), links: linksOf(db, event) }
+  return { title: briefText(event.title), ...peopleOf(db, event.attendees), ...linksOf(db, event) }
 }
 
 function peopleOf(db: Db, attendees: readonly CalendarAttendeeRow[]): Pick<MeetingBrief, "people" | "others"> {
@@ -91,17 +93,20 @@ function personOf(db: Db, attendee: CalendarAttendeeRow): BriefPerson | undefine
   return { name, self }
 }
 
-function linksOf(db: Db, event: CalendarRow): BriefLink[] {
+function linksOf(db: Db, event: CalendarRow): Pick<MeetingBrief, "links" | "objects"> {
   const seen = new Set<string>()
   const links: BriefLink[] = []
+  const objects: ObjectRef[] = []
   for (const entityId of namedThings(db, event)) {
     if (links.length === MOST_BRIEF_LINKS) break
     if (seen.has(entityId)) continue
     seen.add(entityId)
-    const link = linkOf(db, entityId)
-    if (link !== undefined) links.push(link)
+    const linked = linkOf(db, entityId)
+    if (linked === undefined) continue
+    links.push(linked.link)
+    objects.push(linked.object)
   }
-  return links
+  return { links, objects }
 }
 
 // Looked up one at a time, so that a long description's names are looked up no further than the links a brief holds.
@@ -133,17 +138,19 @@ function onlyThing(db: Db, name: string, types: readonly EntityType[]): string[]
   return match?.kind === "entity" && more.length === 0 && types.includes(match.type) ? [match.entityId] : []
 }
 
-function linkOf(db: Db, entityId: string): BriefLink | undefined {
+// A repository's object, made from its name, is named by no deletion: an answer it was sent to still goes with its account.
+function linkOf(db: Db, entityId: string): { link: BriefLink; object: ObjectRef } | undefined {
   const entity = readEntity(db, entityId)
   if (entity === undefined || !isLinkedType(entity.type)) return undefined
   const { type, accountId, source, objectId } = entity
-  const label = briefText(entity.label)
-  // No event is a repository's own: it is live while it holds a live item.
-  if (type === "repository") return repositoryHoldsLiveItem(db, entity) ? { type, label, title: null } : undefined
   if (accountId === null || source === null || objectId === null) return undefined
-  const named = liveName(db, { accountId, source, objectId })
+  const label = briefText(entity.label)
+  const object = { accountId, source, objectId }
+  // No event is a repository's own: it is live while it holds a live item.
+  if (type === "repository") return repositoryHoldsLiveItem(db, entity) ? { link: { type, label, title: null }, object } : undefined
+  const named = liveName(db, object)
   if (named === undefined) return undefined
-  return { type, label, title: type === "project" || named.title === null ? null : briefText(named.title) }
+  return { link: { type, label, title: type === "project" || named.title === null ? null : briefText(named.title) }, object }
 }
 
 function isLinkedType(type: EntityType): type is BriefLink["type"] {

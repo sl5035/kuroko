@@ -222,7 +222,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         checkVersion: lines.some((line) => line.reason !== "record") ? CHECK_PROMPT.version : null,
         timings,
         citations: citedExcerpts(standing, pack),
-        objects: sentObjects(pack)
+        objects: sentObjects(progress)
       })
       logger.info(SCOPE, "timing", {
         answerId,
@@ -419,16 +419,16 @@ function citedExcerpts(lines: readonly ReplyLine[], pack: EvidencePack | null): 
 }
 
 /**
- * Every object the excerpts the model was sent hold words of, cited or not: those each was cut from, and the one its title was taken
- * from; or the item a line code composed is cited as. A line's names and numbers are held to the excerpts it cites, and its other
- * words to none: the model can copy from any it read.
+ * Every object the model was sent words of, cited or not: each an excerpt was cut from or titled after, each its brief's links were read
+ * from; or the item a line code composed is cited as. Only a line's names and numbers are held to what it cites: it can copy other words.
  */
-function sentObjects(pack: EvidencePack | null): ObjectRef[] {
+function sentObjects({ pack, brief }: FastPathProgress): ObjectRef[] {
   const chunks = pack?.excerpts.map((excerpt) => excerpt.chunk) ?? []
-  return chunks.flatMap(({ accountId, source, spans, titleObjectId }) => {
+  const excerpts = chunks.flatMap(({ accountId, source, spans, titleObjectId }) => {
     const objectIds = spans.map((span) => span.objectId).concat(titleObjectId ?? [])
     return objectIds.map((objectId) => ({ accountId, source, objectId }))
   })
+  return [...excerpts, ...(brief?.objects ?? [])]
 }
 
 /**

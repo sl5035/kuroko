@@ -17,6 +17,7 @@ import { addAlias, resolveName } from "../../src/store/aliases"
 import type { CalendarAttendeeRow, CalendarRow } from "../../src/store/calendar"
 import type { Db } from "../../src/store/database"
 import { upsertEntity, type EntityType } from "../../src/store/entities"
+import type { ObjectRef } from "../../src/store/events"
 import { subjectFacts } from "../../src/store/facts"
 import { peopleWithAddress, readPrincipal } from "../../src/store/people"
 import { trackedBench, upToDateOn } from "../answer/support"
@@ -219,6 +220,21 @@ describe("the things a brief links to", () => {
     const description = "https://github.com/tallybrook/ledger-service/pull/214 ENG-101 ENG-102 ENG-101"
 
     expect(await linksOf("ENG-101 and #214, ledger service", description)).toEqual([ENG_101, PULL_214, LEDGER_SERVICE, ENG_102])
+  })
+
+  test("are each given with the object it was read from, in their order: a repository's is the one its name makes", async () => {
+    const bench = await sampleBench()
+    const description = "https://github.com/tallybrook/ledger-service/pull/214 ENG-101 ENG-102"
+
+    const brief = buildBrief(bench.db, meeting({ title: "ENG-101 and #214, ledger service", description }))
+
+    expect(brief.links).toEqual([ENG_101, PULL_214, LEDGER_SERVICE, ENG_102])
+    expect(brief.objects).toEqual([
+      { accountId: ACCOUNT, source: "linear", objectId: "issue:ENG-101" },
+      { accountId: ACCOUNT, source: "github", objectId: "pull_request:tallybrook/ledger-service#214" },
+      { accountId: ACCOUNT, source: "github", objectId: "repository:tallybrook/ledger-service" },
+      { accountId: ACCOUNT, source: "linear", objectId: "issue:ENG-102" }
+    ])
   })
 
   test("are none for a person, a word that names nothing, or a name two projects share", async () => {
@@ -427,8 +443,9 @@ describe("the brief", () => {
     for (const value of values) expect(said).not.toContain(value)
   })
 
-  test("is the title, the people named, how many more are invited and the links, and nothing else", () => {
-    expectTypeOf<keyof MeetingBrief>().toEqualTypeOf<"title" | "people" | "others" | "links">()
+  test("is the title, the people named, how many more are invited, the links and the objects they were read from, and nothing else", () => {
+    expectTypeOf<keyof MeetingBrief>().toEqualTypeOf<"title" | "people" | "others" | "links" | "objects">()
+    expectTypeOf<MeetingBrief["objects"]>().toEqualTypeOf<ObjectRef[]>()
     expectTypeOf<BriefPerson>().toEqualTypeOf<{ name: string; self: boolean }>()
     expectTypeOf<BriefLink>().toEqualTypeOf<{
       type: "issue" | "pull_request" | "project" | "repository"

@@ -77,8 +77,8 @@ export interface AnswerEnd {
   timings: AnswerTimings
   citations: readonly AnswerCitation[]
   /**
-   * Every object the excerpts its model was sent hold words of, in a title too, or the item a line code composed is cited as: the
-   * lines can hold their words, and go when one of them is deleted.
+   * Every object its model was sent words of, in an excerpt, its title or a meeting's brief, or the item a line code composed is cited
+   * as: the lines can hold their words, and go when one of them is deleted.
    */
   objects: readonly ObjectRef[]
 }
@@ -215,7 +215,7 @@ export function finishAnswer(db: Db, id: string, end: AnswerEnd): void {
 }
 
 /**
- * Whether an object whose excerpts an answer's model was sent is erased, by the rule its end was stored by: an account counts from
+ * Whether an object whose words an answer's model was sent is erased, by the rule its end was stored by: an account counts from
  * the moment its removal is asked, before any step of the removal reaches the answer's lines.
  */
 export function answerHasErasedObject(db: Db, answerId: string): boolean {
@@ -251,9 +251,8 @@ function deletedSinceAsked(db: Db, answerId: string, { accountId, source, object
 }
 
 /**
- * Erases what every answer said, and the steps of its deeper search, whose model was sent an excerpt cut from this object or titled
- * after it, or that code composed from its record, and returns their ids. Each answer stays, as the log's row of a deleted object
- * does: its question and its end.
+ * Erases what every answer said, and its deeper search's steps, whose model was sent words of this object or that code composed from
+ * its record, and returns their ids. Each answer stays, as the log's row of a deleted object does: its question and its end.
  */
 export function eraseAnswersFrom(db: Db, { accountId, source, objectId }: ObjectRef): string[] {
   const erased = db.all<{ id: string }>(
