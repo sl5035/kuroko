@@ -69,9 +69,9 @@ describe("what the capture window is given while it shows the capture page", () 
     expect(ask({})).toBe(true)
   })
 
-  // Electron asks for system audio as media that names neither a microphone nor a camera.
+  // Electron asks for system audio as a display capture, of the display's sound and its picture.
   it("system audio", () => {
-    expect(ask({ media: [] })).toBe(true)
+    expect(ask({ permission: "display-capture", media: ["audio", "video"] })).toBe(true)
     expect(ask({ permission: "display-capture", media: null })).toBe(true)
   })
 })
@@ -84,6 +84,11 @@ describe("what the capture window is refused", () => {
 
   it("media that does not say which devices it is for", () => {
     expect(ask({ media: null })).toBe(false)
+  })
+
+  // Media names the microphone or the camera: a request that names neither is for nothing the page uses.
+  it("media that names no device", () => {
+    expect(ask({ media: [] })).toBe(false)
   })
 
   // It draws nothing, so it has nothing to copy.
@@ -111,7 +116,7 @@ describe("what the panel is refused", () => {
   })
 
   it("system audio", () => {
-    expect(ask({ ...panel, media: [] })).toBe(false)
+    expect(ask({ ...panel, permission: "display-capture", media: ["audio", "video"] })).toBe(false)
     expect(ask({ ...panel, permission: "display-capture", media: null })).toBe(false)
   })
 
@@ -126,7 +131,11 @@ describe("what the panel is refused", () => {
 
 describe("who is refused everything", () => {
   /** What the capture window is given, and then what the panel is: each asked as the window that is given it, on its page. */
-  const AUDIO: Array<Partial<PermissionQuestion>> = [{}, { media: [] }, { permission: "display-capture", media: null }]
+  const AUDIO: Array<Partial<PermissionQuestion>> = [
+    {},
+    { permission: "display-capture", media: ["audio", "video"] },
+    { permission: "display-capture", media: null }
+  ]
   const refusedAudio = (change: Partial<PermissionQuestion>): boolean => AUDIO.every((wanted) => !ask({ ...wanted, ...change }))
   const refusedAll = (change: Partial<PermissionQuestion>): boolean => refusedAudio(change) && !ask({ ...COPY, ...change })
 
@@ -183,7 +192,7 @@ describe("in a run from the source tree, where the pages come from the developme
 
   it("the capture window is given the same things on the server's copy of the capture page", () => {
     expect(ask({ url: SERVED_CAPTURE }, DEVELOPMENT)).toBe(true)
-    expect(ask({ url: SERVED_CAPTURE, media: [] }, DEVELOPMENT)).toBe(true)
+    expect(ask({ url: SERVED_CAPTURE, permission: "display-capture", media: ["audio", "video"] }, DEVELOPMENT)).toBe(true)
     expect(ask({ url: SERVED_CAPTURE, media: ["video"] }, DEVELOPMENT)).toBe(false)
   })
 
@@ -308,10 +317,10 @@ describe("the handlers set on the session", () => {
   it("grant a request for the microphone and for system audio from the capture window, and report each grant", () => {
     const { capture, request, said, given } = install()
     expect(request(capture, "media", { mediaTypes: ["audio"] })).toBe(true)
-    expect(request(capture, "media", { mediaTypes: [] })).toBe(true)
+    expect(request(capture, "display-capture", { mediaTypes: ["audio", "video"] })).toBe(true)
     expect(request(capture, "display-capture", {})).toBe(true)
     expect(said()).toEqual([])
-    expect(given()).toEqual(["media capture", "media capture", "display-capture capture"])
+    expect(given()).toEqual(["media capture", "display-capture capture", "display-capture capture"])
   })
 
   it("grant the panel's request to write the clipboard, and nothing else of the panel's", () => {
@@ -319,15 +328,16 @@ describe("the handlers set on the session", () => {
     const asked = { requestingUrl: PANEL_URL }
     expect(request(panel, "clipboard-sanitized-write", asked)).toBe(true)
     expect(request(panel, "media", { ...asked, mediaTypes: ["audio"] })).toBe(false)
-    expect(request(panel, "media", { ...asked, mediaTypes: [] })).toBe(false)
+    expect(request(panel, "display-capture", { ...asked, mediaTypes: ["audio", "video"] })).toBe(false)
     expect(request(panel, "display-capture", asked)).toBe(false)
-    expect(said()).toEqual(["media chat", "media chat", "display-capture chat"])
+    expect(said()).toEqual(["media chat", "display-capture chat", "display-capture chat"])
     expect(given()).toEqual(["clipboard-sanitized-write chat"])
   })
 
   it("refuse a request for anything else, or from anywhere else, and report it", () => {
     const { capture, toolbar, request, said, given } = install()
     expect(request(capture, "media", { mediaTypes: ["audio", "video"] })).toBe(false)
+    expect(request(capture, "media", { mediaTypes: [] })).toBe(false)
     expect(request(capture, "media", {})).toBe(false)
     expect(request(capture, "geolocation", {})).toBe(false)
     expect(request(capture, "clipboard-sanitized-write", {})).toBe(false)
@@ -337,6 +347,7 @@ describe("the handlers set on the session", () => {
     expect(request(capture, "media", { mediaTypes: ["audio"], requestingUrl: PANEL_URL })).toBe(false)
     expect(request(capture, "media", { mediaTypes: ["audio"], requestingUrl: "https://elsewhere.invalid/" })).toBe(false)
     expect(said()).toEqual([
+      "media capture",
       "media capture",
       "media capture",
       "geolocation capture",
@@ -354,13 +365,13 @@ describe("the handlers set on the session", () => {
     const { settings, request, check, said } = install()
     for (const asked of [{ requestingUrl: SETTINGS_URL }, { requestingUrl: CAPTURE_URL }]) {
       expect(request(settings, "media", { ...asked, mediaTypes: ["audio"] })).toBe(false)
-      expect(request(settings, "media", { ...asked, mediaTypes: [] })).toBe(false)
+      expect(request(settings, "display-capture", { ...asked, mediaTypes: ["audio", "video"] })).toBe(false)
       expect(request(settings, "display-capture", asked)).toBe(false)
       expect(request(settings, "clipboard-sanitized-write", asked)).toBe(false)
       expect(check(settings, "media", { ...asked, mediaType: "audio" })).toBe(false)
       expect(check(settings, "clipboard-sanitized-write", asked)).toBe(false)
     }
-    const each = ["media settings", "media settings", "display-capture settings", "clipboard-sanitized-write settings"]
+    const each = ["media settings", "display-capture settings", "display-capture settings", "clipboard-sanitized-write settings"]
     expect(said()).toEqual([...each, ...each])
   })
 
