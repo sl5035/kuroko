@@ -27,6 +27,8 @@ const CITATION = {
   url: "https://chat.example.test/launch/m1",
   ts: "2026-03-02T09:00:00.000Z"
 }
+// A chip as a window is shown it: what the other side was heard to say, and the answer that waits for it, never its text.
+const CHIP = { answerId: "01JE0ANSWER", meetingId: "made-up-meeting", heard: "So are we still good for the 21st?" }
 
 // One valid payload of every event; its type makes the compiler ask for a sample whenever an event is added.
 const SAMPLES: { [E in EventName]: EventParams<E> } = {
@@ -65,6 +67,7 @@ const SAMPLES: { [E in EventName]: EventParams<E> } = {
   "answer.citations": { answerId: "01JE0ANSWER", citations: [CITATION] },
   "answer.done": { answerId: "01JE0ANSWER", outcome: "cited", timings: TIMINGS, legs: LEGS },
   "answers.changed": { answerIds: ["01JE0ANSWER"] },
+  "suggestion.state": { chip: CHIP, paused: false },
   "facts.changed": { subjectIds: ["made-up-subject"] }
 }
 const ANSWER_EVENTS = ["answer.state", "answer.step", "answer.line", "answer.check", "answer.citations", "answer.done"] as const
@@ -85,6 +88,7 @@ const ALL_EVENTS = [
   "sources.changed",
   ...ANSWER_EVENTS,
   "answers.changed",
+  "suggestion.state",
   "facts.changed"
 ]
 // No window can ask for a fact, so no window is told that one changed.
@@ -490,6 +494,25 @@ describe("the event table", () => {
     expect(EVENTS["answers.changed"].params.safeParse(params).success).toBe(false)
   })
 
+  it("suggestion.state tells a window of no chip, and that chips are paused", () => {
+    const paused = { chip: null, paused: true }
+
+    expect(EVENTS["suggestion.state"].params.parse(paused)).toStrictEqual(paused)
+    expect(EVENTS["suggestion.state"].window).toBe(true)
+  })
+
+  it.each([
+    ["a chip with no line heard", { chip: { answerId: CHIP.answerId, meetingId: CHIP.meetingId }, paused: false }],
+    ["a chip whose line heard is empty", { chip: { ...CHIP, heard: "" }, paused: false }],
+    ["a chip with a member too many: the answer it offers", { chip: { ...CHIP, text: "The rollout starts on Monday." }, paused: false }],
+    ["a chip whose answer is named by nothing", { chip: { ...CHIP, answerId: "" }, paused: false }],
+    ["a chip with no meeting", { chip: { answerId: CHIP.answerId, heard: CHIP.heard }, paused: false }],
+    ["no word on whether chips are paused", { chip: null }],
+    ["a word in place of the flag", { chip: null, paused: "yes" }]
+  ])("suggestion.state rejects %s", (_label, params) => {
+    expect(EVENTS["suggestion.state"].params.safeParse(params).success).toBe(false)
+  })
+
   it("facts.changed names the subjects whose facts are no longer what a client read, one at least", () => {
     const params = { subjectIds: ["made-up-subject", "another-subject"] }
 
@@ -539,6 +562,7 @@ describe("the event table", () => {
       | "answer.citations"
       | "answer.done"
       | "answers.changed"
+      | "suggestion.state"
       | "facts.changed"
     >()
     expectTypeOf<EventParams<"core.status">>().toEqualTypeOf<{ status: "stopping" }>()
@@ -623,6 +647,10 @@ describe("the event table", () => {
       legs: { exact: LegStatus; keyword: LegStatus; vector: LegStatus } | null
     }>()
     expectTypeOf<EventParams<"answers.changed">>().toEqualTypeOf<{ answerIds: string[] }>()
+    expectTypeOf<EventParams<"suggestion.state">>().toEqualTypeOf<{
+      chip: { answerId: string; meetingId: string; heard: string } | null
+      paused: boolean
+    }>()
     expectTypeOf<EventParams<"facts.changed">>().toEqualTypeOf<{ subjectIds: string[] }>()
   })
 })

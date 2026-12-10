@@ -15,6 +15,7 @@ import {
   type AnswerLine,
   type AnswerView
 } from "../src/renderer/lib/answerState"
+import { chipAnswer, openedChip } from "../src/renderer/lib/suggestions"
 import type { CoreEvent } from "../src/shared/ipc"
 import type { CoreState } from "../src/shared/types"
 
@@ -491,6 +492,60 @@ describe("an answer to what was heard in a meeting, whose question the core took
   it("is held with its question for an answer the app did not ask for, and never shown", () => {
     expect(shown(began("b1", HEARD))).toEqual([])
     expect(after(began("b1", HEARD))).toMatchObject([{ answerId: "b1", shown: false, question: HEARD, heard: false }])
+  })
+})
+
+describe("the answer of a chip the user opened", () => {
+  const HEARD = "Who owns the billing migration now?"
+  const CHIP = { answerId: "a1", meetingId: "m1", heard: HEARD }
+  /** What the core tells of a chip's answer inside the call that opens the chip, before its reply: all it told so far. */
+  const TOLD = [
+    began("a1", HEARD),
+    cited("a1", [TICKET]),
+    line("a1", HEADLINE),
+    check("a1", 1, { state: "confirmed", reason: "supported" }),
+    done("a1")
+  ]
+
+  it("is held as asked, heard, under the line heard, with the lines and the sources the core told of it first", () => {
+    expect(shown(...TOLD)).toEqual([])
+
+    expect(shown(...TOLD, chipAnswer(CHIP))).toEqual([
+      {
+        answerId: "a1",
+        shown: true,
+        question: HEARD,
+        aboutScreen: false,
+        heard: true,
+        state: "cited",
+        reason: null,
+        error: null,
+        lines: [{ ...HEADLINE, state: "confirmed", reason: "supported", confirmed: true }],
+        sources: [TICKET_KEPT],
+        trail: [],
+        legs: LEGS,
+        verdict: null,
+        stored: false,
+        gone: false
+      }
+    ])
+  })
+
+  it("is the user's own, as a press of Answer is: about no screen, heard, its question the line the chip showed", () => {
+    expect(chipAnswer(CHIP)).toStrictEqual({ type: "asked", answerId: "a1", question: HEARD, aboutScreen: false, heard: true })
+  })
+
+  // The core tells nothing of a chip it did not open: an answer held for it would wait under the line for good.
+  it("is held only once the core opened it: an open the core refused holds nothing", () => {
+    expect(openedChip({ ok: true, result: {} }, CHIP)).toStrictEqual(chipAnswer(CHIP))
+    expect(openedChip({ ok: false, error: { code: "not_found" } }, CHIP)).toBeNull()
+    expect(openedChip({ ok: false, error: { code: "unavailable" } }, CHIP)).toBeNull()
+  })
+
+  it("takes what the core tells of it after the reply, as any answer's", () => {
+    const [answer] = shown(began("a1", HEARD), chipAnswer(CHIP), cited("a1", [TICKET]), line("a1", HEADLINE), done("a1"))
+
+    expect(answer).toMatchObject({ question: HEARD, heard: true, state: "cited", lines: [unchecked(HEADLINE)], sources: [TICKET_KEPT] })
   })
 })
 

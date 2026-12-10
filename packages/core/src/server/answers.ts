@@ -9,28 +9,47 @@ import {
   createAnswerEngine,
   shownLines
 } from "../answer/engine"
+import { holdAnswers, type PreparedAnswers } from "../answer/prepared"
 import { isoTime } from "../ingest/encoding"
+import { truncateLogSoon } from "../ingest/truncate"
+import type { Suggestions } from "../live/questions/suggestions"
 import type { Clock } from "../platform/clock"
-import { readAnswer, saveAnswerVerdict } from "../store/answers"
+import {
+  answerHasErasedObject,
+  eraseUnshownAnswers,
+  isAnswerHidden,
+  readAnswer,
+  saveAnswerVerdict,
+  showAnswer,
+  type StoredAnswer
+} from "../store/answers"
 import type { Db } from "../store/database"
 import type { RpcServer, ServiceHandlers } from "./rpc"
 
 /** The answer engine of a core, which also knows the answers it is working out, so that a core that stops can end them all. */
-export interface Answers extends AnswerEngine {
+export interface Answers extends AnswerEngine, PreparedAnswers {
   /** Stops every answer that is being worked out; each ends as cancelled before this returns. */
   cancelAll(): void
 }
 
 type AnswerHandlers = Pick<ServiceHandlers, "answer.ask" | "answer.cancel" | "answer.feedback" | "answer.get">
 
+const SCOPE = "answer"
+
 /** Builds the answer engine of a core, which tells of its answers through `publish`, as the protocol's answer events. */
 export function createAnswers({ publish, ...seams }: Omit<AnswerEngineOptions, "sink"> & { publish: RpcServer["publish"] }): Answers {
+  const { db, clock, random, logger } = seams
   const running = new Set<string>()
+  const held = holdAnswers((event) => publishAnswerEvent(publish, event), logger)
   const engine = createAnswerEngine({
     ...seams,
     sink(event) {
       if (event.type === "end") running.delete(event.answerId)
-      publishAnswerEvent(publish, event)
+      held.sink(event)
+      // Whoever was told its lines learns that none is stored: an erasure took what it drew on while it ran. A held one told nobody.
+      if (event.type === "end" && held.kept(event.answerId) === undefined && endedWithoutItsLines(db, event)) {
+        tellAnswersChanged(publish, [event.answerId])
+      }
     }
   })
   return {
@@ -40,31 +59,94 @@ export function createAnswers({ publish, ...seams }: Omit<AnswerEngineOptions, "
       running.add(answerId)
       return answerId
     },
+    prepare(question, meetingId, observe) {
+      // Held as its id is handed back, and so before anything is told of it.
+      const answerId = engine.ask({ question, meetingId, trigger: "suggested" })
+      held.hold(answerId, meetingId, observe)
+      running.add(answerId)
+      return answerId
+    },
+    reveal(answerId) {
+      const kept = held.kept(answerId)
+      if (kept === undefined) return false
+      if (emptiedWhileHeld(db, answerId, kept)) {
+        held.forget(answerId)
+        return false
+      }
+      // Stored first: a client that reads the answer as it hears of its end finds it shown.
+      showAnswer(db, answerId, isoTime(clock.now()))
+      return held.release(answerId)
+    },
     cancel: (answerId) => engine.cancel(answerId),
-    cancelAskedIn: (meetingId) => engine.cancelAskedIn(meetingId),
+    eraseUnshown(meetingId) {
+      // Stopped while they are held, so that each end is kept with the rest of the answer and told to nobody.
+      for (const answerId of held.heldIn(meetingId)) engine.cancel(answerId)
+      held.drop(meetingId)
+      const erased = db.transaction(() => {
+        const answerIds = eraseUnshownAnswers(db, meetingId)
+        if (answerIds.length > 0) truncateLogSoon({ db, clock, random })
+        return answerIds.length
+      })
+      if (erased > 0) logger.info(SCOPE, "unshown_erased", { meetingId, answers: erased })
+      return erased
+    },
+    cancelAskedIn(meetingId) {
+      engine.cancelAskedIn(meetingId)
+      // The meeting's rows go with it, and what was kept of its answers must not outlive them.
+      held.drop(meetingId)
+    },
     cancelAll() {
       for (const answerId of [...running]) engine.cancel(answerId)
     }
   }
 }
 
+/**
+ * Whether a held answer that has ended keeps nothing it may show of what it told: it told a line, and the store keeps none of its
+ * lines, or none standing, or counts erased an object it drew on, as it does an account's objects from the removal's mark.
+ */
+function emptiedWhileHeld(db: Db, answerId: string, kept: readonly AnswerEvent[]): boolean {
+  const ended = kept.some((event) => event.type === "end")
+  const toldLine = kept.some((event) => event.type === "line")
+  const stored = readAnswer(db, answerId)
+  // No line left standing: the store kept nothing of what was told, so no erasure can reach it there.
+  const keptNothing = stored === undefined || stored.lines === null || stored.text === null
+  return ended && toldLine && (keptNothing || answerHasErasedObject(db, answerId))
+}
+
+/** Whether an answer that has just ended told a line and the store keeps none of its lines, as it does once an erasure took them. */
+function endedWithoutItsLines(db: Db, end: AnswerEnd): boolean {
+  if (end.timings.firstLineMs === null) return false
+  const stored = readAnswer(db, end.answerId)
+  return stored !== undefined && stored.state !== "running" && stored.lines === null
+}
+
+export interface AnswerDependencies {
+  db: Db
+  clock: Clock
+  answers: AnswerEngine
+  /** What a press of Answer shows in place of a new answer: one prepared for the line it takes, while it waits to be shown. */
+  suggestions: Pick<Suggestions, "adoptHeard">
+}
+
 /** The methods that ask a question, follow its answer and keep what the user made of it. */
-export function answerHandlers({ db, clock, answers }: { db: Db; clock: Clock; answers: AnswerEngine }): AnswerHandlers {
+export function answerHandlers({ db, clock, answers, suggestions }: AnswerDependencies): AnswerHandlers {
   return {
     // A question in words was typed by the user. A call without one is the user asking, by hand, for what the other side said.
     "answer.ask": ({ question, meetingId, image, again }) => {
       if (again !== undefined) return { answerId: answers.ask(askedAgain(db, again)) }
+      const pressed = question === undefined && image === undefined && meetingId !== undefined
+      const adopted = pressed ? suggestions.adoptHeard(meetingId) : undefined
+      if (adopted !== undefined) return { answerId: adopted }
       return { answerId: answers.ask({ question, meetingId, image, trigger: question === undefined ? "manual" : "typed" }) }
     },
     "answer.cancel": ({ answerId }) => ({ cancelled: answers.cancel(answerId) }),
     "answer.feedback"({ answerId, verdict }) {
-      if (readAnswer(db, answerId) === undefined) throw noSuchAnswer()
-      saveAnswerVerdict(db, answerId, verdict, isoTime(clock.now()))
+      saveAnswerVerdict(db, shownAnswer(db, answerId).id, verdict, isoTime(clock.now()))
       return {}
     },
     "answer.get"({ answerId }) {
-      const answer = readAnswer(db, answerId)
-      if (answer === undefined) throw noSuchAnswer()
+      const answer = shownAnswer(db, answerId)
       const { askedAt, question, state, reason, text, timings, verdict } = answer
       return {
         answerId,
@@ -86,14 +168,22 @@ export function answerHandlers({ db, clock, answers }: { db: Db; clock: Clock; a
 
 /**
  * The question of a stored answer, to be asked once more as it was asked: in its meeting, and as typed or as taken from
- * that meeting. Where and how it was asked are the store's to say, and no client's. Throws for an id no answer has.
+ * that meeting. Where and how it was asked are the store's to say, and no client's. Throws for an answer no client may read.
  */
 function askedAgain(db: Db, answerId: string): AskRequest {
-  const first = readAnswer(db, answerId)
-  if (first === undefined) throw noSuchAnswer()
-  const { question, meetingId, trigger } = first
+  const { question, meetingId, trigger } = shownAnswer(db, answerId)
   // Whoever asks again asks by hand, also for what the core once answered unasked.
   return { question, meetingId: meetingId ?? undefined, trigger: trigger === "typed" ? "typed" : "manual" }
+}
+
+/**
+ * The stored answer with this id, which a client may read: throws for an id no answer has, and for an answer prepared before
+ * anyone asked that is not shown yet.
+ */
+function shownAnswer(db: Db, answerId: string): StoredAnswer {
+  const answer = readAnswer(db, answerId)
+  if (answer === undefined || isAnswerHidden(db, answerId)) throw noSuchAnswer()
+  return answer
 }
 
 /**

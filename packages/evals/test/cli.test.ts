@@ -19,6 +19,10 @@ const USAGE = `usage: pnpm eval <command>
                      the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, and write its replies to
                      packages/evals/recordings/line-check-<provider>.jsonl and their score to
                      packages/evals/results/line-check-<provider>.json
+  record-meeting     replay the labelled meeting fixtures/sessions/migration-standup.jsonl through a core of its own with
+                     suggestions on and the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, opening each chip as it appears,
+                     and write the model's replies to packages/evals/recordings/meeting-chips-<provider>.jsonl and which
+                     turns got a chip, beside never and every candidate, to packages/evals/results/meeting-chips-<provider>.json
   bench-search [--chunks <n>]
                      time keyword, vector and hybrid search over a temporary database of <n> made-up chunks, 300000
                      unless told otherwise, and write the result to packages/evals/results/bench-search.json
@@ -219,6 +223,9 @@ describe("a command line that is not understood", () => {
     [["record-checks", "--wombat"]],
     [["record-checks", "openai"]],
     [["Record-checks"]],
+    [["record-meeting", "--wombat"]],
+    [["record-meeting", "openai"]],
+    [["Record-meeting"]],
     [["bench-search", "--wombat"]],
     [["bench-search", "--chunks"]],
     [["bench-search", "--chunks", "0"]],

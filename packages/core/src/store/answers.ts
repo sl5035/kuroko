@@ -5,7 +5,7 @@ import { readAccount } from "./accounts"
 import type { Db } from "./database"
 import { readHead, type ObjectRef } from "./events"
 
-export type AnswerTrigger = "typed" | "manual" | "auto"
+export type AnswerTrigger = "typed" | "manual" | "auto" | "suggested"
 export type AnswerState = "running" | "cited" | "partial" | "conflicting" | "not_recorded" | "failed" | "cancelled"
 /** How an answer can end. */
 export type AnswerOutcome = Exclude<AnswerState, "running">
@@ -136,16 +136,18 @@ const LINES_SCHEMA = z.array(
 
 const TRAIL_SCHEMA = z.array(TRAIL_STEP_SCHEMA)
 
-/** Stores a question as a running answer. */
+/** Stores a question as a running answer, shown as it is asked unless it was prepared before anyone asked. */
 export function insertAnswer(db: Db, answer: NewAnswer): void {
   db.run(
-    "INSERT INTO answer (id, meeting_id, asked_at, trigger, question, state, prompt_version) VALUES (?, ?, ?, ?, ?, 'running', ?)",
+    `INSERT INTO answer (id, meeting_id, asked_at, trigger, question, state, prompt_version, shown_at)
+     VALUES (?, ?, ?, ?, ?, 'running', ?, ?)`,
     answer.id,
     answer.meetingId,
     answer.askedAt,
     answer.trigger,
     answer.question,
-    answer.promptVersion
+    answer.promptVersion,
+    answer.trigger === "suggested" ? null : answer.askedAt
   )
 }
 
@@ -212,6 +214,18 @@ export function finishAnswer(db: Db, id: string, end: AnswerEnd): void {
   })
 }
 
+/**
+ * Whether an object whose excerpts an answer's model was sent is erased, by the rule its end was stored by: an account counts from
+ * the moment its removal is asked, before any step of the removal reaches the answer's lines.
+ */
+export function answerHasErasedObject(db: Db, answerId: string): boolean {
+  const sent = db.all<ObjectRef>(
+    "SELECT account_id AS accountId, source, object_id AS objectId FROM answer_object WHERE answer_id = ?",
+    answerId
+  )
+  return sent.some((object) => isErased(db, object))
+}
+
 /** Whether what an object said is kept no longer: its source deleted it, or its account is removed or on its way out. */
 function isErased(db: Db, object: ObjectRef): boolean {
   const account = readAccount(db, object.accountId)
@@ -263,6 +277,38 @@ export function answersAskedIn(db: Db, meetingId: string): string[] {
  */
 export function failRunningAnswers(db: Db, reason: string): number {
   return db.run("UPDATE answer SET state = 'failed', reason = ? WHERE state = 'running'", reason).changes
+}
+
+/**
+ * Whether an answer was prepared before anyone asked and has not been shown: no client may read it, and none is told anything of
+ * it but its id, among the answers an erasure changed.
+ */
+export function isAnswerHidden(db: Db, id: string): boolean {
+  return db.get("SELECT 1 AS found FROM answer WHERE id = ? AND shown_at IS NULL", id) !== undefined
+}
+
+/** Notes that a hidden answer is shown, at `at`; false for an answer that is not hidden, an id no row has among them. */
+export function showAnswer(db: Db, id: string, at: string): boolean {
+  return db.run("UPDATE answer SET shown_at = ? WHERE id = ? AND shown_at IS NULL", at, id).changes === 1
+}
+
+/** Erases the answers that were prepared and never shown, of one meeting or of every meeting, and returns their ids. */
+export function eraseUnshownAnswers(db: Db, meetingId?: string): string[] {
+  const erased = db.all<{ id: string }>(
+    "DELETE FROM answer WHERE shown_at IS NULL AND (?1 IS NULL OR meeting_id = ?1) RETURNING id",
+    meetingId ?? null
+  )
+  return erased.map(({ id }) => id)
+}
+
+/**
+ * Deletes the answers prepared before anyone asked and never shown, in a database of any schema that is about to be migrated,
+ * and returns how many there were. A database whose answers have no `shown_at` holds none.
+ */
+export function deleteUnshownLeftovers(db: Db): number {
+  const shownAt = db.get("SELECT 1 AS found FROM pragma_table_info('answer') WHERE name = 'shown_at'")
+  if (shownAt === undefined) return 0
+  return db.run("DELETE FROM answer WHERE shown_at IS NULL").changes
 }
 
 /** The answer with this id, with what it cites and what the user made of it. */

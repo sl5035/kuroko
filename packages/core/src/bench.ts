@@ -1,6 +1,6 @@
 /**
- * What the evaluation takes of the core's own parts, under the package's name: a benchmark's store, embedding work and searches, how far
- * a search looks, the reader of the environment's keys, a provider's failure and a role's call times. Nothing in the core imports it.
+ * What the evaluation takes of the core's own parts: a benchmark's store, embedding work and searches, how far a search looks, a meeting's
+ * candidates and chips, the reader of the environment's keys, a provider's failure and a role's call times. Nothing in the core imports it.
  */
 export { searchKeyword, STOP_WORD_COUNT } from "./index/keyword"
 export { createRetriever, LEG_DEPTH, searchDepths } from "./index/retrieval"
@@ -16,10 +16,15 @@ export {
   callTimes,
   fullTable,
   insertAccount,
+  meetingCandidates,
+  meetingChips,
   openStore,
   vectorBytes,
   writeChunk,
   type CallTime,
+  type CandidateRecord,
+  type ChipOutcome,
+  type ChipRecord,
   type ChunkRow,
   type Db,
   type VectorIndex

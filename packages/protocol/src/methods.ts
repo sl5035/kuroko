@@ -13,6 +13,7 @@ import {
   ANSWER_VERDICT_SCHEMA,
   LEG_STATUSES_SCHEMA,
   SEARCH_LEG_SCHEMA,
+  SUGGESTION_STATE_SCHEMA,
   TIME_SCHEMA,
   TRAIL_STEP_SCHEMA
 } from "./shapes"
@@ -623,6 +624,14 @@ export const METHODS = {
   // Erases a meeting before it answers: its lines, and what the event log and the search hold of them. The meeting in
   // session is refused with `conflict`: that one is discarded.
   "meetings.delete": { params: z.strictObject({ meetingId: MEETING_ID_SCHEMA }), result: NOTHING_SCHEMA, window: true, dev: false },
+  // The chip that shows, if any, and whether chips are paused: for a window made while one shows.
+  "suggestion.get": { params: NOTHING_SCHEMA, result: SUGGESTION_STATE_SCHEMA, window: true, dev: false },
+  // Shows the answer a chip offered as the answer events, what was told of it first, before this answer; one shown already stays as is.
+  // Answers `not_found` for an id no answer has, one of another meeting, one no chip offered, and one an erasure emptied: its chip goes.
+  "suggestion.open": { params: ANSWER_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  // Takes the chip away: its topic gets no chip again, and three chips in a row dismissed or expired pause chips. Nothing for a
+  // chip that has gone.
+  "suggestion.dismiss": { params: ANSWER_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
   // Loads a folder of made-up events as an account named after the folder, and answers once all of it can be searched.
   "dev.seed": {
     params: z.strictObject({ path: z.string().startsWith("/") }),

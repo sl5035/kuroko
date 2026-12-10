@@ -108,3 +108,57 @@ export function meetingCandidates(db: Db, meetingId: string): CandidateRecord[] 
 export function settleCandidatesLeftPending(db: Db): number {
   return db.run("UPDATE question_candidate SET outcome = 'stopped' WHERE outcome = 'pending'").changes
 }
+
+export const CHIP_OUTCOMES = [
+  "budget",
+  "capped",
+  "paused",
+  "topic",
+  "off",
+  "taken",
+  "not_ready",
+  "not_confirmed",
+  "gap",
+  "speaking",
+  "ended",
+  "opened",
+  "dismissed",
+  "expired",
+  "replaced",
+  "erased"
+] as const
+/**
+ * What came of an ask's prepared answer and chip: none for the hour's budget, the day's cap, a pause, the topic or the user asking first;
+ * its first line not confirmed in time or at all; no chip for the gap, the user talking, the switch or the end; how it ended; or erased.
+ */
+export type ChipOutcome = (typeof CHIP_OUTCOMES)[number]
+
+/** What a candidate's prepared answer and chip came to, as its row keeps it: ids, a code and a number, none of what was said. */
+export interface ChipRecord {
+  candidateId: string
+  /** The answer prepared for it; null when none was, and once it was erased unshown. */
+  answerId: string | null
+  /** Null while nothing is decided, and for a candidate that was no ask. */
+  chip: ChipOutcome | null
+  /** From the moment the session took the turn's end to the chip's appearance, on the monotonic clock; null when none appeared. */
+  chipMs: number | null
+}
+
+/** Notes the answer prepared for a candidate; an id no row has changes nothing. */
+export function noteCandidateAnswer(db: Db, candidateId: string, answerId: string): void {
+  db.run("UPDATE question_candidate SET answer_id = ? WHERE id = ?", answerId, candidateId)
+}
+
+/** Sets what came of a candidate's chip, once: a later call changes nothing, nor does an id no row has. */
+export function settleChip(db: Db, candidateId: string, chip: ChipOutcome, chipMs: number | null): void {
+  db.run("UPDATE question_candidate SET chip = ?, chip_ms = ? WHERE id = ? AND chip IS NULL", chip, chipMs, candidateId)
+}
+
+/** A meeting's records of chips, in the order the candidates were stored. */
+export function meetingChips(db: Db, meetingId: string): ChipRecord[] {
+  return db.all<ChipRecord>(
+    `SELECT id AS candidateId, answer_id AS answerId, chip, chip_ms AS chipMs FROM question_candidate
+     WHERE meeting_id = ? ORDER BY rowid`,
+    meetingId
+  )
+}

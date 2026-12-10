@@ -32,19 +32,22 @@ import { createPlatform, type Platform } from "./platform/index"
 import type { Logger } from "./platform/logger"
 import { homePaths, prepareHome, type HomePaths } from "./platform/paths"
 import { clearStaleSocket, listenUnixSocket } from "./platform/unixSocket"
-import { createAnswers, tellAnswersChanged } from "./server/answers"
+import { type Answers, createAnswers, tellAnswersChanged } from "./server/answers"
 import { createEmbeddingWork, followedBy } from "./server/embedding"
 import { tellFactsChanged } from "./server/facts"
 import { createHandlers } from "./server/handlers"
 import { createKeytermSource } from "./server/keyterms"
 import { createMeetingLog, type MeetingLog } from "./server/meetingLog"
-import { createCoreQuestionWatch, NO_CANDIDATE_LISTENER } from "./server/questions"
+import { createCoreQuestionWatch } from "./server/questions"
 import { createRpcServer, type RpcServer } from "./server/rpc"
 import { createScheduler } from "./server/scheduler"
 import { createSessionService } from "./server/session"
 import { chooseStt, type SttProviderTable } from "./server/stt"
+import { createCoreSuggestions } from "./server/suggestions"
 import {
   correctVectorTimes,
+  deleteUnshownLeftovers,
+  eraseUnshownAnswers,
   failRunningAnswers,
   listAccounts,
   MIGRATIONS,
@@ -251,8 +254,8 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
 }
 
 /**
- * Erases what a process that died left of the meetings that were not to be kept, in a database that is about to be migrated.
- * A migration is run behind a copy of the database: erased only once the store is open, such a meeting would stay in the copy.
+ * Erases what a process that died left of the meetings not to be kept and of the answers it never showed, in a database about to be
+ * migrated. A migration is run behind a copy of the database: erased only once the store is open, either would stay in the copy.
  */
 function eraseUnkeptBeforeCopy(paths: HomePaths, logger: Logger): void {
   const db = openDatabase({ file: paths.dbFile, vecExtensionPath: null, logger })
@@ -260,25 +263,36 @@ function eraseUnkeptBeforeCopy(paths: HomePaths, logger: Logger): void {
     if (schemaVersion(db) >= MIGRATIONS.length) return
     const erased = deleteUnkeptLeftovers(db)
     if (erased > 0) logger.info(SCOPE, "unkept_meetings_erased", { meetings: erased })
+    const answers = deleteUnshownLeftovers(db)
+    if (answers > 0) logger.info("answer", "unshown_erased", { answers })
   } finally {
     db.close()
   }
 }
 
 /**
- * Builds what a core holds a meeting with, beside what takes its lines into the event log: the choice of a speech-to-text
- * provider, the watch for questions and the session; it settles what a process that died in a meeting left before any is served.
+ * Builds what a core holds a meeting with, beside what takes its lines into the event log: the choice of a speech-to-text provider,
+ * the chips, the watch for questions and the session; it settles what a process that died in a meeting left before any is served.
  */
 function prepareMeetings(
   { platform, db, sttProviders }: Pick<Parts, "platform" | "db" | "sttProviders">,
   meetingLog: MeetingLog,
   publish: RpcServer["publish"],
-  models: ModelRunner
+  models: ModelRunner,
+  answers: Answers
 ) {
   const { clock, logger, random, secrets, allowList, sockets } = platform
   const stt = chooseStt({ db, clock, logger, secrets, allowList, sockets, providers: sttProviders })
   const keyterms = createKeytermSource({ db, clock, logger })
-  const questions = createCoreQuestionWatch({ db, clock, random, logger, runner: models, listener: NO_CANDIDATE_LISTENER })
+  const suggestions = createCoreSuggestions({
+    db,
+    clock,
+    logger,
+    answers,
+    publish,
+    saidTo: (meetingId) => sessionService.session.saidTo(meetingId)
+  })
+  const questions = createCoreQuestionWatch({ db, clock, random, logger, runner: models, listener: suggestions })
   const sessionService = createSessionService({
     db,
     clock,
@@ -288,12 +302,13 @@ function prepareMeetings(
     keyterms,
     meetingLog,
     questions,
+    suggestions,
     publish
   })
   // A process that died between storing a line and appending its event left the log a line short of a meeting it keeps.
   for (const meeting of unfinishedMeetings(db)) if (meeting.keep) meetingLog.catchUp(meeting.id)
   sessionService.session.recover()
-  return { meetingLog, stt, sessionService }
+  return { meetingLog, stt, sessionService, suggestions }
 }
 
 /** Puts an open store on the socket, and returns the handle that takes it all down again. */
@@ -440,7 +455,13 @@ async function serve(parts: Parts): Promise<Core> {
   for (const account of listAccounts(db)) queueDailyCheck({ db, clock, random }, account.id)
   enqueueFactsOwed({ db, clock, random })
   settleWhatADeadCoreLeft(seams)
-  const meetings = prepareMeetings({ platform, db, sttProviders }, meetingLog, (event, params) => rpc.publish(event, params), models)
+  const meetings = prepareMeetings(
+    { platform, db, sttProviders },
+    meetingLog,
+    (event, params) => rpc.publish(event, params),
+    models,
+    answers
+  )
   embedding.modelMayHaveChanged()
   const handlers = createHandlers({
     ...state,
@@ -497,6 +518,8 @@ async function serve(parts: Parts): Promise<Core> {
     rpc.publish("core.status", { status: "stopping" })
     // While the connections are still there to hear of it, and the store is still open to take what the session holds.
     meetings.sessionService.interrupt()
+    // What the chips still wait for, such as the end of a pause, would read the store once it is closed.
+    meetings.suggestions.stop()
     // While the socket still carries their end to whoever follows them, and well before the store closes.
     answers.cancelAll()
     await closeSocket()
@@ -533,6 +556,13 @@ async function serve(parts: Parts): Promise<Core> {
 function settleWhatADeadCoreLeft({ db, clock, random, logger }: Pick<Platform, "clock" | "random" | "logger"> & { db: Db }): void {
   const answers = failRunningAnswers(db, INTERRUPTED)
   if (answers > 0) logger.info("answer", "interrupted", { answers })
+  // An answer prepared before anyone asked and never shown has nobody left to show it to: it goes, as at its meeting's end.
+  const unshown = db.transaction(() => {
+    const erased = eraseUnshownAnswers(db).length
+    if (erased > 0) truncateLogSoon({ db, clock, random })
+    return erased
+  })
+  if (unshown > 0) logger.info("answer", "unshown_erased", { answers: unshown })
   const vectors = db.transaction(() => {
     const removed = removeOrphanVectors(db)
     // A vector is made of what its chunk said, and the chunk may have gone with a deletion: the log file is emptied as after any erasure.

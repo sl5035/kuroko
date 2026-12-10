@@ -7,9 +7,6 @@ import { resolveName } from "../store/aliases"
 import type { Db } from "../store/database"
 import { readSettings } from "../store/settings"
 
-/** Hands a candidate on to nobody: no part of the core prepares an answer for one yet. */
-export const NO_CANDIDATE_LISTENER: CandidateListener = { nominated: () => {}, asked: () => {} }
-
 export interface QuestionWiring {
   db: Db
   clock: Clock

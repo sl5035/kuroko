@@ -3,6 +3,7 @@ import type { AnswerEngine } from "../answer/engine"
 import type { ConnectorRegistry } from "../connectors/registry"
 import type { Retrieve } from "../index/types"
 import type { Candidates } from "../ingest/accounts"
+import type { Suggestions } from "../live/questions/suggestions"
 import { type ModelCatalog, resolveRole } from "../models/config"
 import type { Http } from "../platform/http"
 import type { LoopDelay } from "../platform/loopDelay"
@@ -24,6 +25,7 @@ import { sessionHandlers, type SessionService } from "./session"
 import { settingsHandlers } from "./settings"
 import { sourcesHandlers } from "./sources"
 import type { SttChoice } from "./stt"
+import { suggestionHandlers } from "./suggestions"
 import { usageHandlers } from "./usage"
 
 export interface HandlerDependencies extends DevDependencies {
@@ -52,6 +54,7 @@ export interface HandlerDependencies extends DevDependencies {
   catalog: ModelCatalog
   retrieve: Retrieve
   answers: AnswerEngine
+  suggestions: Suggestions
   /** `clock.monotonic()` at the moment the core started. */
   startedAt: number
   /** Told once a key or a setting has changed, either of which can change the models the core uses. */
@@ -139,6 +142,7 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
     ...indexHandlers(dependencies),
     ...sessionHandlers(sessionService),
     ...meetingsHandlers({ db, meetingLog, logger, standing: sessionService.standing }),
+    ...suggestionHandlers(dependencies),
     ...devHandlers(dependencies)
   }
 }

@@ -1,16 +1,22 @@
 import { describe, expect, test } from "vitest"
 import {
+  answerHasErasedObject,
   answersAskedIn,
+  deleteUnshownLeftovers,
   eraseAnswersFrom,
+  eraseUnshownAnswers,
   failRunningAnswers,
   finishAnswer,
   followUpsSince,
   insertAccount,
   insertAnswer,
+  isAnswerHidden,
+  MIGRATIONS,
   newestVersion,
   readAnswer,
   recordReads,
   saveAnswerVerdict,
+  showAnswer,
   startFollowUp,
   type AnswerCitation,
   type AnswerEnd,
@@ -24,6 +30,17 @@ import {
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { FakeClock } from "../../src/testing/index"
 import { ACCOUNT, afterMs, append, at, connect, HOUR, issue, message, openBench, OTHER_ACCOUNT, removal, START } from "../ingest/support"
+import {
+  databaseAt,
+  fillKnowledge,
+  fillMeeting,
+  fillModelsAndAnswers,
+  insert,
+  migrateTo,
+  rowsOf as everyRowOf,
+  tableNames,
+  TIME
+} from "./migrations/support"
 import { planOf } from "./support"
 
 const ASKED: NewAnswer = {
@@ -143,18 +160,35 @@ describe("insertAnswer", () => {
         check_version: null,
         trail_json: null,
         follow_up_at: null,
-        follow_up_version: null
+        follow_up_version: null,
+        shown_at: at(0)
       }
     ])
   })
 
-  test.each(["typed", "manual", "auto"] as const)("stores what set the question off: %s", (trigger: AnswerTrigger) => {
+  test.each(["typed", "manual", "auto", "suggested"] as const)("stores what set the question off: %s", (trigger: AnswerTrigger) => {
     const { db } = openBench()
 
     insertAnswer(db, { ...ASKED, trigger })
 
     expect(readAnswer(db, "answer-1")?.trigger).toBe(trigger)
   })
+
+  test.each([
+    ["typed", at(0)],
+    ["manual", at(0)],
+    ["auto", at(0)],
+    ["suggested", null]
+  ] as const)(
+    "stores an answer of every kind but suggested as shown when it is asked, and a suggested one as hidden: %s, shown at %s",
+    (trigger, shownAt) => {
+      const { db } = openBench()
+
+      insertAnswer(db, { ...ASKED, trigger })
+
+      expect(db.get("SELECT shown_at FROM answer")).toEqual({ shown_at: shownAt })
+    }
+  )
 
   test("stores the meeting an answer was asked in, and refuses a meeting that is not there", () => {
     const { db } = openBench()
@@ -683,6 +717,26 @@ describe("the objects an answer's excerpts were cut from", () => {
       ]
     ])
   })
+
+  test("are erased for an answer by the rule its end was stored by: once one is deleted, and from the moment the removal of their account is asked", () => {
+    const bench = threeAnswers()
+    const erasedFor = (): boolean[] => ["answer-1", "answer-2", "answer-3"].map((id) => answerHasErasedObject(bench.db, id))
+    const before = erasedFor()
+
+    append(bench, [removal("tombstone", message("m-reply"), at(5))])
+    const deleted = erasedFor()
+    disconnectAccount(bench, ACCOUNT)
+
+    expect([before, deleted]).toEqual([
+      [false, false, false],
+      [true, false, false]
+    ])
+    // No step of the removal has run: the issue's answer still keeps what it said.
+    expect([erasedFor(), texts(bench.db)]).toEqual([
+      [true, true, false],
+      [null, CITED.text, null]
+    ])
+  })
 })
 
 describe("failRunningAnswers", () => {
@@ -857,5 +911,145 @@ describe("an answer that is deleted", () => {
     expect(db.all("SELECT DISTINCT answer_id FROM answer_citation")).toEqual([{ answer_id: "answer-2" }])
     expect(db.all("SELECT answer_id FROM answer_feedback")).toEqual([{ answer_id: "answer-2" }])
     expect(db.all("SELECT purpose_ref FROM read_audit ORDER BY seq")).toEqual([{ purpose_ref: "answer-1" }, { purpose_ref: "answer-2" }])
+  })
+})
+
+describe("isAnswerHidden", () => {
+  test("says an answer is hidden only while it is a suggested one not yet shown, however it ended, and not for an id no row has", () => {
+    const { db } = openBench()
+    for (const trigger of ["typed", "manual", "auto", "suggested"] as const) {
+      insertAnswer(db, { ...ASKED, id: `answer-${trigger}`, trigger })
+      finishAnswer(db, `answer-${trigger}`, CITED)
+    }
+    insertAnswer(db, { ...ASKED, id: "answer-running", trigger: "suggested" })
+    const ids = ["answer-typed", "answer-manual", "answer-auto", "answer-suggested", "answer-running", "answer-9"]
+    const before = ids.map((id) => isAnswerHidden(db, id))
+
+    showAnswer(db, "answer-suggested", at(1))
+
+    expect(before).toEqual([false, false, false, true, true, false])
+    expect(ids.map((id) => isAnswerHidden(db, id))).toEqual([false, false, false, false, true, false])
+  })
+})
+
+describe("showAnswer", () => {
+  test("shows a hidden answer once: a second call is false, and the time it was first shown stays", () => {
+    const { db } = openBench()
+    insertAnswer(db, { ...ASKED, trigger: "suggested" })
+
+    const shown = [showAnswer(db, "answer-1", at(1)), showAnswer(db, "answer-1", at(2))]
+
+    expect(shown).toEqual([true, false])
+    expect(db.get("SELECT shown_at FROM answer")).toEqual({ shown_at: at(1) })
+  })
+
+  test("is false for an answer that is not hidden and for an id no row has, and changes nothing", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+
+    const shown = [showAnswer(db, "answer-1", at(1)), showAnswer(db, "answer-9", at(1))]
+
+    expect(shown).toEqual([false, false])
+    expect(db.all("SELECT id, shown_at FROM answer")).toEqual([{ id: "answer-1", shown_at: at(0) }])
+  })
+})
+
+describe("eraseUnshownAnswers", () => {
+  const OBJECT = { accountId: ACCOUNT, source: "slack", objectId: "m-kickoff" }
+
+  /**
+   * A store with answers asked in two meetings, each ended with its citations and its object but one still worked out: two
+   * of the first meeting's and one of the second's were prepared and never shown; one prepared and one typed were shown.
+   */
+  function preparedAnswers(): Db {
+    const { db } = openBench()
+    const prepared = { ...ASKED, meetingId: meeting(db, "meeting-1"), trigger: "suggested" } as const
+    insertAnswer(db, { ...prepared, id: "answer-hidden" })
+    insertAnswer(db, { ...prepared, id: "answer-running" })
+    insertAnswer(db, { ...prepared, id: "answer-shown" })
+    insertAnswer(db, { ...ASKED, id: "answer-typed", meetingId: "meeting-1" })
+    insertAnswer(db, { ...prepared, id: "answer-elsewhere", meetingId: meeting(db, "meeting-2") })
+    for (const id of ["answer-hidden", "answer-shown", "answer-typed", "answer-elsewhere"]) {
+      finishAnswer(db, id, { ...CITED, objects: [OBJECT] })
+    }
+    showAnswer(db, "answer-shown", at(1))
+    return db
+  }
+
+  /** The answers a store holds, and those of them that cite an excerpt and name an object. */
+  function held(db: Db): { answers: string[]; citing: string[]; naming: string[] } {
+    const ids = (sql: string): string[] => db.all<{ id: string }>(sql).map(({ id }) => id)
+    return {
+      answers: ids("SELECT id FROM answer ORDER BY id"),
+      citing: ids("SELECT DISTINCT answer_id AS id FROM answer_citation ORDER BY id"),
+      naming: ids("SELECT answer_id AS id FROM answer_object ORDER BY id")
+    }
+  }
+
+  test("erases the answers of a meeting prepared and never shown, with their citations and objects, and returns their ids", () => {
+    const db = preparedAnswers()
+
+    const erased = eraseUnshownAnswers(db, "meeting-1")
+
+    expect(erased.sort()).toEqual(["answer-hidden", "answer-running"])
+    const kept = ["answer-elsewhere", "answer-shown", "answer-typed"]
+    expect(held(db)).toEqual({ answers: kept, citing: kept, naming: kept })
+    expect(eraseUnshownAnswers(db, "meeting-1")).toEqual([])
+  })
+
+  test("erases with no meeting named every answer prepared and never shown, of every meeting", () => {
+    const db = preparedAnswers()
+
+    const erased = eraseUnshownAnswers(db)
+
+    expect(erased.sort()).toEqual(["answer-elsewhere", "answer-hidden", "answer-running"])
+    const kept = ["answer-shown", "answer-typed"]
+    expect(held(db)).toEqual({ answers: kept, citing: kept, naming: kept })
+    expect(eraseUnshownAnswers(db)).toEqual([])
+  })
+})
+
+// It is for a start that is about to migrate a database, on a connection of its own, before the copy of it is taken.
+describe("deleteUnshownLeftovers", () => {
+  // The schema the helpers that fill a database were written for, and the one that brought the time an answer was shown.
+  const FILLED_AT = MIGRATIONS.findIndex((migration) => migration.name === "erased_hashes") + 1
+  const SHOWN_AT = MIGRATIONS.findIndex((migration) => migration.name === "suggested_answers") + 1
+
+  test("finds nothing to delete in a database from before the answers", () => {
+    const db = databaseAt(3)
+
+    expect(deleteUnshownLeftovers(db)).toBe(0)
+
+    expect(db.get("PRAGMA user_version")).toEqual({ user_version: 3 })
+  })
+
+  test("finds nothing to delete in a database whose answers have no time they were shown, and leaves every row as it is", () => {
+    const db = databaseAt(FILLED_AT)
+    fillKnowledge(db)
+    fillMeeting(db)
+    fillModelsAndAnswers(db)
+    migrateTo(db, SHOWN_AT - 1)
+    const before = everyRowOf(db, tableNames(db))
+
+    expect(deleteUnshownLeftovers(db)).toBe(0)
+
+    expect(before.answer).toHaveLength(1)
+    expect(everyRowOf(db, tableNames(db))).toEqual(before)
+  })
+
+  test("deletes the answers prepared and never shown in a database that has that time, with their citations, and keeps one shown", () => {
+    const db = databaseAt(SHOWN_AT)
+    const asked = { meeting_id: null, asked_at: TIME, trigger: "suggested", question: ASKED.question, state: "cited", reason: null }
+    const ended = { text: "On Monday [1].", prompt_version: null, timings_json: null, lines_json: null, check_version: null }
+    insert(db, "answer", { ...asked, ...ended, id: "answer-hidden", shown_at: null })
+    insert(db, "answer", { ...asked, ...ended, id: "answer-shown", shown_at: TIME })
+    for (const id of ["answer-hidden", "answer-shown"]) {
+      insert(db, "answer_citation", { answer_id: id, n: 1, chunk_id: "chunk-1", source: "slack", object_id: "m1", event_seq: 1 })
+    }
+
+    expect(deleteUnshownLeftovers(db)).toBe(1)
+
+    expect(db.all("SELECT id FROM answer")).toEqual([{ id: "answer-shown" }])
+    expect(db.all("SELECT answer_id FROM answer_citation")).toEqual([{ answer_id: "answer-shown" }])
   })
 })

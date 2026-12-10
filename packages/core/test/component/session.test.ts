@@ -1145,6 +1145,8 @@ describe("a core started on such a folder by a build that brings a migration", (
     said: ["xylophonequartz stays between us", "marmaladewombat too"]
   }
   const KEPT = { id: "meeting-kept", title: "Okapi planning", said: ["the heronledger is due on Friday"] }
+  // An answer prepared in the kept meeting and never shown, whose question holds a word of its own.
+  const UNSHOWN = { id: "answer-unshown", question: "Who signed off the quokkaharbour budget?" }
   // Every schema since the one that brought the meetings, but this build's own: each is one a start can find and has to migrate.
   const OLDER_SCHEMAS = MIGRATIONS.map((migration) => migration.version).filter((version) => version >= 3 && version < MIGRATIONS.length)
 
@@ -1180,6 +1182,17 @@ describe("a core started on such a folder by a build that brings a migration", (
         )
       }
     }
+    // Only a schema that tells an answer shown from one never shown can hold such an answer.
+    if (db.get("SELECT 1 AS found FROM pragma_table_info('answer') WHERE name = 'shown_at'") !== undefined) {
+      db.run(
+        `INSERT INTO answer (id, meeting_id, asked_at, trigger, question, state, shown_at)
+         VALUES (?, ?, ?, 'suggested', ?, 'not_recorded', NULL)`,
+        UNSHOWN.id,
+        KEPT.id,
+        AT_START,
+        UNSHOWN.question
+      )
+    }
     db.close()
     return temp
   }
@@ -1207,7 +1220,9 @@ describe("a core started on such a folder by a build that brings a migration", (
       expect(copy.get("PRAGMA user_version")).toEqual({ user_version: version })
       expect(copy.all("SELECT id, status FROM meeting")).toEqual([{ id: KEPT.id, status: "live" }])
       expect(copy.all("SELECT DISTINCT meeting_id FROM meeting_segment")).toEqual([{ meeting_id: KEPT.id }])
-      for (const words of ["Zebrafinch", "xylophonequartz", "marmaladewombat"]) expect(filesHolding(temp.home, words)).toEqual([])
+      for (const words of ["Zebrafinch", "xylophonequartz", "marmaladewombat", "quokkaharbour"]) {
+        expect(filesHolding(temp.home, words)).toEqual([])
+      }
       expect(filesHolding(temp.home, "heronledger")).toContain(path.join("backups", copies[0] ?? ""))
       // The core that serves has both settled: the one erased, the other left interrupted for a session to carry on in.
       expect((await client.call("meetings.list", {})).meetings).toMatchObject([{ meetingId: KEPT.id, status: "interrupted", lines: 1 }])

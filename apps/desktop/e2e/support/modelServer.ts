@@ -46,6 +46,8 @@ type ServedRequest =
       searched: string | null
       reply: string
     }
+  // A line put to the classifier: the line it heard, without the lines said before it, and the verdict it was told.
+  | { kind: "verdict"; model: string; heard: string; reply: string }
   | { kind: "embeddings"; model: string; dimensions: number; texts: string[] }
 
 export interface ScriptedModelServer {
@@ -57,7 +59,7 @@ export interface ScriptedModelServer {
   refused(): number
   /**
    * Keeps back the reply to every question and every turn of a deeper search from now on, so that an answer stays in the making.
-   * `arrived` resolves once one has come, and `release` sends the replies, the kept ones first. A line check is never kept back.
+   * `arrived` resolves once one has come, and `release` sends the replies, the kept ones first. A line check and a verdict never are.
    */
   holdReplies(): { arrived: Promise<void>; release(): void }
   /**
@@ -80,25 +82,34 @@ const NOT_RECORDED = "NOT_RECORDED"
 /** What it says when the answer takes more than the excerpts it was sent: a deeper search follows. */
 const NEEDS_DEEP = "NEEDS_DEEP"
 /**
- * The questions the provider has a reply for, each one line as the answer engine reads one, citing the first excerpt that holds
- * all of `holds`, what the line takes from a source. A `deep` one's line is written by a deeper search alone.
+ * The questions the provider has a reply for, each with the `kind` the classifier is told it asks for and one line as the engine reads one,
+ * citing the first excerpt that holds all of `holds`, what it takes from a source. A `deep` one's line is written by a deeper search alone.
  */
-const SCRIPTS: ReadonlyArray<{ asks: RegExp; line: string; holds: readonly string[]; deep?: true }> = [
+const SCRIPTS: ReadonlyArray<{ asks: RegExp; kind: string; line: string; holds: readonly string[]; deep?: true }> = [
   {
     asks: /\bwho owns\b.*\bbilling migration\b/i,
+    kind: "owner",
     line: "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor)",
     holds: ["Theo Brandt", "Maya Okafor", "2026-10-10"]
   },
   {
     asks: /\bwho\b.*\bcard form\b/i,
+    kind: "owner",
     line: "Bram Osei has the card form retry (since 2026-10-06; was Ada Lindqvist)",
     holds: ["Retry the card form once", "Bram Osei", "Ada Lindqvist", "2026-10-06"]
   },
   {
     asks: /\bwhy\b.*\bdual-write\b.*\btwo weeks\b/i,
+    kind: "decision",
     line: "Dual-write runs for two weeks before cutover, as one week would not cover a full invoice cycle",
     holds: ["two weeks", "full invoice cycle"],
     deep: true
+  },
+  {
+    asks: /\bwho owns\b.*\bpdf export\b/i,
+    kind: "owner",
+    line: "Sam Whitlock owns the invoice PDF export",
+    holds: ["Sam Whitlock", "PDF export"]
   }
 ]
 // How the answer engine writes its one message: the excerpts inside a wrapper, each under a numbered label line, then the question.
@@ -109,8 +120,12 @@ const QUESTION = "\nQuestion: "
 const SAID_OPENING = "\n<conversation>\n"
 const SAID_CLOSING = "\n</conversation>"
 const LABEL_LINE = /^\[E(\d+)\] (.*)$/
-/** How the core names the reply it asks of a checker: a request for that reply is a line check, and any other is a question. */
+/** How the core names the reply it asks of a checker: a request for that reply is a line check. */
 const CHECK_REPLY = "line_check"
+/** How it names the classifier's, on whether the line heard asks what the records could answer. Any other request is a question. */
+const VERDICT_REPLY = "question_verdict"
+// How the classifier's one message ends: the line it judges, inside a wrapper of its own, after any lines said before it.
+const HEARD_LINE = /<heard>(.*)<\/heard>$/
 // How a line check writes a segment of an excerpt, and its one message: the question, the line, and the excerpts the line cites.
 const SEGMENT_LINE = /^\[(E\d+\.\d+)\] (.*)$/
 const CHECKED = { question: "Question: ", line: "Line: ", cites: "Cites: " }
@@ -202,6 +217,12 @@ function verdictAgainst(cited: readonly SentSegment[]): string {
   return JSON.stringify(cited.length === 0 ? NOT_STATED : { support: [], against: [cited[0].id], verdict: "CONTRADICTED" })
 }
 
+/** The classifier's reply on a line heard: an ask of its kind for a question the provider has a reply for, and no for any other. */
+function judgementOn(heard: string): string {
+  const script = SCRIPTS.find(({ asks }) => asks.test(heard))
+  return JSON.stringify(script === undefined ? { verdict: "no", kind: "other" } : { verdict: "ask", kind: script.kind })
+}
+
 /** A count of tokens as OpenAI gives one: here the words of what was asked are the tokens in, and the pieces said those out. */
 function usageOf(asked: string, pieces: number): Record<string, unknown> {
   const inputTokens = wordsOf(asked).length
@@ -283,14 +304,15 @@ function vectorOf(text: string, dimensions: number): number[] {
   return vector.map((weight) => weight / length)
 }
 
-/** A text request as this provider reads one: its message, what it keeps in the provider's cache, and whether it is a line check. */
+/** A text request as this provider reads one: its message, what it keeps in the provider's cache, and what it asks for. */
 interface TextRequest {
   model: string
   message: string
   cached: string
   /** The text of every input item in the order sent: the instructions, each part of what is cached, and the message. */
   sent: string
-  check: boolean
+  /** What it wants back: an answer to a question, a line's check, or the classifier's verdict on a line heard. */
+  wants: "answer" | "check" | "verdict"
 }
 
 /** What a text request asks for, or undefined for a body that is not one as OpenAI's client sends it for a streamed reply. */
@@ -308,7 +330,8 @@ function textRequest(body: unknown): TextRequest | undefined {
     return typeof item.content === "string" ? [item.content] : Array.isArray(item.content) ? item.content.map(textOf) : []
   })
   const format = isRecord(body.text) && isRecord(body.text.format) ? body.text.format.name : undefined
-  return { model: body.model, message: last.content, cached, sent: sent.join("\n"), check: format === CHECK_REPLY }
+  const wants = format === CHECK_REPLY ? "check" : format === VERDICT_REPLY ? "verdict" : "answer"
+  return { model: body.model, message: last.content, cached, sent: sent.join("\n"), wants }
 }
 
 /** A turn of a deeper search as this provider reads one: the answer engine's one message, and what the turn brings back. */
@@ -402,7 +425,8 @@ export async function scriptedModelServer(key: string): Promise<{ models: Script
     if (isRecord(body) && body.tools !== undefined) return turn(body, response)
     const asked = textRequest(body)
     if (asked === undefined) return refuse(response, 400, "invalid_request", "This is no request for a streamed reply.")
-    if (asked.check) return check(asked, response)
+    if (asked.wants === "check") return check(asked, response)
+    if (asked.wants === "verdict") return verdict(asked, response)
     const { question, excerpts, said } = evidenceOf(asked.message)
     const text = replyTo(question, excerpts)
     served.push({ kind: "text", model: asked.model, question, excerpts, said, reply: text })
@@ -443,6 +467,14 @@ export async function scriptedModelServer(key: string): Promise<{ models: Script
     const cited = segments.filter(({ id }) => cites.some((n) => id.startsWith(`E${n}.`)))
     const text = findsAgainst ? verdictAgainst(cited) : verdictOn(line, cited)
     served.push({ kind: "check", model, message, question, line, cites, segments, sent, reply: text })
+    response.writeHead(200, { "content-type": "text/event-stream" }).end(streamed(model, message, text))
+  }
+
+  /** Answers the classifier at once too, also while a test holds the replies: a core waits 2,500 ms for a verdict and no longer. */
+  function verdict({ model, message }: TextRequest, response: ServerResponse): void {
+    const heard = HEARD_LINE.exec(message)?.[1] ?? ""
+    const text = judgementOn(heard)
+    served.push({ kind: "verdict", model, heard, reply: text })
     response.writeHead(200, { "content-type": "text/event-stream" }).end(streamed(model, message, text))
   }
 

@@ -145,6 +145,14 @@ export function relayCore({ core, meeting, answers, windows, setTimer, logger }:
     return reply
   }
 
+  /** Opens a chip: its answer is then one the app asked for, listed for a window made again, and its sources open. */
+  async function open(params: unknown): Promise<CoreCallReply<"suggestion.open">> {
+    const reply = await forward("suggestion.open", params)
+    const named = METHODS["suggestion.open"].params.safeParse(params)
+    if (reply.ok && named.success) answers.asked(named.data.answerId)
+    return reply
+  }
+
   /**
    * Reads an answer back, for a window or for the shell itself. One the core no longer has went with the meeting it was
    * asked in: the shell lets go of it too, so that it is listed for no window and no source of it is opened.
@@ -204,6 +212,7 @@ export function relayCore({ core, meeting, answers, windows, setTimer, logger }:
     // A method the protocol keeps from windows is refused as one it does not have.
     if (!isWindowMethod(method)) return refuse("method_not_found", isMethodName(method) ? method : undefined)
     if (method === "answer.get") return read(params)
+    if (method === "suggestion.open") return open(params)
     return method === "answer.ask" ? ask(params) : forward(method, params)
   }
 

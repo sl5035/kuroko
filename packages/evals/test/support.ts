@@ -40,6 +40,13 @@ export function only<T>(items: T[]): T {
   return item
 }
 
+/** Where a value holds a list with an item in it that is no object, by its path: the formatter wants such a list on one line. */
+export function plainLists(value: unknown, at: string): string[] {
+  if (typeof value !== "object" || value === null) return []
+  const inside = Object.entries(value).flatMap(([name, member]) => plainLists(member, `${at}.${name}`))
+  return Array.isArray(value) && value.some((item) => typeof item !== "object" || item === null) ? [at, ...inside] : inside
+}
+
 /** The two items of a list, in order; throws when the list holds fewer or more. */
 export function both<T>(items: T[]): [T, T] {
   const [first, second] = items

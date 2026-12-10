@@ -132,6 +132,12 @@ export const TRAIL_STEP_SCHEMA = z.strictObject({
   found: z.int().nonnegative()
 })
 
+/** A chip: a line of the other side, as it was heard, for which an answer is ready and not shown. */
+export const SUGGESTION_SCHEMA = z.strictObject({ answerId: ANSWER_ID_SCHEMA, meetingId: z.string(), heard: z.string().min(1) })
+
+/** Where chips stand: the one that shows, if any, and whether they are paused after three in a row were dismissed or expired. */
+export const SUGGESTION_STATE_SCHEMA = z.strictObject({ chip: SUGGESTION_SCHEMA.nullable(), paused: z.boolean() })
+
 /** How long the stages of an answer took, in milliseconds; null for a stage the answer never reached. */
 export const ANSWER_TIMINGS_SCHEMA = z.strictObject({
   retrievalMs: z.number().nullable(),
