@@ -61,8 +61,8 @@ type Pointed = Segment & Pick<SegmentedExcerpt, "n" | "label">
 
 const REPLY_SCHEMA = z.strictObject({ support: z.array(z.string()), against: z.array(z.string()), verdict: z.enum(CLAIM_VERDICTS) })
 
-/** The request that puts one line to the checker. Its caller asks the `classify` role with it. */
-export function buildClaimRequest({ question, above, line, excerpts }: ClaimInput, signal?: AbortSignal): RoleRequest {
+/** The request that puts one line to the checker. Its caller asks the `classify` role with it, for whoever the answer is for. */
+export function buildClaimRequest({ question, above, line, excerpts }: ClaimInput, signal?: AbortSignal): Omit<RoleRequest, "budget"> {
   // A question can be what the other side said in a meeting: on one line, it opens no line of its own in the message.
   // What cannot be seen goes before the blanks are read: one such mark counts as a blank, and would be sent as one.
   const asked = escapeWrapper(question).replace(/\s+/g, " ").trim()

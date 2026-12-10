@@ -2,6 +2,7 @@ import type { MethodResult, Settings } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
 import type { CoreFailure } from "@shared/ipc"
 import type { CoreAnswer } from "./coreQuery"
+import { counted } from "./diagnostics"
 import { METERED_ROLES } from "./models"
 
 /** What the calls for one role used on one day, as the core counts it. */
@@ -161,4 +162,77 @@ export function usageRead(
         }
       : null
   return { data, error: today.error ?? week.error }
+}
+
+/**
+ * What the section has of its three calls, for the line that says what it lacks: both periods once the cap's call is
+ * answered too, and what went wrong with any of the three.
+ */
+export function usageAndBudgetRead(
+  read: { data: UsagePeriods | null; error: CoreFailure | null },
+  budget: CoreAnswer<"usage.budget">
+): { data: UsagePeriods | null; error: CoreFailure | null } {
+  return { data: budget.data === null ? null : read.data, error: read.error ?? budget.error }
+}
+
+/** What Usage says of the cap, a sentence or two a line. */
+export interface BudgetWords {
+  /** The cap, and what the work it holds cost in the last 24 hours. */
+  cap: string
+  /** What answers, searches and speech-to-text cost beside it in that time, never counted. */
+  beside: string
+  /** How many calls of that work had no known cost; null when none had. */
+  unpriced: string | null
+  /** What is paused and why, or that nothing is. */
+  paused: string
+}
+
+/** The cap in dollars: to the cent, and finer where it was set finer. */
+function capInDollars(capUsd: number): string {
+  return capUsd.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 4 })
+}
+
+function pausedInWords({ capUsd, paused }: MethodResult<"usage.budget">): string {
+  switch (paused) {
+    case null:
+      return t(
+        "Nothing is paused. The cap holds the embedding of new and changed items, which Kuroko does by itself whenever an embedding model is in use."
+      )
+    case "over_cap":
+      // At a cap of 0 no spending that passes out of the 24 hours ends the pause: only a raised cap does.
+      if (capUsd === 0) {
+        return t(
+          "Paused: the cap is {cap}, so Kuroko embeds nothing new or changed by itself until the cap is raised, and search finds new items by their words alone. Answers you ask for and listening are never paused.",
+          { cap: capInDollars(capUsd) }
+        )
+      }
+      return t(
+        "Paused: what Kuroko did by itself in the last 24 hours reached the cap, so it is not embedding new or changed items, and search finds them by their words alone. Embedding goes on by itself as that spending passes out of the last 24 hours. Answers you ask for and listening are never paused."
+      )
+    case "unpriced_model":
+      return t(
+        "Paused: Kuroko has no price for the embedding model in use, so the cap could not count what embedding costs, and Kuroko is not embedding new or changed items: search finds them by their words alone. Under Models, choose Default for Embedding, or a model Kuroko has a price for. Answers you ask for and listening are never paused."
+      )
+  }
+}
+
+/** The lines Usage shows of the cap, from what the core answers. */
+export function budgetWords(budget: MethodResult<"usage.budget">): BudgetWords {
+  return {
+    cap: t("Kuroko may spend {cap} in any 24 hours on work it does by itself. In the last 24 hours that work cost {spent}.", {
+      cap: capInDollars(budget.capUsd),
+      spent: costInWords(budget.unpromptedUsd)
+    }),
+    beside: t("Not counted toward that: answers and searches you asked for cost {asked}, and speech-to-text {speech}.", {
+      asked: costInWords(budget.askedUsd),
+      speech: costInWords(budget.speechUsd)
+    }),
+    unpriced:
+      budget.unpricedCalls === 0
+        ? null
+        : t("Calls of that work whose cost Kuroko could not tell, and so could not count: {count}.", {
+            count: counted(budget.unpricedCalls)
+          }),
+    paused: pausedInWords(budget)
+  }
 }

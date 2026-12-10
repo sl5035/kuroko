@@ -8,6 +8,7 @@ import { foldName } from "../store/aliases"
 import { recordReads, type TrailStep } from "../store/answers"
 import { readChunk, unitWindow, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
+import type { BudgetClass } from "../store/modelCalls"
 import type { BringUpToDate } from "./entityRoute"
 import { wrapExcerpts, type Excerpt } from "./evidence"
 import { changedDuring, linesDuring, RECORD_FIELDS } from "./factLine"
@@ -50,6 +51,8 @@ export interface ToolContext {
   answerId: string
   /** The meeting the question was asked in: no tool shows a line of it. */
   meetingId: string | undefined
+  /** Who the calls are for: the embedding of a round's queries is metered as this. */
+  budget: BudgetClass
   /** The vector made for a query in the round's one request to the embedding model. */
   vectorOf(query: string): QueryVector
   /** The excerpts issued before the round began, the only ones the model has seen: a read of a later number is not run. */
@@ -188,7 +191,7 @@ export async function runRound(
   context: Omit<ToolContext, "vectorOf" | "shownBefore"> & { embedQueries: EmbedQueries; onStep(step: TrailStep): void }
 ): Promise<RoundOutcome> {
   const { embedQueries, onStep, ...shared } = context
-  const { clock, registry, answerId, signal } = shared
+  const { clock, registry, answerId, budget, signal } = shared
   // The model has read the excerpts issued before its turn and no other: a number this round issues is one it has not seen.
   const shownBefore = registry.size()
   // A call this round is to run counts as tried for the calls after it: a turn that asks for one twice runs it once.
@@ -200,7 +203,7 @@ export async function runRound(
   })
   const toRun = taken.flatMap(({ ready }) => (typeof ready === "string" ? [] : [ready]))
   const queries = [...new Set(toRun.flatMap(({ query }) => (query === undefined ? [] : [query])))]
-  const vectors = queries.length === 0 ? [] : await embedQueries(queries, { signal, purposeRef: answerId })
+  const vectors = queries.length === 0 ? [] : await embedQueries(queries, { budget, signal, purposeRef: answerId })
   const tools: ToolContext = { ...shared, shownBefore, vectorOf: (query) => vectors[queries.indexOf(query)] ?? "off" }
   const results: LlmToolResult[] = []
   let stepsMade = 0
@@ -248,7 +251,7 @@ function prepareCall(call: LlmToolCall, place: number, tried: ReadonlySet<string
 
 /** Searches the store for a call's words in its sources and days, and shows what it finds. */
 async function search(context: ToolContext, { query, sources, since, until }: SearchInput): Promise<ToolRun> {
-  const { db, clock, retrieve, meetingId, signal } = context
+  const { db, clock, retrieve, meetingId, budget, signal } = context
   const zone = clock.timeZone()
   const filters: RetrievalFilters = {
     ...(sources === null ? {} : { sources }),
@@ -257,7 +260,7 @@ async function search(context: ToolContext, { query, sources, since, until }: Se
     ...(until === null ? {} : { until: new Date(dayBounds(until, zone).to - 1).toISOString() }),
     ...(meetingId === undefined ? {} : { exceptMeeting: meetingId })
   }
-  const { hits, legs } = await retrieve({ query, limit: SEARCH_LIMIT, filters, vector: context.vectorOf(query), signal })
+  const { hits, legs } = await retrieve({ query, limit: SEARCH_LIMIT, filters, vector: context.vectorOf(query), budget, signal })
   signal.throwIfAborted()
   if (hits.length === 0 && !looked(legs)) return { text: SEARCH_FAILED, step: { tool: "search", say: query, found: 0 }, failed: true }
   const found = hits.map((hit): Found => ({ chunk: readChunk(db, hit.chunkId), foundBy: hit.legs }))

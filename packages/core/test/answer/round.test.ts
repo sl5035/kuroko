@@ -90,6 +90,7 @@ function contextOf(bench: Bench, registry: ExcerptRegistry, change: Partial<Roun
     registry,
     answerId: ANSWER_ID,
     meetingId: undefined,
+    budget: "unprompted",
     signal: NEVER,
     embedQueries: embedderOf().embedQueries,
     onStep: () => {},
@@ -271,7 +272,7 @@ describe("the words of a round's searches", () => {
       contextOf(bench, registryOf([]), { retrieve, embedQueries, signal, onStep: (step) => void steps.push(step) })
     )
 
-    expect(requests).toStrictEqual([[["billing", "cutover"], { signal, purposeRef: ANSWER_ID }]])
+    expect(requests).toStrictEqual([[["billing", "cutover"], { budget: "unprompted", signal, purposeRef: ANSWER_ID }]])
     expect(asked.map(({ query, vector }) => [query, vector])).toEqual([
       ["billing", billing],
       ["billing", billing],

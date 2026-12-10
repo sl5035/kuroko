@@ -2,7 +2,7 @@ import type { Clock } from "../platform/clock"
 import { errorFields, type Logger } from "../platform/logger"
 import { newId, type Random } from "../platform/random"
 import type { Db } from "../store/database"
-import { insertModelCall, type ModelCallOutcome } from "../store/modelCalls"
+import { insertModelCall, type BudgetClass, type ModelCallOutcome } from "../store/modelCalls"
 import type { CostOf } from "./config"
 import type { LlmUsage, ModelRole, ProviderName } from "./types"
 
@@ -28,6 +28,8 @@ export interface MeteredCall {
   errorCode: string | null
   /** What the call was made for, as its caller names it. */
   purposeRef?: string
+  /** Who the call was for. */
+  budget: BudgetClass
 }
 
 export interface Meter {
@@ -56,7 +58,8 @@ export function createMeter(deps: { db: Db; clock: Clock; random: Random; logger
           outcome: call.outcome,
           errorCode: call.errorCode,
           at: new Date(call.startedAt).toISOString(),
-          purposeRef: call.purposeRef ?? null
+          purposeRef: call.purposeRef ?? null,
+          budget: call.budget
         })
       } catch (err) {
         // The isolation boundary: a call ends as it ended, whether or not the row that says so could be written.

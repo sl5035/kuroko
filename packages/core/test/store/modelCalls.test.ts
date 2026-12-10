@@ -3,9 +3,17 @@ import { describe, expect, test } from "vitest"
 import { openDatabase, type Db } from "../../src/store/database"
 import { migrate } from "../../src/store/migrate"
 import { MIGRATIONS } from "../../src/store/migrations"
-import { callTimes, insertModelCall, usageSummary, type ModelCall } from "../../src/store/modelCalls"
+import {
+  BUDGET_CLASSES,
+  callTimes,
+  insertModelCall,
+  spendSince,
+  usageSummary,
+  type BudgetClass,
+  type ModelCall
+} from "../../src/store/modelCalls"
 import { MemoryLogger } from "../../src/testing/index"
-import { closing, tempDir } from "./support"
+import { closing, planOf, tempDir } from "./support"
 
 function openMigrated(): Db {
   const db = closing(openDatabase({ file: path.join(tempDir(), "kuroko.db"), vecExtensionPath: null, logger: new MemoryLogger() }))
@@ -30,6 +38,7 @@ function call(fields: Partial<ModelCall> = {}): ModelCall {
     errorCode: null,
     at: "2026-12-04T09:00:00.000Z",
     purposeRef: "answer-1",
+    budget: "asked",
     ...fields
   }
 }
@@ -40,10 +49,10 @@ function keep(db: Db, ...calls: Partial<ModelCall>[]): void {
 }
 
 describe("insertModelCall", () => {
-  test("keeps a call as one row, each member in its own column", () => {
+  test.each(BUDGET_CLASSES)("keeps a call as one row, each member in its own column, who it was for among them: %s", (budget) => {
     const db = openMigrated()
 
-    insertModelCall(db, call())
+    insertModelCall(db, call({ budget }))
 
     expect(db.all("SELECT * FROM model_call")).toEqual([
       {
@@ -60,9 +69,19 @@ describe("insertModelCall", () => {
         outcome: "ok",
         error_code: null,
         at: "2026-12-04T09:00:00.000Z",
-        purpose_ref: "answer-1"
+        purpose_ref: "answer-1",
+        budget
       }
     ])
+  })
+
+  test("refuses a call made for neither the user nor Kuroko by itself, and keeps nothing of it", () => {
+    const db = openMigrated()
+    const neither = "background" as unknown as BudgetClass
+
+    expect(() => insertModelCall(db, call({ budget: neither }))).toThrow(/CHECK constraint failed/)
+
+    expect(db.all("SELECT id FROM model_call")).toEqual([])
   })
 
   test("keeps a call that brought no text, has no known price and was made for nothing that has a name", () => {
@@ -236,5 +255,83 @@ describe("usageSummary", () => {
     const plan = db.all<{ detail: string }>("EXPLAIN QUERY PLAN SELECT role FROM model_call WHERE at >= ?", SINCE)
 
     expect(plan.map((step) => step.detail)).toEqual([expect.stringMatching(/^SEARCH model_call USING INDEX model_call_at /)])
+  })
+})
+
+describe("spendSince", () => {
+  const SINCE = "2026-12-04T08:00:00.000Z"
+
+  test("is nothing while no call has been kept", () => {
+    expect(spendSince(openMigrated(), "unprompted", SINCE)).toEqual({ costUsd: 0, unpriced: 0, firstAt: null })
+  })
+
+  test("sums the known costs of the calls that began after `since`, and leaves out the one that began at that very moment", () => {
+    const db = openMigrated()
+    keep(
+      db,
+      { budget: "unprompted", at: "2026-12-04T07:59:59.999Z", costUsd: 4 },
+      { budget: "unprompted", at: SINCE, costUsd: 2 },
+      { budget: "unprompted", at: "2026-12-04T08:00:00.001Z", costUsd: 1 },
+      { budget: "unprompted", at: "2026-12-04T09:30:00.000Z", costUsd: 0.25 }
+    )
+
+    expect(spendSince(db, "unprompted", SINCE)).toEqual({ costUsd: 1.25, unpriced: 0, firstAt: "2026-12-04T08:00:00.001Z" })
+  })
+
+  test.each([
+    ["asked", "unprompted"],
+    ["unprompted", "asked"]
+  ] as const)("sums the calls of the class %s alone, never one of the class %s", (budget, other) => {
+    const db = openMigrated()
+    keep(db, { budget: other, at: "2026-12-04T08:30:00.000Z", costUsd: 2 }, { budget, costUsd: 0.5 }, { budget, costUsd: 0.25 })
+
+    expect(spendSince(db, budget, SINCE)).toEqual({ costUsd: 0.75, unpriced: 0, firstAt: "2026-12-04T09:00:00.000Z" })
+  })
+
+  test("counts the calls whose cost is not known apart, and never in the sum", () => {
+    const db = openMigrated()
+    const unknown = { budget: "unprompted", costUsd: null } as const
+    keep(db, { ...unknown, outcome: "timeout", errorCode: "overall" }, { ...unknown, model: "made-up-unlisted-embedding" })
+    const unpricedAlone = spendSince(db, "unprompted", SINCE)
+
+    keep(db, { id: "call-priced", budget: "unprompted", costUsd: 0.5 })
+
+    expect(unpricedAlone).toEqual({ costUsd: 0, unpriced: 2, firstAt: null })
+    expect(spendSince(db, "unprompted", SINCE)).toEqual({ costUsd: 0.5, unpriced: 2, firstAt: "2026-12-04T09:00:00.000Z" })
+  })
+
+  test("leaves out a call an open breaker turned away, which reached no provider, and counts one that failed there", () => {
+    const db = openMigrated()
+    const nothingKnown = { budget: "unprompted", inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: null } as const
+    keep(
+      db,
+      { ...nothingKnown, outcome: "error", errorCode: "breaker_open" },
+      { ...nothingKnown, outcome: "error", errorCode: "breaker_open", at: "2026-12-04T08:30:00.000Z" },
+      { ...nothingKnown, outcome: "error", errorCode: "unavailable" }
+    )
+
+    expect(spendSince(db, "unprompted", SINCE)).toEqual({ costUsd: 0, unpriced: 1, firstAt: null })
+  })
+
+  // Only a call that cost something lowers the sum as it leaves the window, so the earlier ones say nothing of when it falls.
+  test("takes the earliest start of a call that cost more than nothing, passing over earlier calls of no cost and of none known", () => {
+    const db = openMigrated()
+    keep(
+      db,
+      { budget: "unprompted", at: "2026-12-04T08:00:00.001Z", costUsd: 0 },
+      { budget: "unprompted", at: "2026-12-04T08:00:00.002Z", costUsd: null },
+      { budget: "unprompted", at: "2026-12-04T08:00:00.004Z", costUsd: 0.25 },
+      { budget: "unprompted", at: "2026-12-04T08:00:00.003Z", costUsd: 0.5 }
+    )
+
+    expect(spendSince(db, "unprompted", SINCE)).toEqual({ costUsd: 0.75, unpriced: 1, firstAt: "2026-12-04T08:00:00.003Z" })
+  })
+
+  test("reads the index of who each call was for alone, and no row of the table", () => {
+    const db = openMigrated()
+
+    const plan = planOf(db, (noting) => spendSince(noting, "unprompted", SINCE))
+
+    expect(plan).toBe("SEARCH model_call USING COVERING INDEX model_call_budget (budget=? AND at>?)")
   })
 })

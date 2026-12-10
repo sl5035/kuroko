@@ -1,3 +1,4 @@
+import { KurokoError } from "../platform/errors"
 import type { Db } from "./database"
 import type { MeetingChannel } from "./meetings"
 
@@ -85,4 +86,11 @@ export function sttUsageSummary(db: Db, { since }: { since: string }): SttUsageR
      FROM stt_usage WHERE opened_at >= ? GROUP BY day, provider ORDER BY day, provider`,
     since
   )
+}
+
+/** What the streams opened after `since`, and not at it, came to in US dollars, of those whose cost is known; 0 when none. */
+export function sttSpendSince(db: Db, since: string): number {
+  const spend = db.get<{ costUsd: number }>("SELECT coalesce(sum(cost_usd), 0) AS costUsd FROM stt_usage WHERE opened_at > ?", since)
+  if (spend === undefined) throw new KurokoError("totalling the cost of the streams returned no row")
+  return spend.costUsd
 }

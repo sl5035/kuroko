@@ -211,7 +211,13 @@ function followUpOver(bench: Bench, options: FollowUpOptions = {}) {
     }
   }
   const start = (request: Partial<FastPathRequest> = {}) =>
-    runSlowPath(seams, { answerId: ANSWER_ID, question: QUESTION, signal: controller.signal, ...request }, progress, slow, hooks)
+    runSlowPath(
+      seams,
+      { answerId: ANSWER_ID, question: QUESTION, budget: "asked", signal: controller.signal, ...request },
+      progress,
+      slow,
+      hooks
+    )
   /** The requests of the deeper search's turns, in order. */
   const turns = () => runner.callsTo("answer.deep").map(({ request }) => request)
   return { runner, logger, asked, requests, told, handed, steps, first, progress, slow, controller, start, turns }
@@ -253,6 +259,7 @@ describe("the turns of a deeper search", () => {
       maxOutputTokens: 4_096,
       tools: [SEARCH_TOOL, READ_TOOL, TIMELINE_TOOL],
       once: true,
+      budget: "unprompted",
       signal: expect.any(AbortSignal),
       cacheTurns: true
     })

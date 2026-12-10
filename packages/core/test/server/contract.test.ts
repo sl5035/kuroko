@@ -70,6 +70,7 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   "answer.feedback": ({ answerId }) => ({ answerId, verdict: "right" }),
   "answer.get": ({ answerId }) => ({ answerId }),
   "usage.summary": () => ({ since: "2026-10-01T00:00:00.000Z" }),
+  "usage.budget": () => ({}),
   "index.rebuild": () => ({}),
   "session.start": () => ({ title: "The okapi-word review", keep: false, source: "transcript" }),
   "session.pause": () => ({}),

@@ -9,6 +9,7 @@ import { ownUnitChunks, readChunk, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
 import { eventTimes, readHead, type ObjectRef } from "../store/events"
 import type { DatedFact } from "../store/facts"
+import type { BudgetClass } from "../store/modelCalls"
 import { readSettings } from "../store/settings"
 import { checkLine } from "./checkLine"
 import { failedCheck, valuesAppear, type CheckName } from "./checks"
@@ -52,6 +53,8 @@ export interface FastPathRequest {
   meetingId?: string
   /** The user's screen, when the question is about it. */
   image?: LlmImage
+  /** Who the answer is for: its search, its call and each line's check are metered as this. */
+  budget: BudgetClass
   /**
    * Aborts as the answer ends, cancelled or not: the run then starts no check, and hands on or tells nothing that the model or a check
    * sends back after that. It can still be telling what came back before: whoever is told has to ignore what follows an answer's end.
@@ -170,9 +173,9 @@ export async function runFastPath(
   const recorded = answerFromRecord(seams, request, progress, hooks)
   if (recorded !== undefined) return recorded
   const searchedAt = clock.monotonic()
-  const { meetingId, signal } = request
+  const { meetingId, budget, signal } = request
   const filters = meetingId === undefined ? {} : { filters: { exceptMeeting: meetingId } }
-  const retrieval = await retrieve({ query: request.query ?? request.question, limit: RETRIEVAL_LIMIT, ...filters, signal })
+  const retrieval = await retrieve({ query: request.query ?? request.question, limit: RETRIEVAL_LIMIT, ...filters, budget, signal })
   request.signal.throwIfAborted()
   progress.retrievalMs = Math.round(clock.monotonic() - searchedAt)
   progress.legs = retrieval.legs
@@ -359,7 +362,7 @@ async function generate(
   hooks: FastPathHooks
 ): Promise<FastPathEnding> {
   const { db, clock, logger, runner } = seams
-  const { answerId, question, conversation, image, signal } = asked
+  const { answerId, question, conversation, image, budget, signal } = asked
   const screen = image !== undefined
   const notes = readSettings(db, logger)["answer.notes"].trim()
   const today = new Date(clock.now()).toISOString().slice(0, 10)
@@ -369,6 +372,7 @@ async function generate(
     ...(notes === "" ? {} : { cachedContext: fastNotes(notes) }),
     messages: [{ role: "user", text, ...(image === undefined ? {} : { images: [image] }) }],
     maxOutputTokens: MAX_OUTPUT_TOKENS,
+    budget,
     signal
   }
   const reader = createReplyReader()
@@ -436,7 +440,7 @@ interface Waiting {
  */
 export function checkedReply(
   { db, logger, runner }: FastPathSeams,
-  { answerId, question, image, signal }: FastPathRequest,
+  { answerId, question, image, budget, signal }: FastPathRequest,
   pack: EvidencePack,
   { withdraw, byMeaning }: Checking,
   progress: FastPathProgress,
@@ -468,7 +472,7 @@ export function checkedReply(
   async function verdictOn(line: ReplyLine): Promise<SettledClaim> {
     try {
       const input = { question, above: [], line, excerpts: checkerExcerpts() }
-      return await checkLine(runner, input, { withdraw, signal, purposeRef: answerId })
+      return await checkLine(runner, input, { withdraw, signal, purposeRef: answerId, budget })
     } catch (err) {
       // With no key for the role the check was never sent. That is how the role is set up, and no fault to log for every line.
       if (err instanceof RpcError && err.code === "not_configured") return CLAIM_UNAVAILABLE

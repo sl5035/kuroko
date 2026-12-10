@@ -301,7 +301,8 @@ describe("embedBatch", () => {
       {
         texts: ["Launch plan\nWe launch in two steps.", "Signing keys\nThe keys are rotated every quarter."],
         purpose: "document",
-        signal: undefined
+        signal: undefined,
+        budget: "unprompted"
       }
     ])
     expect(queued(bench.db)).toEqual([])
@@ -343,6 +344,21 @@ describe("embedBatch", () => {
     expect(models.calls.map((call) => call.texts.length)).toEqual([64, 6])
     expect(models.calls[0]?.texts[0]).toBe("note-0\nnote-0 is one of many")
     expect(countVectors(bench.db, index)).toEqual({ embedded: 70, waiting: 0 })
+  })
+
+  test("embeds every batch as work Kuroko does by itself, which nobody asked for", async () => {
+    const bench = openVectorBench()
+    const models = new WordModels()
+    wordIndex(bench.db)
+    for (let n = 0; n < EMBED_BATCH_SIZE + 6; n++) writeChunk(bench.db, chunkOf(`note-${n} is one of many`))
+    await queueAllUnembedded({ ...bench, models })
+
+    while ((await embedBatch({ ...bench, models })).more);
+
+    expect(models.calls.map((call) => [call.texts.length, call.budget])).toEqual([
+      [64, "unprompted"],
+      [6, "unprompted"]
+    ])
   })
 
   // The item's chunk went as its removal was stored, and its place in the queue with it: its unit is cut again in a job of its own.

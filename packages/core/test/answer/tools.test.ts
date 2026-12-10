@@ -162,6 +162,7 @@ function contextOf(bench: Bench, registry: ExcerptRegistry, change: Partial<Tool
     registry,
     answerId: ANSWER_ID,
     meetingId: undefined,
+    budget: "unprompted",
     vectorOf: () => "off",
     shownBefore: registry.size(),
     signal: NEVER,
@@ -408,6 +409,7 @@ describe("a search", () => {
         limit: 5,
         filters: { sources: ["slack", "gdrive"], since: "2026-10-01T00:00:00.000Z", until: "2026-10-31T23:59:59.999Z" },
         vector,
+        budget: "unprompted",
         signal
       }
     ])

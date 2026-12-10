@@ -4,7 +4,8 @@ import { createAnswerEngine } from "../../src/answer/engine"
 import { CONNECTORS } from "../../src/connectors/registry"
 import { createRetriever } from "../../src/index/retrieval"
 import { enqueue } from "../../src/ingest/jobs"
-import { CATALOG } from "../../src/models/catalog"
+import { createBudget } from "../../src/models/budget"
+import { CATALOG, costOf } from "../../src/models/catalog"
 import { createHandlers, type HandlerDependencies } from "../../src/server/handlers"
 import { createCoreSuggestions } from "../../src/server/suggestions"
 import { leaseJob, openJob, queueUnit, recordJobFailure, writeChunk, writeSettings } from "../../src/store/index"
@@ -51,6 +52,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     meetingLog,
     catalog: CATALOG,
     models,
+    budget: createBudget({ ...bench, secrets, catalog: CATALOG, costOf }),
     retrieve,
     answers: createAnswerEngine({
       ...bench,

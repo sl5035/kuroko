@@ -194,6 +194,17 @@ describe("search.query", () => {
     expect((await found(["exact", "keyword", "vector"])).legs).toEqual(ALL_LEGS_OK)
   })
 
+  test("has the embedding of its query metered as asked for, beside the chunks' own, which nobody asked for", async () => {
+    const { bench, peer } = await searchingByMeaning([ROLLOUT_NOTE, LUNCH_NOTE])
+
+    await query(peer, { query: "rollout on Monday" })
+
+    expect(bench.db.all("SELECT role, budget FROM model_call ORDER BY rowid")).toEqual([
+      { role: "embed", budget: "unprompted" },
+      { role: "embed", budget: "asked" }
+    ])
+  })
+
   test("still answers by key and by word when the embedding model's provider fails, and says that search by meaning failed", async () => {
     const { peer, embedder, logs } = await searchingByMeaning([ROLLOUT_NOTE, LUNCH_NOTE])
     embedder.embedReply([{ fail: new ProviderError("openai", "bad_request", 400) }])

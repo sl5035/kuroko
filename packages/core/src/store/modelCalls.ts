@@ -1,6 +1,11 @@
+import { KurokoError } from "../platform/errors"
 import type { Db } from "./database"
 
 export type ModelCallOutcome = "ok" | "error" | "cancelled" | "timeout" | "stalled"
+
+/** Who a model call is for: the user, who asked for it, or Kuroko, which started it unasked. Only the second counts toward the cap. */
+export const BUDGET_CLASSES = ["asked", "unprompted"] as const
+export type BudgetClass = (typeof BUDGET_CLASSES)[number]
 
 /** The error code of a call an open breaker turned away. It is kept as a row, and was sent to no provider. */
 export const TURNED_AWAY = "breaker_open"
@@ -26,6 +31,8 @@ export interface ModelCall {
   at: string
   /** What the call was made for, as its caller names it: an answer's id, a batch's. */
   purposeRef: string | null
+  /** Who the call was for. */
+  budget: BudgetClass
 }
 
 /** What the calls for one role used on one day. */
@@ -44,11 +51,21 @@ export interface UsageRow {
 /** How long a call took and how it ended, as the meter kept it. */
 export type CallTime = Pick<ModelCall, "totalMs" | "outcome">
 
+/** What the calls of one class that began after a moment came to; a call an open breaker turned away is left out. */
+export interface ClassSpend {
+  /** In US dollars, of the calls whose cost is known; 0 when there are none. */
+  costUsd: number
+  /** The calls whose cost is not known: a model with no price, or a call cut off before its provider said what it used. */
+  unpriced: number
+  /** When the earliest of them that cost more than nothing began: the first whose leaving lowers the sum. Null when none did. */
+  firstAt: string | null
+}
+
 export function insertModelCall(db: Db, call: ModelCall): void {
   db.run(
     `INSERT INTO model_call (id, role, provider, model, input_tokens, cached_tokens, output_tokens, cost_usd, first_token_ms,
-       total_ms, outcome, error_code, at, purpose_ref)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       total_ms, outcome, error_code, at, purpose_ref, budget)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     call.id,
     call.role,
     call.provider,
@@ -62,7 +79,8 @@ export function insertModelCall(db: Db, call: ModelCall): void {
     call.outcome,
     call.errorCode,
     call.at,
-    call.purposeRef
+    call.purposeRef,
+    call.budget
   )
 }
 
@@ -87,4 +105,18 @@ export function callTimes(db: Db, { role }: { role: string }): CallTime[] {
     role,
     TURNED_AWAY
   )
+}
+
+/** What the calls of the class that began after `since`, and not at it, came to; a call counts from its start, however it ended. */
+export function spendSince(db: Db, budget: BudgetClass, since: string): ClassSpend {
+  const spend = db.get<ClassSpend>(
+    `SELECT coalesce(sum(cost_usd), 0) AS costUsd, count(*) - count(cost_usd) AS unpriced,
+       min(CASE WHEN cost_usd > 0 THEN at END) AS firstAt
+     FROM model_call WHERE budget = ? AND at > ? AND error_code IS NOT ?`,
+    budget,
+    since,
+    TURNED_AWAY
+  )
+  if (spend === undefined) throw new KurokoError("totalling the calls of a class returned no row")
+  return spend
 }

@@ -87,7 +87,7 @@ Retrieval runs three legs and fuses them by rank.
 
 - **Code asks for a role, never a model name:** `answer.fast`, `answer.deep`, `classify`, `extract` or `embed`. `extract` is not asked for yet: `answer.deep` serves the deeper search, and `classify` the check of each line a model wrote that cites an excerpt and, with `meeting.suggestions` at `chips`, to judge whether a line of the other side asks for something the records could answer.
 - **One adapter per provider** (OpenAI and Anthropic) uses the provider's own SDK with the core's `fetch` injected, so requests pass the allow-list.
-- **Every call that asks for text** has a first-token deadline, an overall limit and a breaker for its role. A meter records tokens, cost and timings for every call, with no content.
+- **Every call that asks for text** has a first-token deadline, an overall limit and a breaker for its role. A meter records, for every call, its tokens, cost and timings and whether the user asked for it, with no content. What Kuroko starts by itself is held to a cap: $5 in any 24 hours.
 
 ### Answers
 
@@ -185,7 +185,7 @@ The test doubles come from `@kuroko/core/testing`: `createTestPlatform()` builds
 | **The meeting loop** | An answer that opens by itself, an answer prepared beside the classifier, a brief and key terms from the calendar | Noticing a question, answers prepared ahead and suggestions are built, off until the user turns them on in Settings, Meetings: a suggestion opens on a click alone, and otherwise the user asks |
 | **Answer evaluation** | Scorers that hold an answer to its gold answer; a larger simulated team | The evaluation covers retrieval and search speed, scores the model that checks a line on labelled lines, and scores which turns of the labelled meeting got a suggestion: the last two take a key, and no score is kept yet |
 | **MCP** | Kuroko's memory for other agents | The command line |
-| **Operating comfort** | A diagnostics export, a daily cost cap, a view of the read record | Two rotated logs; the Usage and Sources sections of Settings |
+| **Operating comfort** | A diagnostics export, a view of the read record | Two rotated logs; the Usage and Sources sections of Settings; a cap on what Kuroko spends by itself |
 | **Distribution** | Developer ID signing, notarization, a setup wizard, updates | The app is built and signed on the Mac that runs it |
 
 ## Known limits

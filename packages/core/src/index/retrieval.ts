@@ -2,6 +2,7 @@ import type { ModelRunner } from "../models/types"
 import type { Clock } from "../platform/clock"
 import { errorFields, type Logger } from "../platform/logger"
 import type { Db } from "../store/database"
+import type { BudgetClass } from "../store/modelCalls"
 import { findVectorIndex, hasVectors, nextEmbeddingAt, type VectorIndex } from "../store/vectors"
 import { fuseByRank, type RankedHit } from "./fusion"
 import { searchKeys, searchKeyword } from "./keyword"
@@ -73,9 +74,9 @@ export function createRetriever({ db, clock, logger, models, backlogPending }: R
   }
 
   /** Asks for the question's vector; resolves to it, or to "failed" when the provider does not give one. It never rejects. */
-  async function embedQuestion(question: string, signal: AbortSignal): Promise<Float32Array | typeof FAILED> {
+  async function embedQuestion(question: string, budget: BudgetClass, signal: AbortSignal): Promise<Float32Array | typeof FAILED> {
     try {
-      const [vector] = await models.embed([question], "query", { signal })
+      const [vector] = await models.embed([question], "query", { signal, budget })
       return vector ?? FAILED
     } catch (err) {
       // The isolation boundary: the search goes on by keyword. An asking called off here is no failure of the provider's.
@@ -120,7 +121,7 @@ export function createRetriever({ db, clock, logger, models, backlogPending }: R
     }
   }
 
-  return async ({ query, limit, filters = {}, legs, vector: made, signal }) => {
+  return async ({ query, limit, filters = {}, legs, vector: made, budget, signal }) => {
     signal?.throwIfAborted()
     const startedAt = clock.monotonic()
     const depth = searchDepths(limit).perLeg
@@ -130,7 +131,9 @@ export function createRetriever({ db, clock, logger, models, backlogPending }: R
     // Asked first, so that the provider works on the question while the legs that need no provider run. A search handed its
     // vector, or why it has none, asks for nothing.
     const asked =
-      index === undefined || made !== undefined ? undefined : { index, embedding: embedQuestion(query, asking.signal), startedAt, signal }
+      index === undefined || made !== undefined
+        ? undefined
+        : { index, embedding: embedQuestion(query, budget, asking.signal), startedAt, signal }
     try {
       // Those legs hold the event loop until they are done: a request that had not left by then would wait for them.
       const sentAt = asked === undefined ? startedAt : await requestSent(clock, signal)
@@ -165,11 +168,12 @@ export function createQueryEmbedder({ db, clock, logger, models }: RetrieverDepe
   /** Asks for each query's vector in one request; resolves to them, or to "failed" unless the provider gives one each. It never rejects. */
   async function embedAll(
     queries: readonly string[],
+    budget: BudgetClass,
     signal: AbortSignal,
     purposeRef: string | undefined
   ): Promise<Float32Array[] | typeof FAILED> {
     try {
-      const vectors = await models.embed([...queries], "query", { signal, purposeRef })
+      const vectors = await models.embed([...queries], "query", { budget, signal, purposeRef })
       return vectors.length === queries.length ? vectors : FAILED
     } catch (err) {
       // The isolation boundary: each search goes on by keyword. An asking called off here is no failure of the provider's.
@@ -178,12 +182,12 @@ export function createQueryEmbedder({ db, clock, logger, models }: RetrieverDepe
     }
   }
 
-  return async (queries, { signal, purposeRef }) => {
+  return async (queries, { budget, signal, purposeRef }) => {
     signal?.throwIfAborted()
     const each = (vector: QueryVector): QueryVector[] => queries.map(() => vector)
     if (queries.length === 0 || searchableIndex(db, models) === undefined) return each("off")
     const asking = new AbortController()
-    const embedding = embedAll(queries, asking.signal, purposeRef)
+    const embedding = embedAll(queries, budget, asking.signal, purposeRef)
     try {
       await requestSent(clock, signal)
       const vectors = await within(clock, embedding, EMBEDDING_CAP_MS, signal)

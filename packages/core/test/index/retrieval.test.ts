@@ -4,9 +4,10 @@ import type { QueryVector, Retrieval, RetrievalFilters, RetrievalLeg, RetrievedC
 import { derivationHandlers, deriveUnit } from "../../src/ingest/derive"
 import { embedBatch } from "../../src/ingest/embed"
 import { drain } from "../../src/ingest/jobs"
-import { ProviderError } from "../../src/models/types"
+import { ProviderError, type EmbedOptions } from "../../src/models/types"
 import { eventLoopTurn as turnOfTheClock } from "../../src/platform/clock"
 import { readChunk } from "../../src/store/chunks"
+import { BUDGET_CLASSES } from "../../src/store/modelCalls"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 import { ACCOUNT, append, at, document, issue, message, removal, START, TurnCountingClock, type Bench } from "../ingest/support"
 import { eventLoopTurn } from "../server/support"
@@ -118,7 +119,7 @@ describe("a search", () => {
   test("fuses what keyword search and search by meaning find, best first, and names the legs that found each hit", async () => {
     const { bench, models, retrieve } = await searching([KEYS, ROLLOUT, LUNCH])
 
-    const result = await retrieve({ query: "when does the rollout start on monday", limit: 10 })
+    const result = await retrieve({ query: "when does the rollout start on monday", limit: 10, budget: "asked" })
 
     expect(result.legs).toEqual({ exact: "ok", keyword: "ok", vector: "ok" })
     // Keyword search leaves out the words a question is built with; search by meaning takes every word, and "on" is in two notes.
@@ -134,14 +135,24 @@ describe("a search", () => {
       legs: ["keyword", "vector"]
     })
     expect(result.hits.map((hit) => hit.score)).toEqual([2 / 61, 1 / 62, 1 / 63])
-    expect(models.calls).toEqual([{ texts: ["when does the rollout start on monday"], purpose: "query", signal: expect.any(AbortSignal) }])
+    expect(models.calls).toEqual([
+      { texts: ["when does the rollout start on monday"], purpose: "query", signal: expect.any(AbortSignal), budget: "asked" }
+    ])
+  })
+
+  test.each(BUDGET_CLASSES)("asks for its question's vector as made for whoever the search is for: %s", async (budget) => {
+    const { models, retrieve } = await searching([KEYS, ROLLOUT, LUNCH])
+
+    await retrieve({ query: "rollout on monday", limit: 10, budget })
+
+    expect(models.calls.map((call) => [call.purpose, call.budget])).toEqual([["query", budget]])
   })
 
   test("finds by its vector what keyword search has no word to look for", async () => {
     const { bench, retrieve } = await searching([KEYS, ROLLOUT, LUNCH])
 
     // Keyword search leaves out all three words; the stand-in's vectors are made of every word, and two notes say "on".
-    const result = await retrieve({ query: "is it on", limit: 10 })
+    const result = await retrieve({ query: "is it on", limit: 10, budget: "asked" })
 
     const titles = found(bench, result).map(([title]) => title)
     expect(result.legs).toEqual({ exact: "ok", keyword: "ok", vector: "ok" })
@@ -152,8 +163,8 @@ describe("a search", () => {
   test("returns no more hits than the limit, though each leg brings more to the fusion", async () => {
     const { bench, retrieve } = await searching([KEYS, ROLLOUT, LUNCH])
 
-    const all = await retrieve({ query: "rollout on monday", limit: 10 })
-    const two = await retrieve({ query: "rollout on monday", limit: 2 })
+    const all = await retrieve({ query: "rollout on monday", limit: 10, budget: "asked" })
+    const two = await retrieve({ query: "rollout on monday", limit: 2, budget: "asked" })
 
     expect(all.hits).toHaveLength(3)
     expect(found(bench, two)).toEqual(found(bench, all).slice(0, 2))
@@ -168,7 +179,7 @@ describe("a search", () => {
     const near = Array.from({ length: 48 }, (_, n) => note(`doc-near-${n}`, "When", "Was the."))
     const { bench, retrieve } = await searching([...often, fiftieth, fiftyFirst, ...near])
 
-    const result = await retrieve({ query: "when was the rollout", limit: 2 })
+    const result = await retrieve({ query: "when was the rollout", limit: 2, budget: "asked" })
 
     // The fiftieth by word counts as found by both legs, and so comes first. The fifty-first counts as found by meaning
     // alone, where it is second, and stands below the first by word.
@@ -184,7 +195,7 @@ describe("a search", () => {
     const ticket = issue("issue-7", { key: "ENG-7", title: "Rollout checklist", text: "Everything the rollout needs.", createdAt: at(20) })
     const { bench, retrieve } = await searching([chat, ticket, note("doc-plan", "Rollout plan", "How the rollout goes.", 30)])
     const titles = async (filters: Parameters<typeof retrieve>[0]["filters"]): Promise<string[]> =>
-      found(bench, await retrieve({ query: "rollout ENG-7", limit: 10, filters })).map(([title]) => title)
+      found(bench, await retrieve({ query: "rollout ENG-7", limit: 10, budget: "asked", filters })).map(([title]) => title)
 
     expect(await titles(undefined)).toEqual(["ENG-7 Rollout checklist", "Rollout plan", "#launch, 2026-10-10 09:00"])
     expect(await titles({ sources: ["gdrive", "slack"] })).toEqual(["Rollout plan", "#launch, 2026-10-10 09:00"])
@@ -212,7 +223,7 @@ describe("a search that is asked for some of its legs", () => {
   test("searches by those alone, and says of every other leg that it took no part", async () => {
     const { bench, retrieve } = await searching([ROLLOUT, TICKET, LUNCH])
     const found = async (legs: Parameters<typeof retrieve>[0]["legs"]) => {
-      const result = await retrieve({ query: "rollout ENG-142 on monday", limit: 10, legs })
+      const result = await retrieve({ query: "rollout ENG-142 on monday", limit: 10, budget: "asked", legs })
       return { legs: result.legs, hits: result.hits.map((hit) => [titleOf(bench, hit), ...hit.legs]).sort() }
     }
 
@@ -242,9 +253,9 @@ describe("a search that is asked for some of its legs", () => {
   test("asks no provider for the question's vector unless search by meaning is one of them", async () => {
     const { models, retrieve } = await searching([ROLLOUT, LUNCH])
 
-    await retrieve({ query: "rollout on monday", limit: 10, legs: ["exact", "keyword"] })
+    await retrieve({ query: "rollout on monday", limit: 10, budget: "asked", legs: ["exact", "keyword"] })
     const withoutMeaning = models.calls.length
-    await retrieve({ query: "rollout on monday", limit: 10, legs: ["vector"] })
+    await retrieve({ query: "rollout on monday", limit: 10, budget: "asked", legs: ["vector"] })
 
     expect([withoutMeaning, models.calls.length]).toEqual([0, 1])
   })
@@ -252,7 +263,7 @@ describe("a search that is asked for some of its legs", () => {
   test("puts a hit that search by meaning found alone in the order of its vectors, with no leg beside it to change that", async () => {
     const { bench, retrieve } = await searching([KEYS, ROLLOUT, LUNCH])
 
-    const result = await retrieve({ query: "pizza on friday", limit: 2, legs: ["vector"] })
+    const result = await retrieve({ query: "pizza on friday", limit: 2, budget: "asked", legs: ["vector"] })
 
     expect(found(bench, result)).toEqual([
       ["Team lunch", "vector"],
@@ -267,7 +278,7 @@ describe("what a question names by key", () => {
     const { bench, retrieve } = await searching([ROLLOUT, TICKET, LUNCH])
 
     for (const query of ["rollout eng-142", "rollout ENG-142?"]) {
-      const result = await retrieve({ query, limit: 10 })
+      const result = await retrieve({ query, limit: 10, budget: "asked" })
 
       expect(found(bench, result).slice(0, 2), query).toEqual([
         ["ENG-142 Rotate the signing keys", "exact", "keyword", "vector"],
@@ -275,7 +286,7 @@ describe("what a question names by key", () => {
       ])
     }
     // Without its sign a key is a word like any other.
-    expect(found(bench, await retrieve({ query: "rollout 142", limit: 10 })).flat()).not.toContain("exact")
+    expect(found(bench, await retrieve({ query: "rollout 142", limit: 10, budget: "asked" })).flat()).not.toContain("exact")
   })
 
   test("comes before a chunk that scores higher: a long ticket's every chunk stands above the note both other legs put first", async () => {
@@ -285,7 +296,7 @@ describe("what a question names by key", () => {
     const best = note("doc-best", "Rollout", "Rollout rollout rollout.")
     const { bench, retrieve } = await searching([long, best, ...notes])
 
-    const result = await retrieve({ query: "rollout ENG-142", limit: 5 })
+    const result = await retrieve({ query: "rollout ENG-142", limit: 5, budget: "asked" })
 
     const ticket = ["ENG-142 Rotate the signing keys", "exact", "keyword"]
     expect(found(bench, result)).toEqual([ticket, ticket, ticket, ticket, ["Rollout", "keyword", "vector"]])
@@ -302,18 +313,18 @@ describe("what a question names by key", () => {
   test("is left out when a filter leaves it out, and a key that names nothing puts nothing first", async () => {
     const { bench, retrieve } = await searching([ROLLOUT, TICKET])
 
-    const filtered = await retrieve({ query: "rollout ENG-142", limit: 10, filters: { sources: ["gdrive"] } })
+    const filtered = await retrieve({ query: "rollout ENG-142", limit: 10, budget: "asked", filters: { sources: ["gdrive"] } })
 
     expect(found(bench, filtered)).toEqual([["Launch plan", "keyword", "vector"]])
-    expect(found(bench, await retrieve({ query: "rollout ENG-999 #999", limit: 10 })).flat()).not.toContain("exact")
+    expect(found(bench, await retrieve({ query: "rollout ENG-999 #999", limit: 10, budget: "asked" })).flat()).not.toContain("exact")
   })
 
   test("is found by no leg from the moment its deletion is stored, before its unit is cut again as after", async () => {
     const { bench, models, retrieve } = await searching([ROLLOUT, TICKET])
-    const before = found(bench, await retrieve({ query: "rollout ENG-142", limit: 10 }))
+    const before = found(bench, await retrieve({ query: "rollout ENG-142", limit: 10, budget: "asked" }))
 
     append(bench, [removal("tombstone", TICKET, at(5))])
-    const deleted = found(bench, await retrieve({ query: "rollout ENG-142", limit: 10 }))
+    const deleted = found(bench, await retrieve({ query: "rollout ENG-142", limit: 10, budget: "asked" }))
     await drain(bench, derivationHandlers({ ...bench, models }), { ignoreDelays: true })
 
     expect(before).toEqual([
@@ -322,7 +333,9 @@ describe("what a question names by key", () => {
     ])
     // Its chunk went with the deletion, and the chunk's vector with it: neither its key, its words nor their meaning find it.
     expect(deleted).toEqual([["Launch plan", "keyword", "vector"]])
-    expect(found(bench, await retrieve({ query: "rollout ENG-142", limit: 10 }))).toEqual([["Launch plan", "keyword", "vector"]])
+    expect(found(bench, await retrieve({ query: "rollout ENG-142", limit: 10, budget: "asked" }))).toEqual([
+      ["Launch plan", "keyword", "vector"]
+    ])
   })
 })
 
@@ -331,7 +344,7 @@ describe("search by meaning is off", () => {
     const { bench, models } = await searching([KEYS, ROLLOUT, LUNCH])
     const unused = new WordModels(null)
 
-    const result = await createRetriever({ ...bench, models: unused })({ query: "rollout on monday", limit: 10 })
+    const result = await createRetriever({ ...bench, models: unused })({ query: "rollout on monday", limit: 10, budget: "asked" })
 
     expect(result.legs).toEqual({ exact: "ok", keyword: "ok", vector: "off" })
     expect(found(bench, result)).toEqual([["Launch plan", "keyword"]])
@@ -344,7 +357,7 @@ describe("search by meaning is off", () => {
     append(bench, [KEYS, ROLLOUT])
     await drain(bench, derivationHandlers({ ...bench, models }), { ignoreDelays: true })
 
-    const result = await createRetriever({ ...bench, models })({ query: "rollout on monday", limit: 10 })
+    const result = await createRetriever({ ...bench, models })({ query: "rollout on monday", limit: 10, budget: "asked" })
 
     expect(result.legs.vector).toBe("off")
     expect(found(bench, result)).toEqual([["Launch plan", "keyword"]])
@@ -357,11 +370,11 @@ describe("search by meaning is off", () => {
     const retrieve = createRetriever({ ...bench, models })
     append(bench, [KEYS, ROLLOUT])
     await drain(bench, derivationHandlers(bench), { ignoreDelays: true })
-    const noIndex = await retrieve({ query: "rollout on monday", limit: 10 })
+    const noIndex = await retrieve({ query: "rollout on monday", limit: 10, budget: "asked" })
     append(bench, [LUNCH])
     await drain(bench, derivationHandlers({ ...bench, models }), { ignoreDelays: true })
 
-    const nothingEmbedded = await retrieve({ query: "rollout on monday", limit: 10 })
+    const nothingEmbedded = await retrieve({ query: "rollout on monday", limit: 10, budget: "asked" })
 
     expect([noIndex.legs.vector, nothingEmbedded.legs.vector]).toEqual(["off", "off"])
     expect(found(bench, nothingEmbedded)).toEqual([["Launch plan", "keyword"]])
@@ -376,9 +389,9 @@ describe("search by meaning says that it could not reach every chunk", () => {
     await drain(bench, derivationHandlers({ ...bench, models }), { ignoreDelays: true })
 
     // Keyword search leaves out all three words, and of the two notes that say "on" only the lunch has its vector.
-    const whileTheyWait = await retrieve({ query: "is it on", limit: 10 })
+    const whileTheyWait = await retrieve({ query: "is it on", limit: 10, budget: "asked" })
     while ((await embedBatch({ ...bench, models })).more);
-    const whole = await retrieve({ query: "is it on", limit: 10 })
+    const whole = await retrieve({ query: "is it on", limit: 10, budget: "asked" })
 
     expect(whileTheyWait.legs).toEqual({ exact: "ok", keyword: "ok", vector: "partial" })
     expect(found(bench, whileTheyWait)).toEqual([["Team lunch", "vector"]])
@@ -391,9 +404,9 @@ describe("search by meaning says that it could not reach every chunk", () => {
     let pending = true
     const retrieve = createRetriever({ ...bench, models, logger, backlogPending: () => pending })
 
-    const before = await retrieve({ query: "rollout on monday", limit: 10 })
+    const before = await retrieve({ query: "rollout on monday", limit: 10, budget: "asked" })
     pending = false
-    const after = await retrieve({ query: "rollout on monday", limit: 10 })
+    const after = await retrieve({ query: "rollout on monday", limit: 10, budget: "asked" })
 
     expect([before.legs.vector, after.legs.vector]).toEqual(["partial", "ok"])
     expect(found(bench, before)).toEqual(found(bench, after))
@@ -405,8 +418,8 @@ describe("search by meaning says that it could not reach every chunk", () => {
     await drain(bench, derivationHandlers({ ...bench, models }), { ignoreDelays: true })
     models.script.push(new ProviderError("openai", "unavailable", 503))
 
-    const failed = await retrieve({ query: "is it on", limit: 10 })
-    const notAsked = await retrieve({ query: "is it on", limit: 10, legs: ["keyword"] })
+    const failed = await retrieve({ query: "is it on", limit: 10, budget: "asked" })
+    const notAsked = await retrieve({ query: "is it on", limit: 10, budget: "asked", legs: ["keyword"] })
 
     expect([failed.legs.vector, notAsked.legs.vector]).toEqual(["failed", "off"])
   })
@@ -426,7 +439,7 @@ describe("the request for the question's vector", () => {
       return embed(texts, purpose, options)
     }
 
-    const result = await retrieve({ query: "rollout on monday", limit: 10 })
+    const result = await retrieve({ query: "rollout on monday", limit: 10, budget: "asked" })
 
     expect(result.legs).toEqual({ exact: "ok", keyword: "ok", vector: "ok" })
     expect(found(bench, result)).toContainEqual(["Rollout notes", "keyword"])
@@ -439,7 +452,7 @@ describe("the request for the question's vector", () => {
     models.script.push(provider.opened)
     clock.turnMs = 150
 
-    const search = retrieve({ query: "rollout on monday", limit: 10 })
+    const search = retrieve({ query: "rollout on monday", limit: 10, budget: "asked" })
     await untilItWaitsForTheVector()
     const sentAt = clock.monotonic()
     clock.advance(899)
@@ -458,7 +471,7 @@ describe("the request for the question's vector", () => {
     models.model = null
     clock.turns = 0
 
-    const result = await retrieve({ query: "rollout on monday", limit: 10 })
+    const result = await retrieve({ query: "rollout on monday", limit: 10, budget: "asked" })
 
     expect(clock.turns).toBe(0)
     expect(found(bench, result)).toEqual([["Launch plan", "keyword"]])
@@ -470,7 +483,7 @@ describe("search by meaning is cut off", () => {
     const { bench, models, logger, retrieve } = await searching([KEYS, ROLLOUT, LUNCH])
     models.script.push(gate().opened)
 
-    const search = retrieve({ query: "rollout on monday", limit: 10 })
+    const search = retrieve({ query: "rollout on monday", limit: 10, budget: "asked" })
     await untilItWaitsForTheVector()
     bench.clock.advance(899)
     const before = await settled(search)
@@ -492,7 +505,7 @@ describe("search by meaning is cut off", () => {
     models.ignoresAbort = true
     const provider = gate()
     models.script.push(provider.opened)
-    const search = retrieve({ query: "rollout on monday", limit: 10 })
+    const search = retrieve({ query: "rollout on monday", limit: 10, budget: "asked" })
     await untilItWaitsForTheVector()
     bench.clock.advance(900)
     const result = await search
@@ -501,7 +514,7 @@ describe("search by meaning is cut off", () => {
     await eventLoopTurn()
 
     expect(result.legs.vector).toBe("timed_out")
-    expect(found(bench, await retrieve({ query: "rollout on monday", limit: 10 }))).toEqual([
+    expect(found(bench, await retrieve({ query: "rollout on monday", limit: 10, budget: "asked" }))).toEqual([
       ["Launch plan", "keyword", "vector"],
       ["Signing keys", "vector"]
     ])
@@ -513,7 +526,7 @@ describe("search by meaning is cut off", () => {
     models.script.push(gate().opened)
     clock.jumps.push(0, 0, 950)
 
-    const result = await retrieve({ query: "rollout on monday", limit: 10 })
+    const result = await retrieve({ query: "rollout on monday", limit: 10, budget: "asked" })
 
     expect(result.legs.vector).toBe("timed_out")
     expect(found(bench, result)).toEqual([["Launch plan", "keyword"]])
@@ -526,7 +539,7 @@ describe("search by meaning is cut off", () => {
     // The search is asked at 0 and its request sent at 0; its other legs are done at 100; the turn in which the vector arrives comes at 1,300.
     clock.jumps.push(0, 0, 100, 1_200)
 
-    const result = await retrieve({ query: "rollout on monday", limit: 10 })
+    const result = await retrieve({ query: "rollout on monday", limit: 10, budget: "asked" })
 
     expect(result.legs.vector).toBe("timed_out")
     expect(found(bench, result)).toEqual([["Launch plan", "keyword"]])
@@ -537,7 +550,7 @@ describe("search by meaning is cut off", () => {
     const { bench, retrieve } = await searching([KEYS, ROLLOUT], { clock })
     clock.jumps.push(0, 0, 899, 400)
 
-    const result = await retrieve({ query: "rollout on monday", limit: 10 })
+    const result = await retrieve({ query: "rollout on monday", limit: 10, budget: "asked" })
 
     expect(result.legs.vector).toBe("ok")
     expect(found(bench, result)[0]).toEqual(["Launch plan", "keyword", "vector"])
@@ -549,7 +562,7 @@ describe("search by meaning fails", () => {
     const { bench, models, logger, retrieve } = await searching([KEYS, ROLLOUT, LUNCH])
     models.script.push(new ProviderError("openai", "unavailable", 503))
 
-    const result = await retrieve({ query: "rollout on monday", limit: 10 })
+    const result = await retrieve({ query: "rollout on monday", limit: 10, budget: "asked" })
 
     expect(result.legs).toEqual({ exact: "ok", keyword: "ok", vector: "failed" })
     expect(found(bench, result)).toEqual([["Launch plan", "keyword"]])
@@ -568,7 +581,7 @@ describe("search by meaning fails", () => {
     const { bench, models, logger, retrieve } = await searching([KEYS, ROLLOUT])
     models.embed = (texts) => Promise.resolve(texts.map((text) => wordVector(text, 64)))
 
-    const result = await retrieve({ query: "rollout on monday", limit: 10 })
+    const result = await retrieve({ query: "rollout on monday", limit: 10, budget: "asked" })
 
     expect(result.legs.vector).toBe("failed")
     expect(found(bench, result)).toEqual([["Launch plan", "keyword"]])
@@ -581,7 +594,7 @@ describe("search by meaning fails", () => {
     const { models, retrieve } = await searching([KEYS, ROLLOUT])
     models.embed = () => Promise.resolve([])
 
-    expect((await retrieve({ query: "rollout on monday", limit: 10 })).legs.vector).toBe("failed")
+    expect((await retrieve({ query: "rollout on monday", limit: 10, budget: "asked" })).legs.vector).toBe("failed")
   })
 })
 
@@ -591,7 +604,7 @@ describe("a search that is cancelled", () => {
     const cancelled = new AbortController()
     cancelled.abort(new Error("the question was withdrawn"))
 
-    await expect(retrieve({ query: "rollout on monday", limit: 10, signal: cancelled.signal })).rejects.toThrow(
+    await expect(retrieve({ query: "rollout on monday", limit: 10, budget: "asked", signal: cancelled.signal })).rejects.toThrow(
       "the question was withdrawn"
     )
 
@@ -602,7 +615,7 @@ describe("a search that is cancelled", () => {
     const { models, retrieve } = await searching([KEYS, ROLLOUT])
     const cancelling = new AbortController()
 
-    const search = retrieve({ query: "rollout on monday", limit: 10, signal: cancelling.signal })
+    const search = retrieve({ query: "rollout on monday", limit: 10, budget: "asked", signal: cancelling.signal })
     cancelling.abort(new Error("the question was withdrawn"))
 
     await expect(search).rejects.toThrow("the question was withdrawn")
@@ -614,7 +627,7 @@ describe("a search that is cancelled", () => {
     models.script.push(gate().opened)
     const cancelling = new AbortController()
 
-    const search = retrieve({ query: "rollout on monday", limit: 10, signal: cancelling.signal })
+    const search = retrieve({ query: "rollout on monday", limit: 10, budget: "asked", signal: cancelling.signal })
     const before = await settled(search)
     cancelling.abort(new Error("the question was withdrawn"))
 
@@ -630,11 +643,11 @@ describe("a search handed its query's vector, made beforehand", () => {
   test("asks the embedding model nothing, and finds what the same search finds that asks for the vector itself", async () => {
     const { bench, models, retrieve, embedQueries } = await searching([KEYS, ROLLOUT, LUNCH])
     const query = "when does the rollout start on monday"
-    const itself = await retrieve({ query, limit: 10 })
-    const [vector] = await embedQueries([query], {})
+    const itself = await retrieve({ query, limit: 10, budget: "asked" })
+    const [vector] = await embedQueries([query], { budget: "unprompted" })
     models.calls.length = 0
 
-    const handed = await retrieve({ query, limit: 10, vector })
+    const handed = await retrieve({ query, limit: 10, budget: "asked", vector })
 
     expect(models.calls).toEqual([])
     expect(handed).toEqual(itself)
@@ -650,7 +663,7 @@ describe("a search handed its query's vector, made beforehand", () => {
     const ticket = issue("issue-7", { key: "ENG-7", title: "Rollout checklist", text: "Everything the rollout needs.", createdAt: at(20) })
     const { retrieve, embedQueries } = await searching([chat, ticket, note("doc-plan", "Rollout plan", "How the rollout goes.", 30)])
     const query = "when is the rollout going ahead"
-    const [vector] = await embedQueries([query], {})
+    const [vector] = await embedQueries([query], { budget: "unprompted" })
     const filters: RetrievalFilters[] = [
       { sources: ["gdrive"] },
       { since: at(20, 1) },
@@ -661,8 +674,8 @@ describe("a search handed its query's vector, made beforehand", () => {
     const itself: Retrieval[] = []
     const handed: Retrieval[] = []
     for (const filter of filters) {
-      itself.push(await retrieve({ query, limit: 10, filters: filter }))
-      handed.push(await retrieve({ query, limit: 10, filters: filter, vector }))
+      itself.push(await retrieve({ query, limit: 10, budget: "asked", filters: filter }))
+      handed.push(await retrieve({ query, limit: 10, budget: "asked", filters: filter, vector }))
     }
 
     expect(handed).toEqual(itself)
@@ -673,7 +686,7 @@ describe("a search handed its query's vector, made beforehand", () => {
     const { models, retrieve } = await searching([KEYS, ROLLOUT], { clock })
     clock.turns = 0
 
-    const result = await retrieve({ query: "rollout on monday", limit: 10, vector: wordVector("rollout on monday") })
+    const result = await retrieve({ query: "rollout on monday", limit: 10, budget: "asked", vector: wordVector("rollout on monday") })
 
     expect([clock.turns, result.legs.vector, models.calls]).toEqual([0, "ok", []])
   })
@@ -684,7 +697,7 @@ describe("a search handed its query's vector, made beforehand", () => {
     await drain(bench, derivationHandlers({ ...bench, models }), { ignoreDelays: true })
     models.calls.length = 0
 
-    const result = await retrieve({ query: "is it on", limit: 10, vector: wordVector("is it on") })
+    const result = await retrieve({ query: "is it on", limit: 10, budget: "asked", vector: wordVector("is it on") })
 
     expect(result.legs).toEqual({ exact: "ok", keyword: "ok", vector: "partial" })
     expect(found(bench, result)).toEqual([["Team lunch", "vector"]])
@@ -698,7 +711,7 @@ describe("a search handed its query's vector, made beforehand", () => {
       const { models, retrieve } = await searching([KEYS, ROLLOUT], { clock })
       // The search is asked at 0, and its other legs are done `ms` later.
       clock.jumps.push(0, ms)
-      const result = await retrieve({ query: "rollout on monday", limit: 10, vector: wordVector("rollout on monday") })
+      const result = await retrieve({ query: "rollout on monday", limit: 10, budget: "asked", vector: wordVector("rollout on monday") })
       searched.push([result.legs.vector, models.calls.length])
     }
 
@@ -712,7 +725,7 @@ describe("a search handed its query's vector, made beforehand", () => {
     const { models, retrieve } = await searching([KEYS, ROLLOUT, LUNCH])
     const handed: QueryVector[] = [wordVector("rollout on monday"), "timed_out", "failed"]
     const byMeaning = async (vector: QueryVector, legs?: RetrievalLeg[]): Promise<string> =>
-      (await retrieve({ query: "rollout on monday", limit: 10, legs, vector })).legs.vector
+      (await retrieve({ query: "rollout on monday", limit: 10, budget: "asked", legs, vector })).legs.vector
 
     const notAsked: string[] = []
     for (const vector of handed) notAsked.push(await byMeaning(vector, ["exact", "keyword"]))
@@ -733,7 +746,7 @@ describe("a search handed why its query has no vector", () => {
     const { bench, models, logger, retrieve } = await searching([KEYS, ROLLOUT, LUNCH])
 
     for (const vector of ["timed_out", "failed", "off"] as const) {
-      const result = await retrieve({ query: "rollout on monday", limit: 10, vector })
+      const result = await retrieve({ query: "rollout on monday", limit: 10, budget: "asked", vector })
 
       expect(result.legs, vector).toEqual({ exact: "ok", keyword: "ok", vector })
       expect(found(bench, result), vector).toEqual([["Launch plan", "keyword"]])
@@ -747,14 +760,14 @@ describe("the vectors of a round's searches", () => {
     const { models, embedQueries } = await searching([KEYS, ROLLOUT])
     const purposes: (string | undefined)[] = []
     const embed = models.embed.bind(models)
-    models.embed = (texts, purpose, options?: { signal?: AbortSignal; purposeRef?: string }) => {
-      purposes.push(options?.purposeRef)
+    models.embed = (texts, purpose, options: EmbedOptions) => {
+      purposes.push(options.purposeRef)
       return embed(texts, purpose, options)
     }
 
-    const vectors = await embedQueries(ROUND, { purposeRef: "answer-1" })
+    const vectors = await embedQueries(ROUND, { budget: "unprompted", purposeRef: "answer-1" })
 
-    expect(models.calls).toEqual([{ texts: ROUND, purpose: "query", signal: expect.any(AbortSignal) }])
+    expect(models.calls).toEqual([{ texts: ROUND, purpose: "query", signal: expect.any(AbortSignal), budget: "unprompted" }])
     expect(purposes).toEqual(["answer-1"])
     expect(vectors).toEqual(ROUND.map((query) => wordVector(query)))
   })
@@ -766,7 +779,7 @@ describe("the vectors of a round's searches", () => {
     models.script.push(provider.opened)
     clock.turnMs = 150
 
-    const making = embedQueries(ROUND, {})
+    const making = embedQueries(ROUND, { budget: "unprompted" })
     await untilItWaitsForTheVector()
     const sentAt = clock.monotonic()
     clock.advance(899)
@@ -782,7 +795,7 @@ describe("the vectors of a round's searches", () => {
     models.script.push(gate().opened)
 
     // The round goes on, so the request is stopped by the wait that gave it up, not by the round's signal.
-    const making = embedQueries(ROUND, { signal: new AbortController().signal })
+    const making = embedQueries(ROUND, { budget: "unprompted", signal: new AbortController().signal })
     await untilItWaitsForTheVector()
     bench.clock.advance(899)
     const before = await settled(making)
@@ -802,7 +815,7 @@ describe("the vectors of a round's searches", () => {
     const { models, logger, embedQueries } = await searching([KEYS, ROLLOUT])
     models.script.push(new ProviderError("openai", "unavailable", 503))
 
-    const vectors = await embedQueries(ROUND, {})
+    const vectors = await embedQueries(ROUND, { budget: "unprompted" })
 
     expect(vectors).toEqual(ROUND.map(() => "failed"))
     expect(logger.records).toEqual([
@@ -819,18 +832,18 @@ describe("the vectors of a round's searches", () => {
   test("are none of them made when the reply holds more or fewer vectors than there are searches", async () => {
     const { models, embedQueries } = await searching([KEYS, ROLLOUT])
     models.embed = (texts) => Promise.resolve(texts.slice(1).map((text) => wordVector(text)))
-    const fewer = await embedQueries(ROUND, {})
+    const fewer = await embedQueries(ROUND, { budget: "unprompted" })
     models.embed = (texts) => Promise.resolve([...texts, "one more"].map((text) => wordVector(text)))
-    const more = await embedQueries(ROUND, {})
+    const more = await embedQueries(ROUND, { budget: "unprompted" })
 
     expect([fewer, more]).toEqual([ROUND.map(() => "failed"), ROUND.map(() => "failed")])
   })
 
   test("are asked of nobody where there is no index to search by meaning, nor for a round of no search", async () => {
     const { models, embedQueries } = await searching([KEYS, ROLLOUT])
-    const noSearch = await embedQueries([], {})
+    const noSearch = await embedQueries([], { budget: "unprompted" })
     models.model = null
-    const noIndex = await embedQueries(ROUND, {})
+    const noIndex = await embedQueries(ROUND, { budget: "unprompted" })
 
     expect([noSearch, noIndex]).toEqual([[], ROUND.map(() => "off")])
     expect(models.calls).toEqual([])
@@ -841,7 +854,7 @@ describe("the vectors of a round's searches", () => {
     const cancelled = new AbortController()
     cancelled.abort(new Error("the question was withdrawn"))
 
-    await expect(embedQueries(ROUND, { signal: cancelled.signal })).rejects.toThrow("the question was withdrawn")
+    await expect(embedQueries(ROUND, { budget: "unprompted", signal: cancelled.signal })).rejects.toThrow("the question was withdrawn")
 
     expect(models.calls).toEqual([])
   })
@@ -851,7 +864,7 @@ describe("the vectors of a round's searches", () => {
     models.script.push(gate().opened)
     const cancelling = new AbortController()
 
-    const making = embedQueries(ROUND, { signal: cancelling.signal })
+    const making = embedQueries(ROUND, { budget: "unprompted", signal: cancelling.signal })
     const before = await settled(making)
     cancelling.abort(new Error("the question was withdrawn"))
 

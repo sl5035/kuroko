@@ -13,6 +13,7 @@ import {
   type RoleRequest
 } from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
+import { BUDGET_CLASSES } from "../../src/store/modelCalls"
 import { hashEmbedding, type ReplyStep, type ScriptedLlm } from "../../src/testing/index"
 import {
   ASK,
@@ -137,16 +138,21 @@ describe("a reply", () => {
     ])
   })
 
-  test.each(ROLES)("for %s is asked of the model that serves the role, at the role's effort, with the request as it came", async (role) => {
-    const { runner, openai } = openModelBench()
-    openai.reply(["On Monday."])
+  test.each(ROLES)(
+    "for %s is asked of the model that serves the role, at the role's effort, with the request as it came less who it is for",
+    async (role) => {
+      const { runner, openai } = openModelBench()
+      openai.reply(["On Monday."])
 
-    await eventsOf(runner.stream(role, ASK))
+      await eventsOf(runner.stream(role, ASK))
 
-    expect(openai.requests).toEqual([{ ...ASK, ...CATALOG.openai.roles[role], signal: expect.any(AbortSignal) }])
-  })
+      // Who a call is for is the meter's to keep: no provider is sent it.
+      const { budget: _budget, ...sent } = ASK
+      expect(openai.requests).toEqual([{ ...sent, ...CATALOG.openai.roles[role], signal: expect.any(AbortSignal) }])
+    }
+  )
 
-  test("carries everything the caller sent, and the caller's effort in place of the role's when it names one", async () => {
+  test("carries everything the caller sent but who the call is for, and the caller's effort in place of the role's when it names one", async () => {
     const { runner, openai } = openModelBench()
     openai.replyAlways(["{}"])
     const request = {
@@ -162,9 +168,10 @@ describe("a reply", () => {
     await eventsOf(runner.stream("answer.fast", request))
     await eventsOf(runner.stream("answer.fast", { ...request, effort: undefined }))
 
+    const { budget: _budget, ...sent } = request
     expect(openai.requests).toEqual([
-      { ...request, model: "made-up-wombat-2", effort: "high", signal: expect.any(AbortSignal) },
-      { ...request, model: "made-up-wombat-2", effort: "low", signal: expect.any(AbortSignal) }
+      { ...sent, model: "made-up-wombat-2", effort: "high", signal: expect.any(AbortSignal) },
+      { ...sent, model: "made-up-wombat-2", effort: "low", signal: expect.any(AbortSignal) }
     ])
   })
 
@@ -709,7 +716,7 @@ describe("a call that failed before it brought anything", () => {
       if (secondTry === "fails") openai.embedReply([{ fail: down() }])
       const asked = openai.embedRequests.length
       const startedAt = clock.monotonic()
-      const embedding = failureOf(runner.embed(["The rollout starts on Monday."], "document"))
+      const embedding = failureOf(runner.embed(["The rollout starts on Monday."], "document", { budget: "unprompted" }))
       await clock.turn()
       while (openai.embedRequests.length === asked + 1) await elapse(clock, 250)
       await embedding
@@ -1122,7 +1129,8 @@ describe("a role's breaker", () => {
       outcome: "error",
       errorCode: "breaker_open",
       at: "2026-12-04T09:00:30.000Z",
-      purposeRef: "answer-9"
+      purposeRef: "answer-9",
+      budget: "asked"
     })
   })
 
@@ -1576,7 +1584,8 @@ describe("the meter's row for a reply", () => {
         outcome: "ok",
         errorCode: null,
         at: "2026-12-04T09:01:30.000Z",
-        purposeRef: "answer-7"
+        purposeRef: "answer-7",
+        budget: "asked"
       }
     ])
     expect(priced).toEqual([
@@ -1708,6 +1717,54 @@ describe("the meter's row for a reply", () => {
     ])
   })
 
+  test.each(BUDGET_CLASSES)("holds who the call was for, as its caller named it: %s", async (budget) => {
+    const { runner, openai, db } = openModelBench()
+    openai.reply(["On Monday."])
+
+    await eventsOf(runner.stream("answer.fast", { ...ASK, budget }))
+
+    expect(calls(db).map((call) => call.budget)).toEqual([budget])
+  })
+
+  test("holds who the call was for when the open breaker turned the call away", async () => {
+    const bench = openModelBench()
+    const { runner, db } = bench
+    await breakThrice(bench, "classify")
+
+    await reading(runner.stream("classify", { ...ASK, budget: "unprompted" })).ended
+
+    expect(calls(db).map((call) => [call.errorCode, call.budget])).toEqual([
+      ["unavailable", "asked"],
+      ["unavailable", "asked"],
+      ["unavailable", "asked"],
+      ["breaker_open", "unprompted"]
+    ])
+  })
+
+  test("holds who the call was for on each try of a call that came late and was tried again", async () => {
+    const { runner, openai, clock, db } = openModelBench()
+    openai.reply([{ pauseMs: 2_500 }, "too late"]).reply(["On Monday."])
+
+    const reply = reading(runner.stream("classify", { ...ASK, budget: "unprompted" }))
+    await clock.turn()
+    await elapse(clock, 2_500 + 250)
+
+    expect(await reply.ended).toBeUndefined()
+    expect(calls(db).map((call) => [call.outcome, call.errorCode, call.budget])).toEqual([
+      ["timeout", "overall", "unprompted"],
+      ["ok", null, "unprompted"]
+    ])
+  })
+
+  test("holds who the call was for when the call was cancelled before it reached the provider", async () => {
+    const { runner, openai, db } = openModelBench()
+
+    await reading(runner.stream("extract", { ...ASK, budget: "unprompted", signal: AbortSignal.abort() })).ended
+
+    expect(openai.requests).toEqual([])
+    expect(calls(db).map((call) => [call.outcome, call.budget])).toEqual([["cancelled", "unprompted"]])
+  })
+
   test("holds nothing of what was asked or answered, and neither does the log", async () => {
     const { runner, openai, clock, db, logger } = openModelBench()
     const caller = new AbortController()
@@ -1723,7 +1780,8 @@ describe("the meter's row for a reply", () => {
         }
       ],
       jsonSchema: { name: "tamandua", schema: { type: "object", properties: { pangolin: { type: "string" } } } },
-      maxOutputTokens: 300
+      maxOutputTokens: 300,
+      budget: "asked" as const
     }
     openai.reply(["The axolotl ", "sleeps in the reeds.", { end: { inputTokens: 40, outputTokens: 9 } }])
     openai.reply(["The axolotl ", { fail: new Error("the narwhal reply could not be read") }])
@@ -1740,7 +1798,7 @@ describe("the meter's row for a reply", () => {
     await clock.turn()
     caller.abort()
     await cancelled.ended
-    await runner.embed(["The ocelot sleeps where the quetzal sings."], "document", { purposeRef: "batch-1" })
+    await runner.embed(["The ocelot sleeps where the quetzal sings."], "document", { purposeRef: "batch-1", budget: "unprompted" })
 
     const kept = JSON.stringify(db.all("SELECT * FROM model_call")).toLowerCase()
     expect(outcomes(db)).toEqual([
@@ -1984,7 +2042,7 @@ describe("embedding", () => {
     const { runner, openai } = openModelBench()
     const many = texts(130)
 
-    const vectors = await runner.embed(many, "document")
+    const vectors = await runner.embed(many, "document", { budget: "unprompted" })
 
     expect(vectors).toEqual(many.map((text) => hashEmbedding(text, 16)))
     expect(openai.embedRequests.map((request) => request.texts)).toEqual([many.slice(0, 64), many.slice(64, 128), many.slice(128)])
@@ -1999,7 +2057,7 @@ describe("embedding", () => {
   ])("sends %i texts as requests of %j", async (count, sizes) => {
     const { runner, openai } = openModelBench()
 
-    expect(await runner.embed(texts(count), "document")).toHaveLength(count)
+    expect(await runner.embed(texts(count), "document", { budget: "unprompted" })).toHaveLength(count)
     expect(openai.embedRequests.map((request) => request.texts.length)).toEqual(sizes)
   })
 
@@ -2008,9 +2066,9 @@ describe("embedding", () => {
     const ask = { model: "made-up-numbat-embedding", dimensions: 16, texts: ["Who owns billing?"], purpose: "query" }
     const store = { model: "made-up-other-embedding", dimensions: 32, texts: ["Theo owns billing."], purpose: "document" }
 
-    await runner.embed(["Who owns billing?"], "query")
+    await runner.embed(["Who owns billing?"], "query", { budget: "asked" })
     settings["models.embedding"] = { provider: "openai", model: "made-up-other-embedding", dimensions: 32 }
-    const [vector] = await runner.embed(["Theo owns billing."], "document")
+    const [vector] = await runner.embed(["Theo owns billing."], "document", { budget: "unprompted" })
 
     expect(openai.embedRequests).toEqual([
       { ...ask, signal: expect.any(AbortSignal) },
@@ -2024,7 +2082,7 @@ describe("embedding", () => {
     const { runner, openai, clock, db } = openModelBench()
     openai.embedReply([{ pauseMs: HOUR }]).embedReply([{ pauseMs: HOUR }])
 
-    const embedding = failureOf(runner.embed(texts(3), "document", { purposeRef: "batch-4" }))
+    const embedding = failureOf(runner.embed(texts(3), "document", { purposeRef: "batch-4", budget: "unprompted" }))
     await clock.turn()
     clock.advance(EMBED_LIMIT_MS - 1)
     await clock.turn()
@@ -2061,7 +2119,7 @@ describe("embedding", () => {
     const { runner, openai, db } = openModelBench({ clock })
     openai.embedReply([{ pauseMs: EMBED_LIMIT_MS - 1 }])
 
-    const embedding = runner.embed(texts(3), "document")
+    const embedding = runner.embed(texts(3), "document", { budget: "unprompted" })
     await clock.turn()
     clock.advance(EMBED_LIMIT_MS - 1)
 
@@ -2075,7 +2133,7 @@ describe("embedding", () => {
     const { runner, openai, clock, db } = openModelBench()
     openai.embedReply([{ pauseMs: 250 }])
 
-    const embedding = runner.embed(texts(65), "document", { purposeRef: "batch-9" })
+    const embedding = runner.embed(texts(65), "document", { purposeRef: "batch-9", budget: "unprompted" })
     await clock.turn()
     await elapse(clock, 250)
     await embedding
@@ -2098,7 +2156,8 @@ describe("embedding", () => {
         outcome: "ok",
         errorCode: null,
         at: "2026-12-04T09:00:00.000Z",
-        purposeRef: "batch-9"
+        purposeRef: "batch-9",
+        budget: "unprompted"
       },
       {
         ...row,
@@ -2108,8 +2167,20 @@ describe("embedding", () => {
         outcome: "ok",
         errorCode: null,
         at: "2026-12-04T09:00:00.250Z",
-        purposeRef: "batch-9"
+        purposeRef: "batch-9",
+        budget: "unprompted"
       }
+    ])
+  })
+
+  test.each(BUDGET_CLASSES)("keeps who it was for on the row of each request, as its caller named it: %s", async (budget) => {
+    const { runner, db } = openModelBench()
+
+    await runner.embed(texts(65), "document", { budget })
+
+    expect(calls(db).map((call) => [call.role, call.inputTokens, call.budget])).toEqual([
+      ["embed", 320, budget],
+      ["embed", 5, budget]
     ])
   })
 
@@ -2118,7 +2189,7 @@ describe("embedding", () => {
     const many = texts(70)
     openai.embedReply([]).embedReply([{ fail: new ProviderError("openai", "rate_limited", 429, 1_000) }])
 
-    const embedding = runner.embed(many, "document")
+    const embedding = runner.embed(many, "document", { budget: "unprompted" })
     await clock.turn()
     clock.advance(999)
     await clock.turn()
@@ -2139,7 +2210,7 @@ describe("embedding", () => {
     const limited = new ProviderError("openai", "rate_limited", 429)
     openai.embedReply([{ fail: limited }]).embedReply([])
 
-    const embedding = failureOf(runner.embed(texts(3), "query", { once: true }))
+    const embedding = failureOf(runner.embed(texts(3), "query", { once: true, budget: "asked" }))
     await clock.turn()
     await elapse(clock, LONGEST_RETRY_MS)
 
@@ -2152,7 +2223,7 @@ describe("embedding", () => {
     const { runner, openai, clock, db } = openModelBench()
     openai.embedReply([{ fail: new ProviderError("openai", "rate_limited", 429) }]).embedReply([])
 
-    const embedding = runner.embed(texts(3), "query")
+    const embedding = runner.embed(texts(3), "query", { budget: "asked" })
     await clock.turn()
     clock.advance(FIRST_RETRY_MS - 1)
     await clock.turn()
@@ -2174,7 +2245,7 @@ describe("embedding", () => {
       const failed = new ProviderError("openai", failure, 400)
       openai.embedReply([{ fail: failed }])
 
-      const embedding = failureOf(runner.embed(texts(130), "document"))
+      const embedding = failureOf(runner.embed(texts(130), "document", { budget: "unprompted" }))
       await clock.turn()
       await elapse(clock, LONGEST_RETRY_MS)
 
@@ -2189,7 +2260,7 @@ describe("embedding", () => {
     const limited = new ProviderError("openai", "rate_limited", 429, 30_000)
     openai.embedReply([{ fail: limited }])
 
-    const embedding = failureOf(runner.embed(texts(3), "document"))
+    const embedding = failureOf(runner.embed(texts(3), "document", { budget: "unprompted" }))
     await clock.turn()
     await elapse(clock, 60 * SECOND)
 
@@ -2203,7 +2274,7 @@ describe("embedding", () => {
     const { runner, openai, clock, secrets } = bench
     openai.embedReply([{ pauseMs: SECOND }])
 
-    const embedding = failureOf(runner.embed(texts(100), "document"))
+    const embedding = failureOf(runner.embed(texts(100), "document", { budget: "unprompted" }))
     await clock.turn()
     secrets.set("openai.apiKey", null)
     await elapse(clock, SECOND)
@@ -2221,7 +2292,7 @@ describe("embedding", () => {
     const after = { apiKey: "made-up-openai-key-2", baseUrl: "https://proxy.example.test/v1" }
     openai.embedReply([{ fail: down() }])
 
-    const embedding = runner.embed(many, "document")
+    const embedding = runner.embed(many, "document", { budget: "unprompted" })
     await clock.turn()
     secrets.set("openai.apiKey", after.apiKey)
     settings["models.endpoints"] = { openai: after.baseUrl }
@@ -2241,7 +2312,7 @@ describe("embedding", () => {
     const second = down()
     openai.embedReply([{ fail: down() }]).embedReply([{ fail: second }])
 
-    const embedding = failureOf(runner.embed(texts(3), "document"))
+    const embedding = failureOf(runner.embed(texts(3), "document", { budget: "unprompted" }))
     await clock.turn()
     await elapse(clock, FIRST_RETRY_MS)
 
@@ -2257,7 +2328,7 @@ describe("embedding", () => {
     const caller = new AbortController()
     openai.embedReply([{ pauseMs: 400 }])
 
-    const embedding = failureOf(runner.embed(texts(130), "query", { signal: caller.signal, purposeRef: "answer-5" }))
+    const embedding = failureOf(runner.embed(texts(130), "query", { signal: caller.signal, purposeRef: "answer-5", budget: "asked" }))
     await clock.turn()
     clock.advance(100)
     caller.abort()
@@ -2275,7 +2346,7 @@ describe("embedding", () => {
     const caller = new AbortController()
     openai.embedReply([{ pauseMs: 400 }])
 
-    const embedding = failureOf(runner.embed(texts(3), "query", { signal: caller.signal }))
+    const embedding = failureOf(runner.embed(texts(3), "query", { signal: caller.signal, budget: "asked" }))
     await clock.turn()
     clock.advance(100)
     caller.abort()
@@ -2287,7 +2358,7 @@ describe("embedding", () => {
   test("never reaches the provider when it was cancelled before it was made", async () => {
     const { runner, openai, db } = openModelBench()
 
-    const failure = await failureOf(runner.embed(texts(3), "query", { signal: AbortSignal.abort() }))
+    const failure = await failureOf(runner.embed(texts(3), "query", { signal: AbortSignal.abort(), budget: "asked" }))
 
     expect(failure).toMatchObject({ failure: "cancelled" })
     expect(openai.embedRequests).toEqual([])
@@ -2297,7 +2368,7 @@ describe("embedding", () => {
   test("is not to be had while no provider with an embedding model has a key: no model is in use, and nothing is sent", async () => {
     const { runner, openai, anthropic, db } = openModelBench({ keys: ["anthropic"] })
 
-    const failure = await failureOf(runner.embed(texts(3), "document"))
+    const failure = await failureOf(runner.embed(texts(3), "document", { budget: "unprompted" }))
 
     expect(runner.embedding()).toBeNull()
     expect(failure).toBeInstanceOf(RpcError)
@@ -2321,7 +2392,7 @@ describe("embedding", () => {
   test("fails by name when the catalog lists an embedding model for a provider whose adapter cannot embed", async () => {
     const { runner, db } = openModelBench({ client: (double) => ({ name: double.name, stream: (request) => double.stream(request) }) })
 
-    const failure = await failureOf(runner.embed(texts(3), "document"))
+    const failure = await failureOf(runner.embed(texts(3), "document", { budget: "unprompted" }))
 
     expect(failure).toBeInstanceOf(KurokoError)
     expect(failure).toMatchObject({ message: "the catalog lists an embedding model for openai, whose adapter cannot embed" })
@@ -2333,13 +2404,13 @@ describe("embedding", () => {
     for (let n = 0; n < 8; n++) openai.embedReply([{ fail: down() }])
 
     for (let n = 0; n < 4; n++) {
-      const embedding = failureOf(runner.embed(texts(1), "document"))
+      const embedding = failureOf(runner.embed(texts(1), "document", { budget: "unprompted" }))
       await clock.turn()
       await elapse(clock, LONGEST_RETRY_MS)
       await embedding
     }
 
-    expect(await runner.embed(texts(1), "document")).toHaveLength(1)
+    expect(await runner.embed(texts(1), "document", { budget: "unprompted" })).toHaveLength(1)
     expect(openai.embedRequests).toHaveLength(9)
   })
 })
@@ -2351,8 +2422,8 @@ describe("the meter's row for an embedding call that did not end well", () => {
     openai.embedReply([{ pauseMs: HOUR }])
     openai.embedReply([{ pauseMs: HOUR }])
 
-    await failureOf(runner.embed(["the rollout starts on Monday"], "document"))
-    const slow = failureOf(runner.embed(["the rollout starts on Monday"], "document"))
+    await failureOf(runner.embed(["the rollout starts on Monday"], "document", { budget: "unprompted" }))
+    const slow = failureOf(runner.embed(["the rollout starts on Monday"], "document", { budget: "unprompted" }))
     await clock.turn()
     await elapse(clock, EMBED_LIMIT_MS + LONGEST_RETRY_MS + EMBED_LIMIT_MS)
     await slow
@@ -2367,10 +2438,23 @@ describe("the meter's row for an embedding call that did not end well", () => {
   test("holds a cost of nothing when the call was cancelled before it was sent", async () => {
     const { runner, openai, db } = openModelBench()
 
-    await failureOf(runner.embed(["the rollout starts on Monday"], "document", { signal: AbortSignal.abort() }))
+    await failureOf(runner.embed(["the rollout starts on Monday"], "document", { signal: AbortSignal.abort(), budget: "unprompted" }))
 
     expect(openai.embedRequests).toEqual([])
     expect(calls(db).map((call) => [call.outcome, call.inputTokens, call.costUsd])).toEqual([["cancelled", 0, 0]])
+  })
+
+  test("holds who the call was for, when it failed and when it was cancelled before it was sent", async () => {
+    const { runner, openai, db } = openModelBench()
+    openai.embedReply([{ fail: new ProviderError("openai", "bad_request", 400) }])
+
+    await failureOf(runner.embed(["the rollout starts on Monday"], "query", { budget: "asked" }))
+    await failureOf(runner.embed(["the rollout starts on Monday"], "document", { budget: "unprompted", signal: AbortSignal.abort() }))
+
+    expect(calls(db).map((call) => [call.outcome, call.errorCode, call.budget])).toEqual([
+      ["error", "bad_request", "asked"],
+      ["cancelled", null, "unprompted"]
+    ])
   })
 })
 

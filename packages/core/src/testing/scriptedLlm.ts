@@ -31,10 +31,10 @@ export type ReplyStep = string | { call: LlmToolCall } | { pauseMs: number } | {
 export type ScriptedReply = ReplyStep[] | ((request: LlmRequest) => ReplyStep[])
 
 /**
- * What a scripted embedding call does: wait on the clock, fail instead of answering, or answer with vectors of so many numbers
- * in place of the length it was asked for.
+ * What a scripted embedding call does: wait on the clock, fail instead of answering, answer with vectors of so many numbers
+ * in place of the length it was asked for, or report a count of its own.
  */
-export type EmbedStep = { pauseMs: number } | { fail: Error } | { dimensions: number }
+export type EmbedStep = { pauseMs: number } | { fail: Error } | { dimensions: number } | { inputTokens: number }
 
 /** Thrown by a scripted double for a call it cannot answer from its script; it names a place at most, never what was asked. */
 export class UnscriptedCallError extends KurokoError {}
@@ -137,12 +137,15 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
     this.seenEmbeds.push(request)
     this.refuseIfCancelled(request.signal)
     let { dimensions } = request
+    let counted: number | undefined
     for (const step of this.embedSteps.shift() ?? []) {
       if ("fail" in step) throw step.fail
       if ("dimensions" in step) dimensions = step.dimensions
+      else if ("inputTokens" in step) counted = step.inputTokens
       else await this.pause(step.pauseMs, request.signal)
     }
-    return this.embedder.embed({ ...request, dimensions })
+    const embedded = await this.embedder.embed({ ...request, dimensions })
+    return { ...embedded, inputTokens: counted ?? embedded.inputTokens }
   }
 
   private async *play(request: LlmRequest, call: number, scripted: ScriptedReply | undefined): AsyncGenerator<LlmEvent, void, void> {

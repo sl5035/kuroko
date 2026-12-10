@@ -61,7 +61,8 @@ export function settingsAsNew(): ModelSettings {
 export const ASK: RoleRequest = {
   system: "Answer from the evidence alone.",
   messages: [{ role: "user", text: "When does the rollout start?" }],
-  maxOutputTokens: 300
+  maxOutputTokens: 300,
+  budget: "asked"
 }
 
 /** A clock that counts the timers that are set and have neither fired nor been cancelled. */
@@ -149,6 +150,7 @@ export interface CallRow {
   errorCode: string | null
   at: string
   purposeRef: string | null
+  budget: string
 }
 
 /** Every call the meter has kept, in the order the calls ended. */
@@ -156,7 +158,7 @@ export function calls(db: Db): CallRow[] {
   return db.all<CallRow>(
     `SELECT role, provider, model, input_tokens AS inputTokens, cached_tokens AS cachedTokens, output_tokens AS outputTokens,
        cost_usd AS costUsd, first_token_ms AS firstTokenMs, total_ms AS totalMs, outcome, error_code AS errorCode, at,
-       purpose_ref AS purposeRef
+       purpose_ref AS purposeRef, budget
      FROM model_call ORDER BY rowid`
   )
 }

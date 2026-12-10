@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest"
 import type { CostOf } from "../../src/models/config"
 import { createMeter, type MeteredCall, type Meter } from "../../src/models/meter"
 import { seededRandom } from "../../src/platform/random"
-import { openStore, type Db } from "../../src/store"
+import { BUDGET_CLASSES, openStore, type Db } from "../../src/store"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 import { ownTempHome } from "../platform/support"
 import { closing } from "../store/support"
@@ -30,6 +30,7 @@ function metered(fields: Partial<MeteredCall> = {}): MeteredCall {
     outcome: "ok",
     errorCode: null,
     purposeRef: "answer-1",
+    budget: "asked",
     ...fields
   }
 }
@@ -54,9 +55,18 @@ describe("the meter", () => {
         outcome: "ok",
         errorCode: null,
         at: "2026-12-04T09:00:05.000Z",
-        purposeRef: "answer-1"
+        purposeRef: "answer-1",
+        budget: "asked"
       }
     ])
+  })
+
+  test.each(BUDGET_CLASSES)("keeps who a call was for with its row: %s", (budget) => {
+    const { db, meter } = setup()
+
+    meter.record(metered({ budget }))
+
+    expect(calls(db).map((call) => call.budget)).toEqual([budget])
   })
 
   test("asks the catalog what the call cost, by its provider, its model and all it used, and keeps the answer as it is", () => {

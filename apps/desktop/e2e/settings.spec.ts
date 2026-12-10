@@ -342,7 +342,7 @@ test("the Keys, Models and Notes sections show what the core holds, and what is 
   expect(filesHolding(home, MADE_UP_KEY)).toEqual([])
 })
 
-test("the Sources section lists a source once the core holds it and keeps it through a restart, and the Usage section says that no model was called and no stream opened", async ({
+test("the Sources section lists a source once the core holds it and keeps it through a restart, and the Usage section says that no model was called, no stream opened and nothing paused", async ({
   home,
   launchApp
 }) => {
@@ -388,7 +388,39 @@ test("the Sources section lists a source once the core holds it and keeps it thr
   const { usage, speech } = await client.call("usage.summary", {})
   expect(usage).toEqual([])
   expect(speech).toEqual([])
+  // So nothing counted toward the cap or beside it, and with no embedding model there is nothing for the cap to pause.
+  await expect(
+    settings.getByText("Kuroko may spend $5.00 in any 24 hours on work it does by itself. In the last 24 hours that work cost $0.0000.", {
+      exact: true
+    })
+  ).toBeVisible()
+  await expect(
+    settings.getByText("Not counted toward that: answers and searches you asked for cost $0.0000, and speech-to-text $0.0000.", {
+      exact: true
+    })
+  ).toBeVisible()
+  await expect(
+    settings.getByText(
+      "Nothing is paused. The cap holds the embedding of new and changed items, which Kuroko does by itself whenever an embedding model is in use.",
+      { exact: true }
+    )
+  ).toBeVisible()
+  expect(await client.call("usage.budget", {})).toEqual({
+    capUsd: 5,
+    unpromptedUsd: 0,
+    unpricedCalls: 0,
+    askedUsd: 0,
+    speechUsd: 0,
+    paused: null
+  })
   await settings.screenshot({ path: test.info().outputPath("usage.png") })
+  // The section asks the core again by itself, the cap with the rest, so a cap set while it is open is the one it shows.
+  await client.call("settings.set", { changes: { "cost.dailyCapUsd": 10 } })
+  await expect(
+    settings.getByText("Kuroko may spend $10.00 in any 24 hours on work it does by itself. In the last 24 hours that work cost $0.0000.", {
+      exact: true
+    })
+  ).toBeVisible({ timeout: ASKED_AGAIN_MS })
   client.close()
 
   // A core that goes is said to be away, over the source that was read of it. The section is itself again once a core

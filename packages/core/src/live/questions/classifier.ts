@@ -33,6 +33,8 @@ export async function classify(
     messages: [{ role: "user", text: triggerMessage(input) }],
     maxOutputTokens: TRIGGER_MAX_OUTPUT_TOKENS,
     jsonSchema: TRIGGER_PROMPT.schema,
+    // Kuroko asks this by itself of a line it heard, which nobody asked it to judge.
+    budget: "unprompted",
     signal,
     // Sent once: a second try would wait 2,500 ms more for a verdict on a turn that has gone by, and be billed again.
     once: true

@@ -151,6 +151,14 @@ function untilEmbedded(core: TestCore): Promise<void> {
   return until(core, async () => (await core.client.call("health", {})).vectors.embedded === CHUNKS)
 }
 
+/** Lets the background work go on until every chunk of the workspace waits for a vector of the model in use, and none has one. */
+function untilEveryChunkWaits(core: TestCore): Promise<void> {
+  return until(core, async () => {
+    const { vectors } = await core.client.call("health", {})
+    return vectors.embedded === 0 && vectors.waiting === CHUNKS
+  })
+}
+
 /** Asks a question, with an image of the screen when one is given, and follows its answer to the end. */
 async function ask(core: AnsweringCore, question: string, image?: MethodParams<"answer.ask">["image"]): Promise<Followed> {
   const { answerId } = await core.client.call("answer.ask", image === undefined ? { question } : { question, image })
@@ -2380,7 +2388,7 @@ describe("a core started on a data folder in which a core died while it was work
 })
 
 describe("a core whose embedding model is set to one whose name differs from the model in use only in its capitals", () => {
-  test("stores the change and tells of it, embeds the chunks for that model too, still rebuilds its index and takes a key, and starts again on the same folder", async () => {
+  test("stores the change and tells of it, makes that model's index beside the first under a name no index had, holds its embedding since Kuroko has no price for it, still rebuilds its index and takes a key, and starts again on the same folder", async () => {
     const temp = ownTempHome()
     const secrets = memorySecrets({ "openai.apiKey": KEY })
     const first = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE), secrets }, temp)
@@ -2390,32 +2398,48 @@ describe("a core whose embedding model is set to one whose name differs from the
     first.client.on("settings.changed", ({ keys }) => void told.push(keys))
     await first.client.subscribe(["settings.changed"])
     const renamed = { provider: "openai", model: "Text-Embedding-3-Small", dimensions: 512 } as const
+    const documentsEmbedded = (core: TestCore): number =>
+      core.providers.openai.embedRequests.filter(({ purpose }) => purpose === "document").length
+    const embeddedBefore = documentsEmbedded(first)
 
     const { settings } = await first.client.call("settings.update", { changes: { "models.embedding": renamed } })
     await until(first, () => told.length > 0)
-    await untilEmbedded(first)
+    await untilEveryChunkWaits(first)
     const rebuilt = await first.client.call("index.rebuild", {})
     const keyTaken = await first.client.call("secrets.set", { name: "openai.apiKey", value: KEY })
-    await untilEmbedded(first)
+    await untilEveryChunkWaits(first)
+    const embeddedAfter = documentsEmbedded(first)
     await first.core.stop()
     await first.client.closed
     const second = await ownTestCore({ clock: first.platform.clock, secrets }, temp)
     const db = ownConnection(second)
     const indexes = (): object[] => db.all("SELECT name, model FROM vector_index ORDER BY created_at, name")
-    await until(second, () => indexes().length === 1)
+    await untilEveryChunkWaits(second)
 
     expect(settings["models.embedding"]).toEqual(renamed)
     expect(told).toEqual([["models.embedding"]])
     expect(rebuilt).toEqual({ accounts: [{ accountId: "fixture-small", units: 29, chunks: CHUNKS, failed: 0 }] })
     expect(keyTaken).toEqual({})
-    expect(await second.client.call("health", {})).toMatchObject({ status: "ok", vectors: { embedded: CHUNKS, waiting: 0 } })
-    // The renamed model's index was made beside the first one, under a name no index had: the first went once this one lacked nothing.
-    expect(indexes()).toEqual([{ name: "vec_text_embedding_3_small_512_2", model: "Text-Embedding-3-Small" }])
+    // Kuroko has no price for the model by that name, so nothing is sent to it that the cap could not count.
+    expect([embeddedAfter, documentsEmbedded(second)]).toEqual([embeddedBefore, 0])
+    expect(await second.client.call("health", {})).toMatchObject({
+      status: "ok",
+      jobs: { failed: 0 },
+      vectors: { embedded: 0, waiting: CHUNKS }
+    })
+    // The renamed model's index was made beside the first one, under a name no index had; the first stays while this one lacks its vectors.
+    expect(indexes()).toEqual([
+      { name: "vec_text_embedding_3_small_512", model: "text-embedding-3-small" },
+      { name: "vec_text_embedding_3_small_512_2", model: "Text-Embedding-3-Small" }
+    ])
     expect(
       [...first.platform.logger.records, ...second.platform.logger.records].filter(({ event }) => event === "vector_index_removed")
-    ).toEqual([
-      { level: "info", scope: "store", event: "vector_index_removed", fields: { model: "text-embedding-3-small", dimensions: 512 } }
-    ])
+    ).toEqual([])
+    // Each core held the embedding as it found the model in use without a price, and never let go of it.
+    const holds = ({ platform }: TestCore): object[] =>
+      platform.logger.records.filter(({ scope, event }) => scope === "jobs" && (event === "held" || event === "hold_ended"))
+    const held = { level: "info", scope: "jobs", event: "held", fields: { kinds: "embed", until: null } }
+    expect([holds(first), holds(second)]).toEqual([[held], [held]])
   })
 })
 

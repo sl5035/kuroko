@@ -1,7 +1,16 @@
 import { createHash } from "node:crypto"
-import { ProviderError, type LlmEvent, type ModelRunner } from "../../src/models/types"
+import { ProviderError, type EmbedOptions, type LlmEvent, type ModelRunner } from "../../src/models/types"
 import { seededRandom } from "../../src/platform/random"
-import { openStore, writeChunk, writeVectors, type ChunkRow, type Db, type EmbeddingModel, type VectorIndex } from "../../src/store"
+import {
+  openStore,
+  writeChunk,
+  writeVectors,
+  type BudgetClass,
+  type ChunkRow,
+  type Db,
+  type EmbeddingModel,
+  type VectorIndex
+} from "../../src/store"
 import { ensureVectorIndex, queueUnit } from "../../src/store/vectors"
 import { FakeClock, hashEmbedding, MemoryLogger } from "../../src/testing/index"
 import { ACCOUNT, at, connect, START, type Bench } from "../ingest/support"
@@ -16,6 +25,7 @@ export interface EmbedCall {
   texts: string[]
   purpose: "document" | "query"
   signal: AbortSignal | undefined
+  budget: BudgetClass
 }
 
 /**
@@ -36,11 +46,11 @@ export class WordModels implements ModelRunner {
     return this.model
   }
 
-  async embed(texts: string[], purpose: "document" | "query", options?: { signal?: AbortSignal }): Promise<Float32Array[]> {
-    this.calls.push({ texts, purpose, signal: options?.signal })
+  async embed(texts: string[], purpose: "document" | "query", { signal, budget }: EmbedOptions): Promise<Float32Array[]> {
+    this.calls.push({ texts, purpose, signal, budget })
     const step = this.script.shift()
     if (step instanceof Error) throw step
-    await (step === undefined || this.ignoresAbort ? step : unlessAborted(step, options?.signal))
+    await (step === undefined || this.ignoresAbort ? step : unlessAborted(step, signal))
     return texts.map((text) => wordVector(text, this.model?.dimensions ?? WORD_MODEL.dimensions))
   }
 
