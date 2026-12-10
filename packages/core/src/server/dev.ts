@@ -12,9 +12,11 @@ import { createFixtureConnector } from "../connectors/fixture/index"
 import { forgetOtherFailures, itemKey } from "../ingest/append"
 import { derivationHandlers } from "../ingest/derive"
 import { isoTime } from "../ingest/encoding"
+import { extractUnit, type ExtractOutcome } from "../ingest/extract"
 import { factDerivationHandlers } from "../ingest/facts"
 import { drain } from "../ingest/jobs"
 import { syncStream } from "../ingest/sync"
+import { hasUnit, unitKeyOf } from "../ingest/units"
 import { NO_EMBEDDING_MODEL } from "../models/run"
 import { ProviderError, type ModelRunner } from "../models/types"
 import type { Clock } from "../platform/clock"
@@ -35,7 +37,7 @@ import {
 import { recordReads } from "../store/answers"
 import { chunksHolding, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
-import { eventTimes } from "../store/events"
+import { eventTimes, readPlacement } from "../store/events"
 import { tellAnswersChanged } from "./answers"
 import { tellFactsChanged } from "./facts"
 import type { ServiceHandlers } from "./rpc"
@@ -47,11 +49,13 @@ export interface DevDependencies {
   logger: Logger
   /**
    * Says which embedding model is in use, so that the chunks a load cuts are queued for their vectors, embeds a timed
-   * question and asks the model that checks a line.
+   * question, and asks the model that checks a line and the one that reads a unit.
    */
   models: ModelRunner
   /** Opens the folder a client names, as the platform's `files` does. */
   files(root: string): Files
+  /** The model that serves the `extract` role now, or null while none does. */
+  extractionModel(): string | null
   /** Tells the background work that chunks were cut, and that jobs may have been queued. */
   wake(): void
 }
@@ -73,8 +77,9 @@ export function devHandlers({
   logger,
   models,
   files,
+  extractionModel,
   wake
-}: DevDependencies): Pick<ServiceHandlers, "dev.seed" | "dev.embedQuestion" | "dev.checkLine"> {
+}: DevDependencies): Pick<ServiceHandlers, "dev.seed" | "dev.embedQuestion" | "dev.checkLine" | "dev.extractUnit"> {
   const seams = { db, clock, random, logger }
   return {
     async "dev.seed"(params, { publish, signal }) {
@@ -121,7 +126,47 @@ export function devHandlers({
       // What is measured is the checker, so a line it objects to is told as taken away, not as merely unconfirmed.
       const settled = await checkLine(models, { question, above: [], line, excerpts }, { withdraw: true, budget: "asked" })
       return { outcome: "settled", ...settled, chunks: chunkIds }
+    },
+    async "dev.extractUnit"({ accountId, source, objectId }, { publish, signal }) {
+      const placement = readPlacement(db, { accountId, source, objectId })
+      if (placement === undefined) return { outcome: "skipped", why: "gone" }
+      // A person is stored and never cut, so no unit holds one.
+      if (!hasUnit(placement.kind)) return { outcome: "skipped", why: "not_read" }
+      const onFactsChanged = (subjectIds: string[]): void => tellFactsChanged(publish, subjectIds)
+      const unit = { accountId, source, unitKey: unitKeyOf(placement) }
+      let reading: ExtractOutcome
+      try {
+        reading = await extractUnit({ ...seams, models, extractionModel, onFactsChanged }, unit, { budget: "asked", again: true, signal })
+      } catch (err) {
+        // Refused with the code an answer that failed so is given, in the provider error's words, which name no text.
+        if (err instanceof ProviderError) throw new RpcError(failureCodeOf(err), err.message)
+        throw err
+      }
+      return devReading(reading)
     }
+  }
+}
+
+/** What a developer's call is told of a reading: each passed statement's item by its key, and its value as code read it. */
+function devReading(reading: ExtractOutcome): MethodResult<"dev.extractUnit"> {
+  switch (reading.outcome) {
+    case "read": {
+      const { proposed, passed, stored, dropped } = reading
+      const statements = passed.map(({ line, speechAct, subject, predicate, value }) => ({
+        line,
+        speechAct,
+        subject: "item" in subject ? subject.item.key : null,
+        predicate,
+        value: value.shown
+      }))
+      return { outcome: "read", proposed, passed: statements, stored, dropped }
+    }
+    case "unanswered":
+      return { outcome: "unanswered", why: reading.why }
+    case "skipped":
+      // Read again whatever its state, a unit is never found already read: only the type cannot say so.
+      if (reading.why === "already_read") throw new KurokoError("a unit read again was found already read")
+      return { outcome: "skipped", why: reading.why }
   }
 }
 

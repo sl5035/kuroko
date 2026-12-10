@@ -5,6 +5,7 @@ import { describe, expect, test } from "vitest"
 import { createAnswerEngine } from "../../src/answer/engine"
 import { CONNECTORS } from "../../src/connectors/registry"
 import { createRetriever } from "../../src/index/retrieval"
+import { servingExtractionModel } from "../../src/ingest/extract"
 import { enqueue } from "../../src/ingest/jobs"
 import { createBudget } from "../../src/models/budget"
 import { CATALOG, costOf } from "../../src/models/catalog"
@@ -88,6 +89,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     models,
     budget,
     retrieve,
+    extractionModel: () => servingExtractionModel(bench.db, secrets, CATALOG),
     answers: createAnswerEngine({
       ...bench,
       runner: models,

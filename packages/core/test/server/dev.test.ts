@@ -7,14 +7,18 @@ import { buildEvidencePack } from "../../src/answer/evidence"
 import { CHECK_PROMPT } from "../../src/answer/prompts/check"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { disconnectAccount, disconnectHandlers } from "../../src/ingest/disconnect"
+import type { ExtractedStatement } from "../../src/ingest/extractPrompt"
 import { drain } from "../../src/ingest/jobs"
+import { entityIdOf } from "../../src/ledger/ids"
 import { CATALOG } from "../../src/models/catalog"
 import { devHandlers } from "../../src/server/dev"
 import { chunksHolding } from "../../src/store/chunks"
 import { countAccountRows, listAccounts, listStreams, readAccount, readStream } from "../../src/store/index"
 import { ProviderError, type ProviderName } from "../../src/models/types"
+import { memorySecrets } from "../../src/platform/secrets"
 import { createTestPlatform, type ReplyStep } from "../../src/testing/index"
 import { chunkTitled } from "../answer/support"
+import { ownConnection } from "../component/support"
 import { openVectorBench } from "../index/support"
 import {
   ACCOUNT,
@@ -38,7 +42,7 @@ import {
   type Bench
 } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
-import { errorOf, greetedPeer, modelsOver, serveRpc, successOf } from "./support"
+import { clockAfter, errorOf, greetedPeer, modelsOver, ownTestCore, serveRpc, SMALL_WORKSPACE, successOf } from "./support"
 
 const NO_FOLDER = "dev.seed was given a path that is no folder"
 const NO_STREAM = "the folder holds no stream to load: a stream is a file named <stream>.jsonl"
@@ -68,7 +72,13 @@ function lines(events: SourceEvent[]): string {
 async function seeding(bench: Bench = openBench(), keys: ProviderName[] = []) {
   const wakes: string[] = []
   const { models } = modelsOver(bench, keys)
-  const handlers = devHandlers({ ...bench, models, files: createTestPlatform().files, wake: () => void wakes.push("wake") })
+  const handlers = devHandlers({
+    ...bench,
+    models,
+    files: createTestPlatform().files,
+    extractionModel: () => null,
+    wake: () => void wakes.push("wake")
+  })
   const { socketPath, logger } = await serveRpc(handlers, undefined, { devMethods: true })
   const peer = await greetedPeer(socketPath)
   return { bench, wakes, rpcLogger: logger, seed: (folder: string) => peer.request(1, "dev.seed", { path: folder }) }
@@ -611,7 +621,7 @@ async function checking(keys: ProviderName[] = ["openai"], more: SourceEvent[] =
   append(bench, [KICKOFF, MOVED, TICKET, PLAN, ...more])
   await deriveQueued(bench)
   const { models, providers } = modelsOver(bench, keys)
-  const handlers = devHandlers({ ...bench, models, files: createTestPlatform().files, wake: () => {} })
+  const handlers = devHandlers({ ...bench, models, files: createTestPlatform().files, extractionModel: () => null, wake: () => {} })
   const { socketPath, logger } = await serveRpc(handlers, undefined, { devMethods: true })
   const peer = await greetedPeer(socketPath)
   const check = (params: MethodParams<"dev.checkLine">): Promise<unknown> => peer.request(1, "dev.checkLine", params)
@@ -1021,5 +1031,208 @@ describe("dev.checkLine", () => {
       logger.assertNoContent(["rotating", "signing keys", "Theo Brandt", "assigned", "ENG-142", "rollout", "Thursday", "quarter"])
       logger.assertNoContent(["m-moved", "issue-1", "issue-nowhere"])
     }
+  })
+})
+
+// The small workspace's account, named after its folder.
+const SAMPLE_ACCOUNT = "fixture-small"
+// The fifth of the six messages of the thread on webhook retries, which decides the cap.
+const DECIDING = { source: "slack", objectId: "message:C01/1793197800.000000" }
+// The one message of its stretch of the channel, which says what state ENG-101 is in.
+const STATUS_LINE = { source: "slack", objectId: "message:C01/1793700300.000000" }
+const QUESTION = "How many times is a failed webhook retried?"
+const DECIDED = "cap webhook retries at 3"
+
+/** A statement as the model lists one: a decision on the question above, unless the fields say otherwise. */
+function listed(fields: Partial<ExtractedStatement>): ExtractedStatement {
+  return {
+    line: 1,
+    quote: "",
+    basis: "What the line says.",
+    speech_act: "decides",
+    subject: "new",
+    new_topic: QUESTION,
+    predicate: "decision",
+    value: DECIDED,
+    person: "",
+    date_phrase: "",
+    date_iso: "",
+    since_phrase: "",
+    since_iso: "",
+    replaces: "",
+    ...fields
+  }
+}
+
+// What the model lists of the thread: the decision, a proposal and a question, a quote its line does not hold, and a line it does not have.
+const THREAD_REPLY = JSON.stringify({
+  claims: [
+    listed({ line: 5, quote: "Decision: cap webhook retries at 3" }),
+    listed({ line: 4, quote: "I'd go lower", speech_act: "proposes", value: "cap webhook retries below 3" }),
+    listed({ line: 2, quote: "What do the staging numbers say?", speech_act: "asks", value: "retry as staging says" }),
+    listed({ line: 3, quote: "Attempts 4 and 5 always helped", speech_act: "states", value: "retry 5 times" }),
+    listed({ line: 7, quote: "Decision: cap webhook retries at 3" })
+  ]
+})
+const THREAD_READ = {
+  outcome: "read",
+  proposed: 5,
+  passed: [{ line: 5, speechAct: "decides", subject: null, predicate: "decision", value: DECIDED }],
+  stored: 0,
+  dropped: { not_a_line: 1, quote: 1, speech_act: 2, subject: 0, owner: 0, due_date: 0, decision_words: 0, status: 0, duplicate: 0 }
+}
+// The words of the sample workspace's thread and status line, which no line of the log may hold.
+const THREAD_WORDS = ["webhook", "retries", "staging", "I'd go lower", "Jonas", "ENG-101", "in review", "cutover"]
+
+/**
+ * A whole core that serves the development methods, with the small workspace loaded and a key for the scripted OpenAI unless told
+ * otherwise. `extract` puts the unit that holds an object to the extraction model, over a connection of the test's own.
+ */
+async function extracting({ key = true } = {}) {
+  const secrets = memorySecrets(key ? { "openai.apiKey": "made-up-openai-key-0123456789" } : {})
+  const testCore = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE), secrets })
+  await testCore.client.call("dev.seed", { path: SMALL_WORKSPACE })
+  const peer = await greetedPeer(testCore.core.socketPath)
+  const extract = (object: { source: string; objectId: string }, id = 1): Promise<unknown> =>
+    peer.request(id, "dev.extractUnit", { accountId: SAMPLE_ACCOUNT, ...object })
+  return { ...testCore, llm: testCore.providers.openai, db: ownConnection(testCore), extract }
+}
+
+/** The meter's rows of the calls of the extraction model, oldest first. */
+function extractionsMetered(db: Bench["db"]): unknown[] {
+  return db.all("SELECT budget, outcome FROM model_call WHERE role = 'extract' ORDER BY rowid")
+}
+
+describe("dev.extractUnit", () => {
+  test("puts the unit that holds the object to the extraction model and answers what code kept of the reply, a decision stored as no claim", async () => {
+    const { llm, db, extract } = await extracting()
+    llm.extractReply([THREAD_REPLY])
+
+    expect(await extract(DECIDING)).toEqual(successOf(1, THREAD_READ))
+
+    const [request] = llm.extractRequests
+    expect(llm.extractRequests).toHaveLength(1)
+    expect(JSON.stringify(request?.messages)).toContain("Agreed. Decision: cap webhook retries at 3.")
+    expect(db.all("SELECT 1 FROM claim WHERE method = 'llm'")).toEqual([])
+  })
+
+  test("has its call metered as one a developer asked for, under the reading's name", async () => {
+    const { llm, db, extract } = await extracting()
+    llm.extractReply([THREAD_REPLY])
+
+    await extract(DECIDING)
+
+    const [run] = db.all<{ derivationId: string }>("SELECT derivation_id AS derivationId FROM extraction_run")
+    expect(db.all("SELECT role, budget, purpose_ref AS purposeRef FROM model_call WHERE role = 'extract'")).toEqual([
+      { role: "extract", budget: "asked", purposeRef: run?.derivationId }
+    ])
+  })
+
+  test("reads a unit already read in its state again, each time it is asked", async () => {
+    const { llm, db, extract } = await extracting()
+    llm.extractReplyAlways([THREAD_REPLY])
+
+    const first = await extract(DECIDING, 1)
+    const second = await extract(DECIDING, 2)
+
+    expect([first, second]).toEqual([successOf(1, THREAD_READ), successOf(2, THREAD_READ)])
+    expect(llm.extractRequests).toHaveLength(2)
+    expect(extractionsMetered(db)).toEqual([
+      { budget: "asked", outcome: "ok" },
+      { budget: "asked", outcome: "ok" }
+    ])
+  })
+
+  test("names a passed statement's item by the key people name it by, and stores its claim, which the tracker's own record bears out", async () => {
+    const { llm, db, extract } = await extracting()
+    llm.extractReply([
+      JSON.stringify({
+        claims: [
+          listed({
+            quote: "ENG-101 status: in review",
+            speech_act: "states",
+            subject: "S1",
+            new_topic: "",
+            predicate: "status",
+            value: "in review"
+          })
+        ]
+      })
+    ])
+
+    const answer = await extract(STATUS_LINE)
+
+    expect(answer).toEqual(
+      successOf(1, {
+        ...THREAD_READ,
+        proposed: 1,
+        // In Review is a state of the category the tracker calls started.
+        passed: [{ line: 1, speechAct: "states", subject: "ENG-101", predicate: "status", value: "started" }],
+        stored: 1,
+        dropped: { ...THREAD_READ.dropped, not_a_line: 0, quote: 0, speech_act: 0 }
+      })
+    )
+    const issueEntity = entityIdOf({ accountId: SAMPLE_ACCOUNT, source: "linear", objectId: "issue:ENG-101" })
+    expect(db.all("SELECT subject_id AS subjectId, predicate, value_text AS valueText, tier FROM claim WHERE method = 'llm'")).toEqual([
+      { subjectId: issueEntity, predicate: "status", valueText: "In Review", tier: 2 }
+    ])
+  })
+
+  test.each([
+    ["an issue's own object, which code reads", { source: "linear", objectId: "issue:ENG-101" }, "not_read"],
+    ["a person, who is in no unit", { source: "slack", objectId: "slack:user:U01" }, "not_read"],
+    ["a direct message", { source: "slack", objectId: "message:D01/1791886500.000000" }, "direct_message"],
+    ["a message its source has deleted", { source: "slack", objectId: "message:C01/1792587720.000000" }, "gone"],
+    ["an object the account never held", { source: "slack", objectId: "message:C01/1790000000.000000" }, "gone"],
+    ["an object of the account under another source", { source: "github", objectId: DECIDING.objectId }, "gone"]
+  ])("puts nothing to the model for %s, and answers why", async (_what, object, why) => {
+    const { llm, db, platform, extract } = await extracting()
+
+    expect(await extract(object)).toEqual(successOf(1, { outcome: "skipped", why }))
+
+    expect(llm.extractRequests).toEqual([])
+    expect(extractionsMetered(db)).toEqual([])
+    expect(platform.logger.records.filter((record) => record.level === "error")).toEqual([])
+  })
+
+  test("puts nothing to a model while no key serves the role", async () => {
+    const { llm, db, extract } = await extracting({ key: false })
+
+    expect(await extract(DECIDING)).toEqual(successOf(1, { outcome: "skipped", why: "no_model" }))
+
+    expect(llm.extractRequests).toEqual([])
+    expect(extractionsMetered(db)).toEqual([])
+  })
+
+  test("answers a call the provider refused as unanswered, and is not tried again", async () => {
+    const { llm, extract } = await extracting()
+    llm.extractReply([{ fail: new ProviderError("openai", "refused") }])
+
+    expect(await extract(DECIDING)).toEqual(successOf(1, { outcome: "unanswered", why: "refused" }))
+
+    expect(llm.extractRequests).toHaveLength(1)
+  })
+
+  test("is refused with rate_limited when the provider is, in the provider error's words", async () => {
+    const { llm, db, extract } = await extracting()
+    // It asks for a longer wait than a retry waits, so the call is not tried again.
+    llm.extractReply([{ fail: new ProviderError("openai", "rate_limited", 429, 30_000) }])
+
+    expect(await extract(DECIDING)).toEqual(errorOf(1, "rate_limited", "openai call failed: rate_limited (HTTP 429)"))
+
+    expect(llm.extractRequests).toHaveLength(1)
+    expect(db.all("SELECT 1 FROM extraction_run")).toEqual([])
+  })
+
+  test("writes nothing of the unit or the reply to the log, whether the unit is read, refused or left alone", async () => {
+    const { llm, platform, extract } = await extracting()
+    llm.extractReply([THREAD_REPLY]).extractReply([{ fail: new ProviderError("openai", "refused") }])
+
+    await extract(DECIDING)
+    await extract(DECIDING)
+    await extract({ source: "slack", objectId: "message:D01/1791886500.000000" })
+
+    expect(platform.logger.records.filter(({ event }) => event === "extracted")).toHaveLength(1)
+    platform.logger.assertNoContent([...THREAD_WORDS, QUESTION, DECIDED, "page-break", "1793197800", "1791886500"])
   })
 })

@@ -662,6 +662,7 @@ async function serve(parts: Parts): Promise<Core> {
     budget,
     retrieve,
     answers,
+    extractionModel,
     ...accounts,
     devMethods,
     startedAt,

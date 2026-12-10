@@ -1104,6 +1104,55 @@ export const METHODS = {
     ]),
     window: false,
     dev: true
+  },
+  // Puts the unit that holds an object to the extraction model, as the background work would but as asked work, and stores what code
+  // keeps of the reply as it does, also for a unit already read in its state. For measuring extraction on units written by hand.
+  "dev.extractUnit": {
+    params: z.strictObject({ accountId: z.string().min(1), source: z.string().min(1), objectId: z.string().min(1) }),
+    result: z.discriminatedUnion("outcome", [
+      z.strictObject({
+        outcome: z.literal("read"),
+        // The statements the model listed.
+        proposed: COUNT_SCHEMA,
+        // Those that passed every check made in code, in the reply's order, as code read them.
+        passed: z.array(
+          z.strictObject({
+            // The line's number in the unit, from 1.
+            line: z.int().min(1),
+            speechAct: z.enum(["states", "decides", "commits", "reports"]),
+            // An item by the key people name it by, or null for a decision on a question no known item covers.
+            subject: z.string().min(1).nullable(),
+            predicate: z.enum(["owner", "status", "due_date", "decision"]),
+            // The owner's name now, the status's category, the day as YYYY-MM-DD, or the decision's sentence.
+            value: z.string()
+          })
+        ),
+        // The claims stored of them: none of a decision, which waits for its topic.
+        stored: COUNT_SCHEMA,
+        // How many statements each check dropped.
+        dropped: z.strictObject({
+          not_a_line: COUNT_SCHEMA,
+          quote: COUNT_SCHEMA,
+          speech_act: COUNT_SCHEMA,
+          subject: COUNT_SCHEMA,
+          owner: COUNT_SCHEMA,
+          due_date: COUNT_SCHEMA,
+          decision_words: COUNT_SCHEMA,
+          status: COUNT_SCHEMA,
+          duplicate: COUNT_SCHEMA
+        })
+      }),
+      // The model was asked and its reply gave nothing code could read, or the provider refused the request.
+      z.strictObject({ outcome: z.literal("unanswered"), why: z.enum(["unreadable", "refused", "bad_request"]) }),
+      // Nothing was asked: the object or its unit is gone, the object is in no unit (a person) or its unit is an item's own, a direct
+      // message's or too long, no model serves the role, its account is on its way out, or the unit changed while the model read it.
+      z.strictObject({
+        outcome: z.literal("skipped"),
+        why: z.enum(["gone", "not_read", "direct_message", "too_long", "no_model", "being_removed", "superseded"])
+      })
+    ]),
+    window: false,
+    dev: true
   }
 } as const satisfies Record<string, MethodDefinition>
 

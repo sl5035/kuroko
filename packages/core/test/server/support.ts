@@ -238,7 +238,8 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "audit.reads": () => ({ reads: [] }),
   "dev.seed": () => SEEDED,
   "dev.embedQuestion": () => ({ model: "text-embedding-3-small", dimensions: 512, ms: 0 }),
-  "dev.checkLine": () => ({ outcome: "dropped", check: "citation", chunks: ["made-up-chunk"] })
+  "dev.checkLine": () => ({ outcome: "dropped", check: "citation", chunks: ["made-up-chunk"] }),
+  "dev.extractUnit": () => ({ outcome: "skipped", why: "no_model" })
 }
 
 /** The number the evidence a model was sent gives to the excerpt with this title: the number a reply cites it by. */
