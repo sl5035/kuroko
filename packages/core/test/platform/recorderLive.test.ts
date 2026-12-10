@@ -97,10 +97,9 @@ describe("standingClock", () => {
     expect(fired).toBe(false)
   })
 
-  test("reads the calendar in the time zone of the clock it waits on", () => {
-    const clock = standingClock(new FakeClock(AT), new FakeClock(AT, "Pacific/Pago_Pago"))
-
-    expect(clock.timeZone()).toBe("Pacific/Pago_Pago")
+  test("tells the time zone of the clock whose time it tells, not of the one it waits on", () => {
+    expect(standingClock(new FakeClock(AT, "Asia/Tokyo"), new FakeClock()).timeZone()).toBe("Asia/Tokyo")
+    expect(standingClock(new FakeClock(AT), new FakeClock(0, "Asia/Tokyo")).timeZone()).toBe("UTC")
   })
 })
 
