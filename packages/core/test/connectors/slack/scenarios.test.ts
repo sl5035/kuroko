@@ -106,10 +106,10 @@ function scenario(
     clock,
     bench,
     async read() {
-      const { files, http, sockets, logger } = platform
+      const { files, http, sockets, workers, logger } = platform
       const config = { containers: [conversation], since: null, options: {} }
       const secret = (): Promise<string> => Promise.resolve(TOKEN)
-      const connector = createConnector(CONNECTORS, "slack", { config, files, http, sockets, clock, logger, secret })
+      const connector = createConnector(CONNECTORS, "slack", { config, files, http, sockets, workers, clock, logger, secret })
       const logged = logger.records.length
       const result = await syncStream(bench, { account: { id: ACCOUNT }, connector, stream: conversation, signal: NEVER })
       const ended = logger.records.slice(logged).filter(({ event }) => event === "walk_ended")

@@ -6,6 +6,8 @@ export interface CitedSource {
   n: number
   /** Its address at its source, or null when it has none. */
   url: string | null
+  /** The source it is from, as the core names it: what its address may lead to depends on that. */
+  source: string
 }
 
 /** An answer as the core has it stored, as much of it as the shell reads: none of its words. */
@@ -27,8 +29,8 @@ const MOST_HEARD = 20
 interface Kept {
   /** Whether this app asked for it: the core tells of the answers its other clients ask for as well. */
   asked: boolean
-  /** The address of each source it cites, by the source's number. */
-  urls: Map<number, string>
+  /** The address of each source it cites, with the source it is from, by the source's number. */
+  sources: Map<number, { url: string; source: string }>
 }
 
 /**
@@ -45,10 +47,10 @@ export class RunAnswers {
     this.dropOldest(true, MOST_ASKED)
   }
 
-  /** Keeps the addresses of the sources the core says an answer cites. */
+  /** Keeps the addresses of the sources the core says an answer cites, each with the source it is from. */
   cited(answerId: string, citations: readonly CitedSource[]): void {
-    const { urls } = this.kept(answerId)
-    for (const { n, url } of citations) if (url !== null) urls.set(n, url)
+    const { sources } = this.kept(answerId)
+    for (const { n, url, source } of citations) if (url !== null) sources.set(n, { url, source })
     this.dropOldest(false, MOST_HEARD)
   }
 
@@ -61,7 +63,7 @@ export class RunAnswers {
     // One that is still worked out is read back with no line, and cites what the core has told of it so far.
     if (answer === undefined || state === "running") return
     const cited = new Set(lines.flatMap((line) => line.citations))
-    for (const n of answer.urls.keys()) if (!cited.has(n)) answer.urls.delete(n)
+    for (const n of answer.sources.keys()) if (!cited.has(n)) answer.sources.delete(n)
   }
 
   /**
@@ -69,7 +71,7 @@ export class RunAnswers {
    * names an answer as it loses its lines or as it goes. One the app asked for stays listed.
    */
   changed(answerIds: readonly string[]): void {
-    for (const answerId of answerIds) this.answers.get(answerId)?.urls.clear()
+    for (const answerId of answerIds) this.answers.get(answerId)?.sources.clear()
   }
 
   /** Lets go of an answer the core no longer has: it is listed no more, and no source of it is opened. */
@@ -87,16 +89,16 @@ export class RunAnswers {
     return [...this.answers].filter(([, { asked }]) => asked).map(([answerId]) => answerId)
   }
 
-  /** The address of the source an answer of this app's cites under a number, or null when none is kept. */
-  sourceOf(answerId: string, n: number): string | null {
+  /** The address an answer of this app's cites under a number, with the source it is from; null when none is kept. */
+  sourceOf(answerId: string, n: number): { url: string; source: string } | null {
     const answer = this.answers.get(answerId)
-    return answer?.asked ? (answer.urls.get(n) ?? null) : null
+    return answer?.asked ? (answer.sources.get(n) ?? null) : null
   }
 
   private kept(answerId: string): Kept {
     const known = this.answers.get(answerId)
     if (known !== undefined) return known
-    const answer: Kept = { asked: false, urls: new Map() }
+    const answer: Kept = { asked: false, sources: new Map() }
     this.answers.set(answerId, answer)
     return answer
   }

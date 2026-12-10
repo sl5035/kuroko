@@ -98,7 +98,7 @@ describe("packages/core/src", () => {
     async (specifier) => {
       const refusal = finding(
         "kuroko/package-imports",
-        "only its own source files, Node's built-in modules and @kuroko/protocol, sqlite-vec, ws, zod, openai, @anthropic-ai/sdk."
+        "only its own source files, Node's built-in modules and @kuroko/protocol, sqlite-vec, ws, zod, openai, @anthropic-ai/sdk, unpdf."
       )
 
       expect(await lint(UNTYPED, "packages/core/src/platform/http.ts", `import "${specifier}"`)).toEqual([refusal])
@@ -351,7 +351,11 @@ const SEAM_ONLY: [code: string, seam: string, rule: string][] = [
   ["new XMLHttpRequest()", "Http seam", "no-restricted-globals"],
   ['new EventSource("https://example.invalid")', "Http seam", "no-restricted-globals"],
   ['new WebSocket("wss://example.invalid")', "WebSockets seam", "no-restricted-globals"],
-  ['new global.WebSocket("wss://example.invalid")', "WebSockets seam", "no-restricted-globals"]
+  ['new global.WebSocket("wss://example.invalid")', "WebSockets seam", "no-restricted-globals"],
+  ['fs.watch(".", () => {})', "FolderWatch seam", "no-restricted-properties"],
+  ['fs.watchFile(".", () => {})', "FolderWatch seam", "no-restricted-properties"],
+  ['fs.unwatchFile(".")', "FolderWatch seam", "no-restricted-properties"],
+  ['fs.promises.watch(".")', "FolderWatch seam", "no-restricted-properties"]
 ]
 
 // Reaching the same things through the global object, where the rules that read names would not see them.
@@ -407,6 +411,14 @@ const CRYPTO_RANDOM_TAKEN = [
   'export * from "node:crypto"'
 ]
 
+// Taking a function that watches a folder out of node:fs, whose other functions every file may use, without the name ever
+// appearing as a property.
+const FOLDER_WATCH_TAKEN = [
+  'import { watch as _watch } from "node:fs"',
+  'import { watch as _watch } from "node:fs/promises"',
+  'export { watchFile } from "fs"'
+]
+
 const ALLOWED_EVERYWHERE = [
   "queueMicrotask(() => {})",
   "export const epoch = new Date(0)",
@@ -423,7 +435,8 @@ const ALLOWED_EVERYWHERE = [
   'export const load = (fetch: (url: string) => Promise<unknown>): Promise<unknown> => fetch("https://example.invalid")',
   "export type Fetch = typeof fetch",
   "export const pid = process.pid",
-  "export const home = globalThis.structuredClone({})"
+  "export const home = globalThis.structuredClone({})",
+  'export const follow = (seam: { watchFolder(folder: string): Promise<void> }): Promise<void> => seam.watchFolder(".")'
 ]
 
 describe("time, randomness and the network", () => {
@@ -469,6 +482,14 @@ describe("time, randomness and the network", () => {
 
   it.each(CRYPTO_RANDOM_TAKEN)("%s is an error outside platform/ that names the Random seam", async (code) => {
     const refusal = finding("no-restricted-syntax", "use the Random seam.")
+
+    for (const file of [...CORE_SOURCE, ...EVALS_SOURCE, ...TESTS]) expect(await lint(UNTYPED, file, code), file).toEqual([refusal])
+    for (const file of PROTOCOL_SOURCE) expect(await lint(UNTYPED, file, code), file).toEqual([refusal, ZOD_ONLY])
+    for (const file of PLATFORM) expect(await lint(UNTYPED, file, code), file).toEqual([])
+  })
+
+  it.each(FOLDER_WATCH_TAKEN)("%s is an error outside platform/ that names the FolderWatch seam", async (code) => {
+    const refusal = finding("no-restricted-syntax", "use the FolderWatch seam.")
 
     for (const file of [...CORE_SOURCE, ...EVALS_SOURCE, ...TESTS]) expect(await lint(UNTYPED, file, code), file).toEqual([refusal])
     for (const file of PROTOCOL_SOURCE) expect(await lint(UNTYPED, file, code), file).toEqual([refusal, ZOD_ONLY])
@@ -567,6 +588,27 @@ describe("the model SDKs", () => {
   })
 })
 
+describe("the libraries that run in a worker thread", () => {
+  const PDF_TEXT = "packages/core/src/connectors/localfs/pdfText.ts"
+
+  it("may import unpdf in connectors/localfs/pdfText.ts, and in no other file of the core's source", async () => {
+    const refusal = finding("kuroko/package-imports", `Only ${PDF_TEXT} may import unpdf: it runs in a worker thread.`)
+    // The folder's connector, the seam that starts the thread, the wiring, an SDK's adapter and the double that runs tasks.
+    const others = [
+      "packages/core/src/connectors/localfs/index.ts",
+      "packages/core/src/platform/workers.ts",
+      "packages/core/src/main.ts",
+      "packages/core/src/models/openai.ts",
+      "packages/core/src/testing/inlineWorkers.ts"
+    ]
+
+    for (const code of ['import "unpdf"', 'await import("unpdf")', "await import(`unpdf`)"]) {
+      expect(await lint(UNTYPED, PDF_TEXT, code), code).toEqual([])
+      for (const file of others) expect(await lint(UNTYPED, file, code), `${file}: ${code}`).toEqual([refusal])
+    }
+  })
+})
+
 describe("loading a module the import rules cannot read", () => {
   const SOURCE = [...CORE_SOURCE, ...EVALS_SOURCE, ...PROTOCOL_SOURCE, "packages/core/src/platform/clock.ts"]
   const plainString = "Load modules with import and a plain string"
@@ -631,6 +673,8 @@ describe("the real seams", () => {
   const REAL = [
     ...["systemClock", "entropySeed", "monitorLoopDelay", "fileLogger", "createHttp", "createWebSockets", "createPlatform"],
     "tmutilTimeMachine",
+    "nodeFolderWatch",
+    "createWorkers",
     ...RECORDER_NETWORK,
     ...SESSION_OPENERS
   ]

@@ -222,7 +222,14 @@ describe("a started core", () => {
         level: "info",
         scope: "core",
         event: "ready",
-        fields: { coreVersion: packageJson.version, schemaVersion: MIGRATIONS.length, vectorSearch: true, secrets: 2, startMs: 0 }
+        fields: {
+          coreVersion: packageJson.version,
+          schemaVersion: MIGRATIONS.length,
+          vectorSearch: true,
+          workerScript: false,
+          secrets: 2,
+          startMs: 0
+        }
       }
     ])
     platform.logger.assertNoContent(["made-up-key", "openai.apiKey"])

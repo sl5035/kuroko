@@ -142,11 +142,30 @@ describe("runEntry", () => {
         level: "info",
         scope: "core",
         event: "ready",
-        fields: { coreVersion: packageJson.version, schemaVersion: MIGRATIONS.length, vectorSearch: true, secrets: 2, startMs: 0 }
+        fields: {
+          coreVersion: packageJson.version,
+          schemaVersion: MIGRATIONS.length,
+          vectorSearch: true,
+          workerScript: false,
+          secrets: 2,
+          startMs: 0
+        }
       },
       { level: "info", scope: "core", event: "stopped", fields: { uptimeMs: 0 } }
     ])
     platform.logger.assertNoContent(["made-up"])
+  })
+
+  test("hands its core the script its worker threads start from, and the core says in its ready line that it has one", async () => {
+    const { home } = ownTempHome()
+    const host = ownHost()
+    const platform = createTestPlatform()
+    const exit = runEntry(homeFlag(home), host.io, platform, path.join(home, "core.js"))
+    await Promise.race([host.listening, exit])
+    host.signal("SIGTERM")
+
+    expect(await exit).toBe(0)
+    expect(platform.logger.records.find((record) => record.event === "ready")?.fields).toMatchObject({ workerScript: true })
   })
 
   test("hands the vector extension it is given to the store", async () => {

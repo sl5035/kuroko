@@ -2,7 +2,15 @@ import { useId, useState } from "react"
 import { t } from "@shared/i18n"
 import { core } from "@/lib/core"
 import type { AccountAction } from "@/lib/sourceActions"
-import { chosenContainers, droppedInWords, leftOutInWords, nothingOfferedInWords, sinceChoices, type Source } from "@/lib/sources"
+import {
+  chosenContainers,
+  droppedInWords,
+  leftOutInWords,
+  nothingOfferedInWords,
+  otherWayInWords,
+  sinceChoices,
+  type Source
+} from "@/lib/sources"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { FIELD_LOOK } from "@/components/ui/fields"
@@ -34,6 +42,8 @@ export function ChooseWhatToRead({ source, action, now }: ChooseProps) {
   if (offered.length === 0) {
     return <p className="selectable max-w-prose text-body text-fg-2">{nothingOfferedInWords(source.source)}</p>
   }
+  const otherWay = otherWayInWords(source)
+  if (otherWay !== null) return <p className="selectable max-w-prose text-body text-fg-2">{otherWay}</p>
   // A choice that is offered no more gives way to the first: another client can set what the account reads while the form is open.
   const far = choices.find((choice) => choice.id === sinceId) ?? choices[0]
   const containers = chosenContainers(offered, ticked)

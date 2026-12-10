@@ -34,6 +34,9 @@ export async function bundleCoreProcess(root: string, target: BuildOptions["targ
           // sqlite-vec looks for its library with import.meta.resolve, which this format lacks. The shell names
           // the library to the core instead, so that code never runs.
           if (log.code === "EMPTY_IMPORT_META" && log.id?.includes("sqlite-vec")) return
+          // unpdf looks with it for pdfjs-dist's fonts, for a document it opens itself; the core opens each with pdf.js's
+          // own call instead, so that code never runs either.
+          if (log.code === "EMPTY_IMPORT_META" && log.id?.includes("unpdf")) return
           handler(level, log)
         }
       }

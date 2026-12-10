@@ -539,7 +539,7 @@ async function connect(
     const mend = `remove the account with \`kuroko sources remove ${accountId}\` before you connect again`
     throw new KurokoError(`${lost}, and its credential may not have been handed over: ${mend}`, { cause: err })
   }
-  return { text: asJson ? json({ accountId, notSet }) : describeConnected(accountId, notSet) }
+  return { text: asJson ? json({ accountId, notSet }) : describeConnected(accountId, source, notSet) }
 }
 
 /**

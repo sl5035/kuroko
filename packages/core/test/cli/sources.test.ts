@@ -1,3 +1,4 @@
+import fs from "node:fs"
 import path from "node:path"
 import {
   buildErrorResponse,
@@ -31,6 +32,8 @@ const TOKEN = "tok-a"
 const VARIABLE = "KUROKO_SOURCE_FIXTURE_TOKEN"
 const HELD = "the core holds its credential until it stops: check it with `kuroko sources check`\n"
 const NOT_SET = `no credential was handed over: ${VARIABLE} is not set\n`
+// What is said of an account whose source keeps no secret, as a folder's.
+const NEEDS_NONE = "it needs no credential: check it with `kuroko sources check`\n"
 const NO_LASTING_CORE =
   "kuroko: KurokoError: no core serves this data folder, and one started for this command forgets the credential as it stops: " +
   "run `kuroko serve --dev` first\n"
@@ -467,11 +470,29 @@ describe("kuroko sources connect", () => {
   })
 
   test("names each variable that is not set, in one sentence", () => {
-    expect(describeConnected("A1", [])).toBe(`connected account A1\n${HELD}`)
-    expect(describeConnected("A1", [VARIABLE])).toBe(`connected account A1\n${NOT_SET}`)
-    expect(describeConnected("A1", ["KUROKO_SOURCE_QUOLLBASE_ID", "KUROKO_SOURCE_QUOLLBASE_API_KEY"])).toBe(
+    expect(describeConnected("A1", "fixture", [])).toBe(`connected account A1\n${HELD}`)
+    expect(describeConnected("A1", "fixture", [VARIABLE])).toBe(`connected account A1\n${NOT_SET}`)
+    expect(describeConnected("A1", "fixture", ["KUROKO_SOURCE_QUOLLBASE_ID", "KUROKO_SOURCE_QUOLLBASE_API_KEY"])).toBe(
       "connected account A1\nno credential was handed over: KUROKO_SOURCE_QUOLLBASE_ID, KUROKO_SOURCE_QUOLLBASE_API_KEY are not set\n"
     )
+  })
+
+  test("says of a source that keeps no secret that it needs no credential, and not that the core holds one", () => {
+    expect(describeConnected("A1", "localfs", [])).toBe(`connected account A1\n${NEEDS_NONE}`)
+  })
+
+  test("connects a folder on a core that serves no development methods, and says that it needs no credential", async () => {
+    const { home, client, platform } = await ownTestCore()
+    const folder = path.join(ownTempHome().home, "notes")
+    fs.mkdirSync(folder)
+
+    const connected = await ran(["sources", "connect", "localfs", "--options", JSON.stringify({ path: folder }), ...homeFlag(home)])
+
+    const listed = await accounts(client)
+    const accountId = listed[0]?.accountId ?? ""
+    expect(connected).toEqual({ exit: 0, stdout: `connected account ${accountId}\n${NEEDS_NONE}`, stderr: "" })
+    expect(listed).toEqual([{ ...LISTED, accountId, source: "localfs", label: "localfs", secrets: [] }])
+    expect(platform.secrets.names()).toEqual([])
   })
 })
 
@@ -1059,6 +1080,17 @@ describe("describeCheck", () => {
 
     expect(described.problem).toBe(problem)
     expect(described.text.split("\n").slice(0, 2)).toEqual([`A1: checked at ${NOW}`, "  acts as: Maya Okafor (linear:user:u-maya)"])
+  })
+
+  // A folder's check says so of a folder Kuroko may not read, naming the place in macOS's privacy settings that allows it.
+  test("says that the core lacks a permission, and not a credential, of an account whose source keeps no secret", () => {
+    const answer = { problem: "forbidden" as const, missing: ["Files and Folders"], containers: [], expiresAt: null }
+    const folder: Listed = { ...LISTED, source: "localfs", secrets: [], check: { at: NOW, error: null, answer } }
+
+    expect(describeCheck(folder, false).problem).toBe("the core lacks a permission: Files and Folders")
+    expect(describeCheck({ ...folder, check: { at: NOW, error: null, answer: { ...answer, missing: [] } } }, false).problem).toBe(
+      "the core lacks a permission"
+    )
   })
 
   test("tells a check that could not be made now before what the source said at an earlier one", () => {

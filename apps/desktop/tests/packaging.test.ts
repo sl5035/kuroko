@@ -76,6 +76,20 @@ describe("the electron-builder configuration", () => {
       expect(config).toHaveProperty(`mac.extendInfo.${key}`, expect.stringMatching(/^Kuroko \S/))
     }
   })
+
+  // A folder added as a source may lie in a place macOS protects, and the core's first read there asks for it in Kuroko's name.
+  it("says why Kuroko reads a folder in each place macOS protects", () => {
+    for (const key of [
+      "NSDocumentsFolderUsageDescription",
+      "NSDesktopFolderUsageDescription",
+      "NSDownloadsFolderUsageDescription",
+      "NSFileProviderDomainUsageDescription",
+      "NSRemovableVolumesUsageDescription",
+      "NSNetworkVolumesUsageDescription"
+    ]) {
+      expect(config).toHaveProperty(`mac.extendInfo.${key}`, expect.stringMatching(/^Kuroko \S/))
+    }
+  })
 })
 
 describe("the app's dependencies", () => {

@@ -31,7 +31,9 @@ import {
   emptyEntry,
   failuresInWords,
   FIRST_READ_DAYS,
+  folderRequest,
   holdingsInWords,
+  isFolderSource,
   lagInWords,
   lastReadInWords,
   leftOutInWords,
@@ -39,6 +41,7 @@ import {
   MOST_LABEL_CHARACTERS,
   nothingOfferedInWords,
   offeredSources,
+  otherWayInWords,
   removalInWords,
   runFailureInWords,
   signInFailureInWords,
@@ -208,6 +211,24 @@ const SIGNED_IN_LINES = {
   }
 } satisfies Record<string, CredentialWords>
 
+/** An account the core runs that reads a folder on this Mac, unless the test says more: the core lists no secret for it. */
+function folder(more: Partial<Source> = {}): Source {
+  return account({ source: "localfs", secrets: [], ...more })
+}
+
+/** What the line of a folder's account says where no value is put into the sentence, each whole: never a word of a credential. */
+const FOLDER_LINES = {
+  checking: { words: "Checking the folder…", wrong: false },
+  notChecked: { words: "The folder has not been checked yet.", wrong: false },
+  notFound: { words: "Kuroko cannot find the folder. If it is on a disk, connect the disk.", wrong: true },
+  another: { words: "The folder at that place is not the one you added. Remove it and add it again.", wrong: true },
+  mayNotRead: {
+    words:
+      "Kuroko may not read this folder. Allow it under System Settings, Privacy & Security, Files and Folders, then press Check the folder.",
+    wrong: true
+  }
+} satisfies Record<string, CredentialWords>
+
 /** Where a sign-in that ended after Allow leaves Kuroko: Google keeps the grant it gave, and Kuroko no token to give it up with. */
 const STILL_LISTED = "If you clicked Allow, Kuroko stays listed under your Google Account's third-party access until you remove it there."
 
@@ -243,7 +264,8 @@ describe("the Sources section", () => {
       signsIn: false,
       containers: "streams",
       secrets: { token: "token" },
-      credential: "Any text will do: this source reads a folder of made-up events and asks no service."
+      credential: "Any text will do: this source reads a folder of made-up events and asks no service.",
+      since: true
     })
     // Slack's token is named as Slack's own page of the app names it.
     expect(sourceKind("slack")).toEqual({
@@ -252,7 +274,18 @@ describe("the Sources section", () => {
       signsIn: false,
       containers: "conversations",
       secrets: { userToken: "User OAuth Token" },
-      credential: "Create your own Slack app from Kuroko's manifest, install it, and paste its User OAuth Token, which starts xoxp-."
+      credential: "Create your own Slack app from Kuroko's manifest, install it, and paste its User OAuth Token, which starts xoxp-.",
+      since: true
+    })
+    // A folder on this Mac holds no credential: its sentence says what is read, and the form's own says what is sent where.
+    expect(sourceKind("localfs")).toEqual({
+      name: "A folder",
+      offered: true,
+      signsIn: false,
+      containers: "folders",
+      secrets: {},
+      credential: "Choose a folder on this Mac: Kuroko reads the Markdown, text and PDF files in it and in the folders inside it.",
+      since: false
     })
     // The meetings Kuroko keeps are a source with no connector, and "constructor" is a name every object inherits.
     expect(sourceKind("meeting")).toBeUndefined()
@@ -293,7 +326,7 @@ describe("the Sources section", () => {
 
   // A form has a field for each of them, and the shell takes a credential only with one secret for each slot.
   it("names every secret of every source, by the slots the protocol gives the source and in their order", () => {
-    const named = SOURCE_NAMES.map((name) => Object.entries(sourceKind(name)?.secrets ?? {}))
+    const named = SOURCE_NAMES.map((name) => Object.entries<string>(sourceKind(name)?.secrets ?? {}))
 
     expect(named.map((secrets) => secrets.map(([slot]) => slot))).toEqual(SOURCE_NAMES.map((name) => [...SOURCE_SECRET_SLOTS[name]]))
     expect(named.flat().filter(([, word]) => word.trim() === "")).toEqual([])
@@ -304,6 +337,16 @@ describe("the Sources section", () => {
 
     expect(sentences.filter((sentence) => !/^[A-Z].*\.$/.test(sentence))).toEqual([])
     expect(new Set(sentences).size).toBe(SOURCE_NAMES.length)
+  })
+
+  // The shell's own dialog chooses the folder, so the form that adds one has no field to paste into.
+  it("offers a folder, with no secret to paste", () => {
+    expect(offeredSources()).toContain("localfs")
+    expect(sourceKind("localfs")?.secrets).toEqual({})
+    // Every other source keeps a secret, and a name this build has no connector for is no folder.
+    expect(SOURCE_NAMES.filter(isFolderSource)).toEqual(["localfs"])
+    expect(isFolderSource("meeting")).toBe(false)
+    expect(isFolderSource("constructor")).toBe(false)
   })
 })
 
@@ -375,6 +418,42 @@ describe("the line of an account's credential", () => {
 
   it("says nothing of an account the core does not run", () => {
     expect(credentialInWords(source("fixture-small"), NOW)).toBeNull()
+  })
+
+  // A folder holds no credential: its check asks whether Kuroko may read the folder, and whether it is still where it was added.
+  it("speaks of the folder, not a credential, for each check of a folder", () => {
+    const checks: Array<Partial<Source>> = [
+      { checking: true },
+      { configured: false, check: null },
+      { check: checked(answered({ problem: "forbidden", missing: ["Files and Folders"] })) },
+      { check: checked(answered(), "unavailable") },
+      { check: checked(answered(), "stream_gone") },
+      { check: checked(answered(), "internal") },
+      {}
+    ]
+    const lines = checks.map((more) => credentialInWords(folder(more), NOW))
+
+    expect(lines).toEqual([
+      FOLDER_LINES.checking,
+      FOLDER_LINES.notChecked,
+      FOLDER_LINES.mayNotRead,
+      FOLDER_LINES.notFound,
+      FOLDER_LINES.another,
+      { words: "The last check could not be made (internal). Check again in a moment.", wrong: true },
+      null
+    ])
+    expect(lines.map((line) => line?.words ?? "").filter((words) => /credential/i.test(words))).toEqual([])
+  })
+
+  // The core keeps the folder's last answer beside a later check that could not be made, which says where the folder is now.
+  it("says what the last check of a folder found, over what an earlier one answered", () => {
+    const forbidden = answered({ problem: "forbidden", missing: ["Files and Folders"] })
+    const after = (error: string): CredentialWords | null => credentialInWords(folder({ check: checked(forbidden, error) }), NOW)
+
+    expect(after("unavailable")).toEqual(FOLDER_LINES.notFound)
+    expect(after("stream_gone")).toEqual(FOLDER_LINES.another)
+    expect(after("internal")).toEqual({ words: "The last check could not be made (internal). Check again in a moment.", wrong: true })
+    expect(credentialInWords(folder({ checking: true, check: checked(forbidden, "unavailable") }), NOW)).toEqual(FOLDER_LINES.checking)
   })
 })
 
@@ -866,6 +945,17 @@ describe("the controls of an account's row", () => {
     })
   })
 
+  // The core takes no secret for a source with no slot: a folder is chosen again by being added again.
+  it("draws no replace control for an account that keeps no secret", () => {
+    expect(accountControls(folder())).toEqual({ buttons: [...READING, ...CHOOSE, ...on("remove")], choosing: false })
+    expect(accountControls(folder({ status: "paused" }))).toEqual({ buttons: [...RESTING, ...CHOOSE, ...on("remove")], choosing: false })
+    expect(accountControls(folder({ configured: false }))).toEqual({ buttons: on("check", "remove"), choosing: true })
+    expect(accountControls(folder({ configured: false, check: null, checking: true }))).toEqual({
+      buttons: [CHECK_OFF, ...on("remove")],
+      choosing: false
+    })
+  })
+
   it("offers nothing to an account of Google the core does not run", () => {
     expect(accountControls(googleAccount({ managed: false }))).toBeNull()
   })
@@ -984,6 +1074,19 @@ describe("what a row asks before its account is removed", () => {
 
     expect(linear.startsWith(`Remove ${label}? What Kuroko read from it leaves search `)).toBe(true)
     expect(google.startsWith(`Remove ${label}? Kuroko erases its calendar rows `)).toBe(true)
+    expect(
+      removalInWords({ source: "localfs", label, secrets: [] }).startsWith(`Remove ${label}? What Kuroko read from it leaves search `)
+    ).toBe(true)
+  })
+
+  // A folder's account keeps no credential, and the files in the folder are the user's own.
+  it("says before a folder's removal what goes with it and where a copy can stay, and that nothing changes in the folder", () => {
+    const asked = removalInWords(folder({ label: "Team notes" }))
+
+    expect(asked).toBe(
+      "Remove Team notes? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. A backup of the database that Kuroko made before an update can still hold what was read until newer backups replace it. To remove it there too, delete the files in the backups folder of Kuroko's data folder. Nothing changes in the folder."
+    )
+    expect(asked).not.toMatch(/credential|everything|for good|erase/i)
   })
 })
 
@@ -1056,6 +1159,16 @@ describe("what a new account is called", () => {
     expect(MOST_LABEL_CHARACTERS).toBe(100)
     expect(label.safeParse("L".repeat(MOST_LABEL_CHARACTERS)).success).toBe(true)
     expect(label.safeParse("L".repeat(MOST_LABEL_CHARACTERS + 1)).success).toBe(false)
+  })
+
+  // The shell names a folder's account after the folder when it is sent no name: the kind's name would call it "A folder".
+  it("is sent for a folder only where a name was typed, without the blanks around it, so the shell can name it after the folder", () => {
+    const requests = ["  Harbour notes \n", "", " \n\t", "L".repeat(100)].map(folderRequest)
+
+    expect(requests).toEqual([{ label: "Harbour notes" }, {}, {}, { label: "L".repeat(100) }])
+    // What the shell holds a window's request for a folder to: a name the protocol takes, and nothing else.
+    const taken = METHODS["sources.connect"].params.pick({ label: true })
+    expect(requests.map((request) => taken.parse(request))).toEqual(requests)
   })
 })
 
@@ -1279,7 +1392,8 @@ describe("the consent the form that adds a source asks for", () => {
     containers: "notebooks",
     secrets: { token: "made-up token" },
     credential: "Make a made-up token that can only read.",
-    notice: { text: "Kuroko copies the made-up notes you choose to this Mac.", agreement: "I agree that Kuroko reads them." }
+    notice: { text: "Kuroko copies the made-up notes you choose to this Mac.", agreement: "I agree that Kuroko reads them." },
+    since: true
   }
   const TYPED = { token: "made-up-token" }
 
@@ -1335,7 +1449,7 @@ describe("the consent the form that adds a source asks for", () => {
 })
 
 describe("how far back an account can be set to read", () => {
-  const NOT_SET_UP = { configured: false, since: null }
+  const NOT_SET_UP = { source: "fixture", configured: false, since: null }
 
   it("offers the last twelve months first, then everything, to an account that is not set up: twelve months are 365 days of 86,400,000 ms", () => {
     const now = new Date("2026-12-06T09:00:00.000Z")
@@ -1353,7 +1467,7 @@ describe("how far back an account can be set to read", () => {
 
   // A time that does not exist, or one in another form, is refused where a request crosses the socket.
   it("writes that time in the form the protocol takes", () => {
-    const requests = [sinceChoices(NOT_SET_UP, NOW), sinceChoices({ configured: true, since: at(2025, 12, 6) }, NOW)]
+    const requests = [sinceChoices(NOT_SET_UP, NOW), sinceChoices({ source: "fixture", configured: true, since: at(2025, 12, 6) }, NOW)]
       .flat()
       .map(({ since }) => ({ accountId: "01JABCDEFGHJKMNPQRSTVWXYZ0", containers: ["team"], since }))
 
@@ -1369,17 +1483,28 @@ describe("how far back an account can be set to read", () => {
   it("offers an account that is set up what it has, by its date, then everything read again from the start", () => {
     const since = at(2025, 12, 6)
 
-    expect(sinceChoices({ configured: true, since }, NOW)).toEqual([
+    expect(sinceChoices({ source: "fixture", configured: true, since }, NOW)).toEqual([
       { id: "kept", label: "From December 6, 2025, as now", since },
       { id: "everything", label: "Everything, read again from the start", since: null }
     ])
     // A day of this year is said without the year, and this very day by its date: "Today" begins a line, and stands in no sentence.
-    expect(sinceChoices({ configured: true, since: at(2026, 3, 1) }, NOW)[0].label).toBe("From March 1, as now")
-    expect(sinceChoices({ configured: true, since: at(2026, 12, 6) }, NOW)[0].label).toBe("From December 6, as now")
+    expect(sinceChoices({ source: "fixture", configured: true, since: at(2026, 3, 1) }, NOW)[0].label).toBe("From March 1, as now")
+    expect(sinceChoices({ source: "fixture", configured: true, since: at(2026, 12, 6) }, NOW)[0].label).toBe("From December 6, as now")
   })
 
   it("offers everything alone to an account that reads everything", () => {
-    expect(sinceChoices({ configured: true, since: null }, NOW)).toEqual([{ id: "everything", label: "Everything", since: null }])
+    expect(sinceChoices({ source: "fixture", configured: true, since: null }, NOW)).toEqual([
+      { id: "everything", label: "Everything", since: null }
+    ])
+  })
+
+  // The core refuses any time for a folder, which is read whole: its manifest, and with it the ids of moved files, would go.
+  it("offers only everything as how far back for a folder", () => {
+    const everything = [{ id: "everything", label: "Everything", since: null }]
+
+    expect(sinceChoices({ source: "localfs", configured: false, since: null }, NOW)).toEqual(everything)
+    expect(sinceChoices({ source: "localfs", configured: true, since: null }, NOW)).toEqual(everything)
+    expect(SOURCE_NAMES.filter((name) => sourceKind(name)?.since === false)).toEqual(["localfs"])
   })
 })
 
@@ -1402,15 +1527,15 @@ describe("the containers chosen earlier that the credential is offered no more",
   it("says nothing while every chosen container is still offered, and counts those that are not: one, two, and 1,000 with its thousands set apart", () => {
     const thousand = Array.from({ length: 1_000 }, (_, index) => `gone-${index}`)
 
-    expect(droppedInWords({ containers: ["a", "b"], check: offering("b", "a", "c") })).toBeNull()
-    expect(droppedInWords({ containers: [], check: offering("a") })).toBeNull()
-    expect(droppedInWords({ containers: ["a", "b"], check: offering("a") })).toBe(
+    expect(droppedInWords({ source: "linear", containers: ["a", "b"], check: offering("b", "a", "c") })).toBeNull()
+    expect(droppedInWords({ source: "linear", containers: [], check: offering("a") })).toBeNull()
+    expect(droppedInWords({ source: "linear", containers: ["a", "b"], check: offering("a") })).toBe(
       "1 chosen earlier is not offered by the credential now. Saving leaves it out."
     )
-    expect(droppedInWords({ containers: ["a", "b", "c"], check: offering("a") })).toBe(
+    expect(droppedInWords({ source: "linear", containers: ["a", "b", "c"], check: offering("a") })).toBe(
       "2 chosen earlier are not offered by the credential now. Saving leaves them out."
     )
-    expect(droppedInWords({ containers: ["a", ...thousand], check: offering("a") })).toBe(
+    expect(droppedInWords({ source: "linear", containers: ["a", ...thousand], check: offering("a") })).toBe(
       "1,000 chosen earlier are not offered by the credential now. Saving leaves them out."
     )
   })
@@ -1418,9 +1543,38 @@ describe("the containers chosen earlier that the credential is offered no more",
   it("counts every chosen one when the last check offered nothing or there is none", () => {
     const two = "2 chosen earlier are not offered by the credential now. Saving leaves them out."
 
-    expect(droppedInWords({ containers: ["a", "b"], check: offering() })).toBe(two)
-    expect(droppedInWords({ containers: ["a", "b"], check: checked(null, "unavailable") })).toBe(two)
-    expect(droppedInWords({ containers: ["a", "b"], check: null })).toBe(two)
+    expect(droppedInWords({ source: "linear", containers: ["a", "b"], check: offering() })).toBe(two)
+    expect(droppedInWords({ source: "linear", containers: ["a", "b"], check: checked(null, "unavailable") })).toBe(two)
+    expect(droppedInWords({ source: "linear", containers: ["a", "b"], check: null })).toBe(two)
+  })
+
+  // A part of a folder read in parts that is gone is offered no more.
+  it("speaks of the folder as it is now, and not of a credential, for an account that reads a folder", () => {
+    expect(droppedInWords({ source: "localfs", containers: ["top", "dir-12"], check: offering("dir-12", "top", "dir-13") })).toBeNull()
+    expect(droppedInWords({ source: "localfs", containers: ["top", "dir-12"], check: offering("top", "dir-13") })).toBe(
+      "1 chosen earlier is not offered for the folder as it is now. Saving leaves it out."
+    )
+    expect(droppedInWords({ source: "localfs", containers: ["top", "dir-12", "dir-13"], check: offering("top") })).toBe(
+      "2 chosen earlier are not offered for the folder as it is now. Saving leaves them out."
+    )
+  })
+
+  // The core refuses to move a folder between whole and parts, so such a form could only end in a refusal.
+  it("says in the form's place that a folder offered only the other way than it is read, whole or in parts, is removed and added again", () => {
+    expect(otherWayInWords({ source: "localfs", containers: ["."], check: offering("top", "dir-12") })).toBe(
+      "This folder was set up to be read whole, and it is now too large for that. To choose its folders one by one, remove it and add it again."
+    )
+    expect(otherWayInWords({ source: "localfs", containers: ["top", "dir-12"], check: offering(".") })).toBe(
+      "This folder was set up to be read in parts, and it is now small enough to read whole. To read it whole, remove it and add it again."
+    )
+    // Offered the way it is read, or not read yet, a folder's form lists what is offered.
+    expect(otherWayInWords({ source: "localfs", containers: ["."], check: offering(".") })).toBeNull()
+    expect(otherWayInWords({ source: "localfs", containers: ["dir-12"], check: offering("top", "dir-13") })).toBeNull()
+    expect(otherWayInWords({ source: "localfs", containers: [], check: offering("top", "dir-12") })).toBeNull()
+    expect(otherWayInWords({ source: "localfs", containers: [], check: offering(".") })).toBeNull()
+    // Nothing offered has words of its own, and another source's ids are its own.
+    expect(otherWayInWords({ source: "localfs", containers: ["."], check: offering() })).toBeNull()
+    expect(otherWayInWords({ source: "linear", containers: ["."], check: offering("a") })).toBeNull()
   })
 })
 
@@ -1437,6 +1591,13 @@ describe("what the form that chooses what an account reads says", () => {
     expect(nothingOfferedInWords("meeting")).toBe("This credential can read no parts yet. Give it access at the source, then check again.")
     expect(nothingOfferedInWords("constructor")).toBe(
       "This credential can read no parts yet. Give it access at the source, then check again."
+    )
+  })
+
+  // A folder past what is read whole offers its own files and the folders inside it: one with neither offers nothing.
+  it("says that a folder holds nothing Kuroko reads, and not that a credential can read nothing", () => {
+    expect(nothingOfferedInWords("localfs")).toBe(
+      "This folder holds nothing Kuroko reads yet. Put a Markdown, text or PDF file in it, then press Check the folder."
     )
   })
 })
@@ -1490,6 +1651,13 @@ describe("that a stream's last run failed", () => {
 
   it("is not said of a stream whose last run did not", () => {
     expect(runFailureInWords(null)).toBeNull()
+  })
+
+  // Reading it again fails the same way: a folder added again is offered as its top-level folders, one stream each.
+  it("words too_many_files as what to do about it", () => {
+    expect(runFailureInWords("too_many_files")).toBe(
+      "The folder holds more than 50,000 files to read. Remove it and add it again to choose its folders one by one."
+    )
   })
 })
 
@@ -1749,6 +1917,7 @@ describe("every one of the panel's texts", () => {
       ...Object.values(LINES).map(({ words }) => words),
       ...Object.values(SIGNED_IN_LINES).map(({ words }) => words),
       whenReadInWords({ source: "google" }),
+      ...Object.values(FOLDER_LINES).map(({ words }) => words),
       ...["other_identity", "auth_failed", "forbidden"].map((problem) => candidateInWords(refused(problem))),
       accountFailureInWords({ code: "conflict" }),
       accountFailureInWords({ code: "not_found" }),
@@ -1760,15 +1929,29 @@ describe("every one of the panel's texts", () => {
       sourceKind("notion")?.notice?.text,
       sourceKind("notion")?.notice?.agreement,
       connectingInWords(),
-      ...sinceChoices({ configured: false, since: null }, NOW).map(({ label }) => label),
-      sinceChoices({ configured: true, since: at(2025, 12, 6) }, NOW)[1].label,
+      ...sinceChoices({ source: "fixture", configured: false, since: null }, NOW).map(({ label }) => label),
+      sinceChoices({ source: "fixture", configured: true, since: at(2025, 12, 6) }, NOW)[1].label,
       leftOutInWords(),
-      droppedInWords({ containers: ["gone"], check: null }),
+      droppedInWords({ source: "linear", containers: ["gone"], check: null }),
+      droppedInWords({ source: "localfs", containers: ["gone"], check: null }),
+      nothingOfferedInWords("localfs"),
+      ...[
+        [".", "top"],
+        ["top", "."]
+      ].map(([read, offered]) =>
+        otherWayInWords({
+          source: "localfs",
+          containers: [read],
+          check: checked(answered({ containers: [{ id: offered, name: "Notes", visibility: "private" }] }))
+        })
+      ),
       lagInWords(86_400_000),
       streamFactsInWords({ ...NOT_RUN, setAside: 1 }, { status: "connected" }, NOW)[0],
       SWEEP_HELD_IN_WORDS,
+      runFailureInWords("too_many_files"),
       // What a row's buttons are called, and what it says once a read or the missing items were asked for, are the row's own.
       "Check the credential",
+      "Check the folder",
       "Pause",
       "Read again",
       "Resume",
@@ -1793,6 +1976,8 @@ describe("every one of the panel's texts", () => {
       "Name",
       "Paste the {secret}",
       "Add",
+      "The folder's name",
+      "Choose a folder…",
       "No source is connected yet. Add one below.",
       // So are the words of the form that connects Google, and what it says of a sign-in that connected nothing.
       "Connect Google",
@@ -1838,10 +2023,12 @@ describe("every one of the panel's texts", () => {
       "The last look for deleted items failed ({code}): what was deleted at the source may still show here",
       "From {date}, as now",
       "{count} chosen earlier are not offered by the credential now. Saving leaves them out.",
+      "{count} chosen earlier are not offered for the folder as it is now. Saving leaves them out.",
       "This credential can read no {containers} yet. Give it access at the source, then check again.",
       "parts",
       "Remove {label}? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. Its credential is dropped from this Mac. Kuroko's backups made before now still hold what was read until it replaces those backups: within the hour once the removal is done, while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it. Nothing changes at the source.",
-      "Remove {label}? Kuroko erases its calendar rows at once, drops its credential from this Mac and asks Google to end Kuroko's access. A backup of the database that Kuroko made before an update can still hold calendar rows until newer backups replace it. To remove them there too, delete the files in the backups folder of Kuroko's data folder."
+      "Remove {label}? Kuroko erases its calendar rows at once, drops its credential from this Mac and asks Google to end Kuroko's access. A backup of the database that Kuroko made before an update can still hold calendar rows until newer backups replace it. To remove them there too, delete the files in the backups folder of Kuroko's data folder.",
+      "Remove {label}? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. A backup of the database that Kuroko made before an update can still hold what was read until newer backups replace it. To remove it there too, delete the files in the backups folder of Kuroko's data folder. Nothing changes in the folder."
     ]
     for (const text of told) expect(listed).toContain(text)
   })

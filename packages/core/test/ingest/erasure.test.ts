@@ -39,6 +39,8 @@ const SECRET = [
 const TRACES = ["quartzzebr", "widgetquokk", "winklemongoos", "vault passphrase is", "spare badge code is"]
 // The key people name the item by: a deletion takes it with the title and the text.
 const ITEM_KEY = "QUOKKAVAULT-7"
+// The name of an item that was never read, which only its connector's cursor kept.
+const UNREAD_NAME = "kelpwort ledger.md"
 const DOOMED = message("m-secret", { text: SECRET, createdAt: at(30) })
 // The secret as an item of a tracker, and a comment on it: the comment's chunk is titled after the item, whose title opens the secret.
 const ITEM = issue("i-secret", { key: ITEM_KEY, title: "The vault passphrase is xylophonequartzzebra", text: SECRET })
@@ -71,6 +73,12 @@ function tracesInFolder({ db }: Bench): Record<string, string[]> {
   const folder = path.dirname(db.file)
   const held = fs.readdirSync(folder).map((name) => [name, tracesIn(fs.readFileSync(path.join(folder, name)))] as const)
   return Object.fromEntries(held.filter(([, traces]) => traces.length > 0))
+}
+
+/** The files of the database's folder that hold the text, as they are now. */
+function filesHolding({ db }: Bench, text: string): string[] {
+  const folder = path.dirname(db.file)
+  return fs.readdirSync(folder).filter((name) => fs.readFileSync(path.join(folder, name)).includes(text))
 }
 
 /** What a core's background work runs for a bench: the derivations, the removals of accounts and the emptying of the log. */
@@ -305,6 +313,23 @@ describe("what an erasure leaves in the files of the database once its log is em
     // The cut that follows finds nothing to take away, and leaves nothing in a file anew.
     expect(rest).toEqual({ done: 1, failed: 0 })
     expect(tracesInFolder(bench)).toEqual({})
+  })
+
+  test("an item deleted before it was ever read is in no file once the log is emptied, two seconds after the deletion", async () => {
+    const bench = openBench()
+    const unread = document("doc-unread")
+    const failed = { source: unread.source, kind: unread.kind, objectId: unread.objectId, reason: "binary" }
+    // A connector can keep the name of an item it could not read in its cursor, as a folder's manifest keeps a file's path.
+    append(bench, others(), { cursor: { kept: { [UNREAD_NAME]: unread.objectId } }, failures: [failed] })
+
+    append(bench, [removal("tombstone", unread, at(31))], { cursor: { kept: {} } })
+    const stored = filesHolding(bench, UNREAD_NAME)
+    bench.clock.advance(TRUNCATE_QUIET_MS)
+    const emptied = await drain(bench, truncationHandlers(bench))
+
+    expect(stored).toEqual(["kuroko.db-wal"])
+    expect(emptied).toEqual({ done: 1, failed: 0 })
+    expect(filesHolding(bench, UNREAD_NAME)).toEqual([])
   })
 })
 

@@ -27,7 +27,7 @@ vi.mock("electron", () => ({
 
 import { RunAnswers } from "../src/main/answers/runAnswers"
 import { screenQuestions } from "../src/main/answers/screen"
-import { sourceOpener } from "../src/main/answers/sources"
+import { isFileAt, sourceOpener } from "../src/main/answers/sources"
 import { registerIpc } from "../src/main/bridge"
 import { relayCore } from "../src/main/bridge/core"
 import { Supervisor } from "../src/main/supervisor/supervisor"
@@ -954,7 +954,13 @@ describe("what the relay notes of the answers the app asks for", () => {
       })
     )
     const opened: string[] = []
-    const open = sourceOpener({ answers, openExternal: async (url) => void opened.push(url), logger: { warn: () => {} } })
+    const open = sourceOpener({
+      answers,
+      openExternal: async (url) => void opened.push(url),
+      revealFile: (file) => void opened.push(file),
+      isFile: isFileAt,
+      logger: { warn: () => {} }
+    })
     await relay.call("answer.ask", QUESTION)
     client.emit("answer.citations", CITED)
     const whileCited = await open({ answerId: "a1", n: 1 })
@@ -1013,7 +1019,13 @@ describe("what the relay notes of the answers the app asks for", () => {
     )
     const opened: string[] = []
     const warn = vi.fn()
-    const open = sourceOpener({ answers, openExternal: async (url) => void opened.push(url), logger: { warn } })
+    const open = sourceOpener({
+      answers,
+      openExternal: async (url) => void opened.push(url),
+      revealFile: (file) => void opened.push(file),
+      isFile: isFileAt,
+      logger: { warn }
+    })
     /** Whether each of the answer's two sources was opened when a window asked for it, the ticket first. */
     const openBoth = async (): Promise<boolean[]> => [await open({ answerId: "a1", n: 1 }), await open({ answerId: "a1", n: 2 })]
     return { relay, client, answers, openBoth, opened, warn, deadlines: deadlines.waiting }
@@ -1030,7 +1042,10 @@ describe("what the relay notes of the answers the app asks for", () => {
     client.emit("answers.changed", { answerIds: ["a1"] })
     await settle()
 
-    expect(kept).toEqual([TICKET, THREAD])
+    expect(kept).toEqual([
+      { url: TICKET, source: "linear" },
+      { url: THREAD, source: "slack" }
+    ])
     expect(await openBoth()).toEqual([false, false])
     expect(opened).toEqual([])
     // Each is refused as a source of an answer the app never asked for is.
@@ -1171,7 +1186,13 @@ describe("what the relay notes of the answers the app asks for", () => {
     core.supervisor.start()
     const client = await core.ready(fakeClient(taking("a1")))
     const opened: string[] = []
-    const open = sourceOpener({ answers, openExternal: async (url) => void opened.push(url), logger: { warn: () => {} } })
+    const open = sourceOpener({
+      answers,
+      openExternal: async (url) => void opened.push(url),
+      revealFile: (file) => void opened.push(file),
+      isFile: isFileAt,
+      logger: { warn: () => {} }
+    })
 
     client.emit("answer.citations", CITED)
     // The core told of the answer's sources, and the app has not asked for that answer as far as the shell knows.
@@ -1204,7 +1225,13 @@ describe("what the relay notes of the answers the app asks for", () => {
       core: core.supervisor,
       relay,
       answers,
-      openSource: sourceOpener({ answers, openExternal: async (url) => void opened.push(url), logger: { warn: () => {} } }),
+      openSource: sourceOpener({
+        answers,
+        openExternal: async (url) => void opened.push(url),
+        revealFile: (file) => void opened.push(file),
+        isFile: isFileAt,
+        logger: { warn: () => {} }
+      }),
       windows: { kindOf: (contents: unknown) => (contents === panel ? "chat" : null), broadcast: () => {}, on: () => {} },
       settings: { onChange: () => {}, on: () => {} },
       meeting: { onNotice: () => {} },

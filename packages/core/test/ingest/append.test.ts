@@ -651,7 +651,8 @@ describe("appendBatch", () => {
     })
 
     expect(head(bench, "slack", "m1")).toMatchObject({ op: "tombstone", createdAt: null, parentId: null, containerId: null, key: null })
-    expect(rows(bench.db, "job")).toEqual([])
+    // No unit is stale: the one job is the log's emptying, which every deletion asks for.
+    expect(bench.db.all("SELECT kind FROM job")).toEqual([{ kind: "truncate-log" }])
   })
 
   test("a message whose time is no real instant is stored like any other, and its batch with it", () => {

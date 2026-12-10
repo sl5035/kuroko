@@ -7,7 +7,9 @@ import type { HomePaths } from "./paths"
 import { entropySeed, seededRandom, type Random } from "./random"
 import { memorySecrets, type Secrets } from "./secrets"
 import { tmutilTimeMachine, type TimeMachine } from "./timeMachine"
+import { nodeFolderWatch, type FolderWatch } from "./watch"
 import { createWebSockets, type WebSockets } from "./websockets"
+import { createWorkers, type Workers } from "./workers"
 
 /** Every contact the core has with the outside world. Tests replace these and mock nothing else. */
 export interface Platform {
@@ -22,18 +24,22 @@ export interface Platform {
   timeMachine: TimeMachine
   /** Opens one folder for reading and writing. A factory, because the folder is chosen at each use. */
   files(root: string): Files
+  folderWatch: FolderWatch
+  workers: Workers
 }
 
 /**
  * Builds the seams for a data folder: the real one for each seam `overrides` leaves out, wired to the seams in use.
- * Call `close` before the process exits: it stops the loop-delay measurement and writes out the log it opened.
+ * Call `close` before the process exits: it ends the worker threads, stops the loop-delay measurement and writes out the log it opened.
  */
 export function createPlatform(options: {
   paths: HomePaths
   logLevel?: LogLevel
   overrides?: Partial<Platform>
+  /** The file a worker thread is started from; with none, no task runs in a thread. */
+  workerScript?: string | null
 }): Platform & { close(): Promise<void> } {
-  const { paths, logLevel, overrides = {} } = options
+  const { paths, logLevel, overrides = {}, workerScript = null } = options
   const clock = overrides.clock ?? systemClock()
   const secrets = overrides.secrets ?? memorySecrets()
   const { logger, closeLog } = openLog(overrides.logger, { path: paths.coreLog, clock, secrets, level: logLevel })
@@ -42,6 +48,7 @@ export function createPlatform(options: {
   logger.info("platform", "random_seeded", { seed: random.seed })
   const allowList = overrides.allowList ?? createAllowList()
   const loopDelay = overrides.loopDelay ?? monitorLoopDelay()
+  const workers = overrides.workers ?? createWorkers({ script: workerScript, clock, logger })
   return {
     clock,
     random,
@@ -53,7 +60,11 @@ export function createPlatform(options: {
     loopDelay,
     timeMachine: overrides.timeMachine ?? tmutilTimeMachine(clock),
     files: overrides.files ?? nodeFiles,
+    folderWatch: overrides.folderWatch ?? nodeFolderWatch(),
+    workers,
     async close() {
+      // While the log is still open: a run that was under way is logged as it ends.
+      await workers.close()
       loopDelay.stop()
       await closeLog()
     }

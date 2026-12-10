@@ -1,5 +1,6 @@
 import { memo, useState } from "react"
 import { Check, CircleDashed, Minus, Split, Square, ThumbsDown, ThumbsUp, TriangleAlert, Undo2, type LucideIcon } from "lucide-react"
+import type { SourceName } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
 import { api, log } from "@/lib/api"
 import { standingSources, type AnswerLine, type AnswerSource, type AnswerVerdict, type AnswerView } from "@/lib/answerState"
@@ -47,6 +48,9 @@ const CHECKS: Record<Exclude<AnswerLine["state"], "withdrawn">, string> = {
   confirmed: "text-emerald-300",
   not_confirmed: "text-amber-200"
 }
+
+/** The source whose citations are files on this Mac: the shell shows such a file in Finder, and opens nothing. */
+const LOCAL_FILES: SourceName = "localfs"
 
 /** A button for each thing the core keeps of what the user made of an answer. */
 const VERDICTS: Record<AnswerVerdict, { mark: LucideIcon; label: string }> = {
@@ -188,6 +192,7 @@ function SourceChip({ n, open, onToggle }: { n: number; open: boolean; onToggle:
 function SourceRow(props: { source: AnswerSource; open: boolean; onToggle: () => void; onOpen: () => void }) {
   const { source, open, onToggle, onOpen } = props
   const mark = visibilityInWords(source.visibility)
+  const inFinder = source.source === LOCAL_FILES
   return (
     <li className="text-ui text-fg-3">
       <button
@@ -205,8 +210,14 @@ function SourceRow(props: { source: AnswerSource; open: boolean; onToggle: () =>
           <span className="min-w-0 flex-1">{sourceOrigin(source, new Date())}</span>
           {/* The shell answers whether it had an address to open, also for a source the core has not said that of. */}
           {source.linked !== false && (
-            <Button variant="secondary" size="sm" className="shrink-0" title={t("Open this source in your browser")} onClick={onOpen}>
-              {t("Open")}
+            <Button
+              variant="secondary"
+              size="sm"
+              className="shrink-0"
+              title={inFinder ? t("Show this file in Finder") : t("Open this source in your browser")}
+              onClick={onOpen}
+            >
+              {inFinder ? t("Show in Finder") : t("Open")}
             </Button>
           )}
         </div>

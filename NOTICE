@@ -47,3 +47,13 @@ schemas/manifest.schema.1.0.0.json, at tag v0.7.0, fetched 2026-12-08),
 licensed under the MIT License, whose text is beside it in
 packages/core/test/connectors/slack/vendor. The manifest Kuroko gives its
 users is checked against it; it is no part of the app.
+
+The core includes unpdf (https://github.com/unjs/unpdf), version 2.2.3,
+licensed under the MIT License, with which it reads the text of PDF
+files. unpdf embeds PDF.js (https://github.com/mozilla/pdf.js), version
+6.5.438, licensed under the Apache License, Version 2.0; the JBIG2
+decoder of PDFium (https://pdfium.googlesource.com/pdfium), licensed
+under the BSD 3-Clause License with parts under the Apache License,
+Version 2.0; and OpenJPEG (https://github.com/uclouvain/openjpeg),
+licensed under the BSD 2-Clause License. The text of each licence is in
+the package's dist/licenses folder.

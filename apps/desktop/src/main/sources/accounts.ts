@@ -35,10 +35,11 @@ export interface SourceAccountsDeps {
  */
 export interface SourceAccounts {
   /**
-   * Has the core make an account, and seals its credential. A credential that cannot be sealed leaves no account. One of a source
-   * of ENCRYPTED_DISK_SOURCES is made whatever FileVault's state, and comes with words that say so where FileVault is not known to be on.
+   * Has the core make an account, with its source's own options where it has any, and seals its credential. A credential that
+   * cannot be sealed leaves no account. One of a source of ENCRYPTED_DISK_SOURCES is made whatever FileVault's state, and comes
+   * with words that say so where FileVault is not known to be on.
    */
-  connect(request: { source: SourceName; label?: string; secrets: SourceSecrets }): Promise<SourceConnectReply>
+  connect(request: { source: SourceName; label?: string; secrets: SourceSecrets; options?: unknown }): Promise<SourceConnectReply>
   /** Offers the core a credential in place of an account's own, and seals it only once the core uses it. A Google account takes none. */
   replaceCredential(request: { accountId: string; secrets: SourceSecrets }): Promise<SourceCredentialReply>
   /** Has the core remove an account, and drops its credential from the vault. */
@@ -313,7 +314,7 @@ export function sourceAccounts({ vault, core, setTimer, logger, fileVaultState }
   core.onChange(coreChanged)
 
   return {
-    async connect({ source, label, secrets }) {
+    async connect({ source, label, secrets, options }) {
       const offered = inSlots(secrets, SOURCE_SECRET_SLOTS[source])
       if (offered === null) return refused("invalid_params")
       // Asked before the core is, and refusing nothing: what macOS answers changes only the words an account that was made comes with.
@@ -322,7 +323,8 @@ export function sourceAccounts({ vault, core, setTimer, logger, fileVaultState }
       if (client === null) return refused("unavailable")
       // The window is told that a connection which was given up did not happen, so an account it leads to after all is removed.
       const madeLate = (made: MethodResult<"sources.connect">): void => void removeForWant(client, made.accountId)
-      const made = await ask(client, "sources.connect", label === undefined ? { source } : { source, label }, madeLate)
+      const params = { source, ...(label === undefined ? {} : { label }), ...(options === undefined ? {} : { options }) }
+      const made = await ask(client, "sources.connect", params, madeLate)
       if (!made.ok) return made
       const { accountId } = made.result
       // Noted before anything more is awaited: until its credential is sealed, a look finds this account with one nowhere.

@@ -836,12 +836,13 @@ describe("EXAMPLE_ENTRY", () => {
     account: { containers?: string[]; options?: unknown; baseUrl?: string; hosts?: readonly string[] } = {}
   ) {
     const { containers = ["chat"], options = {}, baseUrl, hosts = EXAMPLE_HOSTS } = account
-    const { files, http, sockets, clock, logger } = createTestPlatform({ allowList: createAllowList([...hosts]), recordings })
+    const { files, http, sockets, workers, clock, logger } = createTestPlatform({ allowList: createAllowList([...hosts]), recordings })
     const connector = createConnector({ ...CONNECTORS, fixture: EXAMPLE_ENTRY }, "fixture", {
       config: { containers, since: null, options },
       files,
       http,
       sockets,
+      workers,
       clock,
       logger,
       // The secret says which slot it was asked for by, so that the token a request carries tells the slot.

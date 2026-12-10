@@ -76,12 +76,13 @@ export function platformOn(
  */
 export function subjectOn(recorded: LoadedRecordedSource, through: (http: Http) => Http = (http) => http): ConnectorSubject {
   return {
-    build: ({ files, http, sockets, clock, logger }) =>
+    build: ({ files, http, sockets, workers, clock, logger }) =>
       createConnector(CONNECTORS, "linear", {
         config: recorded.config,
         files,
         http: through(http),
         sockets,
+        workers,
         clock,
         logger,
         secret: () => Promise.resolve(KEY)

@@ -92,8 +92,8 @@ function connectorOn(recordings: RecordedExchange[], rest: Partial<GithubConnect
 }
 
 /** What the registry builds a connector from: a platform's seams, an account's configuration, and the made-up token for any slot. */
-function builtFrom({ files, http, sockets, clock, logger }: TestPlatform, config: unknown): ConnectorOptions {
-  return { config, files, http, sockets, clock, logger, secret: () => Promise.resolve(TOKEN) }
+function builtFrom({ files, http, sockets, workers, clock, logger }: TestPlatform, config: unknown): ConnectorOptions {
+  return { config, files, http, sockets, workers, clock, logger, secret: () => Promise.resolve(TOKEN) }
 }
 
 /** An account's configuration: the repositories it chose, no since, and its options. */

@@ -163,13 +163,14 @@ describe("a deletion and the timeline", () => {
     expect(emptied).toEqual({ done: 1, failed: 0 })
   })
 
-  test("asks for nothing when neither the log nor the timeline held anything of the object", () => {
+  test("asks for nothing of the timeline when neither the log nor the timeline held anything of the object", () => {
     const bench = withFacts()
 
     const deleted = append(bench, [removal("tombstone", message("m-never-seen"), at(5))])
 
     expect(deleted).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [] })
-    expect(jobs(bench)).toEqual([])
+    // The log is emptied after every deletion: the cursor stored with it may drop what its connector kept of the object.
+    expect(jobs(bench)).toEqual([TRUNCATE_LOG_JOB])
   })
 
   test("what a deleted message decided is overwritten in its rows, and a deleted issue's name in its row, in its entries in the table's indexes and in the index of name parts, once the log is emptied into the database file", async () => {

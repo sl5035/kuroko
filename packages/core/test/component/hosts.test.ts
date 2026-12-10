@@ -160,13 +160,14 @@ describe("the hosts the core may reach a source at", () => {
 
     expect([...declared].sort()).toEqual(SOURCE_HOSTS)
     expect(new Set(declared).size).toBe(declared.length)
-    // The fixture reads a folder.
+    // The fixture reads a folder, and so does a folder on this Mac.
     expect(CONNECTORS.fixture.hosts).toEqual([])
     expect(CONNECTORS.linear.hosts).toEqual(["api.linear.app"])
     expect(CONNECTORS.github.hosts).toEqual(["api.github.com"])
     expect(CONNECTORS.slack.hosts).toEqual(["slack.com"])
     expect(CONNECTORS.google.hosts).toEqual(["calendarmcp.googleapis.com", "oauth2.googleapis.com"])
     expect(CONNECTORS.notion.hosts).toEqual(["api.notion.com"])
+    expect(CONNECTORS.localfs.hosts).toEqual([])
   })
 
   test("are allowed while an account of the source holds a credential, and leave with the last", async () => {

@@ -12,6 +12,7 @@ import { derivationHandlers } from "./ingest/derive"
 import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
 import { isoTime } from "./ingest/encoding"
 import { bringFactsUpToDate, enqueueFactsOwed, factDerivationHandlers } from "./ingest/facts"
+import { createFolderWatches } from "./ingest/folderWatches"
 import { refetchHandlers } from "./ingest/refetch"
 import { onSchedule, queueDailyCheck, queueReads } from "./ingest/schedule"
 import { createSourceHosts } from "./ingest/sourceHosts"
@@ -87,6 +88,8 @@ export interface StartCoreOptions {
   coreVersion?: string
   /** Whether the core serves the methods the protocol marks as development ones; when omitted it does not. */
   devMethods?: boolean
+  /** The file the core's worker threads are started from; with none, no task runs in a thread and each answers `unavailable`. */
+  workerScript?: string
   /** The speech-to-text providers a session may use, in place of the real ones. */
   sttProviders?: SttProviderTable
   /** What builds each model provider's client, in place of the adapters that reach the providers; a test puts its doubles here. */
@@ -131,6 +134,8 @@ interface Parts {
   startedAt: number
   coreVersion: string
   devMethods: boolean
+  /** Whether the core was given a file to start its worker threads from. */
+  workerScript: boolean
   sttProviders: SttProviderTable
   adapters: ProviderAdapters
   connectors: ConnectorRegistry
@@ -260,7 +265,7 @@ export async function startCore(options: StartCoreOptions): Promise<Core> {
 /** Opens the log and the store of a folder whose lock is held, and serves them. */
 async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions): Promise<Core> {
   const overrides = options.tmutil === false ? { ...options.platform, timeMachine: inertTimeMachine() } : options.platform
-  const platform = createPlatform({ paths, overrides })
+  const platform = createPlatform({ paths, overrides, workerScript: options.workerScript })
   const { clock, logger } = platform
   const startedAt = clock.monotonic()
   let db: Db | undefined
@@ -295,6 +300,7 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       startedAt,
       coreVersion,
       devMethods,
+      workerScript: options.workerScript !== undefined,
       sttProviders,
       adapters: withCassette(adapters, cassette),
       connectors,
@@ -411,7 +417,8 @@ function prepareMeetings(
 
 /** Puts an open store on the socket, and returns the handle that takes it all down again. */
 async function serve(parts: Parts): Promise<Core> {
-  const { paths, lock, platform, db, startedAt, coreVersion, devMethods, sttProviders, adapters, connectors, keepsBackups } = parts
+  const { paths, lock, platform, db, startedAt, coreVersion, devMethods, workerScript, sttProviders, adapters, connectors, keepsBackups } =
+    parts
   const { clock, logger, random, secrets } = platform
   const uptimeMs = (): number => Math.round(clock.monotonic() - startedAt)
   let follow: (stop: Promise<void>) => void = () => {}
@@ -461,6 +468,7 @@ async function serve(parts: Parts): Promise<Core> {
     files: (root: string) => platform.files(root),
     http: platform.http,
     sockets: platform.sockets,
+    workers: platform.workers,
     clock,
     logger,
     settings,
@@ -469,6 +477,7 @@ async function serve(parts: Parts): Promise<Core> {
   // A part of the list of their own: a host a source shares with a model provider, or with a session's speech-to-text,
   // stays when the source's last credential goes.
   const sourceHosts = createSourceHosts({ db, connectors, secrets, settings, allowList: platform.allowList.part() })
+  const watches = createFolderWatches({ ...seams, folderWatch: platform.folderWatch, wake: () => scheduler.wake() })
   const stops = createAccountStops()
   // A check is called off only when its account is removed: it runs for a paused account, and an offer waits for it.
   const leaving = createAccountStops()
@@ -619,6 +628,7 @@ async function serve(parts: Parts): Promise<Core> {
     stopChecks: (accountId) => leaving.stop(accountId),
     credentialsMayHaveChanged: () => sourceHosts.mayHaveChanged(),
     releaseGrant: (account) => releaseGoogleGrant({ http: platform.http, clock, logger, secrets, tokens, settings }, account),
+    foldersMayHaveChanged: () => void watches.mayHaveChanged(),
     secretSet(accountId) {
       sourceHosts.mayHaveChanged()
       queueReads({ db, clock, random }, accountId)
@@ -631,6 +641,8 @@ async function serve(parts: Parts): Promise<Core> {
       queueReads({ db, clock, random })
       requestCalendarRead({ db, clock, random, settings })
       scheduler.wake()
+      // A folder whose watch was refused or ended is watched again: the Mac may wake to a disk that was away.
+      void watches.mayHaveChanged()
     },
     configurationMayHaveChanged() {
       // Where a source is reached is a setting too.
@@ -661,6 +673,8 @@ async function serve(parts: Parts): Promise<Core> {
     meetings.suggestions.stop()
     // While the socket still carries their end to whoever follows them, and well before the store closes.
     answers.cancelAll()
+    // A watch keeps the process alive, and a change it told later would queue a read in a store that is closing.
+    watches.close()
     await closeSocket()
     try {
       // The store stays open until the background work has let go of it.
@@ -678,7 +692,7 @@ async function serve(parts: Parts): Promise<Core> {
   }
 
   try {
-    logger.info(SCOPE, "ready", { ...state, secrets: secrets.names().length, startMs: uptimeMs() })
+    logger.info(SCOPE, "ready", { ...state, workerScript, secrets: secrets.names().length, startMs: uptimeMs() })
     // Within the guard: the backups write their record as they begin, and a start that cannot write it must not go on serving.
     if (keepsBackups) backups.start()
   } catch (err) {
@@ -688,6 +702,8 @@ async function serve(parts: Parts): Promise<Core> {
   }
   // Begun last, so that a start that fails has no background work to stop before its store is closed.
   scheduler.start()
+  // Not awaited, and only once the socket listens: a folder on a disk that does not answer never keeps a core from serving.
+  void watches.mayHaveChanged()
   return { paths, socketPath: paths.socket, stop, stopped }
 }
 

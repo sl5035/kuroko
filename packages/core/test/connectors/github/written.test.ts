@@ -206,9 +206,9 @@ async function readWhole(): Promise<WholeRead> {
   const allowList = createAllowList()
   allowSource(allowList, CONNECTORS.github, undefined)
   const platform = createTestPlatform({ clock: new FakeClock(Date.parse(WRITTEN.at)), allowList, recordings: WRITTEN.exchanges })
-  const { files, http, sockets, clock, logger } = platform
+  const { files, http, sockets, workers, clock, logger } = platform
   const secret = (): Promise<string> => Promise.resolve(TOKEN)
-  const connector = createConnector(CONNECTORS, "github", { config: WRITTEN.config, files, http, sockets, clock, logger, secret })
+  const connector = createConnector(CONNECTORS, "github", { config: WRITTEN.config, files, http, sockets, workers, clock, logger, secret })
   const events: SourceEvent[] = []
   for (const stream of await connector.streams()) {
     for await (const batch of connector.sync(stream, null, { end: WRITTEN.at }, NEVER)) events.push(...batch.events)

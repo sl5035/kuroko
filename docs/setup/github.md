@@ -69,7 +69,7 @@ For development, the command line connects an account too: `sources connect gith
 
 ## What a deletion at GitHub does here
 
-Kuroko erases what GitHub says is deleted, and GitHub says so of an issue alone. A single item that goes in any other way is hidden: taken out of search and answers, with its text still in Kuroko's database. A whole repository that goes is neither erased nor hidden.
+Kuroko erases what GitHub says is deleted, and GitHub says so of an issue alone. A single item that goes in any other way is hidden: taken out of search, so that no new answer uses it, with its text still in Kuroko's database. An answer already written from it keeps its words. A whole repository that goes is neither erased nor hidden.
 
 - **An issue deleted at GitHub is erased here within a day:** every version of its text, with what search holds of it and the lines of any answer written from it. A row stays that says it existed, with nothing of what it said. Until that day's listing it can still be found and cited.
 - **The comments on a deleted issue leave search with it, and are not erased.** Their text stays in the database until you remove the account.

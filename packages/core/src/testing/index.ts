@@ -15,8 +15,10 @@ export { createExampleConnector, EXAMPLE_ENTRY, EXAMPLE_HOSTS, type ExampleConne
 export { FakeClock } from "./fakeClock"
 export { fakeLoopDelay, type FakeLoopDelay } from "./fakeLoopDelay"
 export { HashEmbedder, hashEmbedding } from "./hashEmbedder"
+export { InlineWorkers } from "./inlineWorkers"
 export { answerLinear, type LinearMoment, type LinearStandInReply } from "./linearStandIn"
 export { LINEAR_WORKSPACE } from "./linearWorkspace"
+export { MadeUpFiles, type MadeUpEntry } from "./madeUpFiles"
 export { MemoryLogger, type LogRecord } from "./memoryLogger"
 export { MemoryTimeMachine } from "./memoryTimeMachine"
 export {
@@ -48,6 +50,7 @@ export {
   type ReplyStep,
   type ScriptedReply
 } from "./scriptedLlm"
+export { ScriptedFolderWatch } from "./scriptedFolderWatch"
 export { ScriptedSocket, ScriptedSockets } from "./scriptedSockets"
 export {
   ScriptedSource,

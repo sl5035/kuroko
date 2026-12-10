@@ -43,8 +43,12 @@ export function lastReadInWords(lastOkAt: string | null, now: Date): string {
   return t("{day}, {time}", { day: dayInWords(new Date(lastOkAt), now), time: timeOfDay(lastOkAt) })
 }
 
-/** That a stream's last run failed, with the code the core gives for why; null when it did not fail. */
+/** That a stream's last run failed, with the code the core gives for why or what to do about it; null when it did not fail. */
 export function runFailureInWords(lastError: string | null): string | null {
+  // A folder too large to read whole fails so at every run: reading it again does not help, adding it again in parts does.
+  if (lastError === "too_many_files") {
+    return t("The folder holds more than 50,000 files to read. Remove it and add it again to choose its folders one by one.")
+  }
   return lastError === null ? null : t("The last run failed ({code})", { code: lastError })
 }
 
@@ -79,6 +83,8 @@ export interface SourceKind<S extends SourceName = SourceName> {
    * consent is asked.
    */
   notice?: { text: string; agreement: string }
+  /** Whether an account of it can be set to read only what is newer than a time: a folder is read whole. */
+  since: boolean
 }
 
 // A line for each source the protocol has, which the compiler asks for: a window takes no list from the protocol's code.
@@ -89,7 +95,8 @@ const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
     signsIn: false,
     containers: t("streams"),
     secrets: { token: t("token") },
-    credential: t("Any text will do: this source reads a folder of made-up events and asks no service.")
+    credential: t("Any text will do: this source reads a folder of made-up events and asks no service."),
+    since: true
   },
   linear: {
     name: t("Linear"),
@@ -97,7 +104,8 @@ const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
     signsIn: false,
     containers: t("teams"),
     secrets: { apiKey: t("personal API key") },
-    credential: t("Make a personal API key in Linear that can only read, for the teams Kuroko may read.")
+    credential: t("Make a personal API key in Linear that can only read, for the teams Kuroko may read."),
+    since: true
   },
   github: {
     name: t("GitHub"),
@@ -105,7 +113,8 @@ const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
     signsIn: false,
     containers: t("repositories"),
     secrets: { token: t("fine-grained personal access token") },
-    credential: t("Make a fine-grained personal access token for one owner, with Issues, Pull requests and Metadata set to read-only.")
+    credential: t("Make a fine-grained personal access token for one owner, with Issues, Pull requests and Metadata set to read-only."),
+    since: true
   },
   slack: {
     name: t("Slack"),
@@ -113,7 +122,8 @@ const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
     signsIn: false,
     containers: t("conversations"),
     secrets: { userToken: t("User OAuth Token") },
-    credential: t("Create your own Slack app from Kuroko's manifest, install it, and paste its User OAuth Token, which starts xoxp-.")
+    credential: t("Create your own Slack app from Kuroko's manifest, install it, and paste its User OAuth Token, which starts xoxp-."),
+    since: true
   },
   google: {
     name: t("Google"),
@@ -123,7 +133,8 @@ const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
     secrets: { clientId: t("client ID"), clientSecret: t("client secret"), refreshToken: t("refresh token") },
     credential: t(
       "Make a Desktop app client in a Google Cloud project of your own, as the set-up page shows, and keep its JSON file somewhere private."
-    )
+    ),
+    since: true
   },
   notion: {
     name: t("Notion"),
@@ -139,7 +150,17 @@ const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
         "Kuroko copies to this Mac the text of the pages you choose and of every page under them, the names and email addresses of the people they name, and the titles of the pages at the top of what the token can see, so that you can choose. It keeps them until you remove this source. It sends that text to your embedding provider, and excerpts of it to your answer model when you ask. It sends Notion read requests and nothing else: a personal access token could also write, so Kuroko's code allows eight kinds of read and no other request. Notion's developer terms ask Kuroko for your consent before it collects any of this."
       ),
       agreement: t("I agree that Kuroko reads, keeps and sends what this notice describes.")
-    }
+    },
+    since: true
+  },
+  localfs: {
+    name: t("A folder"),
+    offered: true,
+    signsIn: false,
+    containers: t("folders"),
+    secrets: {},
+    credential: t("Choose a folder on this Mac: Kuroko reads the Markdown, text and PDF files in it and in the folders inside it."),
+    since: false
   }
 }
 
@@ -162,6 +183,11 @@ export function offeredSources(): SourceName[] {
   return Object.keys(SOURCE_KINDS)
     .filter(isSourceName)
     .filter((source) => SOURCE_KINDS[source].offered)
+}
+
+/** Whether a source keeps no secret: a folder on this Mac, which the shell's own dialog chooses and whose check looks at the folder. */
+export function isFolderSource(source: string): boolean {
+  return isSourceName(source) && Object.keys(SOURCE_KINDS[source].secrets).length === 0
 }
 
 /** How an account stands, in a word: what is still to do for one that reads nothing yet, else what was asked of it. */
@@ -213,11 +239,38 @@ function expiryInWords(expiresAt: Date, now: Date): CredentialWords {
   return { words: t("The credential stops working on {date}.", { date }), wrong: false }
 }
 
-/** What the account's check says of its credential that the user should know; null when it passed and nothing is to say. */
+/** What the check of an account that reads a folder found that the user should know; null when it passed. */
+function folderCheckInWords({ checking, check }: Pick<Source, "checking" | "check">): CredentialWords | null {
+  if (checking) return { words: t("Checking the folder…"), wrong: false }
+  if (check === null) return { words: t("The folder has not been checked yet."), wrong: false }
+  // The last check speaks first: the answer kept beside one that failed is older, and a folder Kuroko may not read can be gone since.
+  if (check.error === "unavailable") {
+    return { words: t("Kuroko cannot find the folder. If it is on a disk, connect the disk."), wrong: true }
+  }
+  if (check.error === "stream_gone") {
+    return { words: t("The folder at that place is not the one you added. Remove it and add it again."), wrong: true }
+  }
+  if (check.error !== null) {
+    return { words: t("The last check could not be made ({code}). Check again in a moment.", { code: check.error }), wrong: true }
+  }
+  if (check.answer?.problem !== "forbidden") return null
+  return {
+    words: t(
+      "Kuroko may not read this folder. Allow it under System Settings, Privacy & Security, Files and Folders, then press Check the folder."
+    ),
+    wrong: true
+  }
+}
+
+/**
+ * What the account's check says of its credential, or of the folder it reads, that the user should know; null when it passed
+ * and nothing is to say.
+ */
 export function credentialInWords(source: Source, now: Date): CredentialWords | null {
   const { managed, configured, checking, check, secrets, candidate } = source
   // No credential takes the place of the grant a sign-in made the account with: a new grant comes with the account connected again.
   const signedIn = signsIn(source.source)
+  if (managed && isFolderSource(source.source)) return folderCheckInWords(source)
   if (candidate?.state === "checking") {
     // The listing cannot tell a check that will be tried again from one that failed for good, and pressing the check is right in both.
     // Not a warning: the account goes on working with the credential it had.
@@ -348,8 +401,12 @@ export function accountControls({
   checking,
   check,
   candidate,
-  streams
-}: Pick<Source, "source" | "managed" | "configured" | "status" | "checking" | "check" | "candidate" | "streams">): AccountControls | null {
+  streams,
+  secrets
+}: Pick<
+  Source,
+  "source" | "managed" | "configured" | "status" | "checking" | "check" | "candidate" | "streams" | "secrets"
+>): AccountControls | null {
   if (!managed) return null
   // The core and the shell refuse an account a sign-in made a choice, a rest, a read now and a credential in its grant's place.
   if (signsIn(source)) {
@@ -375,7 +432,8 @@ export function accountControls({
     ["resume", configured && paused, false],
     ["confirmSweep", streams.some((stream) => stream.sweepHeld !== null), paused],
     ["choose", configured && passed, false],
-    ["replace", true, offered],
+    // The core lists a slot for each secret of the account's source: a folder's has none to replace.
+    ["replace", secrets.length > 0, offered],
     ["remove", true, false]
   ]
   return { buttons: shown.filter(([, drawn]) => drawn).map(([control, , off]) => ({ control, off })), choosing: passed && !configured }
@@ -475,7 +533,9 @@ export interface SinceChoice {
 }
 
 /** How far back an account can be set to read, the first being what the form starts on. */
-export function sinceChoices({ configured, since }: Pick<Source, "configured" | "since">, now: Date): SinceChoice[] {
+export function sinceChoices({ source, configured, since }: Pick<Source, "source" | "configured" | "since">, now: Date): SinceChoice[] {
+  // A source read whole is set to read everything: the core refuses any time for it.
+  if (sourceKind(source)?.since === false) return [{ id: "everything", label: t("Everything"), since: null }]
   if (!configured) {
     return [
       { id: "year", label: t("The last twelve months"), since: new Date(now.getTime() - FIRST_READ_DAYS * DAY_MS).toISOString() },
@@ -501,20 +561,51 @@ export function leftOutInWords(): string {
 }
 
 /** That containers chosen earlier are offered no more, and that saving leaves them out; null when every one still is. */
-export function droppedInWords({ containers, check }: Pick<Source, "containers" | "check">): string | null {
+export function droppedInWords({ source, containers, check }: Pick<Source, "source" | "containers" | "check">): string | null {
   const offered = new Set((check?.answer?.containers ?? []).map(({ id }) => id))
   const count = containers.filter((id) => !offered.has(id)).length
   if (count === 0) return null
+  // What a folder offers follows what it holds: a part of it that is gone is offered no more.
+  if (isFolderSource(source)) {
+    return count === 1
+      ? t("1 chosen earlier is not offered for the folder as it is now. Saving leaves it out.")
+      : t("{count} chosen earlier are not offered for the folder as it is now. Saving leaves them out.", { count: counted(count) })
+  }
   return count === 1
     ? t("1 chosen earlier is not offered by the credential now. Saving leaves it out.")
     : t("{count} chosen earlier are not offered by the credential now. Saving leaves them out.", { count: counted(count) })
 }
 
-/** What stands in the form's place when the credential passed its check and can read nothing that could be chosen. */
+/** What stands in the form's place when the account's check passed and offered nothing that could be chosen. */
 export function nothingOfferedInWords(source: string): string {
+  if (isFolderSource(source)) {
+    return t("This folder holds nothing Kuroko reads yet. Put a Markdown, text or PDF file in it, then press Check the folder.")
+  }
   return t("This credential can read no {containers} yet. Give it access at the source, then check again.", {
     containers: sourceKind(source)?.containers ?? t("parts")
   })
+}
+
+/** The container a folder's check offers for the whole folder; each other one it offers is a part of the folder. */
+const WHOLE_FOLDER = "."
+
+/**
+ * What stands in the form's place for a folder whose last check offered it only the other way than it is set to be read, whole
+ * or in parts; null otherwise. The core refuses such a choice: each way reads every file under ids of its own.
+ */
+export function otherWayInWords({ source, containers, check }: Pick<Source, "source" | "containers" | "check">): string | null {
+  const offered = (check?.answer?.containers ?? []).map(({ id }) => id)
+  const readWhole = containers.includes(WHOLE_FOLDER)
+  const readInParts = containers.some((id) => id !== WHOLE_FOLDER)
+  const refused = (id: string): boolean => (id === WHOLE_FOLDER ? readInParts : readWhole)
+  if (!isFolderSource(source) || offered.length === 0 || !offered.every(refused)) return null
+  return readWhole
+    ? t(
+        "This folder was set up to be read whole, and it is now too large for that. To choose its folders one by one, remove it and add it again."
+      )
+    : t(
+        "This folder was set up to be read in parts, and it is now small enough to read whole. To read it whole, remove it and add it again."
+      )
 }
 
 /** The secrets as a form sends them, each without the blanks around a paste, by slot; null while one of the slots is empty. */
@@ -548,6 +639,12 @@ export const MOST_LABEL_CHARACTERS = 100
 /** What a new account is called: what was typed, or the source's name as its maker writes it when nothing was. */
 export function typedLabel(typed: string, source: SourceName): string {
   return typed.trim() === "" ? SOURCE_KINDS[source].name : typed.trim()
+}
+
+/** What the form sends to add a folder: the name typed without the blanks around it, or none, for the shell to name it after the folder. */
+export function folderRequest(typed: string): { label?: string } {
+  const label = typed.trim()
+  return label === "" ? {} : { label }
 }
 
 /** What the form that adds a source says of what connecting one sends, and to whom. */
@@ -661,6 +758,13 @@ export function removalInWords({ source, label, secrets }: Pick<Source, "source"
   if (signsIn(source)) {
     return t(
       "Remove {label}? Kuroko erases its calendar rows at once and drops its credential from this Mac. It cannot ask Google to end Kuroko's access, since it holds no credential for this account right now: remove Kuroko under your Google Account's third-party access. A backup of the database that Kuroko made before an update can still hold calendar rows until newer backups replace it. To remove them there too, delete the files in the backups folder of Kuroko's data folder.",
+      { label }
+    )
+  }
+  // A folder's account keeps no credential, and the folder's files are the user's own.
+  if (isFolderSource(source)) {
+    return t(
+      "Remove {label}? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. A backup of the database that Kuroko made before an update can still hold what was read until newer backups replace it. To remove it there too, delete the files in the backups folder of Kuroko's data folder. Nothing changes in the folder.",
       { label }
     )
   }

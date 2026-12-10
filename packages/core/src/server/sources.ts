@@ -1,5 +1,6 @@
 import { DEVELOPMENT_SOURCE_NAMES, isSourceName, RpcError, sourceSecretName, type MethodResult } from "@kuroko/protocol"
 import { GOOGLE_SOURCE } from "../connectors/google/index"
+import { LOCALFS_SOURCE, readsAnotherWay } from "../connectors/localfs/index"
 import { accountConfigSchema } from "../connectors/registry"
 import {
   candidateSecretName,
@@ -62,6 +63,8 @@ export interface SourcesDependencies extends ConnectorSeams {
    * the account's removal is stored and while its secrets are still held; it hands any request to the HTTP seam before it returns.
    */
   releaseGrant(account: SourceAccount): void
+  /** Told that an account was set up, paused, resumed or removed: the folders the core watches may be others now. */
+  foldersMayHaveChanged(): void
 }
 
 type SourcesHandlers = Pick<
@@ -102,11 +105,13 @@ const NOT_SET_UP = "the account is not set up to read anything yet: choose what 
 const PAUSED = "the account is paused: resume it first"
 const CALENDAR_ONLY =
   "a Google account reads its calendar while the brief or the cue is on: it has nothing to choose, pause, read again or replace"
+const READ_ANOTHER_WAY =
+  "the account reads its folder the other way, whole or in parts, and each way holds every file under ids of its own: remove the account and add the folder again"
 
 /** The methods that report on the connected sources, and that connect, set up, pause and remove the accounts the core runs. */
 export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandlers {
-  const { db, clock, random, logger, secrets, devMethods, candidates, wake, stopReads, stopChecks, secretSet, credentialsMayHaveChanged } =
-    dependencies
+  const { db, clock, random, logger, secrets, devMethods, candidates, wake, stopReads, stopChecks, secretSet } = dependencies
+  const { credentialsMayHaveChanged, foldersMayHaveChanged } = dependencies
   const seams = { db, clock, random }
   const changed = ({ publish }: CallContext, accountId: string): void => publish("sources.changed", { accountIds: [accountId] })
 
@@ -244,6 +249,11 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
         // The streams were asked for meanwhile: the account is read again, since it may have been removed, paused or set up anew.
         const now = own(accountId)
         const before = accountConfigSchema.parse(now.account.config)
+        if (now.account.source === LOCALFS_SOURCE) {
+          // A stream left out keeps what it read, so the other way's copy of each file would stay, out of reach of its deletion.
+          const read = [...now.state.streams, ...listStreams(db, accountId).map(({ stream }) => stream)]
+          if (readsAnotherWay(read, streams)) throw new RpcError("conflict", READ_ANOTHER_WAY)
+        }
         // A source that reads no further back than the old time let it would read nothing more, and its cursors may hold what
         // its deletions are found by: they stay.
         const historyMs = isSourceName(account.source) ? dependencies.connectors[account.source].historyMs : undefined
@@ -269,6 +279,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       })
       // Once the choice is stored: a read that is under way read by what was chosen before, and its stream is read anew if still chosen.
       stopReads(accountId)
+      foldersMayHaveChanged()
       wake()
       changed(context, accountId)
       return {}
@@ -284,6 +295,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
         dropWaitingCheck(seams, accountId)
       })
       stopReads(accountId)
+      foldersMayHaveChanged()
       changed(context, accountId)
       return {}
     },
@@ -298,6 +310,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
         queueRefetches(seams, accountId, state.streams)
         queueDailyCheck(seams, accountId)
       })
+      foldersMayHaveChanged()
       wake()
       changed(context, accountId)
       return {}
@@ -349,6 +362,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       stopChecks(accountId)
       // While the account's secrets are still held: a revocation is asked with them, and their source's hosts leave the list with them.
       dependencies.releaseGrant(account)
+      foldersMayHaveChanged()
       // Only once the removal is stored: one that could not be stored leaves an account that still needs its secrets, an offered one too.
       for (const slot of slotsOf(account.source)) secrets.set(sourceSecretName(accountId, slot), null)
       takeCandidate(secrets, accountId)

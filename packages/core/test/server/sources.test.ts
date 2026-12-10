@@ -1,3 +1,5 @@
+import fs from "node:fs"
+import path from "node:path"
 import {
   type ErrorCode,
   EVENTS,
@@ -70,6 +72,7 @@ import {
   rows,
   type Bench
 } from "../ingest/support"
+import { ownTempHome } from "../platform/support"
 import { errorOf, greetedPeer, HEALTH, listeningPeer, type Peer, requestOf, serveRpc, SMALL_WORKSPACE, successOf } from "./support"
 
 type Listed = MethodResult<"sources.list">["accounts"][number]
@@ -161,6 +164,14 @@ const OFFERED: CheckAnswer = {
 }
 /** What a source says of a credential it refuses: it names nobody and offers nothing. */
 const REFUSAL: CheckAnswer = { problem: "auth_failed", missing: [], containers: [], expiresAt: null }
+/** What a check of a folder says: it may be read, and nobody is acted as. Its containers are the folder whole, or its parts. */
+const FOLDER_CHECKED: CheckAnswer = { problem: null, missing: [], containers: [], expiresAt: null }
+const FOLDER_WHOLE: CheckAnswer["containers"] = [{ id: ".", name: "notes", visibility: "private" }]
+const FOLDER_PARTS: CheckAnswer["containers"] = [
+  { id: "top", name: "notes", visibility: "private" },
+  { id: "dir-7", name: "notes/minutes", visibility: "private" },
+  { id: "dir-9", name: "notes/plans", visibility: "private" }
+]
 const JANUARY = "2026-01-01T00:00:00.000Z"
 const JUNE = "2026-06-01T00:00:00.000Z"
 
@@ -171,6 +182,8 @@ const NOT_CHECKED = "the account's credential has not passed a check: check it f
 const NOT_SET_UP = "the account is not set up to read anything yet: choose what it reads first"
 const RESTS = "the account is paused: resume it first"
 const NO_SWEEP_WAITS = "no sweep of that stream and time waits to be confirmed: list the sources again"
+const READ_ANOTHER_WAY =
+  "the account reads its folder the other way, whole or in parts, and each way holds every file under ids of its own: remove the account and add the folder again"
 // An event that says an account changed, as it travels to a connection that asked to hear of it.
 const CHANGED_SCHEMA = z.strictObject({
   jsonrpc: z.literal(JSON_RPC_VERSION),
@@ -199,6 +212,7 @@ async function serving(bench: Bench = openBench(), served: Partial<Served> = {})
     wake: () => void (woken += 1),
     secretSet: (accountId) => void wired.push(["secretSet", accountId, held(secrets)]),
     credentialsMayHaveChanged: () => void wired.push(["credentialsMayHaveChanged", held(secrets)]),
+    foldersMayHaveChanged: () => void wired.push(["foldersMayHaveChanged", held(secrets)]),
     stopReads: (accountId) => void wired.push(["stopReads", accountId, held(secrets)]),
     stopChecks: (accountId) => void wired.push(["stopChecks", accountId, held(secrets)]),
     releaseGrant: (account) => void wired.push(["releaseGrant", account.id, held(secrets)])
@@ -342,6 +356,14 @@ async function choose(peer: Peer, containers: string[], since: string | null = n
   expect(await peer.request("choice", "sources.configure", { accountId: OWN, containers, since })).toEqual(successOf("choice", {}))
 }
 
+/** A folder of notes in the test's own temporary folder, as a folder on this Mac that an account reads. */
+function notesFolder(): string {
+  const folder = path.join(ownTempHome().home, "notes")
+  fs.mkdirSync(folder)
+  fs.writeFileSync(path.join(folder, "plan.md"), "# Plan\n\nShip the folder reader.\n")
+  return folder
+}
+
 /** The id of the account a call of sources.connect answered with. */
 function connected(answer: unknown): string {
   return METHODS["sources.connect"].result.parse(JSON_RPC_SUCCESS_RESPONSE_SCHEMA.parse(answer).result).accountId
@@ -426,9 +448,10 @@ const NAMING_AN_ACCOUNT: [method: MethodName, params: (accountId: string) => unk
 // What each method that is answered tells the rest of the core beside waking it, in order; a method that is not here tells it nothing.
 const TOLD_BY: Partial<Record<MethodName, string[]>> = {
   "sources.setSecret": ["secretSet"],
-  "sources.configure": ["stopReads"],
-  "sources.pause": ["stopReads"],
-  "sources.remove": ["stopReads", "stopChecks", "releaseGrant", "credentialsMayHaveChanged"],
+  "sources.configure": ["stopReads", "foldersMayHaveChanged"],
+  "sources.pause": ["stopReads", "foldersMayHaveChanged"],
+  "sources.resume": ["foldersMayHaveChanged"],
+  "sources.remove": ["stopReads", "stopChecks", "releaseGrant", "foldersMayHaveChanged", "credentialsMayHaveChanged"],
   "sources.replaceCredential": ["credentialsMayHaveChanged", "stopReads"]
 }
 // The four kinds of account that are not the core's to change: what puts one of each into a bench, and answers its id.
@@ -1057,6 +1080,28 @@ describe("sources.connect", () => {
     expect(rows(bench.db, "source_account")).toEqual(before)
     expect([tracker.builds, bench.logger.records, await told()]).toEqual([[], [], []])
   })
+
+  // A folder is no source for development: it connects on a core that serves no development methods, as the installed app's.
+  test("connects a folder with no secret, and lists it with no slot", async () => {
+    const { bench, secrets, peer, listed, told } = await serving(openBench(), { devMethods: false })
+    const folder = notesFolder()
+    bench.clock.advance(MINUTE)
+
+    const answer = await peer.request(1, "sources.connect", { source: "localfs", label: "Notes", options: { path: folder } })
+
+    const accountId = connected(answer)
+    expect(readAccount(bench.db, accountId)).toEqual({
+      id: accountId,
+      source: "localfs",
+      label: "Notes",
+      config: { containers: [], since: null, options: { path: folder } },
+      status: "connected",
+      createdAt: at(1)
+    })
+    expect(await listed(accountId)).toEqual({ ...AS_CONNECTED, accountId, source: "localfs", label: "Notes", secrets: [] })
+    expect(await told()).toEqual([[accountId]])
+    expect([secrets.names(), rows(bench.db, "job")]).toEqual([[], []])
+  })
 })
 
 describe("sources.setSecret", () => {
@@ -1232,6 +1277,21 @@ describe("sources.setSecret", () => {
     expect([secrets.names(), bench.logger.records, await told(), wiring()]).toEqual([[], [], [], []])
     for (const log of logs) log.assertNoContent(["quoll"])
   })
+
+  test("takes no secret for a folder", async () => {
+    const config = { containers: [], since: null, options: { path: "/made-up/notes" } }
+    const { bench, secrets, peer, logs, told, wiring } = await servingOwn({ source: "localfs", label: "Notes", config })
+
+    const refusals = [
+      await peer.request(1, "sources.setSecret", { accountId: OWN, slot: "token", value: TOKEN }),
+      await peer.request(2, "sources.setSecret", { accountId: OWN, slot: "apiKey", value: TOKEN })
+    ]
+
+    const words = "sources.setSecret params are invalid: slot: the account's source keeps no secret there"
+    expect(refusals).toEqual([errorOf(1, "invalid_params", words), errorOf(2, "invalid_params", words)])
+    expect([secrets.names(), bench.logger.records, await told(), wiring()]).toEqual([[], [], [], []])
+    for (const log of logs) log.assertNoContent(["quoll"])
+  })
 })
 
 describe("sources.check", () => {
@@ -1368,7 +1428,11 @@ describe("sources.configure", () => {
     await choose(peer, ["issues"], JANUARY)
 
     // A read that is under way read by what was chosen before. Nothing reads an account that was not set up, and its choice says the same.
-    const calledOff = [["stopReads", OWN, [[`source.${OWN}.token`, TOKEN]]]]
+    // The account may be a folder's, which is watched only while it is read.
+    const calledOff = [
+      ["stopReads", OWN, [[`source.${OWN}.token`, TOKEN]]],
+      ["foldersMayHaveChanged", [[`source.${OWN}.token`, TOKEN]]]
+    ]
     expect([first, wiring()]).toEqual([calledOff, calledOff])
   })
 
@@ -1423,6 +1487,85 @@ describe("sources.configure", () => {
     )
     expect([rows(bench.db, "source_account"), rows(bench.db, "job"), tracker.builds]).toEqual(before)
     expect([await told(), wakes()]).toEqual([[], 0])
+  })
+
+  test("refuses to set up a folder with a since, and stores and queues nothing", async () => {
+    const { bench, peer, check, told, wakes, wiring } = await serving()
+    const accountId = connected(await peer.request(1, "sources.connect", { source: "localfs", options: { path: notesFolder() } }))
+    await peer.request(2, "sources.check", { accountId })
+    await check()
+    await told()
+    wakes()
+    wiring()
+    const before = [rows(bench.db, "source_account"), rows(bench.db, "job"), readAccountState(bench.db, accountId)]
+
+    const refusal = await peer.request(3, "sources.configure", { accountId, containers: ["."], since: JANUARY })
+    const after = [rows(bench.db, "source_account"), rows(bench.db, "job"), readAccountState(bench.db, accountId)]
+    const done = [wiring(), wakes(), await told()]
+    const setUp = await peer.request(4, "sources.configure", { accountId, containers: ["."], since: null })
+
+    // The check walked the folder: it offers the folder whole, under its own name, and names nobody.
+    expect(before[2]).toMatchObject({
+      identity: null,
+      check: { answer: { problem: null, missing: [], containers: [{ id: ".", name: "notes", visibility: "private" }], expiresAt: null } }
+    })
+    // An earlier since clears a stream's cursor, and a folder's cursor holds the ids of the files that were moved or saved anew.
+    expect(refusal).toEqual(errorOf(3, "invalid_params", "a folder is read whole: its since must be null"))
+    expect(after).toEqual(before)
+    expect(done).toEqual([[], 0, []])
+    // Read whole, it is set up.
+    expect(setUp).toEqual(successOf(4, {}))
+    expect(readAccountState(bench.db, accountId)).toMatchObject({ configured: true, streams: ["."] })
+    expect(await told()).toEqual([[accountId]])
+  })
+
+  test("refuses to read in parts a folder that was read whole, also once it was set to read nothing, and stores and queues nothing", async () => {
+    const { bench, peer, check, told, wakes, wiring } = await serving()
+    const accountId = connected(await peer.request(1, "sources.connect", { source: "localfs", options: { path: notesFolder() } }))
+    await peer.request(2, "sources.check", { accountId })
+    await check()
+    const configure = (id: number, containers: string[]): Promise<unknown> =>
+      peer.request(id, "sources.configure", { accountId, containers, since: null })
+    const whole = await configure(3, ["."])
+    // A run read the folder whole. Then it grew past the walk's limits, and a check offered its parts.
+    markStreamOk(bench.db, { accountId, stream: "." }, { windowEnd: at(4), at: at(5) })
+    saveCheckAnswer(bench.db, accountId, { at: at(6), identity: null, answer: { ...FOLDER_CHECKED, containers: FOLDER_PARTS } })
+    await told()
+    wakes()
+    wiring()
+    const before = [rows(bench.db, "source_account"), rows(bench.db, "job"), rows(bench.db, "sync_stream")]
+
+    const parts = await configure(7, ["top", "dir-7"])
+    const after = [rows(bench.db, "source_account"), rows(bench.db, "job"), rows(bench.db, "sync_stream")]
+    const done = [wiring(), wakes(), await told()]
+    const nothing = await configure(8, [])
+    const partsAfterNothing = await configure(9, ["dir-7"])
+
+    expect([whole, nothing]).toEqual([successOf(3, {}), successOf(8, {})])
+    // Its parts would read every file again under other ids, and what the whole folder's stream read would stay for good.
+    expect(parts).toEqual(errorOf(7, "conflict", READ_ANOTHER_WAY))
+    expect(after).toEqual(before)
+    expect(done).toEqual([[], 0, []])
+    // Set to read nothing, the account still holds what the whole folder's stream read.
+    expect(partsAfterNothing).toEqual(errorOf(9, "conflict", READ_ANOTHER_WAY))
+    expect(readAccountState(bench.db, accountId)).toMatchObject({ configured: true, streams: [] })
+  })
+
+  test("refuses to read whole a folder that was set to read in parts, and takes other parts of it", async () => {
+    const { bench, peer } = await serving()
+    const accountId = connected(await peer.request(1, "sources.connect", { source: "localfs", options: { path: notesFolder() } }))
+    const configure = (id: number, containers: string[]): Promise<unknown> =>
+      peer.request(id, "sources.configure", { accountId, containers, since: null })
+    // The first check found the folder past the walk's limits, and the next one found it small enough to read whole.
+    saveCheckAnswer(bench.db, accountId, { at: at(1), identity: null, answer: { ...FOLDER_CHECKED, containers: FOLDER_PARTS } })
+    const chosen = [await configure(2, ["dir-7"]), await configure(3, ["top", "dir-7", "dir-9"]), await configure(4, ["dir-9"])]
+    saveCheckAnswer(bench.db, accountId, { at: at(2), identity: null, answer: { ...FOLDER_CHECKED, containers: FOLDER_WHOLE } })
+
+    const whole = await configure(5, ["."])
+
+    expect(chosen).toEqual([successOf(2, {}), successOf(3, {}), successOf(4, {})])
+    expect(whole).toEqual(errorOf(5, "conflict", READ_ANOTHER_WAY))
+    expect(readAccountState(bench.db, accountId)).toMatchObject({ configured: true, streams: ["dir-9"] })
   })
 
   test("refuses an id the last check did not offer, by its place and not its text", async () => {
@@ -1909,7 +2052,10 @@ describe("sources.pause and sources.resume", () => {
     const again = await peer.request(2, "sources.pause", { accountId: OWN })
 
     expect([paused, again]).toEqual([successOf(1, {}), successOf(2, {})])
-    expect(calledOff).toEqual([["stopReads", OWN, [[`source.${OWN}.token`, TOKEN]]]])
+    expect(calledOff).toEqual([
+      ["stopReads", OWN, [[`source.${OWN}.token`, TOKEN]]],
+      ["foldersMayHaveChanged", [[`source.${OWN}.token`, TOKEN]]]
+    ])
     expect(wiring()).toEqual([])
   })
 
@@ -2391,6 +2537,8 @@ describe("sources.remove", () => {
       ["stopChecks", OWN, heldBefore],
       // Given up while the account's secrets, which it is asked with, are still held.
       ["releaseGrant", OWN, heldBefore],
+      // With them the watch of its folder, where it is a folder's.
+      ["foldersMayHaveChanged", heldBefore],
       // Said once, with nothing of the account in the core's hands any more, an offered secret included: what is held is another account's.
       ["credentialsMayHaveChanged", [[`source.${OTHER}.token`, OTHER_TOKEN]]]
     ])
@@ -2603,6 +2751,7 @@ describe("sources.remove", () => {
       ["stopReads", OWN, heldBefore],
       ["stopChecks", OWN, heldBefore],
       ["releaseGrant", OWN, heldBefore],
+      ["foldersMayHaveChanged", heldBefore],
       ["credentialsMayHaveChanged", googleSecrets(OTHER, "numbat")]
     ])
   })
@@ -2919,9 +3068,10 @@ describe("each method answers as the account stands", () => {
     // With nothing, but for an offer: that is answered with the id it goes by.
     const offer = cell.method === "sources.replaceCredential" ? { offerId: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/) } : {}
     expect(answer).toEqual(successOf(1, offer))
-    // What a method tells the rest of the core is the same however the account stands, and most tell it nothing. The one call
-    // that is answered and changes nothing tells it nothing either: the pause of an account that rests already.
-    const changesNothing = cell.method === "sources.pause" && cell.standing === "paused"
+    // What a method tells the rest of the core is the same however the account stands. The two calls that are answered and change
+    // nothing tell it nothing: the pause of an account that rests already, and the resume of one that is read.
+    const changesNothing =
+      (cell.method === "sources.pause" && cell.standing === "paused") || (cell.method === "sources.resume" && cell.standing === "connected")
     expect(wiring().map(([what]) => what)).toEqual(changesNothing ? [] : (TOLD_BY[cell.method] ?? []))
   })
 
@@ -3008,7 +3158,8 @@ describe("an account of Google", () => {
 
       const offer = method === "sources.replaceCredential" ? { offerId: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/) } : {}
       expect(answer).toEqual(successOf(1, offer))
-      expect(wiring().map(([what]) => what)).toEqual(TOLD_BY[method] ?? [])
+      // As for the cells above: the resume of an account that is read changes nothing, and tells nothing.
+      expect(wiring().map(([what]) => what)).toEqual(method === "sources.resume" ? [] : (TOLD_BY[method] ?? []))
     }
   )
 })

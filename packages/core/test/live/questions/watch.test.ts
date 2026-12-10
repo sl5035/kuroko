@@ -360,7 +360,7 @@ describe("the watch for questions, and the classifier", () => {
 
     for (let ticket = 1; ticket <= 12; ticket += 1) turnOf(bench, `Who owns heron ticket ${ticket} now?`)
     await bench.clock.turn()
-    bench.watch.stop()
+    bench.noticing.stop()
     openMeeting(bench, "meeting-2")
     turnOf(bench, "Who owns heron ticket 13 now?")
 
@@ -548,7 +548,7 @@ describe("the watch for questions, letting go", () => {
     await wait(bench, 700)
     turnOf(bench, CENSUS)
     await wait(bench, 1_000)
-    bench.watch.stop()
+    bench.noticing.stop()
     await bench.clock.turn()
     const stopped = { told: [...bench.told], records: records(bench), log: bench.logger.records.length, timers: bench.clock.pendingTimers }
     await wait(bench, 10_000)
@@ -589,7 +589,7 @@ describe("the watch for questions, letting go", () => {
     await wait(bench, 2_499)
     // The runner cuts the reply off at 2,500 ms, and the stop comes before anything that waits on that cut has gone on.
     bench.clock.advance(1)
-    bench.watch.stop()
+    bench.noticing.stop()
     await bench.clock.turn()
 
     expect(records(bench)).toMatchObject([{ outcome: "stopped", verdict: null, classifyMs: null }])
@@ -724,7 +724,7 @@ describe("the watch for questions, what it keeps and logs", () => {
     turnOf(bench, "Which okapi tracker holds the census figures?")
     await bench.clock.turn()
     for (let ticket = 1; ticket <= 9; ticket += 1) turnOf(bench, `Who owns heron ticket ${ticket} now?`)
-    bench.watch.stop()
+    bench.noticing.stop()
     await bench.clock.turn()
 
     expect(records(bench).map(({ outcome }) => outcome)).toEqual([
@@ -755,7 +755,7 @@ describe("the watch for questions, what it keeps and logs", () => {
     await bench.clock.turn()
     turnOf(bench, "So the okapi census closes Friday?")
     await wait(bench, 1_000)
-    bench.watch.stop()
+    bench.noticing.stop()
     await wait(bench, 10_000)
 
     const ids = records(bench).map(({ id }) => id)

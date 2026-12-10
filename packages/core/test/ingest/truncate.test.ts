@@ -152,21 +152,29 @@ describe("appendBatch and the database's log file", () => {
     expect(requests(bench)).toEqual([waitingUntil(at(0, 2))])
   })
 
-  test("a batch that erases nothing asks for nothing: new versions, an object out of sight, and deletions that find no content", () => {
+  test("a batch that erases nothing asks for nothing: new versions and an object out of sight", () => {
     const bench = openBench()
     append(bench, [message("m1"), document("doc-1")])
     append(bench, [message("m1", { text: "Another wording." }, { occurredAt: at(1) })])
+
     append(bench, [removal("absent", document("doc-1"), at(1))])
+
+    expect(requests(bench)).toEqual([])
+  })
+
+  test("a deletion that finds no content asks all the same: the cursor stored with it may drop what its connector kept of the object", () => {
+    const bench = openBench()
+    bench.clock.advance(30 * SECOND)
+
     append(bench, [removal("tombstone", message("m-never-seen"), at(1))])
-    const beforeAnyErasure = requests(bench)
+    const neverSeen = requests(bench)
     erase(bench, "m2")
     bench.db.exec("DELETE FROM job")
-
     // A second deletion of the same message, as a source that reports it again does, finds its content gone already.
     append(bench, [removal("tombstone", message("m2"), at(2))])
 
-    expect(beforeAnyErasure).toEqual([])
-    expect(requests(bench)).toEqual([])
+    expect(neverSeen).toEqual([waitingUntil(at(0, 32))])
+    expect(requests(bench)).toEqual([waitingUntil(at(0, 32))])
   })
 
   test("a batch that fails after it erased leaves no request: the erasure and the request are stored together or not at all", () => {

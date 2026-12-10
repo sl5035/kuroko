@@ -23,6 +23,7 @@
     "@kuroko/protocol": "workspace:*",
     "openai": "catalog:",
     "sqlite-vec": "0.1.9",
+    "unpdf": "2.2.3",
     "ws": "catalog:",
     "zod": "catalog:"
   },

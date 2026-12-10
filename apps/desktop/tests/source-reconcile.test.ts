@@ -118,6 +118,13 @@ describe("the accounts to remove for want of a credential", () => {
     expect(accountsWithoutCredential([listed(ACCOUNT, more)], held, NONE)).toEqual([])
   })
 
+  // A folder is added with no credential at all: its source keeps no secret, so the account never wants one.
+  it("never removes a folder's account for want of a credential", () => {
+    const folder = listed(ACCOUNT, { source: "localfs", label: "Made-up folder", secrets: [] })
+
+    expect(accountsWithoutCredential([folder], [], NONE)).toEqual([])
+  })
+
   // The dot after the id ends it: an entry of an account whose id only begins with this one's is not this one's.
   it("counts no entry of an account whose id only begins with its own", () => {
     expect(accountsWithoutCredential([listed(ACCOUNT)], [`source.${ACCOUNT}X.token`], NONE)).toEqual([ACCOUNT])

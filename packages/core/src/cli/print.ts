@@ -1,4 +1,4 @@
-import type { EventParams, MethodResult } from "@kuroko/protocol"
+import { isSourceName, SOURCE_SECRET_SLOTS, type EventParams, type MethodResult } from "@kuroko/protocol"
 
 type Health = MethodResult<"health">
 type Account = MethodResult<"sources.list">["accounts"][number]
@@ -107,9 +107,13 @@ export function describeSources(accounts: Account[]): string {
   return lines(accounts.length === 0 ? ["no sources are connected"] : accounts.flatMap(accountLines))
 }
 
-/** The account `sources connect` made, and whether the core was handed its credential: if not, each variable that held none. */
-export function describeConnected(accountId: string, notSet: string[]): string {
-  const handed = "the core holds its credential until it stops: check it with `kuroko sources check`"
+/**
+ * The account `sources connect` made, and whether the core was handed its credential: if not, each variable that held none.
+ * An account whose source keeps no secret has none to hand over.
+ */
+export function describeConnected(accountId: string, source: string, notSet: string[]): string {
+  const check = "check it with `kuroko sources check`"
+  const handed = keepsNoSecret(source) ? `it needs no credential: ${check}` : `the core holds its credential until it stops: ${check}`
   const missing = `no credential was handed over: ${notSet.join(", ")} ${notSet.length === 1 ? "is" : "are"} not set`
   return lines([`connected account ${printable(accountId)}`, notSet.length === 0 ? handed : missing])
 }
@@ -293,7 +297,7 @@ export function counted(count: number, noun: string): string {
 }
 
 /** What is wrong with a check, fit to print: undefined for one the source answered, and found nothing wrong with. */
-function checkProblem({ check, secrets }: Account, stale: boolean): string | undefined {
+function checkProblem({ source, check, secrets }: Account, stale: boolean): string | undefined {
   if (stale || check === null) {
     // A check that is made with a secret missing stores nothing: of one that stored nothing, that is the first thing to tell.
     const notHeld = secrets.filter(({ held }) => !held).map(({ slot }) => printable(slot))
@@ -303,8 +307,15 @@ function checkProblem({ check, secrets }: Account, stale: boolean): string | und
   if (check.error !== null) return `the check could not be made (${printable(check.error)})`
   if (check.answer?.problem === "auth_failed") return "the source refused the credential"
   if (check.answer?.problem !== "forbidden") return undefined
+  // With no credential kept, the permission lacking is the core's own, such as macOS's leave to read a folder.
+  const lacking = keepsNoSecret(source) ? "the core lacks a permission" : "the credential lacks a permission"
   const lacked = check.answer.missing.map((permission) => printable(permission)).join(", ")
-  return lacked === "" ? "the credential lacks a permission" : `the credential lacks a permission: ${lacked}`
+  return lacked === "" ? lacking : `${lacking}: ${lacked}`
+}
+
+/** Whether a source keeps no secret, as a folder on this Mac: an account of it has no credential to speak of. */
+function keepsNoSecret(source: string): boolean {
+  return isSourceName(source) && SOURCE_SECRET_SLOTS[source].length === 0
 }
 
 function accountLines({ accountId, source, label, status, streams, events, chunks, failures }: Account): string[] {

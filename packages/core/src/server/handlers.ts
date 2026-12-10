@@ -11,6 +11,7 @@ import type { Http } from "../platform/http"
 import type { LoopDelay } from "../platform/loopDelay"
 import type { Secrets } from "../platform/secrets"
 import type { WebSockets } from "../platform/websockets"
+import type { Workers } from "../platform/workers"
 import type { SourceAccount } from "../store/accounts"
 import { countJobs } from "../store/jobs"
 import { readSettings } from "../store/settings"
@@ -46,6 +47,8 @@ export interface HandlerDependencies extends DevDependencies {
   /** With `sockets`, what an account's connector reaches its source through. */
   http: Http
   sockets: WebSockets
+  /** Where an account's connector runs a task in a thread of its own: a folder's PDFs are read in one. */
+  workers: Workers
   /** The settings as they stand, for whatever builds a source's connector. */
   settings(): Pick<Settings, "sources.endpoints">
   /** Whether the core serves the development methods. */
@@ -83,6 +86,8 @@ export interface HandlerDependencies extends DevDependencies {
    * the account's removal is stored and while its secrets are still held; it hands any request to the HTTP seam before it returns.
    */
   releaseGrant(account: SourceAccount): void
+  /** Told that an account was set up, paused, resumed or removed: the folders the core watches may be others now. */
+  foldersMayHaveChanged(): void
   /** Told that the Mac woke from sleep: what is read in the background is read again at once. */
   resumed(): void
   /** Begins stopping the core; called once the shutdown call has been answered. */

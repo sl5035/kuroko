@@ -225,10 +225,16 @@ export function registerIpc(deps: IpcDeps): void {
   handle("vault:set", (_e, input) => keys.set(input))
   handle("vault:remove", (_e, input) => keys.remove(input))
 
-  // Sources. An account's credential goes with the account, so a window asks the shell to connect one, to replace its credential
-  // and to remove it: no channel answers with a credential. What an account reads, and whether it is read, a window asks the core.
+  // Sources. An account's credential goes with the account, so a window asks the shell to connect one, to add a folder, to replace a
+  // credential and to remove one: no channel answers with a credential. What an account reads, and whether it is read, it asks the core.
   const accounts = sourceRequests(sources)
   handle("sources:connect", (_e, input) => accounts.connect(input))
+  // The folder's dialog is a sheet of the window whose page asked, which the sender's check found among the app's.
+  handle("sources:add-folder", (e, input) => {
+    const kind = windows.kindOf(e.sender)
+    const window = kind === null ? null : windows.get(kind)
+    return window === null ? { ok: false, error: { code: "unavailable" } } : accounts.addFolder(input, window)
+  })
   handle("sources:replace-credential", (_e, input) => accounts.replaceCredential(input))
   handle("sources:remove", (_e, input) => accounts.remove(input))
   // Google's grant is given in the system browser and taken by the shell: a window names the client, and is told how that went.
