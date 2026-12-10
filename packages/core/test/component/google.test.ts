@@ -363,6 +363,20 @@ describe("the calendar of an account of Google in a core", () => {
     ])
   })
 
+  test("times the cue of the meeting a read stored, so that windows hear of it as the cue shows, and at no other moment of the hour", async () => {
+    const { testCore } = await readWithTheCueOn()
+    const { client, platform } = testCore
+    const heard: number[] = []
+    client.on("calendar.changed", () => void heard.push(platform.clock.now() - NOW))
+    await client.subscribe(["calendar.changed"])
+
+    await pass(testCore, HOUR, MINUTE)
+
+    // The cue was turned on before the first read stored the meeting: only a read's end can have timed it.
+    expect(heard).toEqual([59 * MINUTE])
+    expect(outcomes(testCore)).toEqual(Array.from({ length: HOUR / CALENDAR_EVERY_MS + 1 }, () => "ok"))
+  })
+
   test("is read at a start with a switch on as soon as the shell has handed the three secrets over, ahead of the read the core before it asked", async () => {
     const temp = ownTempHome()
     const { testCore: first, db, accountId } = await readWithTheCueOn(standIn(), temp)

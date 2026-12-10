@@ -13,9 +13,10 @@ import {
   subjectFacts,
   type CalendarRow
 } from "../../src/store/index"
-import { FakeClock, ScriptedStt, type TestCore } from "../../src/testing/index"
+import { FakeClock, ScriptedStt, type TempHome, type TestCore } from "../../src/testing/index"
+import { ownTempHome } from "../platform/support"
 import { clockAfter, ownTestCore, SMALL_WORKSPACE, STT_KEYS } from "../server/support"
-import { ownConnection, until } from "./support"
+import { ownConnection, stopped, until } from "./support"
 
 // Made up: the account, the meeting, its people and their addresses.
 
@@ -61,10 +62,10 @@ interface Heard {
  * A whole core that holds the keys of speech-to-text, with the brief and the cue on, whose calendar a read that ended well as the
  * Mac woke stored with the meeting, and that has been told the Mac woke. `heard` is every calendar.changed and session.state it sent.
  */
-async function wokenCore() {
+async function wokenCore(temp?: TempHome) {
   const clock = new FakeClock(WOKE)
   const stt = new ScriptedStt()
-  const testCore = await ownTestCore({ clock, stt, secrets: memorySecrets(STT_KEYS) })
+  const testCore = await ownTestCore({ clock, stt, secrets: memorySecrets(STT_KEYS) }, temp)
   const { client } = testCore
   const heard: Heard[] = []
   for (const event of HEARD) client.on(event, () => void heard.push({ event, at: clock.now() - WOKE }))
@@ -129,6 +130,33 @@ describe("the cue of a meeting on the calendar, in a core", () => {
     await at(testCore, 720_000)
     await at(testCore, HOUR)
     expect(heard).toHaveLength(2)
+  })
+
+  test("is timed by what the store holds as a core starts: one started on the folder tells windows as it shows, though nothing is asked of it", async () => {
+    const temp = ownTempHome()
+    const first = await wokenCore(temp)
+    await stopped(first)
+    const second = await ownTestCore({ clock: first.platform.clock }, temp)
+    const heard: number[] = []
+    second.client.on("calendar.changed", () => void heard.push(second.platform.clock.now() - WOKE))
+    await second.client.subscribe(["calendar.changed"])
+
+    await at(second, 59_999)
+    expect(heard).toEqual([])
+    await at(second, 60_000)
+
+    expect(heard).toEqual([60_000])
+  })
+
+  test("lets go of its timer as the core stops: nothing of the cue runs on the closed store in the hour after", async () => {
+    const testCore = await wokenCore()
+    const { platform } = testCore
+    await stopped(testCore)
+    const before = platform.logger.records.length
+
+    platform.clock.advance(HOUR)
+
+    expect(platform.logger.records.slice(before).filter(({ scope }) => scope === "calendar")).toEqual([])
   })
 })
 
