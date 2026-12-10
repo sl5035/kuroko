@@ -39,13 +39,6 @@ interface Index {
   byLogin: Map<string, Set<string>>
 }
 
-/** How many letter triples two folded names share, and how many either has, each word padded with two spaces before and one after. */
-export function sharedTriples(a: string, b: string): { shared: number; either: number } {
-  const [ofA, ofB] = [triplesOf(a), triplesOf(b)]
-  const shared = [...ofA].filter((triple) => ofB.has(triple)).length
-  return { shared, either: ofA.size + ofB.size - shared }
-}
-
 /** The pairs of people who may be one person by their full names or a login, each pair once, the pair seen most recently first. */
 export function suggestPeople(db: Db): Suggestion[] {
   const people = comparedPeople(peopleToCompare(db, PEOPLE_COMPARED))

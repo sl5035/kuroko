@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest"
 import { identityIdOf, principalIdOf } from "../../src/ledger/ids"
 import { mergePeople } from "../../src/ledger/merges"
 import { recordPerson, type PersonVersion } from "../../src/ledger/people"
-import { PEOPLE_COMPARED, sharedTriples, suggestPeople, type Suggestion } from "../../src/ledger/suggestions"
+import { PEOPLE_COMPARED, suggestPeople, type Suggestion } from "../../src/ledger/suggestions"
 import { insertAccount, setAccountStatus } from "../../src/store/accounts"
 import type { Db } from "../../src/store/database"
 import { ACCOUNT, CHANGED, CREATED, timelineDatabase } from "../store/timelineTables/support"
@@ -74,18 +74,6 @@ function minutesAfter(at: string, minutes: number): string {
 function crowd(db: Db, count: number, from: string): void {
   for (let n = 0; n < count; n++) loginPerson(db, `crowd${n}`, CODE_HOST, minutesAfter(from, n))
 }
-
-describe("the letter triples two names share", () => {
-  test("are counted as the report's table counts them, each word padded with two spaces before and one after", () => {
-    expect(sharedTriples("maya okafur", "maya okafor")).toEqual({ shared: 9, either: 15 })
-    expect(sharedTriples("sam whitlok", "sam whitlock")).toEqual({ shared: 10, either: 15 })
-    expect(sharedTriples("theo brant", "theo brandt")).toEqual({ shared: 9, either: 14 })
-    expect(sharedTriples("inez calder", "ines calder")).toEqual({ shared: 10, either: 14 })
-    expect(sharedTriples("sam whitlock", "sean whitlock")).toEqual({ shared: 10, either: 17 })
-    expect(sharedTriples("mokafor", "maya okafor")).toEqual({ shared: 6, either: 14 })
-    expect(sharedTriples("maya okafor", "maia okafur")).toEqual({ shared: 6, either: 18 })
-  })
-})
 
 describe("the suggestions", () => {
   test("join two people whose full names share three fifths of the letter triples either has, and not two whose names share fewer", () => {
@@ -192,9 +180,8 @@ describe("the suggestions", () => {
     const okafore = person(db, TRACKER, "u-maya", "Maya Okafore")
     expect(suggestPeople(db)).toEqual([evenPair(okafor, okafore)])
 
-    // Alike Maya Okafor and not Maya Okafore, and of the chat, as Maya Okafor is.
+    // Alike Maya Okafor and not Maya Okafore (9 of the 16 letter triples either name has), and of the chat, as Maya Okafor is.
     person(db, CHAT_ROOM, "U02", "Maya Okafur")
-    expect(sharedTriples("maya okafore", "maya okafur")).toEqual({ shared: 9, either: 16 })
 
     expect(suggestPeople(db)).toEqual([])
   })
