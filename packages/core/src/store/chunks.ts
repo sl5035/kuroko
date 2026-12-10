@@ -119,6 +119,22 @@ export function ownUnitChunks(db: Db, { accountId, source, objectId }: ObjectRef
   return rows.map(chunkOf)
 }
 
+/** The chunks of a unit whose places lie within `reach` of `ordinal`, in their order; none of an account that is being removed. */
+export function unitWindow(db: Db, { accountId, source, unitKey }: UnitRef, ordinal: number, reach: number): ChunkRow[] {
+  const rows = db.all<StoredChunk>(
+    `SELECT ${CHUNK_COLUMNS} FROM chunk
+     WHERE account_id = ?1 AND source = ?2 AND unit_key = ?3 AND ordinal BETWEEN ?4 AND ?5
+       AND ?1 NOT IN (SELECT id FROM source_account WHERE status = 'disconnected')
+     ORDER BY ordinal`,
+    accountId,
+    source,
+    unitKey,
+    ordinal - reach,
+    ordinal + reach
+  )
+  return rows.map(chunkOf)
+}
+
 /** The hashes and spans of a unit's chunks, and the object the title of each names, in order. */
 export function unitChunkHashes(db: Db, { accountId, source, unitKey }: UnitRef): ChunkHashes[] {
   return db.all<ChunkHashes>(

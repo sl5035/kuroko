@@ -1,6 +1,6 @@
 import { NO_QUESTION_HEARD, RpcError } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
-import { shownLines, type AnswerEvent, type AnswerLine } from "../../src/answer/engine"
+import { shownLines, type AnswerEvent, type AnswerLine, type FollowUpSeams } from "../../src/answer/engine"
 import type { BringUpToDate } from "../../src/answer/entityRoute"
 import { CHECK_PROMPT } from "../../src/answer/prompts/check"
 import type { Retrieval } from "../../src/index/types"
@@ -8,7 +8,7 @@ import { disconnectAccount, disconnectHandlers } from "../../src/ingest/disconne
 import { drain } from "../../src/ingest/jobs"
 import { entityIdOf } from "../../src/ledger/ids"
 import { subjectTimeline } from "../../src/ledger/timeline"
-import { ProviderError, type LlmImage } from "../../src/models/types"
+import { ProviderError, type LlmImage, type LlmReplay, type LlmToolCall, type LlmUsage } from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
 import { readAccount } from "../../src/store/accounts"
 import { readAnswer, type LineCheck } from "../../src/store/answers"
@@ -35,10 +35,14 @@ import {
 import { eventLoopTurn } from "../server/support"
 import {
   ALL_LEGS_OK,
+  askedFor,
+  called,
   chunkTitled,
   DESIGN_DOCUMENT,
   DESIGN_TITLE,
+  embedderOf,
   ended,
+  endedUsing,
   engineOver,
   KICKOFF_MESSAGE,
   KICKOFF_TITLE,
@@ -125,6 +129,8 @@ const TWO_LINES = `${OWNER_LINE}\n${CAP_LINE}\n`
 const NONE_COUNTED = { lines: 0, confirmed: 0, notConfirmed: 0, withdrawn: 0, unavailable: 0, droppedHeld: 0, droppedWithdrawn: 0 }
 /** The made-up ticket ENG-142, as an object of its tracker's account. */
 const TICKET: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "issue-142" }
+/** What an answer's log line says of a deeper search where none followed the fast path. */
+const NO_FOLLOW_UP = { rounds: null, toolCalls: null, refusedCalls: null, deepInputTokens: null, deepOutputTokens: null, followUpMs: null }
 /** The fields of the log line an engine wrote of its one answer. */
 const logged = ({ records }: MemoryLogger) => records.find((record) => record.event === "timing")?.fields
 
@@ -201,6 +207,7 @@ describe("ask", () => {
         reason: null,
         text: null,
         lines: null,
+        trail: null,
         promptVersion: "fast-4",
         checkVersion: null,
         timings: null,
@@ -294,6 +301,7 @@ describe("ask", () => {
         { n: 1, kind: "headline", state: "not_confirmed", reason: "not_stated" },
         { n: 2, kind: "bullet", state: "not_confirmed", reason: "not_stated" }
       ],
+      trail: null,
       promptVersion: "fast-4",
       checkVersion: "check-1",
       timings: NO_TIMINGS,
@@ -366,7 +374,8 @@ describe("ask", () => {
           droppedLink: 0,
           droppedStale: 0,
           droppedHeld: 0,
-          droppedWithdrawn: 0
+          droppedWithdrawn: 0,
+          ...NO_FOLLOW_UP
         }
       }
     ])
@@ -3737,6 +3746,7 @@ describe("an answer that code composed from the record", () => {
       reason: null,
       text: `${TRACKED_LINE} [E1]`,
       lines: [{ n: 1, kind: "headline", state: "confirmed", reason: "record" }],
+      trail: null,
       // Written as the question is asked, before anything knows which path answers it.
       promptVersion: "fast-4",
       checkVersion: null,
@@ -3869,7 +3879,8 @@ describe("an answer that code composed from the record", () => {
           droppedLink: 0,
           droppedStale: 0,
           droppedHeld: 0,
-          droppedWithdrawn: 0
+          droppedWithdrawn: 0,
+          ...NO_FOLLOW_UP
         }
       }
     ])
@@ -4125,5 +4136,463 @@ describe("an answer whose model was sent a tracker's record", () => {
     expect(evidence).toContain("[E2.2] owner: Theo Brandt, from 2026-12-01, holds today")
     expect(end).toMatchObject({ outcome: "cited", reason: null })
     expect(checksTold(told, id)).toEqual([{ n: 1, state: "not_confirmed", reason: "unordered" }])
+  })
+})
+
+describe("an answer whose fast path ended with nothing shown, followed up by a deeper search", () => {
+  // Words the deeper search's model searches for: the first finds the issue, the second the design. Neither is in any title.
+  const ISSUE_WORDS = "who took the ledger work over"
+  const DESIGN_WORDS = "how long dual-write runs"
+  /** A line the issue states, citing it under the number the deeper search showed it under: the kick-off is E1. */
+  const SLOW_LINE = "Theo Brandt owns the billing migration [E2]"
+  /** A fast reply that says the question needs a deeper search. */
+  const NEEDS_DEEP = [said("NEEDS_DEEP\n"), ended()]
+  /** A fast reply whose one line names a person the kick-off does not hold: it is dropped, and nothing of the reply held up. */
+  const UNSUPPORTED = [said("Sam Whitlock owns the billing migration [E1]\n"), ended()]
+  /** A reply of the deeper search that says the excerpts do not answer. */
+  const NOT_RECORDED = [said("NOT_RECORDED\n"), ended()]
+  /** The steps of the deeper search `deeperSearch` scripts: two searches in its first round, then a read of what the first found. */
+  const TRAIL = [
+    { round: 1, tool: "search", say: ISSUE_WORDS, found: 1 },
+    { round: 1, tool: "search", say: DESIGN_WORDS, found: 1 },
+    { round: 2, tool: "read", say: OWNER_TITLE, found: 1 }
+  ]
+  const NO_LINE_TIMINGS = { ...NO_TIMINGS, firstLineMs: null }
+
+  /** A search the deeper search's model asks for, of these words in every source and on every day. */
+  function searchCall(id: string, query: string): LlmToolCall {
+    return { id, name: "search", input: { query, sources: null, since: null, until: null } }
+  }
+
+  /** A read the deeper search's model asks for, around the excerpt under this number. */
+  function readCall(id: string, excerpt: number): LlmToolCall {
+    return { id, name: "read", input: { excerpt } }
+  }
+
+  /** A turn that tells these calls and asks for them, ending so many milliseconds after it was sent. */
+  function asking(calls: readonly LlmToolCall[], afterMs = 0, usage?: LlmUsage): ReplyStep[] {
+    const replay: LlmReplay = { provider: "openai", items: calls.map(({ id, name }) => ({ type: "function_call", call_id: id, name })) }
+    return [...calls.map((call) => called(call)), askedFor(replay, afterMs, usage)]
+  }
+
+  /** What a provider counts for a turn that took so many tokens in and gave so many out. */
+  function counted(inputTokens: number, outputTokens: number): LlmUsage {
+    return { inputTokens, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens }
+  }
+
+  /** Scripts a deeper search of two rounds: two searches, then a read of the issue its first search showed, then a line from it. */
+  function deeperSearch(runner: ScriptedRunner): void {
+    runner.reply(...asking([searchCall("call-1", ISSUE_WORDS), searchCall("call-2", DESIGN_WORDS)]))
+    runner.reply(...asking([readCall("call-3", 2)]))
+    runner.reply(said(`${SLOW_LINE}\n`), ended())
+  }
+
+  /**
+   * An engine whose first search finds the kick-off message alone, and whose deeper searches find the issue and the design by
+   * the words above: what it is handed for deeper searches counts how often it is asked whether deep answers take tools.
+   */
+  async function followingUp({ takesTools = true, ...options }: EngineOptions & { takesTools?: boolean } = {}) {
+    const bench = await seededBench()
+    const { embedQueries, requests } = embedderOf()
+    const asked = { takesTools: 0 }
+    const followUp: FollowUpSeams = {
+      embedQueries,
+      deepTakesTools() {
+        asked.takesTools += 1
+        return takesTools
+      }
+    }
+    const byQuery = { [ISSUE_WORDS]: [chunkTitled(bench.db, OWNER_TITLE)], [DESIGN_WORDS]: [chunkTitled(bench.db, DESIGN_TITLE)] }
+    return { ...engineOver(bench, [KICKOFF_TITLE], { byQuery, followUp, ...options }), embedded: requests, asked: asked }
+  }
+
+  /** When the deeper search of an answer started, and under which instructions, as the store holds them. */
+  function followUpOf(bench: Bench, answerId: string): unknown {
+    return bench.db.get("SELECT follow_up_at AS followUpAt, follow_up_version AS followUpVersion FROM answer WHERE id = ?", answerId)
+  }
+
+  /** The stages told of an answer, in order. */
+  function stagesTold(told: Told, answerId: string): string[] {
+    return told.events.flatMap((event) => (event.type === "state" && event.answerId === answerId ? [event.state] : []))
+  }
+
+  test.each([
+    ["a typed question whose fast reply said it needs one", "typed", NEEDS_DEEP],
+    ["a question asked by hand whose fast reply said it needs one", "manual", NEEDS_DEEP],
+    ["a typed question no line of whose fast reply held up", "typed", UNSUPPORTED]
+  ] as const)(
+    "follows %s: it tells that it follows up, each step as its call ends, the answer turn and its line, and stores the trail and when it started",
+    async (_what, trigger, fast) => {
+      const { bench, engine, runner, told, asked, embedded } = await followingUp()
+      runner.reply(...fast)
+      deeperSearch(runner)
+
+      const id = engine.ask({ question: QUESTION, trigger })
+      await told.end(id)
+
+      const [owner] = citations(bench).told
+      const [stored] = citations(bench).stored
+      expect(told.of(id)).toEqual([
+        { type: "state", state: "retrieving", question: QUESTION },
+        { type: "state", state: "generating" },
+        { type: "state", state: "following_up" },
+        ...TRAIL.map((step) => ({ type: "step", step })),
+        { type: "state", state: "generating" },
+        { type: "citations", citations: [{ ...owner, n: 2 }] },
+        {
+          type: "line",
+          line: {
+            n: 1,
+            kind: "headline",
+            text: "Theo Brandt owns the billing migration",
+            cites: [2],
+            screenOnly: false,
+            ...CHECKING,
+            confirmed: false
+          }
+        },
+        { type: "state", state: "checking" },
+        { type: "check", n: 1, ...NOT_STATED },
+        { type: "end", outcome: "cited", reason: null, timings: NO_TIMINGS, legs: ALL_LEGS_OK }
+      ])
+      expect(readAnswer(bench.db, id)).toEqual({
+        id,
+        meetingId: null,
+        askedAt: ASKED_AT,
+        trigger,
+        question: QUESTION,
+        state: "cited",
+        reason: null,
+        text: SLOW_LINE,
+        lines: [{ n: 1, kind: "headline", ...NOT_STATED }],
+        trail: TRAIL,
+        promptVersion: "fast-4",
+        checkVersion: "check-1",
+        timings: NO_TIMINGS,
+        citations: [{ ...stored, n: 2 }],
+        verdict: null
+      })
+      expect(followUpOf(bench, id)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-1" })
+      expect(runner.calls.map((call) => [call.role, call.purposeRef, call.request.toolChoice])).toEqual([
+        ["answer.fast", id, undefined],
+        ["answer.deep", id, undefined],
+        ["answer.deep", id, undefined],
+        ["answer.deep", id, "none"],
+        ["classify", id, undefined]
+      ])
+      expect(embedded).toEqual([[[ISSUE_WORDS, DESIGN_WORDS], { signal: expect.any(AbortSignal), purposeRef: id }]])
+      expect(asked.takesTools).toBe(1)
+    }
+  )
+
+  test("follows no question the core took by itself, no answer that showed a line and no question about the screen: whether deep answers take tools is never asked, and each ends as its fast path left it", async () => {
+    const { bench, engine, runner, told, asked } = await followingUp()
+    runner.reply(...NEEDS_DEEP)
+    // The kick-off states this line in its words, and the check finds it against what the kick-off says.
+    runner.reply(said("Maya Okafor is leading the billing migration [E1]\n"), ended())
+    runner.check(said(verdict("CONTRADICTED", [], ["E1.1"])), ended())
+    runner.reply(...NEEDS_DEEP)
+
+    const byItself = await told.end(engine.ask({ question: QUESTION, trigger: "auto" }))
+    writeSetting(bench.db, "answer.withdraw", true)
+    const shownAndWithdrawn = await told.end(engine.ask({ question: QUESTION, trigger: "typed" }))
+    const aboutTheScreen = await told.end(engine.ask({ question: QUESTION, image: SCREEN, trigger: "typed" }))
+
+    const ends = [byItself, shownAndWithdrawn, aboutTheScreen]
+    expect(ends).toMatchObject([
+      { outcome: "not_recorded", reason: "needs_deep_search" },
+      { outcome: "not_recorded", reason: "unsupported" },
+      { outcome: "not_recorded", reason: "needs_deep_search" }
+    ])
+    expect(linesTold(told, shownAndWithdrawn.answerId)).toHaveLength(1)
+    expect(asked.takesTools).toBe(0)
+    expect(runner.callsTo("answer.deep")).toEqual([])
+    expect(ends.map(({ answerId }) => followUpOf(bench, answerId))).toEqual(Array(3).fill({ followUpAt: null, followUpVersion: null }))
+    expect(ends.flatMap(({ answerId }) => stagesTold(told, answerId))).not.toContain("following_up")
+  })
+
+  test.each([
+    ["said it needs one", NEEDS_DEEP],
+    ["held up in no line", UNSUPPORTED]
+  ] as const)(
+    "ends as not recorded, a deeper search being unavailable, after a fast reply that %s, where the model for deep answers cannot be offered tools: none is started, sent or told",
+    async (_what, fast) => {
+      const { bench, engine, runner, told, asked, logger } = await followingUp({ takesTools: false })
+      runner.reply(...fast)
+
+      const id = engine.ask({ question: QUESTION, trigger: "typed" })
+      await told.end(id)
+
+      expect(told.of(id)).toEqual([
+        { type: "state", state: "retrieving", question: QUESTION },
+        { type: "state", state: "generating" },
+        { type: "end", outcome: "not_recorded", reason: "deep_unavailable", timings: NO_LINE_TIMINGS, legs: ALL_LEGS_OK }
+      ])
+      expect(readAnswer(bench.db, id)).toMatchObject({ state: "not_recorded", reason: "deep_unavailable", text: null, trail: null })
+      expect(followUpOf(bench, id)).toEqual({ followUpAt: null, followUpVersion: null })
+      expect(runner.calls.map((call) => call.role)).toEqual(["answer.fast"])
+      expect(asked.takesTools).toBe(1)
+      expect(logged(logger)).toMatchObject({ reason: "deep_unavailable", ...NO_FOLLOW_UP })
+    }
+  )
+
+  test("follows up one answer at a time: one due while another follows up ends as its fast path left it, as does one due once that one has ended and the other still searches, and one due after the follow-up has ended follows up", async () => {
+    const { bench, engine, runner, told } = await followingUp()
+    const whileTheFirstSearches = pause()
+    runner.reply(...NEEDS_DEEP)
+    runner.reply(whileTheFirstSearches.step, ...NOT_RECORDED)
+    runner.reply(...NEEDS_DEEP)
+    runner.reply(...NEEDS_DEEP)
+    runner.reply(...NEEDS_DEEP)
+    runner.reply(...NOT_RECORDED)
+
+    const first = engine.ask({ question: QUESTION, trigger: "typed" })
+    await whileTheFirstSearches.reached
+    const second = await told.end(engine.ask({ question: QUESTION, trigger: "typed" }))
+    // The second has ended and the first still searches: only the end of the one that follows up frees its place.
+    const third = await told.end(engine.ask({ question: QUESTION, trigger: "typed" }))
+    whileTheFirstSearches.resume()
+    const firstEnded = await told.end(first)
+    const fourth = await told.end(engine.ask({ question: QUESTION, trigger: "typed" }))
+
+    expect([firstEnded, second, third, fourth]).toMatchObject([
+      { outcome: "not_recorded", reason: "model_said_so" },
+      { outcome: "not_recorded", reason: "needs_deep_search" },
+      { outcome: "not_recorded", reason: "needs_deep_search" },
+      { outcome: "not_recorded", reason: "model_said_so" }
+    ])
+    expect([second, third].map(({ answerId }) => stagesTold(told, answerId))).toEqual(Array(2).fill(["retrieving", "generating"]))
+    expect(runner.calls.map((call) => [call.role, call.purposeRef])).toEqual([
+      ["answer.fast", first],
+      ["answer.deep", first],
+      ["answer.fast", second.answerId],
+      ["answer.fast", third.answerId],
+      ["answer.fast", fourth.answerId],
+      ["answer.deep", fourth.answerId]
+    ])
+    expect([first, second.answerId, third.answerId, fourth.answerId].map((id) => followUpOf(bench, id))).toEqual([
+      { followUpAt: ASKED_AT, followUpVersion: "slow-1" },
+      { followUpAt: null, followUpVersion: null },
+      { followUpAt: null, followUpVersion: null },
+      { followUpAt: ASKED_AT, followUpVersion: "slow-1" }
+    ])
+  })
+
+  test("starts at most twenty in a rolling 24 hours: of twenty that started at one moment, each still counts 86,399,999 ms later, and none 86,400,000 ms later", async () => {
+    const { bench, engine, runner, told } = await followingUp()
+    for (let started = 0; started < 20; started++) {
+      runner.reply(...NEEDS_DEEP)
+      runner.reply(...NOT_RECORDED)
+      await told.end(engine.ask({ question: QUESTION, trigger: "typed" }))
+    }
+
+    bench.clock.advance(86_399_999)
+    runner.reply(...NEEDS_DEEP)
+    const justBefore = await told.end(engine.ask({ question: QUESTION, trigger: "typed" }))
+    bench.clock.advance(1)
+    runner.reply(...NEEDS_DEEP)
+    runner.reply(...NOT_RECORDED)
+    const aDayLater = await told.end(engine.ask({ question: QUESTION, trigger: "typed" }))
+
+    expect(bench.db.all("SELECT follow_up_at AS followUpAt FROM answer WHERE follow_up_at = ?", ASKED_AT)).toHaveLength(20)
+    expect(justBefore).toMatchObject({ outcome: "not_recorded", reason: "needs_deep_search" })
+    expect(followUpOf(bench, justBefore.answerId)).toEqual({ followUpAt: null, followUpVersion: null })
+    expect(aDayLater).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
+    expect(followUpOf(bench, aDayLater.answerId)).toEqual({ followUpAt: "2026-12-05T15:00:00.000Z", followUpVersion: "slow-1" })
+    expect(runner.callsTo("answer.deep")).toHaveLength(21)
+  })
+
+  test("writes its counts into the answer's one log line, beside those of both replies, and nothing of its searches or of what they found", async () => {
+    const { engine, runner, told, logger } = await followingUp()
+    runner.reply(said("Sam Whitlock owns the billing migration [E1]\n", 400), ended("complete", 100))
+    runner.reply(...asking([searchCall("call-1", ISSUE_WORDS), searchCall("call-2", DESIGN_WORDS)], 4_000, counted(12_000, 300)))
+    // The read shows only what the first round did, and the search is the first round's again: no new excerpt, so the next turn answers.
+    runner.reply(...asking([readCall("call-3", 2), searchCall("call-4", ISSUE_WORDS)], 3_000, counted(15_000, 200)))
+    runner.reply(said(`${SLOW_LINE}\n- It is due on 2026-11-28 [E2]\n`, 2_000), endedUsing(counted(18_000, 100), "complete", 500))
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await told.end(id)
+
+    expect(logger.records).toEqual([
+      {
+        level: "info",
+        scope: "answer",
+        event: "timing",
+        fields: {
+          answerId: id,
+          trigger: "typed",
+          outcome: "cited",
+          reason: null,
+          factsMs: null,
+          retrievalMs: 0,
+          firstTextMs: 400,
+          firstLineMs: 9_500,
+          firstConfirmedMs: null,
+          totalMs: 10_000,
+          exact: "ok",
+          keyword: "ok",
+          vector: "ok",
+          hits: 1,
+          stale: 0,
+          excerpts: 3,
+          lines: 1,
+          confirmed: 0,
+          notConfirmed: 1,
+          withdrawn: 0,
+          unavailable: 0,
+          droppedCitation: 0,
+          droppedNumber: 1,
+          droppedName: 1,
+          droppedLink: 0,
+          droppedStale: 0,
+          droppedHeld: 0,
+          droppedWithdrawn: 0,
+          rounds: 2,
+          toolCalls: 3,
+          refusedCalls: 1,
+          deepInputTokens: 45_000,
+          deepOutputTokens: 600,
+          followUpMs: 9_500
+        }
+      }
+    ])
+    logger.assertNoContent([
+      QUESTION,
+      ISSUE_WORDS,
+      DESIGN_WORDS,
+      "ledger work",
+      "dual-write",
+      OWNER_TITLE,
+      KICKOFF_TITLE,
+      DESIGN_TITLE,
+      "Theo Brandt",
+      "Sam Whitlock",
+      "2026-11-28"
+    ])
+  })
+
+  test("keeps the steps it took when the answer is cancelled while it searches, and tells nothing more once the answer has ended", async () => {
+    const { bench, engine, runner, told } = await followingUp()
+    const whileItAsksAgain = pause()
+    runner.reply(...NEEDS_DEEP)
+    runner.reply(...asking([searchCall("call-1", ISSUE_WORDS)]))
+    runner.reply(whileItAsksAgain.step, ...asking([searchCall("call-2", DESIGN_WORDS)]))
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await whileItAsksAgain.reached
+    engine.cancel(id)
+    const atOnce = told.of(id)
+    whileItAsksAgain.resume()
+    await eventLoopTurn()
+
+    const steps = [{ round: 1, tool: "search", say: ISSUE_WORDS, found: 1 }]
+    expect(atOnce.slice(2)).toEqual([
+      { type: "state", state: "following_up" },
+      ...steps.map((step) => ({ type: "step", step })),
+      { type: "end", outcome: "cancelled", reason: null, timings: NO_LINE_TIMINGS, legs: ALL_LEGS_OK }
+    ])
+    expect(told.of(id)).toEqual(atOnce)
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cancelled", reason: null, text: null, trail: steps })
+  })
+
+  test("ends as failed when a turn fails at its provider, a cut for its time among them: it keeps the steps of the rounds before, and frees its place for the next answer due", async () => {
+    const { bench, engine, runner, told, logger } = await followingUp()
+    runner.reply(...NEEDS_DEEP)
+    runner.reply(...asking([searchCall("call-1", ISSUE_WORDS)]))
+    runner.reply(threw(new ProviderError("openai", "timeout")))
+    runner.reply(...NEEDS_DEEP)
+    runner.reply(...NOT_RECORDED)
+
+    const failed = await told.end(engine.ask({ question: QUESTION, trigger: "typed" }))
+    const next = await told.end(engine.ask({ question: QUESTION, trigger: "typed" }))
+
+    expect(failed).toMatchObject({ outcome: "failed", reason: "provider_error" })
+    expect(readAnswer(bench.db, failed.answerId)).toMatchObject({
+      state: "failed",
+      reason: "provider_error",
+      text: null,
+      trail: [{ round: 1, tool: "search", say: ISSUE_WORDS, found: 1 }]
+    })
+    expect(next).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
+    expect(followUpOf(bench, next.answerId)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-1" })
+    expect(logger.records.map((record) => [record.level, record.event, record.fields.reason])).toEqual([
+      ["warn", "failed", "provider_error"],
+      ["info", "timing", "provider_error"],
+      ["info", "timing", "model_said_so"]
+    ])
+  })
+
+  test("stores no trail when its first turn answers with no call, and still notes that it started", async () => {
+    const { bench, engine, runner, told } = await followingUp()
+    runner.reply(...NEEDS_DEEP)
+    runner.reply(...NOT_RECORDED)
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
+    expect(stagesTold(told, id)).toEqual(["retrieving", "generating", "following_up", "generating"])
+    expect(readAnswer(bench.db, id)).toMatchObject({ text: null, trail: null })
+    expect(bench.db.get("SELECT trail_json AS trailJson FROM answer WHERE id = ?", id)).toEqual({ trailJson: null })
+    expect(followUpOf(bench, id)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-1" })
+  })
+
+  test("notes that it started before it tells so, and sends nothing for an answer that whoever is told cancels as it is told", async () => {
+    const told = new Told()
+    let onFollowingUp = (_answerId: string): void => {}
+    const { bench, engine, runner } = await followingUp({
+      sink(event) {
+        told.sink(event)
+        if (event.type === "state" && event.state === "following_up") onFollowingUp(event.answerId)
+      }
+    })
+    const notedAsTold: unknown[] = []
+    onFollowingUp = (answerId) => {
+      notedAsTold.push(followUpOf(bench, answerId))
+      engine.cancel(answerId)
+    }
+    runner.reply(...NEEDS_DEEP)
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+    await eventLoopTurn()
+
+    expect(notedAsTold).toEqual([{ followUpAt: ASKED_AT, followUpVersion: "slow-1" }])
+    expect(end).toMatchObject({ outcome: "cancelled", reason: null })
+    expect(told.kinds(id).at(-1)).toBe("end")
+    expect(runner.calls.map((call) => call.role)).toEqual(["answer.fast"])
+  })
+
+  test("starts none for an answer that ended while its fast path waited for the check of a held line: nothing is asked or stored for it, nothing is told after its end, and the next answer due follows up", async () => {
+    const { bench, engine, runner, told, asked } = await followingUp({ foundBy: [["vector"]] })
+    writeSetting(bench.db, "answer.withdraw", true)
+    const whileHeld = pause()
+    runner.reply(said("Maya Okafor is leading the billing migration [E1]\n"), ended())
+    runner.check(whileHeld.step, said(verdict("SUPPORTED", ["E1.1"])), ended())
+    runner.reply(...NEEDS_DEEP)
+    runner.reply(...NOT_RECORDED)
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await whileHeld.reached
+    await eventLoopTurn()
+    // The reply has ended: the fast path waits for the check alone, and ends as if nothing had happened once it is cut.
+    const stagesBefore = stagesTold(told, id)
+    engine.cancel(id)
+    const atOnce = told.of(id)
+    await eventLoopTurn()
+    const next = await told.end(engine.ask({ question: QUESTION, trigger: "typed" }))
+
+    expect(stagesBefore).toEqual(["retrieving", "generating", "checking"])
+    expect(atOnce.at(-1)).toMatchObject({ type: "end", outcome: "cancelled" })
+    expect(told.of(id)).toEqual(atOnce)
+    expect(followUpOf(bench, id)).toEqual({ followUpAt: null, followUpVersion: null })
+    expect(runner.calls.map((call) => [call.role, call.purposeRef])).toEqual([
+      ["answer.fast", id],
+      ["classify", id],
+      ["answer.fast", next.answerId],
+      ["answer.deep", next.answerId]
+    ])
+    expect(asked.takesTools).toBe(1)
+    expect(next).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
   })
 })

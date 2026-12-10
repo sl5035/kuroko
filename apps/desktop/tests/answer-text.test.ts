@@ -7,7 +7,8 @@ import {
   ANSWER_LINE_REASONS,
   ANSWER_LINE_STATES,
   ANSWER_OUTCOMES,
-  LEG_STATUS_SCHEMA
+  LEG_STATUS_SCHEMA,
+  TRAIL_TOOLS
 } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import type { AnswerLine, AnswerView } from "../src/renderer/lib/answerState"
@@ -23,7 +24,8 @@ import {
   searchInWords,
   sourceOrigin,
   sourceTitle,
-  standingInWords
+  standingInWords,
+  trailStepInWords
 } from "../src/renderer/lib/answerText"
 import { screenQuestion } from "../src/shared/answers"
 import { interfaceSource } from "./shellSource"
@@ -33,11 +35,12 @@ type AnswerError = NonNullable<AnswerView["error"]>
 type LegStatus = NonNullable<AnswerView["legs"]>["vector"]
 type LineState = AnswerLine["state"]
 type LineReason = NonNullable<AnswerLine["reason"]>
+type TrailStep = AnswerView["trail"][number]
 
 const REASONS = ABSTAIN_REASON_SCHEMA.options
 const ERRORS = ANSWER_ERROR_SCHEMA.options
 const LEG_STATUSES = LEG_STATUS_SCHEMA.options
-const STATES = ["retrieving", "generating", "checking", ...ANSWER_OUTCOMES] as const
+const STATES = ["retrieving", "generating", "following_up", "checking", ...ANSWER_OUTCOMES] as const
 
 const CITING: AnswerLine = {
   n: 1,
@@ -75,6 +78,7 @@ const WITHDRAWN: AnswerLine = {
 const STANDING: Record<AnswerView["state"], string> = {
   retrieving: "Searching…",
   generating: "Writing…",
+  following_up: "Searching further…",
   checking: "Checking…",
   cited: "Cited",
   partial: "Partial",
@@ -87,8 +91,12 @@ const WHY_NOT_RECORDED: Record<Reason, string> = {
   nothing_found: "Nothing in your sources matches the question.",
   source_stale: "The sources changed while Kuroko was answering, so it did not answer from them. Ask again in a moment.",
   model_said_so: "The model read what was found and said that the answer is not recorded there.",
-  needs_deep_search: "The question needs a deeper search, which Kuroko does not have yet.",
-  unsupported: "The model's answer did not hold up against its sources, so none of it is shown."
+  needs_deep_search:
+    "The question needs a deeper search, which was not started: Kuroko runs one at a time, at most 20 a day, and none for a question about your screen.",
+  unsupported: "The model's answer did not hold up against its sources, so none of it is shown.",
+  deep_unavailable:
+    "The question needs a deeper search, which Kuroko can run only on an OpenAI model for Deep answers, with an OpenAI key, so far.",
+  limit_reached: "The deeper search reached its limit before it found an answer."
 }
 const WHAT_FAILED: Record<AnswerError, string> = {
   not_configured: "No model is set up to answer, or its provider refused the key. Add a key under Keys in Settings.",
@@ -143,6 +151,25 @@ function ended(over: Partial<Parameters<typeof endInWords>[0]>): Parameters<type
 
 const legs = (vector: LegStatus): NonNullable<AnswerView["legs"]> => ({ exact: "ok", keyword: "ok", vector })
 
+/** A step of each tool the protocol has, and the row it is drawn as under the question. */
+const STEPS: Record<TrailStep["tool"], { step: TrailStep; row: string }> = {
+  search: { step: { round: 1, tool: "search", say: "webhook retries", found: 3 }, row: "Searched for webhook retries · 3 found" },
+  read: {
+    step: { round: 2, tool: "read", say: "Billing migration design › Webhooks", found: 2 },
+    row: "Read around Billing migration design › Webhooks · 2 shown"
+  }
+}
+/** The texts a step's row is made from, with a placeholder for each value. */
+const STEP_TEXTS = ["Searched for {words} · {found} found", "Read around {title} · {found} shown"]
+/** The answer's card, as the interface's code names it. */
+const CARD = path.join("src", "renderer", "windows", "PanelAnswer.tsx")
+/** What would take the keyboard, each with a line of code that does. */
+const TAKES_FOCUS: Array<[what: string, pattern: RegExp, example: string]> = [
+  ["the focus as it is drawn", /\bautoFocus\b/, "<li autoFocus>"],
+  ["a place among what the Tab key goes through", /\btabIndex\b/, "tabIndex={0}"],
+  ["the focus from its code", /\.focus\(/, "row.current?.focus()"]
+]
+
 describe("where an answer stands, in a word or two", () => {
   it("is words of its own for each thing the core says an answer is doing and each way one can end", () => {
     expect(Object.keys(STANDING).sort()).toEqual([...STATES].sort())
@@ -186,7 +213,9 @@ describe("how an answer ended, beyond the words for it", () => {
     expect(endInWords(ended({ state: "conflicting" }))).toBe("Nothing says which of them holds.")
     expect(endInWords(ended({ state: "cited" }))).toBeNull()
     expect(endInWords(ended({ state: "cancelled", lines: [] }))).toBeNull()
-    for (const state of ["retrieving", "generating"] as const) expect(endInWords(ended({ state, lines: [], stored: false }))).toBeNull()
+    for (const state of ["retrieving", "generating", "following_up"] as const) {
+      expect(endInWords(ended({ state, lines: [], stored: false }))).toBeNull()
+    }
   })
 
   // An answer is partial when its headline did not pass, and when no line of it rests on a source at all.
@@ -352,7 +381,7 @@ describe("what is said of the lines", () => {
   })
 
   it("is said once the answer has ended, however it ended, and not while it runs: what is being read then moves once", () => {
-    for (const state of ["retrieving", "generating", "checking"] as const) expect(under(state, [NOT_STATED])).toBeNull()
+    for (const state of ["retrieving", "generating", "following_up", "checking"] as const) expect(under(state, [NOT_STATED])).toBeNull()
     for (const state of ANSWER_OUTCOMES) expect(under(state, [NOT_STATED])).toBe(NOT_CONFIRMED)
   })
 
@@ -376,6 +405,35 @@ describe("what is said of the lines", () => {
 
   it("is of a line that rests on the screen alone that nothing was checked against it", () => {
     expect(screenOnlyInWords()).toBe("This line rests on your screen alone: no source was checked against it.")
+  })
+})
+
+describe("a step of an answer's deeper search", () => {
+  it("is a row of its own for each tool the protocol has: the words searched for, or the item read around, and how many excerpts that showed", () => {
+    expect(Object.keys(STEPS).sort()).toEqual([...TRAIL_TOOLS].sort())
+    for (const { step, row } of Object.values(STEPS)) expect(trailStepInWords(step)).toBe(row)
+  })
+
+  // The words are a model's, and a title a source's: the card draws the row as text, which tests/plain-text.test.ts holds.
+  it("holds the words as they were written, a link, markup and a placeholder among them, and fills in nothing of theirs", () => {
+    const say = '<a href="https://example.test">budget</a> [budget](https://example.test) {found}'
+
+    expect(trailStepInWords({ round: 1, tool: "search", say, found: 0 })).toBe(`Searched for ${say} · 0 found`)
+    expect(trailStepInWords({ round: 3, tool: "read", say, found: 1 })).toBe(`Read around ${say} · 1 shown`)
+  })
+})
+
+// The card is drawn while the user types in another app: none of it may take the keyboard, at any point of an answer.
+describe("an answer's card", () => {
+  const card = interfaceSource().filter(({ name }) => name === CARD)
+
+  it.each(TAKES_FOCUS)("never takes %s", (_what, pattern) => {
+    expect(card.map(({ name }) => name)).toEqual([CARD])
+    expect(card.filter(({ text }) => pattern.test(text)).map(({ name }) => name)).toEqual([])
+  })
+
+  it.each(TAKES_FOCUS)("would be found if it took %s", (_what, pattern, example) => {
+    expect(pattern.test(example)).toBe(true)
   })
 })
 
@@ -404,6 +462,7 @@ describe("every one of those texts", () => {
       FOUND_AGAINST,
       askerInWords({ heard: false }),
       askerInWords({ heard: true }),
+      ...STEP_TEXTS,
       screenQuestion()
     ]
     for (const text of told) expect(listed).toContain(text)

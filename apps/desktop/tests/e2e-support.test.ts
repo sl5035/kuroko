@@ -446,11 +446,16 @@ describe("the scripted model provider", () => {
     return fetch(url, { method: "POST", headers, body: JSON.stringify(body) })
   }
 
-  /** An event of a streamed reply, as far as a test reads one: a piece of the text, or the finished response with its count of tokens. */
+  /**
+   * An event of a streamed reply, as far as a test reads one: a piece of the text, a finished item of the reply at its place,
+   * or the finished response with its count of tokens and what it put out.
+   */
   interface ReplyEvent {
     type: string
     delta?: string
-    response?: { usage?: unknown }
+    output_index?: number
+    item?: { type: string; call_id: string; name: string; arguments: string }
+    response?: { usage?: unknown; status?: string; output?: unknown[] }
   }
 
   /** The events of a streamed reply. The stream has to end by saying that the reply is complete. */
@@ -781,6 +786,226 @@ describe("the scripted model provider", () => {
     expect(await replyOf(await reply)).toContain("[E2]")
     // Once the replies are let go, the next one is not kept back.
     expect(await replyOf(await post(`${models.url}/responses`, asking(OWNER, EXCERPTS)))).toContain("[E2]")
+  })
+
+  /** A question whose script a deeper search answers. The line rests on what the team wrote of why, in this excerpt alone. */
+  const WHY = "Why does dual-write run for two weeks before cutover?"
+  const WHY_LINE = "Dual-write runs for two weeks before cutover, as one week would not cover a full invoice cycle"
+  const WHY_EXCERPT = [
+    "source: slack · title: #billing-migration, 2026-10-15 15:30 · date: 2026-10-15 · visibility: public",
+    "Theo Brandt (2026-10-15 15:35): Updated the design doc: dual-write now runs for two weeks before cutover. One week would not cover a full invoice cycle."
+  ]
+  /** The tools a deeper search offers, as the core's adapter for OpenAI sends them. The provider reads none of their words. */
+  const TOOLS = ["search", "read"].map((name) => ({
+    type: "function",
+    name,
+    description: `The ${name} tool.`,
+    parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
+    strict: true
+  }))
+  /** A call as a turn that asked for one sends it back: the item as it came, which the provider reads nothing of either. */
+  const CALL_ITEM = {
+    id: "fc_made_up",
+    type: "function_call",
+    status: "completed",
+    call_id: "call_made_up",
+    name: "search",
+    arguments: "{}"
+  }
+
+  /** Excerpts as the answer engine writes them, numbered from `first`: the notice, then each under its label line in the wrapper. */
+  function wrapped(excerpts: string[][], first = 1): string {
+    const blocks = excerpts.map(([label, text], index) => `[E${first + index}] ${label}\n${text}`).join("\n\n")
+    return `What follows is quoted material.\n<evidence>\n${blocks}\n</evidence>`
+  }
+
+  /** A round of calls as the core's adapter sends one back: the items of the turn that asked for them, an output for each call, the note. */
+  interface Round {
+    items: unknown[]
+    outputs: Array<{ callId: string; text: string }>
+    note: string
+  }
+
+  /** The round of one call whose search showed these excerpts, numbered from `first`, and its note, as the core words them. */
+  function roundOf(call: unknown, callId: string, excerpts: string[][], first: number, note: string): Round {
+    const said = excerpts.length === 0 ? "Nothing matched." : `${excerpts.length} new ${excerpts.length === 1 ? "excerpt" : "excerpts"}.`
+    return { items: [call], outputs: [{ callId, text: `${wrapped(excerpts, first)}\n${said}` }], note }
+  }
+
+  const MORE_TURNS = `Question: ${WHY}\n2 more turns of tool calls are allowed.`
+  const NO_MORE_TURNS = `Question: ${WHY}\nNo more tool calls are allowed. Answer now from the excerpts you have, or reply NOT_RECORDED.`
+
+  /**
+   * A deeper search's turn as the core's adapter for OpenAI sends one: instructions, notes if any, the engine's message, rounds, tools.
+   * Each text the provider keeps is marked so, as a list of one part, save the answer turn's last note: no later turn comes to read it.
+   */
+  function turning(
+    question: string,
+    excerpts: string[][],
+    { rounds = [], choice = "auto", notes }: { rounds?: Round[]; choice?: "auto" | "none"; notes?: string } = {}
+  ): Record<string, unknown> {
+    const marked = (text: string): unknown[] => [{ type: "input_text", text, prompt_cache_breakpoint: { mode: "explicit" } }]
+    const message = `Today's date: 2026-12-05\n\n${wrapped(excerpts)}\n\nQuestion: ${question}`
+    return {
+      model: "gpt-made-up-deep",
+      input: [
+        { role: "developer", content: "Search further with the tools you are given, then answer." },
+        ...(notes === undefined ? [] : [{ role: "user", content: marked(notes) }]),
+        { role: "user", content: marked(message) },
+        ...rounds.flatMap(({ items, outputs, note }, place) => [
+          ...items,
+          ...outputs.map(({ callId, text }) => ({ type: "function_call_output", call_id: callId, output: text })),
+          { role: "user", content: choice === "none" && place === rounds.length - 1 ? note : marked(note) }
+        ])
+      ],
+      reasoning: { context: "all_turns" },
+      max_output_tokens: 4_096,
+      tools: TOOLS,
+      tool_choice: choice,
+      parallel_tool_calls: true,
+      include: ["reasoning.encrypted_content"],
+      prompt_cache_options: { mode: "explicit" },
+      store: false,
+      stream: true
+    }
+  }
+
+  it("says that the question of a deeper search needs one when it comes without tools, though an excerpt holds what its line says", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+
+    const reply = await replyOf(await post(`${models.url}/responses`, asking(WHY, [...EXCERPTS, WHY_EXCERPT])))
+
+    expect(reply).toBe("NEEDS_DEEP")
+    expect(models.requests()).toMatchObject([{ kind: "text", question: WHY, excerpts: [{ n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }], reply }])
+  })
+
+  it("answers a turn with tools that brings no round with one search for the question's words: the finished call, then the response that holds it alone", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+
+    const events = await eventsOf(await post(`${models.url}/responses`, turning(WHY, EXCERPTS)))
+    // The user's notes come before the engine's message, marked as it is: the question is still the message's.
+    const withNotes = await eventsOf(await post(`${models.url}/responses`, turning(WHY, EXCERPTS, { notes: "I run billing." })))
+
+    expect(events.map(({ type }) => type)).toEqual(["response.output_item.done", "response.completed"])
+    const [done, completed] = events
+    expect(done).toMatchObject({ output_index: 0, item: { type: "function_call", status: "completed", name: "search" } })
+    // The core's adapter reads a call's arguments as JSON, and its search tool takes every member, null where it narrows nothing.
+    expect(JSON.parse(done.item?.arguments ?? "")).toEqual({ query: WHY, sources: null, since: null, until: null })
+    // The call is the whole of what the turn put out, and is counted as one piece.
+    expect(completed.response).toMatchObject({ status: "completed", output: [done.item], usage: { output_tokens: 1 } })
+    expect(withNotes).toEqual(events)
+    const turn = {
+      kind: "turn",
+      model: "gpt-made-up-deep",
+      question: WHY,
+      excerpts: EXCERPTS.map(([label, text], index) => ({ n: index + 1, label, text })),
+      results: 0,
+      searched: WHY,
+      reply: ""
+    }
+    expect(models.requests()).toEqual([turn, turn])
+  })
+
+  it("answers a turn that brings back a round, its note marked, with the line, citing the excerpt that the round showed and that holds what the line says", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const [{ item: call }] = await eventsOf(await post(`${models.url}/responses`, turning(WHY, EXCERPTS)))
+    // The call goes back as it came, with what its search showed: the excerpt that holds the line, under the next number.
+    const round = roundOf(call, call?.call_id ?? "", [WHY_EXCERPT], 4, MORE_TURNS)
+
+    const reply = await replyOf(await post(`${models.url}/responses`, turning(WHY, EXCERPTS, { rounds: [round] })))
+
+    expect(reply).toBe(`${WHY_LINE} [E4]`)
+    expect(models.requests()).toMatchObject([
+      { kind: "turn", results: 0, searched: WHY },
+      {
+        kind: "turn",
+        question: WHY,
+        excerpts: [{ n: 1 }, { n: 2 }, { n: 3 }, { n: 4, label: WHY_EXCERPT[0], text: WHY_EXCERPT[1] }],
+        results: 1,
+        searched: null,
+        reply
+      }
+    ])
+  })
+
+  it("answers the turn that may take no call, whose last note is plain text, with the line from any excerpt it was shown, or with NOT_RECORDED", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const said = async (body: Record<string, unknown>): Promise<string> => replyOf(await post(`${models.url}/responses`, body))
+    const found = roundOf(CALL_ITEM, "call_made_up", [WHY_EXCERPT], 4, NO_MORE_TURNS)
+    const nothing = roundOf(CALL_ITEM, "call_made_up", [], 4, NO_MORE_TURNS)
+
+    // The excerpt that holds the line came with the round, or with the first search; then with neither.
+    expect(await said(turning(WHY, EXCERPTS, { rounds: [found], choice: "none" }))).toBe(`${WHY_LINE} [E4]`)
+    expect(await said(turning(WHY, [...EXCERPTS, WHY_EXCERPT], { rounds: [nothing], choice: "none" }))).toBe(`${WHY_LINE} [E4]`)
+    expect(await said(turning(WHY, EXCERPTS, { rounds: [nothing], choice: "none" }))).toBe("NOT_RECORDED")
+    // A turn that may take no call is answered so with no round before it as well.
+    expect(await said(turning(WHY, [...EXCERPTS, WHY_EXCERPT], { choice: "none" }))).toBe(`${WHY_LINE} [E4]`)
+    // A question no script answers is not recorded however deep the search, and the note that asks another is not read for it.
+    expect(await said(turning("What is the budget for the billing migration?", EXCERPTS, { rounds: [found], choice: "none" }))).toBe(
+      "NOT_RECORDED"
+    )
+    const turns = models.requests().map((request) => (request.kind === "turn" ? [request.results, request.searched] : null))
+    expect(turns).toEqual([
+      [1, null],
+      [1, null],
+      [1, null],
+      [0, null],
+      [1, null]
+    ])
+  })
+
+  it("checks a line a deeper search wrote as it checks any: supported by the segments of the excerpt it cites, and by no other", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const said = async (body: Record<string, unknown>): Promise<string> => replyOf(await post(`${models.url}/responses`, body))
+    const segmented = [...SEGMENTED, WHY_EXCERPT]
+
+    expect(await said(checking(WHY_LINE, [4], segmented))).toBe('{"support":["E4.1"],"against":[],"verdict":"SUPPORTED"}')
+    expect(await said(checking(WHY_LINE, [2], segmented))).toBe(NOT_STATED)
+    expect(models.requests().map(({ kind }) => kind)).toEqual(["check", "check"])
+  })
+
+  it("keeps a turn of a deeper search back while a test holds the replies, also a test that let the question's reply go and held them again", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const said = async (body: Record<string, unknown>): Promise<string> => replyOf(await post(`${models.url}/responses`, body))
+    const first = models.holdReplies()
+    const question = post(`${models.url}/responses`, asking(WHY, EXCERPTS))
+    await first.arrived
+    // Let go and held again at once, as a test does that is to see what is shown while a deeper search waits for its model.
+    first.release()
+    const second = models.holdReplies()
+    expect(await replyOf(await question)).toBe("NEEDS_DEEP")
+    let replied = false
+
+    const turn = post(`${models.url}/responses`, turning(WHY, EXCERPTS)).then((response) => {
+      replied = true
+      return response
+    })
+    await second.arrived
+    // A line check is answered meanwhile, and the turn still is not.
+    expect(await said(checking(WHY_LINE, [4], [...SEGMENTED, WHY_EXCERPT]))).toContain("SUPPORTED")
+    expect(replied).toBe(false)
+    second.release()
+
+    expect((await eventsOf(await turn)).map(({ item }) => item?.name)).toEqual(["search", undefined])
+  })
+
+  it("refuses a request that offers tools and is no turn as the core sends one, and serves nothing of it", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const turn = turning(WHY, EXCERPTS)
+
+    const refusals = [
+      await post(`${models.url}/responses`, { ...turn, stream: false }),
+      await post(`${models.url}/responses`, { ...turn, tools: "search" }),
+      // A round's items with no message of the user's before them: there is no question to search for.
+      await post(`${models.url}/responses`, {
+        ...turn,
+        input: [CALL_ITEM, { type: "function_call_output", call_id: "call_made_up", output: "" }]
+      })
+    ]
+
+    expect(refusals.map((refusal) => refusal.status)).toEqual([400, 400, 400])
+    for (const refusal of refusals) expect(await refusal.json()).toMatchObject({ error: { code: "invalid_request" } })
+    expect(models.requests()).toEqual([])
   })
 })
 

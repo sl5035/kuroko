@@ -29,8 +29,10 @@ const NOT_RECORDED: Readonly<Record<NonNullable<AnswerEnd["reason"]>, string>> =
   nothing_found: "nothing in the sources matches the question",
   source_stale: "what was found has changed at its source since it was indexed",
   model_said_so: "the sources that were found do not answer the question",
-  needs_deep_search: "the question needs more than a fast answer can do",
-  unsupported: "no line of the reply was supported by the sources it cited"
+  needs_deep_search: "the question needs a deeper search, which was not started this time",
+  unsupported: "no line of the reply was supported by the sources it cited",
+  deep_unavailable: "a deeper search was due, and only an OpenAI model for deep answers, with an OpenAI key, can run one so far",
+  limit_reached: "the deeper search reached its limit of time, input or rounds before it had an answer"
 }
 const FAILED: Readonly<Record<NonNullable<AnswerEnd["error"]>, string>> = {
   not_configured: "no model is set up to answer, or its provider refused the key",

@@ -94,7 +94,8 @@ export const STORED_ANSWER: MethodResult<"answer.get"> = {
   lines: [],
   citations: [],
   timings: { retrievalMs: 1, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 2 },
-  verdict: null
+  verdict: null,
+  trail: []
 }
 
 /** What the stand-in for search.open answers with, whatever chunk is asked for. */

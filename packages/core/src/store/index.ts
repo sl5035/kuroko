@@ -72,10 +72,12 @@ export {
   eraseAnswersFrom,
   failRunningAnswers,
   finishAnswer,
+  followUpsSince,
   insertAnswer,
   readAnswer,
   recordReads,
   saveAnswerVerdict,
+  startFollowUp,
   type AnswerCitation,
   type AnswerEnd,
   type AnswerOutcome,
@@ -84,7 +86,8 @@ export {
   type AnswerTrigger,
   type AnswerVerdict,
   type NewAnswer,
-  type StoredAnswer
+  type StoredAnswer,
+  type TrailStep
 } from "./answers"
 export { backupDatabase, pruneBackups, type BackupOptions, type PruneOptions } from "./backup"
 export {

@@ -77,7 +77,8 @@ export function answerHandlers({ db, clock, answers }: { db: Db; clock: Clock; a
         lines: shownLines(text, answer.lines).map(lineOf),
         citations: answer.citations.map(({ n, chunkId, source }) => ({ n, chunkId, source })),
         timings,
-        verdict
+        verdict,
+        trail: answer.trail ?? []
       }
     }
   }
@@ -110,6 +111,8 @@ function publishAnswerEvent(publish: RpcServer["publish"], event: AnswerEvent): 
       const { type: _type, ...state } = event
       return publish("answer.state", state)
     }
+    case "step":
+      return publish("answer.step", { answerId, step: event.step })
     case "line":
       return publish("answer.line", { answerId, line: lineOf(event.line) })
     case "check": {

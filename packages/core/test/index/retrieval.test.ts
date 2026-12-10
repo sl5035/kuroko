@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
-import { createRetriever, searchDepths } from "../../src/index/retrieval"
-import type { Retrieval, RetrievedChunk } from "../../src/index/types"
+import { createQueryEmbedder, createRetriever, searchDepths } from "../../src/index/retrieval"
+import type { QueryVector, Retrieval, RetrievalFilters, RetrievalLeg, RetrievedChunk } from "../../src/index/types"
 import { derivationHandlers, deriveUnit } from "../../src/ingest/derive"
 import { embedBatch } from "../../src/ingest/embed"
 import { drain } from "../../src/ingest/jobs"
@@ -18,6 +18,17 @@ const KEYS = note("doc-keys", "Signing keys", "We rotate them every quarter.")
 const ROLLOUT = note("doc-rollout", "Launch plan", "The rollout starts on Monday, and the deploy follows on Tuesday.")
 const LUNCH = note("doc-lunch", "Team lunch", "Pizza on Friday.")
 const TICKET = issue("issue-142", { key: "ENG-142", title: "Rotate the signing keys", text: "They expire soon." })
+/** The words of the eight searches of one round. */
+const ROUND = [
+  "rollout on monday",
+  "signing keys",
+  "deploy on tuesday",
+  "team lunch",
+  "ENG-142",
+  "who rotates the keys",
+  "launch plan",
+  "pizza on friday"
+]
 
 /** A made-up document of one chunk, titled and worded as given, dated so many minutes after the start. */
 function note(objectId: string, title: string, text: string, minutes = 0) {
@@ -44,7 +55,10 @@ class SlowTurnClock extends FakeClock {
   }
 }
 
-/** A bench whose store holds the chunks of these events, each with its vector, and a search over them that logs to `logger`. */
+/**
+ * A bench whose store holds the chunks of these events, each with its vector, a search over them, and what makes the vectors
+ * of several searches in one request, both logging to `logger`.
+ */
 async function searching(events: Events, options: { clock?: FakeClock } = {}) {
   const bench = openVectorBench({ clock: options.clock })
   const models = new WordModels()
@@ -53,7 +67,8 @@ async function searching(events: Events, options: { clock?: FakeClock } = {}) {
   while ((await embedBatch({ ...bench, models })).more);
   models.calls.length = 0
   const logger = new MemoryLogger()
-  return { bench, models, logger, retrieve: createRetriever({ ...bench, models, logger }) }
+  const dependencies = { ...bench, models, logger }
+  return { bench, models, logger, retrieve: createRetriever(dependencies), embedQueries: createQueryEmbedder(dependencies) }
 }
 
 function titleOf(bench: Bench, hit: RetrievedChunk): string {
@@ -92,6 +107,11 @@ async function settled(promise: Promise<unknown>): Promise<boolean> {
 async function untilItWaitsForTheVector(): Promise<void> {
   await turnOfTheClock()
   await turnOfTheClock()
+}
+
+/** Lets the provider's call that a search or a round gave up end, which it does after they have: what its end logs is there by then. */
+async function untilTheCallItGaveUpHasEnded(): Promise<void> {
+  await eventLoopTurn()
 }
 
 describe("a search", () => {
@@ -458,6 +478,7 @@ describe("search by meaning is cut off", () => {
     const asked = signal?.aborted
     bench.clock.advance(1)
     const result = await search
+    await untilTheCallItGaveUpHasEnded()
 
     expect([before, asked]).toEqual([false, false])
     expect(result.legs).toEqual({ exact: "ok", keyword: "ok", vector: "timed_out" })
@@ -468,6 +489,7 @@ describe("search by meaning is cut off", () => {
 
   test("and an answer that comes after all changes nothing", async () => {
     const { bench, models, retrieve } = await searching([KEYS, ROLLOUT])
+    models.ignoresAbort = true
     const provider = gate()
     models.script.push(provider.opened)
     const search = retrieve({ query: "rollout on monday", limit: 10 })
@@ -597,6 +619,244 @@ describe("a search that is cancelled", () => {
     cancelling.abort(new Error("the question was withdrawn"))
 
     await expect(search).rejects.toThrow("the question was withdrawn")
+    await untilTheCallItGaveUpHasEnded()
+    expect(before).toBe(false)
+    expect(models.calls[0]?.signal?.aborted).toBe(true)
+    expect(logger.records).toEqual([])
+  })
+})
+
+describe("a search handed its query's vector, made beforehand", () => {
+  test("asks the embedding model nothing, and finds what the same search finds that asks for the vector itself", async () => {
+    const { bench, models, retrieve, embedQueries } = await searching([KEYS, ROLLOUT, LUNCH])
+    const query = "when does the rollout start on monday"
+    const itself = await retrieve({ query, limit: 10 })
+    const [vector] = await embedQueries([query], {})
+    models.calls.length = 0
+
+    const handed = await retrieve({ query, limit: 10, vector })
+
+    expect(models.calls).toEqual([])
+    expect(handed).toEqual(itself)
+    expect(found(bench, handed)).toEqual([
+      ["Launch plan", "keyword", "vector"],
+      ["Team lunch", "vector"],
+      ["Signing keys", "vector"]
+    ])
+  })
+
+  test("keeps to the search's filters by meaning: under each, it finds what the same search finds that asks for the vector itself", async () => {
+    const chat = message("m-rollout", { text: "The rollout is on Monday.", createdAt: at(10) })
+    const ticket = issue("issue-7", { key: "ENG-7", title: "Rollout checklist", text: "Everything the rollout needs.", createdAt: at(20) })
+    const { retrieve, embedQueries } = await searching([chat, ticket, note("doc-plan", "Rollout plan", "How the rollout goes.", 30)])
+    const query = "when is the rollout going ahead"
+    const [vector] = await embedQueries([query], {})
+    const filters: RetrievalFilters[] = [
+      { sources: ["gdrive"] },
+      { since: at(20, 1) },
+      { until: at(19, 59) },
+      { sources: ["linear"], since: at(20), until: at(20) }
+    ]
+
+    const itself: Retrieval[] = []
+    const handed: Retrieval[] = []
+    for (const filter of filters) {
+      itself.push(await retrieve({ query, limit: 10, filters: filter }))
+      handed.push(await retrieve({ query, limit: 10, filters: filter, vector }))
+    }
+
+    expect(handed).toEqual(itself)
+  })
+
+  test("gives the event loop no turn, since no request has to leave", async () => {
+    const clock = new TurnCountingClock(START)
+    const { models, retrieve } = await searching([KEYS, ROLLOUT], { clock })
+    clock.turns = 0
+
+    const result = await retrieve({ query: "rollout on monday", limit: 10, vector: wordVector("rollout on monday") })
+
+    expect([clock.turns, result.legs.vector, models.calls]).toEqual([0, "ok", []])
+  })
+
+  test("says, as a search that asks for its vector does, that it could not reach every chunk while chunks wait for theirs", async () => {
+    const { bench, models, retrieve } = await searching([LUNCH])
+    append(bench, [KEYS, ROLLOUT])
+    await drain(bench, derivationHandlers({ ...bench, models }), { ignoreDelays: true })
+    models.calls.length = 0
+
+    const result = await retrieve({ query: "is it on", limit: 10, vector: wordVector("is it on") })
+
+    expect(result.legs).toEqual({ exact: "ok", keyword: "ok", vector: "partial" })
+    expect(found(bench, result)).toEqual([["Team lunch", "vector"]])
+    expect(models.calls).toEqual([])
+  })
+
+  test("is cut off by meaning once the legs before it have taken 1,300 ms from the search's own start, and not at 1,299", async () => {
+    const searched: [status: string, requests: number][] = []
+    for (const ms of [1_299, 1_300]) {
+      const clock = new JumpingClock(START)
+      const { models, retrieve } = await searching([KEYS, ROLLOUT], { clock })
+      // The search is asked at 0, and its other legs are done `ms` later.
+      clock.jumps.push(0, ms)
+      const result = await retrieve({ query: "rollout on monday", limit: 10, vector: wordVector("rollout on monday") })
+      searched.push([result.legs.vector, models.calls.length])
+    }
+
+    expect(searched).toEqual([
+      ["ok", 0],
+      ["timed_out", 0]
+    ])
+  })
+
+  test("takes no part by meaning where there is no index to search by, or that leg is not asked for, whatever it was handed", async () => {
+    const { models, retrieve } = await searching([KEYS, ROLLOUT, LUNCH])
+    const handed: QueryVector[] = [wordVector("rollout on monday"), "timed_out", "failed"]
+    const byMeaning = async (vector: QueryVector, legs?: RetrievalLeg[]): Promise<string> =>
+      (await retrieve({ query: "rollout on monday", limit: 10, legs, vector })).legs.vector
+
+    const notAsked: string[] = []
+    for (const vector of handed) notAsked.push(await byMeaning(vector, ["exact", "keyword"]))
+    models.model = null
+    const noIndex: string[] = []
+    for (const vector of handed) noIndex.push(await byMeaning(vector))
+
+    expect([notAsked, noIndex]).toEqual([
+      ["off", "off", "off"],
+      ["off", "off", "off"]
+    ])
+    expect(models.calls).toEqual([])
+  })
+})
+
+describe("a search handed why its query has no vector", () => {
+  test("ends its leg by meaning as it was told, with no hit by meaning, and asks and logs nothing", async () => {
+    const { bench, models, logger, retrieve } = await searching([KEYS, ROLLOUT, LUNCH])
+
+    for (const vector of ["timed_out", "failed", "off"] as const) {
+      const result = await retrieve({ query: "rollout on monday", limit: 10, vector })
+
+      expect(result.legs, vector).toEqual({ exact: "ok", keyword: "ok", vector })
+      expect(found(bench, result), vector).toEqual([["Launch plan", "keyword"]])
+    }
+    expect([models.calls, logger.records]).toEqual([[], []])
+  })
+})
+
+describe("the vectors of a round's searches", () => {
+  test("are asked for in one request, the words of each search in their order and named for what they are for", async () => {
+    const { models, embedQueries } = await searching([KEYS, ROLLOUT])
+    const purposes: (string | undefined)[] = []
+    const embed = models.embed.bind(models)
+    models.embed = (texts, purpose, options?: { signal?: AbortSignal; purposeRef?: string }) => {
+      purposes.push(options?.purposeRef)
+      return embed(texts, purpose, options)
+    }
+
+    const vectors = await embedQueries(ROUND, { purposeRef: "answer-1" })
+
+    expect(models.calls).toEqual([{ texts: ROUND, purpose: "query", signal: expect.any(AbortSignal) }])
+    expect(purposes).toEqual(["answer-1"])
+    expect(vectors).toEqual(ROUND.map((query) => wordVector(query)))
+  })
+
+  test("are waited for 900 ms from when the request was sent: a reply at 899 ms gives each search its vector", async () => {
+    const clock = new SlowTurnClock(START)
+    const { models, embedQueries } = await searching([KEYS, ROLLOUT], { clock })
+    const provider = gate()
+    models.script.push(provider.opened)
+    clock.turnMs = 150
+
+    const making = embedQueries(ROUND, {})
+    await untilItWaitsForTheVector()
+    const sentAt = clock.monotonic()
+    clock.advance(899)
+    const before = await settled(making)
+    provider.open()
+
+    expect([sentAt, before]).toEqual([300, false])
+    expect(await making).toEqual(ROUND.map((query) => wordVector(query)))
+  })
+
+  test("are given up at 900 ms: each search is then told that its vector timed out, and the provider is told to stop", async () => {
+    const { bench, models, logger, embedQueries } = await searching([KEYS, ROLLOUT])
+    models.script.push(gate().opened)
+
+    // The round goes on, so the request is stopped by the wait that gave it up, not by the round's signal.
+    const making = embedQueries(ROUND, { signal: new AbortController().signal })
+    await untilItWaitsForTheVector()
+    bench.clock.advance(899)
+    const before = await settled(making)
+    const signal = models.calls[0]?.signal
+    const asked = signal?.aborted
+    bench.clock.advance(1)
+    const vectors = await making
+    await untilTheCallItGaveUpHasEnded()
+
+    expect([before, asked]).toEqual([false, false])
+    expect(vectors).toEqual(ROUND.map(() => "timed_out"))
+    expect(signal?.aborted).toBe(true)
+    expect(logger.records).toEqual([])
+  })
+
+  test("are none of them made when the provider fails: each search is told so, and the log names the failure and no search", async () => {
+    const { models, logger, embedQueries } = await searching([KEYS, ROLLOUT])
+    models.script.push(new ProviderError("openai", "unavailable", 503))
+
+    const vectors = await embedQueries(ROUND, {})
+
+    expect(vectors).toEqual(ROUND.map(() => "failed"))
+    expect(logger.records).toEqual([
+      {
+        level: "warn",
+        scope: "index",
+        event: "query_embedding_failed",
+        fields: { error: "ProviderError", message: "openai call failed: unavailable (HTTP 503)" }
+      }
+    ])
+    logger.assertNoContent([...ROUND, ...ROUND.flatMap((query) => query.split(" "))])
+  })
+
+  test("are none of them made when the reply holds more or fewer vectors than there are searches", async () => {
+    const { models, embedQueries } = await searching([KEYS, ROLLOUT])
+    models.embed = (texts) => Promise.resolve(texts.slice(1).map((text) => wordVector(text)))
+    const fewer = await embedQueries(ROUND, {})
+    models.embed = (texts) => Promise.resolve([...texts, "one more"].map((text) => wordVector(text)))
+    const more = await embedQueries(ROUND, {})
+
+    expect([fewer, more]).toEqual([ROUND.map(() => "failed"), ROUND.map(() => "failed")])
+  })
+
+  test("are asked of nobody where there is no index to search by meaning, nor for a round of no search", async () => {
+    const { models, embedQueries } = await searching([KEYS, ROLLOUT])
+    const noSearch = await embedQueries([], {})
+    models.model = null
+    const noIndex = await embedQueries(ROUND, {})
+
+    expect([noSearch, noIndex]).toEqual([[], ROUND.map(() => "off")])
+    expect(models.calls).toEqual([])
+  })
+
+  test("are asked for by nobody once the round is cancelled: the call rejects with the signal's reason", async () => {
+    const { models, embedQueries } = await searching([KEYS, ROLLOUT])
+    const cancelled = new AbortController()
+    cancelled.abort(new Error("the question was withdrawn"))
+
+    await expect(embedQueries(ROUND, { signal: cancelled.signal })).rejects.toThrow("the question was withdrawn")
+
+    expect(models.calls).toEqual([])
+  })
+
+  test("stop being waited for at once when the round is cancelled, and the provider is told to stop", async () => {
+    const { models, logger, embedQueries } = await searching([KEYS, ROLLOUT])
+    models.script.push(gate().opened)
+    const cancelling = new AbortController()
+
+    const making = embedQueries(ROUND, { signal: cancelling.signal })
+    const before = await settled(making)
+    cancelling.abort(new Error("the question was withdrawn"))
+
+    await expect(making).rejects.toThrow("the question was withdrawn")
+    await untilTheCallItGaveUpHasEnded()
     expect(before).toBe(false)
     expect(models.calls[0]?.signal?.aborted).toBe(true)
     expect(logger.records).toEqual([])

@@ -1,12 +1,20 @@
 import type { ClaimVerdict } from "../../src/answer/claimCheck"
-import { createAnswerEngine, type AnswerEngine, type AnswerEvent, type AnswerSink } from "../../src/answer/engine"
+import { createAnswerEngine, type AnswerEngine, type AnswerEvent, type AnswerSink, type FollowUpSeams } from "../../src/answer/engine"
 import type { BringUpToDate, RecordSeams } from "../../src/answer/entityRoute"
 import type { DatedLine } from "../../src/answer/evidence"
 import type { EventTimes } from "../../src/answer/segments"
 import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
-import type { Retrieval, RetrievalLeg, Retrieve, RetrieveInput } from "../../src/index/types"
+import type { EmbedQueries, QueryVector, Retrieval, RetrievalLeg, Retrieve, RetrieveInput } from "../../src/index/types"
 import { bringFactsUpToDate } from "../../src/ingest/facts"
-import { ProviderError, type LlmEvent, type ModelRunner, type RoleRequest } from "../../src/models/types"
+import {
+  ProviderError,
+  type LlmEvent,
+  type LlmReplay,
+  type LlmToolCall,
+  type LlmUsage,
+  type ModelRunner,
+  type RoleRequest
+} from "../../src/models/types"
 import type { ChunkRow } from "../../src/store/chunks"
 import type { Db } from "../../src/store/database"
 import type { DatedFact } from "../../src/store/facts"
@@ -275,20 +283,26 @@ export interface SearchOptions {
   searchMs?: number
   /** Called while a search is under way. */
   onSearch?: () => void
+  /** The chunks a search for each of these queries answers with, best first; a search for any other answers with the chunks given. */
+  byQuery?: Readonly<Record<string, readonly string[]>>
 }
 
-/** A search that finds nothing by itself: it answers with the chunks the test names, best first, and keeps what it was asked. */
+/**
+ * A search that finds nothing by itself: it answers with the chunks the test names, best first, or with those it names for the
+ * search's query, and keeps what it was asked.
+ */
 export function retrieverOf(
   bench: Bench,
   chunkIds: readonly string[],
-  { legs = ALL_LEGS_OK, foundBy = [], searchMs = 0, onSearch }: SearchOptions = {}
+  { legs = ALL_LEGS_OK, foundBy = [], searchMs = 0, onSearch, byQuery = {} }: SearchOptions = {}
 ): { retrieve: Retrieve; asked: RetrieveInput[] } {
   const asked: RetrieveInput[] = []
+  const answers = new Map(Object.entries(byQuery))
   const retrieve: Retrieve = (input) => {
     asked.push(input)
     bench.clock.advance(searchMs)
     onSearch?.()
-    const hits = chunkIds.map((chunkId, index) => {
+    const hits = (answers.get(input.query) ?? chunkIds).map((chunkId, index) => {
       const row = bench.db.get<{ rowid: number }>("SELECT rowid FROM chunk WHERE id = ?", chunkId)
       return { chunkId, chunkRowid: row?.rowid ?? -1, score: 1 / (index + 1), legs: foundBy[index] ?? ["keyword" as const] }
     })
@@ -321,9 +335,40 @@ export function ended(stop: Extract<LlmEvent, { type: "end" }>["stop"] = "comple
   return { type: "event", event: { type: "end", usage: USAGE, stop }, afterMs }
 }
 
+/** The end of a scripted reply whose provider counted what it used as `usage`, or gave no count. */
+export function endedUsing(usage: LlmUsage | null, stop: Extract<LlmEvent, { type: "end" }>["stop"] = "complete", afterMs = 0): ReplyStep {
+  return { type: "event", event: { type: "end", usage, stop }, afterMs }
+}
+
+/** A call in a scripted turn, told so many milliseconds after what came before it. */
+export function called(call: LlmToolCall, afterMs = 0): ReplyStep {
+  return { type: "event", event: { type: "tool_call", call }, afterMs }
+}
+
+/** The end of a scripted turn that asks for the calls it told: `replay` is what goes back with their results. */
+export function askedFor(replay: LlmReplay, afterMs = 0, usage: LlmUsage | null = USAGE): ReplyStep {
+  return { type: "event", event: { type: "end", usage, stop: "tool_calls", replay }, afterMs }
+}
+
 /** A failure in place of the rest of a scripted reply. */
 export function threw(error: unknown, afterMs = 0): ReplyStep {
   return { type: "throw", error, afterMs }
+}
+
+/**
+ * What makes a round's vectors in the test's stead: it keeps every request it is sent, and answers each query as `vectorOf`
+ * says, by default with no vector.
+ */
+export function embedderOf(vectorOf: (query: string) => QueryVector = () => "off"): {
+  embedQueries: EmbedQueries
+  requests: Parameters<EmbedQueries>[]
+} {
+  const requests: Parameters<EmbedQueries>[] = []
+  const embedQueries: EmbedQueries = (queries, options) => {
+    requests.push([[...queries], options])
+    return Promise.resolve(queries.map((query) => vectorOf(query)))
+  }
+  return { embedQueries, requests }
 }
 
 export function pause(): Pause & { step: ReplyStep } {
@@ -467,6 +512,8 @@ export interface EngineOptions extends SearchOptions {
   saidTo?: (meetingId: string) => number | undefined
   /** What brings a subject's facts up to date, in place of the reading of the bench's own log. */
   bringUpToDate?: BringUpToDate
+  /** What a deeper search takes; without it, no answer follows up. */
+  followUp?: FollowUpSeams
 }
 
 /** An engine over a bench, a scripted runner and a search that answers with the chunks titled so, best first. */
@@ -483,7 +530,8 @@ export function engineOver(bench: Bench, titles: readonly string[], options: Eng
     retrieve: options.retrieve ?? retrieve,
     bringUpToDate: options.bringUpToDate ?? upToDateOn(bench),
     sink: options.sink ?? told.sink,
-    saidTo: options.saidTo ?? (() => undefined)
+    saidTo: options.saidTo ?? (() => undefined),
+    followUp: options.followUp
   })
   return { bench, engine, runner, logger, told, asked }
 }

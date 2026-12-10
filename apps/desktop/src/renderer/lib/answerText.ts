@@ -4,6 +4,7 @@ import { dayInWords } from "./meetings"
 
 type AnswerError = NonNullable<AnswerView["error"]>
 type SearchLegs = NonNullable<AnswerView["legs"]>
+type TrailStep = AnswerView["trail"][number]
 
 // Each switch below has a case for every value the protocol's own type allows and no default: a value the protocol
 // gains leaves the function without a return for it, which the compiler refuses.
@@ -15,6 +16,8 @@ export function standingInWords({ state, error }: Pick<AnswerView, "state" | "er
       return t("Searching…")
     case "generating":
       return t("Writing…")
+    case "following_up":
+      return t("Searching further…")
     case "checking":
       return t("Checking…")
     case "cited":
@@ -50,9 +53,17 @@ function reasonInWords(reason: NonNullable<AnswerView["reason"]>): string {
     case "model_said_so":
       return t("The model read what was found and said that the answer is not recorded there.")
     case "needs_deep_search":
-      return t("The question needs a deeper search, which Kuroko does not have yet.")
+      return t(
+        "The question needs a deeper search, which was not started: Kuroko runs one at a time, at most 20 a day, and none for a question about your screen."
+      )
     case "unsupported":
       return t("The model's answer did not hold up against its sources, so none of it is shown.")
+    case "deep_unavailable":
+      return t(
+        "The question needs a deeper search, which Kuroko can run only on an OpenAI model for Deep answers, with an OpenAI key, so far."
+      )
+    case "limit_reached":
+      return t("The deeper search reached its limit before it found an answer.")
   }
 }
 
@@ -133,6 +144,16 @@ function meaningInWords(status: SearchLegs["vector"]): string | null {
   }
 }
 
+/** A step of an answer's deeper search, as a row: the words it searched for, or the item it read around, and what that showed. */
+export function trailStepInWords({ tool, say, found }: TrailStep): string {
+  switch (tool) {
+    case "search":
+      return t("Searched for {words} · {found} found", { words: say, found })
+    case "read":
+      return t("Read around {title} · {found} shown", { title: say, found })
+  }
+}
+
 /** Said of a line that rests on the picture of the screen alone, which the core cannot read. */
 export function screenOnlyInWords(): string {
   return t("This line rests on your screen alone: no source was checked against it.")
@@ -206,7 +227,7 @@ export function checkReasonInWords({ state, reason }: Pick<AnswerLine, "state" |
  * Nothing while the answer runs: the row under the lines changes at its end anyway, so what is being read moves once.
  */
 export function notConfirmedInWords({ state, lines }: Pick<AnswerView, "state" | "lines">): string | null {
-  if (state === "retrieving" || state === "generating" || state === "checking") return null
+  if (state === "retrieving" || state === "generating" || state === "following_up" || state === "checking") return null
   // A line that rests on the screen alone has no source to be read with: its own mark and the answer's end say so.
   const open = lines.filter((line) => line.state === "not_confirmed" && line.citations.length > 0)
   if (open.length === 0) return null

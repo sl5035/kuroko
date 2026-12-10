@@ -10,7 +10,8 @@ import {
   ANSWER_LINE_SCHEMA,
   ANSWER_OUTCOME_SCHEMA,
   ANSWER_TIMINGS_SCHEMA,
-  LEG_STATUSES_SCHEMA
+  LEG_STATUSES_SCHEMA,
+  TRAIL_STEP_SCHEMA
 } from "./shapes"
 
 export interface EventDefinition {
@@ -76,18 +77,24 @@ export const EVENTS = {
     params: z.strictObject({ accountIds: z.array(z.string()).min(1) }),
     window: true
   },
-  // What an answer is doing: searching, then waiting for the model and, once the reply has ended, for the checks of its
-  // lines that are still under way. `checking` is told and never stored: answer.get says `running` of such an answer.
+  // What an answer is doing: searching, waiting for the model, following up with a deeper search of its own and waiting again,
+  // then waiting for its lines' checks. `following_up` and `checking` are told and never stored: answer.get says `running`.
   "answer.state": {
     params: z
       .strictObject({
         answerId: ANSWER_ID_SCHEMA,
-        state: z.enum(["retrieving", "generating", "checking"]),
+        state: z.enum(["retrieving", "generating", "following_up", "checking"]),
         // The question the answer is for, as it was typed or as it was taken from a meeting: with the state retrieving,
         // which is the first thing told of an answer, and with no other.
         question: z.string().optional()
       })
       .refine(({ state, question }) => (state === "retrieving") === (question !== undefined)),
+    window: true
+  },
+  // A step of an answer's deeper search, once it has run: told only after `following_up`, while the answer runs. It is
+  // content, as a line is.
+  "answer.step": {
+    params: z.strictObject({ answerId: ANSWER_ID_SCHEMA, step: TRAIL_STEP_SCHEMA }),
     window: true
   },
   // One line of an answer, sent the moment it has passed its checks in code, or, where it was held for the check of what it

@@ -3,7 +3,7 @@ import { type Client, RpcError } from "@kuroko/protocol"
 import packageJson from "../package.json"
 import { connectCore } from "./client/index"
 import { CONNECTORS, type ConnectorRegistry } from "./connectors/registry"
-import { createRetriever } from "./index/retrieval"
+import { createQueryEmbedder, createRetriever } from "./index/retrieval"
 import type { Candidates } from "./ingest/accounts"
 import { CHECK_JOB, checkHandlers } from "./ingest/check"
 import { derivationHandlers } from "./ingest/derive"
@@ -20,9 +20,11 @@ import { STT_PROVIDERS } from "./live/stt/index"
 import { createAnthropicProvider } from "./models/anthropic"
 import { withCassette, type Cassette } from "./models/cassette"
 import { CATALOG, costOf } from "./models/catalog"
+import { resolveRole } from "./models/config"
 import { createOpenAiProvider } from "./models/openai"
 import { createProviderRegistry, type ProviderAdapters } from "./models/registry"
 import { createModelRunner } from "./models/run"
+import { TAKES_TOOLS } from "./models/types"
 import { type Clock, systemClock } from "./platform/clock"
 import { errorCode } from "./platform/errors"
 import { HomeInUseError, type HomeLock, lockHome } from "./platform/homeLock"
@@ -402,7 +404,19 @@ async function serve(parts: Parts): Promise<Core> {
       bringFactsUpToDate({ db, clock, logger, onFactsChanged }, subjectId)
     },
     saidTo: (meetingId) => meetings.sessionService.session.saidTo(meetingId),
-    publish: (event, params) => rpc.publish(event, params)
+    publish: (event, params) => rpc.publish(event, params),
+    followUp: {
+      embedQueries: createQueryEmbedder({ db, clock, logger, models }),
+      deepTakesTools() {
+        try {
+          return TAKES_TOOLS.has(resolveRole("answer.deep", settings(), secrets, CATALOG).provider)
+        } catch (err) {
+          // No key serves deep answers: no deeper search can be asked of them, which the answer then says.
+          if (err instanceof RpcError && err.code === "not_configured") return false
+          throw err
+        }
+      }
+    }
   })
   // Before the socket listens: a start that cannot queue what it has to finish must not come to serve at all.
   resumeRemovals({ db, clock, random })

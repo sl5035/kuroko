@@ -82,6 +82,11 @@ export function wrapEvidence(notice: string, body: string): string {
   return [notice, OPENING, body, CLOSING].join("\n")
 }
 
+/** Excerpts as a model is sent them: the notice, then each excerpt inside the evidence wrapper. */
+export function wrapExcerpts(excerpts: readonly Excerpt[]): string {
+  return wrapEvidence(NOTICE, body(excerpts))
+}
+
 /**
  * Packs chunks as numbered excerpts, in the order given, until there are eight or the room is used up: the chunk that no longer fits is
  * cut at a line break and is the last. After them, three at most, the record `recordOf` gives of each item an excerpt names by key.
@@ -122,7 +127,7 @@ export function buildEvidencePack(chunks: readonly ChunkRow[], recordOf: RecordO
     }
   }
   const numbered = [...excerpts, ...records.map(({ excerpt, namedBy }, index) => ({ ...excerpt, n: excerpts.length + index + 1, namedBy }))]
-  return { excerpts: numbered, text: wrapEvidence(NOTICE, body(numbered)) }
+  return { excerpts: numbered, text: wrapExcerpts(numbered) }
 }
 
 /** A record as it joins a pack: its excerpt, and the numbers of the chunk excerpts that name its item. */
@@ -132,22 +137,23 @@ interface JoinedRecord {
 }
 
 function body(excerpts: readonly Excerpt[]): string {
-  return excerpts.map(block).join(SEPARATOR)
+  return excerpts.map(excerptBlock).join(SEPARATOR)
 }
 
-function block({ n, label, text }: Pick<Excerpt, "n" | "label" | "text">): string {
+/** An excerpt as a model reads it: its number and label line, then its text. */
+export function excerptBlock({ n, label, text }: Pick<Excerpt, "n" | "label" | "text">): string {
   return `[E${n}] ${label}\n${text}`
 }
 
 /** The chunk as an excerpt that takes at most `room` characters, or undefined when not even its first line fits. */
-function excerptOf(chunk: ChunkRow, n: number, room: number): Excerpt | undefined {
+export function excerptOf(chunk: ChunkRow, n: number, room: number): Excerpt | undefined {
   // A section of a document ends in blank lines, and the room is not for those. No line of it may read as the next excerpt's label.
   const text = escapeWrapper(chunk.text).replace(PAGE_BREAK, "\n").replace(LABEL_OPENING, "$1&lbrack;").trimEnd()
   const whole: Excerpt = { n, chunk, label: labelOf(chunk, false), text, cut: false }
-  if (block(whole).length <= room) return whole
+  if (excerptBlock(whole).length <= room) return whole
   const label = labelOf(chunk, true)
   // Cut at a line break, never inside a line: half a line can say something else, and half a number is another number.
-  const end = text.lastIndexOf("\n", room - block({ n, label, text: "" }).length)
+  const end = text.lastIndexOf("\n", room - excerptBlock({ n, label, text: "" }).length)
   const kept = end <= 0 ? "" : text.slice(0, end).trimEnd()
   return kept === "" ? undefined : { n, chunk, label, text: kept, cut: true }
 }
@@ -161,7 +167,7 @@ function recordExcerpt({ chunk, lines }: PackedRecord, n: number, room: number):
     `visibility: ${VISIBILITY_WORDS[visibility]}`
   ].join(FIELD_SEPARATOR)
   const excerpt: Excerpt = { n, chunk, label, text: lines.map((line) => escapeWrapper(line.text)).join("\n"), cut: false, record: lines }
-  return block(excerpt).length <= room ? excerpt : undefined
+  return excerptBlock(excerpt).length <= room ? excerpt : undefined
 }
 
 function labelOf({ source, title, ts, visibility }: ChunkRow, cut: boolean): string {

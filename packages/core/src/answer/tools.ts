@@ -1,0 +1,286 @@
+import { z } from "zod"
+import type { EmbedQueries, QueryVector, RetrievalFilters, Retrieve } from "../index/types"
+import type { LlmTool, LlmToolCall, LlmToolResult } from "../models/types"
+import type { Clock } from "../platform/clock"
+import { KurokoError } from "../platform/errors"
+import { recordReads, type TrailStep } from "../store/answers"
+import { readChunk, unitWindow, type ChunkRow } from "../store/chunks"
+import type { Db } from "../store/database"
+import { wrapExcerpts, type Excerpt } from "./evidence"
+import { cutFromLive, looked, unchanged } from "./fastPath"
+import { NOT_RUN, READ_TOOL, readSummary, SEARCH_FAILED, SEARCH_TOOL, searchSummary } from "./prompts/slow"
+import type { ExcerptRegistry, FoundBy, Shown } from "./registry"
+
+/** How many excerpts a search shows at most. */
+export const SEARCH_LIMIT = 5
+/** The longest query a search takes: it is also sent to the embedding provider. */
+export const MAX_QUERY_CHARS = 200
+/** How many chunks either side of an excerpt a read shows. */
+export const READ_REACH = 2
+/** How many calls of one round run; the rest are answered as not run. */
+export const MAX_CALLS_A_ROUND = 8
+
+/** Raised when what a tool would show has changed at its source since it was cut: the answer then ends as the fast path's would. */
+export class StaleExcerptError extends KurokoError {}
+
+/** What a tool is handed to run one call. */
+export interface ToolContext {
+  db: Db
+  clock: Clock
+  retrieve: Retrieve
+  registry: ExcerptRegistry
+  /** The answer the calls are for: the read record names it. */
+  answerId: string
+  /** The meeting the question was asked in: no tool shows a line of it. */
+  meetingId: string | undefined
+  /** The vector made for a query in the round's one request to the embedding model. */
+  vectorOf(query: string): QueryVector
+  /** The excerpts issued before the round began, the only ones the model has seen: a read of a later number is not run. */
+  shownBefore: number
+  signal: AbortSignal
+}
+
+/**
+ * What one call came to: a result for the model, and for a call that ran, its step of the trail but for its round, and
+ * whether it failed (a search none of whose legs looked); a call that was not run makes no step.
+ */
+export type ToolRun = { text: string; step: Omit<TrailStep, "round">; failed?: true } | { text: string; notRun: true }
+
+/** A call whose input passed its tool's check, ready to run. */
+export interface PreparedCall {
+  /** The words it sends to the embedding model in its round's one request; undefined for a call that sends none. */
+  query: string | undefined
+  /** The call as its tool and its checked input: a call the run has run already is not run again. */
+  key: string
+  run(context: ToolContext): Promise<ToolRun>
+}
+
+/** A tool a deeper search offers its model: what the model is told of it, and how a call of it is checked and run. */
+export interface FollowUpTool {
+  definition: LlmTool
+  /** The call ready to run, or undefined when its input does not fit the tool. */
+  prepare(input: unknown): PreparedCall | undefined
+}
+
+const READ_ACTOR = "answer"
+const STALE = "a chunk a tool would show is gone, or has changed at its source since it was cut"
+
+// A day that exists, as YYYY-MM-DD: 30 February has the form of one, so a day must also read back as it was written.
+const DAY = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine(
+    (day) => {
+      const read = Date.parse(`${day}T00:00:00.000Z`)
+      return !Number.isNaN(read) && new Date(read).toISOString().startsWith(day)
+    },
+    { when: ({ issues }) => issues.length === 0 }
+  )
+
+const SEARCH_INPUT = z
+  .strictObject({
+    query: z.string().trim().min(1).max(MAX_QUERY_CHARS),
+    sources: z.array(z.string().min(1)).min(1).nullable(),
+    since: DAY.nullable(),
+    until: DAY.nullable()
+  })
+  .refine(({ since, until }) => since === null || until === null || since <= until)
+
+const READ_INPUT = z.strictObject({ excerpt: z.int().positive() })
+
+type SearchInput = z.infer<typeof SEARCH_INPUT>
+
+/** A chunk a call found, and how; undefined where the chunk a search found is no longer stored. */
+interface Found {
+  chunk: ChunkRow | undefined
+  foundBy: FoundBy
+}
+
+/** A chunk a call showed, and what became of it. */
+interface Showing {
+  chunk: ChunkRow
+  shown: Shown
+}
+
+const searchTool: FollowUpTool = {
+  definition: SEARCH_TOOL,
+  prepare(input) {
+    const checked = SEARCH_INPUT.safeParse(input)
+    if (!checked.success) return undefined
+    const asked = checked.data
+    return { query: asked.query, key: `search:${JSON.stringify(asked)}`, run: (context) => search(context, asked) }
+  }
+}
+
+const readTool: FollowUpTool = {
+  definition: READ_TOOL,
+  prepare(input) {
+    const checked = READ_INPUT.safeParse(input)
+    if (!checked.success) return undefined
+    const { excerpt } = checked.data
+    return { query: undefined, key: `read:${excerpt}`, run: (context) => read(context, excerpt) }
+  }
+}
+
+/** The tools a deeper search offers, in the order they are sent: the same, in the same words, on every turn of every run. */
+export const FOLLOW_UP_TOOLS: readonly FollowUpTool[] = [searchTool, readTool]
+
+/** What a round came to: a result for each call, in the order of its event, and its counts. */
+export interface RoundOutcome {
+  results: LlmToolResult[]
+  notRun: number
+  /** Excerpts it showed under new numbers. */
+  fresh: number
+}
+
+/**
+ * Runs once, in event order, each of the first eight calls by place that fits a tool and whose key `ran` lacks, adding its key,
+ * after one request embeds the round's search words, yielding between calls. Throws StaleExcerptError, and what the store throws.
+ */
+export async function runRound(
+  calls: readonly LlmToolCall[],
+  round: number,
+  ran: Set<string>,
+  context: Omit<ToolContext, "vectorOf" | "shownBefore"> & { embedQueries: EmbedQueries; onStep(step: TrailStep): void }
+): Promise<RoundOutcome> {
+  const { embedQueries, onStep, ...shared } = context
+  const { clock, registry, answerId, signal } = shared
+  // The model has read the excerpts issued before its turn and no other: a number this round issues is one it has not seen.
+  const shownBefore = registry.size()
+  // A call this round is to run counts as tried for the calls after it: a turn that asks for one twice runs it once.
+  const tried = new Set(ran)
+  const taken = calls.map((call, place) => {
+    const ready = prepareCall(call, place, tried, registry)
+    if (typeof ready !== "string") tried.add(ready.key)
+    return { callId: call.id, ready }
+  })
+  const toRun = taken.flatMap(({ ready }) => (typeof ready === "string" ? [] : [ready]))
+  const queries = [...new Set(toRun.flatMap(({ query }) => (query === undefined ? [] : [query])))]
+  const vectors = queries.length === 0 ? [] : await embedQueries(queries, { signal, purposeRef: answerId })
+  const tools: ToolContext = { ...shared, shownBefore, vectorOf: (query) => vectors[queries.indexOf(query)] ?? "off" }
+  const results: LlmToolResult[] = []
+  let stepsMade = 0
+  let started = false
+  for (const { callId, ready } of taken) {
+    // The calls before it can have taken the last of the room.
+    if (typeof ready === "string" || registry.full()) {
+      results.push({ callId, text: NOT_RUN[typeof ready === "string" ? ready : "full"], failed: true })
+      continue
+    }
+    // A search handed its vector gives the event loop no turn: one between two calls lets a cancellation in before the next.
+    if (started) await clock.turn()
+    started = true
+    signal.throwIfAborted()
+    ran.add(ready.key)
+    const run = await ready.run(tools)
+    if ("notRun" in run) {
+      results.push({ callId, text: run.text, failed: true })
+      continue
+    }
+    results.push({ callId, text: run.text, ...(run.failed === true ? { failed: true } : {}) })
+    stepsMade += 1
+    onStep({ round, ...run.step })
+  }
+  // Each call that ran made one step, and every other was not run.
+  return { results, notRun: results.length - stepsMade, fresh: registry.size() - shownBefore }
+}
+
+/** Why a call of a round is not run, as its model is told. */
+type NotRunReason = keyof typeof NOT_RUN
+
+/**
+ * A call ready to run, or why it is not: past the eighth by place, of no tool, of an input its tool refuses, tried before
+ * in the run, or with no room left for an excerpt.
+ */
+function prepareCall(call: LlmToolCall, place: number, tried: ReadonlySet<string>, registry: ExcerptRegistry): PreparedCall | NotRunReason {
+  if (place >= MAX_CALLS_A_ROUND) return "too_many"
+  const tool = FOLLOW_UP_TOOLS.find(({ definition }) => definition.name === call.name)
+  if (tool === undefined) return "unknown_tool"
+  const ready = tool.prepare(call.input)
+  if (ready === undefined) return "bad_input"
+  if (tried.has(ready.key)) return "repeated"
+  return registry.full() ? "full" : ready
+}
+
+/** Searches the store for a call's words in its sources and days, and shows what it finds. */
+async function search(context: ToolContext, { query, sources, since, until }: SearchInput): Promise<ToolRun> {
+  const { db, retrieve, meetingId, signal } = context
+  const filters: RetrievalFilters = {
+    ...(sources === null ? {} : { sources }),
+    // The store's times are instants in UTC, so a day the model names is read as a day in UTC.
+    ...(since === null ? {} : { since: `${since}T00:00:00.000Z` }),
+    ...(until === null ? {} : { until: `${until}T23:59:59.999Z` }),
+    ...(meetingId === undefined ? {} : { exceptMeeting: meetingId })
+  }
+  const { hits, legs } = await retrieve({ query, limit: SEARCH_LIMIT, filters, vector: context.vectorOf(query), signal })
+  signal.throwIfAborted()
+  if (hits.length === 0 && !looked(legs)) return { text: SEARCH_FAILED, step: { tool: "search", say: query, found: 0 }, failed: true }
+  const found = hits.map((hit): Found => ({ chunk: readChunk(db, hit.chunkId), foundBy: hit.legs }))
+  const showing = show(context, found, false)
+  const fresh = excerptsSent(context.registry, showing)
+  const again = showing.flatMap(({ shown }) => (shown.status === "again" ? [shown.n] : []))
+  const byWordsOnly = legs.vector !== "ok" && legs.vector !== "partial"
+  const full = showing.some(({ shown }) => shown.status === "full")
+  const said = searchSummary({ fresh: fresh.length, again, byWordsOnly, full })
+  return { text: `${wrapExcerpts(fresh)}\n${said}`, step: { tool: "search", say: query, found: fresh.length + again.length } }
+}
+
+/** Shows the chunks around an excerpt the model was shown, in their order: those not shown yet, and the excerpt whole. */
+async function read(context: ToolContext, n: number): Promise<ToolRun> {
+  const { db, registry, meetingId } = context
+  // A number issued since the round began came in no result the model had read: it made the number up.
+  const excerpt = n > context.shownBefore ? undefined : registry.excerpt(n)
+  if (excerpt === undefined) return { text: NOT_RUN.unknown_excerpt, notRun: true }
+  // The model goes on from the excerpt as it was shown, so it too must still say what its source says. A record's is its item's chunk.
+  const { chunk } = excerpt
+  if (!ofMeeting(chunk, meetingId) && !unchanged(db, chunk)) throw new StaleExcerptError(STALE)
+  const found = unitWindow(db, chunk, chunk.ordinal, READ_REACH).map((near): Found => ({ chunk: near, foundBy: "read" }))
+  const showing = show(context, found, true)
+  const order = showing.flatMap(({ shown }) => (shown.status === "full" ? [] : [shown.n]))
+  const full = showing.some(({ shown }) => shown.status === "full")
+  const said = readSummary({ around: n, order, full })
+  return {
+    text: `${wrapExcerpts(excerptsSent(registry, showing))}\n${said}`,
+    step: { tool: "read", say: chunk.title, found: order.length }
+  }
+}
+
+/**
+ * Shows what a call found in its order, but the meeting in session's lines, and records the chunks new to the answer. It throws
+ * StaleExcerptError first, so that nothing is shown or recorded, for one that is gone or has changed as the model would read it.
+ */
+function show(context: ToolContext, found: readonly Found[], whole: boolean): Showing[] {
+  const { db, clock, registry, answerId, meetingId } = context
+  const before = chunksShown(registry)
+  const kept = found.flatMap(({ chunk, foundBy }) => {
+    if (chunk === undefined) throw new StaleExcerptError(STALE)
+    if (ofMeeting(chunk, meetingId)) return []
+    // Under a number the model was shown, a chunk is the text it was shown then, which a widening also starts from.
+    const shownAs = before.get(chunk.id)
+    if (shownAs === undefined ? !cutFromLive(db, chunk) : !unchanged(db, shownAs)) throw new StaleExcerptError(STALE)
+    return [{ chunk, foundBy }]
+  })
+  const showing = kept.map(({ chunk, foundBy }) => ({ chunk, shown: registry.show(chunk, { whole, foundBy }) }))
+  const chunkIds = showing.flatMap(({ chunk, shown }) => (shown.status === "new" ? [chunk.id] : []))
+  // Written before any of it leaves the Mac: what was read is on record whatever comes of the turn it goes with.
+  recordReads(db, { at: new Date(clock.now()).toISOString(), actor: READ_ACTOR, purposeRef: answerId, chunkIds })
+  return showing
+}
+
+/** The chunks the answer has shown under numbers of their own, by id, each as it was shown: a record is no chunk's excerpt. */
+function chunksShown(registry: ExcerptRegistry): Map<string, ChunkRow> {
+  return new Map(registry.pack().excerpts.flatMap(({ chunk, record }) => (record === undefined ? [[chunk.id, chunk] as const] : [])))
+}
+
+/** The excerpts whose text a call sends: those new to the answer, and those it shows longer than before. */
+function excerptsSent(registry: ExcerptRegistry, showing: readonly Showing[]): Excerpt[] {
+  return showing.flatMap(({ shown }) => {
+    const excerpt = shown.status === "new" || shown.status === "whole" ? registry.excerpt(shown.n) : undefined
+    return excerpt === undefined ? [] : [excerpt]
+  })
+}
+
+/** Whether a chunk holds lines of the meeting the question was asked in, whose units are keyed `meeting:<id>:<n>`. */
+function ofMeeting({ source, unitKey }: ChunkRow, meetingId: string | undefined): boolean {
+  return meetingId !== undefined && source === "meeting" && unitKey.startsWith(`meeting:${meetingId}:`)
+}

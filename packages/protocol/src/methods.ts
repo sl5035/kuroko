@@ -13,7 +13,8 @@ import {
   ANSWER_VERDICT_SCHEMA,
   LEG_STATUSES_SCHEMA,
   SEARCH_LEG_SCHEMA,
-  TIME_SCHEMA
+  TIME_SCHEMA,
+  TRAIL_STEP_SCHEMA
 } from "./shapes"
 import { SOURCE_NAME_SCHEMA } from "./sources"
 
@@ -498,7 +499,10 @@ export const METHODS = {
       // Null while the answer runs, and for one its core died in the middle of.
       timings: ANSWER_TIMINGS_SCHEMA.nullable(),
       // What the user made of the answer; null until they say.
-      verdict: ANSWER_VERDICT_SCHEMA.nullable()
+      verdict: ANSWER_VERDICT_SCHEMA.nullable(),
+      // The steps of its deeper search, in the order they ran; none for an answer that did not follow up, and none once its
+      // text is erased.
+      trail: z.array(TRAIL_STEP_SCHEMA)
     }),
     window: true,
     dev: false

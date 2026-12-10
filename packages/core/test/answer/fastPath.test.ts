@@ -2,8 +2,10 @@ import { ANSWER_LINE_REASONS, ANSWER_LINE_STATES } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { CLAIM_REASONS, CLAIM_STATES } from "../../src/answer/claimCheck"
 import type { BringUpToDate } from "../../src/answer/entityRoute"
+import { buildEvidencePack } from "../../src/answer/evidence"
 import { recordLines, type FactLine } from "../../src/answer/factLine"
 import {
+  checkedReply,
   chunkSays,
   cutFromLive,
   newProgress,
@@ -11,12 +13,13 @@ import {
   recordChunk,
   runFastPath,
   SearchFailedError,
+  type Checking,
   type FastPathHooks,
   type FastPathRequest,
   type HandedLine,
   type SettledLine
 } from "../../src/answer/fastPath"
-import type { ReplyLine } from "../../src/answer/parse"
+import { createReplyReader, type ReplyLine } from "../../src/answer/parse"
 import { FAST_PROMPT, fastNotes } from "../../src/answer/prompts/fast"
 import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
 import type { Retrieval } from "../../src/index/types"
@@ -1411,6 +1414,140 @@ describe("a line that is held for its check, where the setting lets a checked li
 
     expect(plan.handed).toEqual([])
     expect(runner.callsTo("classify")).toHaveLength(1)
+  })
+})
+
+describe("a reply read through the checks on its own, as a later reply of an answer is read", () => {
+  /** A headline that cites the issue alone, excerpt 1, and a line to stand under it that cites the design, excerpt 3. */
+  const HELD = "Theo Brandt owns the billing migration [E1]\n"
+  const UNDER_IT = "- The cap on webhook retries is 3 [E3]\n"
+
+  /**
+   * The checks of one reply over the three seeded chunks, numbered as a pack numbers them, where a checked line may be withdrawn
+   * and search by meaning alone found the issue. They keep the lines they hand on.
+   */
+  async function checksOfAReply() {
+    const bench = await seededBench()
+    const runner = new ScriptedRunner(bench.clock)
+    const controller = new AbortController()
+    const handed: HandedLine[] = []
+    const logger = new MemoryLogger()
+    const seams = {
+      db: bench.db,
+      clock: bench.clock,
+      logger,
+      runner,
+      retrieve: retrieverOf(bench, []).retrieve,
+      bringUpToDate: upToDateOn(bench)
+    }
+    const chunks = idsOf(bench, ALL_TITLES).flatMap((id) => {
+      const chunk = readChunk(bench.db, id)
+      return chunk === undefined ? [] : [chunk]
+    })
+    const checking: Checking = { withdraw: true, byMeaning: new Set([1]) }
+    const hooks: FastPathHooks = { state: () => {}, line: (line) => void handed.push(line), settled: () => {} }
+    const request = { answerId: "answer-1", question: QUESTION, signal: controller.signal }
+    const reply = checkedReply(seams, request, buildEvidencePack(chunks), checking, newProgress(), hooks)
+    return { runner, controller, handed, reply, reader: createReplyReader() }
+  }
+
+  test("has a line waiting while the check of a headline found by meaning alone is under way, the line under it waiting behind it, and none once both are handed on", async () => {
+    const { runner, handed, reply, reader } = await checksOfAReply()
+    const whileHeld = pause()
+    runner.check(whileHeld.step, said(verdict("SUPPORTED", ["E1.3"])), ended())
+
+    reply.take(reader.feed(HELD))
+    const withTheHeadline = reply.waiting()
+    reply.take([...reader.feed(UNDER_IT), ...reader.end()])
+    await whileHeld.reached
+    const meanwhile = { waiting: reply.waiting(), handed: [...handed] }
+    whileHeld.resume()
+    await reply.checked()
+
+    expect(withTheHeadline).toBe(true)
+    expect(meanwhile).toEqual({ waiting: true, handed: [] })
+    expect(reply.waiting()).toBe(false)
+    expect(handed.map(({ n, kind, state }) => [n, kind, state])).toEqual([
+      [1, "headline", "confirmed"],
+      [2, "bullet", "checking"]
+    ])
+    expect(reply.ending(true)).toEqual({ state: "cited", reason: null })
+  })
+
+  test("has no line waiting after any line of a reply none of whose lines is held, each handed on as it passed", async () => {
+    const { handed, reply, reader } = await checksOfAReply()
+    const after: boolean[] = []
+
+    for (const parts of [reader.feed(`${HEADLINE}\n`), reader.feed(UNDER_IT), reader.end()]) {
+      reply.take(parts)
+      after.push(reply.waiting())
+    }
+    await reply.checked()
+
+    expect(after).toEqual([false, false, false])
+    expect(reply.waiting()).toBe(false)
+    expect(handed.map(({ n, state }) => [n, state])).toEqual([
+      [1, "checking"],
+      [2, "checking"]
+    ])
+  })
+
+  test("still has its line waiting once the answer ended while that line's check was under way: nothing shows the line after that", async () => {
+    const { runner, controller, handed, reply, reader } = await checksOfAReply()
+    const whileHeld = pause()
+    runner.check(whileHeld.step, said(verdict("SUPPORTED", ["E1.3"])), ended())
+
+    reply.take([...reader.feed(HELD), ...reader.end()])
+    await whileHeld.reached
+    controller.abort()
+    await reply.checked()
+
+    expect(reply.waiting()).toBe(true)
+    expect(handed).toEqual([])
+  })
+})
+
+describe("what a run keeps of how the lines of its answer are checked, for a later reply of the same answer", () => {
+  test.each<[string, boolean, number[]]>([
+    ["off, as it ships", false, []],
+    ["on", true, [1, 4]]
+  ])(
+    "keeps, with the setting that lets a checked line be withdrawn %s, whether it was on and what only search by meaning found, before its model is asked",
+    async (_as, withdraw, byMeaning) => {
+      const bench = await seededBench()
+      writeSetting(bench.db, "answer.withdraw", withdraw)
+      let asked = (): void => {}
+      const runner = new ScriptedRunner(bench.clock, { onCall: () => asked() })
+      const plan = planOver(bench, idsOf(bench, ALL_TITLES), { runner, foundBy: [["vector"], ["keyword"], ["keyword"]] })
+      const asSent: unknown[] = []
+      asked = () => void asSent.push({ withdraw: plan.progress.withdraw, byMeaning: [...plan.progress.byMeaning] })
+      runner.reply(said("NEEDS_DEEP\n"), ended())
+
+      const ending = await plan.start()
+
+      expect(ending).toEqual({ state: "not_recorded", reason: "needs_deep_search" })
+      expect(plan.progress.pack?.excerpts.map(({ n, namedBy }) => [n, namedBy])).toEqual([
+        [1, undefined],
+        [2, undefined],
+        [3, undefined],
+        [4, [1]]
+      ])
+      expect(asSent).toEqual([{ withdraw, byMeaning }])
+      expect(plan.progress.withdraw).toBe(withdraw)
+      expect([...plan.progress.byMeaning]).toEqual(byMeaning)
+    }
+  )
+
+  test("keeps the setting as it read it though the run ends before any model is asked, and no number then", async () => {
+    const bench = await seededBench()
+    writeSetting(bench.db, "answer.withdraw", true)
+    const plan = planOver(bench, [])
+
+    const ending = await plan.start()
+
+    expect(ending).toEqual({ state: "not_recorded", reason: "nothing_found" })
+    expect(newProgress()).toMatchObject({ withdraw: false, byMeaning: new Set() })
+    expect(plan.progress).toMatchObject({ withdraw: true, byMeaning: new Set() })
   })
 })
 

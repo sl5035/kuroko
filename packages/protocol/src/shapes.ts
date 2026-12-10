@@ -31,8 +31,19 @@ export const ANSWER_OUTCOMES = ["cited", "partial", "conflicting", "not_recorded
 
 export const ANSWER_OUTCOME_SCHEMA = z.enum(ANSWER_OUTCOMES)
 
-/** Why an answer says that nothing is recorded. */
-export const ABSTAIN_REASON_SCHEMA = z.enum(["nothing_found", "source_stale", "model_said_so", "needs_deep_search", "unsupported"])
+/**
+ * Why an answer says that nothing is recorded. `deep_unavailable`: a deeper search was due and the model for deep answers
+ * cannot be offered tools. `limit_reached`: the deeper search reached its time, its input or its rounds before a line passed.
+ */
+export const ABSTAIN_REASON_SCHEMA = z.enum([
+  "nothing_found",
+  "source_stale",
+  "model_said_so",
+  "needs_deep_search",
+  "unsupported",
+  "deep_unavailable",
+  "limit_reached"
+])
 
 /** What kept an answer from being worked out; "interrupted" is an answer its core died in the middle of. */
 export const ANSWER_ERROR_SCHEMA = z.enum(["not_configured", "rate_limited", "provider_error", "internal", "interrupted"])
@@ -102,6 +113,23 @@ export const ANSWER_CITATION_SCHEMA = z.strictObject({
   title: z.string(),
   url: z.string().nullable(),
   ts: TIME_SCHEMA
+})
+
+/** The tools a deeper search calls, as its trail names them. */
+export const TRAIL_TOOLS = ["search", "read"] as const
+
+/**
+ * One step of an answer's deeper search: a search it ran, by its words, or an item it read around, by its title, and how
+ * many excerpts that showed. It is content: no log holds it, and it goes when the answer's text does.
+ */
+export const TRAIL_STEP_SCHEMA = z.strictObject({
+  // The round of calls it ran in, from 1.
+  round: z.int().positive(),
+  tool: z.enum(TRAIL_TOOLS),
+  // The words searched for, or the title of the excerpt read around.
+  say: z.string(),
+  // The excerpts it showed, those shown before among them.
+  found: z.int().nonnegative()
 })
 
 /** How long the stages of an answer took, in milliseconds; null for a stage the answer never reached. */

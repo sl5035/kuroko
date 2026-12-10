@@ -1,17 +1,27 @@
 import { NO_QUESTION_HEARD } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
-import { createRetriever } from "../../src/index/retrieval"
-import type { LlmRequest, ProviderName } from "../../src/models/types"
+import { createQueryEmbedder, createRetriever } from "../../src/index/retrieval"
+import type { LlmRequest, LlmToolCall, ProviderName } from "../../src/models/types"
 import { answerHandlers, createAnswers } from "../../src/server/answers"
 import type { RpcServer } from "../../src/server/rpc"
 import { settingsHandlers } from "../../src/server/settings"
-import { appendMeetingLine, insertMeeting, readAnswer, type Db, type MeetingChannel } from "../../src/store/index"
+import {
+  appendMeetingLine,
+  eraseAnswersFrom,
+  finishAnswer,
+  insertAnswer,
+  insertMeeting,
+  readAnswer,
+  type Db,
+  type MeetingChannel
+} from "../../src/store/index"
 import { confirming, isLineCheck } from "../../src/testing/index"
 import { chunkTitled, DESIGN_TITLE, KICKOFF_TITLE, OWNER_TITLE, QUESTION, seededBench, upToDateOn, verdict } from "../answer/support"
+import { ACCOUNT } from "../ingest/support"
 import { errorOf, excerptTitled, greetedPeer, KEYWORD_LEGS, modelsOver, type Peer, requestOf, serveRpc, successOf } from "./support"
 
 const ASKED_AT = "2026-12-04T15:00:00.000Z"
-const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.check", "answer.citations", "answer.done"]
+const ANSWER_EVENTS = ["answer.state", "answer.step", "answer.line", "answer.check", "answer.citations", "answer.done"]
 const HEADLINE = "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor)"
 const BULLET = "ENG-101 is In Review"
 // On a clock that stands still, every stage of an answer takes no time at all.
@@ -28,10 +38,10 @@ interface Told {
 }
 
 /**
- * The answer methods and the settings methods on a socket, over a store that holds a made-up billing migration, with the scripted
- * stand-in as the model that answers when the core holds its key. The connection has asked to hear every answer event.
+ * The answer and settings methods on a socket, hearing every answer event, over a made-up billing migration, the scripted stand-in
+ * answering while the core holds its key. With `followUp`, an answer the fast path could not give follows up, its model taking tools.
  */
-async function answering(keys: ProviderName[] = ["openai"]) {
+async function answering(keys: ProviderName[] = ["openai"], { followUp = false }: { followUp?: boolean } = {}) {
   const bench = await seededBench()
   const { models, providers } = modelsOver(bench, keys)
   const retrieve = createRetriever({ ...bench, models })
@@ -45,7 +55,8 @@ async function answering(keys: ProviderName[] = ["openai"]) {
     retrieve,
     bringUpToDate: upToDateOn(bench),
     saidTo,
-    publish: (event, params) => publish(event, params)
+    publish: (event, params) => publish(event, params),
+    ...(followUp ? { followUp: { embedQueries: createQueryEmbedder({ ...bench, models }), deepTakesTools: () => true } } : {})
   })
   const settings = settingsHandlers({ ...bench, configurationMayHaveChanged: () => {} })
   const { rpc, socketPath, logger } = await serveRpc({ ...answerHandlers({ ...bench, answers }), ...settings })
@@ -66,6 +77,11 @@ function numberOf(llm: { requests: readonly LlmRequest[] }, title: string): numb
 function ownerReply(request: LlmRequest): string[] {
   const ticket = `[E${excerptTitled(request, OWNER_TITLE)}]`
   return [`${HEADLINE} ${ticket}\n`, `- ${BULLET} ${ticket}\n`]
+}
+
+/** A call of a deeper search's search tool, as the stand-in tells it: these words, in every source and on every day. */
+function searching(id: string, query: string): { call: LlmToolCall } {
+  return { call: { id, name: "search", input: { query, sources: null, since: null, until: null } } }
 }
 
 /** A checker's reply that the first segment of the excerpt a line cites says otherwise than the line. */
@@ -265,6 +281,41 @@ describe("answer.ask", () => {
     await ask(peer)
 
     expect((await toldUntilDone(peer)).at(-1)?.params).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
+  })
+
+  test("tells that an answer follows up with a deeper search, then each step of it as its call ends, and answer.get then gives the steps it stored", async () => {
+    const { llm, peer } = await answering(["openai"], { followUp: true })
+    llm.reply(["NEEDS_DEEP\n"])
+    llm.reply([searching("call-1", "ledger service"), searching("call-2", "webhook retries")])
+    llm.reply(["NOT_RECORDED\n"])
+
+    const answerId = await ask(peer)
+    const told = await toldUntilDone(peer)
+    const read = await peer.request(2, "answer.get", { answerId })
+
+    // The first search sent the model the issue and the design, so each search finds one excerpt it was shown before.
+    const steps = [
+      { round: 1, tool: "search", say: "ledger service", found: 1 },
+      { round: 1, tool: "search", say: "webhook retries", found: 1 }
+    ]
+    expect(told).toEqual([
+      { method: "answer.state", params: { answerId, state: "retrieving", question: QUESTION } },
+      { method: "answer.state", params: { answerId, state: "generating" } },
+      { method: "answer.state", params: { answerId, state: "following_up" } },
+      ...steps.map((step) => ({ method: "answer.step", params: { answerId, step } })),
+      { method: "answer.state", params: { answerId, state: "generating" } },
+      {
+        method: "answer.done",
+        params: {
+          answerId,
+          outcome: "not_recorded",
+          reason: "model_said_so",
+          timings: { ...NO_TIME, firstLineMs: null },
+          legs: KEYWORD_LEGS
+        }
+      }
+    ])
+    expect(read).toMatchObject({ result: { state: "not_recorded", reason: "model_said_so", lines: [], trail: steps } })
   })
 
   test("ends as failed, with the error that says no model is set up, while the core holds no key", async () => {
@@ -554,7 +605,8 @@ describe("answer.get", () => {
         ],
         citations: [{ n, chunkId: chunkTitled(bench.db, OWNER_TITLE), source: "linear" }],
         timings: NO_TIME,
-        verdict: "right"
+        verdict: "right",
+        trail: []
       })
     )
   })
@@ -603,6 +655,46 @@ describe("answer.get", () => {
     expect(await peer.request(2, "answer.get", { answerId })).toMatchObject({
       result: { state: "running", reason: null, error: null, lines: [], citations: [], timings: null, verdict: null }
     })
+  })
+
+  test("answers with the steps of an answer's deeper search as they are stored, in the order they ran, and with none once they are erased", async () => {
+    const { bench, peer } = await answering()
+    const trail = [
+      { round: 1, tool: "search", say: "billing migration owner", found: 3 },
+      { round: 2, tool: "read", say: OWNER_TITLE, found: 2 }
+    ] as const
+    const ticket = { accountId: ACCOUNT, source: "linear", objectId: "issue-101" }
+    const answerId = "answer-searched"
+    insertAnswer(bench.db, { id: answerId, meetingId: null, askedAt: ASKED_AT, trigger: "typed", question: QUESTION, promptVersion: "p" })
+    finishAnswer(bench.db, answerId, {
+      state: "not_recorded",
+      reason: "model_said_so",
+      text: null,
+      lines: null,
+      checkVersion: null,
+      timings: NO_TIME,
+      citations: [],
+      objects: [ticket],
+      trail
+    })
+    const stored = await peer.request(2, "answer.get", { answerId })
+
+    eraseAnswersFrom(bench.db, ticket)
+
+    const ended = {
+      answerId,
+      askedAt: ASKED_AT,
+      question: QUESTION,
+      state: "not_recorded",
+      reason: "model_said_so",
+      error: null,
+      lines: [],
+      citations: [],
+      timings: NO_TIME,
+      verdict: null
+    }
+    expect(stored).toEqual(successOf(2, { ...ended, trail }))
+    expect(await peer.request(3, "answer.get", { answerId })).toEqual(successOf(3, { ...ended, trail: [] }))
   })
 
   test("answers not_found for an id no answer has", async () => {

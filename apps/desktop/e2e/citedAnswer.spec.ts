@@ -50,6 +50,16 @@ const TRACKER = "linear.jsonl"
 const DESIGN = "document:billing-migration-design"
 const DESIGN_TITLE = "Billing migration design"
 const DOCUMENTS = "docs.jsonl"
+/**
+ * A question the scripted provider answers only through a deeper search: its first reply says that one is needed, and a
+ * search for its words finds the message that says why. It names no issue, so no tracker's record answers it.
+ */
+const WHY = "Why does dual-write run for two weeks before cutover?"
+const WHY_LINE = "Dual-write runs for two weeks before cutover, as one week would not cover a full invoice cycle"
+/** That message, as the sample workspace's chat names it, the title of the piece of the chat that holds it, and the chat's file. */
+const WHY_MESSAGE = "message:C01/1792078500.000000"
+const WHY_TITLE = "#billing-migration, 2026-10-15 15:30"
+const CHAT = "slack.jsonl"
 /** What the panel says behind a line whose check confirmed it, as the title of that word. */
 const CONFIRMED_WHY = "A second model found that this line's sources say it. That is its opinion, and no proof."
 /** What it says behind a line the core wrote from a tracker's record, as the title of the words that say where it came from. */
@@ -311,6 +321,60 @@ test("an answer loses its lines once an object its model was sent is deleted at 
   expect(await core.call("answer.get", { answerId })).toMatchObject({ state: "cited", lines: [] })
   core.close()
   expect(loggedOf(home, ["Theo Brandt", "Maya Okafor"])).toEqual([])
+})
+
+test("the steps of a deeper search stay under its answer, and go with its lines once the message its search found is deleted at its source", async ({
+  home,
+  launchApp,
+  models
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  // A copy of the sample workspace, in which the test can have the chat delete a message. It goes with the data folder.
+  const workspace = path.join(home, "workspace")
+  fs.cpSync(SAMPLE_WORKSPACE, workspace, { recursive: true })
+  const core = await answeringCore(home, models, workspace)
+
+  // The first reply says that the question needs a deeper search. Its first turn asks for a search, which finds the message
+  // again among what the first search found, and the turn after it writes the line, citing the message.
+  await toolbar.getByTitle("Answers and chat").click()
+  const panel = await windowAt(app, "#/chat")
+  const answer = panel.getByRole("article").first()
+  const steps = answer.getByRole("listitem").filter({ hasText: "Searched for" })
+  await ask(panel, WHY)
+  await expect(standing(panel, 0)).toHaveText("Cited")
+  await expect(answer.getByText(WHY_LINE)).toBeVisible()
+  await expect(answer.getByRole("list", { name: "Sources" }).getByRole("listitem")).toContainText([WHY_TITLE])
+  // The search stays listed under the question once the answer has ended, as the core keeps it.
+  const [answerId] = await panel.evaluate<string[]>(`window.api.invoke("answers:ids")`)
+  const stored = await core.call("answer.get", { answerId })
+  expect(stored).toMatchObject({
+    state: "cited",
+    lines: [{ text: WHY_LINE, state: "confirmed" }],
+    trail: [{ round: 1, tool: "search", say: WHY }]
+  })
+  await expect(steps).toHaveText(stored.trail.map(({ say, found }) => `Searched for ${say} · ${found} found`))
+  // The provider was sent the question without tools once, then the deeper search's turns: the first was answered with the
+  // search, and the one that brought back what the search showed with the line.
+  expect(models.requests().filter(({ kind }) => kind === "text" || kind === "turn")).toMatchObject([
+    { kind: "text", question: WHY, reply: "NEEDS_DEEP" },
+    { kind: "turn", question: WHY, results: 0, searched: WHY },
+    { kind: "turn", question: WHY, results: 1, searched: null, reply: expect.stringContaining(WHY_LINE) }
+  ])
+
+  // The chat deletes the message, and the next read of the workspace brings the deletion. The core erases the answer's
+  // lines and its steps together and names the answer, and the panel shows the answer as the core then has it.
+  deletedAtItsSource(workspace, CHAT, WHY_MESSAGE)
+  await core.call("dev.seed", { path: workspace })
+  await expect(standing(panel, 0)).toHaveText(LINES_GONE)
+  await expect(answer).not.toContainText(WHY_LINE)
+  await expect(steps).toHaveCount(0)
+  await expect(answer).toContainText(WHY)
+  expect(await core.call("answer.get", { answerId })).toMatchObject({ state: "cited", lines: [], trail: [] })
+  core.close()
+  // What was asked, searched for and answered is content: no log has a word of it.
+  expect(loggedOf(home, ["dual-write", "two weeks", "invoice cycle"])).toEqual([])
 })
 
 test("an answer whose lines are gone learns nothing more of its sources: one that is opened shows its kind, also once it is deleted in its turn", async ({
