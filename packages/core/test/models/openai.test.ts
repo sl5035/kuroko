@@ -8,6 +8,7 @@ import type { Effort, EmbedRequest, LlmEvent, LlmProvider, LlmReplay, LlmRequest
 import type { RecordedExchange } from "../../src/testing/index"
 import {
   answered,
+  answeredGet,
   API_KEY,
   benchFor,
   bodiesOf,
@@ -26,6 +27,7 @@ import { calls, elapse, openModelBench, reading } from "./support"
 
 const RESPONSES = "https://api.openai.com/v1/responses"
 const EMBEDDINGS = "https://api.openai.com/v1/embeddings"
+const MODELS = "https://api.openai.com/v1/models"
 const MESSAGE_ID = "msg_5d0e93b1a47c"
 /** Where the one part of a reply's message sits: every event about it says so. */
 const AT = { item_id: MESSAGE_ID, output_index: 1, content_index: 0 }
@@ -53,6 +55,14 @@ const EMBED: EmbedRequest = { model: "text-embedding-3-small", dimensions: 4, te
 const GARBLED = 'event: response.output_text.delta\ndata: {"delta": "starts on\n\n'
 /** What must never be found in a failure or in the log: the key, and something of everything that was sent or said. */
 const CONTENT = [API_KEY, "numbered excerpts", "checkout rollout", "weekly release review", "Monday [E1]", "drafting that message"]
+/** Three made-up models as OpenAI lists them: one it names a day to shut down, one it names none for, one it says nothing of. */
+const LISTED_MODELS = [
+  listedModel("made-up-wombat-2", { shutdown_date: "2027-01-15" }),
+  listedModel("made-up-quoll-mini", { shutdown_date: null }),
+  listedModel("text-embedding-made-up")
+]
+/** What must never be found in a listing's failure or in the log: the key, and the id of every model listed. */
+const LISTED_CONTENT = [API_KEY, "made-up-wombat-2", "made-up-quoll-mini", "text-embedding-made-up"]
 /** The question with two tools the model may call, as a deep answer would send it. */
 const WITH_TOOLS: LlmRequest = {
   ...ASK,
@@ -471,6 +481,16 @@ function embeddings(vectors: number[][], order = vectors.map((_, index) => index
     model: "text-embedding-3-small",
     usage: { prompt_tokens: 19, total_tokens: 19 }
   }
+}
+
+/** A made-up model as OpenAI's list of models writes one, with `fields` in place of or beside what it writes of every model. */
+function listedModel(id: string, fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return { id, object: "model", created: 1796374800, owned_by: "system", ...fields }
+}
+
+/** The list of models as the provider answers with it, around what it lists. */
+function modelsPage(data: unknown): unknown {
+  return { object: "list", data }
 }
 
 describe("a reply from OpenAI", () => {
@@ -1698,6 +1718,152 @@ describe("embeddings from OpenAI", () => {
       retryAfterMs: 7_000
     })
     expectProviderError(await failureOf(provider.embed(EMBED)), { provider: "openai", failure: "auth", status: 401 })
+  })
+})
+
+describe("the models OpenAI lists", () => {
+  test("are the provider's list in order, named by their ids, of no kind it says, and retiring once it names a day to shut down", async () => {
+    const { provider } = setup([answeredGet(MODELS, 200, modelsPage(LISTED_MODELS))])
+
+    const models = await provider.listModels(new AbortController().signal)
+
+    expect(models).toEqual([
+      { id: "made-up-wombat-2", name: "made-up-wombat-2", kind: null, deprecated: true },
+      { id: "made-up-quoll-mini", name: "made-up-quoll-mini", kind: null, deprecated: false },
+      { id: "text-embedding-made-up", name: "text-embedding-made-up", kind: null, deprecated: false }
+    ])
+  })
+
+  test("are asked for in one GET with no body, which carries the key as a bearer token", async () => {
+    const { http, provider } = setup([answeredGet(MODELS, 200, modelsPage(LISTED_MODELS))])
+
+    await provider.listModels(new AbortController().signal)
+
+    expect(http.requests.map(({ method, url, body }) => [method, url, body])).toEqual([["GET", MODELS, ""]])
+    expect(http.requests[0]?.headers.authorization).toBe(`Bearer ${API_KEY}`)
+  })
+
+  test("leave out an item without an id and one whose id is no text, and keep the rest", async () => {
+    const items = [
+      without(listedModel("made-up-wombat-2"), "id"),
+      listedModel("made-up-quoll-mini"),
+      { ...listedModel("made-up-numbat"), id: 7 }
+    ]
+    const { provider } = setup([answeredGet(MODELS, 200, modelsPage(items))])
+
+    const models = await provider.listModels(new AbortController().signal)
+
+    expect(models).toEqual([{ id: "made-up-quoll-mini", name: "made-up-quoll-mini", kind: null, deprecated: false }])
+  })
+
+  test.each([
+    [401, "invalid_api_key", "auth"],
+    [403, "unsupported_country_region_territory", "auth"],
+    [500, "server_error", "unavailable"]
+  ] as const)(
+    "fail as a reply does when the provider answers with status %i and the code %s: as %s, with the status",
+    async (status, code, failure) => {
+      const { http, provider } = setup([answeredGet(MODELS, status, errorBody(code))])
+
+      const error = await failureOf(provider.listModels(new AbortController().signal))
+
+      expectProviderError(error, { provider: "openai", failure, status })
+      expect(http.requests).toHaveLength(1)
+    }
+  )
+
+  test("fail as rate limited, with the wait the provider asked for", async () => {
+    const { provider } = setup([answeredGet(MODELS, 429, errorBody("rate_limit_exceeded", "rate_limit_error"), { "retry-after": "2" })])
+
+    const error = await failureOf(provider.listModels(new AbortController().signal))
+
+    expectProviderError(error, { provider: "openai", failure: "rate_limited", status: 429, retryAfterMs: 2_000 })
+  })
+
+  test.each<[told: string, answer: RecordedExchange]>([
+    [
+      "a body that is no JSON",
+      {
+        request: { method: "GET", url: MODELS },
+        response: { status: 200, headers: { "content-type": "application/json" }, body: '{"object": "list", "data": [' }
+      }
+    ],
+    ["data that is no list", answeredGet(MODELS, 200, modelsPage(listedModel("made-up-wombat-2")))]
+  ])("fail as unavailable when the provider answers with %s", async (_told, answer) => {
+    const { provider } = setup([answer])
+
+    const error = await failureOf(provider.listModels(new AbortController().signal))
+
+    expectProviderError(error, { provider: "openai", failure: "unavailable" })
+  })
+
+  test("reach no one when the listing's signal had aborted before it began, and are told as cancelled", async () => {
+    const { http, provider } = setup([answeredGet(MODELS, 200, modelsPage(LISTED_MODELS))])
+
+    const error = await failureOf(provider.listModels(AbortSignal.abort()))
+
+    expectProviderError(error, { provider: "openai", failure: "cancelled" })
+    expect(http.requests).toEqual([])
+  })
+
+  test("are told as cancelled when the listing is called off before the provider has answered", async () => {
+    const listed = answeredGet(MODELS, 200, modelsPage(LISTED_MODELS))
+    const { clock, http, provider } = setup([{ ...listed, response: { ...listed.response, afterMs: 1_000 } }])
+    const caller = new AbortController()
+
+    const listing = failureOf(provider.listModels(caller.signal))
+    await clock.turn()
+    caller.abort()
+
+    expectProviderError(await listing, { provider: "openai", failure: "cancelled" })
+    expect(http.requests).toHaveLength(1)
+  })
+
+  test("hold nothing of the key or of a model's id, and neither does the log", async () => {
+    const { logger, provider } = setup([
+      answeredGet(MODELS, 200, modelsPage(LISTED_MODELS)),
+      answeredGet(MODELS, 401, errorBody("invalid_api_key"))
+    ])
+
+    await provider.listModels(new AbortController().signal)
+    const error = await failureOf(provider.listModels(new AbortController().signal))
+
+    const told = JSON.stringify([error, error instanceof Error ? [error.message, error.stack, String(error.cause)] : error])
+    for (const content of LISTED_CONTENT) expect(told).not.toContain(content)
+    logger.assertNoContent(LISTED_CONTENT)
+  })
+
+  test("are asked of the address the adapter was given in place of OpenAI's own", async () => {
+    const proxied = "https://models.example.com/relay/v1/models"
+    const bench = benchFor(["models.example.com"], [answeredGet(proxied, 200, modelsPage(LISTED_MODELS))])
+    const provider = createOpenAiProvider({ fetch: bench.http.fetch, apiKey: API_KEY, baseUrl: "https://models.example.com/relay/v1" })
+
+    await provider.listModels(new AbortController().signal)
+
+    expect(bench.http.requests.map((request) => request.url)).toEqual([proxied])
+  })
+
+  test("are asked for once when the provider fails the listing, and never again", async () => {
+    const { http, provider } = setup([
+      answeredGet(MODELS, 503, errorBody("server_is_overloaded", "service_unavailable_error")),
+      answeredGet(MODELS, 200, modelsPage(LISTED_MODELS))
+    ])
+
+    await failureOf(provider.listModels(new AbortController().signal))
+
+    expect(http.requests.map((request) => request.headers["x-stainless-retry-count"])).toEqual(["0"])
+    expect(() => http.assertAllUsed()).toThrow("1 recordings were never requested")
+  })
+
+  test("are asked through the fetch the adapter was handed: with OpenAI's host not on the allow-list, nothing is sent", async () => {
+    const bench = benchFor([], [answeredGet(MODELS, 200, modelsPage(LISTED_MODELS))])
+    const provider = createOpenAiProvider({ fetch: bench.http.fetch, apiKey: API_KEY })
+
+    const error = await failureOf(provider.listModels(new AbortController().signal))
+
+    expectProviderError(error, { provider: "openai", failure: "unavailable" })
+    expect(bench.http.requests).toEqual([])
+    expect(bench.logger.records).toEqual([{ level: "warn", scope: "http", event: "refused", fields: { host: "api.openai.com" } }])
   })
 })
 

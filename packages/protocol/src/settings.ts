@@ -36,12 +36,13 @@ const KEYTERM_SCHEMA = z
   .regex(/^\S+( \S+){0,5}$/)
 const KEYTERMS_SCHEMA = z.array(KEYTERM_SCHEMA).max(100)
 
-const PROVIDER_SCHEMA = z.enum(["openai", "anthropic"])
-// A model's name as its provider writes it. It is logged and kept with every call, so it holds no white space.
-const MODEL_SCHEMA = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/)
+/** The providers of language models a setting can name. */
+export const MODEL_PROVIDER_SCHEMA = z.enum(["openai", "anthropic"])
+/** A model's name as its provider writes it. It is logged and kept with every call, so it holds no white space. */
+export const MODEL_NAME_SCHEMA = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/)
 // What serves one role, or null for the core's own choice among the providers it holds a key for.
 const ROLE_MODEL_SCHEMA = z
-  .strictObject({ provider: PROVIDER_SCHEMA, model: MODEL_SCHEMA, effort: z.enum(["none", "low", "medium", "high"]) })
+  .strictObject({ provider: MODEL_PROVIDER_SCHEMA, model: MODEL_NAME_SCHEMA, effort: z.enum(["none", "low", "medium", "high"]) })
   .nullable()
 const ENDPOINT_SCHEMA = z
   .url({ protocol: /^https?$/ })
@@ -93,7 +94,7 @@ export const SETTINGS = {
   },
   // The model that turns text into vectors and the length of each vector, or null for the core's own choice.
   "models.embedding": {
-    schema: z.strictObject({ provider: PROVIDER_SCHEMA, model: MODEL_SCHEMA, dimensions: z.int().min(1).max(4_096) }).nullable(),
+    schema: z.strictObject({ provider: MODEL_PROVIDER_SCHEMA, model: MODEL_NAME_SCHEMA, dimensions: z.int().min(1).max(4_096) }).nullable(),
     default: null,
     window: true
   },

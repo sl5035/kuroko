@@ -5,10 +5,11 @@ import {
   type CaptureFailure,
   type CaptureMessage,
   type CaptureSource,
-  type CaptureStatus
+  type CaptureStatus,
+  type MicrophonesMessage
 } from "@shared/capture"
 import { isAudioSource } from "@shared/types"
-import { labelsHidden, microphoneFor, recheckAfterPermission, shouldReplaceMicrophone, type AudioDevice } from "./devices"
+import { labelsHidden, microphoneFor, microphonesOf, recheckAfterPermission, shouldReplaceMicrophone, type AudioDevice } from "./devices"
 import { Framer } from "./framer"
 import { OUTPUT_RATE_HZ, Resampler } from "./resampler"
 import { MicWatchdog, SilenceWatch } from "./silence"
@@ -57,9 +58,9 @@ export interface CaptureAudio<Stream extends CaptureStream> {
   close(): Promise<void>
 }
 
-/** Where frames and statuses go: the port a capture page is given, whose other end the shell holds. */
+/** Where frames, statuses and lists of microphones go: the port a capture page is given, whose other end the shell holds. */
 export interface CapturePort {
-  postMessage(message: CaptureMessage): void
+  postMessage(message: CaptureMessage | MicrophonesMessage): void
 }
 
 export interface CaptureDeps<Stream extends CaptureStream> {
@@ -93,14 +94,18 @@ interface Lane<Stream extends CaptureStream> {
 }
 
 /**
- * Serves a capture page's port: the function it returns takes each message the port brings. A start is answered
- * with `started` or `stopped` and a stop with `stopped`, in the order they came: a stop waits for a start to end.
+ * Serves a capture page's port: the function it returns takes each message the port brings, each once the one before has
+ * ended. A start is answered with `started` or `stopped`, a stop with `stopped`; a list, which stops nothing, with the microphones.
  */
 export function serveCapture<Stream extends CaptureStream>(port: CapturePort, deps: CaptureDeps<Stream>): (data: unknown) => void {
   let running: Promise<Capture<Stream> | null> = Promise.resolve(null)
   return (data) => {
     const command = commandOf(data)
     running = running.then(async (capture) => {
+      if (command.type === "list") {
+        await listMicrophones(port, deps.devices)
+        return capture
+      }
       await capture?.stop()
       const next = command.type === "start" ? await startCapture(command, port, deps) : null
       port.postMessage({ status: next ? "started" : "stopped" })
@@ -113,12 +118,25 @@ export function serveCapture<Stream extends CaptureStream>(port: CapturePort, de
 function commandOf(data: unknown): CaptureCommand {
   if (typeof data === "object" && data !== null && "type" in data) {
     if (data.type === "stop") return { type: "stop" }
+    if (data.type === "list") return { type: "list" }
     const start = data.type === "start" && "source" in data && "deviceId" in data
     if (start && isAudioSource(data.source) && typeof data.deviceId === "string") {
       return { type: "start", source: data.source, deviceId: data.deviceId }
     }
   }
-  throw new Error(`a capture command is { type: "stop" } or { type: "start", source, deviceId }, and this message is neither`)
+  throw new Error(
+    `a capture command is { type: "stop" }, { type: "list" } or { type: "start", source, deviceId }, and this message is none of them`
+  )
+}
+
+/** Posts the microphones the page can name, from what it can read: it opens none, so names that are hidden stay hidden. */
+async function listMicrophones<Stream extends CaptureStream>(port: CapturePort, devices: CaptureDevices<Stream>): Promise<void> {
+  try {
+    const listed = await devices.enumerateDevices()
+    port.postMessage({ microphones: microphonesOf(listed), namesHidden: labelsHidden(listed) })
+  } catch {
+    // Nothing is posted: the shell waits for a list only so long, and the commands after this one are still served.
+  }
 }
 
 /** Starts a capture of what the command asks for; null when it cannot run, with the failure of each source said. */

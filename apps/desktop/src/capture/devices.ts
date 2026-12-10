@@ -1,3 +1,5 @@
+import type { Microphone, MicrophoneTransport } from "@shared/types"
+
 /** The parts of a MediaDeviceInfo the mic choice needs. */
 export interface AudioDevice {
   kind: string
@@ -52,4 +54,31 @@ export function recheckAfterPermission(
   if (chosen || !labelsHidden(before)) return null
   const wanted = microphoneFor(chosen, after)
   return shouldReplaceMicrophone(track, wanted) ? wanted : null
+}
+
+/**
+ * The microphones as the settings window is shown them, each once and in the browser's order: the `default` entry marks the
+ * one it stands for. One with no id or no name is left out, as every one is while the labels are hidden.
+ */
+export function microphonesOf(devices: AudioDevice[]): Microphone[] {
+  const inputs = devices.filter((d) => d.kind === "audioinput")
+  // A group of "" names no device, so it marks none.
+  const defaultGroup = inputs.find((d) => d.deviceId === "default")?.groupId ?? ""
+  const listed = new Map<string, Microphone>()
+  for (const { deviceId: id, groupId, label } of inputs) {
+    if (id === "default" || !id || !label || listed.has(id)) continue
+    listed.set(id, { id, name: nameOf(label), transport: transportOf(label), isDefault: defaultGroup !== "" && groupId === defaultGroup })
+  }
+  return [...listed.values()]
+}
+
+/** A label without the end that says how the device connects, or the whole label when nothing else is left of it. */
+function nameOf(label: string): string {
+  const ending = BLUETOOTH.exec(label) ?? BUILT_IN.exec(label)
+  return (ending ? label.slice(0, ending.index) : label).trim() || label
+}
+
+function transportOf(label: string): MicrophoneTransport {
+  if (BLUETOOTH.test(label)) return "bluetooth"
+  return BUILT_IN.test(label) ? "built-in" : "other"
 }

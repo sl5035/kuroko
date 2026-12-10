@@ -41,7 +41,7 @@ export const CATALOG: ModelCatalog = {
 }
 
 /**
- * A made-up price in the catalog's place: a dollar for every thousand tokens, in or out. A model whose name says it is
+ * A made-up price in place of Kuroko's own: a dollar for every thousand tokens, in or out. A model whose name says it is
  * unlisted has no price.
  */
 export function madeUpCost(_provider: ProviderName, model: string, usage: LlmUsage): number | null {

@@ -1,15 +1,19 @@
-import type { NO_QUESTION_HEARD } from "@kuroko/protocol"
+import type { MODELS_NOT_LISTED, NO_QUESTION_HEARD } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
 import type { CoreFailure } from "@shared/ipc"
 import type { CoreStatus } from "@shared/types"
 
 /** The keys the protocol exports for what the core refused. A test fails for one it exports that has no words here. */
-type MessageKey = typeof NO_QUESTION_HEARD
+type MessageKey = typeof NO_QUESTION_HEARD | typeof MODELS_NOT_LISTED
 
 /** What is said under each key: what happened and what to do next, which the key tells and the error's code does not. */
 const KEYED_WORDS: Record<MessageKey, () => string> = {
   "answer.noQuestionHeard": () =>
-    t("Kuroko heard nothing from the other side in the last two minutes, so there is no question to answer. Type your question instead.")
+    t("Kuroko heard nothing from the other side in the last two minutes, so there is no question to answer. Type your question instead."),
+  "models.notListedForKey": () =>
+    t(
+      "The provider would not list its models for this key. The key may lack that permission, which says nothing of whether it answers. You can still type a model's name."
+    )
 }
 
 function hasWords(key: string | undefined): key is MessageKey {

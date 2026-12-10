@@ -35,7 +35,7 @@ export interface ProviderCatalog {
 
 export type ModelCatalog = Readonly<Record<ProviderName, ProviderCatalog>>
 
-/** What a call cost in US dollars as the catalog prices it; null when the catalog cannot say. */
+/** What a call cost in US dollars as Kuroko prices it; null when Kuroko cannot say. */
 export type CostOf = (provider: ProviderName, model: string, usage: LlmUsage) => number | null
 
 /** The name of the key a provider's calls are made with. */

@@ -30,6 +30,8 @@ const fake = vi.hoisted(() => {
     minimized = false
     /** Whether the window was last hidden from screen capture; null until it has been told either way. */
     hiddenFromCapture: boolean | null = null
+    /** Whether the window was last left out of Mission Control; null until it has been told either way. */
+    hiddenInMissionControl: boolean | null = null
     calls: string[] = []
     levels: Array<string | undefined> = []
     resizable = true
@@ -130,7 +132,9 @@ const fake = vi.hoisted(() => {
     }
     setSkipTaskbar(): void {}
     setVisibleOnAllWorkspaces(): void {}
-    setHiddenInMissionControl(): void {}
+    setHiddenInMissionControl(on: boolean): void {
+      this.hiddenInMissionControl = on
+    }
     loadURL(url: string): Promise<void> {
       this.loaded.push({ url })
       return Promise.resolve()
@@ -362,7 +366,7 @@ describe("the capture window", () => {
   })
 
   // A window that died is destroyed and another made in its place, and its going may be heard of only after that.
-  it("is the one made last: the closing of the one before it does not unmake it", () => {
+  it("is each one made until it has gone: the closing of the one before does not unmake the one after", () => {
     const { windows } = setup()
     const first = capturing(windows)
     const second = capturing(windows)
@@ -373,6 +377,22 @@ describe("the capture window", () => {
     second.emit("closed")
     expect(windows.isCapture(second.webContents as never)).toBe(false)
   })
+
+  // A listing of the microphones makes one beside a meeting's, which keeps the microphone it was granted.
+  it.each<["first" | "second"]>([["first"], ["second"]])(
+    "is each of two that live side by side, and the %s one's going leaves the other",
+    (goes) => {
+      const { windows } = setup()
+      const first = capturing(windows)
+      const second = capturing(windows)
+      expect([first, second].map((made) => windows.isCapture(made.webContents as never))).toEqual([true, true])
+      const [gone, left] = goes === "first" ? [first, second] : [second, first]
+      gone.destroy()
+      gone.emit("closed")
+      expect(windows.isCapture(left.webContents as never)).toBe(true)
+      expect(windows.isCapture(gone.webContents as never)).toBe(false)
+    }
+  )
 })
 
 describe("overlay windows", () => {
@@ -395,6 +415,33 @@ describe("overlay windows", () => {
     const { toolbar } = setup()
     expect(toolbar.calls).toContain("showInactive")
     expect(toolbar.calls).not.toContain("focus")
+  })
+})
+
+describe("hiding from screen capture", () => {
+  // The switch in General changes the setting, and the setting reaches every window on screen.
+  it("is turned off and on again on the toolbar, the panel and the settings window, and Mission Control follows on the first two", () => {
+    const { windows, toolbar } = setup()
+    const onScreen = [toolbar, openPanel(windows), openSettings(windows)]
+    const fromCapture = () => onScreen.map((w) => w.hiddenFromCapture)
+    // The settings window is an ordinary one, which Mission Control shows whatever the setting says.
+    const fromMissionControl = () => onScreen.map((w) => w.hiddenInMissionControl)
+    expect([fromCapture(), fromMissionControl()]).toEqual([
+      [true, true, true],
+      [true, true, null]
+    ])
+
+    windows.setStealth(false)
+    expect([fromCapture(), fromMissionControl()]).toEqual([
+      [false, false, false],
+      [false, false, null]
+    ])
+
+    windows.setStealth(true)
+    expect([fromCapture(), fromMissionControl()]).toEqual([
+      [true, true, true],
+      [true, true, null]
+    ])
   })
 })
 

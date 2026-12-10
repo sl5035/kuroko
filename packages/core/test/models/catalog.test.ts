@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest"
-import { CATALOG, costOf, PRICES_READ_ON } from "../../src/models/catalog"
+import { CATALOG, costOf, priceOf, PRICES_READ_ON } from "../../src/models/catalog"
+import { listedPrice, PRICE_LIST } from "../../src/models/prices"
 import { MODEL_ROLES, PROVIDER_NAMES, type LlmUsage, type ProviderName } from "../../src/models/types"
 
 const EFFORTS = ["none", "low", "medium", "high"]
@@ -80,6 +81,12 @@ describe("CATALOG", () => {
   })
 })
 
+describe("priceOf", () => {
+  test("gives the catalog's own price for a model the catalog has, whatever the price list says of it", () => {
+    expect(priceOf("openai", "gpt-6.2-sol")).toBe(CATALOG.openai.prices["gpt-6.2-sol"])
+  })
+})
+
 describe("costOf", () => {
   test.each<[provider: ProviderName, model: string, input: number, cachedInput: number, output: number]>([
     ["openai", "gpt-6.2-sol", 2, 0.1, 10],
@@ -126,6 +133,14 @@ describe("costOf", () => {
 
   test("prices an embedding by its input alone", () => {
     expect(costOf("openai", "text-embedding-3-small", { ...NOTHING, inputTokens: MILLION })).toBeCloseTo(0.02, 10)
+  })
+
+  test("prices a model the catalog lacks at the price list's prices", () => {
+    const model = Object.keys(PRICE_LIST.models.anthropic).find((listed) => !Object.hasOwn(CATALOG.anthropic.prices, listed)) ?? ""
+    const price = listedPrice("anthropic", model)
+
+    expect(price?.input).toBeGreaterThan(0)
+    expect(costOf("anthropic", model, { ...NOTHING, inputTokens: 100_000 })).toBeCloseTo((price?.input ?? 0) / 10, 10)
   })
 
   test.each([

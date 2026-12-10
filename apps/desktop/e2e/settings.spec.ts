@@ -1,6 +1,9 @@
-import { expect, type ElectronApplication } from "@playwright/test"
+import { expect, type ElectronApplication, type Page } from "@playwright/test"
+import fs from "node:fs"
 import { homePaths } from "@kuroko/core/client"
 import { AUDIO_CHANNEL_SYSTEM, AUDIO_SAMPLE_RATE_HZ, type AudioFrame } from "@kuroko/protocol"
+import type { CaptureState } from "../src/shared/capture"
+import type { MeetingReply } from "../src/shared/ipc"
 import {
   answeringCore,
   closeSettings,
@@ -11,13 +14,19 @@ import {
   focusedWindow,
   hearingCore,
   loggedOf,
+  MODEL_KEY,
   quitApp,
   SAMPLE_WORKSPACE,
   SETTINGS_TITLE,
   showSection,
-  test
+  startedOnStandInMicrophone,
+  test,
+  windowAt
 } from "./support"
+import { audioInputHeldBack } from "./support/microphone"
+import { LISTED_MODELS } from "./support/modelServer"
 import { focusHeldBack } from "./support/screen"
+import { SHORTCUTS_IN_TEST, type ShortcutsInTest } from "./support/shortcuts"
 
 /** Nobody's key: no provider is ever sent it. */
 const MADE_UP_KEY = "made-up-anthropic-key-for-the-settings-0123456789"
@@ -32,6 +41,12 @@ const ASKED_AGAIN_MS = 15_000
 const FRAME_MS = 100
 /** How many of them it sends, 90 seconds in all: a length that reads in minutes, at a cost above the least that is shown. */
 const HEARD_FRAMES = 900
+/** As long as the shell waits for a listing of the microphones, from the making of its window. */
+const LISTED_MS = 10_000
+/** Long enough for a meeting's capture window to be made, its page loaded and the microphone opened in it, on a busy machine. */
+const CAPTURE_READY_MS = 20_000
+/** The words of General's switch that asks macOS to leave Kuroko's windows out of screen captures. */
+const CAPTURE_HIDING_SWITCH = "Ask macOS to leave Kuroko out of screen captures"
 
 /** The roles a row of Usage can be of, in the order the section lists them, each under its name there. */
 const USAGE_ROLES: ReadonlyArray<{ role: string; label: string }> = [
@@ -92,6 +107,31 @@ function speechCellsOf({ streams, audioMs, openMs, costUsd }: Streamed): string[
 /** The titles of the app's windows as the shell has them, which is what their frames show. */
 function windowTitles(app: ElectronApplication): Promise<string[]> {
   return app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((window) => window.getTitle()))
+}
+
+/**
+ * Whether macOS is asked to leave each of the toolbar's, the panel's and the settings window's windows out of screen
+ * captures, by the page each shows. A window on the capture page is none of them: it is never shown.
+ */
+function leftOutOfCaptures(app: ElectronApplication): Promise<Record<string, boolean>> {
+  return app.evaluate(({ BrowserWindow }) =>
+    Object.fromEntries(
+      BrowserWindow.getAllWindows().flatMap((window): Array<[string, boolean]> => {
+        const page = /#\/(main|chat|settings)$/.exec(window.webContents.getURL())?.[1]
+        return page === undefined ? [] : [[page, window.isContentProtected()]]
+      })
+    )
+  )
+}
+
+/** Where the capture stands, asked over the channel the Diagnostics section asks on. */
+function captureState(window: Page): Promise<CaptureState> {
+  return window.evaluate<CaptureState>(`window.api.invoke("capture:state")`)
+}
+
+/** Asks for a control of the meeting over the bridge, as the toolbar's buttons do. */
+function meeting(window: Page, control: "start" | "discard", options?: { keep: boolean }): Promise<MeetingReply> {
+  return window.evaluate<MeetingReply>(`window.api.invoke("meeting:${control}", ${JSON.stringify(options)})`)
 }
 
 /**
@@ -204,6 +244,7 @@ test("the settings window takes the focus when the user opens it", async ({ laun
 
 test("the Keys, Models and Notes sections show what the core holds, and what is saved in them is what the core then holds", async ({
   home,
+  models,
   launchApp
 }) => {
   const app = await launchApp()
@@ -211,6 +252,9 @@ test("the Keys, Models and Notes sections show what the core holds, and what is 
   const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
   // What the sections have to show, and what became of what they saved, is asked of the core by a client of the test's own.
   const client = await connectWhenServed(homePaths(home).socket)
+  // Before the made-up key is saved, Anthropic's address is the scripted provider's, to which its client adds `/v1/models`
+  // itself: a section that asked for Anthropic's models by itself would send the key there, and never to Anthropic.
+  await client.call("settings.set", { changes: { "models.endpoints": { anthropic: new URL(models.url).origin } } })
   const status = settings.getByRole("status")
   const save = settings.getByRole("button", { name: "Save" })
 
@@ -218,6 +262,7 @@ test("the Keys, Models and Notes sections show what the core holds, and what is 
   // is for, and no key set.
   await expect(settings.getByRole("navigation", { name: "Settings" }).getByRole("button")).toHaveText([
     "Keys",
+    "General",
     "Models",
     "Notes",
     "Key terms",
@@ -340,6 +385,182 @@ test("the Keys, Models and Notes sections show what the core holds, and what is 
   expect(loggedOf(home, [NOTES, LATER_NOTES])).toEqual([])
   await quitApp(app)
   expect(filesHolding(home, MADE_UP_KEY)).toEqual([])
+  // Nothing went to Anthropic's address, a listing of its models or any other request: the scripted provider takes the test's
+  // own key alone, and would have counted one that came with this key as refused.
+  expect(models.listings()).toBe(0)
+  expect(models.refused()).toBe(0)
+})
+
+test("General's switch has macOS leave the toolbar, the panel and the settings window out of screen captures or not, and only the installed app can start at login", async ({
+  launchApp
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  // The panel's window is made the first time it is shown.
+  await toolbar.getByTitle("Answers and chat").click()
+  await windowAt(app, "#/chat")
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  await showSection(settings, "General")
+
+  // On from the start, for each window the user sees. The window that General's list of the microphones makes is on the
+  // capture page, and is left as it is: it is never shown, and lives no longer than its listing.
+  const hiding = settings.getByRole("switch", { name: CAPTURE_HIDING_SWITCH })
+  await expect(hiding).toHaveAttribute("aria-checked", "true")
+  await expect(settings.getByText(/^On: Kuroko asks macOS to leave its windows out of screenshots/)).toBeVisible()
+  expect(await leftOutOfCaptures(app)).toEqual({ main: true, chat: true, settings: true })
+  await settings.screenshot({ path: test.info().outputPath("general.png") })
+
+  await hiding.click()
+  await expect(hiding).toHaveAttribute("aria-checked", "false")
+  await expect(settings.getByText(/^Off: Kuroko's windows show in screenshots/)).toBeVisible()
+  await expect.poll(() => leftOutOfCaptures(app)).toEqual({ main: false, chat: false, settings: false })
+  await hiding.click()
+  await expect(hiding).toHaveAttribute("aria-checked", "true")
+  await expect.poll(() => leftOutOfCaptures(app)).toEqual({ main: true, chat: true, settings: true })
+
+  // A copy that runs from its source folder never asks macOS for a login item, so its switch can't be flipped.
+  await expect(settings.getByText("Only the installed Kuroko can start at login. This copy runs from its source folder.")).toBeVisible()
+  await expect(settings.getByRole("switch", { name: "Start Kuroko when you log in" })).toBeDisabled()
+})
+
+test("General lists the stand-in microphones by name, and a meeting's capture runs on the one chosen there", async ({
+  home,
+  stt,
+  launchApp
+}) => {
+  const { toolbar, settings } = await startedOnStandInMicrophone(launchApp)
+  await showSection(settings, "General")
+
+  // The list is in once it can be asked for again: Default first, then each microphone of Chromium's stand-in by its name.
+  // The listing opens none of them, so a list that came without the names offers Default alone, and fails here.
+  const microphone = settings.getByRole("combobox", { name: "Microphone", exact: true })
+  await expect(settings.getByRole("button", { name: "List again" })).toBeEnabled({ timeout: LISTED_MS })
+  const offered = await microphone.locator("option").allTextContents()
+  expect(offered[0]).toMatch(/^Default: /)
+  expect(offered.length).toBeGreaterThan(1)
+  expect(offered.slice(1).filter((label) => !label.startsWith("Fake "))).toEqual([])
+  await settings.screenshot({ path: test.info().outputPath("general-microphones.png") })
+
+  // What is chosen is the microphone's id, which the shell saves.
+  const chosen = (await microphone.locator("option").nth(1).getAttribute("value")) ?? ""
+  await microphone.selectOption(chosen)
+  await expect(microphone).toHaveValue(chosen)
+  expect(await settings.evaluate<string>(`window.api.invoke("settings:get").then((saved) => saved.audioDeviceId)`)).toBe(chosen)
+
+  // The listing's own window is no capture of the shell's: nothing captures until a meeting starts.
+  expect((await captureState(settings)).stage).toBe("idle")
+  await hearingCore(home, stt)
+  await expect.poll(() => meeting(toolbar, "start", { keep: false }), { timeout: CORE_READY_MS, intervals: [100] }).toEqual({ ok: true })
+  await expect.poll(async () => (await captureState(settings)).stage).not.toBe("idle")
+  // A capture that starts opens the microphone by the id it was given and no other, so its frames come from the one chosen.
+  // Behind a locked screen or a closed lid macOS starts no audio input, and no frame comes.
+  if (!audioInputHeldBack()) {
+    await expect.poll(async () => (await captureState(settings)).microphone.frames, { timeout: CAPTURE_READY_MS }).toBeGreaterThan(0)
+    expect((await captureState(settings)).stage).toBe("running")
+  }
+  expect(await meeting(toolbar, "discard")).toEqual({ ok: true })
+})
+
+test("the speech-to-text provider chosen in General is what the core then holds, and Automatic leaves the choice to the core", async ({
+  home,
+  launchApp
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  const client = await connectWhenServed(homePaths(home).socket)
+  const held = async (): Promise<string | null> => (await client.call("settings.get", {})).settings["stt.provider"]
+  await showSection(settings, "General")
+
+  const provider = settings.getByLabel("Speech-to-text provider", { exact: true })
+  await expect(provider).toHaveValue("automatic")
+  await provider.selectOption("deepgram")
+  await expect.poll(held).toBe("deepgram")
+  await expect(provider).toHaveValue("deepgram")
+  // No key is saved for it, and the section says what that does to a meeting.
+  await expect(
+    settings.getByText("No Deepgram key is saved, so a meeting can't listen. Add one under Keys, or choose Automatic.")
+  ).toBeVisible()
+
+  await provider.selectOption("automatic")
+  await expect.poll(held).toBeNull()
+  await expect(provider).toHaveValue("automatic")
+  client.close()
+})
+
+test("a shortcut recorded in General holds every global shortcut back while it is recorded, and runs its action once it is saved", async ({
+  launchApp
+}) => {
+  // The app's shortcuts are registered with a stand-in, never with this Mac, which also notes whether they are held back.
+  const shortcutsInTest = test.info().outputPath("shortcutsInTest.cjs")
+  fs.writeFileSync(shortcutsInTest, SHORTCUTS_IN_TEST)
+  const app = await launchApp(process.env, [], [shortcutsInTest])
+  const toolbar = await app.firstWindow()
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  await showSection(settings, "General")
+  const heldBack = (): Promise<boolean> => app.evaluate(() => (globalThis as unknown as ShortcutsInTest).shortcutsSuspendedInTest)
+  const toolbarShown = (): Promise<boolean> =>
+    app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().some((window) => window.webContents.getURL().endsWith("#/main") && window.isVisible())
+    )
+
+  // While the row records, the keys pressed are the window's alone: no shortcut of the app's takes them.
+  const row = settings.getByRole("group", { name: "Hide or show Kuroko" })
+  await expect(row.getByRole("status")).toHaveText("None")
+  expect(await heldBack()).toBe(false)
+  await row.getByRole("button", { name: "Record" }).click()
+  await expect(row.getByRole("status")).toHaveText("Press the keys, or Esc to stop")
+  await expect.poll(heldBack).toBe(true)
+
+  // The keys are saved as they are pressed, and the hold ends with the recording.
+  await settings.keyboard.press("Control+Alt+KeyK")
+  await expect(row.getByRole("status")).toHaveText("⌃⌥K")
+  await expect.poll(heldBack).toBe(false)
+  const saved = `window.api.invoke("settings:get").then((shell) => shell.shortcuts.toggleAll)`
+  expect(await settings.evaluate<string>(saved)).toBe("Control+Alt+K")
+
+  // Pressed in any app, the keys now hide the toolbar, with every other window of Kuroko's.
+  await expect.poll(toolbarShown).toBe(true)
+  await app.evaluate(
+    (_electron, accelerator) => (globalThis as unknown as ShortcutsInTest).pressShortcutInTest(accelerator),
+    "Control+Alt+K"
+  )
+  await expect.poll(toolbarShown).toBe(false)
+})
+
+test("Models asks OpenAI for its models only when its button is pressed, and offers the ones listed in the model's field", async ({
+  home,
+  models,
+  launchApp
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  // OpenAI's requests go to the scripted provider, under the key it takes, as they do for a core that answers.
+  const client = await connectWhenServed(homePaths(home).socket)
+  await client.call("settings.set", { changes: { "models.endpoints": { openai: models.url } } })
+  await client.call("secrets.set", { name: "openai.apiKey", value: MODEL_KEY })
+  client.close()
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  await showSection(settings, "Models")
+
+  // A row given OpenAI asks nothing by itself: the request takes the key to the provider, which only a press may have done.
+  const fast = settings.getByRole("group", { name: "Fast answers" })
+  await fast.getByLabel("Provider").selectOption({ label: "OpenAI" })
+  const show = fast.getByRole("button", { name: "Show OpenAI's models" })
+  await expect(show).toBeVisible()
+  expect(models.listings()).toBe(0)
+  expect(models.refused()).toBe(0)
+
+  // Pressed, it asks once, and the model's field offers each model listed, through the list the field names.
+  await show.click()
+  const field = fast.getByLabel("Model", { exact: true })
+  await expect(field).toHaveAttribute("list", /.+/)
+  const offered = settings.locator(`datalist[id="${await field.getAttribute("list")}"] > option`)
+  await expect(offered).toHaveCount(LISTED_MODELS.length)
+  for (const [place, id] of LISTED_MODELS.entries()) await expect(offered.nth(place)).toHaveAttribute("value", id)
+  expect(models.listings()).toBe(1)
+  expect(models.refused()).toBe(0)
+  expect(models.requests()).toEqual([])
 })
 
 test("the Sources section lists a source once the core holds it and keeps it through a restart, and the Usage section says that no model was called, no stream opened and nothing paused", async ({

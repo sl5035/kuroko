@@ -13,8 +13,9 @@ import { openedWithStandInKey, sealedWithStandInKey } from "../e2e/support/keych
 import { launchEnvironment, launches } from "../e2e/support/launches"
 import { linearStandInServer } from "../e2e/support/linearServer"
 import { heardAs, toneWav, UNSANDBOXED_AUDIO_SERVICE } from "../e2e/support/microphone"
-import { scriptedModelServer } from "../e2e/support/modelServer"
+import { LISTED_MODELS, scriptedModelServer } from "../e2e/support/modelServer"
 import { filesHolding } from "../e2e/support/scan"
+import { SHORTCUTS_IN_TEST, type ShortcutsInTest } from "../e2e/support/shortcuts"
 import { scriptedSttServer, soundOf, type Sound } from "../e2e/support/sttServer"
 import { Framer } from "../src/capture/framer"
 import { OUTPUT_RATE_HZ, Resampler } from "../src/capture/resampler"
@@ -161,6 +162,51 @@ describe("the module a launch on the stand-in microphone has Electron load first
 
   it("disables that feature alone where none was disabled before", () => {
     expect(disabledAfter(new Map())).toBe("AudioServiceSandbox")
+  })
+})
+
+// Only a test of the whole app shows that the app's own shortcuts reach the module. What it does in their place is run here.
+describe("the module that keeps the app's global shortcuts off this Mac", () => {
+  /** As much of Electron's global shortcuts as the module puts something of its own in place of. */
+  interface GlobalShortcuts {
+    register(accelerator: string, run: () => void): boolean
+    unregisterAll(): void
+    setSuspended(suspended: boolean): void
+  }
+
+  /** Runs the module on a plain stand-in for Electron's global shortcuts, and gives that and the global object it left its own on. */
+  function loaded(): { globalShortcut: GlobalShortcuts; inTest: ShortcutsInTest } {
+    const globalShortcut = {} as GlobalShortcuts
+    const global = { require: (name: string) => (name === "electron" ? { globalShortcut } : undefined) }
+    vm.runInNewContext(SHORTCUTS_IN_TEST, global)
+    return { globalShortcut, inTest: global as unknown as ShortcutsInTest }
+  }
+
+  it("keeps what the app registers for the test to press, until the app lets every shortcut go", () => {
+    const { globalShortcut, inTest } = loaded()
+    let pressed = 0
+
+    expect(globalShortcut.register("Control+Alt+K", () => (pressed += 1))).toBe(true)
+    inTest.pressShortcutInTest("Control+Alt+K")
+    expect(pressed).toBe(1)
+    globalShortcut.unregisterAll()
+
+    expect(() => inTest.pressShortcutInTest("Control+Alt+K")).toThrow("the app has no shortcut registered for Control+Alt+K")
+    expect(pressed).toBe(1)
+  })
+
+  it("says whether the app holds every shortcut back, and refuses a registration while it does, as Electron does", () => {
+    const { globalShortcut, inTest } = loaded()
+    expect(inTest.shortcutsSuspendedInTest).toBe(false)
+
+    globalShortcut.setSuspended(true)
+    expect(inTest.shortcutsSuspendedInTest).toBe(true)
+    expect(globalShortcut.register("Control+Alt+K", () => {})).toBe(false)
+    expect(() => inTest.pressShortcutInTest("Control+Alt+K")).toThrow("the app has no shortcut registered for Control+Alt+K")
+
+    globalShortcut.setSuspended(false)
+    expect(inTest.shortcutsSuspendedInTest).toBe(false)
+    expect(globalShortcut.register("Control+Alt+K", () => {})).toBe(true)
   })
 })
 
@@ -803,6 +849,33 @@ describe("the scripted model provider", () => {
     expect(ofCheck).toMatchObject({ input_tokens: 22, output_tokens: 1 })
     // A question's excerpts are in its message, which has 110 words here, and the line that answers it comes in 12 pieces.
     expect(ofQuestion).toMatchObject({ input_tokens: 110, output_tokens: 12 })
+  })
+
+  it("lists its three models for the key, counts each listing, and serves it as no request", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+
+    const listed = await fetch(`${models.url}/models`, { headers: { authorization: `Bearer ${KEY}` } })
+
+    expect(listed.status).toBe(200)
+    expect(await listed.json()).toMatchObject({ object: "list", data: LISTED_MODELS.map((id) => ({ id, object: "model" })) })
+    expect(models.listings()).toBe(1)
+    expect(models.requests()).toEqual([])
+    expect(models.refused()).toBe(0)
+  })
+
+  it("refuses a listing that comes without its key, and counts it as refused and not as a listing", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+
+    const refusals = [
+      await fetch(`${models.url}/models`),
+      await fetch(`${models.url}/models`, { headers: { authorization: "Bearer sk-made-up-key-of-another" } })
+    ]
+
+    expect(refusals.map((refusal) => refusal.status)).toEqual([401, 401])
+    for (const refusal of refusals) expect(await refusal.json()).toMatchObject({ error: { code: "invalid_api_key" } })
+    expect(models.refused()).toBe(2)
+    expect(models.listings()).toBe(0)
+    expect(models.requests()).toEqual([])
   })
 
   it("refuses a line check that comes without its key, and serves nothing of it", async () => {

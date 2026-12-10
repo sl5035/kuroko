@@ -1,13 +1,26 @@
-import { app, BrowserWindow, dialog, powerMonitor, safeStorage, session as electronSession, shell, webContents } from "electron"
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  powerMonitor,
+  safeStorage,
+  session as electronSession,
+  shell,
+  systemPreferences,
+  webContents
+} from "electron"
 import path from "node:path"
 import { RunAnswers } from "./answers/runAnswers"
 import { screenQuestions, ScreenReplies } from "./answers/screen"
 import { sourceOpener } from "./answers/sources"
+import { settingsApplier } from "./applySettings"
 import { registerIpc } from "./bridge"
 import { relayCore } from "./bridge/core"
 import { CaptureManager } from "./capture/manager"
+import { microphoneLister } from "./capture/microphones"
 import { captureChannel, captureWindow } from "./capture/window"
 import { developmentSwitches, dropRuntimeSettings, type DevelopmentSwitches } from "./environment"
+import { loginItem } from "./loginItem"
 import { MeetingController } from "./meeting/controller"
 import { dataPaths, openDataFolder, type DataPaths } from "./paths"
 import { installPermissionHandlers } from "./permissions"
@@ -110,6 +123,19 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     sink: (frame) => meeting.hear(frame),
     logger
   })
+  // The settings window's list of the microphones: each listing makes a capture window of its own, which opens no device.
+  const listMicrophones = microphoneLister({
+    makeWindow: () => captureWindow(windows.createCapture()),
+    makeChannel: captureChannel,
+    setTimer,
+    access: () => systemPreferences.getMediaAccessStatus("microphone"),
+    logger
+  })
+  // The prompt shows only while macOS has not been asked, and its yes or no says no more: the window is told what macOS says.
+  const allowMicrophone = async () => {
+    await systemPreferences.askForMediaAccess("microphone")
+    return systemPreferences.getMediaAccessStatus("microphone")
+  }
   const meeting = new MeetingController({
     core,
     capture,
@@ -132,17 +158,14 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   const screenReplies = new ScreenReplies({ tellPanel: () => windows.send("chat", "answers:screen", undefined) })
   const shortcuts = new ShortcutManager({ settings, windows, meeting, askAboutScreen, screenReplies })
 
-  let lastShortcuts = JSON.stringify(settings.get().shortcuts)
-  const applySettings = () => {
-    const s = settings.get()
-    windows.setStealth(s.stealth)
-    if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: s.autoLaunch })
-    const serialized = JSON.stringify(s.shortcuts)
-    if (serialized !== lastShortcuts) {
-      lastShortcuts = serialized
-      shortcuts.register()
-    }
-  }
+  const applier = settingsApplier({ windows, shortcuts, registered: settings.get().shortcuts })
+  const applySettings = () => applier(settings.get())
+  // Asked of macOS only at a flip of General's switch, never as the app starts: a removal in System Settings stands.
+  const login = loginItem({
+    packaged: app.isPackaged,
+    set: (openAtLogin) => app.setLoginItemSettings({ openAtLogin }),
+    status: () => app.getLoginItemSettings().status
+  })
 
   const onReady = (): void => {
     app.dock?.hide()
@@ -170,7 +193,10 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       openSource,
       capture,
       vault,
-      sources
+      sources,
+      loginItem: login,
+      microphones: { list: listMicrophones, allow: allowMicrophone },
+      shortcuts
     })
     instrument({ logger, settings, windows })
     applySettings()

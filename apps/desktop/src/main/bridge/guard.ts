@@ -1,5 +1,15 @@
 import { METHODS } from "@kuroko/protocol"
-import { isAudioSource, type DragStep, type SettingsSectionName, type WindowSettings } from "../../shared/types"
+import type { InvokeChannel } from "../../shared/ipc"
+import { isShortcut } from "../../shared/shortcuts"
+import {
+  DEFAULT_SHORTCUTS,
+  isAudioSource,
+  type DragStep,
+  type SettingsPatch,
+  type SettingsSectionName,
+  type WindowKind,
+  type WindowSettings
+} from "../../shared/types"
 import type { SourceRef } from "../answers/sources"
 
 /** Only an owned top-level renderer may invoke privileged main-process handlers. */
@@ -10,8 +20,29 @@ export function trustedFrame(owned: boolean, senderFrame: unknown, mainFrame: un
 /** Chromium's device ids are 64 characters long, so a much longer text is not one. */
 const DEVICE_ID_MAX = 256
 
-/** The settings a window has a control for, which are all it may change, each with the check its value must pass. */
-const EDITABLE: Record<keyof WindowSettings, { valid: (value: unknown) => boolean; expected: string }> = {
+/** The check a setting's value must pass to be saved, and what it is expected to be. */
+interface ValueCheck {
+  valid: (value: unknown) => boolean
+  expected: string
+}
+
+const ON_OR_OFF: ValueCheck = { valid: (value) => typeof value === "boolean", expected: "true or false" }
+
+// Each action's keys in the form the recorder writes, or "" for none: a window sends no other form, whatever a hand-edited
+// file holds.
+const SHORTCUTS_BY_ACTION: ValueCheck = {
+  valid: (value) =>
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.entries(value).every(
+      ([action, keys]) => Object.hasOwn(DEFAULT_SHORTCUTS, action) && typeof keys === "string" && (keys === "" || isShortcut(keys))
+    ),
+  expected: "each a shortcut's keys or nothing, by action"
+}
+
+/** The settings every window may change, each with the check its value must pass. */
+const EDITABLE: Record<keyof WindowSettings, ValueCheck> = {
   audioSource: { valid: isAudioSource, expected: "microphone, system or both" },
   audioDeviceId: {
     valid: (value) => typeof value === "string" && value.length <= DEVICE_ID_MAX,
@@ -19,15 +50,32 @@ const EDITABLE: Record<keyof WindowSettings, { valid: (value: unknown) => boolea
   }
 }
 
-/** What a window asks to change, reduced to those settings. Any other key is dropped; a value that fails its check is an error. */
-export function rendererSettingsPatch(input: unknown): Partial<WindowSettings> {
+// The settings window alone may also change these: only the user opens it, and it shows no model's output.
+const EDITABLE_IN_SETTINGS: Record<keyof SettingsPatch, ValueCheck> = {
+  ...EDITABLE,
+  stealth: ON_OR_OFF,
+  autoLaunch: ON_OR_OFF,
+  shortcuts: SHORTCUTS_BY_ACTION
+}
+
+/**
+ * What a window asks to change, reduced to what its kind may change: SettingsPatch. Any other key is dropped; a value that
+ * fails its check is an error.
+ */
+export function rendererSettingsPatch(input: unknown, sender: WindowKind | null): SettingsPatch {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid settings update")
-  const entries = Object.entries(input).filter(([key, value]) => Object.hasOwn(EDITABLE, key) && value !== undefined)
+  const editable: Record<string, ValueCheck> = sender === "settings" ? EDITABLE_IN_SETTINGS : EDITABLE
+  const entries = Object.entries(input).filter(([key, value]) => Object.hasOwn(editable, key) && value !== undefined)
   for (const [key, value] of entries) {
-    const { valid, expected } = EDITABLE[key as keyof WindowSettings]
+    const { valid, expected } = editable[key]
     if (!valid(value)) throw new Error(`Invalid ${key}: expected ${expected}`)
   }
-  return Object.fromEntries(entries) as Partial<WindowSettings>
+  return Object.fromEntries(entries) as SettingsPatch
+}
+
+/** Throws for a request of a channel that answers the settings window alone, from any other sender. */
+export function settingsWindowOnly(sender: WindowKind | null, channel: InvokeChannel): void {
+  if (sender !== "settings") throw new Error(`${channel} answers the settings window alone`)
 }
 
 /** What a window asks a meeting to be started with, or null when it is not that. */

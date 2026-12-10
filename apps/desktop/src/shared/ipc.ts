@@ -16,7 +16,19 @@ import type {
 } from "@kuroko/protocol"
 import type { CaptureState } from "./capture"
 import type { MeetingNotice } from "./meeting"
-import type { CoreStatus, SettingsSectionName, SettingsView, WindowKind, WindowSettings, WindowsState, PanelTab, DragStep } from "./types"
+import type {
+  CoreStatus,
+  LoginItemState,
+  MicrophoneAccess,
+  MicrophonesReply,
+  SettingsPatch,
+  SettingsSectionName,
+  SettingsView,
+  WindowKind,
+  WindowsState,
+  PanelTab,
+  DragStep
+} from "./types"
 
 /** The methods of the core's that a window may call: the ones the protocol marks for windows. */
 export type WindowMethod = { [M in MethodName]: (typeof METHODS)[M]["window"] extends true ? M : never }[MethodName]
@@ -81,8 +93,22 @@ export type CoreEvent = { [E in WindowEvent]: { event: E; params: EventParams<E>
 /** Renderer -> main request/response. */
 export interface InvokeMap {
   "settings:get": () => SettingsView
-  /** Changes the settings a window has a control for, and no others. */
-  "settings:update": (patch: Partial<WindowSettings>) => SettingsView
+  /** Changes what the sender may change (SettingsPatch), and drops the rest of what it sends. */
+  "settings:update": (patch: SettingsPatch) => SettingsView
+  /** What macOS says of the app's login item now. */
+  "login:state": () => LoginItemState
+  /** The microphones by name, read by a capture window that is never shown. The settings window alone is answered. */
+  "microphones:list": () => MicrophonesReply
+  /**
+   * Has macOS ask the user for the microphone, which it does once, and answers with what macOS then says. The settings window
+   * alone is answered.
+   */
+  "microphones:allow": () => MicrophoneAccess
+  /**
+   * Whether the settings window is recording a shortcut: every global shortcut is held back meanwhile. The settings window
+   * alone is heard.
+   */
+  "shortcuts:record": (recording: boolean) => void
 
   "windows:state": () => WindowsState
   "windows:hide": (kind: WindowKind) => void
@@ -195,6 +221,10 @@ export type EventChannel = keyof EventMap
 export const INVOKE_CHANNELS: InvokeChannel[] = [
   "settings:get",
   "settings:update",
+  "login:state",
+  "microphones:list",
+  "microphones:allow",
+  "shortcuts:record",
   "windows:state",
   "windows:hide",
   "panel:show",

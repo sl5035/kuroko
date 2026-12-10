@@ -47,9 +47,22 @@ describe("the hosts the core may reach a model provider at", () => {
 
     await testCore.client.call("answer.ask", { question: "Who owns the billing migration now?" })
     await testCore.client.call("search.query", { query: "billing migration" })
+    for (const provider of ["openai", "anthropic"] as const) {
+      await expect(testCore.client.call("models.list", { provider })).rejects.toMatchObject({ code: "not_configured" })
+    }
     for (let turns = 0; turns < 20; turns++) await eventLoopTurn()
 
     expect(testCore.platform.allowList.hosts()).toEqual([])
+  })
+
+  test("are a provider's own once a core that holds its key is asked for its models, and never another provider's", async () => {
+    const testCore = await ownTestCore({ secrets: memorySecrets({ "openai.apiKey": KEYS["openai.apiKey"] }) })
+    const beforeTheListing = testCore.platform.allowList.hosts()
+
+    await testCore.client.call("models.list", { provider: "openai" })
+
+    expect(beforeTheListing).toEqual([])
+    expect(testCore.platform.allowList.hosts()).toEqual(["api.openai.com"])
   })
 
   test("are a provider's own once the core holds its key and has called it, and never another provider's", async () => {

@@ -2,7 +2,14 @@ import * as z from "zod"
 import { EVENT_NAME_SCHEMA } from "./events"
 import { SECRET_NAMES, SECRET_VALUE_SCHEMA, SOURCE_SECRET_SLOT_SCHEMA } from "./secrets"
 import { MEETING_CHANNEL_SCHEMA, MEETING_MS_SCHEMA, SESSION_MS_SCHEMA, SESSION_STATE_SCHEMA } from "./session"
-import { SETTING_CHANGES_SCHEMA, SETTINGS_SCHEMA, STT_PROVIDER_NAME_SCHEMA, WINDOW_SETTING_CHANGES_SCHEMA } from "./settings"
+import {
+  MODEL_NAME_SCHEMA,
+  MODEL_PROVIDER_SCHEMA,
+  SETTING_CHANGES_SCHEMA,
+  SETTINGS_SCHEMA,
+  STT_PROVIDER_NAME_SCHEMA,
+  WINDOW_SETTING_CHANGES_SCHEMA
+} from "./settings"
 import {
   ABSTAIN_REASON_SCHEMA,
   ANSWER_ERROR_SCHEMA,
@@ -231,6 +238,24 @@ export function saysSomething(question: string): boolean {
   return SAID.test(question)
 }
 
+/** The most models `models.list` answers with: what a provider lists beyond is left out. */
+export const MOST_LISTED_MODELS = 1_000
+
+// One model as its provider lists it for the key the core holds, with what Kuroko knows of it.
+const LISTED_MODEL_SCHEMA = z.strictObject({
+  // As a setting names the model.
+  id: MODEL_NAME_SCHEMA,
+  // The provider's own name for it, or its id where the provider gives none.
+  name: z.string().min(1).max(100),
+  // What it serves: answers, vectors, or something Kuroko cannot tell, which can still be chosen.
+  kind: z.enum(["answer", "embedding", "other"]),
+  // Whether the provider has said that it is retiring the model.
+  deprecated: z.boolean(),
+  // Whether Kuroko has a price for it, its own or the price list's: a call to a model without one has no cost, and Usage
+  // leaves it out of what it sums.
+  priced: z.boolean()
+})
+
 /** Every method the core serves. A method with no parameters takes an empty object, and no object accepts an unknown key. */
 export const METHODS = {
   hello: {
@@ -311,6 +336,14 @@ export const METHODS = {
     params: z.strictObject({ changes: SETTING_CHANGES_SCHEMA }),
     result: ALL_SETTINGS_SCHEMA,
     window: false,
+    dev: false
+  },
+  // The models a provider lists for the key the core holds, asked of the provider at each call and kept nowhere. Fails as
+  // not_configured without the provider's key, and as provider_error with MODELS_NOT_LISTED when the provider refuses the key.
+  "models.list": {
+    params: z.strictObject({ provider: MODEL_PROVIDER_SCHEMA }),
+    result: z.strictObject({ models: z.array(LISTED_MODEL_SCHEMA).max(MOST_LISTED_MODELS) }),
+    window: true,
     dev: false
   },
   "search.query": {

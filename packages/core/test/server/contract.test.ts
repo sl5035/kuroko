@@ -45,6 +45,7 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   "settings.get": () => ({}),
   "settings.update": () => ({ changes: { "answer.notes": "The okapi-word team is mine." } }),
   "settings.set": () => ({ changes: { "answer.notes": "The okapi-word team is mine." } }),
+  "models.list": () => ({ provider: "openai" }),
   "search.query": () => ({
     query: "okapi-word webhook retries",
     limit: 5,
@@ -98,9 +99,10 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
 
 const STARTED: [method: MethodName, params: unknown] = ["session.start", { source: "transcript" }]
 
-// What has to have happened on a connection before a valid call of these can be answered: a session of its own to act on,
-// or a key for the model that embeds.
+// What has to have happened on a connection before a valid call of these can be answered: a session of its own to act on, a key
+// for the model that embeds, or the key of the provider whose models are listed, which the loaded core does not hold.
 const FIRST: Partial<Record<MethodName, [method: MethodName, params: unknown][]>> = {
+  "models.list": [["secrets.set", { name: "openai.apiKey", value: "made-up-quoll-key" }]],
   "session.pause": [STARTED],
   "session.resume": [STARTED, ["session.pause", {}]],
   "session.finish": [STARTED],

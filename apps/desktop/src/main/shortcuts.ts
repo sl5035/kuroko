@@ -25,6 +25,8 @@ interface Deps {
  */
 export class ShortcutManager {
   private readonly actions: Record<ShortcutAction, () => void>
+  /** Whether every global shortcut is held back, as it is while the settings window records one. */
+  private held = false
 
   constructor(private readonly deps: Deps) {
     const { windows, meeting, askAboutScreen, screenReplies } = deps
@@ -55,8 +57,18 @@ export class ShortcutManager {
     }
   }
 
+  /** Holds every global shortcut back while the settings window records one, so the keys pressed reach that window alone. */
+  recording(on: boolean): void {
+    if (on === this.held) return
+    this.held = on
+    globalShortcut.setSuspended(on)
+  }
+
   /** (Re)register everything from the current settings. Returns the actions that failed. */
   register(): ShortcutAction[] {
+    // Electron refuses every registration while handling is suspended. The hold is back before this turn of the main
+    // process ends, so no key pressed meanwhile is handled.
+    if (this.held) globalShortcut.setSuspended(false)
     globalShortcut.unregisterAll()
     const shortcuts = this.deps.settings.get().shortcuts
     const failed: ShortcutAction[] = []
@@ -78,6 +90,7 @@ export class ShortcutManager {
         console.warn(`[shortcuts] could not register ${action} = ${accelerator}`)
       }
     }
+    if (this.held) globalShortcut.setSuspended(true)
     this.deps.settings.setShortcutConflicts(failed)
     return failed
   }

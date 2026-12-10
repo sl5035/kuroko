@@ -77,7 +77,8 @@ function deafToCancelling(double: ScriptedLlm): ProviderClient {
   return {
     name: double.name,
     stream: ({ signal: _signal, ...request }) => double.stream(request),
-    embed: ({ signal: _signal, ...request }) => double.embed(request)
+    embed: ({ signal: _signal, ...request }) => double.embed(request),
+    listModels: (signal) => double.listModels(signal)
   }
 }
 
@@ -99,7 +100,8 @@ function benchThatNotesItsClients(): { bench: ModelBench; sentWith: { apiKey: st
       embed(request) {
         sentWith.push({ apiKey, baseUrl })
         return double.embed(request)
-      }
+      },
+      listModels: (signal) => double.listModels(signal)
     })
   })
   return { bench, sentWith }
@@ -1690,7 +1692,7 @@ describe("the meter's row for a reply", () => {
     expect(kept).toEqual([0, 1])
   })
 
-  test("has no cost when the settings name a model the catalog has no price for, and no purpose when the caller named none", async () => {
+  test("has no cost when the settings name a model Kuroko has no price for, and no purpose when the caller named none", async () => {
     const { runner, openai, settings, db } = openModelBench()
     settings["models.roles"].extract = { provider: "openai", model: "made-up-unlisted", effort: "low" }
     openai.reply(["Extracted.", { end: { inputTokens: 900, outputTokens: 30 } }])
@@ -2390,7 +2392,13 @@ describe("embedding", () => {
   })
 
   test("fails by name when the catalog lists an embedding model for a provider whose adapter cannot embed", async () => {
-    const { runner, db } = openModelBench({ client: (double) => ({ name: double.name, stream: (request) => double.stream(request) }) })
+    const { runner, db } = openModelBench({
+      client: (double) => ({
+        name: double.name,
+        stream: (request) => double.stream(request),
+        listModels: (signal) => double.listModels(signal)
+      })
+    })
 
     const failure = await failureOf(runner.embed(texts(3), "document", { budget: "unprompted" }))
 

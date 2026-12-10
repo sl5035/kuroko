@@ -1,12 +1,15 @@
-import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from "electron"
+import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron"
 import type { InvokeChannel, InvokeMap, ScreenAskReply, SendChannel, SendMap } from "../../shared/ipc"
+import type { MicrophoneAccess, MicrophonesReply } from "../../shared/types"
 import type { RunAnswers } from "../answers/runAnswers"
 import type { ScreenReplies } from "../answers/screen"
 import type { SourceRef } from "../answers/sources"
 import type { CaptureManager } from "../capture/manager"
+import type { LoginItem } from "../loginItem"
 import type { MeetingController } from "../meeting/controller"
 import type { Logger } from "../services/logger"
 import type { SettingsStore } from "../services/settings"
+import type { ShortcutManager } from "../shortcuts"
 import type { SourceAccounts } from "../sources/accounts"
 import type { Supervisor } from "../supervisor/supervisor"
 import type { Vault } from "../vault/vault"
@@ -19,6 +22,7 @@ import {
   questionAsked,
   rendererSettingsPatch,
   settingsSection,
+  settingsWindowOnly,
   sourceRef,
   trustedFrame
 } from "./guard"
@@ -46,6 +50,15 @@ export interface IpcDeps {
   vault: Pick<Vault, "set" | "remove">
   /** The accounts of sources: each one of the core's, with the credential the vault holds for it. */
   sources: SourceAccounts
+  /** The app's login item: macOS is asked to change it only at a flip of the settings window's switch. */
+  loginItem: LoginItem
+  /**
+   * The microphones by name, which a capture window made for each listing reads and opens none of; and macOS's prompt for the
+   * microphone, which it shows once.
+   */
+  microphones: { list(): Promise<MicrophonesReply>; allow(): Promise<MicrophoneAccess> }
+  /** The global shortcuts, held back while the settings window records one. */
+  shortcuts: Pick<ShortcutManager, "recording">
 }
 
 type Handler<K extends InvokeChannel> = (
@@ -97,16 +110,50 @@ export function registerIpc(deps: IpcDeps): void {
     openSource,
     capture,
     vault,
-    sources
+    sources,
+    loginItem,
+    microphones,
+    shortcuts
   } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
 
   // Settings
   handle("settings:get", () => settings.view())
-  handle("settings:update", (_e, patch) => {
-    settings.update(rendererSettingsPatch(patch))
+  handle("settings:update", (e, input) => {
+    const { shortcuts, ...patch } = rendererSettingsPatch(input, windows.kindOf(e.sender))
+    // Asked at every flip, whatever the store holds: a login item removed in System Settings leaves the store as it was.
+    if (patch.autoLaunch !== undefined) loginItem.set(patch.autoLaunch)
+    // The actions not named keep their keys, even in a form the recorder never writes that a hand-edited file holds.
+    settings.update(shortcuts === undefined ? patch : { ...patch, shortcuts: { ...settings.get().shortcuts, ...shortcuts } })
     return settings.view()
+  })
+  handle("login:state", () => loginItem.state())
+
+  // The microphones. A device's name is told the settings window alone, which only the user opens, and macOS's prompt for the
+  // microphone, whose answer stands, comes of a press there alone.
+  handle("microphones:list", (e) => {
+    settingsWindowOnly(windows.kindOf(e.sender), "microphones:list")
+    return microphones.list()
+  })
+  handle("microphones:allow", (e) => {
+    settingsWindowOnly(windows.kindOf(e.sender), "microphones:allow")
+    return microphones.allow()
+  })
+
+  // The global shortcuts, which the settings window alone holds back, while it records one. The hold also ends with its page,
+  // whose own cleanup does not run when the page goes or loads again.
+  handle("shortcuts:record", (e, recording) => {
+    settingsWindowOnly(windows.kindOf(e.sender), "shortcuts:record")
+    if (typeof recording !== "boolean") throw new Error("Invalid recording: expected true or false")
+    shortcuts.recording(recording)
+  })
+  windows.on("created", (kind: string, contents: WebContents) => {
+    if (kind !== "settings") return
+    const end = (): void => shortcuts.recording(false)
+    contents.on("destroyed", end)
+    contents.on("render-process-gone", end)
+    contents.on("did-start-loading", end)
   })
 
   // Windows

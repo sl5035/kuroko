@@ -1,6 +1,8 @@
-import type { Settings } from "@kuroko/protocol"
+import type { MethodResult, Settings } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
+import type { CoreFailure } from "@shared/ipc"
 import { counted } from "./diagnostics"
+import { failureInWords } from "./unread"
 
 /** The settings the Models section shows and changes. */
 export type ModelSettings = Pick<Settings, "models.roles" | "models.embedding">
@@ -11,7 +13,8 @@ type Embedding = ModelSettings["models.embedding"]
 /** A role a language model serves, as the protocol's setting of the roles names it. */
 type ModelRole = keyof Roles
 type RoleModel = Roles[ModelRole]
-type Provider = NonNullable<RoleModel>["provider"]
+/** A provider of language models, as a setting names it. */
+export type Provider = NonNullable<RoleModel>["provider"]
 type Effort = NonNullable<RoleModel>["effort"]
 
 /** The first choice of every control: the model is left to the core. */
@@ -36,6 +39,15 @@ export interface EmbeddingDraft {
 export interface ModelEdits {
   roles: Partial<Record<ModelRole, RoleDraft>>
   embedding?: EmbeddingDraft
+}
+
+/** One model as `models.list` answers with it. */
+export type ModelListing = MethodResult<"models.list">["models"][number]
+
+/** A model a row's field offers: its id, which is what the field takes, under its name and what Kuroko knows of it. */
+interface ModelOption {
+  id: string
+  label: string
 }
 
 /** What saving would do: change these settings, none of them when the edits change nothing, or wait for what is still to fill in. */
@@ -191,4 +203,65 @@ export function modelSave(stored: ModelSettings, edits: ModelEdits): ModelSave {
   if (roleRows(roles).some(({ role }) => !sameRole(roles[role], stored["models.roles"][role]))) changes["models.roles"] = roles
   if (!sameEmbedding(embedding, stored["models.embedding"])) changes["models.embedding"] = embedding
   return { changes }
+}
+
+/** A listed model's name, marked where its provider is retiring it and where Kuroko has no price for it. */
+function optionLabel({ name, deprecated, priced }: ModelListing): string {
+  if (deprecated && !priced) return t("{name}, retiring, no price", { name })
+  if (deprecated) return t("{name}, retiring", { name })
+  return priced ? name : t("{name}, no price", { name })
+}
+
+/**
+ * The models a row's field offers from its provider's list: a role's are the models that answer, the embedding model's
+ * those that make vectors, and after them those Kuroko cannot tell, which may still serve; each in the provider's order.
+ */
+export function modelOptions(listing: readonly ModelListing[], row: "role" | "embedding"): ModelOption[] {
+  const serving = row === "role" ? "answer" : "embedding"
+  return [...listing.filter(({ kind }) => kind === serving), ...listing.filter(({ kind }) => kind === "other")].map((model) => ({
+    id: model.id,
+    label: optionLabel(model)
+  }))
+}
+
+/**
+ * What to know of the model a row names, where its provider's list holds it: that the provider is retiring it, and that
+ * Kuroko has no price for it, each a line of its own. Null for a model the list does not hold, of which nothing is known.
+ */
+export function listedModelNote(listing: readonly ModelListing[], id: string, provider: Provider): string[] | null {
+  const model = listing.find((listed) => listed.id === id.trim())
+  if (model === undefined) return null
+  const lines: string[] = []
+  if (model.deprecated) lines.push(t("{provider} is retiring this model.", { provider: PROVIDER_WORDS[provider] }))
+  if (!model.priced) lines.push(t("Kuroko has no price for this model, so Usage leaves its calls out of what it says they cost."))
+  return lines
+}
+
+/** What the button that asks a provider for its models says. */
+export function showModelsInWords(provider: Provider): string {
+  return t("Show {provider}'s models", { provider: PROVIDER_WORDS[provider] })
+}
+
+/**
+ * What a row says while its provider is asked for its models. Where the settings give the provider an address in place
+ * of its own, the request goes there, and the key with it.
+ */
+export function modelListAskingInWords(provider: Provider, viaAddress: boolean): string {
+  const words = { provider: PROVIDER_WORDS[provider] }
+  return viaAddress ? t("Asking the address set for {provider} for its models…", words) : t("Asking {provider} for its models…", words)
+}
+
+/** What a row says when its provider's models were not listed: why, and what to do next. */
+export function modelListInWords(provider: Provider, failure: CoreFailure): string {
+  const words = { provider: PROVIDER_WORDS[provider] }
+  if (failure.code === "not_configured") return t("Add {provider}'s key under Keys to see its models.", words)
+  if (failure.code === "rate_limited") {
+    return t("{provider} asks Kuroko to wait before it lists its models again. You can still type a model's name.", words)
+  }
+  // A key the provider refused, and a core that is away, are said as every section says them.
+  if (failure.messageKey !== undefined || failure.code === "unavailable") return failureInWords(failure)
+  return t("Kuroko couldn't read {provider}'s list of models ({code}). You can still type a model's name.", {
+    ...words,
+    code: failure.code
+  })
 }

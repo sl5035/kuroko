@@ -44,15 +44,53 @@ export interface Settings {
   audioSource: AudioSource
   /** Input device id for "microphone"; empty = system default. */
   audioDeviceId: string
-  // The next three have no control yet. Each keeps its default (hidden from screen capture, not started at
-  // login, no key bound) until a settings window can change it.
   stealth: boolean
   autoLaunch: boolean
   shortcuts: Shortcuts
 }
 
-/** The settings a window has a control for: what to listen to, and the microphone. */
+/** The settings every window may change: what to listen to, and the microphone. */
 export type WindowSettings = Pick<Settings, "audioSource" | "audioDeviceId">
+
+/**
+ * What a window may ask to change of the shell's settings: any window what to listen to and the microphone; the settings
+ * window, which only the user opens, also hiding from capture, starting at login and the shortcuts.
+ */
+export interface SettingsPatch {
+  audioSource?: AudioSource
+  audioDeviceId?: string
+  stealth?: boolean
+  autoLaunch?: boolean
+  /** The shortcuts to change, by action; the others keep their keys. */
+  shortcuts?: Partial<Shortcuts>
+}
+
+/** What macOS says of the app's login item; `not-packaged` for a run from the source tree, which never asks it. */
+export type LoginItemState = "enabled" | "not-registered" | "requires-approval" | "not-found" | "not-packaged"
+
+/** What macOS says of the app's use of the microphone. */
+export type MicrophoneAccess = "granted" | "not-determined" | "denied" | "restricted" | "unknown"
+
+/** How a microphone connects, as far as the end of its name says. */
+export type MicrophoneTransport = "built-in" | "bluetooth" | "other"
+
+/** A microphone as the settings window is shown it. */
+export interface Microphone {
+  /** Its id on the capture page, which a capture is started with. */
+  id: string
+  /** Its name as macOS gives it, without how it connects. */
+  name: string
+  transport: MicrophoneTransport
+  /** Whether it is the Mac's default input now. */
+  isDefault: boolean
+}
+
+/**
+ * The microphones a capture window listed, with what macOS says of access, and whether the names were hidden from it, which
+ * leaves out every microphone it could not name; or, when no list came, what macOS says alone.
+ */
+export type MicrophonesReply =
+  { ok: true; access: MicrophoneAccess; microphones: Microphone[]; namesHidden: boolean } | { ok: false; access: MicrophoneAccess }
 
 export const DEFAULT_SETTINGS: Settings = {
   audioSource: "both",

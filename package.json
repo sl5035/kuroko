@@ -19,7 +19,8 @@
     "test": "vitest run",
     "e2e": "pnpm --filter @kuroko/desktop e2e",
     "kuroko": "tsx packages/core/src/bin/kuroko.ts",
-    "eval": "tsx packages/evals/src/cli.ts"
+    "eval": "tsx packages/evals/src/cli.ts",
+    "prices": "tsx packages/core/scripts/prices.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

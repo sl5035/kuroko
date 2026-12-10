@@ -3,6 +3,7 @@ import { CassetteError, recording, replaying, requestKey } from "../../src/model
 import {
   ProviderError,
   type EmbedRequest,
+  type ListedModel,
   type LlmEvent,
   type LlmReplay,
   type LlmRequest,
@@ -71,6 +72,11 @@ const ROUND: LlmToolRound = {
   ],
   note: "Two rounds are left."
 }
+/** Two made-up models as a provider's adapter lists them. */
+const LISTED: ListedModel[] = [
+  { id: "made-up-wombat-2", name: "Made-up Wombat 2", kind: "answer", deprecated: false },
+  { id: "made-up-numbat-embedding", name: "made-up-numbat-embedding", kind: null, deprecated: true }
+]
 
 /** A scripted provider behind a recorder, and the lines the recorder has written. */
 function setup() {
@@ -377,10 +383,30 @@ describe("recording", () => {
   test("of a provider that cannot embed makes one that cannot embed either", () => {
     const { provider } = setup()
 
-    const recorded = recording({ name: "anthropic", stream: (request) => provider.stream(request) }, () => {})
+    const recorded = recording(
+      { name: "anthropic", stream: (request) => provider.stream(request), listModels: (signal) => provider.listModels(signal) },
+      () => {}
+    )
 
     expect(recorded.name).toBe("anthropic")
     expect(recorded.embed).toBeUndefined()
+  })
+
+  test("hands a listing through with its signal, as the provider answered or failed it, and writes no line for either", async () => {
+    const { provider, recorded, lines } = setup()
+    const refused = new ProviderError("openai", "auth", 401)
+    const signal = new AbortController().signal
+    provider.listReply(LISTED)
+
+    const listed = await recorded.listModels(signal)
+    provider.listReply(LISTED, [{ fail: refused }])
+    const failure = await failureOf(recorded.listModels(signal))
+
+    expect(listed).toEqual(LISTED)
+    expect(failure).toBe(refused)
+    expect(provider.listings).toHaveLength(2)
+    for (const handed of provider.listings) expect(handed).toBe(signal)
+    expect(lines).toEqual([])
   })
 })
 
@@ -415,6 +441,15 @@ describe("replaying", () => {
   test("is the provider it is named as", () => {
     expect(replaying([], "anthropic").name).toBe("anthropic")
     expect(replaying([], "openai").name).toBe("openai")
+  })
+
+  test("refuses a listing of the models, which no recording holds", async () => {
+    const replayed = replaying(await recordedLines(), "openai")
+
+    const failure = await failureOf(replayed.listModels(new AbortController().signal))
+
+    expect(failure).toBeInstanceOf(CassetteError)
+    expect(failure).toMatchObject({ name: "CassetteError", message: "a recording answers no listing of models" })
   })
 
   test("answers a request whatever signal it carries", async () => {

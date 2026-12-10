@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { microphoneFor, recheckAfterPermission, shouldReplaceMicrophone, type AudioDevice } from "../src/capture/devices"
+import { microphoneFor, microphonesOf, recheckAfterPermission, shouldReplaceMicrophone, type AudioDevice } from "../src/capture/devices"
 
 // Labels as Chromium reports them on macOS: the connection type in brackets, and a "Default - " entry.
 const builtIn: AudioDevice = { kind: "audioinput", deviceId: "mac", groupId: "g-mac", label: "MacBook Pro Microphone (Built-in)" }
@@ -75,5 +75,54 @@ describe("the first open, before mic permission shows labels", () => {
   it("leaves a default that wasn't Bluetooth alone", () => {
     const devices = [defaultOf(builtIn), builtIn, airPods]
     expect(recheckAfterPermission("", hidden(devices), devices, { readyState: "live", groupId: "g-mac" })).toBeNull()
+  })
+})
+
+describe("the microphones the settings window is shown", () => {
+  it("are the inputs, each by its name and by how it connects, with the one the default entry names marked, in the browser's order", () => {
+    expect(microphonesOf([defaultOf(builtIn), builtIn, airPods, usb])).toEqual([
+      { id: "mac", name: "MacBook Pro Microphone", transport: "built-in", isDefault: true },
+      { id: "pods", name: "AirPods", transport: "bluetooth", isDefault: false },
+      { id: "usb", name: "Yeti Stereo Microphone (046d:0ab1)", transport: "other", isDefault: false }
+    ])
+  })
+
+  it("are none while the labels are hidden, before mic permission", () => {
+    const hidden = [defaultOf(airPods), builtIn, airPods].map((device) => ({ ...device, label: "" }))
+    expect(microphonesOf(hidden)).toEqual([])
+  })
+
+  it("name a Bluetooth LE headset without how it connects", () => {
+    const le = { ...airPods, label: "Beats Fit Pro (Bluetooth LE)" }
+    expect(microphonesOf([defaultOf(le), builtIn, le])).toEqual([
+      { id: "mac", name: "MacBook Pro Microphone", transport: "built-in", isDefault: false },
+      { id: "pods", name: "Beats Fit Pro", transport: "bluetooth", isDefault: true }
+    ])
+  })
+
+  it("leave out what is no input, and an input with no id, and list an input listed twice once", () => {
+    const speakers: AudioDevice = { kind: "audiooutput", deviceId: "speakers", groupId: "g-mac", label: "MacBook Pro Speakers (Built-in)" }
+    const noId = { ...airPods, deviceId: "" }
+    expect(microphonesOf([speakers, builtIn, noId, usb, { ...usb, label: "Yeti again" }]).map(({ id, name }) => [id, name])).toEqual([
+      ["mac", "MacBook Pro Microphone"],
+      ["usb", "Yeti Stereo Microphone (046d:0ab1)"]
+    ])
+  })
+
+  it("name one by its whole label when nothing is left without how it connects, and take only a final ending for it", () => {
+    const bare = { ...airPods, label: "(Bluetooth)" }
+    const spaced = { ...usb, label: "  Desk Mic   (Built-in)" }
+    const inside = { ...usb, deviceId: "usb-2", label: "Mic (Built-in) Dock" }
+    expect(microphonesOf([bare, spaced, inside]).map(({ name, transport }) => [name, transport])).toEqual([
+      ["(Bluetooth)", "bluetooth"],
+      ["Desk Mic", "built-in"],
+      ["Mic (Built-in) Dock", "other"]
+    ])
+  })
+
+  it("mark none the default when the default entry names no device, or one that is not listed", () => {
+    const unnamed = { ...defaultOf(builtIn), groupId: "" }
+    expect(microphonesOf([unnamed, builtIn, { ...usb, groupId: "" }]).map(({ isDefault }) => isDefault)).toEqual([false, false])
+    expect(microphonesOf([defaultOf(airPods), builtIn, usb]).map(({ isDefault }) => isDefault)).toEqual([false, false])
   })
 })

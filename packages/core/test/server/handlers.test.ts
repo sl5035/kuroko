@@ -44,7 +44,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
   const loopDelay = fakeLoopDelay()
   const stops: string[] = []
   const { secrets, stt, sessionService, meetingLog, relay } = liveParts({ bench, secrets: keys })
-  const { models } = modelsOver(bench, [], secrets)
+  const { models, registry } = modelsOver(bench, [], secrets)
   const retrieve = createRetriever({ ...bench, models })
   const { files, http, sockets } = createTestPlatform({ clock: bench.clock, logger: bench.logger })
   const suggestions = createCoreSuggestions({
@@ -74,6 +74,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     sessionService,
     meetingLog,
     catalog: CATALOG,
+    providers: registry,
     models,
     budget: createBudget({ ...bench, secrets, catalog: CATALOG, costOf }),
     retrieve,
