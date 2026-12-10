@@ -3,7 +3,7 @@ import type { SourceEvent } from "../connectors/contract"
 import { appendBatch, type AppendResult } from "../ingest/append"
 import { DERIVE_JOB } from "../ingest/derive"
 import { isoTime } from "../ingest/encoding"
-import { enqueueExtraction, EXTRACT_JOB, MEETING_LONGEST_WAIT_MS, MEETING_QUIET_MS } from "../ingest/extract"
+import { enqueueExtraction, EXTRACT_JOB, MEETING_READING_WAIT } from "../ingest/extract"
 import { enqueue, type JobHandlers } from "../ingest/jobs"
 import { truncateLogSoon } from "../ingest/truncate"
 import { unitKeyOf } from "../ingest/units"
@@ -63,8 +63,6 @@ const SCOPE = "live"
 const SOURCE = "meeting"
 const STREAM = "transcript"
 const REQUEST_SCHEMA = z.strictObject({ meetingId: z.string() })
-// A stretch is read once nobody has spoken in it for a minute, and never later than ten minutes after its first line.
-const READING_WAIT = { delayMs: MEETING_QUIET_MS, maxWaitMs: MEETING_LONGEST_WAIT_MS }
 
 export function createMeetingLog({ db, clock, random, logger, wake, endAnswers, extractionModel }: MeetingLogSeams): MeetingLog {
   const stream = { accountId: MEETINGS_ACCOUNT, stream: STREAM }
@@ -86,7 +84,7 @@ export function createMeetingLog({ db, clock, random, logger, wake, endAnswers, 
       // Queued only while a model serves the role: the pass that runs once one does reads what was kept meanwhile.
       if (stretches.length > 0 && extractionModel() !== null) {
         const units = stretches.map((unitKey) => ({ accountId: MEETINGS_ACCOUNT, source: SOURCE, unitKey }))
-        for (const unit of units) enqueueExtraction({ db, clock, random }, unit, READING_WAIT)
+        for (const unit of units) enqueueExtraction({ db, clock, random }, unit, MEETING_READING_WAIT)
       }
       return appended
     })

@@ -1110,11 +1110,12 @@ describe("enqueueExtractionOwed", () => {
     runAccount(bench.db, RUN)
     connect(bench.db, MEETINGS_ACCOUNT)
     // A unit of each other kind read for claims, a kept meeting's stretch the last of them, and threads to make up the number.
+    const stretch: UnitRef = { accountId: MEETINGS_ACCOUNT, source: "meeting", unitKey: "meeting:meeting-1:0" }
     const others: [UnitRef, UnitKind][] = [
       [{ accountId: RUN, source: "linear", unitKey: "object:c1" }, "comment"],
       [{ accountId: RUN, source: "notion", unitKey: "doc:page-1" }, "document"],
       [{ accountId: RUN, source: "slack", unitKey: `window:C-launch:${at(0)}` }, "window"],
-      [{ accountId: MEETINGS_ACCOUNT, source: "meeting", unitKey: "meeting:meeting-1:0" }, "meeting"]
+      [stretch, "meeting"]
     ]
     const threads = Array.from({ length: owed - others.length }, (_, n) => `thread:m${String(n).padStart(4, "0")}`)
     // Owed none: a loaded workspace's thread, a direct message, a thread read already, and an item's own text.
@@ -1138,9 +1139,9 @@ describe("enqueueExtractionOwed", () => {
     const owedUnits = [...threads.map((unitKey) => ({ accountId: RUN, source: "slack", unitKey })), ...others.map(([unit]) => unit)]
     expect(OWED_PAGE).toBe(1_000)
     expect([firstPage, queued, clock.turns]).toEqual([1_000, owed, turns])
-    expect(extractionJobs(bench)).toEqual(
-      owedUnits.map((unit) => queuedJob(EXTRACT_JOB, unit)).toSorted((a, b) => (a.key < b.key ? -1 : 1))
-    )
+    // The stretch waits its quiet minute of 60 seconds, as a line of it has it wait; the rest are due at once.
+    const jobs = owedUnits.map((unit) => ({ ...queuedJob(EXTRACT_JOB, unit), runAt: unit === stretch ? at(0, 60) : at(0) }))
+    expect(extractionJobs(bench)).toEqual(jobs.toSorted((a, b) => (a.key < b.key ? -1 : 1)))
   })
 })
 

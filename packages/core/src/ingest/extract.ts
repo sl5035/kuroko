@@ -17,6 +17,7 @@ import { keyClaims, type FactKey, type NewClaim } from "../store/claims"
 import type { Db } from "../store/database"
 import { deletionReceivedSince, isErased } from "../store/events"
 import { deleteExtractionRuns, hasExtractionRun, insertExtractionRun, unitRuns, unitsOwedExtraction } from "../store/extractionRuns"
+import { MEETINGS_ACCOUNT } from "../store/meetings"
 import type { BudgetClass } from "../store/modelCalls"
 import { identitiesInUse, readIdentity, readPrincipal } from "../store/people"
 import { readProductSetting } from "../store/settings"
@@ -45,6 +46,11 @@ export const EXTRACTOR_VERSION = "extract-rules-1"
 /** How long a stretch of a kept meeting waits after its last line before it is read, and the longest it waits after its first. */
 export const MEETING_QUIET_MS = 60_000
 export const MEETING_LONGEST_WAIT_MS = 600_000
+/** How a stretch of a kept meeting waits to be read, whether a line of it or a pass queued it. */
+export const MEETING_READING_WAIT: Readonly<{ delayMs: number; maxWaitMs: number }> = {
+  delayMs: MEETING_QUIET_MS,
+  maxWaitMs: MEETING_LONGEST_WAIT_MS
+}
 /** How many units a start's pass reads from the store before the event loop gets its turn. */
 export const OWED_PAGE = 1_000
 
@@ -160,7 +166,8 @@ export async function enqueueExtractionOwed(seams: { db: Db; clock: Clock; rando
   for (;;) {
     const page = db.transaction(() => {
       const owed = unitsOwedExtraction(db, { kinds: EXTRACTED_UNIT_KINDS, after, limit: OWED_PAGE })
-      for (const unit of owed) enqueueExtraction(seams, unit)
+      // Queued at once, a stretch still being spoken would be read half-said, and again once its quiet minute is over.
+      for (const unit of owed) enqueueExtraction(seams, unit, unit.accountId === MEETINGS_ACCOUNT ? MEETING_READING_WAIT : undefined)
       return owed
     })
     const last = page.at(-1)

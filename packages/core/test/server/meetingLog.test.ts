@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest"
 import {
+  enqueueExtractionOwed,
   EXTRACT_JOB,
   extractionHandlers,
   MEETING_LONGEST_WAIT_MS,
@@ -614,6 +615,18 @@ describe("reading a kept meeting's stretches", () => {
     meetingLog.append(said(bench, "meeting-1", ANSWER, { channel: "microphone" }))
 
     expect(readingsQueued(bench)).toEqual([{ unitKey: "meeting:meeting-1:0", runAt: afterMs(90_000) }])
+  })
+
+  test("leaves a stretch due a quiet minute after its line when the pass that follows a change of a key or a setting queues it", async () => {
+    const { bench, meetingLog } = reading()
+    meeting(bench, "meeting-1")
+
+    meetingLog.append(said(bench, "meeting-1", QUESTION))
+    await deriveQueued(bench)
+    const owed = await enqueueExtractionOwed(bench)
+
+    expect(owed).toBe(1)
+    expect(readingsQueued(bench)).toEqual([{ unitKey: "meeting:meeting-1:0", runAt: afterMs(60_000) }])
   })
 
   test("queues the next stretch for a line of its own, and leaves the stretch before it due when it was", () => {
