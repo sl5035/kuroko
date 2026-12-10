@@ -216,8 +216,8 @@ export function accountSpeakers(db: Db, accountId: string, limit: number): Objec
   )
 }
 
-/** The keys as they come, each once, in the order of subject and predicate. */
-function eachKeyOnce(keys: readonly FactKey[]): FactKey[] {
-  const once = new Map(keys.map((key) => [JSON.stringify([key.subjectId, key.predicate]), key]))
+/** The keys as they come, each once and as no more than its two names, in the order of subject and predicate. */
+export function eachKeyOnce(keys: readonly FactKey[]): FactKey[] {
+  const once = new Map(keys.map(({ subjectId, predicate }) => [JSON.stringify([subjectId, predicate]), { subjectId, predicate }]))
   return [...once.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, key]) => key)
 }

@@ -6,6 +6,7 @@ import {
   deleteObjectClaims,
   deleteObjectKeys,
   derivationSpeakers,
+  eachKeyOnce,
   insertClaim,
   keyClaims,
   liveObjectsWithoutClaims,
@@ -269,6 +270,24 @@ describe("deleteDerivationClaims", () => {
 
     expect(steps).toContain("claim_derivation (derivation_id=?)")
     expect(steps).not.toMatch(SCAN_OF_A_TABLE)
+  })
+})
+
+describe("eachKeyOnce", () => {
+  test("names each key once, by subject and then predicate, with nothing of the claim it was taken from", () => {
+    const keys = eachKeyOnce([
+      { ...CLAIM, subjectId: TOPIC },
+      { ...CLAIM, predicate: "status" },
+      { subjectId: ISSUE, predicate: "owner" },
+      { ...CLAIM, id: "claim-2", valueKey: "identity-maya" }
+    ])
+
+    expect(keys).toEqual([
+      { subjectId: ISSUE, predicate: "owner" },
+      { subjectId: ISSUE, predicate: "status" },
+      { subjectId: TOPIC, predicate: "owner" }
+    ])
+    expect(eachKeyOnce([])).toEqual([])
   })
 })
 

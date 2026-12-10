@@ -1,5 +1,13 @@
 import { deleteAliases, deleteAliasesReadAbout, deleteAliasesReadFrom, deleteAliasesReadFromRuns } from "../store/aliases"
-import { deleteDerivationClaims, deleteObjectClaims, deleteObjectKeys, derivationSpeakers, objectKeys, type FactKey } from "../store/claims"
+import {
+  deleteDerivationClaims,
+  deleteObjectClaims,
+  deleteObjectKeys,
+  derivationSpeakers,
+  eachKeyOnce,
+  objectKeys,
+  type FactKey
+} from "../store/claims"
 import type { Db } from "../store/database"
 import { deleteEntity, deleteUnspokenTopic, objectEntityId } from "../store/entities"
 import type { ObjectRef } from "../store/events"
@@ -65,9 +73,8 @@ function eraseReached(
     deleteObjectKeys(db, deleted.object)
   }
   deleteExtractionRuns(db, readings)
-  const once = new Map(keys.map((key) => [JSON.stringify([key.subjectId, key.predicate]), key]))
   const subjects = new Set<string>()
-  for (const [, key] of [...once.entries()].sort(([a], [b]) => (a < b ? -1 : 1))) {
+  for (const key of eachKeyOnce(keys)) {
     subjects.add(key.subjectId)
     // What is said of the object itself goes with its entity.
     if (key.subjectId !== deleted?.own) refoldErased(db, key, at)

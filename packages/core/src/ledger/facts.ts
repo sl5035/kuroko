@@ -1,5 +1,13 @@
 import { deleteAliasesReadFrom, deleteAliasesReadFromRuns } from "../store/aliases"
-import { deleteDerivationClaims, deleteObjectClaims, insertClaim, keyClaims, type FactKey, type NewClaim } from "../store/claims"
+import {
+  deleteDerivationClaims,
+  deleteObjectClaims,
+  eachKeyOnce,
+  insertClaim,
+  keyClaims,
+  type FactKey,
+  type NewClaim
+} from "../store/claims"
 import type { Db } from "../store/database"
 import { readEntity, upsertEntity, type EntityType } from "../store/entities"
 import type { ObjectRef } from "../store/events"
@@ -99,12 +107,8 @@ export function replaceReadingClaims(db: Db, previous: readonly string[], claims
 
 // Each key once, in the order of subject and predicate, so that what is handed on does not hang on the order the claims came in.
 function foldChanged(db: Db, touched: readonly FactKey[], at: string): FactKey[] {
-  const keys = new Map(touched.map(({ subjectId, predicate }) => [JSON.stringify([subjectId, predicate]), { subjectId, predicate }]))
-  return [...keys.entries()]
-    .sort(([a], [b]) => (a < b ? -1 : 1))
-    .map(([, key]) => key)
-    .filter((key) => {
-      const { retracted, inserted } = recomputeKey(db, key, at)
-      return retracted + inserted > 0
-    })
+  return eachKeyOnce(touched).filter((key) => {
+    const { retracted, inserted } = recomputeKey(db, key, at)
+    return retracted + inserted > 0
+  })
 }
