@@ -1,11 +1,14 @@
 import type { MethodResult } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { CONNECTORS } from "../../src/connectors/registry"
+import { DERIVE_JOB } from "../../src/ingest/derive"
+import { isoTime } from "../../src/ingest/encoding"
 import { EXTRACT_JOB } from "../../src/ingest/extract"
 import { EXTRACTED_UNIT_KINDS } from "../../src/ingest/extractContext"
 import { entityIdOf } from "../../src/ledger/ids"
 import { TIERS } from "../../src/ledger/predicates"
 import { memorySecrets, type Secrets } from "../../src/platform/secrets"
+import type { Db } from "../../src/store/index"
 import { ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
 import { SHORTEST_SAMPLE } from "../../src/testing/memoryLogger"
 import { comment, issue } from "../ingest/support"
@@ -74,6 +77,21 @@ function owedLines({ platform }: TestCore): object[] {
   return platform.logger.records.filter(({ event }) => event === "extract_owed")
 }
 
+/**
+ * Catches up as `caughtUp` does, and gives each kind of job the queue held at any turn: it takes one job a turn at most, so a job
+ * queued by one job and run by the next is seen, though its run deletes it.
+ */
+async function kindsQueuedCatchingUp(testCore: TestCore, db: Db): Promise<string[]> {
+  const now = isoTime(testCore.platform.clock.now())
+  const kinds = new Set<string>()
+  await until(testCore, () => {
+    const queued = jobs(db)
+    for (const { kind } of queued) kinds.add(kind)
+    return !queued.some(({ status, runAt }) => status === "running" || (status === "pending" && runAt <= now))
+  })
+  return [...kinds].sort()
+}
+
 describe("a core that reads what people write in an account it runs", () => {
   test("reads a comment through its background work as unprompted work, and its claim proposes the item's due date beside the tracker's", async () => {
     const { testCore, db, accountId } = await coreOverTheTracker(memorySecrets({ "openai.apiKey": KEY }))
@@ -100,19 +118,49 @@ describe("a core that reads what people write in an account it runs", () => {
     const { testCore, db, accountId } = await coreOverTheTracker()
     const { client, platform, providers } = testCore
     await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
-    await caughtUp(testCore, db)
-    const keyless = { queued: jobs(db).filter(({ kind }) => kind === EXTRACT_JOB), asked: providers.openai.extractRequests.length }
+    const kinds = await kindsQueuedCatchingUp(testCore, db)
+    const keyless = { cut: kinds.includes(DERIVE_JOB), queued: kinds.includes(EXTRACT_JOB), asked: providers.openai.extractRequests.length }
     const facts = await dueDates(testCore)
 
     await client.call("secrets.set", { name: "openai.apiKey", value: KEY })
     await caughtUp(testCore, db)
 
-    expect(keyless).toEqual({ queued: [], asked: 0 })
+    // The job that cut the comment was seen waiting, so a reading it queued would have been seen too.
+    expect(keyless).toEqual({ cut: true, queued: false, asked: 0 })
     expect(facts).toEqual(["2026-11-21 asserted"])
     expect(providers.openai.extractRequests.map(({ model }) => model)).toEqual([EXTRACTION_MODEL])
     expect(await dueDates(testCore)).toEqual(["2026-10-16 proposed", "2026-11-21 asserted"])
     expect(owedLines(testCore)).toEqual([{ level: "info", scope: "ingest", event: "extract_owed", fields: { units: 1 } }])
     platform.logger.assertNoContent([COMMENT_TEXT, QUOTE, BASIS, REPLY, "quokka", "slips", "Priya Raman"])
+  })
+
+  test("queues no reading when a setting changes while no key serves the role", async () => {
+    const { testCore, db, accountId } = await coreOverTheTracker()
+    const { client } = testCore
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(testCore, db)
+
+    await client.call("settings.set", { changes: { "cost.dailyCapUsd": 6 } })
+    await caughtUp(testCore, db)
+
+    expect(owedLines(testCore)).toEqual([])
+    expect(testCore.providers.openai.extractRequests).toEqual([])
+  })
+
+  test("tells whoever listens of the item whose facts a reading in the background changed", async () => {
+    const { testCore, db, accountId } = await coreOverTheTracker()
+    const { client } = testCore
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(testCore, db)
+    const told: string[][] = []
+    client.on("facts.changed", ({ subjectIds }) => void told.push(subjectIds))
+    await client.subscribe(["facts.changed"])
+
+    await client.call("secrets.set", { name: "openai.apiKey", value: KEY })
+    await caughtUp(testCore, db)
+
+    expect(await dueDates(testCore)).toEqual(["2026-10-16 proposed", "2026-11-21 asserted"])
+    expect(told).toEqual([[entityIdOf({ accountId, source: "linear", objectId: "issue-101" })]])
   })
 
   test("reads, as it starts with a key, the comment a core before it stored with none, and only once", async () => {
