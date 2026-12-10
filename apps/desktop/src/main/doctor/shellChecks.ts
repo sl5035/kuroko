@@ -61,6 +61,11 @@ export async function shellChecks(deps: ShellCheckDeps, options: { keys: boolean
   return options.keys ? [...checks, await keysCheck(deps)] : checks
 }
 
+/** The shell's checks as Diagnostics makes them on a press: every one, the saved keys' among them. */
+export function pressedShellChecks(deps: ShellCheckDeps): () => Promise<DoctorCheck[]> {
+  return () => shellChecks(deps, { keys: true })
+}
+
 /**
  * Whether the disk of the data folder has room for an update's copy of the database and for a backup, each about as large as
  * the database with its log: twice that, and never less than LEAST_FREE_BYTES.

@@ -6,9 +6,10 @@ import { homePaths } from "@kuroko/core/client"
 import type { MethodResult } from "@kuroko/protocol"
 import { t } from "../../shared/i18n"
 import type { DiagnosticsExportReply } from "../../shared/ipc"
-import type { CoreState } from "../../shared/types"
+import type { CoreState, SettingsView } from "../../shared/types"
+import { shellChecks, type ShellCheckDeps } from "../doctor/shellChecks"
 import { errorLabel, type Logger } from "../services/logger"
-import { exportedLogs, exportFiles, linesLeftOut, unknownHosts, type CoreReportFile, type ExportInput } from "./files"
+import { exportedLogs, exportFiles, linesLeftOut, unknownHosts, type AppFacts, type CoreReportFile, type ExportInput } from "./files"
 import type { Identity } from "./scrub"
 
 /** What the shell asks the core for an export, side by side: its health, its report, and the endpoints of its settings. */
@@ -62,6 +63,11 @@ export function diagnosticsExporter(deps: ExporterDeps): () => Promise<Diagnosti
     })
     return running
   }
+}
+
+/** An export's `facts`, read afresh for each: of the shell's checks all but the saved keys', so that no export reads the vault. */
+export function exportFacts(read: { app(): AppFacts; settings(): SettingsView; shellChecks: ShellCheckDeps }): ExporterDeps["facts"] {
+  return async () => ({ app: read.app(), settings: read.settings(), checks: await shellChecks(read.shellChecks, { keys: false }) })
 }
 
 /** `archive` on `/usr/bin/ditto -c -k --keepParent --norsrc --noextattr --noqtn`, with no shell and an empty environment. */

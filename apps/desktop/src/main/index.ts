@@ -21,12 +21,12 @@ import { registerIpc } from "./bridge"
 import { relayCore } from "./bridge/core"
 import { CaptureManager } from "./capture/manager"
 import { microphoneLister } from "./capture/microphones"
-import { systemAudioTracker } from "./capture/systemAudio"
+import { passFrameOn, systemAudioTracker } from "./capture/systemAudio"
 import { captureChannel, captureWindow } from "./capture/window"
-import { archiveWithDitto, diagnosticsExporter } from "./diagnostics/exporter"
+import { archiveWithDitto, diagnosticsExporter, exportFacts } from "./diagnostics/exporter"
 import type { AppFacts } from "./diagnostics/files"
 import { endpointHosts } from "./diagnostics/scrub"
-import { shellChecks, type ShellCheckDeps } from "./doctor/shellChecks"
+import { pressedShellChecks, type ShellCheckDeps } from "./doctor/shellChecks"
 import { developmentSwitches, dropRuntimeSettings, type DevelopmentSwitches } from "./environment"
 import { googleTokenFetch } from "./google/oauth"
 import { googleSignIn } from "./google/signIn"
@@ -132,7 +132,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     now: () => Date.now(),
     setTimer,
     turn: () => new Promise((resolve) => setImmediate(resolve)),
-    facts: async () => ({ app: appFacts(), settings: settings.view(), checks: await shellChecks(shellCheckDeps, { keys: false }) }),
+    facts: exportFacts({ app: appFacts, settings: () => settings.view(), shellChecks: shellCheckDeps }),
     askCore: async () => {
       const client = core.client
       if (client === null) throw new Error("no core is connected")
@@ -183,10 +183,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     makeChannel: captureChannel,
     setTimer,
     // The meeting takes the audio: each frame goes to the core, or is kept while the core is away.
-    sink: (frame) => {
-      meeting.hear(frame)
-      systemAudio.frame(frame)
-    },
+    sink: (frame) => passFrameOn(frame, meeting, systemAudio),
     logger
   })
   // What the last capture heard of system audio, for the shell's checks: macOS lets no app read whether it may record it.
@@ -272,7 +269,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       microphones: { list: listMicrophones, allow: allowMicrophone },
       shortcuts,
       signInToGoogle,
-      doctor: { shellChecks: () => shellChecks(shellCheckDeps, { keys: true }) },
+      doctor: { shellChecks: pressedShellChecks(shellCheckDeps) },
       diagnostics: { export: exportDiagnostics }
     })
     instrument({ logger, settings, windows })

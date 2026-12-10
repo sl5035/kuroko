@@ -64,6 +64,16 @@ export function systemAudioTracker(capture: Pick<CaptureManager<unknown>, "onSta
   }
 }
 
+/** The capture's sink: a frame goes to the meeting first, so that the tracker's look at it never holds back the core's audio. */
+export function passFrameOn(
+  frame: AudioFrame,
+  meeting: { hear(frame: AudioFrame): void },
+  tracker: Pick<SystemAudioTracker, "frame">
+): void {
+  meeting.hear(frame)
+  tracker.frame(frame)
+}
+
 /** Whether a frame's samples pass the page's own test of digital silence: a root mean square of at least SILENCE_RMS of full scale. */
 function hasSound(samples: Int16Array): boolean {
   let sum = 0

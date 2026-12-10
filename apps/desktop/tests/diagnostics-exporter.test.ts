@@ -2,11 +2,12 @@ import { execFile, execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { promisify } from "node:util"
-import type { MethodResult } from "@kuroko/protocol"
+import type { DoctorCheck, MethodResult } from "@kuroko/protocol"
 import { describe, expect, it, vi } from "vitest"
-import { diagnosticsExporter, dittoArchive, type ExporterDeps } from "../src/main/diagnostics/exporter"
+import { diagnosticsExporter, dittoArchive, exportFacts, type ExporterDeps } from "../src/main/diagnostics/exporter"
 import type { AppFacts } from "../src/main/diagnostics/files"
-import { DEFAULT_SETTINGS, type CoreState } from "../src/shared/types"
+import type { ShellCheckDeps } from "../src/main/doctor/shellChecks"
+import { DEFAULT_SETTINGS, type CoreState, type SettingsView } from "../src/shared/types"
 import { manualTimers } from "./manualTimers"
 import { ownTempHome } from "./ownTestCore"
 
@@ -22,6 +23,8 @@ const APP: AppFacts = {
   memoryBytes: 17_179_869_184,
   uptimeSeconds: 93_784
 }
+/** The shell's settings as it shows them, with no shortcut taken by another app. */
+const SETTINGS: SettingsView = { ...DEFAULT_SETTINGS, shortcutConflicts: [] }
 /** What the core says of its health, made up. */
 const HEALTH: MethodResult<"health"> = {
   status: "ok",
@@ -135,6 +138,27 @@ function shellLine(scope: string, rest: string, level = "INFO "): string {
   return `2026-12-08T14:03:22.123Z ${level} [${scope}] ${rest}`
 }
 
+/**
+ * What the shell's checks read, each answering at once: a disk with room, both devices allowed, sound heard, a Keychain that
+ * cannot seal, and the vault the test gives.
+ */
+function shellReadings(vault: ShellCheckDeps["vault"]): ShellCheckDeps {
+  return {
+    home: "/Users/canary-user/Library/Application Support/Kuroko",
+    freeBytes: () => 120_000_000_000,
+    fileBytes: () => 0,
+    mediaAccess: () => "granted",
+    systemAudio: () => "heard",
+    keychain: {
+      isAsyncEncryptionAvailable: () => Promise.resolve(false),
+      encryptStringAsync: () => Promise.reject(new Error("the Keychain sealed nothing")),
+      decryptStringAsync: () => Promise.reject(new Error("the Keychain opened nothing"))
+    },
+    vault,
+    logger: { warn: () => {} }
+  }
+}
+
 /** An error as Node's file system gives one: its code is what Kuroko names it by. */
 function failure(code: string): Error {
   return Object.assign(new Error(`${code}: made-up failure of a quokka-word file`), { code })
@@ -158,7 +182,7 @@ function exporterOn(overrides: Partial<ExporterDeps> = {}) {
     setTimer: timers.setTimer,
     identity: () => ({ home: "/Users/canary-user", user: "canary-user", host: "canary-host.local", microphoneId: "abc123def" }),
     turn,
-    facts: async () => ({ app: APP, settings: { ...DEFAULT_SETTINGS, shortcutConflicts: [] }, checks: [] }),
+    facts: async () => ({ app: APP, settings: SETTINGS, checks: [] }),
     askCore: async () => ({ health: HEALTH, report: REPORT, endpoints: ["proxy.example"] }),
     coreState: () => "ready",
     archive: async (folder, zip) => {
@@ -231,6 +255,35 @@ describe("a diagnostics export", () => {
     const [readme, app] = archived[0].files
     expect(JSON.parse(app.text)).toEqual(APP)
     expect(readme.text).toContain("2026-12-08T14:03:22.123Z")
+  })
+
+  // Opening a saved key may seal it again, which writes vault.json: an export reads the shell's facts and changes none.
+  it("holds the shell's checks but the saved keys', and neither lists nor opens a saved key", async () => {
+    const vault = {
+      held: vi.fn((): string[] | null => {
+        throw new Error("an export listed the saved keys")
+      }),
+      open: vi.fn((): Promise<string | null> => {
+        throw new Error("an export opened a saved key")
+      })
+    }
+    const { archived, exportDiagnostics } = exporterOn({
+      facts: exportFacts({ app: () => APP, settings: () => SETTINGS, shellChecks: shellReadings(vault) })
+    })
+
+    expect(await exportDiagnostics()).toEqual({ ok: true, name: `${NAME}.zip` })
+
+    const { checks } = JSON.parse(fileIn(archived[0], "checks.json")) as { checks: DoctorCheck[] }
+    expect(checks.map(({ id, code }) => `${id} ${code}`)).toEqual([
+      "disk disk_ok",
+      "microphone granted",
+      "screen granted",
+      "system_audio heard",
+      "keychain keychain_unavailable"
+    ])
+    expect(JSON.parse(fileIn(archived[0], "app.json"))).toEqual(APP)
+    expect(vault.held).not.toHaveBeenCalled()
+    expect(vault.open).not.toHaveBeenCalled()
   })
 
   it("holds the core's health and its report as the core answered them, asked of it once", async () => {

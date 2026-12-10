@@ -1,7 +1,7 @@
 import path from "node:path"
 import { DOCTOR_CHECK_SCHEMA, type DoctorCheck } from "@kuroko/protocol"
 import { describe, expect, it, vi } from "vitest"
-import { shellChecks, type ShellCheckDeps } from "../src/main/doctor/shellChecks"
+import { pressedShellChecks, shellChecks, type ShellCheckDeps } from "../src/main/doctor/shellChecks"
 import type { KeychainStorage } from "../src/main/vault/secretBox"
 import type { VaultName } from "../src/main/vault/vault"
 import { SHELL_DOCTOR_CODES } from "../src/shared/doctor"
@@ -81,7 +81,7 @@ function checksOn(changed: Partial<ShellCheckDeps> = {}) {
     logger: { warn: (...line: unknown[]) => void logged.push(["warn", ...line]) },
     ...changed
   }
-  return { logged, checks: (options = { keys: true }) => shellChecks(deps, options) }
+  return { logged, deps, checks: (options = { keys: true }) => shellChecks(deps, options) }
 }
 
 /** The check of an id among those made, which the test needs there. */
@@ -94,6 +94,13 @@ function checkOf(checks: DoctorCheck[], id: string): DoctorCheck {
 describe("the shell's checks", () => {
   it("are the disk's, the microphone's, the screen's, system audio's, the Keychain's and the saved keys', in that order", async () => {
     expect((await checksOn().checks()).map(({ id }) => id)).toEqual(["disk", "microphone", "screen", "system_audio", "keychain", "keys"])
+  })
+
+  it("are every one on a press in Diagnostics, the saved keys' among them", async () => {
+    const checks = await pressedShellChecks(checksOn().deps)()
+
+    expect(checks.map(({ id }) => id)).toEqual(["disk", "microphone", "screen", "system_audio", "keychain", "keys"])
+    expect(checkOf(checks, "keys")).toMatchObject({ code: "keys_open", fields: { keys: 2 } })
   })
 
   // A window shows them beside the core's, and an export writes them out: each must be a check the protocol takes.

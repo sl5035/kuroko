@@ -1,7 +1,7 @@
-import { AUDIO_CHANNEL_MICROPHONE, AUDIO_CHANNEL_SYSTEM, type AudioChannel } from "@kuroko/protocol"
+import { AUDIO_CHANNEL_MICROPHONE, AUDIO_CHANNEL_SYSTEM, type AudioChannel, type AudioFrame } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import type { CaptureManagerStatus } from "../src/main/capture/manager"
-import { systemAudioTracker } from "../src/main/capture/systemAudio"
+import { passFrameOn, systemAudioTracker, type SystemAudioHeard } from "../src/main/capture/systemAudio"
 import type { CaptureSource } from "../src/shared/capture"
 
 /** A frame is 20 ms at 16 kHz. */
@@ -195,5 +195,19 @@ describe("what the shell says the last capture heard of system audio", () => {
     capture.say({ status: "failed", source: "system", code: "not_found", reopening: true })
 
     expect(capture.heard()).toBe(heard)
+  })
+})
+
+describe("a frame the capture passes on", () => {
+  it("goes to the meeting first, and then to the tracker, which hears the sound of system audio in it", () => {
+    const tracker = systemAudioTracker({ onStatus: () => {} })
+    const frame: AudioFrame = { channel: AUDIO_CHANNEL_SYSTEM, firstSample: 0, samples: new Int16Array(FRAME).fill(SOUND) }
+    // What the tracker said as the meeting took the frame: "heard" would mean the tracker had looked at it first.
+    const meetingHeard: Array<[AudioFrame, SystemAudioHeard]> = []
+
+    passFrameOn(frame, { hear: (taken) => void meetingHeard.push([taken, tracker.heard()]) }, tracker)
+
+    expect(meetingHeard).toEqual([[frame, "never"]])
+    expect(tracker.heard()).toBe("heard")
   })
 })

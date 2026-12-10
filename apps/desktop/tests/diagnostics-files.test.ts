@@ -3,6 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import type { DoctorCheck, MethodResult } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
+import { exportFacts } from "../src/main/diagnostics/exporter"
 import {
   exportedLogs,
   exportFiles,
@@ -13,7 +14,6 @@ import {
   type ExportInput
 } from "../src/main/diagnostics/files"
 import { endpointHosts, type Identity } from "../src/main/diagnostics/scrub"
-import { shellChecks } from "../src/main/doctor/shellChecks"
 import { captureConsole, Logger } from "../src/main/services/logger"
 import { DEFAULT_SHORTCUTS, type SettingsView } from "../src/shared/types"
 import { ownTestCore } from "./ownTestCore"
@@ -576,9 +576,11 @@ describe("the shell half of the canary sweep", () => {
       new Error(`EACCES: /Users/canary-user/Library/Kuroko on canary-host.local as canary-user, key ${KEY}, token ${TOKEN}`)
     )
     logger.error("core", `start failed: KurokoError: ${"a".repeat(500)} ${PLANTED.shellTail}`)
-    // The shell's checks as an export runs them, with three readings that fail in words of their own, logged by the shell's logger.
-    const checks = await shellChecks(
-      {
+    // The shell's facts as an export reads them: three readings of its checks fail in words of their own, logged by its logger.
+    const facts = await exportFacts({
+      app: () => APP,
+      settings: () => ({ ...SETTINGS, audioDeviceId: PLANTED.microphone }),
+      shellChecks: {
         home,
         freeBytes: () => {
           throw Object.assign(new Error(`EACCES: permission denied, statfs '/Users/canary-user/${PLANTED.reading}'`), { code: "EACCES" })
@@ -604,9 +606,8 @@ describe("the shell half of the canary sweep", () => {
           }
         },
         logger
-      },
-      { keys: false }
-    )
+      }
+    })()
     logger.info("app", "quitting")
     const logged = await loggedUpTo(file, "[app] quitting")
     // A line of a stack the shell's logger once wrote as it came, and one cut short as the app stopped.
@@ -631,16 +632,7 @@ describe("the shell half of the canary sweep", () => {
         identity,
         async () => {}
       )
-      const settingsView = { ...SETTINGS, audioDeviceId: PLANTED.microphone }
-      return exportFiles({
-        createdAt: CREATED_AT,
-        identity,
-        app: APP,
-        settings: settingsView,
-        checks,
-        core: { answered: true, health, report },
-        logs
-      })
+      return exportFiles({ createdAt: CREATED_AT, identity, ...facts, core: { answered: true, health, report }, logs })
     }
     const known = await exported(endpointHosts(settings))
     const unknown = await exported(null)
@@ -658,8 +650,8 @@ describe("the shell half of the canary sweep", () => {
       expect(textOf(files, "logs/shell.log")).toContain('WARN  [doctor] reading_failed {"check":"disk","error":"EACCES"}\n')
       expect(textOf(files, "logs/shell.log")).toContain('WARN  [doctor] reading_failed {"check":"screen","error":"Error"}\n')
       expect(textOf(files, "logs/shell.log")).toContain('WARN  [doctor] reading_failed {"check":"keychain","error":"Error"}\n')
-      expect(JSON.parse(textOf(files, "checks.json"))).toEqual({ checks })
-      expect(checks.map(({ id, code }) => `${id} ${code}`)).toEqual([
+      expect(JSON.parse(textOf(files, "checks.json"))).toEqual({ checks: facts.checks })
+      expect(facts.checks.map(({ id, code }) => `${id} ${code}`)).toEqual([
         "disk disk_unknown",
         "microphone granted",
         "screen unknown",
