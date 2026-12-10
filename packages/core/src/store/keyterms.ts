@@ -3,12 +3,13 @@ import type { Db } from "./database"
 const IN_USE = "status <> 'disconnected'"
 // A person goes by the name an account in use gives them, as readPrincipal works it out, but never by a login alone or by an
 // identity whose own entry is out of sight: such an identity keeps its names, which only the entry's deletion erases.
-const PEOPLE = `
-  SELECT (SELECT n.display_name FROM identity n JOIN source_account ns ON ns.id = n.account_id
-          WHERE n.principal_id = i.principal_id AND ns.${IN_USE} AND n.display_name IS NOT NULL AND n.display_name IS NOT n.handle
+const nameOf = (person: string): string => `(SELECT n.display_name FROM identity n JOIN source_account ns ON ns.id = n.account_id
+          WHERE n.principal_id = ${person} AND ns.${IN_USE} AND n.display_name IS NOT NULL AND n.display_name IS NOT n.handle
             AND NOT EXISTS (SELECT 1 FROM object_head h WHERE h.account_id = n.account_id AND h.source = n.source
                             AND h.object_id = n.external_id AND h.op <> 'upsert')
-          ORDER BY n.first_seen_at, n.id LIMIT 1) AS name
+          ORDER BY n.first_seen_at, n.id LIMIT 1)`
+const PEOPLE = `
+  SELECT ${nameOf("i.principal_id")} AS name
   FROM identity i JOIN source_account s ON s.id = i.account_id
   WHERE s.${IN_USE} AND i.kind = 'person' AND i.last_seen_at >= ?1
   GROUP BY i.principal_id HAVING name IS NOT NULL
@@ -51,6 +52,11 @@ const names = (rows: Named[]): string[] => rows.map((row) => row.name)
  */
 export function peopleNamedSince(db: Db, since: string, limit: number): string[] {
   return names(db.all<Named>(PEOPLE, since, limit))
+}
+
+/** What a person is called among the key terms: a name an account in use gives them and still shows, never a login alone. */
+export function spokenName(db: Db, principalId: string): string | undefined {
+  return db.get<{ name: string | null }>(`SELECT ${nameOf("?1")} AS name`, principalId)?.name ?? undefined
 }
 
 /** The titles of the projects that are open: live, of an account in use, and in the backlog, to do or started. */

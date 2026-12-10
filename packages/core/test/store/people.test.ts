@@ -9,6 +9,7 @@ import {
   insertIdentity,
   joinPerson,
   markSeen,
+  peopleWithAddress,
   peopleWithEmail,
   peopleWithExternalId,
   peopleWithHandle,
@@ -19,6 +20,7 @@ import {
   type Identity,
   type IdentityNames
 } from "../../src/store/people"
+import { sampleBench } from "../server/support"
 import { insert } from "./migrations/support"
 import { planOf } from "./support"
 import { ACCOUNT, CHANGED, CREATED, timelineDatabase } from "./timelineTables/support"
@@ -327,6 +329,43 @@ describe("the people a rule finds", () => {
 
   test("are found under an address through the index of addresses, each one's account by its id, and no table is read whole", () => {
     const steps = planOf(twoAccounts(), (noting) => peopleWithEmail(noting, "i-maya", ADDRESS))
+
+    expect(steps).toContain("SEARCH i USING INDEX identity_email (email_norm=?)")
+    expect(steps).toContain("SEARCH s USING INDEX sqlite_autoindex_source_account_1 (id=?)")
+    expect(steps).not.toContain("SCAN")
+  })
+})
+
+describe("the people an invitation's address names", () => {
+  test("are, in the sample workspace, the one person every source that gives the address knows, and nobody under an address none gives", async () => {
+    const { db } = await sampleBench()
+
+    const found = peopleWithAddress(db, "maya@tallybrook.example")
+
+    expect(found.map((id) => readPrincipal(db, id)?.displayName)).toEqual(["Maya Okafor"])
+    expect(peopleWithAddress(db, "nobody@example.com")).toEqual([])
+
+    setAccountStatus(db, ACCOUNT, "disconnected")
+
+    expect(peopleWithAddress(db, "maya@tallybrook.example")).toEqual([])
+  })
+
+  test("are every person who has an identity under the address, each once, though no identity of theirs asks", () => {
+    const db = twoAccounts()
+    for (const name of ["maya", "mo"]) seen(db, name)
+    seen(db, "code", CREATED, CODE)
+    for (const name of ["maya", "mo", "code"]) describeIdentity(db, `i-${name}`, said({ emailNorm: ADDRESS }))
+    joinPerson(db, read(db, "mo"), "p-maya", "email")
+
+    expect(peopleWithAddress(db, ADDRESS)).toEqual(["p-code", "p-maya"])
+
+    setAccountStatus(db, CODE, "disconnected")
+
+    expect(peopleWithAddress(db, ADDRESS)).toEqual(["p-maya"])
+  })
+
+  test("are found through the index of addresses, each one's account by its id, and no table is read whole", () => {
+    const steps = planOf(twoAccounts(), (noting) => peopleWithAddress(noting, ADDRESS))
 
     expect(steps).toContain("SEARCH i USING INDEX identity_email (email_norm=?)")
     expect(steps).toContain("SEARCH s USING INDEX sqlite_autoindex_source_account_1 (id=?)")

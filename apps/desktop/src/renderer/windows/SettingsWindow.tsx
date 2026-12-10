@@ -1,11 +1,24 @@
 import { useEffect, useState } from "react"
-import { Activity, Cable, Captions, ChartColumn, Cpu, KeyRound, NotebookPen, ScrollText, SlidersHorizontal, SpellCheck } from "lucide-react"
+import {
+  Activity,
+  Cable,
+  CalendarDays,
+  Captions,
+  ChartColumn,
+  Cpu,
+  KeyRound,
+  NotebookPen,
+  ScrollText,
+  SlidersHorizontal,
+  SpellCheck
+} from "lucide-react"
 import { t } from "@shared/i18n"
 import type { SettingsSectionName } from "@shared/types"
 import { api, log } from "@/lib/api"
 import { plainError } from "@/lib/errors"
 import { useEvent } from "@/lib/hooks"
 import { SettingsActivity } from "./SettingsActivity"
+import { SettingsCalendar } from "./SettingsCalendar"
 import { SettingsDiagnostics } from "./SettingsDiagnostics"
 import { SettingsGeneral } from "./SettingsGeneral"
 import { SettingsKeys } from "./SettingsKeys"
@@ -27,6 +40,7 @@ const SECTIONS: SettingsSection[] = [
   { id: "keyterms", label: t("Key terms"), icon: SpellCheck, view: SettingsKeyterms },
   { id: "sources", label: t("Sources"), icon: Cable, view: SettingsSources },
   { id: "meetings", label: t("Meetings"), icon: Captions, view: SettingsMeetings },
+  { id: "calendar", label: t("Calendar"), icon: CalendarDays, view: SettingsCalendar },
   { id: "usage", label: t("Usage"), icon: ChartColumn, view: SettingsUsage },
   { id: "activity", label: t("Activity"), icon: ScrollText, view: SettingsActivity },
   { id: "diagnostics", label: t("Diagnostics"), icon: Activity, view: SettingsDiagnostics }

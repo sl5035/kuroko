@@ -11,6 +11,7 @@ import { CATALOG, costOf } from "../../src/models/catalog"
 import { homePaths } from "../../src/platform/paths"
 import { createBackups } from "../../src/server/backups"
 import { createHandlers, type HandlerDependencies } from "../../src/server/handlers"
+import { createMeetingCalendar } from "../../src/server/meetingCalendar"
 import { createCoreSuggestions } from "../../src/server/suggestions"
 import {
   insertManagedAccount,
@@ -66,6 +67,11 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     secondFolder: () => null,
     idle: () => true
   })
+  const meetingCalendar = createMeetingCalendar({
+    ...bench,
+    standing: sessionService.standing,
+    publish: (event, params) => relay.publish(event, params)
+  })
   const dependencies: HandlerDependencies = {
     coreVersion: "9.8.7",
     pid: 4242,
@@ -88,9 +94,11 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
       retrieve,
       bringUpToDate: upToDateOn(bench),
       sink: () => {},
-      saidTo: (id) => sessionService.session.saidTo(id)
+      saidTo: (id) => sessionService.session.saidTo(id),
+      briefFor: (id) => meetingCalendar.briefFor(id)
     }),
     suggestions,
+    meetingCalendar,
     files,
     connectors: CONNECTORS,
     http,

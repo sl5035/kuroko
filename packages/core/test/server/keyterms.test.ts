@@ -1,19 +1,27 @@
 import { AUDIO_CHANNEL_MICROPHONE, AUDIO_CHANNEL_SYSTEM, AUDIO_SAMPLE_RATE_HZ, type AudioChannel, type AudioFrame } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { personRef, type Reading } from "../../src/connectors/contract"
-import { createFixtureConnector } from "../../src/connectors/fixture/index"
 import { appendReading } from "../../src/ingest/append"
-import { syncStream } from "../../src/ingest/sync"
+import { isoTime } from "../../src/ingest/encoding"
 import { reconnectDelayMs } from "../../src/live/session"
 import type { SttProviderName } from "../../src/live/stt/types"
 import { memorySecrets } from "../../src/platform/secrets"
 import { createKeytermSource, KEYTERM_PEOPLE_MS } from "../../src/server/keyterms"
-import { setAccountStatus, writeSetting, writeSettings } from "../../src/store/index"
-import { createTestPlatform, FakeClock, ScriptedStt, type ScriptedSocket } from "../../src/testing/index"
-import { ACCOUNT, append, issue, NEVER, openBench, person, removal, type Bench } from "../ingest/support"
+import {
+  insertAccount,
+  replaceCalendarWindow,
+  saveCalendarRead,
+  setAccountStatus,
+  writeSetting,
+  writeSettings,
+  type CalendarRow
+} from "../../src/store/index"
+import { FakeClock, ScriptedStt, type ScriptedSocket } from "../../src/testing/index"
+import { ownConnection } from "../component/support"
+import { ACCOUNT, append, issue, openBench, person, removal, type Bench } from "../ingest/support"
 import { textsOf } from "../live/stt/support"
 import { planOf } from "../store/support"
-import { clockAfter, liveParts, ownTestCore, SMALL_WORKSPACE, STT_KEYS } from "./support"
+import { liveParts, ownTestCore, sampleBench, STT_KEYS } from "./support"
 
 // What the sample workspace gives, in the order the terms are chosen in, with the clock just after its last moment.
 const FROM_SAMPLE = [
@@ -33,17 +41,12 @@ const SETTING_READ = "SEARCH settings USING INDEX sqlite_autoindex_settings_1 (k
 /** So many made-up terms of the user's own, each with its number. */
 const numbered = (count: number): string[] => Array.from({ length: count }, (_value, index) => `Made-up term ${index}`)
 
-/** A bench that holds the sample workspace, with the clock just after its last moment: 2026-11-07T00:00:00.000Z. */
-async function sampleBench(): Promise<Bench> {
-  const bench = openBench(clockAfter(SMALL_WORKSPACE))
-  const connector = createFixtureConnector({ files: createTestPlatform().files(SMALL_WORKSPACE) })
-  for (const stream of await connector.streams()) await syncStream(bench, { account: { id: ACCOUNT }, connector, stream, signal: NEVER })
-  return bench
-}
+/** The people invited while no meeting in session has a brief. */
+const NOBODY = (): string[] => []
 
 /** The engine's steps for each statement that one call for the provider runs, one entry a statement, less the reads of a setting. */
 function storeReadsOfACall(bench: Bench, provider: SttProviderName): string[] {
-  return planOf(bench.db, (db) => createKeytermSource({ ...bench, db })(provider))
+  return planOf(bench.db, (db) => createKeytermSource({ ...bench, db, attendees: NOBODY })(provider))
     .split(" || ")
     .filter((steps) => steps !== SETTING_READ)
 }
@@ -117,7 +120,7 @@ describe("the key terms for a provider", () => {
   test("are none while key terms are switched off, which is how a core starts", async () => {
     const bench = await sampleBench()
     writeSettings(bench.db, { "stt.ownTerms": ["Tallybrook"] }, bench.logger)
-    const keyterms = createKeytermSource(bench)
+    const keyterms = createKeytermSource({ ...bench, attendees: NOBODY })
 
     expect([keyterms("deepgram"), keyterms("assemblyai")]).toEqual([[], []])
   })
@@ -125,7 +128,7 @@ describe("the key terms for a provider", () => {
   test("are the user's own, then the people named in the last 30 days, the open projects, the repositories and the issue prefixes", async () => {
     const bench = await sampleBench()
     writeSettings(bench.db, { "stt.keyterms": true, "stt.ownTerms": ["Tallybrook", "dual-write"] }, bench.logger)
-    const keyterms = createKeytermSource(bench)
+    const keyterms = createKeytermSource({ ...bench, attendees: NOBODY })
 
     expect([keyterms("deepgram"), keyterms("assemblyai")]).toEqual([
       ["Tallybrook", "dual-write", ...FROM_SAMPLE],
@@ -133,10 +136,58 @@ describe("the key terms for a provider", () => {
     ])
   })
 
+  test("are the user's own, then the people invited to the meeting in session, then what the sources name, each name once", async () => {
+    const bench = await sampleBench()
+    writeSettings(bench.db, { "stt.keyterms": true, "stt.ownTerms": ["Kestrel"] }, bench.logger)
+    const keyterms = createKeytermSource({ ...bench, attendees: () => ["Pat Quill", "Maya Okafor"] })
+
+    expect(keyterms("deepgram")).toEqual(["Kestrel", "Pat Quill", "Maya Okafor", ...FROM_SAMPLE.filter((term) => term !== "Maya Okafor")])
+  })
+
+  test("ask for the people invited only while there is room: one is the 50th at Deepgram after 49 of the user's own, and none after 50", async () => {
+    const bench = await sampleBench()
+    let asked = 0
+    const attendees = (): string[] => {
+      asked += 1
+      return ["Pat Quill", "Maya Okafor"]
+    }
+    const keyterms = createKeytermSource({ ...bench, attendees })
+    writeSettings(bench.db, { "stt.keyterms": true, "stt.ownTerms": numbered(49) }, bench.logger)
+    const withRoom = keyterms("deepgram")
+    const askedWithRoom = asked
+    writeSettings(bench.db, { "stt.ownTerms": numbered(50) }, bench.logger)
+
+    expect(withRoom).toEqual([...numbered(49), "Pat Quill"])
+    expect(keyterms("deepgram")).toEqual(numbered(50))
+    expect([askedWithRoom, asked]).toEqual([1, 1])
+  })
+
+  test("leave out a person invited whose name holds a blocked one", async () => {
+    const bench = await sampleBench()
+    writeSettings(bench.db, { "stt.keyterms": true, "stt.ownTerms": ["Kestrel"], "stt.blockedTerms": ["Quill"] }, bench.logger)
+    const keyterms = createKeytermSource({ ...bench, attendees: () => ["Pat Quill", "Maya Okafor"] })
+
+    expect(keyterms("deepgram")).toEqual(["Kestrel", "Maya Okafor", ...FROM_SAMPLE.filter((term) => term !== "Maya Okafor")])
+  })
+
+  test("ask nothing of the people invited while key terms are switched off", async () => {
+    const bench = await sampleBench()
+    let asked = 0
+    const attendees = (): string[] => {
+      asked += 1
+      return ["Pat Quill"]
+    }
+    writeSettings(bench.db, { "stt.ownTerms": ["Kestrel"] }, bench.logger)
+    const keyterms = createKeytermSource({ ...bench, attendees })
+
+    expect([keyterms("deepgram"), keyterms("assemblyai")]).toEqual([[], []])
+    expect(asked).toBe(0)
+  })
+
   test("name a person an event named exactly 30 days ago, and not one named a millisecond before that", async () => {
     const bench = await sampleBench()
     writeSettings(bench.db, { "stt.keyterms": true }, bench.logger)
-    const keyterms = createKeytermSource(bench)
+    const keyterms = createKeytermSource({ ...bench, attendees: NOBODY })
     // Sam Whitlock was last named at 2026-10-30T16:05:00.000Z, the earliest of the five.
     bench.clock.advance(Date.parse("2026-10-30T16:05:00.000Z") + 2_592_000_000 - bench.clock.now())
     const atTheEdge = keyterms("deepgram")
@@ -148,7 +199,7 @@ describe("the key terms for a provider", () => {
 
   test("are 50 at the most for Deepgram and 100 for AssemblyAI", async () => {
     const bench = await sampleBench()
-    const keyterms = createKeytermSource(bench)
+    const keyterms = createKeytermSource({ ...bench, attendees: NOBODY })
     writeSettings(bench.db, { "stt.keyterms": true, "stt.ownTerms": numbered(100) }, bench.logger)
     const full = [keyterms("deepgram"), keyterms("assemblyai")]
     writeSettings(bench.db, { "stt.ownTerms": numbered(49) }, bench.logger)
@@ -166,7 +217,7 @@ describe("the key terms for a provider", () => {
     const changes = { "stt.keyterms": true, "stt.ownTerms": ["Okafor", "Tallybrook"], "stt.blockedTerms": ["okafor", "ENG"] }
     writeSettings(bench.db, changes, bench.logger)
 
-    expect(createKeytermSource(bench)("assemblyai")).toEqual([
+    expect(createKeytermSource({ ...bench, attendees: NOBODY })("assemblyai")).toEqual([
       "Tallybrook",
       "Jonas Reiter",
       "Ines Calder",
@@ -194,7 +245,7 @@ describe("the key terms for a provider", () => {
     hide("linear", "linear:user:00000000-0000-4000-8000-000000000103")
     hide("slack", "slack:user:U01")
 
-    expect(createKeytermSource(bench)("deepgram")).toEqual(FROM_SAMPLE.filter((term) => term !== "Sam Whitlock"))
+    expect(createKeytermSource({ ...bench, attendees: NOBODY })("deepgram")).toEqual(FROM_SAMPLE.filter((term) => term !== "Sam Whitlock"))
   })
 
   test.each(["tombstone", "absent"] as const)("name a person an item named in the last 30 days also once that item is gone: %s", (op) => {
@@ -208,17 +259,17 @@ describe("the key terms for a provider", () => {
       { occurredAt: "2026-11-15T00:00:00.000Z" }
     )
     append(bench, [own, assigned])
-    const named = createKeytermSource(bench)("deepgram")
+    const named = createKeytermSource({ ...bench, attendees: NOBODY })("deepgram")
     append(bench, [removal(op, assigned, "2026-11-16T00:00:00.000Z")])
 
     expect(named).toEqual(["Quentin Okoro", "OPS"])
     // The time he was last named stays, while the issue's prefix goes with the issue.
-    expect(createKeytermSource(bench)("deepgram")).toEqual(["Quentin Okoro"])
+    expect(createKeytermSource({ ...bench, attendees: NOBODY })("deepgram")).toEqual(["Quentin Okoro"])
   })
 
   test("are read afresh at each call: a term stored between two calls is in the second list, and the switch turned off empties the third", async () => {
     const bench = await sampleBench()
-    const keyterms = createKeytermSource(bench)
+    const keyterms = createKeytermSource({ ...bench, attendees: NOBODY })
     writeSettings(bench.db, { "stt.keyterms": true }, bench.logger)
     const first = keyterms("deepgram")
     writeSettings(bench.db, { "stt.ownTerms": ["Tallybrook"] }, bench.logger)
@@ -230,7 +281,7 @@ describe("the key terms for a provider", () => {
 
   test("cannot be read while the stored list of blocked terms does not fit its schema, unless key terms are switched off", async () => {
     const bench = await sampleBench()
-    const keyterms = createKeytermSource(bench)
+    const keyterms = createKeytermSource({ ...bench, attendees: NOBODY })
     writeSettings(bench.db, { "stt.keyterms": true, "stt.blockedTerms": ["Okafor"] }, bench.logger)
     const readable = keyterms("deepgram")
     // As a build with other limits, or a hand on the file, would leave it: a term of 51 characters.
@@ -488,5 +539,68 @@ describe("a whole core's meeting session", () => {
 
     expect(stt.streams.map((stream) => stream.keyterms)).toEqual([[], ["Tallybrook"]])
     platform.logger.assertNoContent(["Tallybrook"])
+  })
+
+  // Made up: a Google account the core does not run, so that its job records nothing over the rows, and a meeting it holds.
+  const GOOGLE_ACCOUNT = "made-up-calendar"
+  const INVITED = ["Ines Calder", "Pat Quill", "ines@calder", "pat@outside", "Made-up quarry sync", "evt-made-up-quarry-sync"]
+
+  /** The meeting, inviting two people none of the core's sources names: it starts a minute after `now` and lasts half an hour. */
+  function invitationAt(now: number): CalendarRow {
+    return {
+      eventId: "evt-made-up-quarry-sync",
+      startsAt: isoTime(now + 60_000),
+      endsAt: isoTime(now + 1_860_000),
+      title: "Made-up quarry sync",
+      description: "",
+      organizer: null,
+      attendees: [
+        { email: "ines@calder.example", name: "Ines Calder", self: false, response: "accepted", optional: false, organizer: true },
+        { email: "pat@outside.example", name: "Pat Quill", self: false, response: "needsAction", optional: false, organizer: false }
+      ],
+      conferenceUrl: "https://meet.example.com/made-up-quarry",
+      link: null,
+      updatedAt: null
+    }
+  }
+
+  /**
+   * A whole core that holds the speech keys, with key terms on, "Tallybrook" the user's own term and the calendar's switches as
+   * given, all set before a read that ended well stored the invitation; a meeting started with its cue has been sent one frame.
+   */
+  async function invitedCore(switches: { "meeting.brief": boolean; "meeting.cue": boolean }) {
+    const stt = new ScriptedStt()
+    const testCore = await ownTestCore({ stt, secrets: memorySecrets(STT_KEYS) })
+    const { client, platform } = testCore
+    // Before any row is written: a change of a setting while both switches are off erases every row.
+    await client.call("settings.update", { changes: { "stt.keyterms": true, "stt.ownTerms": ["Tallybrook"], ...switches } })
+    const db = ownConnection(testCore)
+    const now = platform.clock.now()
+    const invitation = invitationAt(now)
+    insertAccount(db, { id: GOOGLE_ACCOUNT, source: "google", label: "google", config: {}, status: "connected", createdAt: isoTime(now) })
+    const window = { from: isoTime(now - 1_800_000), to: isoTime(now + 64_800_000) }
+    replaceCalendarWindow(db, GOOGLE_ACCOUNT, { ...window, rows: [invitation], leftOut: [], at: isoTime(now) })
+    saveCalendarRead(db, GOOGLE_ACCOUNT, { at: isoTime(now), error: null, limitedUntil: null })
+    const event = { accountId: GOOGLE_ACCOUNT, eventId: invitation.eventId }
+    await client.call("session.start", { source: "audio", keep: false, event })
+    client.sendAudio({ channel: AUDIO_CHANNEL_SYSTEM, firstSample: 0, samples: new Int16Array(FRAME_SAMPLES) })
+    await client.call("session.get", {})
+    const shown = { ...event, title: invitation.title, startsAt: invitation.startsAt, endsAt: invitation.endsAt }
+    return { ...testCore, stt, shown }
+  }
+
+  test("gives a stream the names of the people invited to the meeting matched to its event, after the user's own, while the brief is on", async () => {
+    const { stt, platform } = await invitedCore({ "meeting.brief": true, "meeting.cue": false })
+
+    expect(stt.streams.map((stream) => stream.keyterms)).toEqual([["Tallybrook", "Ines Calder", "Pat Quill"]])
+    platform.logger.assertNoContent(INVITED)
+  })
+
+  test("gives a stream no name of the people invited while the cue alone is on, though the meeting is matched to its event", async () => {
+    const { client, stt, platform, shown } = await invitedCore({ "meeting.brief": false, "meeting.cue": true })
+
+    expect(await client.call("calendar.events", {})).toEqual({ cue: null, match: shown, candidates: [] })
+    expect(stt.streams.map((stream) => stream.keyterms)).toEqual([["Tallybrook"]])
+    platform.logger.assertNoContent(INVITED)
   })
 })

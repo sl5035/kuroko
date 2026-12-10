@@ -363,6 +363,39 @@ describe("the calendar of an account of Google in a core", () => {
     ])
   })
 
+  test("times the cue of the meeting a read stored, so that windows hear of it as the cue shows, and at no other moment of the hour", async () => {
+    const { testCore } = await readWithTheCueOn()
+    const { client, platform } = testCore
+    const heard: number[] = []
+    client.on("calendar.changed", () => void heard.push(platform.clock.now() - NOW))
+    await client.subscribe(["calendar.changed"])
+
+    await pass(testCore, HOUR, MINUTE)
+
+    // The cue was turned on before the first read stored the meeting: only a read's end can have timed it.
+    expect(heard).toEqual([59 * MINUTE])
+    expect(outcomes(testCore)).toEqual(Array.from({ length: HOUR / CALENDAR_EVERY_MS + 1 }, () => "ok"))
+  })
+
+  test("drops the account's meeting from what windows were told as the call that removes the account answers, and not at the cue's end", async () => {
+    const { testCore, accountId } = await readWithTheCueOn()
+    const { client, platform } = testCore
+    const heard: number[] = []
+    client.on("calendar.changed", () => void heard.push(platform.clock.now() - NOW))
+    await client.subscribe(["calendar.changed"])
+    await pass(testCore, HOUR, MINUTE)
+    const cued = await client.call("calendar.events", {})
+
+    await client.call("sources.remove", { accountId })
+    const told = [...heard]
+    await pass(testCore, HOUR, MINUTE)
+
+    expect(cued.cue).toMatchObject({ accountId, eventId: MEETING.id })
+    expect(told).toEqual([59 * MINUTE, HOUR])
+    expect(heard).toEqual(told)
+    expect(await client.call("calendar.events", {})).toEqual({ cue: null, match: null, candidates: [] })
+  })
+
   test("is read at a start with a switch on as soon as the shell has handed the three secrets over, ahead of the read the core before it asked", async () => {
     const temp = ownTempHome()
     const { testCore: first, db, accountId } = await readWithTheCueOn(standIn(), temp)

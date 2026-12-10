@@ -9,6 +9,7 @@ import { errorFields, type Logger } from "../platform/logger"
 import type { Random } from "../platform/random"
 import type { Db } from "../store/database"
 import { tellAnswersChanged } from "./answers"
+import type { MeetingCalendar } from "./meetingCalendar"
 import type { MeetingLog } from "./meetingLog"
 import type { ServiceHandlers } from "./rpc"
 import { sttProviderOf } from "./stt"
@@ -40,6 +41,8 @@ export interface SessionSeams {
   questions: QuestionWatch
   /** The chips, told of the user's words, which hold a chip back, and of the session's states. */
   suggestions: Pick<Suggestions, "userSpoke" | "sessionChanged">
+  /** The meeting calendar, told as the session ends. */
+  calendar: Pick<MeetingCalendar, "changed">
   /** Sends an event to every connection subscribed to it. */
   publish<E extends EventName>(event: E, params: EventParams<E>): void
 }
@@ -52,7 +55,15 @@ type SessionHandlers = Pick<
 const IDLE: SessionStanding = { state: "idle", meetingId: null }
 
 /** Builds the session of a core: what it tells goes out as the protocol's events, and the lines it keeps go into the event log. */
-export function createSessionService({ sttProvider, keyterms, meetingLog, suggestions, publish, ...seams }: SessionSeams): SessionService {
+export function createSessionService({
+  sttProvider,
+  keyterms,
+  meetingLog,
+  suggestions,
+  calendar,
+  publish,
+  ...seams
+}: SessionSeams): SessionService {
   let standing = IDLE
 
   function emit(event: LiveEvent): void {
@@ -72,6 +83,8 @@ export function createSessionService({ sttProvider, keyterms, meetingLog, sugges
       publish("session.state", { state, meetingId, reason })
       // Between these the meeting's row was written: it began, changed its status, ended or was erased.
       if (state === "live" || state === "paused" || state === "idle") publish("meetings.changed", { meetingId })
+      // The match and the meetings to choose from end with the session, and windows hear of it now; this never throws.
+      if (state === "idle") calendar.changed()
       // Told last: what the chips throw, which the session logs, keeps no client from hearing of the change.
       suggestions.sessionChanged(meetingId, state)
     }
@@ -104,16 +117,20 @@ export function createSessionService({ sttProvider, keyterms, meetingLog, sugges
   }
 }
 
-/** The methods that run the meeting session. */
-export function sessionHandlers({ session, standing, interrupt }: SessionService): SessionHandlers {
+/** The methods that run the meeting session; the calendar hears of each meeting that starts, to match it to its event. */
+export function sessionHandlers(
+  { session, standing, interrupt }: SessionService,
+  calendar: Pick<MeetingCalendar, "started">
+): SessionHandlers {
   return {
-    "session.start"({ title, keep, source, continues }, { connectionId, signal }) {
+    "session.start"({ title, keep, source, continues, event }, { connectionId, signal }) {
       const started = session.start({ connectionId, title, keep, source, continues })
       // Only the connection that started a session can feed it, so once that has gone its streams would be billed for nothing.
       const leave = (): void => {
         if (standing().meetingId === started.meetingId) interrupt()
       }
       signal.addEventListener("abort", leave, { once: true })
+      calendar.started(started.meetingId, event)
       return started
     },
     "session.pause"() {

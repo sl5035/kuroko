@@ -16,6 +16,8 @@ import {
 import { onTestFinished } from "vitest"
 import { z } from "zod"
 import { isoTimeSchema } from "../../src/connectors/contract"
+import { createFixtureConnector } from "../../src/connectors/fixture/index"
+import { syncStream } from "../../src/ingest/sync"
 import type { CandidateListener } from "../../src/live/questions/watch"
 import { STT_PROVIDERS } from "../../src/live/stt/index"
 import type { SttProvider } from "../../src/live/stt/types"
@@ -30,6 +32,7 @@ import { seededRandom } from "../../src/platform/random"
 import { memorySecrets, type Secrets } from "../../src/platform/secrets"
 import { connectUnixSocket, listenUnixSocket } from "../../src/platform/unixSocket"
 import { createKeytermSource } from "../../src/server/keyterms"
+import type { MeetingCalendar } from "../../src/server/meetingCalendar"
 import { createMeetingLog } from "../../src/server/meetingLog"
 import { meetingsHandlers } from "../../src/server/meetings"
 import { createCoreQuestionWatch } from "../../src/server/questions"
@@ -38,6 +41,7 @@ import { createSessionService, sessionHandlers, type SessionSeams } from "../../
 import { chooseStt, type SttProviderTable } from "../../src/server/stt"
 import { readSettings } from "../../src/store/index"
 import {
+  createTestPlatform,
   FakeClock,
   MemoryLogger,
   RecordedHttp,
@@ -48,7 +52,7 @@ import {
   type TestCore,
   type TestCoreOptions
 } from "../../src/testing/index"
-import { openBench, type Bench } from "../ingest/support"
+import { ACCOUNT, NEVER, openBench, type Bench } from "../ingest/support"
 import { ownTempHome, stoppedAfterTest } from "../platform/support"
 
 export type Frame = string | Uint8Array
@@ -213,6 +217,8 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "suggestion.get": () => ({ chip: null, paused: false }),
   "suggestion.open": () => ({}),
   "suggestion.dismiss": () => ({}),
+  "calendar.events": () => ({ cue: null, match: null, candidates: [] }),
+  "calendar.match": () => ({}),
   "audit.sends": () => ({ models: [], speech: [] }),
   "audit.reads": () => ({ reads: [] }),
   "dev.seed": () => SEEDED,
@@ -306,6 +312,14 @@ export function clockAfter(workspace: string, zone?: string): FakeClock {
   return new FakeClock(Date.parse(end) + 1, zone)
 }
 
+/** A bench that holds the small workspace, read through the fixture connector, with the clock just after its last moment. */
+export async function sampleBench(): Promise<Bench> {
+  const bench = openBench(clockAfter(SMALL_WORKSPACE))
+  const connector = createFixtureConnector({ files: createTestPlatform().files(SMALL_WORKSPACE) })
+  for (const stream of await connector.streams()) await syncStream(bench, { account: { id: ACCOUNT }, connector, stream, signal: NEVER })
+  return bench
+}
+
 /** Lets everything that is ready to run do so: one turn of the event loop, taken without a timer. */
 export async function eventLoopTurn(): Promise<void> {
   await fs.promises.stat(import.meta.dirname)
@@ -352,6 +366,8 @@ export interface LiveOptions {
   listener?: CandidateListener
   /** What the session tells of the user's words and of its states; a stand-in that notes each call in `chipsTold` when omitted. */
   suggestions?: SessionSeams["suggestions"]
+  /** What a start tells of the meeting it started; a stand-in that does nothing when omitted. */
+  calendar?: Pick<MeetingCalendar, "started">
 }
 
 /**
@@ -385,7 +401,7 @@ export function liveParts({
   const sessionService = createSessionService({
     ...bench,
     sttProvider: stt.provider,
-    keyterms: createKeytermSource(bench),
+    keyterms: createKeytermSource({ ...bench, attendees: () => [] }),
     meetingLog,
     questions: createCoreQuestionWatch({
       ...bench,
@@ -397,6 +413,7 @@ export function liveParts({
       userSpoke: (meetingId) => void chipsTold.push(`userSpoke ${meetingId}`),
       sessionChanged: (meetingId, state) => void chipsTold.push(`sessionChanged ${meetingId} ${state}`)
     },
+    calendar: { changed: () => {} },
     publish(event, params) {
       published.push({ event, params })
       relay.publish(event, params)
@@ -413,7 +430,7 @@ export async function serveLive(options: LiveOptions = {}) {
   const parts = liveParts(options)
   const { bench, meetingLog, sessionService } = parts
   const handlers = {
-    ...sessionHandlers(sessionService),
+    ...sessionHandlers(sessionService, options.calendar ?? { started: () => {} }),
     ...meetingsHandlers({ db: bench.db, meetingLog, logger: bench.logger, standing: sessionService.standing })
   }
   const { rpc, socketPath, logger } = await serveRpc(handlers, (connectionId, frame) => sessionService.session.audio(connectionId, frame))

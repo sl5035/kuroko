@@ -17,7 +17,7 @@ export function SettingsKeyterms() {
     <div className="space-y-5">
       <p className="max-w-prose text-body text-fg-2">
         {t(
-          "Kuroko can send the speech-to-text provider you chose a list of names to listen for, so that it writes them right: your own terms first, then the people your sources named in the last 30 days (also in items deleted or hidden since), the titles of your open projects, the names of your repositories and your issue prefixes, as many as the provider takes well."
+          "Kuroko can send the speech-to-text provider you chose a list of names to listen for, so that it writes them right: your own terms first, then the people invited to the meeting while its brief is on, then the people your sources named in the last 30 days (also in items deleted or hidden since), the titles of your open projects, the names of your repositories and your issue prefixes, as many as the provider takes well."
         )}
       </p>
       <p className="max-w-prose text-body text-fg-2">

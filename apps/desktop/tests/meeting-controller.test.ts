@@ -43,6 +43,8 @@ const NO_ANSWERS = {
   forget: (): void => {}
 }
 const FRAME_SAMPLES = 320
+/** The calendar event of a made-up meeting whose cue the user clicked. */
+const CALENDAR_EVENT = { accountId: "acct-google", eventId: "evt-made-up-1" }
 
 function refusedWith(code: string, messageKey?: string): MeetingReply {
   return { ok: false, error: messageKey === undefined ? { code } : { code, messageKey } } as MeetingReply
@@ -495,6 +497,14 @@ describe("starting a meeting", () => {
     expect(await starting).toEqual(DONE)
     expect(capture.starts).toEqual([wanted])
     expect(controller.standing).toBe("live")
+  })
+
+  it("names to the core the calendar event a cue was clicked for, so that the core matches the meeting to it", async () => {
+    const { core, controller } = setup()
+
+    expect(await controller.start({ keep: true, event: CALENDAR_EVENT })).toEqual(DONE)
+
+    expect(core.asked.at(-1)).toEqual({ method: "session.start", params: { keep: true, source: "audio", event: CALENDAR_EVENT } })
   })
 
   it("listens for what the core says of its session on each connection, before it starts one there", async () => {
@@ -1276,6 +1286,25 @@ describe("a core that goes away in a meeting", () => {
     // And it is that meeting the core's word is taken of from then on.
     next.say("paused", "stt_failed")
     expect(controller.standing).toBe("paused")
+  })
+
+  // The next core matches the meeting again by the event its cue was clicked for, once a read of that calendar ends well.
+  it("is carried on with the calendar event it was started with, whether it was kept or not", async () => {
+    for (const keep of [true, false]) {
+      const { supervisor, controller, coreGoes } = setup()
+      await controller.start({ keep, event: CALENDAR_EVENT })
+      coreGoes()
+
+      const next = scriptedCore("another")
+      supervisor.becomes("ready", next.client)
+      await settle()
+
+      const params = keep
+        ? { keep, source: "audio", continues: "meeting-1", event: CALENDAR_EVENT }
+        : { keep, source: "audio", event: CALENDAR_EVENT }
+      expect(next.asked.at(-1)).toEqual({ method: "session.start", params })
+      expect(controller.standing).toBe("live")
+    }
   })
 
   it("waits on when the core goes again before it has carried the meeting on, and asks the next one", async () => {

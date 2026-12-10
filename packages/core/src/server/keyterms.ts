@@ -10,10 +10,20 @@ import { readSetting, readSettings } from "../store/settings"
 export const KEYTERM_PEOPLE_MS = 30 * 24 * 60 * 60 * 1000
 
 /**
- * What a meeting's streams are to listen for, read afresh from the settings and the store at each call; it throws while the stored
- * list of blocked terms cannot be read.
+ * What a meeting's streams are to listen for, read afresh from the settings, the people invited and the store at each call; it
+ * throws while the stored list of blocked terms cannot be read.
  */
-export function createKeytermSource({ db, clock, logger }: { db: Db; clock: Clock; logger: Logger }): KeytermSource {
+export function createKeytermSource({
+  db,
+  clock,
+  logger,
+  attendees
+}: {
+  db: Db
+  clock: Clock
+  logger: Logger
+  attendees(): readonly string[]
+}): KeytermSource {
   return (provider) => {
     const settings = readSettings(db, logger)
     if (!settings["stt.keyterms"]) return []
@@ -24,6 +34,7 @@ export function createKeytermSource({ db, clock, logger }: { db: Db; clock: Cloc
     return chooseKeyterms(
       [
         () => settings["stt.ownTerms"],
+        attendees,
         () => peopleNamedSince(db, since, limit),
         () => openProjectNames(db, limit),
         () => repositoryNames(db, limit),

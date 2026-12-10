@@ -52,6 +52,17 @@ export type CoreCallReply<M extends WindowMethod = WindowMethod> = { ok: true; r
  */
 export type MeetingReply = { ok: true } | { ok: false; error: CoreFailure }
 
+/** A calendar event as the core names it. */
+export type CalendarEventRef = NonNullable<MethodParams<"calendar.match">["event"]>
+
+/** What a window asks a meeting to be started with. */
+export interface MeetingStartOptions {
+  /** False for a meeting that is used live and erased when it ends. */
+  keep: boolean
+  /** The calendar event whose cue the user clicked; left out of any other start. */
+  event?: CalendarEventRef
+}
+
 /** The answer to a key being saved or removed: done, or what went wrong, in words for the user. It never holds a key. */
 export type VaultReply = { ok: true } | { ok: false; message: string }
 
@@ -163,8 +174,8 @@ export interface InvokeMap {
   /** Write a renderer diagnostic into the app log. */
   "app:log": (entry: { level: "debug" | "info" | "warn" | "error"; scope: string; message: string; data?: unknown }) => void
 
-  /** Starts a meeting in the core, and the capture once the core has accepted it. `keep`: false for one that is erased when it ends. */
-  "meeting:start": (options: { keep: boolean }) => MeetingReply
+  /** Starts a meeting in the core, and the capture once the core has accepted it. */
+  "meeting:start": (options: MeetingStartOptions) => MeetingReply
   "meeting:pause": () => MeetingReply
   "meeting:resume": () => MeetingReply
   /** Ends the meeting once its last words are stored. While the core is away it ends in the shell, with the lines it had. */

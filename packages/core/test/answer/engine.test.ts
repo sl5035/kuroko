@@ -3,16 +3,19 @@ import { describe, expect, test } from "vitest"
 import { shownLines, type AnswerEvent, type AnswerLine, type FollowUpSeams } from "../../src/answer/engine"
 import type { BringUpToDate } from "../../src/answer/entityRoute"
 import { CHECK_PROMPT } from "../../src/answer/prompts/check"
+import { fastBrief } from "../../src/answer/prompts/fast"
 import type { Retrieval } from "../../src/index/types"
 import { disconnectAccount, disconnectHandlers } from "../../src/ingest/disconnect"
 import { drain } from "../../src/ingest/jobs"
+import { buildBrief, type MeetingBrief } from "../../src/ledger/brief"
 import { entityIdOf } from "../../src/ledger/ids"
 import { subjectTimeline } from "../../src/ledger/timeline"
 import type { BudgetStanding } from "../../src/models/budget"
 import { ProviderError, type LlmImage, type LlmReplay, type LlmToolCall, type LlmUsage, type ModelRole } from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
-import { readAccount } from "../../src/store/accounts"
+import { insertAccount, readAccount } from "../../src/store/accounts"
 import { readAnswer, type AnswerTrigger, type LineCheck } from "../../src/store/answers"
+import type { StoredCalendarEvent } from "../../src/store/calendar"
 import { ownUnitChunks, readChunk } from "../../src/store/chunks"
 import { newestVersion, readHead, type ObjectRef } from "../../src/store/events"
 import { appendMeetingLine, type MeetingChannel } from "../../src/store/meetings"
@@ -218,7 +221,7 @@ describe("ask", () => {
         text: null,
         lines: null,
         trail: null,
-        promptVersion: "fast-4",
+        promptVersion: "fast-5",
         checkVersion: null,
         timings: null,
         citations: [],
@@ -336,7 +339,7 @@ describe("ask", () => {
         { n: 2, kind: "bullet", state: "not_confirmed", reason: "not_stated" }
       ],
       trail: null,
-      promptVersion: "fast-4",
+      promptVersion: "fast-5",
       checkVersion: "check-1",
       timings: NO_TIMINGS,
       citations: citations(bench).stored,
@@ -691,6 +694,96 @@ describe("the objects an answer was cut from", () => {
       { source: "linear", objectId: "issue-101" },
       { source: "slack", objectId: "m-kickoff" }
     ])
+  })
+
+  describe("of an answer asked in a meeting that has a brief", () => {
+    /** A meeting of the calendar whose title names the tracker's ENG-101, and nobody invited. */
+    const REVIEW: StoredCalendarEvent = {
+      accountId: "made-up-calendar",
+      fetchedAt: ASKED_AT,
+      eventId: "evt-made-up-review",
+      startsAt: ASKED_AT,
+      endsAt: ASKED_AT,
+      title: "ENG-101 review",
+      description: "",
+      organizer: null,
+      attendees: [],
+      conferenceUrl: null,
+      link: null,
+      updatedAt: null
+    }
+
+    function meetingIn(bench: Bench): string {
+      bench.db.run("INSERT INTO meeting (id, title, started_at, status, keep) VALUES ('meeting-1', 'Billing sync', ?, 'live', 1)", ASKED_AT)
+      return "meeting-1"
+    }
+
+    /** The review's brief, its Google account connected as it is while the store holds a row of its calendar. */
+    function reviewBrief(bench: Bench): MeetingBrief {
+      const google = { id: REVIEW.accountId, source: "google", label: "A made-up calendar", config: {}, status: "connected" } as const
+      insertAccount(bench.db, { ...google, createdAt: ASKED_AT })
+      return buildBrief(bench.db, REVIEW)
+    }
+
+    test("are also its event and those its links were read from, which take what it said with them when one is deleted that no excerpt holds", async () => {
+      const bench = await seededBench()
+      const brief = reviewBrief(bench)
+      const { engine, runner, told } = engineOver(bench, [KICKOFF_TITLE], { briefFor: () => brief })
+      // Of what the model was sent, only the brief holds these words: the issue's title.
+      runner.reply(said("The plan is to migrate billing to the new ledger service [E1]\n"), ended())
+      const id = engine.ask({ question: QUESTION, trigger: "typed", meetingId: meetingIn(bench) })
+      const end = await told.end(id)
+      const stored = { text: readAnswer(bench.db, id)?.text, named: objectsOf(bench) }
+
+      append(bench, [removal("tombstone", OWNER_ISSUE, "2026-12-04T15:01:00.000Z")])
+
+      expect(brief.links).toEqual([{ type: "issue", label: "ENG-101", title: "Migrate billing to the new ledger service" }])
+      expect(runner.callsTo("answer.fast").map(({ request }) => request.cachedContext)).toEqual([fastBrief(brief)])
+      expect(end).toMatchObject({ outcome: "cited", reason: null })
+      expect(stored).toEqual({
+        text: "The plan is to migrate billing to the new ledger service [E1]",
+        named: [
+          { source: "google", objectId: "evt-made-up-review" },
+          { source: "linear", objectId: "issue-101" },
+          { source: "slack", objectId: "m-kickoff" }
+        ]
+      })
+      expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+    })
+
+    test("keep the answer from storing what it said when one its links were read from is deleted after a line of it was shown", async () => {
+      const bench = await seededBench()
+      const brief = reviewBrief(bench)
+      const { engine, runner, told } = engineOver(bench, [KICKOFF_TITLE], { briefFor: () => brief })
+      const afterTheHeadline = pause()
+      runner.reply(said("The plan is to migrate billing to the new ledger service [E1]\n"), afterTheHeadline.step, ended())
+
+      const id = engine.ask({ question: QUESTION, trigger: "typed", meetingId: meetingIn(bench) })
+      await afterTheHeadline.reached
+      append(bench, [removal("tombstone", OWNER_ISSUE, "2026-12-04T15:00:30.000Z")])
+      afterTheHeadline.resume()
+      const end = await told.end(id)
+
+      expect(end).toMatchObject({ outcome: "cited", reason: null })
+      expect(told.kinds(id)).toContain("line")
+      expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+      expect(objectsOf(bench)).toEqual([])
+    })
+
+    test("are none of the brief's for an answer code composed from the record: no model was sent the brief", async () => {
+      const bench = await trackedBench()
+      append(bench, [OWNER_ISSUE])
+      const brief = reviewBrief(bench)
+      const { engine, told } = engineOver(bench, [], { briefFor: () => brief })
+
+      await told.end(engine.ask({ question: TRACKED_QUESTION, trigger: "typed", meetingId: meetingIn(bench) }))
+
+      expect(brief.objects).toEqual([
+        { accountId: REVIEW.accountId, source: "google", objectId: REVIEW.eventId },
+        { accountId: ACCOUNT, source: "linear", objectId: "issue-101" }
+      ])
+      expect(objectsOf(bench)).toEqual([{ source: "linear", objectId: "issue-142" }])
+    })
   })
 })
 
@@ -1459,6 +1552,30 @@ describe("an answer asked in a meeting", () => {
     await told.end(engine.ask({ question: QUESTION, trigger: "typed" }))
 
     expect(asked.map((input) => input.filters)).toEqual([{ exceptMeeting: "meeting-1" }, undefined])
+  })
+
+  test("sends the model the brief of its meeting, asked for once by the meeting's id, also for a chip's question; one asked in no meeting asks for none", async () => {
+    const bench = await seededBench()
+    const brief: MeetingBrief = { title: "Billing sync", people: [{ name: "Pat Quill", self: true }], others: 0, links: [], objects: [] }
+    const briefsAsked: string[] = []
+    const briefFor = (meetingId: string): MeetingBrief | undefined => {
+      briefsAsked.push(meetingId)
+      return brief
+    }
+    const { engine, runner, told } = engineOver(bench, ALL_TITLES, { briefFor })
+    for (let answer = 0; answer < 3; answer++) runner.reply(said("NOT_RECORDED"), ended())
+    const meetingId = meeting(bench)
+
+    await told.end(engine.ask({ question: QUESTION, trigger: "typed", meetingId }))
+    await told.end(engine.ask({ question: QUESTION, trigger: "suggested", meetingId }))
+    await told.end(engine.ask({ question: QUESTION, trigger: "typed" }))
+
+    expect(briefsAsked).toEqual([meetingId, meetingId])
+    expect(runner.callsTo("answer.fast").map(({ request }) => request.cachedContext)).toEqual([
+      fastBrief(brief),
+      fastBrief(brief),
+      undefined
+    ])
   })
 
   test("is stopped when it is told that its meeting is erased while its search is under way: it ends as cancelled, and the model is not asked", async () => {
@@ -3805,7 +3922,7 @@ describe("an answer that code composed from the record", () => {
       lines: [{ n: 1, kind: "headline", state: "confirmed", reason: "record" }],
       trail: null,
       // Written as the question is asked, before anything knows which path answers it.
-      promptVersion: "fast-4",
+      promptVersion: "fast-5",
       checkVersion: null,
       timings: { retrievalMs: null, firstTextMs: null, firstLineMs: 0, firstConfirmedMs: 0, totalMs: 0 },
       citations: [{ n: 1, chunkId: chunkTitled(bench.db, TRACKED_TITLE), source: "linear", objectId: "issue-142", eventSeq: 3 }],
@@ -4346,7 +4463,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
         text: SLOW_LINE,
         lines: [{ n: 1, kind: "headline", ...NOT_STATED }],
         trail: TRAIL,
-        promptVersion: "fast-4",
+        promptVersion: "fast-5",
         checkVersion: "check-1",
         timings: NO_TIMINGS,
         citations: [{ ...stored, n: 2 }],

@@ -1,5 +1,5 @@
 import { METHODS } from "@kuroko/protocol"
-import type { InvokeChannel } from "../../shared/ipc"
+import type { InvokeChannel, MeetingStartOptions } from "../../shared/ipc"
 import { isShortcut } from "../../shared/shortcuts"
 import {
   DEFAULT_SHORTCUTS,
@@ -78,10 +78,15 @@ export function settingsWindowOnly(sender: WindowKind | null, channel: InvokeCha
   if (sender !== "settings") throw new Error(`${channel} answers the settings window alone`)
 }
 
-/** What a window asks a meeting to be started with, or null when it is not that. */
-export function meetingOptions(input: unknown): { keep: boolean } | null {
+// The protocol's own schema of the calendar event a start names: what a window sends is held to what the core would take.
+const START_EVENT_SCHEMA = METHODS["session.start"].params.shape.event.unwrap()
+
+/** What a window asks a meeting to be started with, or null when it is not that. Any other key is dropped. */
+export function meetingOptions(input: unknown): MeetingStartOptions | null {
   if (typeof input !== "object" || input === null || !("keep" in input) || typeof input.keep !== "boolean") return null
-  return { keep: input.keep }
+  if (!("event" in input) || input.event === undefined) return { keep: input.keep }
+  const event = START_EVENT_SCHEMA.safeParse(input.event)
+  return event.success ? { keep: input.keep, event: event.data } : null
 }
 
 // The protocol's own schema of a question: what a window sends is held to what the core would take. The core takes a

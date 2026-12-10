@@ -1,5 +1,6 @@
 import { ANSWER_LINE_REASON_SCHEMA, NO_QUESTION_HEARD, RpcError } from "@kuroko/protocol"
 import type { EmbedQueries, Retrieval } from "../index/types"
+import type { MeetingBrief } from "../ledger/brief"
 import type { Budget } from "../models/budget"
 import { ProviderError, type LlmImage } from "../models/types"
 import { errorFields, type LogFields } from "../platform/logger"
@@ -142,6 +143,8 @@ export interface AnswerEngineOptions extends FastPathSeams {
   sink: AnswerSink
   /** Where the newest words heard in the meeting in session end, in milliseconds into it, stored or not; undefined for another meeting. */
   saidTo(meetingId: string): number | undefined
+  /** The brief of the meeting in session while it has one; undefined for any other meeting. */
+  briefFor(meetingId: string): MeetingBrief | undefined
   followUp?: FollowUpSeams
 }
 
@@ -219,7 +222,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         checkVersion: lines.some((line) => line.reason !== "record") ? CHECK_PROMPT.version : null,
         timings,
         citations: citedExcerpts(standing, pack),
-        objects: sentObjects(pack)
+        objects: sentObjects(progress)
       })
       logger.info(SCOPE, "timing", {
         answerId,
@@ -366,7 +369,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
  * What a request asks, read once, as it is asked: the conversation the question was put in is the one it is answered with.
  * Throws the RpcError to refuse the request with.
  */
-function understood({ db, saidTo }: AnswerEngineOptions, { question, meetingId, image, trigger }: AskRequest): Understood {
+function understood({ db, saidTo, briefFor }: AnswerEngineOptions, { question, meetingId, image, trigger }: AskRequest): Understood {
   if (meetingId === undefined) {
     if (question === undefined) throw new RpcError("invalid_params", "a request holds neither a question nor a meeting to take one from")
     return { question, image }
@@ -383,7 +386,15 @@ function understood({ db, saidTo }: AnswerEngineOptions, { question, meetingId, 
   }
   // A question nobody typed is a line of theirs, also when it comes in words: it is then one that is asked again.
   const before = lineBefore(theirs, taken, trigger === "typed")
-  return { question: taken, query: searchQuery(taken, before), conversation: text, meetingId, image }
+  const brief = briefFor(meetingId)
+  return {
+    question: taken,
+    query: searchQuery(taken, before),
+    conversation: text,
+    ...(brief === undefined ? {} : { brief }),
+    meetingId,
+    image
+  }
 }
 
 /** The code for what kept an answer from being worked out. Only a failure of the provider is told as one. */
@@ -408,16 +419,16 @@ function citedExcerpts(lines: readonly ReplyLine[], pack: EvidencePack | null): 
 }
 
 /**
- * Every object the excerpts the model was sent hold words of, cited or not: those each was cut from, and the one its title was taken
- * from; or the item a line code composed is cited as. A line's names and numbers are held to the excerpts it cites, and its other
- * words to none: the model can copy from any it read.
+ * Every object the model was sent words of, cited or not: each an excerpt was cut from or titled after, each its brief was read from,
+ * its event's included; or the item a line code composed is cited as. Only a line's names and numbers are held to what it cites.
  */
-function sentObjects(pack: EvidencePack | null): ObjectRef[] {
+function sentObjects({ pack, brief }: FastPathProgress): ObjectRef[] {
   const chunks = pack?.excerpts.map((excerpt) => excerpt.chunk) ?? []
-  return chunks.flatMap(({ accountId, source, spans, titleObjectId }) => {
+  const excerpts = chunks.flatMap(({ accountId, source, spans, titleObjectId }) => {
     const objectIds = spans.map((span) => span.objectId).concat(titleObjectId ?? [])
     return objectIds.map((objectId) => ({ accountId, source, objectId }))
   })
+  return [...excerpts, ...(brief?.objects ?? [])]
 }
 
 /**

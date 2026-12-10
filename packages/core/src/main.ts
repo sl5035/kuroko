@@ -43,6 +43,7 @@ import { createEmbeddingWork, EMBED_JOB, followedBy } from "./server/embedding"
 import { tellFactsChanged } from "./server/facts"
 import { createHandlers } from "./server/handlers"
 import { createKeytermSource } from "./server/keyterms"
+import { createMeetingCalendar } from "./server/meetingCalendar"
 import { createMeetingLog, type MeetingLog } from "./server/meetingLog"
 import { createCoreQuestionWatch } from "./server/questions"
 import { createRpcServer, type RpcServer } from "./server/rpc"
@@ -374,7 +375,7 @@ function eraseUnkeptBeforeCopy(paths: HomePaths, logger: Logger): { erased: numb
 
 /**
  * Builds what a core holds a meeting with, beside what takes its lines into the event log: the choice of a speech-to-text provider,
- * the chips, the watch for questions and the session; it settles what a process that died in a meeting left before any is served.
+ * the chips, the watch for questions, the session and the meeting calendar; it settles what a core that died in a meeting left.
  */
 function prepareMeetings(
   { platform, db, sttProviders }: Pick<Parts, "platform" | "db" | "sttProviders">,
@@ -386,7 +387,7 @@ function prepareMeetings(
 ) {
   const { clock, logger, random, secrets, allowList, sockets } = platform
   const stt = chooseStt({ db, clock, logger, secrets, allowList, sockets, providers: sttProviders })
-  const keyterms = createKeytermSource({ db, clock, logger })
+  const keyterms = createKeytermSource({ db, clock, logger, attendees: () => meetingCalendar.attendeeNames() })
   const suggestions = createCoreSuggestions({
     db,
     clock,
@@ -407,12 +408,14 @@ function prepareMeetings(
     meetingLog,
     questions,
     suggestions,
+    calendar: { changed: () => meetingCalendar.changed() },
     publish
   })
+  const meetingCalendar = createMeetingCalendar({ db, clock, logger, standing: sessionService.standing, publish })
   // A process that died between storing a line and appending its event left the log a line short of a meeting it keeps.
   for (const meeting of unfinishedMeetings(db)) if (meeting.keep) meetingLog.catchUp(meeting.id)
   sessionService.session.recover()
-  return { meetingLog, stt, sessionService, suggestions }
+  return { meetingLog, stt, sessionService, suggestions, meetingCalendar }
 }
 
 /** Puts an open store on the socket, and returns the handle that takes it all down again. */
@@ -541,7 +544,8 @@ async function serve(parts: Parts): Promise<Core> {
         stops,
         settings,
         version: coreVersion,
-        onChanged: tellSourcesChanged
+        onChanged: tellSourcesChanged,
+        rowsChanged: () => meetings.meetingCalendar.changed()
       }),
       ...embedding.handlers,
       ...meetingLog.handlers
@@ -557,6 +561,7 @@ async function serve(parts: Parts): Promise<Core> {
       bringFactsUpToDate({ db, clock, logger, onFactsChanged }, subjectId)
     },
     saidTo: (meetingId) => meetings.sessionService.session.saidTo(meetingId),
+    briefFor: (meetingId) => meetings.meetingCalendar.briefFor(meetingId),
     publish: (event, params) => rpc.publish(event, params),
     followUp: {
       embedQueries: createQueryEmbedder({ db, clock, logger, models }),
@@ -629,7 +634,11 @@ async function serve(parts: Parts): Promise<Core> {
     stopReads: (accountId) => stops.stop(accountId),
     stopChecks: (accountId) => leaving.stop(accountId),
     credentialsMayHaveChanged: () => sourceHosts.mayHaveChanged(),
-    releaseGrant: (account) => releaseGoogleGrant({ http: platform.http, clock, logger, secrets, tokens, settings }, account),
+    releaseGrant(account) {
+      releaseGoogleGrant({ http: platform.http, clock, logger, secrets, tokens, settings }, account)
+      // The removal took the account's calendar rows: windows stop showing its meetings now, not at the next edge of a cue.
+      meetings.meetingCalendar.changed()
+    },
     foldersMayHaveChanged: () => void watches.mayHaveChanged(),
     secretSet(accountId) {
       sourceHosts.mayHaveChanged()
@@ -642,6 +651,8 @@ async function serve(parts: Parts): Promise<Core> {
       restartUnavailableWaits(db, isoTime(clock.now()))
       queueReads({ db, clock, random })
       requestCalendarRead({ db, clock, random, settings })
+      // The core's timers do not count the Mac's sleep: a cue that came or went meanwhile is told now.
+      meetings.meetingCalendar.changed()
       scheduler.wake()
       // A folder whose watch was refused or ended is watched again: the Mac may wake to a disk that was away.
       void watches.mayHaveChanged()
@@ -652,6 +663,7 @@ async function serve(parts: Parts): Promise<Core> {
       providers.mayHaveChanged()
       embedding.modelMayHaveChanged()
       settleCalendar({ db, clock, random, settings })
+      meetings.meetingCalendar.changed()
       scheduler.wake()
     },
     // The shutdown method has nobody to tell of a failed stop: whoever waits on `stopped` hears of it.
@@ -671,8 +683,9 @@ async function serve(parts: Parts): Promise<Core> {
     rpc.publish("core.status", { status: "stopping" })
     // While the connections are still there to hear of it, and the store is still open to take what the session holds.
     meetings.sessionService.interrupt()
-    // What the chips still wait for, such as the end of a pause, would read the store once it is closed.
+    // What the chips and the cue still wait for, such as the end of a pause, would read the store once it is closed.
     meetings.suggestions.stop()
+    meetings.meetingCalendar.stop()
     // While the socket still carries their end to whoever follows them, and well before the store closes.
     answers.cancelAll()
     // A watch keeps the process alive, and a change it told later would queue a read in a store that is closing.
@@ -702,6 +715,8 @@ async function serve(parts: Parts): Promise<Core> {
     await closeSocket()
     throw err
   }
+  // The cue keeps its own time from what the calendar holds at the start, once the socket is there to tell windows on.
+  meetings.meetingCalendar.changed()
   // Begun last, so that a start that fails has no background work to stop before its store is closed.
   scheduler.start()
   // Not awaited, and only once the socket listens: a folder on a disk that does not answer never keeps a core from serving.

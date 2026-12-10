@@ -69,6 +69,7 @@ const SAMPLES: { [E in EventName]: EventParams<E> } = {
   "answer.done": { answerId: "01JE0ANSWER", outcome: "cited", timings: TIMINGS, legs: LEGS },
   "answers.changed": { answerIds: ["01JE0ANSWER"] },
   "suggestion.state": { chip: CHIP, paused: false },
+  "calendar.changed": {},
   "facts.changed": { subjectIds: ["made-up-subject"] }
 }
 const ANSWER_EVENTS = ["answer.state", "answer.step", "answer.line", "answer.check", "answer.citations", "answer.done"] as const
@@ -90,6 +91,7 @@ const ALL_EVENTS = [
   ...ANSWER_EVENTS,
   "answers.changed",
   "suggestion.state",
+  "calendar.changed",
   "facts.changed"
 ]
 // No window can ask for a fact, so no window is told that one changed.
@@ -526,6 +528,20 @@ describe("the event table", () => {
     expect(EVENTS["suggestion.state"].params.safeParse(params).success).toBe(false)
   })
 
+  it("calendar.changed tells a window only that calendar.events answers otherwise now, which the window asks", () => {
+    expect(EVENTS["calendar.changed"].params.parse({})).toStrictEqual({})
+    expect(EVENTS["calendar.changed"].window).toBe(true)
+  })
+
+  it.each([
+    ["the meeting cued: a window asks for it", { cue: { accountId: "made-up-account", eventId: "made-up-event" } }],
+    ["the meeting's title, which is the invitation's own text", { title: "Made-up ledger review" }],
+    ["the account whose calendar changed", { accountId: "made-up-account" }],
+    ["what changed", { changed: ["cue"] }]
+  ])("calendar.changed rejects %s", (_label, params) => {
+    expect(EVENTS["calendar.changed"].params.safeParse(params).success).toBe(false)
+  })
+
   it("facts.changed names the subjects whose facts are no longer what a client read, one at least", () => {
     const params = { subjectIds: ["made-up-subject", "another-subject"] }
 
@@ -576,6 +592,7 @@ describe("the event table", () => {
       | "answer.done"
       | "answers.changed"
       | "suggestion.state"
+      | "calendar.changed"
       | "facts.changed"
     >()
     expectTypeOf<EventParams<"core.status">>().toEqualTypeOf<{ status: "stopping" }>()
@@ -665,6 +682,7 @@ describe("the event table", () => {
       chip: { answerId: string; meetingId: string; heard: string } | null
       paused: boolean
     }>()
+    expectTypeOf<EventParams<"calendar.changed">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<EventParams<"facts.changed">>().toEqualTypeOf<{ subjectIds: string[] }>()
   })
 })

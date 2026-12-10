@@ -55,7 +55,7 @@ Read it aloud once, at the pace of a meeting, and record it to an audio file wit
 Wear headphones, so that the recording reaches Kuroko as the other side's audio alone and not through the microphone as well.
 
 1. **Without key terms.** In Settings, under Key terms, leave Send key terms off. Start a meeting that is kept, play the recording to its end, and finish the meeting.
-2. **With key terms.** Type the ten names into Your own terms, one to a line, and save. Switch Send key terms on. Start a second meeting, play the same recording, and finish.
+2. **With key terms.** Type the ten names into Your own terms, one to a line, and save. Switch Send key terms on. In Settings, under Calendar, leave Brief off, so that no invited name joins the list. Start a second meeting, play the same recording, and finish.
 
 Before counting, read the core's log (`logs/core.log` in the data folder) for the second run. It holds a line `keyterms_given` for each stream, with the number of terms it was given, which is ten or more: your sources add names of their own. The run counts only if the provider took the list.
 

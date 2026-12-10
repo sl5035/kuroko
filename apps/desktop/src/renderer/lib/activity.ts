@@ -75,7 +75,7 @@ const PROVIDERS: Record<Provider, { name: string; key: SecretName; endpoints: ke
 // What a call of each role carries, which the compiler asks for: a role it has no words for is shown by the core's name.
 const CALL_WORDS: Record<CallRole, string> = {
   "answer.fast": t(
-    "Questions to answer, with numbered excerpts from your sources, your notes, a meeting's last lines when asked in one, and a picture of your screen when you asked about it"
+    "Questions to answer, with numbered excerpts from your sources, your notes, a meeting's last lines when asked in one, the meeting's brief when it is matched to an event of your Google calendar while the brief is on, and a picture of your screen when you asked about it"
   ),
   "answer.deep": t(
     "Questions for a deeper answer, with numbered excerpts from your sources, your notes, a meeting's last lines when asked in one, and a picture of your screen when you asked about it"

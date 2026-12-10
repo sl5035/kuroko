@@ -2,7 +2,16 @@ import { describe, expect, test } from "vitest"
 import { STATUS_CATEGORIES } from "../../src/connectors/contract"
 import { insertAccount } from "../../src/store/accounts"
 import type { Db } from "../../src/store/database"
-import { issuePrefixes, openProjectNames, peopleNamedSince, repositoryNames } from "../../src/store/index"
+import {
+  issuePrefixes,
+  openProjectNames,
+  peopleNamedSince,
+  peopleWithAddress,
+  readPrincipal,
+  repositoryNames,
+  spokenName
+} from "../../src/store/index"
+import { sampleBench } from "../server/support"
 import { insert } from "./migrations/support"
 import { planOf } from "./support"
 import { ACCOUNT, CREATED, timelineDatabase } from "./timelineTables/support"
@@ -51,7 +60,7 @@ interface Seen {
   kind?: string
   first?: string
   /** What the newest version of the person's own entry at the source is; left out, the source sent none. */
-  entry?: "upsert" | "absent"
+  entry?: "upsert" | "absent" | "tombstone"
 }
 
 /** One identity, of a person of its own unless it names one. */
@@ -315,6 +324,49 @@ describe("the people an event named", () => {
     expect(steps).toContain("SEARCH ns USING INDEX sqlite_autoindex_source_account_1 (id=?)")
     expect(steps).toContain("SEARCH h USING INDEX sqlite_autoindex_object_head_1 (account_id=? AND source=? AND object_id=?)")
     expect(scans(steps)).toEqual(["SCAN i"])
+    expect(steps).not.toContain("AUTOMATIC")
+  })
+})
+
+describe("what one person is called among the key terms", () => {
+  test("is, for each person of the sample workspace, the name the people an event named go by", async () => {
+    const { db } = await sampleBench()
+    const addresses = ["ines", "jonas", "maya", "sam", "theo"].map((name) => `${name}@tallybrook.example`)
+
+    const named = addresses.flatMap((address) => peopleWithAddress(db, address)).map((id) => spokenName(db, id))
+
+    expect(named).toEqual(["Ines Calder", "Jonas Reiter", "Maya Okafor", "Sam Whitlock", "Theo Brandt"])
+    expect(peopleNamedSince(db, "", 100).toSorted()).toEqual(named)
+  })
+
+  test("is none for a person only a login names, whom readPrincipal names by it", () => {
+    const db = database()
+    identity(db, { id: "numbat", account: GIT, name: "numbat", handle: "numbat", seen: SINCE })
+
+    expect(readPrincipal(db, "person-numbat")?.displayName).toBe("numbat")
+    expect(spokenName(db, "person-numbat")).toBeUndefined()
+  })
+
+  test("is none for a person whose only identity's own entry was deleted, and for one only an account on its way out names", () => {
+    const db = database()
+    identity(db, { id: "sam", name: "Sam Whitlock", seen: SINCE, entry: "upsert" })
+    identity(db, { id: "priya", name: "Priya Raman", seen: SINCE, entry: "tombstone" })
+    identity(db, { id: "gone", account: GONE, name: "Ines Calder", seen: SINCE })
+
+    expect(spokenName(db, "person-sam")).toBe("Sam Whitlock")
+    expect(spokenName(db, "person-priya")).toBeUndefined()
+    expect(spokenName(db, "person-gone")).toBeUndefined()
+    expect(spokenName(db, "nobody")).toBeUndefined()
+  })
+
+  test("is read from the person's identities through the index of their person, each account and own entry by its key", () => {
+    const steps = planOf(database(), (noting) => spokenName(noting, "person-maya"))
+
+    expect(steps).toContain("SEARCH n USING INDEX identity_principal (principal_id=?)")
+    expect(steps).toContain("SEARCH ns USING INDEX sqlite_autoindex_source_account_1 (id=?)")
+    expect(steps).toContain("SEARCH h USING INDEX sqlite_autoindex_object_head_1 (account_id=? AND source=? AND object_id=?)")
+    // The statement's one row comes from no table.
+    expect(scans(steps)).toEqual(["SCAN CONSTANT"])
     expect(steps).not.toContain("AUTOMATIC")
   })
 })
