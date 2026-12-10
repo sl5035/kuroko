@@ -140,8 +140,8 @@ export const EVENTS = {
       ),
     window: true
   },
-  // The stored answers that are no longer what a client read: the lines of one went with a source its model was sent, or
-  // the answer went with the meeting it was asked in. A client that wants to know which asks for each.
+  // The stored answers that are no longer what a client read: lines or a deeper search's steps went with a source its model was sent, an
+  // answer that told a line ended keeping none, or the meeting went. An id may be of one not yet shown. A client asks for each it wants.
   "answers.changed": {
     params: z.strictObject({ answerIds: z.array(ANSWER_ID_SCHEMA).min(1) }),
     window: true

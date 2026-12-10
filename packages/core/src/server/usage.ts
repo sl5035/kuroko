@@ -19,7 +19,7 @@ export function usageHandlers({ db, clock, budget }: { db: Db; clock: Clock; bud
   return {
     "usage.summary": ({ since = EVER }) => ({ usage: usageSummary(db, { since }), speech: sttUsageSummary(db, { since }) }),
     "usage.budget"() {
-      // The embedding of chunks is the one kind of work the cap holds, so its role is the one asked about.
+      // Usage's pause speaks of embedding: the other work the cap holds asks `standing` of its own roles before it starts.
       const { capUsd, unpromptedUsd, unpricedCalls, paused } = budget.standing("embed")
       const since = isoTime(clock.now() - BUDGET_WINDOW_MS)
       const askedUsd = spendSince(db, "asked", since).costUsd

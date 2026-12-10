@@ -292,7 +292,8 @@ describe("the models a row's field offers from its provider's list", () => {
 
 describe("what is said under a model its provider's list holds", () => {
   const RETIRING = "OpenAI is retiring this model."
-  const NO_PRICE = "Kuroko has no price for this model, so Usage leaves its calls out of what it says they cost."
+  const NO_PRICE =
+    "Kuroko has no price for this model, so Usage leaves its calls out of what it says they cost, and nothing Kuroko does by itself runs on it."
   const LISTING = [
     listedModel("made-up-kept"),
     listedModel("made-up-retiring", { deprecated: true }),

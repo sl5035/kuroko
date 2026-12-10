@@ -8,7 +8,8 @@ import { disconnectAccount, disconnectHandlers } from "../../src/ingest/disconne
 import { drain } from "../../src/ingest/jobs"
 import { entityIdOf } from "../../src/ledger/ids"
 import { subjectTimeline } from "../../src/ledger/timeline"
-import { ProviderError, type LlmImage, type LlmReplay, type LlmToolCall, type LlmUsage } from "../../src/models/types"
+import type { BudgetStanding } from "../../src/models/budget"
+import { ProviderError, type LlmImage, type LlmReplay, type LlmToolCall, type LlmUsage, type ModelRole } from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
 import { readAccount } from "../../src/store/accounts"
 import { readAnswer, type AnswerTrigger, type LineCheck } from "../../src/store/answers"
@@ -33,6 +34,7 @@ import {
   removal,
   type Bench
 } from "../ingest/support"
+import { OPEN_STANDING } from "../live/questions/support"
 import { eventLoopTurn } from "../server/support"
 import {
   ALL_LEGS_OK,
@@ -434,7 +436,8 @@ describe("the calls an answer makes", () => {
   test.each<[BudgetClass, AnswerTrigger]>([
     ["asked", "typed"],
     ["asked", "manual"],
-    ["unprompted", "auto"]
+    ["unprompted", "auto"],
+    ["unprompted", "suggested"]
   ])("are each made %s when its trigger is %s: its search, its call to the model and each line's check", async (budget, trigger) => {
     const bench = await seededBench()
     const { engine, runner, told, asked } = engineOver(bench, ALL_TITLES)
@@ -4210,18 +4213,35 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
   }
 
   /**
-   * An engine whose first search finds the kick-off message alone, and whose deeper searches find the issue and the design by
-   * the words above: what it is handed for deeper searches counts how often it is asked whether deep answers take tools.
+   * An engine whose first search finds the kick-off message alone, and whose deeper searches find the issue and the design by the
+   * words above. What it is handed for them notes each time it is asked, and its cap holds the work of the roles in `held`.
    */
-  async function followingUp({ takesTools = true, ...options }: EngineOptions & { takesTools?: boolean } = {}) {
+  async function followingUp({
+    takesTools = true,
+    held = {},
+    standingFails,
+    ...options
+  }: EngineOptions & {
+    takesTools?: boolean
+    held?: Partial<Record<ModelRole, BudgetStanding["paused"]>>
+    /** Thrown by every read of the cap when set. */
+    standingFails?: Error
+  } = {}) {
     const bench = await seededBench()
     const { embedQueries, requests } = embedderOf()
-    const asked = { takesTools: 0 }
+    const asked: { takesTools: number; standing: ModelRole[] } = { takesTools: 0, standing: [] }
     const followUp: FollowUpSeams = {
       embedQueries,
       deepTakesTools() {
         asked.takesTools += 1
         return takesTools
+      },
+      budget: {
+        standing(role) {
+          asked.standing.push(role)
+          if (standingFails !== undefined) throw standingFails
+          return { ...OPEN_STANDING.standing(role), paused: held[role] ?? null }
+        }
       }
     }
     const byQuery = { [ISSUE_WORDS]: [chunkTitled(bench.db, OWNER_TITLE)], [DESIGN_WORDS]: [chunkTitled(bench.db, DESIGN_TITLE)] }
@@ -4308,7 +4328,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     }
   )
 
-  test("follows no question the core took by itself, no answer that showed a line and no question about the screen: whether deep answers take tools is never asked, and each ends as its fast path left it", async () => {
+  test("follows no question the core took by itself, no answer that showed a line and no question about the screen: whether deep answers take tools is never asked, nor the cap, and each ends as its fast path left it", async () => {
     const { bench, engine, runner, told, asked } = await followingUp()
     runner.reply(...NEEDS_DEEP)
     // The kick-off states this line in its words, and the check finds it against what the kick-off says.
@@ -4329,6 +4349,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     ])
     expect(linesTold(told, shownAndWithdrawn.answerId)).toHaveLength(1)
     expect(asked.takesTools).toBe(0)
+    expect(asked.standing).toEqual([])
     expect(runner.callsTo("answer.deep")).toEqual([])
     expect(ends.map(({ answerId }) => followUpOf(bench, answerId))).toEqual(Array(3).fill({ followUpAt: null, followUpVersion: null }))
     expect(ends.flatMap(({ answerId }) => stagesTold(told, answerId))).not.toContain("following_up")
@@ -4358,6 +4379,85 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
       expect(logged(logger)).toMatchObject({ reason: "deep_unavailable", ...NO_FOLLOW_UP })
     }
   )
+
+  test("asks the cap for each role a deeper search calls, in order, and starts it while none is held", async () => {
+    const { engine, runner, told, asked } = await followingUp()
+    runner.reply(...NEEDS_DEEP)
+    deeperSearch(runner)
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "cited", reason: null })
+    expect(stagesTold(told, id)).toContain("following_up")
+    expect(runner.callsTo("answer.deep")).toHaveLength(3)
+    expect(asked.standing).toEqual(["answer.deep", "embed", "classify"])
+  })
+
+  test.each([
+    ["answer.deep", "over_cap", ["answer.deep"]],
+    ["answer.deep", "unpriced_model", ["answer.deep"]],
+    ["embed", "over_cap", ["answer.deep", "embed"]],
+    ["embed", "unpriced_model", ["answer.deep", "embed"]],
+    ["classify", "over_cap", ["answer.deep", "embed", "classify"]],
+    ["classify", "unpriced_model", ["answer.deep", "embed", "classify"]]
+  ] satisfies [ModelRole, NonNullable<BudgetStanding["paused"]>, ModelRole[]][])(
+    "leaves a typed question's answer as its first search ended while the cap holds the work of any role a deeper search calls: %s, paused %s",
+    async (role, paused, roles) => {
+      const { bench, engine, runner, told, asked, logger } = await followingUp({ held: { [role]: paused } })
+      runner.reply(...NEEDS_DEEP)
+
+      const id = engine.ask({ question: QUESTION, trigger: "typed" })
+      await told.end(id)
+
+      expect(told.of(id)).toEqual([
+        { type: "state", state: "retrieving", question: QUESTION },
+        { type: "state", state: "generating" },
+        { type: "end", outcome: "not_recorded", reason: "needs_deep_search", timings: NO_LINE_TIMINGS, legs: ALL_LEGS_OK }
+      ])
+      expect(readAnswer(bench.db, id)).toMatchObject({ state: "not_recorded", reason: "needs_deep_search", text: null, trail: null })
+      expect(followUpOf(bench, id)).toEqual({ followUpAt: null, followUpVersion: null })
+      expect(runner.calls.map((call) => call.role)).toEqual(["answer.fast"])
+      expect(asked.standing).toEqual(roles)
+      expect(logged(logger)).toMatchObject({ reason: "needs_deep_search", ...NO_FOLLOW_UP })
+    }
+  )
+
+  test("leaves a typed question's answer unsupported, as its first search ended, when no line of its fast reply held up and the cap holds a deeper search", async () => {
+    const { bench, engine, runner, told, logger } = await followingUp({ held: { "answer.deep": "over_cap" } })
+    runner.reply(...UNSUPPORTED)
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    await told.end(id)
+
+    expect(told.of(id)).toEqual([
+      { type: "state", state: "retrieving", question: QUESTION },
+      { type: "state", state: "generating" },
+      { type: "end", outcome: "not_recorded", reason: "unsupported", timings: NO_LINE_TIMINGS, legs: ALL_LEGS_OK }
+    ])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "not_recorded", reason: "unsupported", trail: null })
+    expect(followUpOf(bench, id)).toEqual({ followUpAt: null, followUpVersion: null })
+    expect(runner.calls.map((call) => call.role)).toEqual(["answer.fast"])
+    expect(logged(logger)).toMatchObject({ reason: "unsupported", ...NO_FOLLOW_UP })
+  })
+
+  test("fails a typed question's answer through the engine's own boundary when the cap cannot be read as a deeper search falls due, and starts none", async () => {
+    const { bench, engine, runner, told, asked, logger } = await followingUp({ standingFails: new Error("the disk is full") })
+    runner.reply(...NEEDS_DEEP)
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "failed", reason: "internal" })
+    expect(stagesTold(told, id)).toEqual(["retrieving", "generating"])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "failed", reason: "internal", trail: null })
+    expect(followUpOf(bench, id)).toEqual({ followUpAt: null, followUpVersion: null })
+    expect(runner.calls.map((call) => call.role)).toEqual(["answer.fast"])
+    expect(asked.standing).toEqual(["answer.deep"])
+    expect(logger.records.filter(({ event }) => event === "failed")).toMatchObject([
+      { level: "warn", fields: { answerId: id, reason: "internal", error: "Error" } }
+    ])
+  })
 
   test("follows up one answer at a time: one due while another follows up ends as its fast path left it, as does one due once that one has ended and the other still searches, and one due after the follow-up has ended follows up", async () => {
     const { bench, engine, runner, told } = await followingUp()

@@ -1,13 +1,13 @@
 import { describe, expect, test } from "vitest"
 import type { FastPathEnding } from "../../src/answer/fastPath"
-import { FOLLOW_UP_WINDOW_MS, followUpDue, followUpStart, MAX_FOLLOW_UPS_A_DAY } from "../../src/answer/route"
+import { FOLLOW_UP_ROLES, FOLLOW_UP_WINDOW_MS, followUpDue, followUpStart, MAX_FOLLOW_UPS_A_DAY } from "../../src/answer/route"
 
 const NEEDS_DEEP: FastPathEnding = { state: "not_recorded", reason: "needs_deep_search" }
 const UNSUPPORTED: FastPathEnding = { state: "not_recorded", reason: "unsupported" }
 /** A question the user typed, whose fast path showed no line, with no picture of the screen. */
 const TYPED = { trigger: "typed", linesShown: 0, image: false } as const
-/** Room for a deeper search to start: its model takes tools, none runs, and few started in the last 24 hours. */
-const ROOM = { takesTools: true, oneRunning: false, startedInLast24Hours: 0 }
+/** Room for a deeper search to start: its model takes tools, none runs, the cap holds nothing, and few started in the last 24 hours. */
+const ROOM = { takesTools: true, oneRunning: false, capHolds: false, startedInLast24Hours: 0 }
 
 describe("whether a deeper search is due once the fast path has ended", () => {
   test.each([
@@ -19,8 +19,13 @@ describe("whether a deeper search is due once the fast path has ended", () => {
     expect(followUpDue({ ...TYPED, ending, trigger })).toBe(true)
   })
 
-  test.each([NEEDS_DEEP, UNSUPPORTED])("is never due for a question the core took by itself: %j", (ending) => {
-    expect(followUpDue({ ...TYPED, ending, trigger: "auto" })).toBe(false)
+  test.each([
+    ["auto", NEEDS_DEEP],
+    ["auto", UNSUPPORTED],
+    ["suggested", NEEDS_DEEP],
+    ["suggested", UNSUPPORTED]
+  ] as const)("is never due for a question the core took by itself, its trigger %s: %j", (trigger, ending) => {
+    expect(followUpDue({ ...TYPED, ending, trigger })).toBe(false)
   })
 
   test.each<FastPathEnding>([
@@ -62,11 +67,24 @@ describe("whether a due deeper search starts", () => {
 
   test("is unavailable when its model cannot be offered tools, also while another runs and the day's searches are used", () => {
     expect(followUpStart({ ...ROOM, takesTools: false })).toBe("unavailable")
-    expect(followUpStart({ takesTools: false, oneRunning: true, startedInLast24Hours: 20 })).toBe("unavailable")
+    expect(followUpStart({ takesTools: false, oneRunning: true, capHolds: false, startedInLast24Hours: 20 })).toBe("unavailable")
+  })
+
+  test("is unavailable when its model cannot be offered tools, also while the cap holds", () => {
+    expect(followUpStart({ ...ROOM, takesTools: false, capHolds: true })).toBe("unavailable")
   })
 
   test("does not start now while another answer follows up", () => {
     expect(followUpStart({ ...ROOM, oneRunning: true })).toBe("not_now")
+  })
+
+  test("does not start now while the cap holds a model it would call, with room otherwise", () => {
+    expect(followUpStart({ ...ROOM, capHolds: true })).toBe("not_now")
+    expect(followUpStart({ ...ROOM, capHolds: true, startedInLast24Hours: 19 })).toBe("not_now")
+  })
+
+  test("asks the cap for the roles a deeper search calls: its turns, the embedding of each round's searches, and its lines' checks", () => {
+    expect(FOLLOW_UP_ROLES).toEqual(["answer.deep", "embed", "classify"])
   })
 
   test("does not start now once twenty started in the last 24 hours, and starts at nineteen", () => {

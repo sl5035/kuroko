@@ -2,6 +2,7 @@ import { RpcError } from "@kuroko/protocol"
 import { lastHeardSeq } from "../answer/conversation"
 import type { PreparedAnswers } from "../answer/prepared"
 import { createSuggestions, type Suggestions } from "../live/questions/suggestions"
+import type { Budget } from "../models/budget"
 import { sleepUsing, type Cancel, type Clock } from "../platform/clock"
 import type { Logger } from "../platform/logger"
 import { isAnswerHidden, readAnswer } from "../store/answers"
@@ -14,6 +15,7 @@ export interface SuggestionsWiring {
   clock: Clock
   logger: Logger
   answers: PreparedAnswers
+  budget: Pick<Budget, "standing">
   /** Sends an event to every connection subscribed to it. */
   publish: RpcServer["publish"]
   /** Where the newest words heard in the meeting in session end, in milliseconds into it, stored or not; undefined for another meeting. */
@@ -29,13 +31,14 @@ export interface CoreSuggestions extends Suggestions {
 type SuggestionHandlers = Pick<ServiceHandlers, "suggestion.get" | "suggestion.open" | "suggestion.dismiss">
 
 /** The chips of a core's meetings: on while `meeting.suggestions` is `chips`, and each of their states told to whoever listens. */
-export function createCoreSuggestions({ db, clock, logger, answers, publish, saidTo }: SuggestionsWiring): CoreSuggestions {
+export function createCoreSuggestions({ db, clock, logger, answers, budget, publish, saidTo }: SuggestionsWiring): CoreSuggestions {
   const timers = stoppableTimers(clock)
   const suggestions = createSuggestions({
     db,
     clock: timers.clock,
     logger,
     answers,
+    budget,
     enabled: () => readSettings(db, logger)["meeting.suggestions"] === "chips",
     heardSeq: (meetingId) => lastHeardSeq(db, meetingId, saidTo(meetingId)),
     tell: (state) => publish("suggestion.state", state)

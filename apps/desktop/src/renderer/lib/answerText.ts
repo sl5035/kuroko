@@ -54,7 +54,7 @@ function reasonInWords(reason: NonNullable<AnswerView["reason"]>): string {
       return t("The model read what was found and said that the answer is not recorded there.")
     case "needs_deep_search":
       return t(
-        "The question needs a deeper search, which was not started: Kuroko runs one at a time, at most 20 a day, and none for a question about your screen."
+        "The question needs a deeper search, which was not started: Kuroko runs one at a time, at most 20 a day, none for a suggestion or a question about your screen, and none while the cap on what it spends by itself holds that work."
       )
     case "unsupported":
       return t("The model's answer did not hold up against its sources, so none of it is shown.")

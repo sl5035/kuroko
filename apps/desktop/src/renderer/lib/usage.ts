@@ -183,7 +183,7 @@ export interface BudgetWords {
   beside: string
   /** How many calls of that work had no known cost; null when none had. */
   unpriced: string | null
-  /** What is paused and why, or that nothing is. */
+  /** What is paused and why, or what the cap holds while nothing is. */
   paused: string
 }
 
@@ -196,22 +196,22 @@ function pausedInWords({ capUsd, paused }: MethodResult<"usage.budget">): string
   switch (paused) {
     case null:
       return t(
-        "Nothing is paused. The cap holds the embedding of new and changed items, which Kuroko does by itself whenever an embedding model is in use."
+        "What Kuroko did by itself in the last 24 hours is under the cap. The cap holds that work: embedding new and changed items, judging the other side's questions and preparing their suggestions while suggestions are on, and searching further for an answer. None of it runs on a model Kuroko has no price for."
       )
     case "over_cap":
       // At a cap of 0 no spending that passes out of the 24 hours ends the pause: only a raised cap does.
       if (capUsd === 0) {
         return t(
-          "Paused: the cap is {cap}, so Kuroko embeds nothing new or changed by itself until the cap is raised, and search finds new items by their words alone. Answers you ask for and listening are never paused.",
+          "Paused: the cap is {cap}, so Kuroko embeds nothing new or changed by itself until the cap is raised, and search finds new items by their words alone. Meanwhile no question of the other side is judged, no suggestion is prepared and no answer is searched further. Answers you ask for are still given, with no further search, and listening is never paused.",
           { cap: capInDollars(capUsd) }
         )
       }
       return t(
-        "Paused: what Kuroko did by itself in the last 24 hours reached the cap, so it is not embedding new or changed items, and search finds them by their words alone. Embedding goes on by itself as that spending passes out of the last 24 hours. Answers you ask for and listening are never paused."
+        "Paused: what Kuroko did by itself in the last 24 hours reached the cap, so it is not embedding new or changed items, and search finds them by their words alone. Meanwhile no question of the other side is judged, no suggestion is prepared and no answer is searched further. Embedding goes on by itself as that spending passes out of the last 24 hours. Answers you ask for are still given, with no further search, and listening is never paused."
       )
     case "unpriced_model":
       return t(
-        "Paused: Kuroko has no price for the embedding model in use, so the cap could not count what embedding costs, and Kuroko is not embedding new or changed items: search finds them by their words alone. Under Models, choose Default for Embedding, or a model Kuroko has a price for. Answers you ask for and listening are never paused."
+        "Paused: Kuroko has no price for the embedding model in use, so the cap could not count what embedding costs, and Kuroko is not embedding new or changed items: search finds them by their words alone. Meanwhile no suggestion is prepared and no answer is searched further. Under Models, choose Default for Embedding, or a model Kuroko has a price for. Answers you ask for are still given, with no further search, and listening is never paused."
       )
   }
 }

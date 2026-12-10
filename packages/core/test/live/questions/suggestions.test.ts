@@ -5,6 +5,8 @@ import type { AnswerEvent } from "../../../src/answer/engine"
 import type { ChipState } from "../../../src/live/questions/chips"
 import { createSuggestions, namesTopic, type Suggestions } from "../../../src/live/questions/suggestions"
 import type { Candidate, CandidateEnd } from "../../../src/live/questions/watch"
+import type { BudgetStanding } from "../../../src/models/budget"
+import type { ModelRole } from "../../../src/models/types"
 import {
   insertCandidate,
   insertMeeting,
@@ -19,7 +21,17 @@ import {
 import { MemoryLogger } from "../../../src/testing/index"
 import { CountingClock } from "../../platform/support"
 import { closing, tempDir } from "../../store/support"
-import { checkOf, citationsOf, endOf, heldCandidate, lineOf, standInAnswers, type HeldCandidate, type StandInAnswers } from "./support"
+import {
+  checkOf,
+  citationsOf,
+  endOf,
+  heldCandidate,
+  lineOf,
+  OPEN_STANDING,
+  standInAnswers,
+  type HeldCandidate,
+  type StandInAnswers
+} from "./support"
 
 const MEETING = "meeting-1"
 const OTHER_MEETING = "meeting-2"
@@ -49,6 +61,12 @@ interface SuggestionsBench {
   lastHeard: number | undefined
   /** The meetings that line was read for, in order. */
   heardReads: string[]
+  /** Why the cap holds the work of each role, as the suggestions are told when they ask: no role's until a test says. */
+  paused: Partial<Record<ModelRole, BudgetStanding["paused"]>>
+  /** Every role the suggestions asked the cap about, in order. */
+  standingAsked: ModelRole[]
+  /** Thrown by every read of the cap while it is set. */
+  standingFails: Error | null
   told: Told[]
   /** Every line a candidate heard. */
   said: string[]
@@ -74,6 +92,9 @@ function openSuggestionsBench(): SuggestionsBench {
     switchFails: null,
     lastHeard: undefined,
     heardReads: [],
+    paused: {},
+    standingAsked: [],
+    standingFails: null,
     told: [],
     said: []
   }
@@ -82,6 +103,13 @@ function openSuggestionsBench(): SuggestionsBench {
     clock,
     logger,
     answers,
+    budget: {
+      standing(role) {
+        seams.standingAsked.push(role)
+        if (seams.standingFails !== null) throw seams.standingFails
+        return { ...OPEN_STANDING.standing(role), paused: seams.paused[role] ?? null }
+      }
+    },
     enabled() {
       if (seams.switchFails !== null) throw seams.switchFails
       return seams.on
@@ -349,6 +377,128 @@ describe("suggestions, what is prepared", () => {
     expect(asked).toEqual([null])
     expect(codes(bench)).toEqual(["ended"])
     expect(bench.answers.calls).toEqual([])
+  })
+})
+
+describe("suggestions, the cap on what Kuroko spends by itself", () => {
+  test.each([
+    ["answer.fast", "over_cap", ["answer.fast"]],
+    ["answer.fast", "unpriced_model", ["answer.fast"]],
+    ["embed", "over_cap", ["answer.fast", "embed"]],
+    ["embed", "unpriced_model", ["answer.fast", "embed"]],
+    ["classify", "over_cap", ["answer.fast", "embed", "classify"]],
+    ["classify", "unpriced_model", ["answer.fast", "embed", "classify"]]
+  ] satisfies [ModelRole, NonNullable<BudgetStanding["paused"]>, ModelRole[]][])(
+    "settles an ask capped, preparing nothing, while the cap holds the work of any model a prepared answer calls: %s, paused %s",
+    (role, paused, asked) => {
+      const bench = openSuggestionsBench()
+      bench.paused[role] = paused
+
+      ask(bench, 1)
+
+      expect(records(bench)).toEqual([{ candidateId: "candidate-1", answerId: null, chip: "capped", chipMs: null }])
+      expect(bench.answers.calls).toEqual([])
+      expect(bench.answers.prepared).toEqual(new Map())
+      expect(bench.standingAsked).toEqual(asked)
+      expect(suggestionLines(bench)).toEqual([
+        { meetingId: MEETING, candidateId: "candidate-1", answerId: null, chip: "capped", chipMs: null }
+      ])
+      expect(bench.told).toEqual([])
+    }
+  )
+
+  test("asks the cap for each of the three roles, in order, before it prepares", () => {
+    const bench = openSuggestionsBench()
+    const askedAtPrepare: ModelRole[][] = []
+    bench.answers.onCall = () => void askedAtPrepare.push([...bench.standingAsked])
+
+    ask(bench, 1)
+
+    expect(bench.answers.calls).toEqual(["prepare answer-1 at 0"])
+    expect(askedAtPrepare).toEqual([["answer.fast", "embed", "classify"]])
+    expect(bench.standingAsked).toEqual(["answer.fast", "embed", "classify"])
+    expect(records(bench)).toEqual([{ candidateId: "candidate-1", answerId: "answer-1", chip: null, chipMs: null }])
+  })
+
+  test("asks the cap nothing for an ask held back by its topic, a pause or the hour's twelve", async () => {
+    const byTopic = openSuggestionsBench()
+    ask(byTopic, 1, { names: [KESTREL] })
+    confirmFirstLine(byTopic, "answer-1")
+    byTopic.suggestions.dismiss("answer-1")
+    const byPause = openSuggestionsBench()
+    for (const n of [1, 2, 3]) {
+      await reach(byPause, (n - 1) * 30_000)
+      ask(byPause, n)
+      confirmFirstLine(byPause, `answer-${n}`)
+      byPause.suggestions.dismiss(`answer-${n}`)
+    }
+    const byTheHour = openSuggestionsBench()
+    for (let n = 1; n <= 12; n += 1) {
+      await reach(byTheHour, (n - 1) * 1_000)
+      ask(byTheHour, n)
+    }
+    const benches = [byTopic, byPause, byTheHour]
+    const before = benches.map(({ standingAsked }) => standingAsked.length)
+
+    ask(byTopic, 2, { names: [KESTREL] })
+    ask(byPause, 4)
+    ask(byTheHour, 13)
+
+    expect(benches.map((bench) => codes(bench).at(-1))).toEqual(["topic", "paused", "budget"])
+    expect(benches.map(({ standingAsked }, index) => standingAsked.slice(before[index]))).toEqual([[], [], []])
+    expect(before).toEqual([3, 9, 36])
+  })
+
+  test("counts a capped ask among none of the hour's twelve", async () => {
+    const bench = openSuggestionsBench()
+    bench.paused.embed = "over_cap"
+    ask(bench, 1)
+    bench.paused = {}
+    for (let n = 2; n <= 13; n += 1) {
+      await reach(bench, (n - 1) * 1_000)
+      ask(bench, n)
+    }
+    const twelve = prepares(bench).length
+
+    // 3,599,999 ms after the first one prepared: the twelve are all still within the hour.
+    await reach(bench, 3_600_999)
+    ask(bench, 14)
+
+    expect(twelve).toBe(12)
+    expect(codes(bench)).toEqual(["capped", ...Array.from({ length: 12 }, () => null), "budget"])
+  })
+
+  test("records an ask ended when the cap cannot be read, logs it as failed and prepares nothing", () => {
+    const bench = openSuggestionsBench()
+    bench.standingFails = new Error("the disk is full")
+
+    ask(bench, 1)
+
+    expect(bench.standingAsked).toEqual(["answer.fast"])
+    expect(bench.answers.calls).toEqual([])
+    expect(records(bench)).toEqual([{ candidateId: "candidate-1", answerId: null, chip: "ended", chipMs: null }])
+    expect(bench.logger.records.filter(({ level }) => level === "error")).toEqual([
+      {
+        level: "error",
+        scope: "live",
+        event: "suggestion_failed",
+        fields: { meetingId: MEETING, candidateId: "candidate-1", error: "Error" }
+      }
+    ])
+  })
+
+  test("lets a press of Answer for a capped ask's line take no prepared answer", () => {
+    const bench = openSuggestionsBench()
+    bench.paused.classify = "unpriced_model"
+    ask(bench, 1)
+    bench.lastHeard = 1
+
+    const adopted = bench.suggestions.adoptHeard(MEETING)
+
+    expect(adopted).toBeUndefined()
+    expect(bench.heardReads).toEqual([MEETING])
+    expect(bench.answers.calls).toEqual([])
+    expect(records(bench)).toEqual([{ candidateId: "candidate-1", answerId: null, chip: "capped", chipMs: null }])
   })
 })
 

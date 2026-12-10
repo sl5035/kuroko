@@ -56,7 +56,9 @@ describe("classify", () => {
       signal: expect.any(AbortSignal)
     })
     expect(request).not.toHaveProperty("cachedContext")
-    expect(calls(bench.db)).toMatchObject([{ role: "classify", model: "made-up-quoll-mini", outcome: "ok", purposeRef: CANDIDATE }])
+    expect(calls(bench.db)).toMatchObject([
+      { role: "classify", model: "made-up-quoll-mini", outcome: "ok", purposeRef: CANDIDATE, budget: "unprompted" }
+    ])
     // The provider's request ends with the caller's signal.
     const endedBefore = request?.signal?.aborted
     caller.abort()

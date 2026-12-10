@@ -1,5 +1,6 @@
 import { ANSWER_LINE_REASON_SCHEMA, NO_QUESTION_HEARD, RpcError } from "@kuroko/protocol"
 import type { EmbedQueries, Retrieval } from "../index/types"
+import type { Budget } from "../models/budget"
 import { ProviderError, type LlmImage } from "../models/types"
 import { errorFields, type LogFields } from "../platform/logger"
 import { newId, type Random } from "../platform/random"
@@ -39,7 +40,7 @@ import { lineOf, type LineKind, type ReplyLine } from "./parse"
 import { CHECK_PROMPT } from "./prompts/check"
 import { FAST_PROMPT } from "./prompts/fast"
 import { SLOW_PROMPT } from "./prompts/slow"
-import { FOLLOW_UP_WINDOW_MS, followUpDue, followUpStart } from "./route"
+import { FOLLOW_UP_ROLES, FOLLOW_UP_WINDOW_MS, followUpDue, followUpStart } from "./route"
 import { newSlowProgress, runSlowPath, type SlowPathHooks, type SlowPathProgress } from "./slowPath"
 
 /** What a client can show for an answer that failed: the first three are the model provider's doing, the last is the core's own. */
@@ -131,6 +132,8 @@ export interface FollowUpSeams {
   embedQueries: EmbedQueries
   /** Whether the model that serves deep answers now can be offered tools: its provider takes them, and its key is set. */
   deepTakesTools(): boolean
+  /** Asked for every role a deeper search calls as one falls due: while it holds any, the search does not start. */
+  budget: Pick<Budget, "standing">
 }
 
 export interface AnswerEngineOptions extends FastPathSeams {
@@ -300,6 +303,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
     const start = followUpStart({
       takesTools: followUp.deepTakesTools(),
       oneRunning: followingUp !== undefined,
+      capHolds: FOLLOW_UP_ROLES.some((role) => followUp.budget.standing(role).paused !== null),
       startedInLast24Hours: followUpsSince(db, new Date(now - FOLLOW_UP_WINDOW_MS).toISOString())
     })
     if (start === "unavailable") return { state: "not_recorded", reason: "deep_unavailable" }

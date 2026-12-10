@@ -9,6 +9,8 @@ import { PROTOCOL_VERSION } from "../src/version"
 // Version 6 had no accounts of sources, no Linear or GitHub, no sweep, no speech in usage, no word for a wake, and no timed embedding.
 // Version 7 had no check of an answer's lines (a line's number, state and reason, the event of a settled check, a checking answer), no
 // fact timeline (its method and its event), no development method that checks a line, and no setting to withdraw a line or send key terms.
-it("speaks protocol version 8", () => {
-  expect(PROTOCOL_VERSION).toBe(8)
+// Version 8 had no deeper search (its state, steps and trail, and two reasons to abstain), no chips (their setting, methods and event,
+// and answers hidden until shown), no cap and its usage.budget, no backups in health or their folder, and no list of a provider's models.
+it("speaks protocol version 9", () => {
+  expect(PROTOCOL_VERSION).toBe(9)
 })

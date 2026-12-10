@@ -622,7 +622,7 @@ test("the Sources section lists a source once the core holds it and keeps it thr
   ).toBeVisible()
   await expect(
     settings.getByText(
-      "Nothing is paused. The cap holds the embedding of new and changed items, which Kuroko does by itself whenever an embedding model is in use.",
+      "What Kuroko did by itself in the last 24 hours is under the cap. The cap holds that work: embedding new and changed items, judging the other side's questions and preparing their suggestions while suggestions are on, and searching further for an answer. None of it runs on a model Kuroko has no price for.",
       { exact: true }
     )
   ).toBeVisible()

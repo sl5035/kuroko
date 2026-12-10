@@ -19,6 +19,7 @@ import { isoTimeSchema } from "../../src/connectors/contract"
 import type { CandidateListener } from "../../src/live/questions/watch"
 import { STT_PROVIDERS } from "../../src/live/stt/index"
 import type { SttProvider } from "../../src/live/stt/types"
+import { createBudget } from "../../src/models/budget"
 import { CATALOG, costOf } from "../../src/models/catalog"
 import { keyNameOf } from "../../src/models/config"
 import { createProviderRegistry, type ProviderRegistry } from "../../src/models/registry"
@@ -357,7 +358,12 @@ export function liveParts({
     sttProvider: stt.provider,
     keyterms: createKeytermSource(bench),
     meetingLog,
-    questions: createCoreQuestionWatch({ ...bench, runner: models, listener }),
+    questions: createCoreQuestionWatch({
+      ...bench,
+      runner: models,
+      listener,
+      budget: createBudget({ ...bench, secrets, catalog: CATALOG, costOf })
+    }),
     suggestions: suggestions ?? {
       userSpoke: (meetingId) => void chipsTold.push(`userSpoke ${meetingId}`),
       sessionChanged: (meetingId, state) => void chipsTold.push(`sessionChanged ${meetingId} ${state}`)

@@ -233,7 +233,13 @@ export function listedModelNote(listing: readonly ModelListing[], id: string, pr
   if (model === undefined) return null
   const lines: string[] = []
   if (model.deprecated) lines.push(t("{provider} is retiring this model.", { provider: PROVIDER_WORDS[provider] }))
-  if (!model.priced) lines.push(t("Kuroko has no price for this model, so Usage leaves its calls out of what it says they cost."))
+  if (!model.priced) {
+    lines.push(
+      t(
+        "Kuroko has no price for this model, so Usage leaves its calls out of what it says they cost, and nothing Kuroko does by itself runs on it."
+      )
+    )
+  }
   return lines
 }
 

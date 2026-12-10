@@ -1,5 +1,7 @@
 import type { EventName } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
+import { createBudget } from "../../src/models/budget"
+import { CATALOG, costOf } from "../../src/models/catalog"
 import { memorySecrets } from "../../src/platform/secrets"
 import type { RpcServer } from "../../src/server/rpc"
 import { createCoreSuggestions, suggestionHandlers } from "../../src/server/suggestions"
@@ -43,6 +45,7 @@ async function serveChips() {
   const suggestions = createCoreSuggestions({
     ...bench,
     answers,
+    budget: createBudget({ ...bench, secrets: memorySecrets(), catalog: CATALOG, costOf }),
     publish: (event, params) => relay.publish(event, params),
     saidTo: () => undefined
   })
@@ -306,6 +309,7 @@ describe("the chips of a core that stops", () => {
     const suggestions = createCoreSuggestions({
       ...bench,
       answers,
+      budget: createBudget({ ...bench, secrets: memorySecrets(), catalog: CATALOG, costOf }),
       publish: (_event, params) => void told.push(params),
       saidTo: () => undefined
     })

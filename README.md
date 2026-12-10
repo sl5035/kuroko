@@ -8,13 +8,14 @@ The name comes from kabuki's kuroko, the black-clad stagehands who help actors i
 
 What works today:
 
-- **Meetings.** Listen sends your microphone and what your Mac plays to a speech-to-text provider on your own key (Deepgram or AssemblyAI), and shows the transcript. Key terms, off until switched on in Settings, also send it your own terms and your sources' names. A meeting you keep can be searched later; one you do not is erased when it ends.
-- **Answers.** A question you type is answered from what Kuroko's sources hold, on your own model key (OpenAI or Anthropic), each line with its sources. A second, small model then checks each line a model wrote from your sources, which reads Confirmed or Not confirmed; taking a line back is a setting that ships off. A plain question about an issue's owner, state or due date is answered from its tracker's record with no model, marked From the record. When the first search cannot answer a question you asked, Kuroko searches further by itself, on an OpenAI model. While Kuroko listens, the Answer button answers the last thing the other side said; a question about your screen, from a picture of it.
+- **Meetings.** Listen sends your microphone and what your Mac plays to a speech-to-text provider on your own key (Deepgram or AssemblyAI), and shows the transcript. Key terms, off until switched on in Settings, also send it your own terms and your sources' names. A meeting you keep can be searched later, and one you do not is erased when it ends. Suggestions, off until switched on, offer an answer to the other side's question.
+- **Answers.** A question you type is answered from what Kuroko's sources hold, on your own model key (OpenAI or Anthropic), each line with its sources. A second, small model then checks each line a model wrote from your sources, which reads Confirmed or Not confirmed. A plain question about an issue's owner, state or due date is answered from its tracker's record with no model, marked From the record. When the first search cannot answer a question you asked, Kuroko searches further by itself, on an OpenAI model. While Kuroko listens, the Answer button answers the last thing the other side said. A question about your screen is answered from a picture of it.
+- **Your data.** A daily backup, made anew soon after a deletion and kept out of Time Machine, and a cap of $5 in any 24 hours on what Kuroko spends by itself.
 - **Sources.** The meetings you keep; Linear and GitHub, connected in Settings, Sources, with a key or token that can only read; and, for development, a made-up sample workspace.
 
-Not built yet: the connectors to Slack and documents, facts from what people write and say, answers that take several searches on Anthropic's models, and noticing a question by itself.
+Not built yet: the connectors to Slack and documents, facts from what people write and say, and answers that take several searches on Anthropic's models.
 
-Only OpenAI's answers and embeddings and Deepgram's speech-to-text have been run by hand against the real services. Anthropic, AssemblyAI and the connectors to [Linear](docs/setup/linear.md) and [GitHub](docs/setup/github.md) are written from the services' documentation, and neither connector has read a real workspace or repository. No automated test uses a real key.
+Only OpenAI's answers and embeddings and Deepgram's speech-to-text have been run by hand against the real services. Anthropic, AssemblyAI and the connectors to [Linear](docs/setup/linear.md) and [GitHub](docs/setup/github.md) are written from the services' documentation, and neither connector has read a real workspace or repository.
 
 ## How it works
 
@@ -40,7 +41,7 @@ pnpm kuroko seed fixtures/workspaces/small
 pnpm kuroko ask "what is the status of ENG-101"
 ```
 
-These use the development data folder, as `pnpm dev` does. `ask` answers this question from the issue's record with no model key; one the record does not answer needs a key, which it has while the app runs or when `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` is set. For the installed app's data folder, quit it first and add `--home "$HOME/Library/Application Support/Kuroko"`.
+These use the development data folder, as `pnpm dev` does, and `ask` answers this question from the issue's record with no model key: [docs/command-line.md](docs/command-line.md) says how to give it a key or another folder.
 
 ## Development
 
@@ -60,11 +61,11 @@ Work is branched from `dev` and merged back into it. `dev` goes to `main` only f
 - `packages/core`: the core and the `kuroko` command line, with no window and no Electron code.
 - `packages/protocol`: the contract the core and its clients speak.
 - `packages/evals`: the sample workspace's generator, a retrieval suite, a search benchmark, labelled lines scoring the model that checks a line, and the commands that record a source's responses.
-- `fixtures`: made-up test data: a project's history at an invented company, a recorded meeting of its people, and the recorded responses connectors are tested on.
+- `fixtures`: made-up test data: a project's history at an invented company, recorded meetings of its people, and the recorded responses connectors are tested on.
 
 ## The research question
 
-When a team's facts change (a task gets a new owner, a decision is reversed), does a timeline that tracks when each fact was true make answers more correct and less stale than hybrid retrieval (RAG) over the same data? It is to be tested on synthetic project histories with known answers. The timeline holds what a tracker's record says: an answer reads it for a plain question about one issue, and the answer model gets it among the excerpts for up to three issues they name. Nothing yet compares the two or scores answers.
+When a team's facts change (a task gets a new owner, a decision is reversed), does a timeline that tracks when each fact was true make answers more correct and less stale than hybrid retrieval (RAG) over the same data? It is to be tested on synthetic project histories with known answers. The timeline holds what a tracker's record says, which answers read. Nothing yet compares the two or scores answers.
 
 The work is a final project for COMS E6998-007 at Columbia University, Fall 2026.
 

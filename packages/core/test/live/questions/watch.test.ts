@@ -267,6 +267,93 @@ describe("the watch for questions, and the classifier", () => {
     expect(bench.logger.records.at(-2)?.fields).toMatchObject({ outcome: "rationed", classifyMs: null })
   })
 
+  test.each(["over_cap", "unpriced_model"] as const)(
+    "rations a candidate while the cap holds the classify role's work, paused %s, asking the classifier nothing and looking up no name",
+    async (paused) => {
+      const bench = openWatchBench()
+      bench.models.openai.replyAlways([verdict("ask", "owner")])
+      bench.known.set("heron", [HERON])
+      bench.paused = paused
+
+      turnOf(bench, SIGN_OFF)
+      await bench.clock.turn()
+
+      expect(records(bench)).toMatchObject([
+        { promptVersion: null, verdict: null, kind: null, outcome: "rationed", names: 0, classifyMs: null }
+      ])
+      expect(bench.models.openai.requests).toEqual([])
+      expect(bench.looked).toEqual([])
+      expect(bench.candidates).toEqual([])
+      expect(bench.standingAsked).toEqual(["classify"])
+      expect(bench.clock.pendingTimers).toBe(0)
+      const logged = bench.logger.records.filter(({ scope, event }) => scope === "live" && event === "candidate")
+      expect(logged.at(-1)?.fields).toMatchObject({ outcome: "rationed", classifyMs: null })
+    }
+  )
+
+  test("asks the cap nothing for a turn the rules do not take for a question", async () => {
+    const bench = openWatchBench()
+    bench.paused = "over_cap"
+
+    turnOf(bench, "Morning, the okapi census starts in five minutes.")
+    await bench.clock.turn()
+
+    expect(records(bench)).toEqual([])
+    expect(bench.standingAsked).toEqual([])
+  })
+
+  test("counts a candidate the cap held against none of the twelve calls of the minute", async () => {
+    const bench = openWatchBench()
+    bench.models.openai.replyAlways([verdict("no", "other")])
+    bench.paused = "over_cap"
+
+    turnOf(bench, "Who owns heron ticket 0 now?")
+    bench.paused = null
+    await wait(bench, 1)
+    // Twelve asked from 1 ms to 49,501 ms: had the held one counted, the twelfth would be the thirteenth call within 60,000 ms.
+    for (let ticket = 1; ticket <= 12; ticket += 1) {
+      turnOf(bench, `Who owns heron ticket ${ticket} now?`)
+      await wait(bench, 4_500)
+    }
+
+    expect(bench.models.openai.requests).toHaveLength(12)
+    expect(records(bench).map(({ outcome }) => outcome)).toEqual(["rationed", ...Array.from({ length: 12 }, () => "judged")])
+  })
+
+  test("asks the cap after the window: a candidate the window rations reads nothing of the cap", async () => {
+    const bench = openWatchBench()
+    bench.models.openai.replyAlways([verdict("no", "other")])
+
+    for (let ticket = 1; ticket <= 12; ticket += 1) {
+      turnOf(bench, `Who owns heron ticket ${ticket} now?`)
+      await wait(bench, 4_500)
+    }
+    await wait(bench, 5_999)
+    const asked = [...bench.standingAsked]
+    turnOf(bench, "Who owns heron ticket 13 now?")
+
+    expect(asked).toEqual(Array.from({ length: 12 }, () => "classify"))
+    expect(bench.standingAsked).toEqual(asked)
+    expect(records(bench).at(-1)).toMatchObject({ turnEndMs: 59_999, outcome: "rationed" })
+  })
+
+  test("throws a read of the cap that fails out of the turn's end, asking the classifier nothing, keeping no record and looking up no name", async () => {
+    const bench = openWatchBench()
+    bench.models.openai.replyAlways([verdict("ask", "owner")])
+    bench.known.set("heron", [HERON])
+    bench.standingFails = new Error("the disk is full")
+
+    expect(() => turnOf(bench, SIGN_OFF)).toThrow(bench.standingFails)
+    await bench.clock.turn()
+
+    expect(bench.standingAsked).toEqual(["classify"])
+    expect(bench.models.openai.requests).toEqual([])
+    expect(records(bench)).toEqual([])
+    expect(bench.looked).toEqual([])
+    expect(bench.candidates).toEqual([])
+    expect(bench.clock.pendingTimers).toBe(0)
+  })
+
   test("keeps the calls of the last minute through a stop and into another meeting", async () => {
     const bench = openWatchBench()
     bench.models.openai.replyAlways([verdict("no", "other")])

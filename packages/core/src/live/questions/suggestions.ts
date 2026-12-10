@@ -2,6 +2,8 @@ import { RpcError } from "@kuroko/protocol"
 import type { AnswerEvent, CitedExcerpt } from "../../answer/engine"
 import type { LineState } from "../../answer/fastPath"
 import type { PreparedAnswers } from "../../answer/prepared"
+import type { Budget } from "../../models/budget"
+import type { ModelRole } from "../../models/types"
 import type { Clock } from "../../platform/clock"
 import { errorFields, type Logger } from "../../platform/logger"
 import type { NameMatch } from "../../store/aliases"
@@ -15,6 +17,8 @@ import { CandidateEndedError, type Candidate, type CandidateListener } from "./w
 /** At most this many answers are prepared within `PREPARED_WINDOW_MS`, across meetings, for as long as the core runs. */
 export const MOST_PREPARED = 12
 export const PREPARED_WINDOW_MS = 3_600_000
+// The roles a prepared answer calls: its search's embedding, its answer and its lines' checks.
+const PREPARED_ROLES: readonly ModelRole[] = ["answer.fast", "embed", "classify"]
 
 /** Prepares a hidden answer for each ask the watch hands on, offers its chip once its first line is confirmed, and shows it when asked. */
 export interface Suggestions extends CandidateListener {
@@ -42,6 +46,8 @@ export interface SuggestionsDeps {
   clock: Clock
   logger: Logger
   answers: PreparedAnswers
+  /** Asked for every role a prepared answer calls before one is prepared: while it holds any, the ask is capped. */
+  budget: Pick<Budget, "standing">
   /** Whether the user has chips on. */
   enabled(): boolean
   /** The number of the line a question nobody typed would be taken from in the meeting, now; undefined when there is none. */
@@ -121,6 +127,7 @@ export function createSuggestions(deps: SuggestionsDeps): Suggestions {
     if (preparedAt.length >= MOST_PREPARED) return settle(entry, "budget", null)
     let answerId: string
     try {
+      if (PREPARED_ROLES.some((role) => deps.budget.standing(role).paused !== null)) return settle(entry, "capped", null)
       answerId = answers.prepare(text, entry.meetingId, (event) => observe(entry, event))
     } catch (err) {
       // A refusal is the engine's word on the request, such as a meeting erased meanwhile; anything else is a fault.

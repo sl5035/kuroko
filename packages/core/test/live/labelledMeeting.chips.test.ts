@@ -6,6 +6,7 @@ import { MemoryLogger } from "../../src/testing/index"
 import {
   answerAsLabelled,
   labels,
+  OPEN_STANDING,
   recording,
   replayed,
   standInAnswers,
@@ -55,6 +56,7 @@ async function replayedWithChips(each: "open" | "dismiss", events: readonly Reco
     clock,
     logger,
     answers,
+    budget: OPEN_STANDING,
     enabled: () => true,
     heardSeq: () => undefined,
     tell(state) {

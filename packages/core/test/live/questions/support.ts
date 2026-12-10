@@ -18,7 +18,8 @@ import {
   type QuestionWatch
 } from "../../../src/live/questions/watch"
 import type { TranscriptInput } from "../../../src/live/session"
-import type { LlmRequest } from "../../../src/models/types"
+import type { Budget, BudgetStanding } from "../../../src/models/budget"
+import type { LlmRequest, ModelRole } from "../../../src/models/types"
 import type { Clock } from "../../../src/platform/clock"
 import { seededRandom } from "../../../src/platform/random"
 import { foldName, type NameMatch } from "../../../src/store/aliases"
@@ -34,6 +35,11 @@ import { openBench, request, say as sayOnBench, type Bench } from "../support"
 
 /** The meeting every bench's lines are said in until a test opens another: its id holds no word a test's line says. */
 export const MEETING = "meeting-1"
+
+/** A cap that holds no work of any role: five dollars, none of it spent. */
+export const OPEN_STANDING: Pick<Budget, "standing"> = {
+  standing: () => ({ capUsd: 5, unpromptedUsd: 0, unpricedCalls: 0, paused: null, nextLookAt: null })
+}
 
 /** A watch over a meeting of a migrated store, with everything it asks of its seams and tells its listener written down. */
 export interface WatchBench {
@@ -56,6 +62,12 @@ export interface WatchBench {
   known: Map<string, NameMatch[]>
   /** Every name the bench's lookup was asked, in order. */
   looked: string[]
+  /** Why the cap holds the work of every role, as the watch is told when it asks: null, holding nothing, until a test sets it. */
+  paused: BudgetStanding["paused"]
+  /** Every role the watch asked the cap about, in order. */
+  standingAsked: ModelRole[]
+  /** Thrown by every read of the cap while it is set. */
+  standingFails: Error | null
   /** What the watch looks names up with: the bench's own over `known` until a test sets another. */
   lookUp: NameLookup
   /** Every candidate the listener was handed, in order. */
@@ -88,6 +100,9 @@ export function openWatchBench(): WatchBench {
     switchAsked: 0,
     known: new Map(),
     looked: [],
+    paused: null,
+    standingAsked: [],
+    standingFails: null,
     lookUp: (name) => {
       seams.looked.push(name)
       return seams.known.get(name) ?? []
@@ -126,6 +141,13 @@ export function openWatchBench(): WatchBench {
         seams.onTold(candidate)
         note(`asked ${placeOf(candidate)} ${kind}`)
         if (seams.listenerFails !== null) throw seams.listenerFails
+      }
+    },
+    budget: {
+      standing(role) {
+        seams.standingAsked.push(role)
+        if (seams.standingFails !== null) throw seams.standingFails
+        return { ...OPEN_STANDING.standing(role), paused: seams.paused }
       }
     }
   })
@@ -615,7 +637,8 @@ export async function replayed({ bench = openBench(), events = recording(), list
       return KNOWN.get(name) ?? []
     },
     enabled: () => true,
-    listener
+    listener,
+    budget: OPEN_STANDING
   })
   const { meetingId } = bench.session.start(request({ source: "transcript" }))
   for (const event of events) {
