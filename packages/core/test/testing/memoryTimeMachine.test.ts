@@ -56,6 +56,24 @@ describe("MemoryTimeMachine", () => {
     expect(timeMachine.calls).toEqual([["/made-up/home/db"], ["/made-up/home/backups"]])
   })
 
+  test("tells a test once a call is held, never for one that went through, and at once when one is held already", async () => {
+    const timeMachine = new MemoryTimeMachine()
+    let told = false
+    const telling = timeMachine.whenWaiting().then(() => {
+      told = true
+    })
+    await timeMachine.exclude(["/made-up/home/db"])
+    await Promise.resolve()
+    expect(told).toBe(false)
+
+    timeMachine.hold()
+    void failureOf(timeMachine.exclude(["/made-up/home/backups"]))
+
+    await telling
+    expect(told).toBe(true)
+    await expect(timeMachine.whenWaiting()).resolves.toBeUndefined()
+  })
+
   test("rejects at once, with its reason, a call whose signal aborted before it was made, held or not", async () => {
     const timeMachine = new MemoryTimeMachine()
     const stop = new AbortController()

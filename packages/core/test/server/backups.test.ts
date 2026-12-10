@@ -1248,7 +1248,7 @@ describe("createBackups with a second folder", () => {
     timeMachine.hold()
     bench.clock.advance(60_000)
     // The first look takes its backup, then waits on Time Machine before its copy into Kuroko's folder.
-    for (let turn = 0; turn < 1_000 && timeMachine.waiting === 0; turn += 1) await bench.clock.turn()
+    await timeMachine.whenWaiting()
     expect(timeMachine.calls).toEqual([[bench.paths.dbDir, bench.paths.backupsDir], [path.join(named, OWN_FOLDER)]])
     let stopped = false
 
