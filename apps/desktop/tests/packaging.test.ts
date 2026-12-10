@@ -154,6 +154,12 @@ describe("the Electron that is packaged", () => {
   it("is named by an exact version", () => {
     expect(appPackage.devDependencies.electron).toMatch(/^\d+\.\d+\.\d+$/)
   })
+
+  // An Electron before 45 asks for system audio as media that names no device, which the permission rule refuses: it would be silent.
+  it("is 45 or later, which asks for system audio as a display capture", () => {
+    const [major] = appPackage.devDependencies.electron.split(".")
+    expect(Number(major)).toBeGreaterThanOrEqual(45)
+  })
 })
 
 describe("the install scripts pnpm is told about", () => {
