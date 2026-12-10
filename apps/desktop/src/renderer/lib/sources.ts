@@ -1,6 +1,6 @@
 import type { MethodParams, MethodResult, SourceName, SourceSecretSlot } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
-import type { CoreFailure, SourceConnectReply, SourceCredentialReply, SourceSecrets, WindowMethod } from "@shared/ipc"
+import type { CoreFailure, GoogleConnectReply, GoogleSignInFailure, SourceCredentialReply, SourceSecrets, WindowMethod } from "@shared/ipc"
 import { counted } from "./diagnostics"
 import { dayInWords, timeOfDay } from "./meetings"
 import { failureInWords } from "./unread"
@@ -66,6 +66,8 @@ export interface SourceKind<S extends SourceName = SourceName> {
   name: string
   /** Whether the panel offers to add an account of it: a source for development is connected from the command line. */
   offered: boolean
+  /** Whether a sign-in in the browser makes an account of it with its grant: nothing sets one up, and no credential replaces its own. */
+  signsIn: boolean
   /** What an account of it is set to read, in the plural: its teams, its repositories. */
   containers: string
   /** What each secret is called where it is made, by its slot, as it reads after "Paste the". */
@@ -79,6 +81,7 @@ const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
   fixture: {
     name: t("Fixture"),
     offered: false,
+    signsIn: false,
     containers: t("streams"),
     secrets: { token: t("token") },
     credential: t("Any text will do: this source reads a folder of made-up events and asks no service.")
@@ -86,6 +89,7 @@ const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
   linear: {
     name: t("Linear"),
     offered: true,
+    signsIn: false,
     containers: t("teams"),
     secrets: { apiKey: t("personal API key") },
     credential: t("Make a personal API key in Linear that can only read, for the teams Kuroko may read.")
@@ -93,6 +97,7 @@ const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
   github: {
     name: t("GitHub"),
     offered: true,
+    signsIn: false,
     containers: t("repositories"),
     secrets: { token: t("fine-grained personal access token") },
     credential: t("Make a fine-grained personal access token for one owner, with Issues, Pull requests and Metadata set to read-only.")
@@ -100,9 +105,20 @@ const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
   slack: {
     name: t("Slack"),
     offered: true,
+    signsIn: false,
     containers: t("conversations"),
     secrets: { userToken: t("User OAuth Token") },
     credential: t("Create your own Slack app from Kuroko's manifest, install it, and paste its User OAuth Token, which starts xoxp-.")
+  },
+  google: {
+    name: t("Google"),
+    offered: true,
+    signsIn: true,
+    containers: t("calendars"),
+    secrets: { clientId: t("client ID"), clientSecret: t("client secret"), refreshToken: t("refresh token") },
+    credential: t(
+      "Make a Desktop app client in a Google Cloud project of your own, as the set-up page shows, and keep its JSON file somewhere private."
+    )
   }
 }
 
@@ -115,6 +131,11 @@ export function sourceKind(source: string): SourceKind | undefined {
   return isSourceName(source) ? SOURCE_KINDS[source] : undefined
 }
 
+/** Whether an account of a source is made by a sign-in, with its grant. */
+function signsIn(source: string): boolean {
+  return sourceKind(source)?.signsIn === true
+}
+
 /** The sources the panel offers to add an account of, in the protocol's order. */
 export function offeredSources(): SourceName[] {
   return Object.keys(SOURCE_KINDS)
@@ -123,8 +144,14 @@ export function offeredSources(): SourceName[] {
 }
 
 /** How an account stands, in a word: what is still to do for one that reads nothing yet, else what was asked of it. */
-export function accountStateInWords({ managed, configured, status }: Pick<Source, "managed" | "configured" | "status">): string {
-  return managed && !configured ? t("Finish setting up") : STATE_WORDS[status]
+export function accountStateInWords({
+  source,
+  managed,
+  configured,
+  status
+}: Pick<Source, "source" | "managed" | "configured" | "status">): string {
+  // Nothing sets up an account a sign-in made: no choice is left to make for it.
+  return managed && !configured && !signsIn(source) ? t("Finish setting up") : STATE_WORDS[status]
 }
 
 const HOUR_MS = 3_600_000
@@ -168,6 +195,8 @@ function expiryInWords(expiresAt: Date, now: Date): CredentialWords {
 /** What the account's check says of its credential that the user should know; null when it passed and nothing is to say. */
 export function credentialInWords(source: Source, now: Date): CredentialWords | null {
   const { managed, configured, checking, check, secrets, candidate } = source
+  // No credential takes the place of the grant a sign-in made the account with: a new grant comes with the account connected again.
+  const signedIn = signsIn(source.source)
   if (candidate?.state === "checking") {
     // The listing cannot tell a check that will be tried again from one that failed for good, and pressing the check is right in both.
     // Not a warning: the account goes on working with the credential it had.
@@ -180,22 +209,47 @@ export function credentialInWords(source: Source, now: Date): CredentialWords | 
     // An account that is being connected is listed before its credential is sealed: only one that was used before has lost it.
     return check !== null || configured
       ? {
-          words: t(
-            "Kuroko holds no credential for this account right now. If your keychain is locked, unlock it and start Kuroko again. Otherwise replace the credential."
-          ),
+          words: signedIn
+            ? t(
+                "Kuroko holds no credential for this account right now. If your keychain is locked, unlock it and start Kuroko again. Otherwise remove this account, then connect Google again."
+              )
+            : t(
+                "Kuroko holds no credential for this account right now. If your keychain is locked, unlock it and start Kuroko again. Otherwise replace the credential."
+              ),
           wrong: true
         }
       : {
-          words: t("Kuroko does not hold this account's credential yet. If that does not change in a moment, replace the credential."),
+          words: signedIn
+            ? t(
+                "Kuroko does not hold this account's credential yet. If that does not change in a moment, remove this account, then connect Google again."
+              )
+            : t("Kuroko does not hold this account's credential yet. If that does not change in a moment, replace the credential."),
           wrong: false
         }
   }
   if (check === null) return managed ? { words: t("The credential has not been checked yet."), wrong: false } : null
   if (check.error === "other_identity") {
-    return { words: t("The saved credential now acts as someone else than this account does. Replace it."), wrong: true }
+    const words = signedIn
+      ? t("The saved credential now acts as someone else than this account does. Remove this account, then connect Google again.")
+      : t("The saved credential now acts as someone else than this account does. Replace it.")
+    return { words, wrong: true }
   }
   if (check.answer?.problem === "auth_failed") {
-    return { words: t("Credential refused: the source did not accept it at the last check. Replace the credential."), wrong: true }
+    const words = signedIn
+      ? t(
+          "Credential refused: Google did not accept it at the last check. Remove this account, then connect Google again. If its client went unused for six months, Google deleted it: make a new one first, as the set-up page shows."
+        )
+      : t("Credential refused: the source did not accept it at the last check. Replace the credential.")
+    return { words, wrong: true }
+  }
+  // Of what the sign-in asks Google for, only the view of the calendar's events is a box the user can untick.
+  if (check.answer?.problem === "forbidden" && signedIn) {
+    return {
+      words: t(
+        "The credential may not see your calendar's events: their box was left unticked when you allowed Kuroko. Remove this account, then connect Google again with that box ticked."
+      ),
+      wrong: true
+    }
   }
   if (check.answer?.problem === "forbidden") {
     const { missing } = check.answer
@@ -216,9 +270,14 @@ export function credentialInWords(source: Source, now: Date): CredentialWords | 
   return expiresAt === null ? null : expiryInWords(new Date(expiresAt), now)
 }
 
-/** Whether an account's word is drawn as a success: it reads, and nothing is wrong with its credential. */
+/** Whether an account's word is drawn as a success: it reads, or a sign-in made it, and nothing is wrong with its credential. */
 export function accountIsWell(source: Source, now: Date): boolean {
-  return source.managed && source.configured && source.status === "connected" && credentialInWords(source, now)?.wrong !== true
+  return (
+    source.managed &&
+    (source.configured || signsIn(source.source)) &&
+    source.status === "connected" &&
+    credentialInWords(source, now)?.wrong !== true
+  )
 }
 
 /** Why the core kept an account's old credential when a new one was offered, by the code of its check of the new one. */
@@ -261,6 +320,7 @@ export interface AccountControls {
 
 /** The controls of an account's row, by what the core answers where the account stands; null for an account the core does not run. */
 export function accountControls({
+  source,
   managed,
   configured,
   status,
@@ -268,8 +328,18 @@ export function accountControls({
   check,
   candidate,
   streams
-}: Pick<Source, "managed" | "configured" | "status" | "checking" | "check" | "candidate" | "streams">): AccountControls | null {
+}: Pick<Source, "source" | "managed" | "configured" | "status" | "checking" | "check" | "candidate" | "streams">): AccountControls | null {
   if (!managed) return null
+  // The core and the shell refuse an account a sign-in made a choice, a rest, a read now and a credential in its grant's place.
+  if (signsIn(source)) {
+    return {
+      buttons: [
+        { control: "check", off: checking },
+        { control: "remove", off: false }
+      ],
+      choosing: false
+    }
+  }
   // The core takes a choice of what to read only while the source's last answer passed, whatever a later check came to.
   const passed = check?.answer?.problem === null
   // The core takes one offered credential at a time, and refuses the next until it has settled the one before.
@@ -456,10 +526,10 @@ export interface AfterReply {
 }
 
 /**
- * What follows the shell's answer to a connection, or to a replacement for the account the form was drawn for. The core
- * checks an offer itself, so a check is asked after a replacement only for an account no check had named anybody for.
+ * What follows the shell's answer to a connection, Google's sign-in included, or to a replacement for the account the form was
+ * drawn for. The core checks an offer itself, so a check is asked after a replacement only for an account no check had named anybody for.
  */
-export function afterReply(reply: SourceConnectReply | SourceCredentialReply, replaced?: Pick<Source, "identity">): AfterReply {
+export function afterReply(reply: GoogleConnectReply | SourceCredentialReply, replaced?: Pick<Source, "identity">): AfterReply {
   return { emptied: reply.ok, check: reply.ok && (replaced === undefined || replaced.identity === null) }
 }
 
@@ -470,9 +540,49 @@ export function accountFailureInWords(error: CoreFailure): string {
   return failureInWords(error)
 }
 
-/** Why a source was not connected, in words. */
-export function connectFailureInWords(reply: Extract<SourceConnectReply, { ok: false }>): string {
-  return "message" in reply ? reply.message : accountFailureInWords(reply.error)
+/** Why a sign-in with Google connected nothing, in words that say what to do next. */
+export function signInFailureInWords(code: GoogleSignInFailure): string {
+  switch (code) {
+    case "cancelled":
+      return t("The sign-in with Google was cancelled, so nothing was connected. Press Connect to try again.")
+    // A client takes only the account that made it, and Google answers another one in the browser alone: nothing comes back.
+    case "timed_out":
+      return t(
+        "Google sent nothing back within five minutes, so nothing was connected. If Google said client_user_mismatch, your browser is using another Google account than the one that made the client: switch to that account, then press Connect again. Otherwise press Connect again and allow Kuroko within five minutes."
+      )
+    case "state_mismatch":
+      return t("The answer your browser brought back was not this sign-in's, so nothing was connected. Press Connect to try again.")
+    case "issuer_mismatch":
+      return t("The answer your browser brought back did not come from Google, so nothing was connected. Press Connect to try again.")
+    case "refused":
+      return t(
+        "Google refused the sign-in, so nothing was connected. Check that the client ID and secret are the ones in your client's JSON file, then press Connect again."
+      )
+    // These can end a sign-in after Allow, when Google holds a grant that Kuroko kept no token of: only the user can end it there.
+    case "no_calendar":
+      return t(
+        "The box for your calendar's events was left unticked at Google, so nothing was connected. Press Connect again and leave it ticked. If you clicked Allow, Kuroko stays listed under your Google Account's third-party access until you remove it there."
+      )
+    case "unavailable":
+      return t(
+        "Kuroko could not finish the sign-in with Google, so nothing was connected. Try again in a moment. If you clicked Allow, Kuroko stays listed under your Google Account's third-party access until you remove it there."
+      )
+    case "bad_response":
+      return t(
+        "Google's answer was not one Kuroko can use, so nothing was connected. Press Connect to try again. If you clicked Allow, Kuroko stays listed under your Google Account's third-party access until you remove it there."
+      )
+  }
+}
+
+/**
+ * Why a source was not connected, in words: Google's sign-in by how it ended, the shell's own words as they are, or the core's code,
+ * and, where Google had made its grant, that Kuroko stays listed there.
+ */
+export function connectFailureInWords(reply: Extract<GoogleConnectReply, { ok: false }>): string {
+  if ("signIn" in reply) return signInFailureInWords(reply.signIn)
+  const why = "message" in reply ? reply.message : accountFailureInWords(reply.error)
+  if (!("granted" in reply)) return why
+  return t("{why} Kuroko stays listed under your Google Account's third-party access until you remove it there.", { why })
 }
 
 /** What became of a credential handed over in place of an account's own, in words, and whether that is something wrong. */
@@ -493,8 +603,27 @@ export function credentialReplyInWords(reply: SourceCredentialReply): Credential
   return { words: "message" in reply ? reply.message : accountFailureInWords(reply.error), wrong: true }
 }
 
+/** What the row of an account a sign-in made says of when it is read; null for any other, whose streams say when each was. */
+export function whenReadInWords({ source }: Pick<Source, "source">): string | null {
+  return signsIn(source) ? t("Its calendar is read only while the meeting brief or the cue is on.") : null
+}
+
 /** What removing an account takes away, which is asked before it is done. */
-export function removalInWords({ label }: Pick<Source, "label">): string {
+export function removalInWords({ source, label, secrets }: Pick<Source, "source" | "label" | "secrets">): string {
+  // Its removal has Google revoke the grant a sign-in made: the one request of Kuroko's that changes anything at a source.
+  if (signsIn(source) && secrets.every(({ held }) => held)) {
+    return t(
+      "Remove {label}? Kuroko erases its calendar rows at once, drops its credential from this Mac and asks Google to end Kuroko's access. A backup of the database that Kuroko made before an update can still hold calendar rows until newer backups replace it. To remove them there too, delete the files in the backups folder of Kuroko's data folder.",
+      { label }
+    )
+  }
+  // The core asks for the revocation only with the grant's three secrets: without them only the user can end the grant at Google.
+  if (signsIn(source)) {
+    return t(
+      "Remove {label}? Kuroko erases its calendar rows at once and drops its credential from this Mac. It cannot ask Google to end Kuroko's access, since it holds no credential for this account right now: remove Kuroko under your Google Account's third-party access. A backup of the database that Kuroko made before an update can still hold calendar rows until newer backups replace it. To remove them there too, delete the files in the backups folder of Kuroko's data folder.",
+      { label }
+    )
+  }
   return t(
     "Remove {label}? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. Its credential is dropped from this Mac. Kuroko's backups made before now still hold what was read until it replaces those backups: within the hour once the removal is done, while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it. Nothing changes at the source.",
     { label }

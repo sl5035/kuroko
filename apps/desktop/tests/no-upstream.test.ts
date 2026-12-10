@@ -24,7 +24,12 @@ const UPSTREAM: Array<[what: string, pattern: RegExp]> = [
 /** Every host the app's own code names, and why. A new destination fails the test until it is added here. */
 const PINNED_HOSTS: Record<string, string> = {
   localhost: "the development server in the policy for the page it serves, and the scripted providers the end-to-end tests run on this Mac",
-  "www.apple.com": "the property-list DTD named in the entitlements file; nothing fetches it"
+  "www.apple.com": "the property-list DTD named in the entitlements file; nothing fetches it",
+  "127.0.0.1": "the listener of a Google sign-in, which only this Mac reaches, for the answer the system browser brings back",
+  "accounts.google.com":
+    "Google's consent page, which the system browser opens at a sign-in, and the issuer its answer names; the shell sends it nothing",
+  "oauth2.googleapis.com": "Google's token endpoint: the one request the shell sends, the exchange of a sign-in's code for its grant",
+  "www.googleapis.com": "the name of the calendar's scope that a sign-in asks for, which is written as an address; nothing is sent there"
 }
 
 interface SourceFile {
@@ -45,7 +50,7 @@ function sourceFiles(folder = APP_ROOT): SourceFile[] {
   })
 }
 
-// There is no Kuroko server, and the shell sends nothing anywhere: what leaves this Mac leaves it from the core.
+// There is no Kuroko server. The shell sends one request, a Google sign-in's exchange of its code: the rest leaves from the core.
 describe("network destinations", () => {
   it("upstream's names, hosts, endpoints and shared token appear nowhere in the app's source", () => {
     const found = sourceFiles().flatMap(({ name, text }) =>

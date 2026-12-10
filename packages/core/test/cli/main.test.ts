@@ -2268,7 +2268,7 @@ describe("kuroko secrets", () => {
       OPENAI_API_KEY: " ",
       ANTHROPIC_API_KEY: "made-up-quoll-key\r",
       ASSEMBLYAI_API_KEY: "\r",
-      DEEPGRAM_API_KEY: "k".repeat(614)
+      DEEPGRAM_API_KEY: "k".repeat(1_500)
     }
     const host = ownHost(env)
     const platform = createTestPlatform()

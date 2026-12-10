@@ -9,6 +9,8 @@ import { isoTimeSchema, type Connector } from "./contract"
 import { createFixtureConnector, fixtureOptionsSchema } from "./fixture/index"
 import { GITHUB_HOSTS, GITHUB_RATE_PROFILE } from "./github/client"
 import { createGithubConnector, githubOptionsSchema } from "./github/index"
+import { createGoogleConnector, googleCredential, googleOptionsSchema } from "./google/index"
+import { GOOGLE_HOSTS, GOOGLE_RATE_PROFILE } from "./google/token"
 import { LINEAR_HOSTS, LINEAR_RATE_PROFILE } from "./linear/client"
 import { createLinearConnector, linearOptionsSchema } from "./linear/index"
 import { SLACK_HOSTS, SLACK_RATE_PROFILE } from "./slack/client"
@@ -127,6 +129,14 @@ export const CONNECTORS: ConnectorRegistry = {
         pageSize,
         baseUrl
       })
+    }
+  },
+  google: {
+    hosts: GOOGLE_HOSTS,
+    rateProfile: GOOGLE_RATE_PROFILE,
+    optionsSchema: googleOptionsSchema,
+    build({ http, clock, secret, baseUrl }) {
+      return createGoogleConnector({ http, clock, credential: () => googleCredential(secret), baseUrl })
     }
   }
 }

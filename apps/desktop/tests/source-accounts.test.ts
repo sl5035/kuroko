@@ -6,6 +6,7 @@ import {
   buildSuccessResponse,
   createClient,
   RpcError,
+  SOURCE_SECRET_SLOTS,
   sourceSecretName,
   type Client,
   type MethodName
@@ -1646,6 +1647,116 @@ describe("an account of Slack that the shell connects", () => {
     expect(reply).toStrictEqual({ ok: true, accountId })
     expect(macOS.asked()).toBe(0)
     expect(logged).toEqual([["info", "sources", "account connected", { accountId, source: "linear" }]])
+  })
+})
+
+// What Kuroko reads from Google's calendar should stay on a disk FileVault encrypts, as Slack's messages should. A Google
+// credential is a grant only a sign-in makes, so no window hands the shell one in place of an account's own.
+describe("an account of Google that the shell connects", () => {
+  const GOOGLE_SECRETS = {
+    clientId: "made-up-client-id.apps.googleusercontent.com",
+    clientSecret: "made-up-client-secret-of-a-desktop-client",
+    refreshToken: "made-up-refresh-token-of-a-google-grant"
+  }
+  const OTHER_GOOGLE_SECRETS = {
+    clientId: "made-up-client-id-of-another-project.apps.googleusercontent.com",
+    clientSecret: "made-up-client-secret-of-another-desktop-client",
+    refreshToken: "made-up-refresh-token-of-another-google-grant"
+  }
+  /** The account a connection that the test answers lists. */
+  const NAMED_ACCOUNT = "01JABCDEFGHJKMNPQRSTVWXYZ7"
+
+  /** FileVault as macOS tells it, and how often it was asked. */
+  function fileVaultSaying(state: FileVaultState) {
+    let asked = 0
+    const fileVaultState = async (): Promise<FileVaultState> => {
+      asked += 1
+      return state
+    }
+    return { fileVaultState, asked: (): number => asked }
+  }
+
+  /** Holds an answer of the shell's, the lines it logged and the vault's file to holding none of the secrets of these tests. */
+  function holdsNoSecret(reply: unknown, logged: unknown[][], file: string): void {
+    const said = everythingSaid(reply, logged, file)
+    for (const secret of [...Object.values(GOOGLE_SECRETS), ...Object.values(OTHER_GOOGLE_SECRETS)]) expect(said).not.toContain(secret)
+  }
+
+  it.each(["off", "unknown"] as const)("is made with FileVault %s, and comes with the words the shell has for that", async (state) => {
+    const macOS = fileVaultSaying(state)
+    const { client, accounts, vault, file, logged, connection } = await readyShell({ fileVaultState: macOS.fileVaultState })
+    const before = connection.calls.length
+
+    const reply = await accounts.connect({ source: "google", secrets: GOOGLE_SECRETS })
+
+    const [{ accountId }] = await accountsOf(client)
+    expect(reply).toStrictEqual({ ok: true, accountId, notice: fileVaultNotice(state) })
+    expect(macOS.asked()).toBe(1)
+    expect(asked(connection, before)).toStrictEqual([
+      ["sources.connect", { source: "google" }],
+      ...SOURCE_SECRET_SLOTS.google.map((slot) => ["sources.setSecret", { accountId, slot, value: GOOGLE_SECRETS[slot] }])
+    ])
+    await connection.quiet()
+    for (const slot of SOURCE_SECRET_SLOTS.google) expect(await vault.open(sourceSecretName(accountId, slot))).toBe(GOOGLE_SECRETS[slot])
+    expect(logged).toEqual([
+      ["info", "sources", "account connected", { accountId, source: "google" }],
+      ["warn", "sources", "file vault not on", { source: "google", state }]
+    ])
+    holdsNoSecret(reply, logged, file)
+  })
+
+  it("is made as any other while FileVault is on, with no words beside it", async () => {
+    const macOS = fileVaultSaying("on")
+    const { client, accounts, logged } = await readyShell({ fileVaultState: macOS.fileVaultState })
+
+    const reply = await accounts.connect({ source: "google", secrets: GOOGLE_SECRETS })
+
+    const [{ accountId }] = await accountsOf(client)
+    expect(reply).toStrictEqual({ ok: true, accountId })
+    expect(macOS.asked()).toBe(1)
+    expect(logged).toEqual([["info", "sources", "account connected", { accountId, source: "google" }]])
+  })
+
+  // While no check has named who the account acts as, the shell would hand a credential over with sources.setSecret, which the
+  // core takes from any source: the shell refuses it first, as it does whoever is named.
+  it("takes no credential in place of its own: conflict, with the core asked for the listing alone and nothing sealed", async () => {
+    const { client, accounts, vault, file, logged, connection } = await readyShell()
+    await accounts.connect({ source: "google", secrets: GOOGLE_SECRETS })
+    const [{ accountId, identity }] = await accountsOf(client)
+    expect(identity).toBeNull()
+    await connection.quiet()
+    logged.length = 0
+    const before = connection.calls.length
+
+    const reply = await accounts.replaceCredential({ accountId, secrets: OTHER_GOOGLE_SECRETS })
+
+    expect(reply).toStrictEqual({ ok: false, error: { code: "conflict" } })
+    await connection.quiet()
+    expect(connection.calls.slice(before)).toEqual([LISTING])
+    for (const slot of SOURCE_SECRET_SLOTS.google) expect(await vault.open(sourceSecretName(accountId, slot))).toBe(GOOGLE_SECRETS[slot])
+    expect(await accountsOf(client)).toMatchObject([{ accountId, candidate: null }])
+    expect(logged).toEqual([])
+    holdsNoSecret(reply, logged, file)
+
+    // An account a check has named, on a connection the test answers: the listing is all the core is asked for here too.
+    const alone = shell({ handOver: false })
+    const core = scriptedConnection()
+    alone.ready(core.client)
+    core.listNone(1)
+    await turn()
+    const named: Account = {
+      ...neverSetUp(NAMED_ACCOUNT),
+      source: "google",
+      label: "google",
+      identity: { ref: "google:made-up-person", name: "Made-up Person" },
+      secrets: SOURCE_SECRET_SLOTS.google.map((slot) => ({ slot, held: true }))
+    }
+    const replacing = alone.accounts.replaceCredential({ accountId: NAMED_ACCOUNT, secrets: OTHER_GOOGLE_SECRETS })
+    core.answer(2, { accounts: [named] })
+    await turn()
+    expect(core.asked()).toEqual(["events.subscribe", "sources.list", "sources.list"])
+    expect(await replacing).toStrictEqual({ ok: false, error: { code: "conflict" } })
+    expect(alone.logged).toEqual([])
   })
 })
 

@@ -7,6 +7,7 @@ import { unreadOf } from "@/lib/unread"
 import { cn } from "@/lib/utils"
 import { SourceAccount, SourceStreams } from "./SettingsSourceAccount"
 import { AddSource } from "./SettingsSourceCredential"
+import { ConnectGoogle } from "./SettingsSourceGoogle"
 import { SettingsUnread } from "./SettingsUnread"
 
 /** How often the core is asked again while the window is in sight: no event says that a source was read. */
@@ -24,6 +25,8 @@ export function SettingsSources() {
   const unread = unreadOf(useCoreStatus(), list)
   // None where every source this build has is one for development: such a source is connected from the command line.
   const offered = offeredSources()
+  // Google's grant is given in the browser, in a sign-in that a form of its own starts: every other source's credential is pasted.
+  const pasted = offered.filter((source) => source !== "google")
   useRefreshWhileVisible(list.reload, REFRESH_MS)
   // An account that was connected, set up, checked or removed changes the list, wherever that was asked for.
   useEvent("core:event", (said) => {
@@ -40,7 +43,8 @@ export function SettingsSources() {
       <SettingsUnread unread={unread} retry={list.reload} />
       {list.data && <Sources sources={list.data.accounts} onChanged={list.changed} />}
       {/* Drawn also while the list is not: the form holds what is typed into it, and the shell answers for a core that is away. */}
-      {offered.length > 0 && <AddSource offered={offered} onAdded={list.changed} />}
+      {pasted.length > 0 && <AddSource offered={pasted} onAdded={list.changed} />}
+      {offered.includes("google") && <ConnectGoogle onConnected={list.changed} />}
     </div>
   )
 }

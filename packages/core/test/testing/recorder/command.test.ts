@@ -337,7 +337,7 @@ describe("runRecorder", () => {
     }
 
     expect(await account.typed(["probe", "fixture"], others)).toEqual(misread(SET_THE_SECRET))
-    for (const held of ["", "  \n", "made-up\ntoken", "made-up-tökén", "x".repeat(501)]) {
+    for (const held of ["", "  \n", "made-up\ntoken", "made-up-tökén", "x".repeat(1_025)]) {
       const ended = await account.typed(["probe", "fixture"], { ...others, [VARIABLE]: held })
       expect(ended, JSON.stringify(held)).toEqual(misread(SET_THE_SECRET))
     }

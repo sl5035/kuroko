@@ -140,7 +140,7 @@ describe("secrets.set", () => {
       "value",
       "invalid_format"
     ],
-    ["of 501 characters", "openai.apiKey", `${KEY}${"k".repeat(501 - KEY.length)}`, "value", "too_big"],
+    ["of 1,025 characters", "openai.apiKey", `${KEY}${"k".repeat(1_025 - KEY.length)}`, "value", "too_big"],
     ["with nothing in it", "openai.apiKey", "", "value", "too_small"],
     ["that is white space alone", "openai.apiKey", "          ", "value", "invalid_format"]
   ])(

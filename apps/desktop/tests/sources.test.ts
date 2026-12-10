@@ -11,6 +11,7 @@ import {
   type MethodResult
 } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
+import { CALENDAR_SCOPE } from "../src/main/google/oauth"
 import { CoreQuery } from "../src/renderer/lib/coreQuery"
 import { answeredInWords } from "../src/renderer/lib/sourceActions"
 import {
@@ -38,6 +39,7 @@ import {
   offeredSources,
   removalInWords,
   runFailureInWords,
+  signInFailureInWords,
   sinceChoices,
   sourceKind,
   sourceStateInWords,
@@ -48,6 +50,7 @@ import {
   sweepHeldInWords,
   typedLabel,
   typedSecrets,
+  whenReadInWords,
   type AccountControl,
   type ConfirmSweep,
   type CredentialWords,
@@ -55,7 +58,7 @@ import {
   type SourceStream
 } from "../src/renderer/lib/sources"
 import { failureInWords, unreadOf } from "../src/renderer/lib/unread"
-import type { CoreCallReply, CoreFailure, SourceCredentialReply } from "../src/shared/ipc"
+import type { CoreCallReply, CoreFailure, GoogleSignInFailure, SourceCredentialReply } from "../src/shared/ipc"
 
 type Listed = MethodResult<"sources.list">
 
@@ -142,6 +145,16 @@ const HELD_SWEEP = { at: at(2026, 12, 6, 3, 0), missing: 21, of: 25 }
 /** A sweep given up because the source said its stream is gone. */
 const GIVEN_UP_SWEEP = { at: at(2026, 12, 6, 3, 0), error: "stream_gone" }
 
+/** What a listing says of the three secrets of an account of Google: each held, or none. */
+function googleSecrets(held: boolean): Source["secrets"] {
+  return SOURCE_SECRET_SLOTS.google.map((slot) => ({ slot, held }))
+}
+
+/** An account of Google that a sign-in made and whose check passed, unless the test says more: nothing ever sets one up. */
+function googleAccount(more: Partial<Source> = {}): Source {
+  return account({ source: "google", label: "Google", configured: false, secrets: googleSecrets(true), ...more })
+}
+
 /** What the line of a credential says where no value is put into the sentence, each whole, in the order they are looked for. */
 const LINES = {
   offerChecked: { words: "Checking the new credential…", wrong: false },
@@ -164,6 +177,54 @@ const LINES = {
   stopsTomorrow: { words: "The credential stops working tomorrow.", wrong: false }
 } satisfies Record<string, CredentialWords>
 
+/** What the line of the credential of an account a sign-in made says where another account's has its credential replaced. */
+const SIGNED_IN_LINES = {
+  notHeld: {
+    words:
+      "Kuroko holds no credential for this account right now. If your keychain is locked, unlock it and start Kuroko again. Otherwise remove this account, then connect Google again.",
+    wrong: true
+  },
+  notHeldYet: {
+    words:
+      "Kuroko does not hold this account's credential yet. If that does not change in a moment, remove this account, then connect Google again.",
+    wrong: false
+  },
+  someoneElse: {
+    words: "The saved credential now acts as someone else than this account does. Remove this account, then connect Google again.",
+    wrong: true
+  },
+  refused: {
+    words:
+      "Credential refused: Google did not accept it at the last check. Remove this account, then connect Google again. If its client went unused for six months, Google deleted it: make a new one first, as the set-up page shows.",
+    wrong: true
+  },
+  unticked: {
+    words:
+      "The credential may not see your calendar's events: their box was left unticked when you allowed Kuroko. Remove this account, then connect Google again with that box ticked.",
+    wrong: true
+  }
+} satisfies Record<string, CredentialWords>
+
+/** Where a sign-in that ended after Allow leaves Kuroko: Google keeps the grant it gave, and Kuroko no token to give it up with. */
+const STILL_LISTED = "If you clicked Allow, Kuroko stays listed under your Google Account's third-party access until you remove it there."
+
+/** What the form that connects Google says of each way a sign-in ends with no account, each whole: the compiler asks for every one. */
+const SIGN_IN_WORDS: Record<GoogleSignInFailure, string> = {
+  cancelled: "The sign-in with Google was cancelled, so nothing was connected. Press Connect to try again.",
+  timed_out:
+    "Google sent nothing back within five minutes, so nothing was connected. If Google said client_user_mismatch, your browser is using another Google account than the one that made the client: switch to that account, then press Connect again. Otherwise press Connect again and allow Kuroko within five minutes.",
+  state_mismatch: "The answer your browser brought back was not this sign-in's, so nothing was connected. Press Connect to try again.",
+  issuer_mismatch: "The answer your browser brought back did not come from Google, so nothing was connected. Press Connect to try again.",
+  refused:
+    "Google refused the sign-in, so nothing was connected. Check that the client ID and secret are the ones in your client's JSON file, then press Connect again.",
+  no_calendar: `The box for your calendar's events was left unticked at Google, so nothing was connected. Press Connect again and leave it ticked. ${STILL_LISTED}`,
+  unavailable: `Kuroko could not finish the sign-in with Google, so nothing was connected. Try again in a moment. ${STILL_LISTED}`,
+  bad_response: `Google's answer was not one Kuroko can use, so nothing was connected. Press Connect to try again. ${STILL_LISTED}`
+}
+
+/** Every way a sign-in with Google ends with no account. */
+const SIGN_IN_FAILURES = Object.keys(SIGN_IN_WORDS) as GoogleSignInFailure[]
+
 describe("a source's state, in a word", () => {
   it("is said of every state the protocol has", () => {
     expect(ACCOUNT_SHAPE.status.options.map(sourceStateInWords)).toEqual(["Connected", "Paused", "Failing"])
@@ -176,6 +237,7 @@ describe("the Sources section", () => {
     expect(sourceKind("fixture")).toEqual({
       name: "Fixture",
       offered: false,
+      signsIn: false,
       containers: "streams",
       secrets: { token: "token" },
       credential: "Any text will do: this source reads a folder of made-up events and asks no service."
@@ -184,6 +246,7 @@ describe("the Sources section", () => {
     expect(sourceKind("slack")).toEqual({
       name: "Slack",
       offered: true,
+      signsIn: false,
       containers: "conversations",
       secrets: { userToken: "User OAuth Token" },
       credential: "Create your own Slack app from Kuroko's manifest, install it, and paste its User OAuth Token, which starts xoxp-."
@@ -193,14 +256,30 @@ describe("the Sources section", () => {
     expect(sourceKind("constructor")).toBeUndefined()
   })
 
+  // Google's grant is taken by a sign-in in the browser, which makes the account with it. Every other credential is pasted.
+  it("has an account of Google alone made by a sign-in", () => {
+    expect(SOURCE_NAMES.filter((name) => sourceKind(name)?.signsIn === true)).toEqual(["google"])
+  })
+
   it("says Finish setting up of an account the core runs that reads nothing yet, and else the word of what was asked of it", () => {
     const inWords = (managed: boolean, configured: boolean): string[] =>
-      ACCOUNT_SHAPE.status.options.map((status) => `${status}: ${accountStateInWords({ managed, configured, status })}`)
+      ACCOUNT_SHAPE.status.options.map((status) => `${status}: ${accountStateInWords({ source: "linear", managed, configured, status })}`)
 
     expect(inWords(true, false)).toEqual(["connected: Finish setting up", "paused: Finish setting up", "error: Finish setting up"])
     expect(inWords(true, true)).toEqual(["connected: Connected", "paused: Paused", "error: Failing"])
     // An account the core does not run is listed as not set up, whatever it reads: nothing is left to do for it here.
     expect(inWords(false, false)).toEqual(["connected: Connected", "paused: Paused", "error: Failing"])
+  })
+
+  // Nothing sets up an account a sign-in made: its calendar is read while a switch asks for it, and nothing is left to do here.
+  it("never says Finish setting up of an account a sign-in made, set up or not, and says the word of what was asked of it", () => {
+    const inWords = (configured: boolean): string[] =>
+      ACCOUNT_SHAPE.status.options.map(
+        (status) => `${status}: ${accountStateInWords({ source: "google", managed: true, configured, status })}`
+      )
+
+    expect(inWords(false)).toEqual(["connected: Connected", "paused: Paused", "error: Failing"])
+    expect(inWords(true)).toEqual(["connected: Connected", "paused: Paused", "error: Failing"])
   })
 
   // A source for development needs what no form asks for, and is connected from the command line.
@@ -398,6 +477,62 @@ describe("the line of a credential, of a listing that has two things to say", ()
   })
 })
 
+// A sign-in makes an account of Google with its grant, and neither the core nor the shell takes a credential in that grant's
+// place: a new grant comes with the account removed and Google connected again.
+describe("the line of the credential of an account a sign-in made", () => {
+  const line = (more: Partial<Source>): CredentialWords | null => credentialInWords(googleAccount(more), NOW)
+
+  it("warns that Kuroko holds no credential for an account that was checked or set up before, and says to connect Google again", () => {
+    expect(line({ secrets: googleSecrets(false) })).toEqual(SIGNED_IN_LINES.notHeld)
+    expect(line({ secrets: googleSecrets(false), configured: true, check: null })).toEqual(SIGNED_IN_LINES.notHeld)
+  })
+
+  it("says without a warning that Kuroko does not hold the credential yet, of an account neither checked nor set up", () => {
+    expect(line({ secrets: googleSecrets(false), check: null })).toEqual(SIGNED_IN_LINES.notHeldYet)
+  })
+
+  it("warns that the saved credential acts as someone else than the account does, and says to connect Google again", () => {
+    expect(line({ check: checked(answered(), "other_identity") })).toEqual(SIGNED_IN_LINES.someoneElse)
+  })
+
+  // Google drops a grant left unused for six months, and deletes a client left unused as long: only a new client mends the second.
+  it("warns that Google refused the credential, and says to connect Google again, with a new client where Google deleted its own", () => {
+    expect(line({ check: checked(answered({ problem: "auth_failed" })) })).toEqual(SIGNED_IN_LINES.refused)
+  })
+
+  // The sign-in asks for a view of the calendar's events, which Google shows the user as a box that can be unticked.
+  it("warns that the box of the calendar's events was left unticked, whatever permission the check names", () => {
+    expect(line({ check: checked(answered({ problem: "forbidden", missing: [CALENDAR_SCOPE] })) })).toEqual(SIGNED_IN_LINES.unticked)
+    expect(line({ check: checked(answered({ problem: "forbidden" })) })).toEqual(SIGNED_IN_LINES.unticked)
+  })
+
+  it("says what it says of any account where nothing is to be replaced: a check under way, none yet, one not made, one that passed", () => {
+    expect(line({ checking: true })).toEqual(LINES.checked)
+    expect(line({ check: null })).toEqual(LINES.notChecked)
+    expect(line({ check: checked(answered(), "unavailable") })).toEqual({
+      words: "The last check could not be made (unavailable). Check again in a moment.",
+      wrong: true
+    })
+    expect(line({})).toBeNull()
+  })
+
+  it("never has the credential replaced, wherever the account stands", () => {
+    const standings: Array<Partial<Source>> = [
+      { secrets: googleSecrets(false) },
+      { secrets: googleSecrets(false), check: null },
+      { check: checked(answered(), "other_identity") },
+      { check: checked(answered({ problem: "auth_failed" })) },
+      { check: checked(answered({ problem: "forbidden", missing: [CALENDAR_SCOPE] })) },
+      { check: checked(answered({ problem: "auth_failed" }), "rate_limited") },
+      { configured: true, check: checked(answered({ problem: "auth_failed" })) }
+    ]
+    const said = standings.map((standing) => line(standing)?.words ?? "")
+
+    expect(said.filter((words) => words === "")).toEqual([])
+    expect(said.filter((words) => /replace/i.test(words))).toEqual([])
+  })
+})
+
 describe("what a row says of a credential offered in place of an account's own", () => {
   it("says that it acts as someone else than the account does", () => {
     expect(candidateInWords(refused("other_identity"))).toBe(
@@ -442,6 +577,23 @@ describe("whether an account's word is drawn as a success", () => {
     expect(accountIsWell(account({ managed: false }), NOW)).toBe(false)
     expect(accountIsWell(account({ check: checked(answered({ problem: "auth_failed" })) }), NOW)).toBe(false)
     expect(accountIsWell(account({ check: checked(answered(), "rate_limited") }), NOW)).toBe(false)
+  })
+
+  // Nothing ever sets up an account a sign-in made, so being set up says nothing of it.
+  it("holds for an account a sign-in made while it is connected and nothing is wrong with its credential, set up or not", () => {
+    expect(accountIsWell(googleAccount(), NOW)).toBe(true)
+    expect(accountIsWell(googleAccount({ configured: true }), NOW)).toBe(true)
+    // A line that is no warning takes nothing from it.
+    expect(accountIsWell(googleAccount({ check: null }), NOW)).toBe(true)
+    expect(accountIsWell(googleAccount({ checking: true }), NOW)).toBe(true)
+
+    expect(accountIsWell(googleAccount({ check: checked(answered({ problem: "auth_failed" })) }), NOW)).toBe(false)
+    expect(accountIsWell(googleAccount({ check: checked(answered(), "other_identity") }), NOW)).toBe(false)
+    expect(accountIsWell(googleAccount({ secrets: googleSecrets(false) }), NOW)).toBe(false)
+    expect(accountIsWell(googleAccount({ check: checked(answered({ problem: "forbidden", missing: [CALENDAR_SCOPE] })) }), NOW)).toBe(false)
+    expect(accountIsWell(googleAccount({ check: checked(answered(), "unavailable") }), NOW)).toBe(false)
+    expect(accountIsWell(googleAccount({ status: "paused" }), NOW)).toBe(false)
+    expect(accountIsWell(googleAccount({ managed: false }), NOW)).toBe(false)
   })
 })
 
@@ -682,6 +834,54 @@ describe("the controls of an account's row", () => {
     expect(removes).toEqual(standings.map(() => [{ control: "remove", off: false }]))
     expect(standings.map((standing) => accountControls(account(standing))?.buttons.at(-1)?.control)).toEqual(standings.map(() => "remove"))
   })
+
+  // The core and the shell refuse an account a sign-in made a choice, a rest, a read now and a credential in its grant's place.
+  it("offers an account a sign-in made the check and the removal alone, wherever it stands, and never has the form there", () => {
+    const standings: Array<Partial<Source>> = [
+      {},
+      { check: null },
+      { check: checked(answered({ problem: "auth_failed" })) },
+      { check: checked(answered({ problem: "forbidden", missing: [CALENDAR_SCOPE] })) },
+      { check: checked(answered(), "rate_limited") },
+      { check: checked(answered(), "other_identity") },
+      { secrets: googleSecrets(false) },
+      { configured: true },
+      { status: "paused" },
+      { candidate: OFFERED }
+    ]
+
+    expect(standings.map((standing) => accountControls(googleAccount(standing)))).toEqual(
+      standings.map(() => ({ buttons: on("check", "remove"), choosing: false }))
+    )
+  })
+
+  it("has the check of an account a sign-in made off while a check is under way or due, and the removal on", () => {
+    expect(accountControls(googleAccount({ checking: true }))).toEqual({ buttons: [CHECK_OFF, ...on("remove")], choosing: false })
+    expect(accountControls(googleAccount({ checking: true, check: null }))).toEqual({
+      buttons: [CHECK_OFF, ...on("remove")],
+      choosing: false
+    })
+  })
+
+  it("offers nothing to an account of Google the core does not run", () => {
+    expect(accountControls(googleAccount({ managed: false }))).toBeNull()
+  })
+
+  // Every source whose credential is pasted has the row the tests above draw for the fixture's.
+  it("draws the row of an account of Linear as of any source whose credential is pasted", () => {
+    const linear = (more: Partial<Source> = {}): unknown =>
+      accountControls(account({ source: "linear", secrets: [{ slot: "apiKey", held: true }], ...more }))
+
+    expect(linear()).toEqual({ buttons: [...READING, ...CHOOSE, ...LAST], choosing: false })
+    expect(linear({ status: "paused" })).toEqual({ buttons: [...RESTING, ...CHOOSE, ...LAST], choosing: false })
+    expect(linear({ configured: false })).toEqual({ buttons: NOT_SET_UP, choosing: true })
+    expect(linear({ configured: false, check: null })).toEqual({ buttons: NOT_SET_UP, choosing: false })
+    expect(linear({ check: checked(answered({ problem: "auth_failed" })) })).toEqual({ buttons: [...READING, ...LAST], choosing: false })
+    expect(linear({ checking: true, candidate: OFFERED })).toEqual({
+      buttons: [CHECK_OFF, ...on("pause", "readAgain", "choose"), REPLACE_OFF, ...on("remove")],
+      choosing: false
+    })
+  })
 })
 
 // The row's one control confirms every held sweep of its account, each by the time the list gave it.
@@ -738,7 +938,7 @@ describe("what the row's confirmation of the held sweeps asks", () => {
 
 describe("what a row asks before its account is removed", () => {
   it("says before a removal what goes with the account and when, where a copy stays until Kuroko replaces it, and that nothing changes at the source", () => {
-    const asked = removalInWords({ label: "Made-up tracker" })
+    const asked = removalInWords({ source: "linear", label: "Made-up tracker", secrets: [{ slot: "apiKey", held: true }] })
 
     expect(asked).toBe(
       "Remove Made-up tracker? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. Its credential is dropped from this Mac. Kuroko's backups made before now still hold what was read until it replaces those backups: within the hour once the removal is done, while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it. Nothing changes at the source."
@@ -747,11 +947,53 @@ describe("what a row asks before its account is removed", () => {
     expect(asked).not.toMatch(/everything|for good|erase/i)
   })
 
+  // Removing an account a sign-in made revokes its grant at Google, the one request of Kuroko's that changes anything at a source.
+  it("says of an account a sign-in made that its calendar rows go at once, where a copy can stay, and that Kuroko asks Google to end its access", () => {
+    const asked = removalInWords({ source: "google", label: "Made-up calendar", secrets: googleSecrets(true) })
+
+    expect(asked).toBe(
+      "Remove Made-up calendar? Kuroko erases its calendar rows at once, drops its credential from this Mac and asks Google to end Kuroko's access. A backup of the database that Kuroko made before an update can still hold calendar rows until newer backups replace it. To remove them there too, delete the files in the backups folder of Kuroko's data folder."
+    )
+    expect(asked).not.toMatch(/Nothing changes at the source/)
+  })
+
+  // The core asks Google to revoke a grant only with its three secrets, so the user alone can end one whose secrets it lacks.
+  it("says of an account a sign-in made whose credential Kuroko does not hold, a secret of three or all of them, that Kuroko cannot ask Google to end its access, and where the user ends it", () => {
+    const lacking = SOURCE_SECRET_SLOTS.google.map((missing) =>
+      googleSecrets(true).map((held) => ({ ...held, held: held.slot !== missing }))
+    )
+
+    expect(
+      [...lacking, googleSecrets(false)].map((secrets) => removalInWords({ source: "google", label: "Made-up calendar", secrets }))
+    ).toEqual(
+      Array(4).fill(
+        "Remove Made-up calendar? Kuroko erases its calendar rows at once and drops its credential from this Mac. It cannot ask Google to end Kuroko's access, since it holds no credential for this account right now: remove Kuroko under your Google Account's third-party access. A backup of the database that Kuroko made before an update can still hold calendar rows until newer backups replace it. To remove them there too, delete the files in the backups folder of Kuroko's data folder."
+      )
+    )
+  })
+
   // A label is the user's own text, and is put into the sentence as it is.
   it("names the account by its label as it was typed, also where the label reads like a placeholder", () => {
     const label = "{label} & <b>co</b>"
 
-    expect(removalInWords({ label }).startsWith(`Remove ${label}? What Kuroko read from it leaves search `)).toBe(true)
+    const linear = removalInWords({ source: "linear", label, secrets: [] })
+    const google = removalInWords({ source: "google", label, secrets: googleSecrets(true) })
+
+    expect(linear.startsWith(`Remove ${label}? What Kuroko read from it leaves search `)).toBe(true)
+    expect(google.startsWith(`Remove ${label}? Kuroko erases its calendar rows `)).toBe(true)
+  })
+})
+
+describe("what the row of an account a sign-in made says of when it is read", () => {
+  it("says that its calendar is read only while the brief or the cue asks for it", () => {
+    expect(whenReadInWords({ source: "google" })).toBe("Its calendar is read only while the meeting brief or the cue is on.")
+  })
+
+  // Their streams say when each was last read, and a source the core does not run is read by nobody.
+  it("says nothing of an account of any other source", () => {
+    const others = [...SOURCE_NAMES.filter((name) => name !== "google"), "meeting"]
+
+    expect(others.map((source) => whenReadInWords({ source }))).toEqual(others.map(() => null))
   })
 })
 
@@ -844,6 +1086,17 @@ describe("what a form does once the shell answered", () => {
     for (const replaced of [nobody, somebody]) {
       expect(notTaken.map((reply) => afterReply(reply, replaced))).toEqual(notTaken.map(() => ({ emptied: false, check: false })))
     }
+  })
+
+  // The client stays in the form after a sign-in that made no account, to be sent again: no account is there to check.
+  it("empties the fields and asks for a check once Google's sign-in connected an account, and does neither after one that connected none", () => {
+    const accountId = "01JABCDEFGHJKMNPQRSTVWXYZ0"
+
+    expect(afterReply({ ok: true, accountId })).toEqual({ emptied: true, check: true })
+    expect(afterReply({ ok: true, accountId, notice: "Made-up words of the shell's notice." })).toEqual({ emptied: true, check: true })
+    expect(SIGN_IN_FAILURES.map((signIn) => afterReply({ ok: false, signIn }))).toEqual(
+      SIGN_IN_FAILURES.map(() => ({ emptied: false, check: false }))
+    )
   })
 })
 
@@ -959,6 +1212,58 @@ describe("what the form that adds a source says", () => {
     expect(ERROR_CODES.map((code) => connectFailureInWords({ ok: false, error: { code } }))).toEqual(
       ERROR_CODES.map((code) => accountFailureInWords({ code }))
     )
+  })
+
+  // Google holds the grant it made whatever came of the account, and only the user can end it there.
+  it("says of a connection that failed after Google made its grant why, kept as it was, and that Kuroko stays listed at Google until the user removes it there", () => {
+    const notSealed =
+      "The credential was not saved: Kuroko could not seal it with the macOS Keychain. Unlock your keychain and let Kuroko use it, then try again."
+
+    expect(connectFailureInWords({ ok: false, granted: true, error: { code: "unavailable" } })).toBe(
+      "Kuroko's core is not running right now. Try again in a moment. Kuroko stays listed under your Google Account's third-party access until you remove it there."
+    )
+    expect(connectFailureInWords({ ok: false, granted: true, message: notSealed })).toBe(
+      `${notSealed} Kuroko stays listed under your Google Account's third-party access until you remove it there.`
+    )
+  })
+
+  it("says why Google's sign-in connected nothing in the words of the way it ended", () => {
+    expect(SIGN_IN_FAILURES.map((signIn) => connectFailureInWords({ ok: false, signIn }))).toEqual(
+      SIGN_IN_FAILURES.map(signInFailureInWords)
+    )
+  })
+})
+
+// Nothing Google said reaches the window: the shell names how a sign-in ended by a code, which the form has words for.
+describe("what the form that connects Google says of a sign-in that connected nothing", () => {
+  it.each(SIGN_IN_FAILURES)("says of %s what happened, that nothing was connected, and what to do next", (signIn) => {
+    expect(signInFailureInWords(signIn)).toBe(SIGN_IN_WORDS[signIn])
+  })
+
+  // With another account active in the browser, Google shows its error there and sends nothing back: the shell sees the limit alone.
+  it("names first, of a sign-in that ran out of time, another Google account in the browser, and only then a slow consent", () => {
+    const words = signInFailureInWords("timed_out")
+
+    expect(words.indexOf("another Google account")).toBeGreaterThan(-1)
+    expect(words.indexOf("another Google account")).toBeLessThan(words.indexOf("allow Kuroko within five minutes"))
+  })
+
+  // After Allow, Google holds a grant that Kuroko never stored, so only the user can end it at Google.
+  it("says where Kuroko stays listed at Google after Allow, of an ending that can come after it, and of no other", () => {
+    const listed = SIGN_IN_FAILURES.filter((signIn) => signInFailureInWords(signIn).endsWith(STILL_LISTED))
+
+    expect(listed).toEqual(["no_calendar", "unavailable", "bad_response"])
+  })
+
+  it("says to check the client's ID and secret where Google refused the sign-in", () => {
+    expect(signInFailureInWords("refused")).toContain("Check that the client ID and secret are the ones in your client's JSON file")
+  })
+
+  it("says of every ending that nothing was connected, in a sentence of its own", () => {
+    const words = SIGN_IN_FAILURES.map(signInFailureInWords)
+
+    expect(words.filter((said) => !said.includes(", so nothing was connected."))).toEqual([])
+    expect(new Set(words).size).toBe(SIGN_IN_FAILURES.length)
   })
 })
 
@@ -1371,10 +1676,12 @@ describe("every one of the panel's texts", () => {
     const told = [
       ...SOURCE_NAMES.map((name) => sourceKind(name)?.name),
       ...ACCOUNT_SHAPE.status.options.map(sourceStateInWords),
-      accountStateInWords({ managed: true, configured: false, status: "connected" }),
+      accountStateInWords({ source: "linear", managed: true, configured: false, status: "connected" }),
       failuresInWords(1),
       lastReadInWords(null, new Date(2026, 11, 5, 15, 30)),
       ...Object.values(LINES).map(({ words }) => words),
+      ...Object.values(SIGNED_IN_LINES).map(({ words }) => words),
+      whenReadInWords({ source: "google" }),
       ...["other_identity", "auth_failed", "forbidden"].map((problem) => candidateInWords(refused(problem))),
       accountFailureInWords({ code: "conflict" }),
       accountFailureInWords({ code: "not_found" }),
@@ -1418,8 +1725,16 @@ describe("every one of the panel's texts", () => {
       "Paste the {secret}",
       "Add",
       "No source is connected yet. Add one below.",
+      // So are the words of the form that connects Google, and what it says of a sign-in that connected nothing.
+      "Connect Google",
+      "Connect opens Google in your browser, where you allow Kuroko to view your calendar's events. Kuroko reads them only while the meeting brief or the cue is on.",
+      "Connect",
+      "Waiting for Google in your browser…",
+      ...SIGN_IN_FAILURES.map(signInFailureInWords),
+      // What the shell says of a client it cannot take is said by the form as it is.
+      "Kuroko can't use that as a client ID and secret. Paste them again as Google shows them: 1,024 characters at most each, on one line.",
       // What the shell says of a credential it cannot take is said by the form as it is.
-      "Kuroko can't use that as a credential. Paste it again as the source shows it: 500 characters at most, on one line.",
+      "Kuroko can't use that as a credential. Paste it again as the source shows it: 1,024 characters at most, on one line.",
       // So is what the vault says of a credential it could not save.
       "The credential was not saved: Kuroko could not seal it with the macOS Keychain. Unlock your keychain and let Kuroko use it, then try again.",
       "The credential was not saved: Kuroko could not write to its data folder ({code}). Check that you can write there, then try again.",
@@ -1456,7 +1771,8 @@ describe("every one of the panel's texts", () => {
       "{count} chosen earlier are not offered by the credential now. Saving leaves them out.",
       "This credential can read no {containers} yet. Give it access at the source, then check again.",
       "parts",
-      "Remove {label}? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. Its credential is dropped from this Mac. Kuroko's backups made before now still hold what was read until it replaces those backups: within the hour once the removal is done, while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it. Nothing changes at the source."
+      "Remove {label}? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. Its credential is dropped from this Mac. Kuroko's backups made before now still hold what was read until it replaces those backups: within the hour once the removal is done, while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it. Nothing changes at the source.",
+      "Remove {label}? Kuroko erases its calendar rows at once, drops its credential from this Mac and asks Google to end Kuroko's access. A backup of the database that Kuroko made before an update can still hold calendar rows until newer backups replace it. To remove them there too, delete the files in the backups folder of Kuroko's data folder."
     ]
     for (const text of told) expect(listed).toContain(text)
   })

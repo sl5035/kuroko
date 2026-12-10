@@ -1,6 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
-import { PROTOCOL_VERSION } from "@kuroko/protocol"
+import { PROTOCOL_VERSION, SOURCE_SECRET_SLOTS } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { createAnswerEngine } from "../../src/answer/engine"
 import { CONNECTORS } from "../../src/connectors/registry"
@@ -13,10 +13,12 @@ import { createBackups } from "../../src/server/backups"
 import { createHandlers, type HandlerDependencies } from "../../src/server/handlers"
 import { createCoreSuggestions } from "../../src/server/suggestions"
 import {
+  insertManagedAccount,
   leaseJob,
   markErased,
   openJob,
   queueUnit,
+  readAccount,
   recordJobFailure,
   startBackupState,
   writeChunk,
@@ -104,6 +106,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     credentialsMayHaveChanged: () => {},
     stopReads: () => {},
     stopChecks: () => {},
+    releaseGrant: () => {},
     resumed: () => {},
     stop: () => void stops.push("stop"),
     ...overrides
@@ -353,5 +356,31 @@ describe("system.resumed", () => {
     expect(await peer.request(1, "system.resumed", {})).toEqual(successOf(1, {}))
 
     expect(wakes).toEqual(["woke"])
+  })
+})
+
+describe("sources.remove", () => {
+  test("gives up the account's grant once, after its removal is stored and before its secrets are forgotten", async () => {
+    const bench = openBench()
+    const accountId = "01JE0ACCT0000000000000000A"
+    const config = { containers: [], since: null, options: {} }
+    insertManagedAccount(bench.db, { id: accountId, source: "google", label: "google", config, status: "connected", createdAt: at(0) })
+    const keys = Object.fromEntries(SOURCE_SECRET_SLOTS.google.map((slot) => [`source.${accountId}.${slot}`, `made-up-quoll-${slot}`]))
+    const released: unknown[] = []
+    const served = await serveHandlers(
+      {
+        releaseGrant({ id, source }) {
+          released.push({ id, source, status: readAccount(bench.db, id)?.status, held: served.secrets.names() })
+        }
+      },
+      keys,
+      bench
+    )
+    const peer = await greetedPeer(served.socketPath)
+
+    expect(await peer.request(1, "sources.remove", { accountId })).toEqual(successOf(1, {}))
+
+    expect(released).toEqual([{ id: accountId, source: "google", status: "disconnected", held: Object.keys(keys) }])
+    expect(served.secrets.names()).toEqual([])
   })
 })

@@ -31,6 +31,8 @@ describe("the settings table", () => {
       "stt.keyterms",
       "stt.ownTerms",
       "stt.blockedTerms",
+      "meeting.brief",
+      "meeting.cue",
       "models.roles",
       "models.embedding",
       "models.endpoints",
@@ -42,13 +44,15 @@ describe("the settings table", () => {
   })
 
   // The addresses decide where a meeting's audio is sent, so they are the shell's and the command line's to set.
-  it("lets a window change the notes for answers, the speech-to-text provider, the key terms, which models are used and whether questions are noticed, and nothing else", () => {
+  it("lets a window change the notes for answers, the speech-to-text provider, the key terms, a meeting's brief and cue, which models are used and whether questions are noticed, and nothing else", () => {
     const changeable = [
       "answer.notes",
       "stt.provider",
       "stt.keyterms",
       "stt.ownTerms",
       "stt.blockedTerms",
+      "meeting.brief",
+      "meeting.cue",
       "models.roles",
       "models.embedding",
       "meeting.suggestions"
@@ -197,6 +201,36 @@ describe("the settings table", () => {
   it("lets a window change all three settings of key terms", () => {
     const changes = { "stt.keyterms": true, "stt.ownTerms": ["Tallybrook"], "stt.blockedTerms": ["Project Quoll"] }
 
+    expect(WINDOW_SETTING_CHANGES_SCHEMA.parse(changes)).toStrictEqual(changes)
+  })
+
+  // Either switch has the calendar read, so nothing is asked of Google until the user turns one on.
+  it("has a meeting's brief and its cue switched off at first", () => {
+    expect(SETTINGS["meeting.brief"].default).toBe(false)
+    expect(SETTINGS["meeting.cue"].default).toBe(false)
+  })
+
+  it.each(["meeting.brief", "meeting.cue"] as const)("takes true and false for the switch %s", (key) => {
+    const { schema } = SETTINGS[key]
+
+    expect([true, false].map((value) => schema.parse(value))).toEqual([true, false])
+  })
+
+  it.each([
+    ["the word for on", "true"],
+    ["a number", 1],
+    ["null", null],
+    ["no value at all", undefined]
+  ])("refuses %s as the switch of a meeting's brief and as that of its cue", (_label, value) => {
+    expect(SETTINGS["meeting.brief"].schema.safeParse(value).success).toBe(false)
+    expect(SETTINGS["meeting.cue"].schema.safeParse(value).success).toBe(false)
+  })
+
+  it("lets a window switch a meeting's brief and its cue, each alone and both at once", () => {
+    const changes = { "meeting.brief": true, "meeting.cue": false }
+
+    expect(WINDOW_SETTING_CHANGES_SCHEMA.parse({ "meeting.brief": true })).toStrictEqual({ "meeting.brief": true })
+    expect(WINDOW_SETTING_CHANGES_SCHEMA.parse({ "meeting.cue": true })).toStrictEqual({ "meeting.cue": true })
     expect(WINDOW_SETTING_CHANGES_SCHEMA.parse(changes)).toStrictEqual(changes)
   })
 
@@ -679,6 +713,8 @@ it("gives the settings, the changes to them and their keys their types", () => {
     "stt.keyterms": boolean
     "stt.ownTerms": string[]
     "stt.blockedTerms": string[]
+    "meeting.brief": boolean
+    "meeting.cue": boolean
     "models.roles": { "answer.fast": RoleModel; "answer.deep": RoleModel; classify: RoleModel; extract: RoleModel }
     "models.embedding": { provider: Provider; model: string; dimensions: number } | null
     "models.endpoints": { openai?: string; anthropic?: string }
@@ -695,6 +731,8 @@ it("gives the settings, the changes to them and their keys their types", () => {
     | "stt.keyterms"
     | "stt.ownTerms"
     | "stt.blockedTerms"
+    | "meeting.brief"
+    | "meeting.cue"
     | "models.roles"
     | "models.embedding"
     | "meeting.suggestions"

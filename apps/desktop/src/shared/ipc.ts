@@ -78,6 +78,17 @@ export type SourceConnectReply =
   | { ok: false; message: string }
   | { ok: false; error: CoreFailure }
 
+/** Why a sign-in with Google ended with no account made, as a code the window has words for. Nothing Google said is in it. */
+export type GoogleSignInFailure =
+  "cancelled" | "timed_out" | "state_mismatch" | "issuer_mismatch" | "refused" | "no_calendar" | "unavailable" | "bad_response"
+
+/**
+ * As a source's connection is answered, with the shell's notice where FileVault is not known to be on and `granted` where it failed
+ * after Google made its grant, or why the sign-in ended before any account was made. It never holds a token.
+ */
+export type GoogleConnectReply =
+  SourceConnectReply | (Extract<SourceConnectReply, { ok: false }> & { granted: true }) | { ok: false; signIn: GoogleSignInFailure }
+
 /**
  * The answer to a credential handed over in place of an account's own. `inUse: false`: a core that started meanwhile may hold
  * the old one. `saved: false`: the vault lacks it, for the reason in `message`. `refused`: the core checked it and kept the old one.
@@ -193,6 +204,12 @@ export interface InvokeMap {
   "sources:replace-credential": (request: { accountId: string; secrets: SourceSecrets }) => SourceCredentialReply
   /** Removes an account, everything read through it, and its credential. */
   "sources:remove": (request: { accountId: string }) => SourceRemoveReply
+
+  /**
+   * Signs in to Google in the system browser with the client the window names, and connects the account of the grant as
+   * sources:connect does, with its notice. The window sends the client's id and secret, and no token of the grant reaches it.
+   */
+  "google:connect": (request: { clientId: string; clientSecret: string }) => GoogleConnectReply
 }
 
 /** Renderer -> main one-way messages, for input too frequent to wait on a reply. */
@@ -260,7 +277,8 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "vault:remove",
   "sources:connect",
   "sources:replace-credential",
-  "sources:remove"
+  "sources:remove",
+  "google:connect"
 ]
 
 export const SEND_CHANNELS: SendChannel[] = ["windows:drag"]

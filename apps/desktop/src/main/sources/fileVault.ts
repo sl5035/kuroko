@@ -9,7 +9,7 @@ export type FileVaultState = "on" | "off" | "unknown"
 export type RunProgram = (file: string, args: readonly string[], limitMs: number) => Promise<{ status: number; stdout: string }>
 
 /** The sources whose content Kuroko should keep only on a disk FileVault encrypts. */
-export const ENCRYPTED_DISK_SOURCES: readonly SourceName[] = ["slack"]
+export const ENCRYPTED_DISK_SOURCES: readonly SourceName[] = ["slack", "google"]
 
 const FDESETUP = "/usr/bin/fdesetup"
 /** How long fdesetup has to answer before FileVault's state counts as not known. */

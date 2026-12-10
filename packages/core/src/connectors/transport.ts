@@ -20,11 +20,11 @@ const PLAIN_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 // A position in a list: the greatest a list has is a number of ten digits.
 const POSITION = /^\d{1,10}$/
 
-/** One request to a source. Every request is a read, so there is no method that writes. */
+/** One request to a source. Every request reads, but one: the revocation of Kuroko's own Google grant when its account is removed. */
 export interface SourceRequest {
   /** The whole address, built on the connector's `baseUrl` or else on its source's own. */
   url: string
-  /** GET when omitted. A POST goes only to an address the connector declares as a read. */
+  /** GET when omitted. A POST goes only to an address the connector declares as a read, or to that revocation. */
   method?: "GET" | "POST"
   headers?: Record<string, string>
   body?: string
@@ -137,6 +137,16 @@ export function serverDate(reply: Reply): string {
   const sentAt = httpDate(reply.headers.get("date"))
   if (sentAt === null) throw new SchemaDriftError("headers.date")
   return new Date(sentAt).toISOString()
+}
+
+/** A text read as JSON; undefined, which no JSON text gives, for one that is none. */
+export function jsonOrNothing(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    // The parser's message quotes the text, which may be a source's: what is no JSON is read as nothing, and none of it is kept.
+    return undefined
+  }
 }
 
 /** The request as the runtime writes it; KurokoError, in words that quote nothing of it, for one the runtime cannot write. */

@@ -1,4 +1,6 @@
+import { SOURCE_SECRET_SLOTS } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import { GOOGLE_HOSTS, GOOGLE_RATE_PROFILE } from "../../src/connectors/google/token"
 import { CONNECTORS } from "../../src/connectors/registry"
 import { CATALOG } from "../../src/models/catalog"
 import type { RateProfile } from "../../src/platform/http"
@@ -14,7 +16,7 @@ const HOSTS = ["api.anthropic.com", "api.openai.com"]
 const KEYS = { "openai.apiKey": "made-up-openai-key-0123456789", "anthropic.apiKey": "made-up-anthropic-key-0123456789" }
 // Every host the core can ever reach a source at of its own accord: the sources' own addresses. It grows as HOSTS does, by
 // hand: the test of the sources' hosts fails for one a connector declares and this list does not.
-const SOURCE_HOSTS = ["api.github.com", "api.linear.app", "slack.com"]
+const SOURCE_HOSTS = ["api.github.com", "api.linear.app", "calendarmcp.googleapis.com", "oauth2.googleapis.com", "slack.com"]
 
 /** A core that has loaded the small workspace, holding the keys it is given. */
 async function loadedCore(secrets: Record<string, string>) {
@@ -156,6 +158,7 @@ describe("the hosts the core may reach a source at", () => {
     expect(CONNECTORS.linear.hosts).toEqual(["api.linear.app"])
     expect(CONNECTORS.github.hosts).toEqual(["api.github.com"])
     expect(CONNECTORS.slack.hosts).toEqual(["slack.com"])
+    expect(CONNECTORS.google.hosts).toEqual(["calendarmcp.googleapis.com", "oauth2.googleapis.com"])
   })
 
   test("are allowed while an account of the source holds a credential, and leave with the last", async () => {
@@ -181,6 +184,27 @@ describe("the hosts the core may reach a source at", () => {
     expect(held).toEqual([[TRACKER_HOST], PROFILE])
     expect(atTheAddress).toEqual([["localhost:4010"], PROFILE])
     expect([atItsOwn, withOneLeft]).toEqual([[TRACKER_HOST], [TRACKER_HOST]])
+    expect(allowList.hosts()).toEqual([])
+  })
+
+  test("are Google's two once an account of Google holds all three of its secrets, and leave with it once the revocation of its grant went out", async () => {
+    const revocation = { request: { method: "POST", url: "https://oauth2.googleapis.com/revoke" }, response: { status: 200 } }
+    const { client, platform } = await ownTestCore({ clock: new FakeClock(START + HOUR), recordings: [revocation] })
+    const { allowList } = platform
+    const { accountId } = await client.call("sources.connect", { source: "google" })
+    const allowed: string[][] = []
+    for (const slot of SOURCE_SECRET_SLOTS.google) {
+      await client.call("sources.setSecret", { accountId, slot, value: `made-up-quoll-${slot}` })
+      allowed.push(allowList.hosts())
+    }
+    const profiles = GOOGLE_HOSTS.map((host) => allowList.profile(host))
+
+    await client.call("sources.remove", { accountId })
+
+    expect(allowed).toEqual([[], [], ["calendarmcp.googleapis.com", "oauth2.googleapis.com"]])
+    expect(profiles).toEqual([GOOGLE_RATE_PROFILE, GOOGLE_RATE_PROFILE])
+    // The removal's one request passed the list while the hosts were on it: they leave only with the account's secrets.
+    expect(platform.http.requests.map(({ method, url }) => `${method} ${url}`)).toEqual(["POST https://oauth2.googleapis.com/revoke"])
     expect(allowList.hosts()).toEqual([])
   })
 

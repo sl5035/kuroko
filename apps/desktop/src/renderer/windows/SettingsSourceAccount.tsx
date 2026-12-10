@@ -24,6 +24,7 @@ import {
   SWEEP_HELD_IN_WORDS,
   sweepFailureInWords,
   sweepHeldInWords,
+  whenReadInWords,
   type AccountControl,
   type Source
 } from "@/lib/sources"
@@ -84,6 +85,7 @@ export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
   const failures = failuresInWords(source.failures)
   const offered = source.check?.answer?.containers ?? []
   const heldSweeps = source.streams.map((stream) => sweepHeldInWords(stream, offered)).filter((words) => words !== null)
+  const whenRead = whenReadInWords(source)
   const ask = (control: keyof typeof CONTROL_METHODS, done?: string): void =>
     void action.run(() => core.call(CONTROL_METHODS[control], { accountId }), done)
   const toggle = (opened: Opened): void => setOpen(open === opened ? null : opened)
@@ -128,6 +130,7 @@ export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
       )}
       {candidate && <p className="selectable max-w-prose text-body text-fg-2">{candidate}</p>}
       {source.configured && <p className="text-body text-fg-2">{holdingsInWords(source)}</p>}
+      {whenRead && <p className="max-w-prose text-body text-fg-2">{whenRead}</p>}
       {failures && <p className="text-body text-amber-200">{failures}</p>}
       <SourceStreams source={source} now={now} />
       {heldSweeps.length > 0 && (

@@ -121,14 +121,14 @@ describe("secretsFromEnv", () => {
     ["the ellipsis of a masked key inside it", `made-up-${String.fromCharCode(0x2026)}x9Qf`],
     ["a no-break space inside it", `made-up${String.fromCharCode(0xa0)}key`],
     ["a NUL inside it", `made-up${String.fromCharCode(0)}key`],
-    ["501 characters", "k".repeat(501)],
-    ["614 characters", "k".repeat(614)]
+    ["1,025 characters", "k".repeat(1_025)],
+    ["1,500 characters", "k".repeat(1_500)]
   ])("takes no key from a variable with %s, which is not what a key can be", (_label, value) => {
     expect(secretsFromEnv({ OPENAI_API_KEY: value, DEEPGRAM_API_KEY: "d" })).toEqual({ "deepgram.apiKey": "d" })
   })
 
-  test("takes a key of 500 characters, and one that is 500 once the white space around it is dropped", () => {
-    const longest = "k".repeat(500)
+  test("takes a key of 1,024 characters, and one that is 1,024 once the white space around it is dropped", () => {
+    const longest = "k".repeat(1_024)
 
     expect(secretsFromEnv({ OPENAI_API_KEY: longest, ANTHROPIC_API_KEY: ` ${longest}\r\n` })).toEqual({
       "openai.apiKey": longest,
@@ -139,10 +139,22 @@ describe("secretsFromEnv", () => {
   // A core must not hold from its environment what it would refuse over its socket.
   test("takes nothing that secrets.set would refuse", () => {
     const ellipsis = String.fromCharCode(0x2026)
-    const values = ["made-up-key", "made-up-key\r", " ", "\r", "\n", "", "made-up\nkey", "k".repeat(500), "k".repeat(501), " \t ", ellipsis]
+    const values = [
+      "made-up-key",
+      "made-up-key\r",
+      " ",
+      "\r",
+      "\n",
+      "",
+      "made-up\nkey",
+      "k".repeat(1_024),
+      "k".repeat(1_025),
+      " \t ",
+      ellipsis
+    ]
     const taken = values.flatMap((value) => Object.values(secretsFromEnv({ OPENAI_API_KEY: value })))
 
-    expect(taken).toEqual(["made-up-key", "made-up-key", "k".repeat(500)])
+    expect(taken).toEqual(["made-up-key", "made-up-key", "k".repeat(1_024)])
     for (const value of taken) expect(METHODS["secrets.set"].params.safeParse({ name: "openai.apiKey", value }).success).toBe(true)
   })
 })
@@ -201,13 +213,13 @@ describe("the variable a source's secret is read from", () => {
     ["holds nothing but spaces and line ends", { KUROKO_SOURCE_FIXTURE_TOKEN: " \t\r\n" }],
     ["holds a line feed inside its value", { KUROKO_SOURCE_FIXTURE_TOKEN: "made-up\ntoken" }],
     ["holds an escape character", { KUROKO_SOURCE_FIXTURE_TOKEN: `made-up${String.fromCharCode(0x1b)}token` }],
-    ["holds 501 characters", { KUROKO_SOURCE_FIXTURE_TOKEN: "k".repeat(501) }]
+    ["holds 1,025 characters", { KUROKO_SOURCE_FIXTURE_TOKEN: "k".repeat(1_025) }]
   ])("counts a variable that %s as unset", (_label, env) => {
     expect(sourceSecretFromEnv(env, "fixture", "token")).toBeUndefined()
   })
 
-  test("holds a secret of 500 characters, and one that is 500 once the white space around it is dropped", () => {
-    const longest = "k".repeat(500)
+  test("holds a secret of 1,024 characters, and one that is 1,024 once the white space around it is dropped", () => {
+    const longest = "k".repeat(1_024)
 
     expect(sourceSecretFromEnv({ KUROKO_SOURCE_FIXTURE_TOKEN: longest }, "fixture", "token")).toBe(longest)
     expect(sourceSecretFromEnv({ KUROKO_SOURCE_FIXTURE_TOKEN: ` ${longest}\r\n` }, "fixture", "token")).toBe(longest)
@@ -231,10 +243,10 @@ describe("the variable a source's secret is read from", () => {
   // A command must not hand a core from its environment what the core would refuse over its socket.
   test("holds nothing that sources.setSecret would refuse", () => {
     const ellipsis = String.fromCharCode(0x2026)
-    const values = ["tok-a", "tok-a\r", " ", "\r", "\n", "", "made-up\ntoken", "k".repeat(500), "k".repeat(501), " \t ", ellipsis]
+    const values = ["tok-a", "tok-a\r", " ", "\r", "\n", "", "made-up\ntoken", "k".repeat(1_024), "k".repeat(1_025), " \t ", ellipsis]
     const taken = values.flatMap((value) => sourceSecretFromEnv({ KUROKO_SOURCE_FIXTURE_TOKEN: value }, "fixture", "token") ?? [])
 
-    expect(taken).toEqual(["tok-a", "tok-a", "k".repeat(500)])
+    expect(taken).toEqual(["tok-a", "tok-a", "k".repeat(1_024)])
     for (const value of taken) {
       expect(METHODS["sources.setSecret"].params.safeParse({ accountId: "acct-own", slot: "token", value }).success).toBe(true)
     }

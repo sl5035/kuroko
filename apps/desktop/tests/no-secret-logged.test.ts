@@ -4,7 +4,7 @@ import type { InvokeChannel } from "../src/shared/ipc"
 import { interfaceSource, type SourceFile } from "./shellSource"
 
 /** The requests on which a window hands the shell a secret. */
-const SECRET_CHANNELS: InvokeChannel[] = ["vault:set", "sources:connect", "sources:replace-credential"]
+const SECRET_CHANNELS: InvokeChannel[] = ["vault:set", "sources:connect", "sources:replace-credential", "google:connect"]
 
 /** Whether a secret is typed into a field of the file's, or handed to the shell from it. */
 function holdsSecret({ text }: SourceFile): boolean {
@@ -38,10 +38,14 @@ function linesWithData({ name, text }: SourceFile): string[] {
 describe("a file of the interface in which a secret is typed or sent", () => {
   const files = interfaceSource().filter(holdsSecret)
 
-  it("is the form of a key, or the forms of a source's credential", () => {
+  it("is the form of a key, the forms of a source's credential, or the form of Google's client", () => {
     const names = files.map(({ name }) => name).sort()
 
-    expect(names).toEqual(["src/renderer/windows/SettingsKeys.tsx", "src/renderer/windows/SettingsSourceCredential.tsx"])
+    expect(names).toEqual([
+      "src/renderer/windows/SettingsKeys.tsx",
+      "src/renderer/windows/SettingsSourceCredential.tsx",
+      "src/renderer/windows/SettingsSourceGoogle.tsx"
+    ])
   })
 
   it("logs a level, a scope and a message, each written out, and nothing of what it holds", () => {

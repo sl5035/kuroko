@@ -59,6 +59,24 @@ const SHELL_PACKAGES = {
   message: "Of this workspace's packages the shell may import only @kuroko/protocol and @kuroko/core/client: the core is another process."
 }
 
+// What reaches the network or runs another program. The shell does each in one file alone: the sign-in to Google sends its
+// one request and listens for Google's answer, and the check of FileVault runs fdesetup.
+const SIGN_IN_REQUEST = "apps/desktop/src/main/google/oauth.ts"
+const SIGN_IN_LISTENER = "apps/desktop/src/main/google/loopback.ts"
+const FILE_VAULT_CHECK = "apps/desktop/src/main/sources/fileVault.ts"
+const ONLY_THE_SIGN_IN =
+  "The shell reaches the network only to sign in to Google: src/main/google/oauth.ts sends the one request, loopback.ts gets the answer."
+const LISTENER = { regex: "^(node:)?http$", message: ONLY_THE_SIGN_IN }
+const PROGRAMS = {
+  regex: "^(node:)?child_process$",
+  message: "Only src/main/sources/fileVault.ts may run another program from the shell: fdesetup, which tells whether FileVault is on."
+}
+const WAYS_OUT = [LISTENER, { regex: "^(node:)?(https|http2|net|tls|dgram|dns|dns/promises)$", message: ONLY_THE_SIGN_IN }, PROGRAMS]
+// Electron's own client is refused by its name, imported or read from the module: the rest of Electron is the shell's to import.
+const ELECTRON_NET = { selector: taken(["net"], "'electron'"), message: ONLY_THE_SIGN_IN }
+// What reaches the network with no import, in the main process or in a preload.
+const NETWORK_GLOBALS = ["fetch", "WebSocket", "EventSource", "XMLHttpRequest"]
+
 // Kept in one place: a block that sets no-restricted-syntax again replaces these instead of adding to them.
 const RESTRICTED_SYNTAX = [
   { selector: "ExportDefaultDeclaration", message: "Use named exports only." },
@@ -101,6 +119,24 @@ function refuseImports(patterns, ...otherSyntax) {
     // A rule's options here replace the ones set for every file, so those are repeated.
     "no-restricted-syntax": ["error", ...RESTRICTED_SYNTAX, UNREADABLE_IMPORT, ...expressions, ...otherSyntax]
   }
+}
+
+/** The shell's refusals of imports: the interface's code as `interfaceCode` finds it, the core's internals, every way out but `own`. */
+function shellImports(interfaceCode, own) {
+  const ways = [interfaceCode, SHELL_PACKAGES, ...WAYS_OUT.filter((pattern) => pattern !== own)]
+  return refuseImports(ways, ELECTRON_NET, { selector: taken(LOADERS), message: USE_IMPORT })
+}
+
+/** The globals that reach the network, refused to a file of the shell but `own`. */
+function shellGlobals(own) {
+  const globals = NETWORK_GLOBALS.filter((name) => name !== own).map((name) => ({ name, message: ONLY_THE_SIGN_IN }))
+  return { "no-restricted-globals": ["error", { checkGlobalObject: true, globalObjects: ["global"], globals }] }
+}
+
+/** What the shell may not read as a member: Electron's client, from the module however it was taken, and the loaders of modules. */
+function shellMembers() {
+  const loaders = LOADERS.map((property) => ({ property, message: USE_IMPORT }))
+  return { "no-restricted-properties": ["error", { property: "net", message: ONLY_THE_SIGN_IN }, ...loaders] }
 }
 
 /**
@@ -212,7 +248,7 @@ const REAL_SEAMS = [
 const FOLDER_AND_SOCKET = ["lockHome", "clearStaleSocket", "listenUnixSocket", "connectUnixSocket"]
 const WIRING = [...REAL_SEAMS, ...FOLDER_AND_SOCKET]
 // What loads a module from a string the import rules never see.
-const LOADERS = ["createRequire", "getBuiltinModule"]
+const LOADERS = ["createRequire", "getBuiltinModule", "require"]
 
 const GLOBAL_OBJECT = "/^(globalThis|global)$/"
 
@@ -648,10 +684,14 @@ export default tseslint.config(
   },
   {
     files: SHELL,
-    rules: refuseImports([INTERFACE_CODE, SHELL_PACKAGES])
+    rules: { ...shellImports(INTERFACE_CODE), ...shellGlobals(), ...shellMembers() }
   },
   {
     files: SHELL_FOLDERS,
-    rules: refuseImports([INTERFACE_CODE_BESIDE_OWN, SHELL_PACKAGES])
-  }
+    rules: shellImports(INTERFACE_CODE_BESIDE_OWN)
+  },
+  // Each file the shell's ways out are kept to is allowed its own, and refused everything else the shell is.
+  { files: [SIGN_IN_REQUEST], rules: shellGlobals("fetch") },
+  { files: [SIGN_IN_LISTENER], rules: shellImports(INTERFACE_CODE_BESIDE_OWN, LISTENER) },
+  { files: [FILE_VAULT_CHECK], rules: shellImports(INTERFACE_CODE_BESIDE_OWN, PROGRAMS) }
 )

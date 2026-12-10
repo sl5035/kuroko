@@ -325,7 +325,7 @@ describe("kuroko sources connect", () => {
   test.each([
     ["holds nothing but white space", { [VARIABLE]: " \t\r" }],
     ["holds a line break inside its value, which no secret does", { [VARIABLE]: "tok-a\ntok-b" }],
-    ["holds 501 characters", { [VARIABLE]: "k".repeat(501) }],
+    ["holds 1,025 characters", { [VARIABLE]: "k".repeat(1_025) }],
     ["is another source's", { KUROKO_SOURCE_GITHUB_TOKEN: TOKEN }],
     ["is named after the slot alone", { KUROKO_SOURCE_TOKEN: TOKEN }]
   ])("hands the core nothing from a variable that %s", async (_label, env) => {

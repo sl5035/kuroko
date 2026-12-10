@@ -10,8 +10,8 @@ import {
 } from "../src/sources"
 
 it("names the sources a connector exists for", () => {
-  expect(SOURCE_NAMES).toEqual(["fixture", "linear", "github", "slack"])
-  expectTypeOf<SourceName>().toEqualTypeOf<"fixture" | "linear" | "github" | "slack">()
+  expect(SOURCE_NAMES).toEqual(["fixture", "linear", "github", "slack", "google"])
+  expectTypeOf<SourceName>().toEqualTypeOf<"fixture" | "linear" | "github" | "slack" | "google">()
 })
 
 // A source's name and a slot are joined into longer names by a dot or a colon: neither holds one, so those read back without doubt.
@@ -26,10 +26,12 @@ it("gives every source its slots and no other name", () => {
   expect(SOURCE_SECRET_SLOTS.linear).toEqual(["apiKey"])
   expect(SOURCE_SECRET_SLOTS.github).toEqual(["token"])
   expect(SOURCE_SECRET_SLOTS.slack).toEqual(["userToken"])
+  expect(SOURCE_SECRET_SLOTS.google).toEqual(["clientId", "clientSecret", "refreshToken"])
   expectTypeOf<SourceSecretSlot<"fixture">>().toEqualTypeOf<"token">()
   expectTypeOf<SourceSecretSlot<"linear">>().toEqualTypeOf<"apiKey">()
   expectTypeOf<SourceSecretSlot<"github">>().toEqualTypeOf<"token">()
   expectTypeOf<SourceSecretSlot<"slack">>().toEqualTypeOf<"userToken">()
+  expectTypeOf<SourceSecretSlot<"google">>().toEqualTypeOf<"clientId" | "clientSecret" | "refreshToken">()
 })
 
 it.each(SOURCE_NAMES)("names each slot of %s once, in letters and digits after a lower-case letter", (source) => {
@@ -52,6 +54,7 @@ it("isSourceName knows the name of a source and no other text", () => {
   expect(isSourceName("linear")).toBe(true)
   expect(isSourceName("github")).toBe(true)
   expect(isSourceName("slack")).toBe(true)
+  expect(isSourceName("google")).toBe(true)
   expect(["constructor", "toString", "__proto__", "hasOwnProperty", "", "Fixture"].filter(isSourceName)).toEqual([])
 })
 

@@ -4,6 +4,7 @@ import { RpcError, SOURCE_NAMES, type SourceName } from "@kuroko/protocol"
 import { describe, expect, expectTypeOf, test } from "vitest"
 import type { Batch, SourceEvent } from "../../src/connectors/contract"
 import { SecretNotHeldError } from "../../src/connectors/errors"
+import { GOOGLE_RATE_PROFILE } from "../../src/connectors/google/token"
 import { LINEAR_RATE_PROFILE } from "../../src/connectors/linear/client"
 import {
   allowSource,
@@ -167,7 +168,8 @@ const BUILDABLE: Record<SourceName, () => unknown> = {
   fixture: () => configOf({ path: workspace() }),
   linear: () => configOf({}, []),
   github: () => configOf({}, []),
-  slack: () => configOf({}, [])
+  slack: () => configOf({}, []),
+  google: () => configOf({}, [])
 }
 
 async function collect(batches: AsyncIterable<Batch>): Promise<Batch[]> {
@@ -208,6 +210,8 @@ describe("CONNECTORS", () => {
     expectTypeOf<Parameters<ConnectorOptions<"github">["secret"]>[0]>().toEqualTypeOf<"token">()
     expectTypeOf<Parameters<BuildOptions<"slack">["secret"]>[0]>().toEqualTypeOf<"userToken">()
     expectTypeOf<Parameters<ConnectorOptions<"slack">["secret"]>[0]>().toEqualTypeOf<"userToken">()
+    expectTypeOf<Parameters<BuildOptions<"google">["secret"]>[0]>().toEqualTypeOf<"clientId" | "clientSecret" | "refreshToken">()
+    expectTypeOf<Parameters<ConnectorOptions<"google">["secret"]>[0]>().toEqualTypeOf<"clientId" | "clientSecret" | "refreshToken">()
   })
 
   // The fixture reads a folder: it makes no request, so no response of its source tells of a rate limit.
@@ -232,6 +236,11 @@ describe("CONNECTORS", () => {
     )
 
     expect(bounded).toEqual([["slack", 7_776_000_000]])
+  })
+
+  // Google's replies tell of no budget either: a 429 limits, and a time is kept only from a retry-after.
+  test("declares for Google the rate profile its replies are read by", () => {
+    expect(CONNECTORS.google.rateProfile).toBe(GOOGLE_RATE_PROFILE)
   })
 })
 
@@ -420,6 +429,44 @@ describe("createConnector", () => {
     expect(refusal).toMatchObject({ code: "invalid_params", message: `the slack connector's config is invalid: ${fault}` })
   })
 
+  test("hands the Google connector the account's three secrets by their slots, and has it ask at the address that replaces Google's own", async () => {
+    const allowList = createAllowList()
+    allowSource(allowList, CONNECTORS.google, STAND_IN)
+    const refreshed = { access_token: "made-up-access-token", expires_in: 3_599, token_type: "Bearer" }
+    const platform = createTestPlatform({
+      allowList,
+      recordings: [{ request: { method: "POST", url: `${STAND_IN}/token` }, response: { status: 200, body: JSON.stringify(refreshed) } }]
+    })
+    const slots: string[] = []
+    const secret: ConnectorOptions<"google">["secret"] = (slot) => {
+      slots.push(slot)
+      return Promise.resolve(`made-up-${slot}`)
+    }
+
+    const connector = createConnector(CONNECTORS, "google", { ...heldOn(platform, configOf({}, [])), secret, baseUrl: STAND_IN })
+    const check = await connector.check(NEVER)
+
+    expect(check.problem).toBeNull()
+    expect(slots).toEqual(["clientId", "clientSecret", "refreshToken"])
+    expect(platform.http.requests.map(({ url }) => url)).toEqual([`${STAND_IN}/token`])
+    expect([...new URLSearchParams(platform.http.requests[0]?.body)]).toEqual([
+      ["grant_type", "refresh_token"],
+      ["refresh_token", "made-up-refreshToken"],
+      ["client_id", "made-up-clientId"],
+      ["client_secret", "made-up-clientSecret"]
+    ])
+  })
+
+  test.each([
+    [{ pageSize: 1 }, "options: unrecognized_keys"],
+    [{ calendarId: "primary" }, "options: unrecognized_keys"]
+  ])("refuses the Google options %j: nothing of a calendar is chosen", (options, fault) => {
+    const refusal = refusalOf("google", configOf(options, []), notedFiles().files)
+
+    expect(refusal).toBeInstanceOf(RpcError)
+    expect(refusal).toMatchObject({ code: "invalid_params", message: `the google connector's config is invalid: ${fault}` })
+  })
+
   test("hands a source's builder every seam it was handed, the checked configuration, and the address that replaces the source's own", () => {
     const folder = workspace()
     const handed: BuildOptions[] = []
@@ -462,7 +509,7 @@ describe("createConnector", () => {
       expect(refusal).toBeInstanceOf(RpcError)
       expect(refusal).toMatchObject({
         code: "not_found",
-        message: "no connector exists for that source; the sources are: fixture, linear, github, slack"
+        message: "no connector exists for that source; the sources are: fixture, linear, github, slack, google"
       })
       expect(opened).toEqual([])
     }

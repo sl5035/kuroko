@@ -5,7 +5,8 @@ import {
   JSON_RPC_VERSION,
   type MethodName,
   type MethodResult,
-  METHODS
+  METHODS,
+  SOURCE_SECRET_SLOTS
 } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { z } from "zod"
@@ -13,6 +14,7 @@ import type { CheckResult } from "../../src/connectors/contract"
 import { UnavailableError } from "../../src/connectors/errors"
 import { CONNECTORS, type ConnectorEntry } from "../../src/connectors/registry"
 import { syncRequest, sweepRequest, type Candidates } from "../../src/ingest/accounts"
+import { calendarRequest } from "../../src/ingest/calendar"
 import { checkHandlers, checkRequest } from "../../src/ingest/check"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { drain, enqueue, type RunSummary } from "../../src/ingest/jobs"
@@ -35,7 +37,9 @@ import {
   readAccount,
   readAccountState,
   readSweep,
+  replaceCalendarWindow,
   saveAccountConfig,
+  saveCalendarRead,
   saveCheckAnswer,
   saveCheckError,
   saveCursor,
@@ -43,6 +47,7 @@ import {
   saveLimit,
   setAccountPaused,
   type AccountIdentity,
+  type CalendarRow,
   type CheckAnswer,
   type Db,
   type SourceAccount,
@@ -195,7 +200,8 @@ async function serving(bench: Bench = openBench(), served: Partial<Served> = {})
     secretSet: (accountId) => void wired.push(["secretSet", accountId, held(secrets)]),
     credentialsMayHaveChanged: () => void wired.push(["credentialsMayHaveChanged", held(secrets)]),
     stopReads: (accountId) => void wired.push(["stopReads", accountId, held(secrets)]),
-    stopChecks: (accountId) => void wired.push(["stopChecks", accountId, held(secrets)])
+    stopChecks: (accountId) => void wired.push(["stopChecks", accountId, held(secrets)]),
+    releaseGrant: (account) => void wired.push(["releaseGrant", account.id, held(secrets)])
   }
   const { rpc, socketPath, logger } = await serveRpc(sourcesHandlers(dependencies))
   const peer = await greetedPeer(socketPath)
@@ -422,7 +428,7 @@ const TOLD_BY: Partial<Record<MethodName, string[]>> = {
   "sources.setSecret": ["secretSet"],
   "sources.configure": ["stopReads"],
   "sources.pause": ["stopReads"],
-  "sources.remove": ["stopReads", "stopChecks", "credentialsMayHaveChanged"],
+  "sources.remove": ["stopReads", "stopChecks", "releaseGrant", "credentialsMayHaveChanged"],
   "sources.replaceCredential": ["credentialsMayHaveChanged", "stopReads"]
 }
 // The four kinds of account that are not the core's to change: what puts one of each into a bench, and answers its id.
@@ -2368,7 +2374,7 @@ describe("sources.remove", () => {
     expect(bench.logger.records.slice(logged)).toEqual([{ level: "info", scope: "sources", event: "removed", fields: { accountId: OWN } }])
   })
 
-  test("calls off a read and a check of the account, and says that credentials may have changed once it has forgotten its secrets, an offered one among them", async () => {
+  test("calls off a read and a check of the account, gives up its grant, and says that credentials may have changed once it has forgotten its secrets, an offered one among them", async () => {
     const { bench, secrets, peer, wiring } = await servingChecked()
     insertManagedAccount(bench.db, { ...OWN_ACCOUNT, id: OTHER, createdAt: at(2) })
     secrets.set(`source.${OTHER}.token`, OTHER_TOKEN)
@@ -2383,6 +2389,8 @@ describe("sources.remove", () => {
       // The account's own read and check and no other's, as soon as the removal is stored: its secrets are still held then.
       ["stopReads", OWN, heldBefore],
       ["stopChecks", OWN, heldBefore],
+      // Given up while the account's secrets, which it is asked with, are still held.
+      ["releaseGrant", OWN, heldBefore],
       // Said once, with nothing of the account in the core's hands any more, an offered secret included: what is held is another account's.
       ["credentialsMayHaveChanged", [[`source.${OTHER}.token`, OTHER_TOKEN]]]
     ])
@@ -2533,6 +2541,84 @@ describe("sources.remove", () => {
     ])
     expect([secrets.names(), (await listed(OWN))?.status, await told(), wakes()]).toEqual([[`source.${OWN}.token`], "connected", [], 0])
     expect(wiring()).toEqual([])
+  })
+
+  /** The made-up secret of each slot of a Google account, `animal` telling one account's from another's. */
+  function googleSecrets(accountId: string, animal: string): [name: string, value: string][] {
+    return SOURCE_SECRET_SLOTS.google.map((slot) => [`source.${accountId}.${slot}`, `made-up-${animal}-${slot}`])
+  }
+
+  /** Two accounts of Google, the core's own and another, each with its secrets, a row of its calendar, its read state and its next read. */
+  function benchOfGoogle(): { bench: Bench; secrets: Secrets } {
+    const bench = openBench()
+    const secrets = memorySecrets()
+    const review: CalendarRow = {
+      eventId: "made-up-review",
+      startsAt: at(30),
+      endsAt: at(60),
+      title: "Made-up ledger review",
+      description: "",
+      organizer: null,
+      attendees: [],
+      conferenceUrl: null,
+      link: null,
+      updatedAt: null
+    }
+    for (const [accountId, animal, minute] of [
+      [OWN, "quoll", 1],
+      [OTHER, "numbat", 2]
+    ] as const) {
+      insertManagedAccount(bench.db, { ...OWN_ACCOUNT, id: accountId, source: "google", label: "google", createdAt: at(minute) })
+      for (const [name, value] of googleSecrets(accountId, animal)) secrets.set(name, value)
+      replaceCalendarWindow(bench.db, accountId, { from: at(0), to: at(60), rows: [review], leftOut: [], at: at(0) })
+      saveCalendarRead(bench.db, accountId, { at: at(0), error: null, limitedUntil: null })
+      enqueue(bench, { ...calendarRequest(accountId), delayMs: 5 * MINUTE })
+    }
+    return { bench, secrets }
+  }
+
+  /** The rows of the calendar's two tables, of every account whatever its status, each with the columns named. */
+  function calendarTables({ db }: Bench, columns = "*"): unknown[] {
+    return ["calendar_event", "calendar_read"].map((table) => db.all(`SELECT ${columns} FROM ${table} ORDER BY rowid`))
+  }
+
+  test("erases a Google account's calendar and takes its read off the queue in its own transaction, and gives up its grant once while its secrets are still held", async () => {
+    const { bench, secrets } = benchOfGoogle()
+    const { peer, wiring } = await serving(bench, { secrets })
+    const heldBefore = held(secrets)
+
+    const answer = await peer.request(1, "sources.remove", { accountId: OWN })
+
+    expect(answer).toEqual(successOf(1, {}))
+    // No job runs here, so the removal's steps, which would take the account's row and its calendar with it, have not begun.
+    expect(readAccount(bench.db, OWN)?.status).toBe("disconnected")
+    expect(calendarTables(bench, "account_id AS accountId")).toEqual([[{ accountId: OTHER }], [{ accountId: OTHER }]])
+    expect(jobs(bench)).toEqual([
+      { kind: "calendar", key: OTHER, status: "pending", runAt: at(5) },
+      { ...REMOVAL, runAt: at(0) },
+      // A row went, which the database's log file holds until it is emptied.
+      { kind: "truncate-log", key: "truncate-log", status: "pending", runAt: at(0, 2) }
+    ])
+    expect(wiring()).toEqual([
+      ["stopReads", OWN, heldBefore],
+      ["stopChecks", OWN, heldBefore],
+      ["releaseGrant", OWN, heldBefore],
+      ["credentialsMayHaveChanged", googleSecrets(OTHER, "numbat")]
+    ])
+  })
+
+  test("leaves a Google account, its jobs, its calendar and its secrets as they were, and gives up no grant, when its calendar cannot be erased", async () => {
+    const { bench, secrets } = benchOfGoogle()
+    const { peer, listed, told, wakes, wiring } = await serving(bench, { secrets })
+    bench.db.exec("CREATE TRIGGER keep_calendar BEFORE DELETE ON calendar_event BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
+    const before = [rows(bench.db, "source_account"), rows(bench.db, "job"), calendarTables(bench), held(secrets)]
+
+    const refusal = await peer.request(1, "sources.remove", { accountId: OWN })
+
+    expect(refusal).toEqual(errorOf(1, "internal", "sources.remove failed inside the core"))
+    // The mark and the queued removal went back with the rows that could not go: an account is removed whole or not at all.
+    expect([rows(bench.db, "source_account"), rows(bench.db, "job"), calendarTables(bench), held(secrets)]).toEqual(before)
+    expect([(await listed(OWN))?.status, await told(), wakes(), wiring()]).toEqual(["connected", [], 0, []])
   })
 })
 
@@ -2850,6 +2936,79 @@ describe("each method answers as the account stands", () => {
       expect(refusal).toEqual(errorOf(1, "conflict", cell.conflict ?? ""))
       expect([rows(bench.db, "source_account"), rows(bench.db, "job")]).toEqual(before)
       expect([secrets.names(), bench.logger.records, await told(), wakes(), wiring()]).toEqual([[], [], [], 0, []])
+    }
+  )
+})
+
+describe("an account of Google", () => {
+  const CALENDAR_ONLY =
+    "a Google account reads its calendar while the brief or the cue is on: it has nothing to choose, pause, read again or replace"
+  const MAYA_AT_GOOGLE: AccountIdentity = { ref: "google:user:104912385077395625517", name: "maya.okafor@example.com" }
+  /** What Google's check answers of a grant it takes, with the calendar's scope: nothing is wrong, and nothing can be chosen. */
+  const GRANTED: CheckAnswer = { problem: null, missing: [], containers: [], expiresAt: null }
+  // The methods that choose what an account reads, rest it, read it now or offer another credential for it, each with a call
+  // that an account of Linear standing as the Google one does is answered for.
+  const STEERING: [method: MethodName, params: (source: "google" | "linear") => unknown][] = [
+    ["sources.configure", () => ({ accountId: OWN, containers: [], since: null })],
+    ["sources.pause", () => ({ accountId: OWN })],
+    ["sources.resume", () => ({ accountId: OWN })],
+    ["sources.syncNow", () => ({ accountId: OWN })],
+    [
+      "sources.replaceCredential",
+      (source) => ({ accountId: OWN, secrets: source === "google" ? { refreshToken: OTHER_TOKEN } : { apiKey: OTHER_TOKEN } })
+    ]
+  ]
+  // A Google account as its sign-in and first check leave it, and the same marked set up in the store as no method marks one:
+  // there each of these methods would be taken but for the source.
+  const CELLS = STEERING.flatMap(([method, params]) =>
+    [false, true].map((setUp) => ({ method, params, setUp, as: setUp ? "marked set up in the store" : "as its first check leaves it" }))
+  )
+
+  /** The methods over a bench whose own account is of `source`, holds its secrets and has passed a check that named who it acts as. */
+  async function servingAccountOf(source: "google" | "linear", { setUp }: { setUp: boolean }) {
+    const bench = openBench()
+    const google = source === "google"
+    insertManagedAccount(bench.db, { ...OWN_ACCOUNT, source })
+    saveCheckAnswer(bench.db, OWN, { at: at(1), identity: google ? MAYA_AT_GOOGLE : MAYA, answer: google ? GRANTED : OFFERED })
+    if (setUp) saveAccountConfig(bench.db, OWN, { containers: [], since: null, options: {} }, [])
+    const bySlot = google
+      ? { clientId: "made-up-client.apps.googleusercontent.com", clientSecret: "made-up-secret", refreshToken: TOKEN }
+      : { apiKey: TOKEN }
+    const secrets = memorySecrets(Object.fromEntries(Object.entries(bySlot).map(([slot, value]) => [`source.${OWN}.${slot}`, value])))
+    return serving(bench, { secrets })
+  }
+
+  test.each(CELLS)(
+    "$method answers conflict for a Google account $as, and changes and tells nothing",
+    async ({ method, params, setUp }) => {
+      const { bench, secrets, candidates, peer, listed, told, wakes, wiring } = await servingAccountOf("google", { setUp })
+      const listing = await listed(OWN)
+      const before = [listing, rows(bench.db, "source_account"), rows(bench.db, "job"), held(secrets)]
+
+      const refusal = await peer.request(1, method, params("google"))
+
+      expect(listing).toMatchObject({ status: "connected", configured: setUp, identity: MAYA_AT_GOOGLE, candidate: null })
+      expect(listing?.secrets).toEqual([
+        { slot: "clientId", held: true },
+        { slot: "clientSecret", held: true },
+        { slot: "refreshToken", held: true }
+      ])
+      expect(refusal).toEqual(errorOf(1, "conflict", CALENDAR_ONLY))
+      expect([await listed(OWN), rows(bench.db, "source_account"), rows(bench.db, "job"), held(secrets)]).toEqual(before)
+      expect([[...candidates], bench.logger.records, await told(), wakes(), wiring()]).toEqual([[], [], [], 0, []])
+    }
+  )
+
+  test.each(STEERING)(
+    "%s is answered for an account of Linear that stands as the Google one does once marked set up",
+    async (method, params) => {
+      const { peer, wiring } = await servingAccountOf("linear", { setUp: true })
+
+      const answer = await peer.request(1, method, params("linear"))
+
+      const offer = method === "sources.replaceCredential" ? { offerId: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/) } : {}
+      expect(answer).toEqual(successOf(1, offer))
+      expect(wiring().map(([what]) => what)).toEqual(TOLD_BY[method] ?? [])
     }
   )
 })

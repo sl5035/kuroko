@@ -25,6 +25,7 @@ import {
   EVENT_CHANNELS,
   INVOKE_CHANNELS,
   SEND_CHANNELS,
+  type GoogleConnectReply,
   type MeetingReply,
   type ScreenAskReply,
   type SourceConnectReply,
@@ -136,6 +137,11 @@ function bridge() {
   }
   /** The shell's global shortcuts, as much as the bridge uses: each hold asked for or ended, kept. */
   const shortcuts = { recording: vi.fn((_on: boolean): void => {}) }
+  /** The sign-in with Google, as much as the bridge uses: it answers as the test says, and opens nothing. */
+  const signInToGoogle = {
+    signedIn: { ok: true, accountId: ACCOUNT } as GoogleConnectReply,
+    connect: vi.fn(async (_request: { clientId: string; clientSecret: string }) => signInToGoogle.signedIn)
+  }
   const deps = {
     settings,
     windows,
@@ -152,7 +158,8 @@ function bridge() {
     sources,
     loginItem,
     microphones,
-    shortcuts
+    shortcuts,
+    signInToGoogle
   }
   registerIpc(deps as never)
   const invokeFrom = async (kind: "chat" | "settings", channel: string, ...args: unknown[]): Promise<unknown> => {
@@ -629,7 +636,7 @@ describe("a key a window sends", () => {
     ["empty", { name: "openai.apiKey", value: "" }],
     ["blank", { name: "openai.apiKey", value: "   " }],
     ["on two lines", { name: "openai.apiKey", value: "sk-made-up\nkey" }],
-    ["of 501 characters", { name: "openai.apiKey", value: "k".repeat(501) }],
+    ["of 1,025 characters", { name: "openai.apiKey", value: "k".repeat(1_025) }],
     ["no text", { name: "openai.apiKey", value: null }],
     ["sent with something more", { name: "openai.apiKey", value: MADE_UP_KEY, also: "this" }],
     ["sent as text alone", MADE_UP_KEY],
@@ -646,12 +653,12 @@ describe("a key a window sends", () => {
     expect(fs.existsSync(vaultFile)).toBe(false)
   })
 
-  it("is saved at the 500 characters the protocol takes at the most", async () => {
+  it("is saved at the 1,024 characters the protocol takes at the most", async () => {
     const { invoke, vault } = bridge()
 
-    expect(await invoke("vault:set", { name: "anthropic.apiKey", value: "k".repeat(500) })).toStrictEqual({ ok: true })
+    expect(await invoke("vault:set", { name: "anthropic.apiKey", value: "k".repeat(1_024) })).toStrictEqual({ ok: true })
 
-    expect(await vault.open("anthropic.apiKey")).toBe("k".repeat(500))
+    expect(await vault.open("anthropic.apiKey")).toBe("k".repeat(1_024))
   })
 
   const NOT_A_NAME: Array<[string, unknown]> = [
@@ -751,7 +758,7 @@ function textsSent(input: unknown): string[] {
 const SECRETS = { token: MADE_UP_TOKEN }
 /** What a window is told of a credential the shell cannot take as one, whichever request it came with. */
 const NOT_A_CREDENTIAL =
-  "Kuroko can't use that as a credential. Paste it again as the source shows it: 500 characters at most, on one line."
+  "Kuroko can't use that as a credential. Paste it again as the source shows it: 1,024 characters at most, on one line."
 
 // The shell has a part in a connection: it seals the credential the account is made with. What a window sends is held
 // to the protocol's schemas of a source, a label and a secret, and a credential travels this one way.
@@ -799,7 +806,7 @@ describe("a source a window asks to connect", () => {
     ["sent with an empty secret", { source: "fixture", secrets: { token: "" } }],
     ["sent with a blank secret", { source: "fixture", secrets: { token: "   " } }],
     ["sent with a secret on two lines", { source: "fixture", secrets: { token: "made-up\ntoken" } }],
-    ["sent with a secret of 501 characters", { source: "fixture", secrets: { token: "k".repeat(501) } }],
+    ["sent with a secret of 1,025 characters", { source: "fixture", secrets: { token: "k".repeat(1_025) } }],
     ["sent with a secret that is no text", { source: "fixture", secrets: { token: 7 } }],
     ["sent with a label of 101 characters", { source: "fixture", label: "L".repeat(101), secrets: SECRETS }],
     ["sent with an empty label", { source: "fixture", label: "", secrets: SECRETS }],
@@ -824,13 +831,30 @@ describe("a source a window asks to connect", () => {
     }
   )
 
-  it("is taken with a secret of 500 characters and a label of 100", async () => {
+  it("is taken with a secret of 1,024 characters and a label of 100", async () => {
     const { sources, invoke } = bridge()
-    const request = { source: "fixture", label: "L".repeat(100), secrets: { token: "k".repeat(500) } }
+    const request = { source: "fixture", label: "L".repeat(100), secrets: { token: "k".repeat(1_024) } }
 
     expect(await invoke("sources:connect", request)).toStrictEqual({ ok: true, accountId: ACCOUNT })
 
     expect(sources.connect).toHaveBeenCalledExactlyOnceWith(request)
+  })
+
+  // A Google credential is a grant that only the shell's sign-in makes, so that no window holds its token.
+  it("is refused as invalid_params for Google before the shell's accounts are asked, while one of Linear is taken", async () => {
+    const { sources, invoke } = bridge()
+    const google = {
+      source: "google",
+      label: "Made-up calendar",
+      secrets: { clientId: "made-up-client-id", clientSecret: "made-up-client-secret", refreshToken: MADE_UP_TOKEN }
+    }
+    const linear = { source: "linear", secrets: { apiKey: MADE_UP_TOKEN } }
+
+    expect(await invoke("sources:connect", google)).toStrictEqual({ ok: false, error: { code: "invalid_params" } })
+    expect(sources.connect).not.toHaveBeenCalled()
+
+    expect(await invoke("sources:connect", linear)).toStrictEqual({ ok: true, accountId: ACCOUNT })
+    expect(sources.connect).toHaveBeenCalledExactlyOnceWith(linear)
   })
 
   // What the shell's accounts answer is a value. What they throw is no answer to a window, and goes the way of every channel's.
@@ -854,6 +878,92 @@ describe("a source a window asks to connect", () => {
     )
 
     expect(sources.connect).not.toHaveBeenCalled()
+  })
+})
+
+/** A client of Google's as a window sends it, made up: the id and the secret of a Desktop app client. */
+const CLIENT = { clientId: "made-up-client-id.apps.googleusercontent.com", clientSecret: "made-up-client-secret" }
+/** What a window is told of a client the shell cannot sign in with, whatever was sent. */
+const NOT_A_CLIENT_IN_WORDS =
+  "Kuroko can't use that as a client ID and secret. Paste them again as Google shows them: 1,024 characters at most each, on one line."
+
+// The shell signs in to Google with the client a window names, and makes the account with the grant. What a window sends is
+// held to the protocol's schema of a secret, the client travels this one way, and no token of the grant reaches a window.
+describe("a client a window sends to connect Google with", () => {
+  it("reaches the sign-in with its id and its secret, and is answered what the sign-in answers", async () => {
+    const { signInToGoogle, invoke } = bridge()
+
+    expect(await invoke("google:connect", CLIENT)).toStrictEqual({ ok: true, accountId: ACCOUNT })
+    expect(signInToGoogle.connect).toHaveBeenCalledExactlyOnceWith(CLIENT)
+
+    // The shell's notice, the code of a sign-in that made no account, the vault's words and the core's code each go through as they are.
+    const answers: GoogleConnectReply[] = [
+      { ok: true, accountId: ACCOUNT, notice: "Made-up words of the shell's notice." },
+      { ok: false, signIn: "timed_out" },
+      { ok: false, message: "The credential was not saved: a made-up reason. Try again." },
+      { ok: false, error: { code: "unavailable", messageKey: "sources.madeUp" } }
+    ]
+    for (const answer of answers) {
+      signInToGoogle.signedIn = answer
+      expect(await invoke("google:connect", CLIENT)).toStrictEqual(answer)
+    }
+  })
+
+  const NOT_A_CLIENT: Array<[string, unknown]> = [
+    ["sent with something more", { ...CLIENT, also: "made-up-member" }],
+    // The grant's token comes from the sign-in alone: a window that sends one is refused, and its token goes nowhere.
+    ["sent with a refresh token", { ...CLIENT, refreshToken: MADE_UP_TOKEN }],
+    ["sent with no secret", { clientId: CLIENT.clientId }],
+    ["sent with no id", { clientSecret: CLIENT.clientSecret }],
+    ["sent with an empty secret", { ...CLIENT, clientSecret: "" }],
+    ["sent with a blank id", { ...CLIENT, clientId: "   " }],
+    ["sent with a secret on two lines", { ...CLIENT, clientSecret: "made-up-client\nsecret" }],
+    ["sent with an id on two lines", { ...CLIENT, clientId: "made-up-client\nid" }],
+    ["sent with a secret of 1,025 characters", { ...CLIENT, clientSecret: "s".repeat(1_025) }],
+    ["sent with an id of 1,025 characters", { ...CLIENT, clientId: "i".repeat(1_025) }],
+    ["sent with a secret that is no text", { ...CLIENT, clientSecret: 7 }],
+    ["sent as text alone", CLIENT.clientSecret],
+    ["not sent at all", undefined]
+  ]
+
+  it.each(NOT_A_CLIENT)("is refused in words for the user when it is %s, and the sign-in is not asked", async (_how, input) => {
+    const { signInToGoogle, invoke } = bridge()
+
+    const reply = await invoke("google:connect", input)
+
+    expect(reply).toStrictEqual({ ok: false, message: NOT_A_CLIENT_IN_WORDS })
+    // No refusal repeats what was sent: a secret that went the wrong way would otherwise come back in one.
+    const said = JSON.stringify(reply)
+    expect(textsSent(input).filter((text) => text !== "" && said.includes(text))).toEqual([])
+    expect(signInToGoogle.connect).not.toHaveBeenCalled()
+  })
+
+  it("is taken with an id and a secret of 1,024 characters each", async () => {
+    const { signInToGoogle, invoke } = bridge()
+    const client = { clientId: "i".repeat(1_024), clientSecret: "s".repeat(1_024) }
+
+    expect(await invoke("google:connect", client)).toStrictEqual({ ok: true, accountId: ACCOUNT })
+
+    expect(signInToGoogle.connect).toHaveBeenCalledExactlyOnceWith(client)
+  })
+
+  // What the sign-in answers is a value. What it throws is no answer to a window, and goes the way of every channel's.
+  it("has a failure of the sign-in thrown on with its message, as every channel has", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { signInToGoogle, invoke } = bridge()
+    signInToGoogle.connect.mockRejectedValueOnce(new TypeError("a made-up failure of the sign-in"))
+
+    await expect(invoke("google:connect", CLIENT)).rejects.toThrow("a made-up failure of the sign-in")
+  })
+
+  it("is refused to a sender that is not one of the app's own top-level frames", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { signInToGoogle } = bridge()
+    const stranger = { sender: { mainFrame: {} }, senderFrame: {} }
+
+    await expect(fake.handlers.get("google:connect")?.(stranger, CLIENT)).rejects.toThrow("Untrusted IPC sender")
+
+    expect(signInToGoogle.connect).not.toHaveBeenCalled()
   })
 })
 
@@ -896,7 +1006,7 @@ describe("a credential a window sends in place of an account's own", () => {
     ["sent with an empty secret", { accountId: ACCOUNT, secrets: { token: "" } }],
     ["sent with a blank secret", { accountId: ACCOUNT, secrets: { token: "   " } }],
     ["sent with a secret on two lines", { accountId: ACCOUNT, secrets: { token: "made-up\ntoken" } }],
-    ["sent with a secret of 501 characters", { accountId: ACCOUNT, secrets: { token: "k".repeat(501) } }],
+    ["sent with a secret of 1,025 characters", { accountId: ACCOUNT, secrets: { token: "k".repeat(1_025) } }],
     ["sent with a secret that is no text", { accountId: ACCOUNT, secrets: { token: 7 } }],
     ["sent with something more", { accountId: ACCOUNT, secrets: SECRETS, source: "fixture" }],
     ["sent as text alone", MADE_UP_TOKEN],
@@ -918,9 +1028,9 @@ describe("a credential a window sends in place of an account's own", () => {
     }
   )
 
-  it("is taken at 100 characters of id and 500 of secret", async () => {
+  it("is taken at 100 characters of id and 1,024 of secret", async () => {
     const { sources, invoke } = bridge()
-    const request = { accountId: "A".repeat(100), secrets: { token: "k".repeat(500) } }
+    const request = { accountId: "A".repeat(100), secrets: { token: "k".repeat(1_024) } }
 
     expect(await invoke("sources:replace-credential", request)).toStrictEqual({ ok: true, saved: true, inUse: true })
 
