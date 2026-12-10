@@ -59,7 +59,7 @@ What the notice does not fit is on this page: a row's properties are copied with
 - **The daily look changes nothing when many pages look gone at once,** more than 20 that are also more than a fifth of the pages and rows Kuroko holds of the page you chose, as when a large part of it goes to the trash or moves out. Settings then says how many, and they stay in search and answers until you choose Ask about the missing items ([using-kuroko.md](../using-kuroko.md#settings)). While a tag it cannot read stands in a page, the daily look finds nothing gone.
 - **A page you chose that is put in the trash** is erased at the next poll, with everything read under it, and nothing of it is read while it stays there. Taken back out, a page stays erased until it changes.
 - **A page you chose that Notion no longer finds,** deleted for good or no longer shared with the token, keeps everything read of it and under it, in search and answers, until you remove the account. Its reads stop with an error until Notion answers for it again.
-- **Removing the account erases everything read through it,** the people included (`sources remove`, [command-line.md](../command-line.md)).
+- **Removing the account erases everything read through it,** the people included (`sources remove`, [command-line.md](../command-line.md)), though Kuroko's backups made before still hold it until a fresh one replaces them, within the hour ([using-kuroko.md](../using-kuroko.md#settings)).
 
 ## When a read stops
 
