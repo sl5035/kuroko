@@ -574,10 +574,15 @@ export function signInFailureInWords(code: GoogleSignInFailure): string {
   }
 }
 
-/** Why a source was not connected, in words: Google's sign-in by how it ended, the shell's own words as they are, or the core's code. */
+/**
+ * Why a source was not connected, in words: Google's sign-in by how it ended, the shell's own words as they are, or the core's code,
+ * and, where Google had made its grant, that Kuroko stays listed there.
+ */
 export function connectFailureInWords(reply: Extract<GoogleConnectReply, { ok: false }>): string {
   if ("signIn" in reply) return signInFailureInWords(reply.signIn)
-  return "message" in reply ? reply.message : accountFailureInWords(reply.error)
+  const why = "message" in reply ? reply.message : accountFailureInWords(reply.error)
+  if (!("granted" in reply)) return why
+  return t("{why} Kuroko stays listed under your Google Account's third-party access until you remove it there.", { why })
 }
 
 /** What became of a credential handed over in place of an account's own, in words, and whether that is something wrong. */

@@ -187,21 +187,30 @@ describe("a sign-in with Google", () => {
     expect(await reply).toEqual({ ok: true, accountId: ACCOUNT })
   })
 
-  it.each<[string, SourceConnectReply]>([
-    [
-      "the notice of an account made while FileVault is off",
-      { ok: true, accountId: ACCOUNT, notice: "Made-up words of the shell's notice." }
-    ],
-    ["the core's refusal", { ok: false, error: { code: "unavailable" } }],
-    ["the vault's words", { ok: false, message: "Made-up words of the vault." }]
-  ])("answers with %s, as the shell's accounts answer", async (_answer, answered) => {
+  it("answers with the notice of an account made while FileVault is off, as the shell's accounts answer", async () => {
+    const answered: SourceConnectReply = { ok: true, accountId: ACCOUNT, notice: "Made-up words of the shell's notice." }
     const { signIn, browser } = signingIn({ reply: answered })
 
     const reply = signIn.connect(CLIENT)
     const address = await browser.nth(1)
     await sentBack(address, allowed(address))
 
-    expect(await reply).toEqual(answered)
+    expect(await reply).toStrictEqual(answered)
+  })
+
+  // The code was exchanged, so Google holds a grant whose refresh token went with the account the shell could not make.
+  it.each<[string, SourceConnectReply]>([
+    ["the core's refusal", { ok: false, error: { code: "unavailable" } }],
+    ["the vault's words", { ok: false, message: "Made-up words of the vault." }]
+  ])("answers with %s, as the shell's accounts answer, marked as coming after Google made its grant", async (_answer, answered) => {
+    const { signIn, browser, endpoint } = signingIn({ reply: answered })
+
+    const reply = signIn.connect(CLIENT)
+    const address = await browser.nth(1)
+    await sentBack(address, allowed(address))
+
+    expect(await reply).toStrictEqual({ ...answered, granted: true })
+    expect(endpoint.forms).toHaveLength(1)
   })
 
   it.each([

@@ -1214,6 +1214,19 @@ describe("what the form that adds a source says", () => {
     )
   })
 
+  // Google holds the grant it made whatever came of the account, and only the user can end it there.
+  it("says of a connection that failed after Google made its grant why, kept as it was, and that Kuroko stays listed at Google until the user removes it there", () => {
+    const notSealed =
+      "The credential was not saved: Kuroko could not seal it with the macOS Keychain. Unlock your keychain and let Kuroko use it, then try again."
+
+    expect(connectFailureInWords({ ok: false, granted: true, error: { code: "unavailable" } })).toBe(
+      "Kuroko's core is not running right now. Try again in a moment. Kuroko stays listed under your Google Account's third-party access until you remove it there."
+    )
+    expect(connectFailureInWords({ ok: false, granted: true, message: notSealed })).toBe(
+      `${notSealed} Kuroko stays listed under your Google Account's third-party access until you remove it there.`
+    )
+  })
+
   it("says why Google's sign-in connected nothing in the words of the way it ended", () => {
     expect(SIGN_IN_FAILURES.map((signIn) => connectFailureInWords({ ok: false, signIn }))).toEqual(
       SIGN_IN_FAILURES.map(signInFailureInWords)

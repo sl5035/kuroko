@@ -83,10 +83,11 @@ export type GoogleSignInFailure =
   "cancelled" | "timed_out" | "state_mismatch" | "issuer_mismatch" | "refused" | "no_calendar" | "unavailable" | "bad_response"
 
 /**
- * As a source's connection is answered, with the shell's notice where FileVault is not known to be on, or why the sign-in ended
- * before any account was made. It never holds a token.
+ * As a source's connection is answered, with the shell's notice where FileVault is not known to be on and `granted` where it failed
+ * after Google made its grant, or why the sign-in ended before any account was made. It never holds a token.
  */
-export type GoogleConnectReply = SourceConnectReply | { ok: false; signIn: GoogleSignInFailure }
+export type GoogleConnectReply =
+  SourceConnectReply | (Extract<SourceConnectReply, { ok: false }> & { granted: true }) | { ok: false; signIn: GoogleSignInFailure }
 
 /**
  * The answer to a credential handed over in place of an account's own. `inUse: false`: a core that started meanwhile may hold

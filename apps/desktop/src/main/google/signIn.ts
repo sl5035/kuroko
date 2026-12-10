@@ -105,7 +105,9 @@ export function googleSignIn({ openExternal, fetch, randomBytes, setTimer, sourc
       }
       logger.info(SCOPE, "sign_in", { outcome: "ok" })
       // The shell's one FileVault check is the accounts', made before the core is asked: the account is made either way, with a notice.
-      return sources.connect({ source: "google", secrets: { clientId, clientSecret, refreshToken } })
+      const connected = await sources.connect({ source: "google", secrets: { clientId, clientSecret, refreshToken } })
+      // Google holds the grant whatever came of the account, whose failure let go of its token: only the user can end it there.
+      return connected.ok ? connected : { ...connected, granted: true }
     },
 
     close() {
