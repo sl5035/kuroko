@@ -91,6 +91,7 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   "suggestion.open": ({ answerId }) => ({ answerId }),
   "suggestion.dismiss": ({ answerId }) => ({ answerId }),
   "calendar.events": () => ({}),
+  "calendar.match": () => ({ event: null }),
   "audit.sends": () => ({ since: "2026-10-01T00:00:00.000Z" }),
   "audit.reads": () => ({ since: "2026-10-01T00:00:00.000Z", limit: 5 }),
   "dev.seed": () => ({ path: SMALL_WORKSPACE }),
@@ -114,6 +115,8 @@ const FIRST: Partial<Record<MethodName, [method: MethodName, params: unknown][]>
   "session.finish": [STARTED],
   "session.discard": [STARTED],
   "session.transcriptEvent": [STARTED],
+  // Both of the calendar's switches are off on the loaded core, and a start holds its meeting all the same.
+  "calendar.match": [STARTED],
   "dev.embedQuestion": [["secrets.set", { name: "openai.apiKey", value: "made-up-key-for-the-contract" }]]
 }
 

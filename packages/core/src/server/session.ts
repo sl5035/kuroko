@@ -9,6 +9,7 @@ import { errorFields, type Logger } from "../platform/logger"
 import type { Random } from "../platform/random"
 import type { Db } from "../store/database"
 import { tellAnswersChanged } from "./answers"
+import type { MeetingCalendar } from "./meetingCalendar"
 import type { MeetingLog } from "./meetingLog"
 import type { ServiceHandlers } from "./rpc"
 import { sttProviderOf } from "./stt"
@@ -104,16 +105,20 @@ export function createSessionService({ sttProvider, keyterms, meetingLog, sugges
   }
 }
 
-/** The methods that run the meeting session. */
-export function sessionHandlers({ session, standing, interrupt }: SessionService): SessionHandlers {
+/** The methods that run the meeting session; the calendar hears of each meeting that starts, to match it to its event. */
+export function sessionHandlers(
+  { session, standing, interrupt }: SessionService,
+  calendar: Pick<MeetingCalendar, "started">
+): SessionHandlers {
   return {
-    "session.start"({ title, keep, source, continues }, { connectionId, signal }) {
+    "session.start"({ title, keep, source, continues, event }, { connectionId, signal }) {
       const started = session.start({ connectionId, title, keep, source, continues })
       // Only the connection that started a session can feed it, so once that has gone its streams would be billed for nothing.
       const leave = (): void => {
         if (standing().meetingId === started.meetingId) interrupt()
       }
       signal.addEventListener("abort", leave, { once: true })
+      calendar.started(started.meetingId, event)
       return started
     },
     "session.pause"() {

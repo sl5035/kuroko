@@ -9,8 +9,8 @@ export const CHOICE_BEFORE_MS = 600_000
 /** How far on each side of a moment the calendar's rows are read for these rules, in milliseconds: a day, wider than any span. */
 export const READ_AROUND_MS = 86_400_000
 
-// The user and one other: an event with fewer people invited is the user's own time, not a meeting.
-const FEWEST_INVITED = 2
+/** The fewest people invited to an event that is a meeting, the user and one other: with fewer it is the user's own time. */
+export const FEWEST_INVITED = 2
 
 /** A calendar event as a session, a cue or a window names it. */
 export interface CalendarEventRef {

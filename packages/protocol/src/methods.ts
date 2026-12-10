@@ -85,6 +85,8 @@ const SPAN_SCHEMA = z.strictObject({
 
 const ACCOUNT_ID_SCHEMA = z.string().min(1).max(100)
 const ACCOUNT_REF_SCHEMA = z.strictObject({ accountId: ACCOUNT_ID_SCHEMA })
+// A calendar event as Kuroko names it: the account whose calendar holds it, and the calendar's own id for it.
+const CALENDAR_EVENT_REF_SCHEMA = z.strictObject({ accountId: ACCOUNT_ID_SCHEMA, eventId: z.string().min(1).max(1_024) })
 // A meeting on the user's calendar as a window shows it. Its title is the invitation's own text: shown as text, never as a link.
 const CALENDAR_MEETING_SCHEMA = z.strictObject({
   accountId: z.string(),
@@ -823,7 +825,9 @@ export const METHODS = {
       // "audio" has the core run speech-to-text on the frames it is sent; "transcript" takes the words of a client that already did.
       source: z.enum(["audio", "transcript"]),
       // An interrupted meeting to carry on in: it keeps its title, and its new lines follow the ones it holds.
-      continues: MEETING_ID_SCHEMA.optional()
+      continues: MEETING_ID_SCHEMA.optional(),
+      // The calendar event whose cue the user clicked to start: the meeting is matched to it while it is a meeting on the calendar.
+      event: CALENDAR_EVENT_REF_SCHEMA.optional()
     }),
     result: z.strictObject({ meetingId: z.string() }),
     // No window runs a session, by this method or by pause, resume, finish and discard: the client that starts one
@@ -891,6 +895,14 @@ export const METHODS = {
       match: CALENDAR_MEETING_SCHEMA.nullable(),
       candidates: z.array(CALENDAR_MEETING_SCHEMA)
     }),
+    window: true,
+    dev: false
+  },
+  // Matches the meeting in session to another meeting on the calendar, or to none, and builds its brief again. Answers
+  // `conflict` while no meeting is in session and `not_found` for an event that is no meeting on the calendar.
+  "calendar.match": {
+    params: z.strictObject({ event: CALENDAR_EVENT_REF_SCHEMA.nullable() }),
+    result: NOTHING_SCHEMA,
     window: true,
     dev: false
   },

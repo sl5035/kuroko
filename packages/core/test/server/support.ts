@@ -32,6 +32,7 @@ import { seededRandom } from "../../src/platform/random"
 import { memorySecrets, type Secrets } from "../../src/platform/secrets"
 import { connectUnixSocket, listenUnixSocket } from "../../src/platform/unixSocket"
 import { createKeytermSource } from "../../src/server/keyterms"
+import type { MeetingCalendar } from "../../src/server/meetingCalendar"
 import { createMeetingLog } from "../../src/server/meetingLog"
 import { meetingsHandlers } from "../../src/server/meetings"
 import { createCoreQuestionWatch } from "../../src/server/questions"
@@ -217,6 +218,7 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "suggestion.open": () => ({}),
   "suggestion.dismiss": () => ({}),
   "calendar.events": () => ({ cue: null, match: null, candidates: [] }),
+  "calendar.match": () => ({}),
   "audit.sends": () => ({ models: [], speech: [] }),
   "audit.reads": () => ({ reads: [] }),
   "dev.seed": () => SEEDED,
@@ -364,6 +366,8 @@ export interface LiveOptions {
   listener?: CandidateListener
   /** What the session tells of the user's words and of its states; a stand-in that notes each call in `chipsTold` when omitted. */
   suggestions?: SessionSeams["suggestions"]
+  /** What a start tells of the meeting it started; a stand-in that does nothing when omitted. */
+  calendar?: Pick<MeetingCalendar, "started">
 }
 
 /**
@@ -425,7 +429,7 @@ export async function serveLive(options: LiveOptions = {}) {
   const parts = liveParts(options)
   const { bench, meetingLog, sessionService } = parts
   const handlers = {
-    ...sessionHandlers(sessionService),
+    ...sessionHandlers(sessionService, options.calendar ?? { started: () => {} }),
     ...meetingsHandlers({ db: bench.db, meetingLog, logger: bench.logger, standing: sessionService.standing })
   }
   const { rpc, socketPath, logger } = await serveRpc(handlers, (connectionId, frame) => sessionService.session.audio(connectionId, frame))

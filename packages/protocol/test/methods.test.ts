@@ -439,7 +439,13 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
     }
   },
   "session.start": {
-    params: { title: "Cutover check-in", keep: false, source: "audio", continues: "made-up-meeting" },
+    params: {
+      title: "Cutover check-in",
+      keep: false,
+      source: "audio",
+      continues: "made-up-meeting",
+      event: { accountId: "made-up-account", eventId: "made-up-event-ledger" }
+    },
     result: { meetingId: "made-up-meeting" }
   },
   "session.pause": { params: {}, result: {} },
@@ -479,6 +485,7 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       candidates: [{ ...CALENDAR_MEETING, eventId: "made-up-event-standup", title: "Billing standup" }]
     }
   },
+  "calendar.match": { params: { event: { accountId: "made-up-account", eventId: "made-up-event-standup" } }, result: {} },
   "audit.sends": {
     params: { since: TIME },
     result: {
@@ -594,6 +601,7 @@ describe("the method table", () => {
       ...MEETINGS_METHODS,
       ...SUGGESTION_METHODS,
       "calendar.events",
+      "calendar.match",
       "audit.sends",
       "audit.reads",
       "dev.seed",
@@ -602,7 +610,7 @@ describe("the method table", () => {
     ])
   })
 
-  it("lets a window ask for the health, have the core's checks run, ask which keys are set and the settings, change some settings, list a provider's models, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, ask and follow an answer, see what the models used and where the cap stands, read where the session stands, keep the meetings, see, open and dismiss the chip, see the meetings on the calendar, and see what was sent from this Mac and what was read from the memory", () => {
+  it("lets a window ask for the health, have the core's checks run, ask which keys are set and the settings, change some settings, list a provider's models, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, ask and follow an answer, see what the models used and where the cap stands, read where the session stands, keep the meetings, see, open and dismiss the chip, see the meetings on the calendar and choose which one the meeting in session is, and see what was sent from this Mac and what was read from the memory", () => {
     const forWindows = [
       "health",
       "doctor.run",
@@ -629,6 +637,7 @@ describe("the method table", () => {
       ...MEETINGS_METHODS,
       ...SUGGESTION_METHODS,
       "calendar.events",
+      "calendar.match",
       "audit.sends",
       "audit.reads"
     ]
@@ -2452,6 +2461,12 @@ describe("the method table", () => {
       expect(params.parse({ title: "t", source: "audio" })).toStrictEqual({ title: "t", source: "audio", keep: true })
     })
 
+    it("takes the calendar event whose cue was clicked, named by its account and its id there", () => {
+      const clicked = { source: "audio", keep: true, event: { accountId: "a".repeat(100), eventId: "e".repeat(1_024) } }
+
+      expect(params.parse(clicked)).toStrictEqual(clicked)
+    })
+
     it.each([
       ["no source", {}],
       ["a source that is neither audio nor a transcript", { source: "video" }],
@@ -2462,7 +2477,11 @@ describe("the method table", () => {
       ["a word in place of the flag that says whether to keep the meeting", { source: "audio", keep: "no" }],
       ["an empty id of the meeting to carry on in", { source: "audio", continues: "" }],
       ["an id of 101 characters", { source: "audio", continues: "m".repeat(101) }],
-      ["a key for speech-to-text: a key is the core's to hold", { source: "audio", apiKey: "made-up-key" }]
+      ["a key for speech-to-text: a key is the core's to hold", { source: "audio", apiKey: "made-up-key" }],
+      ["an event without its account", { source: "audio", event: { eventId: "made-up-event-ledger" } }],
+      ["an event with an empty id", { source: "audio", event: { accountId: "made-up-account", eventId: "" } }],
+      ["an event's title, which the core reads from its own rows", { source: "audio", event: { ...CALENDAR_MEETING } }],
+      ["null in place of an event: a start that clicked no cue names none", { source: "audio", event: null }]
     ])("rejects %s", (_label, value) => {
       expect(params.safeParse(value).success).toBe(false)
     })
@@ -2705,6 +2724,28 @@ describe("the method table", () => {
     })
   })
 
+  describe("calendar.match", () => {
+    const { params } = METHODS["calendar.match"]
+
+    it("takes no event, and an event named by an account id of up to 100 characters and an id there of up to 1,024", () => {
+      const longest = { event: { accountId: "a".repeat(100), eventId: "e".repeat(1_024) } }
+
+      expect(params.parse({ event: null })).toStrictEqual({ event: null })
+      expect(params.parse(longest)).toStrictEqual(longest)
+    })
+
+    it.each([
+      ["no word on the event, which is null for none", {}],
+      ["an event id of 1,025 characters", { event: { accountId: "made-up-account", eventId: "e".repeat(1_025) } }],
+      ["an empty event id", { event: { accountId: "made-up-account", eventId: "" } }],
+      ["an account id of 101 characters", { event: { accountId: "a".repeat(101), eventId: "made-up-event-ledger" } }],
+      ["an event with a member more: its title, which the core reads from its own rows", { event: { ...CALENDAR_MEETING } }],
+      ["an event id that is not a string", { event: { accountId: "made-up-account", eventId: 7 } }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+  })
+
   describe("audit.sends", () => {
     const { params, result } = METHODS["audit.sends"]
     const SENT = SAMPLES["audit.sends"].result
@@ -2845,6 +2886,7 @@ describe("the method table", () => {
       | (typeof MEETINGS_METHODS)[number]
       | (typeof SUGGESTION_METHODS)[number]
       | "calendar.events"
+      | "calendar.match"
       | "audit.sends"
       | "audit.reads"
       | "dev.seed"
@@ -3027,6 +3069,7 @@ describe("the method table", () => {
       title?: string | undefined
       keep?: boolean | undefined
       continues?: string | undefined
+      event?: { accountId: string; eventId: string } | undefined
     }>()
     expectTypeOf<MethodResult<"session.start">>().toEqualTypeOf<{ meetingId: string }>()
     expectTypeOf<MethodParams<"session.pause" | "session.resume" | "session.discard">>().toEqualTypeOf<Record<string, never>>()
@@ -3073,6 +3116,8 @@ describe("the method table", () => {
       match: CalendarMeeting | null
       candidates: CalendarMeeting[]
     }>()
+    expectTypeOf<MethodParams<"calendar.match">>().toEqualTypeOf<{ event: { accountId: string; eventId: string } | null }>()
+    expectTypeOf<MethodResult<"calendar.match">>().toEqualTypeOf<Record<string, never>>()
   })
 
   it("gives the methods of the chip their own parameter and result types", () => {

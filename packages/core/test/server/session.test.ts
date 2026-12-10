@@ -161,6 +161,25 @@ describe("session.start", () => {
     ])
     expect(readMeeting(db, meetingId)).toMatchObject({ title: TITLE, status: "finished" })
   })
+
+  test("tells the calendar of the meeting it started, with the event whose cue was clicked, and of no start it refused", async () => {
+    const heard: [meetingId: string, event: unknown][] = []
+    const { peer } = await serving({ calendar: { started: (meetingId, event) => void heard.push([meetingId, event]) } })
+    const event = { accountId: "acct-made-up-calendar", eventId: "evt-made-up-heron-review" }
+
+    const clicked = await start(peer, { source: "transcript", event })
+    const whileLive = await peer.request(2, "session.start", { source: "transcript" })
+    await peer.request(3, "session.finish", {})
+    const unknown = await peer.request(4, "session.start", { source: "transcript", continues: "meeting-9" })
+    const unclicked = await start(peer)
+
+    expect(whileLive).toMatchObject({ error: { data: { code: "conflict" } } })
+    expect(unknown).toMatchObject({ error: { data: { code: "not_found" } } })
+    expect(heard).toEqual([
+      [clicked, event],
+      [unclicked, undefined]
+    ])
+  })
 })
 
 describe("session.get", () => {
