@@ -96,6 +96,12 @@ describe("standingClock", () => {
 
     expect(fired).toBe(false)
   })
+
+  test("reads the calendar in the time zone of the clock it waits on", () => {
+    const clock = standingClock(new FakeClock(AT), new FakeClock(AT, "Pacific/Pago_Pago"))
+
+    expect(clock.timeZone()).toBe("Pacific/Pago_Pago")
+  })
 })
 
 describe("liveNetwork", () => {

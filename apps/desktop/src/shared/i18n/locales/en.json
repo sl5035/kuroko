@@ -169,6 +169,7 @@
  "Listening…",
  "Live transcript",
  "Loading…",
+ "Looked up the record of {key} · {found} shown",
  "Low effort",
  "Make a fine-grained personal access token for one owner, with Issues, Pull requests and Metadata set to read-only.",
  "Make a personal API key in Linear that can only read, for the teams Kuroko may read.",

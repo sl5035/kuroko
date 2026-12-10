@@ -14,8 +14,18 @@ export class FakeClock implements Clock {
   // A Set keeps timers in the order they were set, which is the order timers due at the same moment run in.
   private readonly timers = new Set<Timer>()
 
-  /** `start` is the wall-clock time in epoch milliseconds; 2025-01-01T00:00:00Z when omitted. */
-  constructor(private readonly start: number = DEFAULT_START) {}
+  /**
+   * `start` is the wall-clock time in epoch milliseconds, 2025-01-01T00:00:00Z when omitted; `zone` is the time zone the Mac's calendar
+   * is read in, UTC when omitted.
+   */
+  constructor(
+    private readonly start: number = DEFAULT_START,
+    private readonly zone: string = "UTC"
+  ) {}
+
+  timeZone(): string {
+    return this.zone
+  }
 
   now(): number {
     return this.start + this.elapsed

@@ -116,17 +116,17 @@ export const ANSWER_CITATION_SCHEMA = z.strictObject({
 })
 
 /** The tools a deeper search calls, as its trail names them. */
-export const TRAIL_TOOLS = ["search", "read"] as const
+export const TRAIL_TOOLS = ["search", "read", "timeline"] as const
 
 /**
- * One step of an answer's deeper search: a search it ran, by its words, or an item it read around, by its title, and how
- * many excerpts that showed. It is content: no log holds it, and it goes when the answer's text does.
+ * One step of an answer's deeper search: a search, by its words, an item read around, by its title, or an item whose record was looked up,
+ * by the key the call gave, and how many excerpts that showed. It is content: no log holds it, and it goes when the answer's text does.
  */
 export const TRAIL_STEP_SCHEMA = z.strictObject({
   // The round of calls it ran in, from 1.
   round: z.int().positive(),
   tool: z.enum(TRAIL_TOOLS),
-  // The words searched for, or the title of the excerpt read around.
+  // The words searched for, the title of the excerpt read around, or the key of the item looked up, as the call gave it.
   say: z.string(),
   // The excerpts it showed, those shown before among them.
   found: z.int().nonnegative()

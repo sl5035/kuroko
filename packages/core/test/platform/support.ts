@@ -166,12 +166,16 @@ export function nextUncaughtException(): Promise<unknown> {
 
 /**
  * Starts one of this package's TypeScript files as a process of its own, the way the command line and the core are run. Its environment is
- * the temporary directory and, under Electron as Node, the variable that makes it Node too: no key or data folder of the user's reaches it.
+ * the temporary directory, the time zone if one is given and, under Electron as Node, the variable that makes it Node: nothing of the user's.
  */
-export function startProcess(file: string, args: string[]): ChildProcessWithoutNullStreams {
+export function startProcess(file: string, args: string[], timeZone?: string): ChildProcessWithoutNullStreams {
   const child = spawn(process.execPath, ["--import", "tsx", path.resolve(PACKAGE_ROOT, file), ...args], {
     cwd: PACKAGE_ROOT,
-    env: { TMPDIR: os.tmpdir(), ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: "1" }) }
+    env: {
+      TMPDIR: os.tmpdir(),
+      ...(timeZone === undefined ? {} : { TZ: timeZone }),
+      ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: "1" })
+    }
   })
   onTestFinished(() => void child.kill("SIGKILL"))
   return child
@@ -185,9 +189,9 @@ export interface ProcessResult {
   stderr: string
 }
 
-/** Runs one of this package's TypeScript files as a process of its own and resolves once it has exited. */
-export async function runProcess(file: string, args: string[]): Promise<ProcessResult> {
-  const child = startProcess(file, args)
+/** Runs one of this package's TypeScript files as a process of its own, in a time zone if one is given, and resolves once it has exited. */
+export async function runProcess(file: string, args: string[], timeZone?: string): Promise<ProcessResult> {
+  const child = startProcess(file, args, timeZone)
   const output = { stdout: "", stderr: "" }
   child.stdout.setEncoding("utf8").on("data", (text: string) => (output.stdout += text))
   child.stderr.setEncoding("utf8").on("data", (text: string) => (output.stderr += text))

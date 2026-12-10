@@ -1,10 +1,12 @@
 import { describe, expect, test } from "vitest"
-import { buildEvidencePack, wrapExcerpts, type Excerpt, type PackedRecord, type RecordOf } from "../../src/answer/evidence"
-import { cutFromLive, unchanged } from "../../src/answer/fastPath"
-import { NOT_RUN, READ_TOOL, SEARCH_FAILED, SEARCH_TOOL } from "../../src/answer/prompts/slow"
+import type { BringUpToDate } from "../../src/answer/entityRoute"
+import { buildEvidencePack, wrapExcerpts, type DatedLine, type Excerpt, type PackedRecord, type RecordOf } from "../../src/answer/evidence"
+import { cutFromLive, packedRecord, unchanged } from "../../src/answer/fastPath"
+import { NOT_RUN, READ_TOOL, SEARCH_FAILED, SEARCH_TOOL, TIMELINE_TOOL } from "../../src/answer/prompts/slow"
 import { createExcerptRegistry, type ExcerptRegistry } from "../../src/answer/registry"
 import {
   FOLLOW_UP_TOOLS,
+  MAX_ABOUT_CHARS,
   MAX_QUERY_CHARS,
   READ_REACH,
   SEARCH_LIMIT,
@@ -13,11 +15,49 @@ import {
   type PreparedCall,
   type ToolContext
 } from "../../src/answer/tools"
-import type { SourceEvent } from "../../src/connectors/contract"
+import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
 import type { Retrieval } from "../../src/index/types"
-import { readChunk, type ChunkRow } from "../../src/store/chunks"
-import { append, at, deriveQueued, document, issue, line, message, NEVER, removal, type Bench } from "../ingest/support"
-import { chunkRow, chunkTitled, DESIGN_DOCUMENT, DESIGN_TITLE, KICKOFF_TITLE, NOW, OWNER_TITLE, retrieverOf, seededBench } from "./support"
+import { disconnectAccount } from "../../src/ingest/disconnect"
+import { entityIdOf } from "../../src/ledger/ids"
+import { dayBounds } from "../../src/platform/clock"
+import { ownUnitChunks, readChunk, type ChunkRow } from "../../src/store/chunks"
+import type { ObjectRef } from "../../src/store/events"
+import { FakeClock } from "../../src/testing/index"
+import {
+  ACCOUNT,
+  append,
+  at,
+  deriveQueued,
+  document,
+  issue,
+  line,
+  message,
+  NEVER,
+  numberFourteen,
+  openBench,
+  person,
+  removal,
+  type Bench
+} from "../ingest/support"
+import {
+  chunkRow,
+  chunkTitled,
+  DESIGN_DOCUMENT,
+  DESIGN_TITLE,
+  KICKOFF_MESSAGE,
+  KICKOFF_TITLE,
+  MENTION_MESSAGE,
+  MENTION_TITLE,
+  NOW,
+  OWNER_TITLE,
+  retrieverOf,
+  seededBench,
+  TRACKED_RECORD,
+  TRACKED_TITLE,
+  trackedBench,
+  trackedTicket,
+  upToDateOn
+} from "./support"
 
 const ANSWER_ID = "answer-1"
 // The made-up channel #ledger: its notes of one quarter of an hour are one unit, each note a chunk of its own.
@@ -29,6 +69,24 @@ const REWRITTEN_DESIGN = document(
   { title: "Billing migration design", text: "Dual-write runs for three weeks before the cutover." },
   { occurredAt: "2026-12-01T10:00:00.000Z" }
 )
+// The made-up ticket ENG-142 of the tracked bench, and what its record says of its owner, each line with its day.
+const TICKET: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "issue-142" }
+const MAYA_OWNED: DatedLine = { text: "owner: Maya Okafor, from when it was made until 2026-12-01", at: "2026-11-20", ownTime: true }
+const THEO_OWNS: DatedLine = { text: "owner: Theo Brandt, from 2026-12-01, holds today", at: "2026-12-01", ownTime: true }
+// The ticket's hand-over from Maya Okafor to Theo Brandt, as its tracker recorded it.
+const HAND_OVER: PayloadOf<"issue">["changes"][number] = {
+  field: "assignee",
+  from: "Maya Okafor",
+  to: "Theo Brandt",
+  at: "2026-12-01T10:05:00.000Z",
+  actorRef: personRef("linear", "u-maya"),
+  fromRef: personRef("linear", "u-maya"),
+  toRef: personRef("linear", "u-theo")
+}
+const OWNER_CHANGED = "The owner changed during that day: each value it had then is listed, oldest first."
+// The made-up ticket as made in March 2026, before the days of 23 and 25 hours that New York's changes of the clocks make.
+const MADE_IN_MARCH = "2026-03-01T15:00:00.000Z"
+const NEW_YORK = "America/New_York"
 
 /** Note `n` of #ledger: thirteen lines that say its number, too long to share a chunk and longer than a search shows of one. */
 function note(n: number, pace = "keeps pace with", occurredAt?: string): SourceEvent {
@@ -92,7 +150,10 @@ function issued(registry: ExcerptRegistry, n: number): Excerpt {
   return excerpt
 }
 
-/** What the calls of a round that starts now are handed: the bench's store and clock, and a search that finds nothing unless given one. */
+/**
+ * What the calls of a round that starts now are handed: the bench's store and clock, a search that finds nothing unless given one,
+ * and an item's facts brought up to date from the bench's own log.
+ */
 function contextOf(bench: Bench, registry: ExcerptRegistry, change: Partial<ToolContext> = {}): ToolContext {
   return {
     db: bench.db,
@@ -104,8 +165,55 @@ function contextOf(bench: Bench, registry: ExcerptRegistry, change: Partial<Tool
     vectorOf: () => "off",
     shownBefore: registry.size(),
     signal: NEVER,
+    bringUpToDate: upToDateOn(bench),
     ...change
   }
+}
+
+/** The bench's own way of bringing an item's facts up to date, and the subjects it was asked to bring up to date, in order. */
+function countedUpToDate(bench: Bench): { bringUpToDate: BringUpToDate; broughtUpToDate: string[] } {
+  const broughtUpToDate: string[] = []
+  const upToDate = upToDateOn(bench)
+  const bringUpToDate: BringUpToDate = (subjectId) => {
+    broughtUpToDate.push(subjectId)
+    upToDate(subjectId)
+  }
+  return { bringUpToDate, broughtUpToDate }
+}
+
+/** The chunk the made-up ticket's record is cited as: the last of its own. */
+function ticketChunk(bench: Bench): ChunkRow {
+  const chunk = ownUnitChunks(bench.db, TICKET).at(-1)
+  if (chunk === undefined) throw new Error("ENG-142 has no chunk")
+  return chunk
+}
+
+/** A bench of the made-up ticket in one version: made at `madeAt`, and handed by Maya Okafor to Theo Brandt at `handedOverAt`. */
+async function handedOverBench(madeAt: string, handedOverAt: string): Promise<Bench> {
+  const bench = openBench(new FakeClock(NOW))
+  append(bench, [trackedTicket(1, { createdAt: madeAt, changes: [{ ...HAND_OVER, at: handedOverAt }] })])
+  await deriveQueued(bench)
+  return bench
+}
+
+/** What the record of the ticket made in March says of Maya Okafor, who owned it until a day. */
+function mayaOwnedUntil(day: string): DatedLine {
+  return { text: `owner: Maya Okafor, from when it was made until ${day}`, at: MADE_IN_MARCH.slice(0, 10), ownTime: true }
+}
+
+/** What the ticket's record says of Theo Brandt, who has owned it since a day. */
+function theoOwnsFrom(day: string): DatedLine {
+  return { text: `owner: Theo Brandt, from ${day}, holds today`, at: day, ownTime: true }
+}
+
+/** The label of the made-up ticket's record looked up for a day. */
+function ticketLabelOn(day: string): string {
+  return `source: linear · record of the issue: ${TRACKED_TITLE} · looked up for: ${day} in the user's time zone · visibility: public`
+}
+
+/** What a look-up in a record says after its excerpt of the day it was looked up for. */
+function heldOn(day: string): string {
+  return `It holds what held at some time on ${day}, a day in the user's time zone.`
 }
 
 function toolNamed(name: string): FollowUpTool {
@@ -130,6 +238,11 @@ function readAround(n: number): PreparedCall {
   return callOf("read", { excerpt: n })
 }
 
+/** A look-up in the record of the item a key names, of one field or of all three, for a day or for every value. */
+function lookUp(about: string, fact: string | null, on: string | null): PreparedCall {
+  return callOf("timeline", { about, fact, on })
+}
+
 /** What the read record holds, in the order it was written. */
 function reads(bench: Bench): unknown[] {
   return bench.db.all("SELECT at, actor, purpose_ref AS purposeRef, chunk_id AS chunkId FROM read_audit ORDER BY seq")
@@ -141,10 +254,11 @@ function readRows(chunkIds: readonly string[]): unknown[] {
 }
 
 describe("the tools a deeper search offers", () => {
-  test("are a search and a read, in that order, each in the very words its model is told of it", () => {
-    expect(FOLLOW_UP_TOOLS.map(({ definition }) => definition)).toStrictEqual([SEARCH_TOOL, READ_TOOL])
+  test("are a search, a read and a look-up in an item's record, in that order, each in the very words its model is told of it", () => {
+    expect(FOLLOW_UP_TOOLS.map(({ definition }) => definition)).toStrictEqual([SEARCH_TOOL, READ_TOOL, TIMELINE_TOOL])
     expect(FOLLOW_UP_TOOLS[0]?.definition).toBe(SEARCH_TOOL)
     expect(FOLLOW_UP_TOOLS[1]?.definition).toBe(READ_TOOL)
+    expect(FOLLOW_UP_TOOLS[2]?.definition).toBe(TIMELINE_TOOL)
   })
 
   test("hold a search to as many excerpts as its model is told it shows, and a read to two chunks either side", () => {
@@ -167,7 +281,14 @@ describe("the input of a search", () => {
     ["the 29th of February of a year that has none", { ...ASKED, since: "2026-02-29" }],
     ["a day written as a time", { ...ASKED, until: "2026-10-31T00:00:00.000Z" }],
     ["a first day after the last", { ...ASKED, since: "2026-11-01" }],
-    ["a missing member", { query: "billing cutover", sources: null, since: null }],
+    ["a first day before the year 1", { ...ASKED, since: "0000-12-31" }],
+    ["a last day before the year 1", { ...ASKED, since: null, until: "0000-12-31" }],
+    ["a first day after 9999-12-29", { ...ASKED, since: "9999-12-30", until: null }],
+    ["a last day after 9999-12-29", { ...ASKED, until: "9999-12-30" }],
+    ["a missing query", { sources: null, since: null, until: null }],
+    ["a missing list of sources", { query: "billing cutover", since: null, until: null }],
+    ["a missing first day", { query: "billing cutover", sources: null, until: null }],
+    ["a missing last day", { query: "billing cutover", sources: null, since: null }],
     ["a member no search has", { ...ASKED, limit: 50 }],
     ["arguments that were not JSON", undefined]
   ])("is refused for %s", (_what, input) => {
@@ -186,6 +307,10 @@ describe("the input of a search", () => {
 
     expect(MAX_QUERY_CHARS).toBe(200)
     expect(calls.map((call) => call?.query)).toEqual(["q".repeat(200), "billing cutover", "billing cutover", "billing cutover"])
+  })
+
+  test("takes 0001-01-01 and 9999-12-29, the first and the last day the Mac's calendar is read on", () => {
+    expect(toolNamed("search").prepare({ ...ASKED, since: "0001-01-01", until: "9999-12-29" })?.query).toBe("billing cutover")
   })
 
   test("is the same call whatever the order of its members or the blanks around its words, and sends those words to be embedded", () => {
@@ -216,6 +341,56 @@ describe("the input of a read", () => {
   })
 })
 
+describe("the input of a look-up in an item's record", () => {
+  const ASKED = { about: "ENG-142", fact: "owner", on: "2026-12-01" }
+
+  test.each<[string, unknown]>([
+    ["a key of blanks", { ...ASKED, about: "   " }],
+    ["a key of 201 characters", { ...ASKED, about: "K".repeat(201) }],
+    ["a field no record gives", { ...ASKED, fact: "decision" }],
+    ["the due date under a name of its own", { ...ASKED, fact: "due" }],
+    ["a day that does not exist", { ...ASKED, on: "2026-02-30" }],
+    ["a day written month first", { ...ASKED, on: "12/01/2026" }],
+    ["a day before the year 1", { ...ASKED, on: "0000-12-31" }],
+    ["a missing key", { fact: "owner", on: "2026-12-01" }],
+    ["a missing field", { about: "ENG-142", on: "2026-12-01" }],
+    ["a missing day", { about: "ENG-142", fact: "owner" }],
+    ["a member no look-up has", { ...ASKED, since: "2026-11-01" }],
+    ["a key written as a number", { ...ASKED, about: 142 }]
+  ])("is refused for %s", (_what, input) => {
+    expect(toolNamed("timeline").prepare(input)).toBeUndefined()
+  })
+
+  test("takes a key of 200 characters, each field a record gives, the first day of the year 1, and no field or day at all", () => {
+    const inputs = [
+      { ...ASKED, about: ` ${"K".repeat(MAX_ABOUT_CHARS)} ` },
+      { ...ASKED, fact: "status" },
+      { ...ASKED, fact: "due_date" },
+      { ...ASKED, on: "0001-01-01" },
+      { about: "ENG-142", fact: null, on: null }
+    ]
+
+    const calls = inputs.map((input) => toolNamed("timeline").prepare(input))
+
+    expect(MAX_ABOUT_CHARS).toBe(200)
+    expect(calls.map((call) => call?.key)).toEqual([
+      `timeline:["${"K".repeat(200)}","owner","2026-12-01"]`,
+      'timeline:["ENG-142","status","2026-12-01"]',
+      'timeline:["ENG-142","due_date","2026-12-01"]',
+      'timeline:["ENG-142","owner","0001-01-01"]',
+      'timeline:["ENG-142",null,null]'
+    ])
+  })
+
+  test("is one call for each key, field and day, its key trimmed whatever the order of its members, and sends nothing to be embedded", () => {
+    const call = callOf("timeline", { on: "2026-12-01", fact: "owner", about: "  ENG-142 " })
+
+    expect(call.key).toBe('timeline:["ENG-142","owner","2026-12-01"]')
+    expect(callOf("timeline", ASKED).key).toBe(call.key)
+    expect(call.query).toBeUndefined()
+  })
+})
+
 describe("a search", () => {
   test("asks the store's search for five chunks of the sources and days named, each day as its bounds in UTC, by its words' vector", async () => {
     const bench = await seededBench()
@@ -237,6 +412,27 @@ describe("a search", () => {
       }
     ])
   })
+
+  test.each([
+    ["Pacific/Pago_Pago", "2026-10-01", "2026-10-31", "2026-10-01T11:00:00.000Z", "2026-11-01T10:59:59.999Z"],
+    ["Pacific/Kiritimati", "2026-10-01", "2026-10-31", "2026-09-30T10:00:00.000Z", "2026-10-31T09:59:59.999Z"],
+    // Pago Pago kept its clocks east of the date line until 1892, so its year 1 began on the last day of the year 0 in UTC.
+    ["Pacific/Pago_Pago", "0001-01-01", "9999-12-29", "0000-12-31T11:22:48.000Z", "9999-12-30T10:59:59.999Z"],
+    ["Pacific/Kiritimati", "0001-01-01", "9999-12-29", "0001-01-01T10:29:20.000Z", "9999-12-29T09:59:59.999Z"],
+    // The day Kiritimati skipped as it moved across the date line holds no instant: its last comes before its first.
+    ["Pacific/Kiritimati", "1994-12-31", "1994-12-31", "1994-12-31T10:00:00.000Z", "1994-12-31T09:59:59.999Z"]
+  ])(
+    "in %s, reads %s to %s on the Mac's calendar: from %s, the first day's first instant there, to %s, the last day's last",
+    async (zone, first, last, since, until) => {
+      const bench = await seededBench()
+      const { retrieve, asked } = retrieverOf(bench, [])
+      const input = { query: "cutover date", sources: null, since: first, until: last }
+
+      await callOf("search", input).run(contextOf(bench, registryOf([]), { retrieve, clock: new FakeClock(NOW, zone) }))
+
+      expect(asked.map(({ filters }) => filters)).toStrictEqual([{ since, until }])
+    }
+  )
 
   test("leaves out the lines of the meeting it was asked in, and only then, and names no source or day it was not given", async () => {
     const bench = await seededBench()
@@ -701,6 +897,352 @@ describe("a read whose chunks have changed at their source since they were cut",
     await expect(readAround(2).run(contextOf(bench, registry))).rejects.toThrow(StaleExcerptError)
 
     expect(registry.size()).toBe(2)
+    expect(reads(bench)).toEqual([])
+  })
+})
+
+describe("a look-up in an item's record", () => {
+  test.each<[string, string, DatedLine[], boolean]>([
+    ["UTC", "2026-12-01", [MAYA_OWNED, THEO_OWNS], true],
+    ["UTC", "2026-11-25", [MAYA_OWNED], false],
+    ["UTC", "2026-12-04", [THEO_OWNS], false],
+    // There the hand-over, at 10:05 UTC on 1 December, came at 23:05 on 30 November, and the ticket was made on the 19th.
+    ["Pacific/Pago_Pago", "2026-11-30", [MAYA_OWNED, THEO_OWNS], true],
+    ["Pacific/Pago_Pago", "2026-12-01", [THEO_OWNS], false],
+    ["Pacific/Pago_Pago", "2026-11-19", [MAYA_OWNED], false],
+    // There the hand-over came at 00:05 on 2 December, and 15:00 UTC on the 4th is the morning of the 5th.
+    ["Pacific/Kiritimati", "2026-12-01", [MAYA_OWNED], false],
+    ["Pacific/Kiritimati", "2026-12-02", [MAYA_OWNED, THEO_OWNS], true],
+    ["Pacific/Kiritimati", "2026-12-05", [THEO_OWNS], false]
+  ])(
+    "in %s, for %s, shows under the next number each owner who held the ticket at some time that day, their days still UTC's, and whether the owner changed",
+    async (zone, day, lines, changed) => {
+      const bench = await trackedBench()
+      const registry = registryOf([stored(bench, KICKOFF_TITLE)])
+      const { bringUpToDate, broughtUpToDate } = countedUpToDate(bench)
+
+      const run = await lookUp("ENG-142", "owner", day).run(contextOf(bench, registry, { clock: new FakeClock(NOW, zone), bringUpToDate }))
+
+      const chunk = ticketChunk(bench)
+      const view = issued(registry, 2)
+      expect(view).toStrictEqual({
+        n: 2,
+        chunk,
+        label: ticketLabelOn(day),
+        text: lines.map(({ text }) => text).join("\n"),
+        cut: false,
+        record: lines,
+        namedBy: []
+      })
+      expect(run).toStrictEqual({
+        text: `${wrapExcerpts([view])}\n${["1 new excerpt.", heldOn(day), ...(changed ? [OWNER_CHANGED] : [])].join(" ")}`,
+        step: { tool: "timeline", say: "ENG-142", found: 1 }
+      })
+      expect(reads(bench)).toEqual(readRows([chunk.id]))
+      expect(broughtUpToDate).toEqual([entityIdOf(TICKET)])
+    }
+  )
+
+  // In New York 2026-03-08 runs from 05:00 UTC to 04:00 the next day, as the clocks go forward, and 2026-11-01 from 04:00 to 05:00.
+  test.each<[string, number, string, DatedLine[], boolean]>([
+    ["2026-03-08", 23, "2026-03-08T05:00:00.000Z", [theoOwnsFrom("2026-03-08")], false],
+    ["2026-03-08", 23, "2026-03-08T05:00:00.001Z", [mayaOwnedUntil("2026-03-08"), theoOwnsFrom("2026-03-08")], true],
+    ["2026-03-08", 23, "2026-03-09T03:59:59.999Z", [mayaOwnedUntil("2026-03-09"), theoOwnsFrom("2026-03-09")], true],
+    ["2026-03-08", 23, "2026-03-09T04:00:00.000Z", [mayaOwnedUntil("2026-03-09")], false],
+    ["2026-11-01", 25, "2026-11-01T04:00:00.000Z", [theoOwnsFrom("2026-11-01")], false],
+    ["2026-11-01", 25, "2026-11-01T04:00:00.001Z", [mayaOwnedUntil("2026-11-01"), theoOwnsFrom("2026-11-01")], true],
+    ["2026-11-01", 25, "2026-11-02T04:59:59.999Z", [mayaOwnedUntil("2026-11-02"), theoOwnsFrom("2026-11-02")], true],
+    ["2026-11-01", 25, "2026-11-02T05:00:00.000Z", [mayaOwnedUntil("2026-11-02")], false]
+  ])(
+    "in New York, for %s, a day of %i hours, with the ticket handed over at %s, shows each owner who held it from the day's first instant up to the next day's",
+    async (day, hours, handedOverAt, lines, changed) => {
+      const bench = await handedOverBench(MADE_IN_MARCH, handedOverAt)
+      const registry = registryOf([])
+      const { from, to } = dayBounds(day, NEW_YORK)
+
+      const run = await lookUp("ENG-142", "owner", day).run(contextOf(bench, registry, { clock: new FakeClock(NOW, NEW_YORK) }))
+
+      const view = issued(registry, 1)
+      expect(to - from).toBe(hours * 3_600_000)
+      expect(view).toStrictEqual({
+        n: 1,
+        chunk: ticketChunk(bench),
+        label: ticketLabelOn(day),
+        text: lines.map(({ text }) => text).join("\n"),
+        cut: false,
+        record: lines,
+        namedBy: []
+      })
+      expect(run).toStrictEqual({
+        text: `${wrapExcerpts([view])}\n${["1 new excerpt.", heldOn(day), ...(changed ? [OWNER_CHANGED] : [])].join(" ")}`,
+        step: { tool: "timeline", say: "ENG-142", found: 1 }
+      })
+    }
+  )
+
+  test("in Kiritimati, brings the ticket up to date, then says nothing of any field on 1994-12-31, the day its calendar skipped, though its owner held it on the days either side", async () => {
+    const bench = await handedOverBench("1994-12-30T12:00:00.000Z", HAND_OVER.at)
+    const clock = new FakeClock(NOW, "Pacific/Kiritimati")
+    const before = registryOf([])
+    const skipped = registryOf([])
+    const after = registryOf([])
+    const { bringUpToDate, broughtUpToDate } = countedUpToDate(bench)
+    const { from, to } = dayBounds("1994-12-31", "Pacific/Kiritimati")
+    const maya: DatedLine = { text: MAYA_OWNED.text, at: "1994-12-30", ownTime: true }
+
+    await lookUp("ENG-142", "owner", "1994-12-30").run(contextOf(bench, before, { clock }))
+    const run = await lookUp("ENG-142", null, "1994-12-31").run(contextOf(bench, skipped, { clock, bringUpToDate }))
+    await lookUp("ENG-142", "owner", "1995-01-01").run(contextOf(bench, after, { clock }))
+
+    const chunk = ticketChunk(bench)
+    expect(to).toBe(from)
+    expect([issued(before, 1).record, issued(after, 1).record]).toEqual([[maya], [maya]])
+    expect(run).toStrictEqual({
+      text: "Its record says nothing of that on 1994-12-31.",
+      step: { tool: "timeline", say: "ENG-142", found: 0 }
+    })
+    expect(skipped.size()).toBe(0)
+    expect(broughtUpToDate).toEqual([entityIdOf(TICKET)])
+    expect(reads(bench)).toEqual(readRows([chunk.id, chunk.id]))
+  })
+
+  test.each<[string, string, string]>([["UTC", "2026-11-19", "owner"]])(
+    "in %s, says that its record says nothing of %s, a day it holds no line of, and shows and records nothing",
+    async (zone, day, fact) => {
+      const bench = await trackedBench()
+      const registry = registryOf([stored(bench, KICKOFF_TITLE)])
+      const { bringUpToDate, broughtUpToDate } = countedUpToDate(bench)
+
+      const run = await lookUp("ENG-142", fact, day).run(contextOf(bench, registry, { clock: new FakeClock(NOW, zone), bringUpToDate }))
+
+      expect(run).toStrictEqual({
+        text: `Its record says nothing of that on ${day}.`,
+        step: { tool: "timeline", say: "ENG-142", found: 0 }
+      })
+      expect(registry.size()).toBe(1)
+      expect(reads(bench)).toEqual([])
+      expect(broughtUpToDate).toEqual([entityIdOf(TICKET)])
+    }
+  )
+
+  test.each([
+    ["UTC", "2026-12-05"],
+    ["Pacific/Pago_Pago", "2026-12-05"],
+    ["Pacific/Kiritimati", "2026-12-06"],
+    // The last day the input takes, whose bounds cannot be read: none is.
+    ["UTC", "9999-12-31"]
+  ])("in %s, says that %s has not come yet, before it brings the item up to date or reads anything", async (zone, day) => {
+    const bench = await trackedBench()
+    const registry = registryOf([stored(bench, KICKOFF_TITLE)])
+    const { bringUpToDate, broughtUpToDate } = countedUpToDate(bench)
+
+    const run = await lookUp("ENG-142", "owner", day).run(contextOf(bench, registry, { clock: new FakeClock(NOW, zone), bringUpToDate }))
+
+    expect(run).toStrictEqual({
+      text: `${day} has not come yet in the user's time zone: nothing is recorded of it.`,
+      step: { tool: "timeline", say: "ENG-142", found: 0 }
+    })
+    expect(broughtUpToDate).toEqual([])
+    expect(registry.size()).toBe(1)
+    expect(reads(bench)).toEqual([])
+  })
+
+  test("with no day and no field, shows the record the pack would be sent, and one held already comes again by its number alone", async () => {
+    const bench = await trackedBench()
+    const record = packedRecord({ db: bench.db, bringUpToDate: upToDateOn(bench) }, "ENG-142")
+    if (record === undefined || record === "behind") throw new Error(`the record of ENG-142 is ${record}`)
+    const holding = registryOf([ticketChunk(bench)], (key) => (key === "ENG-142" ? record : undefined))
+    const fresh = registryOf([stored(bench, KICKOFF_TITLE)])
+
+    const again = await lookUp("ENG-142", null, null).run(contextOf(bench, holding))
+    const readAfterAgain = reads(bench)
+    const shown = await lookUp("ENG-142", null, null).run(contextOf(bench, fresh))
+
+    expect(issued(holding, 2)).toMatchObject({ record: record.lines, namedBy: [1] })
+    expect(again).toStrictEqual({ text: "E2 came again.", step: { tool: "timeline", say: "ENG-142", found: 1 } })
+    expect([holding.size(), readAfterAgain]).toEqual([2, []])
+    expect(issued(fresh, 2)).toStrictEqual({
+      n: 2,
+      chunk: record.chunk,
+      label: `source: linear · record of the issue: ${TRACKED_TITLE} · visibility: public`,
+      text: TRACKED_RECORD.map(({ text }) => text).join("\n"),
+      cut: false,
+      record: TRACKED_RECORD,
+      namedBy: []
+    })
+    expect(record.lines).toEqual(TRACKED_RECORD)
+    expect(shown).toStrictEqual({
+      text: `${wrapExcerpts([issued(fresh, 2)])}\n1 new excerpt.`,
+      step: { tool: "timeline", say: "ENG-142", found: 1 }
+    })
+    expect(reads(bench)).toEqual(readRows([record.chunk.id]))
+  })
+
+  test("with no day and one field, shows that field's lines alone", async () => {
+    const bench = await trackedBench()
+    const registry = registryOf([stored(bench, KICKOFF_TITLE)])
+
+    const run = await lookUp("ENG-142", "due_date", null).run(contextOf(bench, registry))
+
+    expect(issued(registry, 2)).toMatchObject({
+      label: `source: linear · record of the issue: ${TRACKED_TITLE} · visibility: public`,
+      text: "due date: 2026-12-18, from when it was made, holds today"
+    })
+    expect(run.text).toBe(`${wrapExcerpts([issued(registry, 2)])}\n1 new excerpt.`)
+  })
+
+  test("for a day of an item with several owners at once, shows each of them, and says of no change: two owners are no change", async () => {
+    const bench = await trackedBench()
+    const owners = {
+      fields: { status: "open", assignee: "mokafor, tbrandt" },
+      refs: { assignee: [personRef("github", "4101"), personRef("github", "4102")] }
+    }
+    append(bench, [numberFourteen("pull_request", 0, owners)])
+    await deriveQueued(bench)
+    const registry = registryOf([stored(bench, KICKOFF_TITLE)])
+
+    const run = await lookUp("#14", "owner", "2026-11-02").run(contextOf(bench, registry))
+
+    expect(issued(registry, 2).text).toBe("owner: tbrandt, holds today\nowner: mokafor, holds today")
+    expect(run).toStrictEqual({
+      text: `${wrapExcerpts([issued(registry, 2)])}\n1 new excerpt. ${heldOn("2026-11-02")}`,
+      step: { tool: "timeline", say: "#14", found: 1 }
+    })
+  })
+
+  test("for a day says nothing of a field whose value then ended or began by no change its tracker recorded, and the rest", async () => {
+    const bench = openBench(new FakeClock(NOW))
+    // Shown in review on the 3rd with only the hand-over among its changes: when its review began is not recorded.
+    append(bench, [trackedTicket(0), trackedTicket(1), trackedTicket(3, { changes: [HAND_OVER] }), KICKOFF_MESSAGE])
+    await deriveQueued(bench)
+    const whole = registryOf([stored(bench, KICKOFF_TITLE)])
+    const status = registryOf([stored(bench, KICKOFF_TITLE)])
+
+    const all = await lookUp("ENG-142", null, "2026-12-02").run(contextOf(bench, whole))
+    const asked = await lookUp("ENG-142", "status", "2026-12-02").run(contextOf(bench, status))
+
+    expect(issued(whole, 2).text).toBe([THEO_OWNS.text, "due date: 2026-12-18, from when it was made, holds today"].join("\n"))
+    expect(all.text).toBe(`${wrapExcerpts([issued(whole, 2)])}\n1 new excerpt. ${heldOn("2026-12-02")}`)
+    expect(asked).toStrictEqual({
+      text: "Its record says nothing of that on 2026-12-02.",
+      step: { tool: "timeline", say: "ENG-142", found: 0 }
+    })
+    expect(status.size()).toBe(1)
+  })
+
+  test.each<[string, string, (bench: Bench) => void, string[]]>([
+    [
+      "names an item gone out of sight a moment ago, which no job has read yet",
+      "ENG-142",
+      (bench) => void append(bench, [removal("absent", trackedTicket(3), "2026-12-04T13:00:00.000Z")]),
+      [entityIdOf(TICKET)]
+    ],
+    ["names an issue whose account is on its way out", "ENG-142", (bench) => disconnectAccount(bench, ACCOUNT), []],
+    ["names nothing", "ENG-999", () => {}, []],
+    ["is a person's name", "Maya Okafor", (bench) => void append(bench, [person("u-maya")]), []],
+    [
+      "two issues have, each in a source of its own",
+      "ENG-142",
+      (bench) => void append(bench, [issue("7001#142", {}, { source: "github" })]),
+      []
+    ]
+  ])("says that nothing is recorded under a key that %s, and shows and records nothing", async (_what, key, arrange, upToDate) => {
+    const bench = await trackedBench()
+    const registry = registryOf([stored(bench, KICKOFF_TITLE)])
+    arrange(bench)
+    const { bringUpToDate, broughtUpToDate } = countedUpToDate(bench)
+
+    const run = await lookUp(key, null, "2026-12-01").run(contextOf(bench, registry, { bringUpToDate }))
+
+    expect(run).toStrictEqual({
+      text: "Nothing recorded: no issue or pull request under that key has a record to show.",
+      step: { tool: "timeline", say: key, found: 0 }
+    })
+    expect(registry.size()).toBe(1)
+    expect(reads(bench)).toEqual([])
+    expect(broughtUpToDate).toEqual(upToDate)
+  })
+
+  test("ends the answer when the item's newest version is stored and not cut yet, shows and records nothing, and names nothing of it", async () => {
+    const bench = await trackedBench()
+    append(bench, [trackedTicket(4)])
+    const registry = registryOf([stored(bench, KICKOFF_TITLE)])
+
+    const error = await lookUp("ENG-142", "owner", "2026-12-01")
+      .run(contextOf(bench, registry))
+      .catch((err: unknown) => err)
+
+    expect(error).toBeInstanceOf(StaleExcerptError)
+    expect(String(error)).not.toMatch(/ENG|142|signing|Maya|Theo/i)
+    expect(registry.size()).toBe(1)
+    expect(reads(bench)).toEqual([])
+  })
+
+  test("counts a view as found as the chunk excerpts its model was shown that name its item were, and with none, as found by meaning alone", async () => {
+    const bench = await trackedBench()
+    const record = packedRecord({ db: bench.db, bringUpToDate: upToDateOn(bench) }, "ENG-142")
+    // The pack joins the item's whole record after its chunk: a record's label names the item too, and is no chunk's excerpt.
+    const named = registryOf([ticketChunk(bench)], (key) => (key === "ENG-142" && record !== "behind" ? record : undefined))
+    const unnamed = registryOf([stored(bench, KICKOFF_TITLE)])
+
+    await lookUp("ENG-142", "owner", "2026-12-01").run(contextOf(bench, named))
+    await lookUp("ENG-142", "owner", "2026-12-01").run(contextOf(bench, unnamed))
+
+    expect(issued(named, 2).record).toEqual(TRACKED_RECORD)
+    expect(issued(named, 3).namedBy).toEqual([1])
+    expect(named.byMeaningAlone()).toEqual(new Set())
+    expect(issued(unnamed, 2).namedBy).toEqual([])
+    expect(unnamed.byMeaningAlone()).toEqual(new Set([2]))
+  })
+
+  test("counts as naming its item an excerpt that names it by the key the call gave or by its key now, and none its own round showed", async () => {
+    const bench = openBench(new FakeClock(NOW))
+    // Moved to the key SEC-9 on the 3rd: the message still names it ENG-142, which finds it as well.
+    append(bench, [trackedTicket(0), trackedTicket(1), trackedTicket(3, { key: "SEC-9" }), MENTION_MESSAGE, KICKOFF_MESSAGE])
+    await deriveQueued(bench)
+    const first = [stored(bench, MENTION_TITLE), ticketChunk(bench)]
+    const byEarlierKey = registryOf(first)
+    const byKeyNow = registryOf(first)
+    const ownRound = registryOf([stored(bench, KICKOFF_TITLE)])
+    const context = contextOf(bench, ownRound)
+    ownRound.show(ticketChunk(bench), { whole: false, foundBy: ["keyword"] })
+
+    const run = await lookUp("ENG-142", "owner", "2026-12-01").run(contextOf(bench, byEarlierKey))
+    await lookUp("SEC-9", "owner", "2026-12-01").run(contextOf(bench, byKeyNow))
+    await lookUp("SEC-9", "owner", "2026-12-01").run(context)
+
+    expect(ticketChunk(bench).title).toBe("SEC-9 Rotate the signing keys")
+    // The trail tells what the model asked for: the key as the call gave it, not the item's key now.
+    expect(run).toMatchObject({ step: { tool: "timeline", say: "ENG-142", found: 1 } })
+    expect(issued(byEarlierKey, 3).namedBy).toEqual([1, 2])
+    expect(issued(byKeyNow, 3).namedBy).toEqual([2])
+    expect(issued(ownRound, 3).namedBy).toEqual([])
+  })
+
+  test("compares the keys an excerpt names with the item's as names are compared, so that a key the call gave in small letters names it", async () => {
+    const bench = openBench(new FakeClock(NOW))
+    // Moved to the key SEC-9 on the 3rd: the message names it ENG-142, which the call writes in small letters.
+    append(bench, [trackedTicket(0), trackedTicket(1), trackedTicket(3, { key: "SEC-9" }), MENTION_MESSAGE])
+    await deriveQueued(bench)
+    const registry = registryOf([stored(bench, MENTION_TITLE), ticketChunk(bench)])
+
+    const run = await lookUp("eng-142", "owner", "2026-12-01").run(contextOf(bench, registry))
+
+    expect(run).toMatchObject({ step: { tool: "timeline", say: "eng-142", found: 1 } })
+    expect(issued(registry, 3).namedBy).toEqual([1, 2])
+  })
+
+  test("is not run when the answer has no room left for its view, and records nothing", async () => {
+    const bench = await trackedBench()
+    const registry = registryOf([stored(bench, KICKOFF_TITLE)])
+    for (const n of Array.from({ length: 39 }, (_, index) => index + 2)) {
+      registry.show(chunkRow({ id: `filler-${n}`, unitKey: `thread:filler-${n}` }), { whole: false, foundBy: ["keyword"] })
+    }
+
+    const run = await lookUp("ENG-142", "owner", "2026-12-01").run(contextOf(bench, registry))
+
+    expect(run).toStrictEqual({ text: NOT_RUN.full, notRun: true })
+    expect(registry.size()).toBe(40)
     expect(reads(bench)).toEqual([])
   })
 })

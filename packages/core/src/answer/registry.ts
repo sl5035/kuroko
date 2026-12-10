@@ -1,6 +1,6 @@
 import type { RetrievalLeg } from "../index/types"
 import type { ChunkRow } from "../store/chunks"
-import { excerptBlock, excerptOf, wrapExcerpts, type EvidencePack, type Excerpt } from "./evidence"
+import { excerptBlock, excerptOf, recordExcerpt, wrapExcerpts, type EvidencePack, type Excerpt, type PackedRecord } from "./evidence"
 
 /** The most excerpts one answer may show its model, those of its first search among them. */
 export const MAX_RUN_EXCERPTS = 40
@@ -18,6 +18,15 @@ export type FoundBy = readonly RetrievalLeg[] | "read"
  */
 export type Shown = { status: "new" | "again" | "whole"; n: number } | { status: "full" }
 
+/** A tracker's record of one item, or the lines of it that held on a day, as a tool shows it. */
+export interface RecordView {
+  record: PackedRecord
+  /** The day it was looked up for, as YYYY-MM-DD in the user's time zone; null for every value it has held. */
+  on: string | null
+  /** The numbers of the chunk excerpts shown before that name its item by key: it was found as they were. */
+  namedBy: readonly number[]
+}
+
 /**
  * The excerpts of one answer, each under the number it was first shown under. Code issues every number and checks every one it
  * is handed.
@@ -25,6 +34,11 @@ export type Shown = { status: "new" | "again" | "whole"; n: number } | { status:
 export interface ExcerptRegistry {
   /** Shows a chunk, whole or cut to a search's room. A chunk shown before keeps its number, and is shown again only to show it whole. */
   show(chunk: ChunkRow, how: { whole: boolean; foundBy: FoundBy }): Shown
+  /**
+   * Shows a tracker's record whole or not at all, under the next number. One held already with the same chunk, label and lines is named
+   * by its number and keeps its `namedBy`, whatever room is left; a chunk's own excerpt never is.
+   */
+  showRecord(view: RecordView): Shown
   /** The excerpt under a number, or undefined for a number never issued. */
   excerpt(n: number): Excerpt | undefined
   /** How many excerpts it holds, which is the highest number it has issued. */
@@ -77,6 +91,19 @@ export function createExcerptRegistry(first: EvidencePack, byMeaning: ReadonlySe
       numbers.set(chunk.id, n)
       if (byMeaningOnly) alone.add(n)
       return { status: "new", n }
+    },
+    showRecord({ record, on, namedBy }) {
+      // With no limit of room, so that one held already is found however little room is left: held to the room, none would be built.
+      const candidate = recordExcerpt(record, excerpts.length + 1, Number.POSITIVE_INFINITY, on ?? undefined)
+      if (candidate === undefined) return { status: "full" }
+      const held = excerpts.find(
+        ({ chunk, label, text, record: lines }) =>
+          lines !== undefined && chunk.id === candidate.chunk.id && label === candidate.label && text === candidate.text
+      )
+      if (held !== undefined) return { status: "again", n: held.n }
+      if (candidate.n > MAX_RUN_EXCERPTS || excerptBlock(candidate).length > MAX_RUN_CHARS - used()) return { status: "full" }
+      excerpts.push({ ...candidate, namedBy })
+      return { status: "new", n: candidate.n }
     },
     excerpt: (n) => excerpts[n - 1],
     size: () => excerpts.length,

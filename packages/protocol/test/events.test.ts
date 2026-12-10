@@ -282,18 +282,24 @@ describe("the event table", () => {
     expect(EVENTS["answer.state"].params.safeParse(value).success).toBe(false)
   })
 
-  it("answer.step tells of a search a deeper search ran, by its words, or of an item it read around, by its title, and of what each showed", () => {
+  it("answer.step tells of a search a deeper search ran, by its words, an item it read around, by its title, or an item whose record it looked up, by the key the call gave, and of what each showed", () => {
     const { params } = EVENTS["answer.step"]
-    const steps = [STEP, { round: 2, tool: "read", say: "#launch: The rollout starts on Monday.", found: 3 }, { ...STEP, found: 0 }]
+    const steps = [
+      STEP,
+      { round: 2, tool: "read", say: "#launch: The rollout starts on Monday.", found: 3 },
+      { round: 2, tool: "timeline", say: "ENG-142", found: 1 },
+      { round: 3, tool: "timeline", say: "ENG-142", found: 0 },
+      { ...STEP, found: 0 }
+    ]
 
-    expect(TRAIL_TOOLS).toEqual(["search", "read"])
+    expect(TRAIL_TOOLS).toEqual(["search", "read", "timeline"])
     for (const step of steps) expect(params.parse({ answerId: "01JE0ANSWER", step })).toStrictEqual({ answerId: "01JE0ANSWER", step })
   })
 
   it.each([
     ["a step of round 0: the rounds of a deeper search are numbered from 1", { ...STEP, round: 0 }],
     ["a step of a round between two rounds", { ...STEP, round: 1.5 }],
-    ["a step of a tool no deeper search has", { ...STEP, tool: "timeline" }],
+    ["a step of a tool no deeper search has", { ...STEP, tool: "count" }],
     ["a step that showed fewer than no excerpts", { ...STEP, found: -1 }],
     ["a step without its words", { ...STEP, say: undefined }],
     ["a step that carries what it showed beside how many it showed", { ...STEP, excerpts: ["The rollout starts on Monday."] }],
@@ -565,7 +571,7 @@ describe("the event table", () => {
     }>()
     expectTypeOf<EventParams<"answer.step">>().toEqualTypeOf<{
       answerId: string
-      step: { round: number; tool: "search" | "read"; say: string; found: number }
+      step: { round: number; tool: "search" | "read" | "timeline"; say: string; found: number }
     }>()
     expectTypeOf<EventParams<"answer.line">>().toEqualTypeOf<{
       answerId: string

@@ -157,10 +157,15 @@ const STEPS: Record<TrailStep["tool"], { step: TrailStep; row: string }> = {
   read: {
     step: { round: 2, tool: "read", say: "Billing migration design › Webhooks", found: 2 },
     row: "Read around Billing migration design › Webhooks · 2 shown"
-  }
+  },
+  timeline: { step: { round: 2, tool: "timeline", say: "ENG-142", found: 1 }, row: "Looked up the record of ENG-142 · 1 shown" }
 }
 /** The texts a step's row is made from, with a placeholder for each value. */
-const STEP_TEXTS = ["Searched for {words} · {found} found", "Read around {title} · {found} shown"]
+const STEP_TEXTS = [
+  "Searched for {words} · {found} found",
+  "Read around {title} · {found} shown",
+  "Looked up the record of {key} · {found} shown"
+]
 /** The answer's card, as the interface's code names it. */
 const CARD = path.join("src", "renderer", "windows", "PanelAnswer.tsx")
 /** What would take the keyboard, each with a line of code that does. */
@@ -409,9 +414,13 @@ describe("what is said of the lines", () => {
 })
 
 describe("a step of an answer's deeper search", () => {
-  it("is a row of its own for each tool the protocol has: the words searched for, or the item read around, and how many excerpts that showed", () => {
+  it("is a row of its own for each tool the protocol has: the words searched for, the item read around or the key looked up, and how many excerpts that showed", () => {
     expect(Object.keys(STEPS).sort()).toEqual([...TRAIL_TOOLS].sort())
     for (const { step, row } of Object.values(STEPS)) expect(trailStepInWords(step)).toBe(row)
+  })
+
+  it("is a look-up in an item's record by the key the call gave, with none shown where its record said nothing of what was asked", () => {
+    expect(trailStepInWords({ round: 3, tool: "timeline", say: "ENG-142", found: 0 })).toBe("Looked up the record of ENG-142 · 0 shown")
   })
 
   // The words are a model's, and a title a source's: the card draws the row as text, which tests/plain-text.test.ts holds.
@@ -420,6 +429,7 @@ describe("a step of an answer's deeper search", () => {
 
     expect(trailStepInWords({ round: 1, tool: "search", say, found: 0 })).toBe(`Searched for ${say} · 0 found`)
     expect(trailStepInWords({ round: 3, tool: "read", say, found: 1 })).toBe(`Read around ${say} · 1 shown`)
+    expect(trailStepInWords({ round: 2, tool: "timeline", say, found: 0 })).toBe(`Looked up the record of ${say} · 0 shown`)
   })
 })
 

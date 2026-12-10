@@ -2,9 +2,11 @@ import { describe, expect, test } from "vitest"
 import {
   buildEvidencePack,
   escapeWrapper,
+  excerptBlock,
   MAX_EXCERPTS,
   MAX_PACK_CHARS,
   MAX_RECORDS,
+  recordExcerpt,
   wrapEvidence,
   wrapExcerpts,
   type DatedLine,
@@ -548,6 +550,57 @@ describe("buildEvidencePack with records", () => {
     expect(early.asked).toEqual(["OPS-1", "OLD-1"])
     expect(numbersOf(unasked)).toEqual([...messagesNumbered(2), [3, "issue-OPS-1", [1]], [4, "issue-OPS-2", [1]], [5, "issue-OPS-3", [1]]])
     expect(late.asked).toEqual(["OPS-1", "OPS-2", "OPS-3"])
+  })
+})
+
+describe("recordExcerpt", () => {
+  // The made-up ticket's own chunk, which its record is cited as, and who owned it on the day it was handed over.
+  const CHUNK = chunkOf(["Rotate the signing keys before the audit.\nStatus: In Review · Assignee: Theo Brandt"], {
+    id: "ticket",
+    source: "linear",
+    unitKind: "issue",
+    title: TRACKED_TITLE
+  })
+  const RECORD: PackedRecord = {
+    chunk: CHUNK,
+    lines: [
+      { text: "owner: Maya Okafor, from when it was made until 2026-12-01", at: "2026-11-20", ownTime: true },
+      { text: "owner: Theo Brandt, from 2026-12-01, holds today", at: "2026-12-01", ownTime: true }
+    ]
+  }
+  const LABEL_ON_DAY =
+    "source: linear · record of the issue: ENG-142 Rotate the signing keys · looked up for: 2026-12-01 in the user's time zone · visibility: public"
+
+  test("names after the record's title the day it was looked up for, a day in the user's time zone", () => {
+    const excerpt = recordExcerpt(RECORD, 9, Number.POSITIVE_INFINITY, "2026-12-01")
+
+    expect(excerpt).toStrictEqual({
+      n: 9,
+      chunk: CHUNK,
+      label: LABEL_ON_DAY,
+      text: "owner: Maya Okafor, from when it was made until 2026-12-01\nowner: Theo Brandt, from 2026-12-01, holds today",
+      cut: false,
+      record: RECORD.lines
+    })
+  })
+
+  test("names no day without one, as the pack labels the record", () => {
+    const pack = buildEvidencePack(messages("Tracked in ENG-142."), recordsOf(["ENG-142", RECORD]).recordOf)
+
+    const excerpt = recordExcerpt(RECORD, 2, Number.POSITIVE_INFINITY)
+
+    expect(excerpt?.label).toBe("source: linear · record of the issue: ENG-142 Rotate the signing keys · visibility: public")
+    expect(excerpt?.label).toBe(pack.excerpts[1]?.label)
+  })
+
+  test("fits a room of exactly its block's length, its label naming the day, and no room one character less", () => {
+    const block = `[E9] ${LABEL_ON_DAY}\n${RECORD.lines.map(({ text }) => text).join("\n")}`
+
+    const fits = recordExcerpt(RECORD, 9, block.length, "2026-12-01")
+    const over = recordExcerpt(RECORD, 9, block.length - 1, "2026-12-01")
+
+    expect(fits === undefined ? undefined : excerptBlock(fits)).toBe(block)
+    expect(over).toBeUndefined()
   })
 })
 

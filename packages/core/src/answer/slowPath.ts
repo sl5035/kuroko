@@ -1,5 +1,6 @@
 import type { EmbedQueries } from "../index/types"
 import type { LlmEvent, LlmReplay, LlmToolCall, LlmToolRound, LlmUsage, ModelRunner, RoleRequest } from "../models/types"
+import { localDay } from "../platform/clock"
 import type { TrailStep } from "../store/answers"
 import { readSettings } from "../store/settings"
 import { CHECK_NAMES } from "./checks"
@@ -89,7 +90,7 @@ export async function runSlowPath(
   slow: SlowPathProgress,
   hooks: SlowPathHooks
 ): Promise<FastPathEnding> {
-  const { db, clock, logger, runner, retrieve, embedQueries } = seams
+  const { db, clock, logger, runner, retrieve, embedQueries, bringUpToDate } = seams
   const { answerId, meetingId } = request
   const stop = new AbortController()
   const cancelStop = clock.setTimeout(() => stop.abort(), slow.startedAt + HARD_STOP_MS - clock.monotonic())
@@ -100,7 +101,8 @@ export async function runSlowPath(
   const first = progress.pack ?? buildEvidencePack([])
   const registry = createExcerptRegistry(first, progress.byMeaning)
   const notes = readSettings(db, logger)["answer.notes"].trim()
-  const today = new Date(clock.now()).toISOString().slice(0, 10)
+  // The user's today, on the Mac's calendar as a search's days are: a day the model works out from it is the one the user means.
+  const today = localDay(clock.now(), clock.timeZone())
   // The same instructions, message and tools on every turn, so that each turn reads from the cache what the turns before it wrote.
   const base: RoleRequest = {
     system: SLOW_PROMPT.instructions,
@@ -118,7 +120,7 @@ export async function runSlowPath(
     slow.trail.push(step)
     hooks.step(step)
   }
-  const context = { db, clock, retrieve, registry, answerId, meetingId, signal, embedQueries, onStep }
+  const context = { db, clock, retrieve, registry, answerId, meetingId, signal, embedQueries, onStep, bringUpToDate }
   const asked = { ...request, signal }
   // The one reply the run reads through the checks: that of a turn that answered with no call, or that of the answer turn.
   let reading: Reading | undefined

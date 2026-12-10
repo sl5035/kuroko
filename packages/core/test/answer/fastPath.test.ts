@@ -1,7 +1,7 @@
 import { ANSWER_LINE_REASONS, ANSWER_LINE_STATES } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { CLAIM_REASONS, CLAIM_STATES } from "../../src/answer/claimCheck"
-import type { BringUpToDate } from "../../src/answer/entityRoute"
+import type { BringUpToDate, RecordSeams } from "../../src/answer/entityRoute"
 import { buildEvidencePack } from "../../src/answer/evidence"
 import { recordLines, type FactLine } from "../../src/answer/factLine"
 import {
@@ -12,6 +12,7 @@ import {
   packedRecord,
   recordChunk,
   runFastPath,
+  saidRecord,
   SearchFailedError,
   type Checking,
   type FastPathHooks,
@@ -2136,6 +2137,60 @@ describe("chunkSays", () => {
     expect(chunkSays(chunk, { text: login, values: [] })).toBe(true)
     expect(chunkSays(chunk, { text: login, values: ["tbrandt"] })).toBe(false)
     expect(chunkSays(chunk, { text: "owner: Theo Brandt, from 2026-12-02, holds today", values: ["Theo Brandt"] })).toBe(false)
+  })
+})
+
+describe("saidRecord", () => {
+  const SUBJECT = entityIdOf(TICKET)
+
+  /** The seams a core hands a record's reading, over the bench's own log, and the subjects it was asked to bring up to date. */
+  function reading(bench: Bench): { seams: RecordSeams; broughtUpToDate: string[] } {
+    const broughtUpToDate: string[] = []
+    const upToDate = upToDateOn(bench)
+    const bringUpToDate: BringUpToDate = (subjectId) => {
+      broughtUpToDate.push(subjectId)
+      upToDate(subjectId)
+    }
+    return { seams: { db: bench.db, bringUpToDate }, broughtUpToDate }
+  }
+
+  test("reads the record packedRecord gives under the item's key now, each line beside its field and stretch, with every stretch", async () => {
+    const bench = await trackedBench()
+    const { seams, broughtUpToDate } = reading(bench)
+
+    const said = saidRecord(seams, "ENG-142")
+
+    if (said === undefined || said === "behind") throw new Error(`the record of ENG-142 is ${said}`)
+    expect(said.chunk).toEqual(ownUnitChunks(bench.db, TICKET).at(-1))
+    expect(said.label).toBe("ENG-142")
+    expect(said.lines.map(({ field, stretch: { valueText, basis } }) => [field, valueText, basis])).toEqual([
+      ["owner", "Maya Okafor", "created"],
+      ["owner", "Theo Brandt", "recorded"],
+      ["status", "In Progress", "created"],
+      ["status", "In Review", "recorded"],
+      ["due_date", "2026-12-18", "created"]
+    ])
+    expect(said.lines.map(({ line: { text, at, ownTime } }) => ({ text, at, ownTime }))).toEqual(TRACKED_RECORD)
+    expect(said.facts).toEqual(subjectFacts(bench.db, SUBJECT))
+    expect(packedRecord(reading(bench).seams, "ENG-142")).toEqual({ chunk: said.chunk, lines: TRACKED_RECORD })
+    expect(broughtUpToDate).toEqual([SUBJECT])
+  })
+
+  test("gives nothing for a key that names nothing, and brings nothing up to date", async () => {
+    const bench = await trackedBench()
+    const { seams, broughtUpToDate } = reading(bench)
+
+    expect(saidRecord(seams, "ENG-999")).toBeUndefined()
+    expect(broughtUpToDate).toEqual([])
+  })
+
+  test("is behind while the item's newest version is stored and not cut", async () => {
+    const bench = await trackedBench()
+    append(bench, [trackedTicket(4)])
+    const { seams, broughtUpToDate } = reading(bench)
+
+    expect(saidRecord(seams, "ENG-142")).toBe("behind")
+    expect(broughtUpToDate).toEqual([SUBJECT])
   })
 })
 

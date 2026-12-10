@@ -1,8 +1,9 @@
 import { describe, expect, test } from "vitest"
+import type { BringUpToDate } from "../../src/answer/entityRoute"
 import { buildEvidencePack, escapeWrapper, excerptOf, wrapExcerpts, type EvidencePack, type Excerpt } from "../../src/answer/evidence"
 import { newProgress, type FastPathRequest, type HandedLine } from "../../src/answer/fastPath"
 import { fastNotes } from "../../src/answer/prompts/fast"
-import { READ_TOOL, roundNote, SEARCH_TOOL, searchSummary, SLOW_PROMPT, slowMessage } from "../../src/answer/prompts/slow"
+import { READ_TOOL, roundNote, SEARCH_TOOL, searchSummary, SLOW_PROMPT, slowMessage, TIMELINE_TOOL } from "../../src/answer/prompts/slow"
 import { MAX_SEARCH_EXCERPT_CHARS } from "../../src/answer/registry"
 import {
   HARD_STOP_MS,
@@ -14,24 +15,28 @@ import {
   TURN_OUTPUT_TOKENS,
   type SlowPathHooks
 } from "../../src/answer/slowPath"
+import { entityIdOf } from "../../src/ledger/ids"
 import { ProviderError, type LlmReplay, type LlmToolCall, type LlmUsage } from "../../src/models/types"
 import type { TrailStep } from "../../src/store/answers"
 import { readChunk, type ChunkRow } from "../../src/store/chunks"
 import { writeSetting } from "../../src/store/settings"
-import { MemoryLogger } from "../../src/testing/index"
-import { append, deriveQueued, document, type Bench } from "../ingest/support"
+import { FakeClock, MemoryLogger } from "../../src/testing/index"
+import { ACCOUNT, append, deriveQueued, document, openBench, type Bench } from "../ingest/support"
 import { eventLoopTurn } from "../server/support"
 import {
   askedFor,
   called,
   chunkRow,
   chunkTitled,
+  DESIGN_DOCUMENT,
   DESIGN_TITLE,
   embedderOf,
   ended,
   endedUsing,
+  KICKOFF_MESSAGE,
   KICKOFF_TITLE,
   NOW,
+  OWNER_ISSUE,
   OWNER_TITLE,
   pause,
   QUESTION,
@@ -39,6 +44,8 @@ import {
   said,
   ScriptedRunner,
   seededBench,
+  TRACKED_TITLE,
+  trackedTicket,
   upToDateOn,
   verdict,
   type ReplyStep,
@@ -70,6 +77,11 @@ function searchCall(id: string, query: string): LlmToolCall {
 /** A read its model asks for, around the excerpt under this number. */
 function readCall(id: string, excerpt: number): LlmToolCall {
   return { id, name: "read", input: { excerpt } }
+}
+
+/** A look-up its model asks for, in the record of the item a key names, of one field or of all three, for a day or for every value. */
+function timelineCall(id: string, about: string, fact: string | null, on: string | null): LlmToolCall {
+  return { id, name: "timeline", input: { about, fact, on } }
 }
 
 /** What goes back from a turn that asked for these calls, as its provider would have it. */
@@ -150,6 +162,8 @@ interface FollowUpOptions extends SearchOptions {
   byMeaning?: readonly number[]
   /** Called as the model is asked for anything, with the role it is asked for. */
   onCall?: (role: string) => void
+  /** What brings an item's facts up to date; the bench's own log when omitted. */
+  bringUpToDate?: BringUpToDate
 }
 
 /**
@@ -182,7 +196,8 @@ function followUpOver(bench: Bench, options: FollowUpOptions = {}) {
   progress.byMeaning = new Set(options.byMeaning ?? [])
   const slow = newSlowProgress(bench.clock.monotonic())
   const controller = new AbortController()
-  const seams = { db: bench.db, clock: bench.clock, logger, runner, retrieve, bringUpToDate: upToDateOn(bench), embedQueries }
+  const bringUpToDate = options.bringUpToDate ?? upToDateOn(bench)
+  const seams = { db: bench.db, clock: bench.clock, logger, runner, retrieve, bringUpToDate, embedQueries }
   const hooks: SlowPathHooks = {
     state: (state) => void told.push(`state ${state}`),
     line(line) {
@@ -202,8 +217,21 @@ function followUpOver(bench: Bench, options: FollowUpOptions = {}) {
   return { runner, logger, asked, requests, told, handed, steps, first, progress, slow, controller, start, turns }
 }
 
+/** The first line of a deeper search's message, asked at a moment on a Mac whose calendar is read in this zone. */
+async function dateToldAt(now: number, zone: string): Promise<string | undefined> {
+  const bench = openBench(new FakeClock(now, zone))
+  append(bench, [OWNER_ISSUE, KICKOFF_MESSAGE, DESIGN_DOCUMENT])
+  await deriveQueued(bench)
+  const run = followUpOver(bench)
+  run.runner.reply(...replyOf("NOT_RECORDED"))
+
+  await run.start()
+
+  return run.turns()[0]?.messages[0]?.text.split("\n")[0]
+}
+
 describe("the turns of a deeper search", () => {
-  test("are each sent once with the two tools and the role's effort: the first with the first search's excerpts, the question and no round, each later one with every round so far, the answer turn offering no call", async () => {
+  test("are each sent once with the three tools and the role's effort: the first with the first search's excerpts, the question and no round, each later one with every round so far, the answer turn offering no call", async () => {
     const bench = await seededBench()
     const run = followUpOver(bench)
     const first = [searchCall("call-1", "owner"), searchCall("call-2", "budget")]
@@ -223,7 +251,7 @@ describe("the turns of a deeper search", () => {
       system: SLOW_PROMPT.instructions,
       messages: [{ role: "user", text: message }],
       maxOutputTokens: 4_096,
-      tools: [SEARCH_TOOL, READ_TOOL],
+      tools: [SEARCH_TOOL, READ_TOOL, TIMELINE_TOOL],
       once: true,
       signal: expect.any(AbortSignal),
       cacheTurns: true
@@ -292,6 +320,21 @@ describe("the turns of a deeper search", () => {
     ])
     // A search leaves out the lines of the meeting the question was asked in.
     expect(run.asked.map(({ filters }) => filters)).toEqual([{ exceptMeeting: "meeting-1" }])
+  })
+})
+
+describe("the date a deeper search tells its model", () => {
+  test.each([
+    ["Pacific/Kiritimati", "2026-12-05"],
+    ["Pacific/Pago_Pago", "2026-12-04"]
+  ])("is today as the Mac's calendar has it: at 2026-12-04T15:00:00.000Z, in %s, %s", async (zone, today) => {
+    expect(new Date(NOW).toISOString()).toBe("2026-12-04T15:00:00.000Z")
+    expect(await dateToldAt(NOW, zone)).toBe(`Today's date: ${today}`)
+  })
+
+  test("turns to the next day at that day's first instant on the Mac's calendar, and not a millisecond before", async () => {
+    expect(await dateToldAt(Date.parse("2026-12-04T09:59:59.999Z"), "Pacific/Kiritimati")).toBe("Today's date: 2026-12-04")
+    expect(await dateToldAt(Date.parse("2026-12-04T10:00:00.000Z"), "Pacific/Kiritimati")).toBe("Today's date: 2026-12-05")
   })
 })
 
@@ -880,6 +923,42 @@ describe("the read record and the objects of a deeper search", () => {
     expect(reads(bench)).toEqual(readRows([owner]))
     expect(run.steps.map(({ say }) => say)).toEqual(["owner", "budget"])
     expect(run.turns()).toHaveLength(1)
+  })
+})
+
+describe("a look-up of a deeper search in an item's record", () => {
+  test("brings the item up to date through the seam the run was given, once, and shows its model what held on the day it asked for", async () => {
+    const bench = await seededBench()
+    append(bench, [trackedTicket(0), trackedTicket(1), trackedTicket(3)])
+    await deriveQueued(bench)
+    const broughtUpToDate: string[] = []
+    const upToDate = upToDateOn(bench)
+    const run = followUpOver(bench, {
+      bringUpToDate(subjectId) {
+        broughtUpToDate.push(subjectId)
+        upToDate(subjectId)
+      }
+    })
+    run.runner.reply(...asking([timelineCall("call-1", "ENG-142", "owner", "2026-12-01")]))
+    run.runner.reply(...replyOf("NOT_RECORDED"))
+
+    expect(await run.start()).toEqual(MODEL_SAID_SO)
+
+    const view = run.progress.pack?.excerpts[1]
+    if (view === undefined) throw new Error("the look-up showed no excerpt")
+    expect(view).toMatchObject({
+      n: 2,
+      label: `source: linear · record of the issue: ${TRACKED_TITLE} · looked up for: 2026-12-01 in the user's time zone · visibility: public`,
+      text: "owner: Maya Okafor, from when it was made until 2026-12-01\nowner: Theo Brandt, from 2026-12-01, holds today"
+    })
+    expect(run.turns()[1]?.toolRounds?.[0]?.results).toEqual([
+      {
+        callId: "call-1",
+        text: `${wrapExcerpts([view])}\n1 new excerpt. It holds what held at some time on 2026-12-01, a day in the user's time zone. The owner changed during that day: each value it had then is listed, oldest first.`
+      }
+    ])
+    expect(run.steps).toEqual([{ round: 1, tool: "timeline", say: "ENG-142", found: 1 }])
+    expect(broughtUpToDate).toEqual([entityIdOf({ accountId: ACCOUNT, source: "linear", objectId: "issue-142" })])
   })
 })
 

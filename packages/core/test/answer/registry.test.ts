@@ -4,6 +4,7 @@ import {
   buildEvidencePack,
   excerptBlock,
   wrapExcerpts,
+  type DatedLine,
   type EvidencePack,
   type Excerpt,
   type PackedRecord
@@ -13,7 +14,8 @@ import {
   MAX_RUN_CHARS,
   MAX_RUN_EXCERPTS,
   MAX_SEARCH_EXCERPT_CHARS,
-  type ExcerptRegistry
+  type ExcerptRegistry,
+  type RecordView
 } from "../../src/answer/registry"
 import type { ChunkRow } from "../../src/store/chunks"
 import { chunkOf, chunkRow, TRACKED_TITLE } from "./support"
@@ -398,5 +400,171 @@ describe("the pack of an answer's excerpts", () => {
     expect(pack.text.match(/^\[E\d+\] /gm)).toHaveLength(12)
     expect(named("Ingrid Solberg runs the cutover.")).toBeUndefined()
     expect(named("Maya Okafor runs the cutover.")).toBe("name")
+  })
+})
+
+describe("a tracker's record a tool shows", () => {
+  // The ticket's lines as its record says them: Maya Okafor's ownership until the hand-over, and its state until its review.
+  const MAYA_LINE: DatedLine = { text: "owner: Maya Okafor, from when it was made until 2026-12-01", at: "2026-11-20", ownTime: true }
+  const DOING_LINE: DatedLine = { text: "status: In Progress, from when it was made until 2026-12-03", at: "2026-11-20", ownTime: true }
+
+  /** The ticket's record holding these lines, looked up for a day or for every value held, found as the excerpts `namedBy` were. */
+  function viewOf(on: string | null, lines: readonly DatedLine[], namedBy: readonly number[] = []): RecordView {
+    return { record: { chunk: TICKET, lines }, on, namedBy }
+  }
+
+  /** The block such a view takes under the number `n`: its label line, which names the day it was looked up for, then its lines. */
+  function viewBlock(n: number, { record, on }: RecordView): string {
+    const day = on === null ? "" : ` · looked up for: ${on} in the user's time zone`
+    const label = `source: linear · record of the issue: ${TRACKED_TITLE}${day} · visibility: public`
+    return `[E${n}] ${label}\n${record.lines.map(({ text }) => text).join("\n")}`
+  }
+
+  test("is shown whole under the next number, with the day it was looked up for in its label, at index n - 1 of the pack", () => {
+    const first = firstPack()
+    const registry = createExcerptRegistry(first, new Set())
+    const view = viewOf("2026-12-01", [MAYA_LINE, ...RECORD.lines], [1, 2])
+
+    const shown = registry.showRecord(view)
+
+    expect(shown).toEqual({ status: "new", n: 5 })
+    expect(issued(registry, 5)).toStrictEqual({
+      n: 5,
+      chunk: TICKET,
+      label: `source: linear · record of the issue: ${TRACKED_TITLE} · looked up for: 2026-12-01 in the user's time zone · visibility: public`,
+      text: `${MAYA_LINE.text}\nowner: Theo Brandt, from 2026-12-01, holds today`,
+      cut: false,
+      record: [MAYA_LINE, ...RECORD.lines],
+      namedBy: [1, 2]
+    })
+    expect(registry.size()).toBe(5)
+    expect(registry.pack().excerpts.slice(0, 4)).toStrictEqual(first.excerpts)
+    expect(registry.pack().excerpts[4]).toBe(issued(registry, 5))
+    expect(registry.pack().text).toContain(viewBlock(5, view))
+  })
+
+  test("held already is named by its number and keeps how it was found; on another day, of other lines or as another chunk, it is new", () => {
+    const registry = createExcerptRegistry(firstPack(), new Set())
+    const view = viewOf("2026-11-25", [DOING_LINE])
+    const laterChunk: ChunkRow = { ...TICKET, id: "ticket-later", ordinal: 1 }
+
+    const shown = [
+      registry.showRecord(view),
+      registry.showRecord({ ...view, namedBy: [3] }),
+      registry.showRecord(viewOf("2026-11-26", [DOING_LINE])),
+      registry.showRecord(viewOf("2026-11-25", [MAYA_LINE, DOING_LINE])),
+      registry.showRecord({ ...view, record: { chunk: laterChunk, lines: [DOING_LINE] } })
+    ]
+
+    expect(shown).toEqual([
+      { status: "new", n: 5 },
+      { status: "again", n: 5 },
+      { status: "new", n: 6 },
+      { status: "new", n: 7 },
+      { status: "new", n: 8 }
+    ])
+    expect(issued(registry, 5).namedBy).toEqual([])
+    expect(registry.size()).toBe(8)
+  })
+
+  test("is the first search's record when it says the same with no day, and never a chunk's own excerpt", () => {
+    const registry = createExcerptRegistry(firstPack(), new Set())
+    const chunkFirst = createExcerptRegistry(buildEvidencePack([TICKET]), new Set())
+    const before = registry.pack()
+
+    const shown = [registry.showRecord(viewOf(null, RECORD.lines)), chunkFirst.showRecord(viewOf(null, RECORD.lines, [1]))]
+
+    expect(shown).toEqual([
+      { status: "again", n: 4 },
+      { status: "new", n: 2 }
+    ])
+    expect(issued(registry, 4).namedBy).toEqual([1, 2])
+    expect(registry.pack()).toStrictEqual(before)
+    expect(issued(chunkFirst, 1)).toMatchObject({ chunk: TICKET, cut: false })
+    expect(issued(chunkFirst, 1).record).toBeUndefined()
+  })
+
+  test("counts among the forty: with 39 held one is shown as the fortieth, and with 40 held one not held yet is not shown", () => {
+    const registry = createExcerptRegistry(firstPack(), new Set())
+    for (const chunk of Array.from({ length: 35 }, (_, index) => madeUp(`c${index + 5}`))) registry.show(chunk, BY_WORDS)
+    const held = registry.size()
+    const view = viewOf("2026-11-25", [MAYA_LINE])
+
+    const fortieth = registry.showRecord(view)
+
+    expect(held).toBe(39)
+    expect(fortieth).toEqual({ status: "new", n: 40 })
+    expect(registry.full()).toBe(true)
+    expect(registry.showRecord(viewOf("2026-11-26", [MAYA_LINE]))).toEqual({ status: "full" })
+    expect(registry.show(madeUp("c41"), READ)).toEqual({ status: "full" })
+    expect(registry.showRecord(view)).toEqual({ status: "again", n: 40 })
+    expect(registry.size()).toBe(40)
+  })
+
+  test("takes its room whole, never cut: a view of b characters is shown with 48,000 - b taken, and not with one character more", () => {
+    const first = firstPack()
+    const view = viewOf("2026-12-01", [MAYA_LINE, ...RECORD.lines])
+    const block = viewBlock(6, view).length
+    const fits = createExcerptRegistry(first, new Set())
+    fits.show(sized("read", 5, MAX_RUN_CHARS - block - blocksOf(first.excerpts)), READ)
+    const over = createExcerptRegistry(first, new Set())
+    over.show(sized("read", 5, MAX_RUN_CHARS - block + 1 - blocksOf(first.excerpts)), READ)
+
+    const shown = [fits.showRecord(view), over.showRecord(view)]
+
+    expect(shown).toEqual([{ status: "new", n: 6 }, { status: "full" }])
+    expect(excerptBlock(issued(fits, 6))).toBe(viewBlock(6, view))
+    expect(blocksOf(fits.pack().excerpts)).toBe(48_000)
+    expect(fits.full()).toBe(true)
+    expect(over.size()).toBe(5)
+    expect(blocksOf(over.pack().excerpts)).toBe(48_000 - block + 1)
+  })
+
+  test("held already is named by its number with less room left than its block, and takes none", () => {
+    const registry = createExcerptRegistry(firstPack(), new Set())
+    const view = viewOf("2026-12-01", [MAYA_LINE, ...RECORD.lines])
+    registry.showRecord(view)
+    const block = viewBlock(5, view).length
+    registry.show(sized("read", 6, MAX_RUN_CHARS - block + 1 - blocksOf(registry.pack().excerpts)), READ)
+    const before = registry.pack()
+
+    const shown = registry.showRecord(view)
+
+    expect(blocksOf(before.excerpts)).toBe(48_000 - block + 1)
+    expect(shown).toEqual({ status: "again", n: 5 })
+    expect(registry.pack()).toStrictEqual(before)
+    // A view of a block as long that is not held finds no room.
+    expect(registry.showRecord(viewOf("2026-12-02", [MAYA_LINE, ...RECORD.lines]))).toEqual({ status: "full" })
+  })
+
+  test("is found as the excerpts that name its item were: by meaning alone while each of them is, and so when none names it", () => {
+    const registry = createExcerptRegistry(firstPack(), new Set())
+    registry.show(madeUp("meant"), BY_MEANING)
+    registry.show(madeUp("words"), BY_WORDS)
+
+    for (const [on, namedBy] of [
+      ["2026-11-25", [5]],
+      ["2026-11-26", [6]],
+      ["2026-11-27", [5, 6]],
+      ["2026-11-28", []]
+    ] as const) {
+      registry.showRecord(viewOf(on, [MAYA_LINE], namedBy))
+    }
+
+    expect(registry.byMeaningAlone()).toEqual(new Set([5, 7, 10]))
+  })
+
+  test("lets the checks in code read its label's day as a line's: also a line that dates a change on it, a known limit", () => {
+    const registry = createExcerptRegistry(firstPack(), new Set())
+    registry.showRecord(viewOf("2026-11-25", [MAYA_LINE]))
+    const checked = (text: string, n: number): ReturnType<typeof failedCheck> =>
+      failedCheck({ kind: "headline", text, excerpts: [n], screen: false }, registry.pack(), false)
+
+    expect(checked("Maya Okafor owned ENG-142 on 2026-11-25", 5)).toBeUndefined()
+    expect(checked("Theo Brandt owned ENG-142 on 2026-11-25", 5)).toBe("name")
+    // Only the check of each line can tell what held on the day from a change dated on it: a change of this is deliberate.
+    expect(checked("ENG-142 was handed to Maya Okafor on 2026-11-25", 5)).toBeUndefined()
+    // The whole record, whose label names no day, says no such date.
+    expect(checked("Maya Okafor owned ENG-142 on 2026-11-25", 4)).toBe("number")
   })
 })

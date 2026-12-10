@@ -8,7 +8,18 @@ import type { LlmToolCall } from "../../src/models/types"
 import type { TrailStep } from "../../src/store/answers"
 import { readChunk, type ChunkRow } from "../../src/store/chunks"
 import { append, document, NEVER, TurnCountingClock, type Bench } from "../ingest/support"
-import { chunkRow, chunkTitled, DESIGN_TITLE, embedderOf, KICKOFF_TITLE, NOW, OWNER_TITLE, retrieverOf, seededBench } from "./support"
+import {
+  chunkRow,
+  chunkTitled,
+  DESIGN_TITLE,
+  embedderOf,
+  KICKOFF_TITLE,
+  NOW,
+  OWNER_TITLE,
+  retrieverOf,
+  seededBench,
+  upToDateOn
+} from "./support"
 
 const ANSWER_ID = "answer-1"
 /** What a search that found nothing tells its model. */
@@ -67,7 +78,10 @@ function stored(bench: Bench, title: string): ChunkRow {
   return chunk
 }
 
-/** What a round over the bench is handed: its store and clock, a search that finds nothing, and vectors that no request made. */
+/**
+ * What a round over the bench is handed: its store and clock, a search that finds nothing, vectors that no request made, and an
+ * item's facts brought up to date from the bench's own log.
+ */
 function contextOf(bench: Bench, registry: ExcerptRegistry, change: Partial<RoundContext> = {}): RoundContext {
   return {
     db: bench.db,
@@ -79,6 +93,7 @@ function contextOf(bench: Bench, registry: ExcerptRegistry, change: Partial<Roun
     signal: NEVER,
     embedQueries: embedderOf().embedQueries,
     onStep: () => {},
+    bringUpToDate: upToDateOn(bench),
     ...change
   }
 }

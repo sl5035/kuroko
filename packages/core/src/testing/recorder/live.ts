@@ -21,6 +21,7 @@ export function standingClock(moment: Pick<Clock, "now">, timers: Clock): Clock 
     monotonic: () => timers.monotonic(),
     setTimeout: (fn, ms) => timers.setTimeout(fn, ms),
     sleep: (ms, signal) => timers.sleep(ms, signal),
-    turn: () => timers.turn()
+    turn: () => timers.turn(),
+    timeZone: () => timers.timeZone()
   }
 }
