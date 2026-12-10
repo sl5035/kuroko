@@ -104,7 +104,7 @@ function linksOf(db: Db, event: CalendarRow): BriefLink[] {
   return links
 }
 
-// Looked up one at a time, so that a long description is read no further than the links a brief holds.
+// Looked up one at a time, so that a long description's names are looked up no further than the links a brief holds.
 function* namedThings(db: Db, event: CalendarRow): Generator<string> {
   for (const run of titleRuns(event.title)) yield* onlyThing(db, run, LINKED_TYPES)
   const { keys, githubItems } = descriptionNames(event.description)
