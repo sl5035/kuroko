@@ -356,6 +356,15 @@ describe("checkStatements, the owner", () => {
     expect(pull.value).toMatchObject({ key: "identity-ravi-code", text: "Ravi Menon" })
   })
 
+  test("takes, of two of the person's names as long as each other in the quote, the earlier for the words that name them", () => {
+    const quote = "Ravs, that is Ravi, owns OPS-88"
+    const raviAlsoRavs: PersonEntry = { ...RAVI, names: ["Ravi Menon", "Ravi", "Ravs"] }
+    const context = { ...contextOf([written(1, quote)]), people: [raviAlsoRavs, INGRID] }
+    const { passed, dropped } = checkStatements({ claims: [{ ...STATEMENT, ...owned(quote, "P1", "Ravi") }] }, context, LOOKUPS)
+    expect(dropped).toEqual(NONE_DROPPED)
+    expect(passed.map(({ value }) => value.text)).toEqual(["Ravs"])
+  })
+
   test("drops a person handed out whose names stand nowhere in the quote as whole words, and an id never handed out", () => {
     const text = "Ravioli owns OPS-88 now, he says"
     expect(outcomes(text, [owned(text, "P1", "Ravi"), owned(text, "P7", "Ravi"), owned(text, "P2", "Ingrid")])).toEqual([
@@ -555,6 +564,13 @@ describe("checkStatements, the reply", () => {
       ["S1", "identity-ravi-tracker"],
       ["S3", "identity-ravi-tracker"]
     ])
+    expect(dropped).toEqual(NONE_DROPPED)
+  })
+
+  test("passes two owners of one item in the same words as two statements", () => {
+    const text = "Ravi and Ingrid own OPS-88 now"
+    const { passed, dropped } = checked([written(1, text)], [owned(text, "P1", "Ravi"), owned(text, "P2", "Ingrid")])
+    expect(passed.map(({ value }) => value.key)).toEqual(["identity-ravi-tracker", "identity-ingrid-tracker"])
     expect(dropped).toEqual(NONE_DROPPED)
   })
 

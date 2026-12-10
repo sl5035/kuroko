@@ -761,6 +761,37 @@ describe("extractUnit", () => {
     expect(outcome).toMatchObject({ outcome: "read", stored: 0, dropped: { ...NONE_DROPPED, owner: 1 } })
   })
 
+  test("takes no one for an item's owner who has two identities in the item's own account", async () => {
+    const bench = withThread()
+    const ines = { displayName: "Ines Varga", email: "ines@example.test" }
+    append(bench, [
+      person("U-ines", { ...ines, handle: "ines.v" }, { source: "slack" }),
+      person("u-ines", { ...ines, handle: "ines" }),
+      person("u-ines-2", { ...ines, handle: "ivarga", createdAt: at(1) })
+    ])
+    append(bench, [
+      message("m9", { createdAt: at(30), text: "Ines owns ENG-101 from today on." }, { actorRef: personRef("slack", "U-ines") })
+    ])
+    bench.models.openai.extractReply(
+      replying(statement({ quote: "Ines owns ENG-101 from today", predicate: "owner", value: "Ines", person: "P1" }))
+    )
+
+    const outcome = await read(bench, { ...WINDOW, unitKey: `window:C-launch:${at(30)}` })
+
+    const identities = [
+      ["slack", "U-ines"],
+      ["linear", "u-ines"],
+      ["linear", "u-ines-2"]
+    ] as const
+    const [writer, ...inTracker] = identities.map(
+      ([source, id]) => readIdentity(bench.db, identityIdOf(ACCOUNT, source, personRef(source, id)))?.principalId
+    )
+    // The model named the writer, one person with two identities in the item's own account: neither is hers alone there.
+    expect(writer).toBeDefined()
+    expect(inTracker).toEqual([writer, writer])
+    expect(outcome).toMatchObject({ outcome: "read", stored: 0, dropped: { ...NONE_DROPPED, owner: 1 } })
+  })
+
   test("tells of a subject once, however many of its keys a reading changed", async () => {
     const bench = withThread()
     append(bench, [person("u-priya", { displayName: "Priya Raman", handle: "priya.r", email: null })])
