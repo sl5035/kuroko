@@ -34,7 +34,7 @@ import { loginItem } from "./loginItem"
 import { MeetingController } from "./meeting/controller"
 import { dataPaths, openDataFolder, type DataPaths } from "./paths"
 import { installPermissionHandlers } from "./permissions"
-import { Logger } from "./services/logger"
+import { captureConsole, Logger, logSettingsChanges } from "./services/logger"
 import { captureScreen } from "./services/capture"
 import { SettingsStore } from "./services/settings"
 import { sourceAccounts } from "./sources/accounts"
@@ -98,7 +98,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   process.on("unhandledRejection", (reason) => console.error("[main] unhandled rejection:", reason))
 
   const logger = new Logger(paths.log, switches.logLevel)
-  captureConsole(logger)
+  captureConsole(logger, console)
   logger.info("app", "starting", { version: app.getVersion(), electron: process.versions.electron, packaged: app.isPackaged })
 
   const settings = new SettingsStore(paths.settings)
@@ -330,26 +330,6 @@ function appFacts(): AppFacts {
   }
 }
 
-/** Everything already written with console.* lands in the log file too. */
-function captureConsole(logger: Logger): void {
-  const scopeOf = (args: unknown[]): { scope: string; message: string } => {
-    const first = typeof args[0] === "string" ? args[0] : ""
-    const match = first.match(/^\[([a-z-]+)\]\s*(.*)$/i)
-    const rest = args.slice(1).map((a) => (a instanceof Error ? `${a.name}: ${a.message}` : typeof a === "string" ? a : safeJson(a)))
-    if (match) return { scope: match[1], message: [match[2], ...rest].filter(Boolean).join(" ") }
-    return { scope: "main", message: [first || safeJson(args[0]), ...rest].filter(Boolean).join(" ") }
-  }
-  for (const level of ["log", "info", "warn", "error"] as const) {
-    const original = console[level].bind(console)
-    console[level] = (...args: unknown[]) => {
-      const { scope, message } = scopeOf(args)
-      // A scope of its own: one read from the text itself could pass for a scope of the shell's own code.
-      logger[level === "log" ? "info" : level](`console:${scope}`, message)
-      original(...args)
-    }
-  }
-}
-
 interface InstrumentDeps {
   logger: Logger
   settings: SettingsStore
@@ -358,14 +338,7 @@ interface InstrumentDeps {
 
 /** Log the lifecycle events that matter when diagnosing a meeting afterwards. */
 function instrument({ logger, settings, windows }: InstrumentDeps): void {
-  // Whether a microphone was chosen, never which: a device's id marks this Mac wherever the log goes.
-  settings.onChange((s) =>
-    logger.info("settings", "changed", {
-      source: s.audioSource,
-      microphone: s.audioDeviceId === "" ? "default" : "chosen",
-      stealth: s.stealth
-    })
-  )
+  logSettingsChanges(logger, settings)
 
   // Renderer console output (audio capture warnings live there) goes to the same file.
   const attach = (kind: string, contents: Electron.WebContents) => {
@@ -378,12 +351,4 @@ function instrument({ logger, settings, windows }: InstrumentDeps): void {
     contents.on("render-process-gone", (_e, details) => logger.error(`renderer:${kind}`, "process gone", details))
   }
   windows.on("created", (kind: string, contents: Electron.WebContents) => attach(kind, contents))
-}
-
-function safeJson(value: unknown): string {
-  try {
-    return JSON.stringify(value) ?? String(value)
-  } catch {
-    return String(value)
-  }
 }

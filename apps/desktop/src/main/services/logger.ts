@@ -1,5 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
+import type { SettingsStore } from "./settings"
 
 export type LogLevel = "debug" | "info" | "warn" | "error"
 
@@ -94,6 +95,46 @@ export class Logger {
     } catch {
       /* rotation is best effort */
     }
+  }
+}
+
+/** Everything already written with console.* lands in the log file too. */
+export function captureConsole(logger: Logger, target: Pick<Console, "log" | "info" | "warn" | "error">): void {
+  const scopeOf = (args: unknown[]): { scope: string; message: string } => {
+    const first = typeof args[0] === "string" ? args[0] : ""
+    const match = first.match(/^\[([a-z-]+)\]\s*(.*)$/i)
+    const rest = args.slice(1).map((a) => (a instanceof Error ? `${a.name}: ${a.message}` : typeof a === "string" ? a : safeJson(a)))
+    if (match) return { scope: match[1], message: [match[2], ...rest].filter(Boolean).join(" ") }
+    return { scope: "main", message: [first || safeJson(args[0]), ...rest].filter(Boolean).join(" ") }
+  }
+  for (const level of ["log", "info", "warn", "error"] as const) {
+    const original = target[level].bind(target)
+    target[level] = (...args: unknown[]) => {
+      const { scope, message } = scopeOf(args)
+      // A scope of its own: one read from the text itself could pass for a scope of the shell's own code.
+      logger[level === "log" ? "info" : level](`console:${scope}`, message)
+      original(...args)
+    }
+  }
+}
+
+/** Logs each change of settings, with whether a microphone was chosen. */
+export function logSettingsChanges(logger: Logger, settings: Pick<SettingsStore, "onChange">): void {
+  // Whether a microphone was chosen, never which: a device's id marks this Mac wherever the log goes.
+  settings.onChange((s) =>
+    logger.info("settings", "changed", {
+      source: s.audioSource,
+      microphone: s.audioDeviceId === "" ? "default" : "chosen",
+      stealth: s.stealth
+    })
+  )
+}
+
+function safeJson(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? String(value)
+  } catch {
+    return String(value)
   }
 }
 

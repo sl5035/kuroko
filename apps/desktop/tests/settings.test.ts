@@ -248,4 +248,58 @@ describe("logger", () => {
 
     expect(fs.readFileSync(file, "utf8")).toMatch(/\[app\] header Authorization: Bearer\\nFixtur…\n$/)
   })
+
+  // A scope read from the text alone could pass for one of the shell's own, whose lines an export keeps.
+  it("writes what reaches the console under console: and the scope its text begins with, else console:main", async () => {
+    const { Logger, captureConsole } = await import("../src/main/services/logger")
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-log-"))
+    dirs.push(dir)
+    const file = path.join(dir, "shell.log")
+    const logger = new Logger(file, "info", false)
+    const printed: unknown[] = []
+    const print = (...args: unknown[]): void => void printed.push(args[0])
+    const target = { log: print, info: print, warn: print, error: print }
+
+    captureConsole(logger, target)
+    target.log("[app] quokka-word")
+    target.warn("[settings]", new Error("made up"))
+    target.error({ said: "quokka-word" })
+    target.info("written")
+    await written(() => holds(file, "written"))
+
+    const lines = fs.readFileSync(file, "utf8").split("\n")
+    expect(lines.map((line) => line.replace(/^\S+ /, ""))).toEqual([
+      "INFO  [console:app] quokka-word",
+      "WARN  [console:settings] Error: made up",
+      'ERROR [console:main] {"said":"quokka-word"}',
+      "INFO  [console:main] written",
+      ""
+    ])
+    expect(printed).toEqual(["[app] quokka-word", "[settings]", { said: "quokka-word" }, "written"])
+  })
+
+  // A device's id marks this Mac wherever the log goes.
+  it("logs each change of settings with whether a microphone was chosen, never its id", async () => {
+    const { Logger, logSettingsChanges } = await import("../src/main/services/logger")
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-log-"))
+    dirs.push(dir)
+    const file = path.join(dir, "shell.log")
+    const logger = new Logger(file, "info", false)
+    const settings = new SettingsStore(tmpFile())
+
+    logSettingsChanges(logger, settings)
+    settings.update({ audioDeviceId: "abc123def", audioSource: "both", stealth: true })
+    settings.update({ audioDeviceId: "" })
+    logger.info("app", "written")
+    await written(() => holds(file, "[app] written"))
+
+    const text = fs.readFileSync(file, "utf8")
+    expect(text.split("\n").map((line) => line.replace(/^\S+ /, ""))).toEqual([
+      'INFO  [settings] changed {"source":"both","microphone":"chosen","stealth":true}',
+      'INFO  [settings] changed {"source":"both","microphone":"default","stealth":true}',
+      "INFO  [app] written",
+      ""
+    ])
+    expect(text).not.toContain("abc123def")
+  })
 })

@@ -14,7 +14,7 @@ import {
 } from "../src/main/diagnostics/files"
 import { endpointHosts, type Identity } from "../src/main/diagnostics/scrub"
 import { shellChecks } from "../src/main/doctor/shellChecks"
-import { Logger } from "../src/main/services/logger"
+import { captureConsole, Logger } from "../src/main/services/logger"
 import { DEFAULT_SHORTCUTS, type SettingsView } from "../src/shared/types"
 import { ownTestCore } from "./ownTestCore"
 
@@ -566,7 +566,10 @@ describe("the shell half of the canary sweep", () => {
     logger.info("settings", "changed", { source: "both", device: PLANTED.microphone, stealth: true })
     logger.warn("renderer:chat", `Uncaught Error: ${PLANTED.window}\n${CREATED_AT} INFO  [app] ${PLANTED.window} (index.js:12)`)
     logger.error("ui:settings", "diagnostics not exported", { name: "Error", message: `${PLANTED.ui} refused` })
-    logger.error("console:main", `uncaught: Error: ${PLANTED.console}`)
+    // What reaches the console, as the shell captures it, in a text that begins with the name of one of the shell's own scopes.
+    const terminal: Pick<Console, "log" | "info" | "warn" | "error"> = { log: () => {}, info: () => {}, warn: () => {}, error: () => {} }
+    captureConsole(logger, terminal)
+    terminal.error(`[app] uncaught: Error: ${PLANTED.console}`)
     logger.error(
       "app",
       "start-up failed",
