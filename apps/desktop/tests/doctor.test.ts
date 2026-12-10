@@ -196,6 +196,8 @@ describe("what Diagnostics says a check of the core's found", () => {
     expect(said(folder("unavailable"), accounts).sentence).toBe(
       "Kuroko could not find Team notes where it was added, or could not look at it."
     )
+    expect(said(folder("no_reply"), accounts).sentence).toBe("The check of Team notes did not end within 10 seconds.")
+    expect(said(folder("check_failed"), accounts).sentence).toBe("The check of Team notes failed (schema_drift).")
     for (const code of worded) {
       const { sentence } = said(folder(code), accounts)
       expect(sentence).not.toBe(code)
