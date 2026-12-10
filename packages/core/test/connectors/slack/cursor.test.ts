@@ -399,6 +399,32 @@ describe("which walk of a Slack conversation comes next", () => {
     ])
   })
 
+  test("reaches a look-back a second before the oldest first message the brake holds, never past 90 days or `since`, and a poll no further", () => {
+    // A daily look-back is due, and the last walk ended two minutes before.
+    const holding = (messages: ConversationCursor["messages"], threads: ConversationCursor["threads"] = {}): ConversationCursor => ({
+      ...walked(before(120_000), before(DAY_MS)),
+      messages,
+      threads
+    })
+    const held = { hash: "0123456789abcdef", failing: true as const, missingSince: "1733400900.000000" }
+    // Fifteen and sixteen days before END: the brake holds the first message itself, or a reply in the older one's thread.
+    const both = holding(
+      { "1732190400.000000": held, "1732104000.000000": { hash: "fedcba9876543210" } },
+      {
+        "1732104000.000000": { "1732104100.000000": held }
+      }
+    )
+
+    expect(bounds(holding({ "1732190400.000000": held }))).toEqual({ kind: "lookBack", oldest: "1732190399.000000", latest: TOP })
+    expect(bounds(both)?.oldest).toBe("1732103999.000000")
+    // One the brake holds 13 days before END, or nothing held, leaves the look-back at 14 days; a poll stays at 72 hours.
+    expect(bounds(holding({ "1732363200.000000": held }))?.oldest).toBe(FOURTEEN_DAYS)
+    expect(bounds(holding({ "1732190400.000000": { hash: "0123456789abcdef" } }))?.oldest).toBe(FOURTEEN_DAYS)
+    expect(bounds({ ...both, lookedBackAt: before(3_600_000) })).toEqual({ kind: "poll", oldest: SEVENTY_TWO_HOURS, latest: TOP })
+    expect(bounds(holding({ "1725000000.000000": held }))?.oldest).toBe(NINETY_DAYS)
+    expect(bounds(both, "2024-11-21T00:00:00.000Z")?.oldest).toBe("1732147200.000000")
+  })
+
   test("takes over the pace a walk that ended in the same run hands it, and starts a new run's walk with none", () => {
     const ended = walked(before(120_000))
 
@@ -453,6 +479,32 @@ describe("what a Slack conversation's cursor remembers", () => {
     expect(JSON.stringify(readBack(forget(cursor, END)))).toBe(JSON.stringify(kept))
     expect(forget(cursor, "2024-12-06T12:00:00.001Z")).toStrictEqual({ ...kept, messages: { [POSTED]: {} }, threads: {} })
     expect(forget(FULL, END)).toStrictEqual(FULL)
+  })
+
+  test("keeps past 14 days a first message the brake holds, or one a reply of which it holds, with its thread, and forgets the rest", () => {
+    const held = { hash: "0123456789abcdef", failing: true as const, missingSince: "1733400900.000000" }
+    const cursor: ConversationCursor = {
+      ...walked(before(120_000)),
+      messages: {
+        "1732190400.000000": held,
+        "1732190500.000000": { hash: "fedcba9876543210", replies: 1, latestReply: "1732190600.000000", reread: true },
+        "1732190700.000000": { hash: "00112233445566ff", replies: 1, latestReply: "1732190800.000000" },
+        [POSTED]: {}
+      },
+      threads: {
+        "1732190400.000000": { "1732190450.000000": { hash: "ffeeddccbbaa9988" } },
+        "1732190500.000000": { "1732190600.000000": held },
+        "1732190700.000000": { "1732190800.000000": { hash: "8899aabbccddeeff" } },
+        // A thread whose first message memory does not hold, as one left out: its held reply keeps it.
+        "1732190900.000000": { "1732190950.000000": held }
+      }
+    }
+    const { "1732190700.000000": forgotten, ...messages } = cursor.messages
+    const { "1732190700.000000": forgottenThread, ...threads } = cursor.threads
+
+    expect([forgotten, forgottenThread]).not.toContain(undefined)
+    expect(forget(cursor, END)).toStrictEqual({ ...cursor, messages, threads })
+    expect(JSON.stringify(readBack(forget(cursor, END)))).toBe(JSON.stringify({ ...cursor, messages, threads }))
   })
 
   test("writes a message remembered with every member at its default as {}, which reads back with them", () => {

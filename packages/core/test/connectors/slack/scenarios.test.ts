@@ -3,7 +3,7 @@ import { PAYLOAD_SCHEMAS } from "../../../src/connectors/contract"
 import { allowSource, CONNECTORS, createConnector } from "../../../src/connectors/registry"
 import { syncStream, type SyncResult } from "../../../src/ingest/sync"
 import { createAllowList } from "../../../src/platform/http"
-import { readHead } from "../../../src/store/index"
+import { listFailures, readHead } from "../../../src/store/index"
 import {
   answerSlack,
   createTestPlatform,
@@ -252,6 +252,27 @@ describe("polling a Slack conversation as time passes", () => {
     ])
     expect(liveOf(quiet.bench, deleted)).toBe("tombstone deleted")
     expect(search(quiet.bench.db, "quokka")).toEqual([])
+  })
+
+  test("a mass deletion the brake holds at the edge of the 14 days is read again a day later past them, and erased with its failures", async () => {
+    // Thirty messages 12.5 days old, 25 of them deleted an hour on: the daily look-back holds the 25 while they are 13.5 days old.
+    const thirty = Array.from({ length: 30 }, (_, index) =>
+      post(T - 12.5 * DAY + index * MINUTE, index % 2 === 0 ? MAYA : THEO, `Wharf note ${index}: tally ${index}.`, {
+        ...(index < 25 ? { deletedAt: iso(T + HOUR) } : {})
+      })
+    )
+    const edge = scenario(thirty)
+
+    await edge.read()
+    // Reads 599,999 ms apart, so that only the daily rule makes a look-back.
+    const reads = await readUntil(edge, T + 3 * DAY, QUIET_MS)
+    await deriveQueued(edge.bench)
+
+    const lookBacks = reads.filter(({ walks }) => walks.includes("lookBack"))
+    expect(lookBacks.map(({ failures }) => failures)).toEqual([25, 0])
+    expect(thirty.slice(0, 25).map((message) => liveOf(edge.bench, message))).toEqual(thirty.slice(0, 25).map(() => "tombstone deleted"))
+    expect(thirty.slice(25).map((message) => liveOf(edge.bench, message))).toEqual(thirty.slice(25).map(({ ts }) => `upsert ${ts}`))
+    expect(listFailures(edge.bench.db, { accountId: ACCOUNT, stream: READ }, { limit: 100 })).toEqual([])
   })
 
   test("an edit and a deletion of first messages inside 72 hours arrive at the next poll", async () => {

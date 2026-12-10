@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { isoTimeSchema, VISIBILITIES, type Cursor, type SyncWindow } from "../contract"
-import { timeTs } from "./mapping"
+import { timeTs, tsTime } from "./mapping"
 import { tsSchema } from "./schemas"
 
 /** The messages a page of history or of a thread holds, unless the account's options say fewer: Slack takes 999 and advises 200. */
@@ -19,6 +19,8 @@ export const DAILY_MS = 86_400_000
 export const NEWEST_UNREAD_MS = 5_000
 /** After a gap longer than a look-back covers, it reaches back this long before the last walk was planned: a second before its `latest`. */
 export const BEHIND_LAST_MS = 6_000
+// A look-back reaches this long before the oldest first message the brake holds, whatever its age, so that its erasure is settled.
+const BEFORE_HELD_MS = 1_000
 
 const hashSchema = z.string().regex(/^[0-9a-f]{16}$/)
 
@@ -170,10 +172,16 @@ export function planWalk(
   }
 }
 
-/** The cursor with nothing remembered of a first message a look-back from `plannedAt` no longer reaches, nor of its thread. */
+/**
+ * The cursor with nothing remembered of a first message a look-back from `plannedAt` no longer reaches, nor of its thread, but one
+ * the brake holds, or a reply of which it holds: a later look-back still reads it, and deletes it if it is missing still.
+ */
 export function forget(cursor: ConversationCursor, plannedAt: string): ConversationCursor {
   const bound = tsAt(Date.parse(plannedAt) - LOOK_BACK_MS)
-  return { ...cursor, messages: after(cursor.messages, bound), threads: after(cursor.threads, bound) }
+  const held = new Set(heldFirsts(cursor))
+  const kept = <T>(record: Readonly<Record<string, T>>): Record<string, T> =>
+    Object.fromEntries(Object.entries(record).filter(([ts]) => ts > bound || held.has(ts)))
+  return { ...cursor, messages: kept(cursor.messages), threads: kept(cursor.threads) }
 }
 
 /** What memory holds of the first message `ts`; null where it is not remembered. */
@@ -219,7 +227,8 @@ function dueWalk(cursor: ConversationCursor | undefined, end: number, atOnce: bo
   // to its `latest` leaves something unread.
   const behind = atOnce ? walked - NEWEST_UNREAD_MS <= end - POLL_REACH_MS : end - walked >= GAP_MS
   if (behind || end - timeOf(cursor.lookedBackAt) >= DAILY_MS) {
-    return { kind: "lookBack", reach: Math.min(end - LOOK_BACK_MS, walked - BEHIND_LAST_MS) }
+    const beforeHeld = heldFirsts(cursor).map((ts) => Date.parse(tsTime(ts)) - BEFORE_HELD_MS)
+    return { kind: "lookBack", reach: Math.min(end - LOOK_BACK_MS, walked - BEHIND_LAST_MS, ...beforeHeld) }
   }
   return { kind: "poll", reach: end - POLL_REACH_MS }
 }
@@ -247,9 +256,13 @@ function tsAt(ms: number): string {
   return timeTs(new Date(ms).toISOString())
 }
 
-/** The members of a record by ts whose ts lies after `bound`, in their order. */
-function after<T>(record: Readonly<Record<string, T>>, bound: string): Record<string, T> {
-  return Object.fromEntries(Object.entries(record).filter(([ts]) => ts > bound))
+/** The first messages whose memory, or the memory of one of whose replies, the brake holds. */
+function heldFirsts({ messages, threads }: ConversationCursor): string[] {
+  const held = ({ missingSince }: Memory): boolean => missingSince !== undefined
+  return [
+    ...Object.entries(messages).flatMap(([ts, memory]) => (held(memory) ? [ts] : [])),
+    ...Object.entries(threads).flatMap(([ts, replies]) => (Object.values(replies).some(held) ? [ts] : []))
+  ]
 }
 
 /** A record's own member by its name: a name such as `constructor` finds nothing every object answers to. */
