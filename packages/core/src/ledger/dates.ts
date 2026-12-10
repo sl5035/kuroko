@@ -53,6 +53,8 @@ const DIGITS = /(?<![\d/.-])(\d{1,2})(?:\/(\d{1,2})(?:\/\d{2}(?:\d{2})?)?|[.-](\
 // A number of one or two digits with no mark of a time or a date in digits: no "at", "from", or digit and colon or point before it, and
 // no colon, point or slash before a digit, am, pm, o'clock or part of the day after it. chrono reads "Fri.13" and "Nov26" too.
 const BARE_NUMBER = /(?<!\d|\d[:.]|\b(?:at|from) )\d{1,2}\b(?![:./]\d| ?(?:[ap]\.?m\b|o\W*clock|in the (?:morning|afternoon)|at night))/
+// Midnight ends one day and begins the next, whether written as the word or as the hour: 12am, 12:00 a.m., 00:00 or 0.00.
+const MIDNIGHT = /\bmidnight\b|\b12(?:[:.]00)? ?a\.?m\b|(?<![\d:.])0?0[:.]00\b/
 // A month's end, whose day chrono gives for the year it implies: February's is the 28th or the 29th.
 const MONTH_END = /\b(?:end|last day) of\b/
 const MONTHS: readonly string[] = [
@@ -105,8 +107,7 @@ export function resolveDatePhrase(phrase: string, { at, timeZone, direction }: D
   // chrono reads the night by the hour of the process's own clock, and an hour of it may fall either side of midnight: of the words
   // that hold it, the table reads "last night" alone.
   if (/\blast ?night\b/.test(lower)) return { kind: "unread" }
-  // Midnight ends one day and begins the next.
-  if (/\bmidnight\b/.test(lower)) return { kind: "no-day", why: "unclear" }
+  if (MIDNIGHT.test(lower)) return { kind: "no-day", why: "unclear" }
   if (SPAN.test(lower) && !COUNTED.test(lower)) return { kind: "no-day", why: "span" }
   // chrono counts from the day itself, as midnight in a zone of offset 0, and never with forwardDate, whose refiner compares instants
   // in the process's own zone. What it still reads by that zone's calendar, last night and the year it implies, code reads itself.

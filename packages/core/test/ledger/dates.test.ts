@@ -519,6 +519,33 @@ describe("resolveDatePhrase, through chrono", () => {
         ["lastnight", OTHER_SIDE]
       ])
     ],
+    midnightHours: [
+      ahead(WEDNESDAY, [
+        // chrono reads each as the first instant of the day named, which a speaker may mean as the end of the day before.
+        ["12am Friday", UNCLEAR],
+        ["Friday at 12 am", UNCLEAR],
+        ["by 12:00 am Friday", UNCLEAR],
+        ["Friday at 00:00", UNCLEAR],
+        ["0:00 Friday", UNCLEAR],
+        ["12 a.m. Friday", UNCLEAR],
+        ["Friday at 12:00 A.M.", UNCLEAR],
+        ["12AM Friday", UNCLEAR],
+        ["Friday 12.00am", UNCLEAR],
+        ["Friday 00.00", UNCLEAR],
+        ["Friday at 0.00", UNCLEAR],
+        ["12am tonight", UNCLEAR],
+        ["Friday at 12:01 am", day("2026-11-06")],
+        ["Friday at 1am", day("2026-11-06")],
+        ["12pm Friday", day("2026-11-06")],
+        ["Friday at 12:00", day("2026-11-06")],
+        ["Friday at 00:01", day("2026-11-06")],
+        ["Friday at 10:00", day("2026-11-06")]
+      ]),
+      back(WEDNESDAY, [
+        ["12am Monday", UNCLEAR],
+        ["Monday at 1am", day("2026-11-02")]
+      ])
+    ],
     bareWeekdays: [
       ahead(WEDNESDAY, [
         // chrono's closest Tuesday is the day before.
@@ -710,6 +737,10 @@ describe("resolveDatePhrase, through chrono", () => {
 
   test("reads last night as the day before, and leaves it unread beside an hour or a weekday, which chrono reads by the process's clock", () => {
     expectReadings(READINGS.lastNight)
+  })
+
+  test("reads midnight written as an hour, as 12am or 00:00, as no day, as the word, and the hours beside it as before", () => {
+    expectReadings(READINGS.midnightHours)
   })
 
   test("moves a bare weekday a week to the side asked", () => {
