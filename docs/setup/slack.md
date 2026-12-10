@@ -115,7 +115,7 @@ An excerpt of a direct message is marked Direct message in the panel. A person w
 
 - **To Slack:** your token, and read-only requests that name the channels you chose by their ids, the times read between, the threads read, and the people whose names are looked up. A check of your token asks who it acts as and which scopes it holds, and lists the channels you are in: once a day, and whenever you ask for one or replace the token.
 - **To your model providers:** a message read from Slack is cut into chunks like any other source's. Its text goes to the embedding provider, and its excerpts to the answer model when a question finds them ([using-kuroko.md](../using-kuroko.md#what-leaves-your-mac)). An excerpt of a private channel is marked Private in the panel.
-- **What the copy holds** is other people's names and words. It stays on this Mac, and goes when you remove the account.
+- **What the copy holds** is other people's names and words. It stays on this Mac, and goes from the database when you remove the account.
 
 ## What is not read, or read late
 
@@ -135,7 +135,7 @@ An excerpt of a direct message is marked Direct message in the panel. A person w
 - **When much goes at once,** more than 20 messages of a channel and more than a fifth of those one read looked at, Kuroko erases none of them then. Each is counted in the channel's row among the items that could not be read, and is erased a day later if it is still missing.
 - **A message more than 14 days old is never erased here** by its deletion in Slack. Removing the account erases it.
 - **A channel deleted in Slack** erases nothing here: it stops being read, with an error in its row, and what was read of it stays until you remove the account.
-- **Removing the account erases everything read through it,** the people included (`sources remove`, [command-line.md](../command-line.md)).
+- **Removing the account erases everything read through it,** the people included (`sources remove`, [command-line.md](../command-line.md)), though Kuroko's backups made before still hold it until a fresh one replaces them, within the hour ([using-kuroko.md](../using-kuroko.md#settings)).
 
 ## Slack's terms, and whose reading decides
 
