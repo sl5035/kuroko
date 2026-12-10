@@ -1,4 +1,5 @@
 import fs from "node:fs"
+import { PLAIN_CODE_SCHEMA } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { personRef } from "../../src/connectors/contract"
 import { accountFacts, databaseFacts, jobFacts, modelCallFacts, nearestRank, speechFacts } from "../../src/store/diagnostics"
@@ -29,8 +30,6 @@ import {
 import { chunkOf, openVectorBench, wordIndex } from "../index/support"
 import { append, at, message, openBench } from "../ingest/support"
 
-// The form the report keeps a code or a name in.
-const PLAIN_CODE = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/
 // The time the report's calls and streams are counted from, and the moment before it.
 const SINCE = "2026-12-01T00:00:00.000Z"
 const JUST_BEFORE = "2026-11-30T23:59:59.999Z"
@@ -206,7 +205,7 @@ describe("databaseFacts", () => {
     const { rows } = databaseFacts(db)
 
     expect(indexTables.length).toBeGreaterThan(0)
-    expect(Object.keys(rows).filter((name) => !PLAIN_CODE.test(name))).toEqual([])
+    expect(Object.keys(rows).filter((name) => !PLAIN_CODE_SCHEMA.safeParse(name).success)).toEqual([])
     expect(rows.other).toBe(indexTables.reduce((sum, table) => sum + rowCount(db, table), 0))
   })
 })

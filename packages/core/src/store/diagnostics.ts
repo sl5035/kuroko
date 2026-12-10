@@ -1,4 +1,4 @@
-import type { MethodResult } from "@kuroko/protocol"
+import { type MethodResult, PLAIN_CODE_SCHEMA } from "@kuroko/protocol"
 import { KurokoError } from "../platform/errors"
 import { countAccountRows } from "./accounts"
 import type { Db } from "./database"
@@ -16,9 +16,7 @@ interface AccountRow extends Pick<Report["accounts"][number], "source" | "status
   configured: number
 }
 
-// The form the report gives a code or a name in: a single one of another form would fail the whole report, so it is counted as other.
-const PLAIN_CODE = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/
-// What a code or a name of another form is counted as.
+// What a code or a name of another form than the report's is counted as: a single one would fail the whole report.
 const OTHER = "other"
 
 /** The value at the share `q` of sorted values, by the nearest rank: the ceil(q × n)-th, the first for q = 0. */
@@ -162,7 +160,7 @@ function byCode(counts: readonly (readonly [string | null, number])[]): Record<s
 }
 
 function plainCode(code: string): string {
-  return PLAIN_CODE.test(code) ? code : OTHER
+  return PLAIN_CODE_SCHEMA.safeParse(code).success ? code : OTHER
 }
 
 function spreadOf(durations: readonly number[]): Spread {

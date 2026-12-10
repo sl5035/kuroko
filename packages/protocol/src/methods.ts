@@ -313,8 +313,8 @@ export type DoctorCheck = z.output<typeof DOCTOR_CHECK_SCHEMA>
 /** The most reads `audit.reads` answers with. */
 export const MOST_AUDIT_READS = 200
 
-// A plain code as the core keeps one: a failure's code, a job's kind, a table's name.
-const PLAIN_CODE_SCHEMA = z.string().regex(/^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/)
+/** A plain code as the core keeps one: a failure's code, a job's kind, a table's name. */
+export const PLAIN_CODE_SCHEMA = z.string().regex(/^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/)
 const DAY_SCHEMA = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 // The middle and the 95th percentile of a set of durations in milliseconds, each a value of the set.
 const SPREAD_SCHEMA = z.strictObject({ p50: COUNT_SCHEMA, p95: COUNT_SCHEMA })
