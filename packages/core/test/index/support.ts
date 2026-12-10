@@ -1,7 +1,16 @@
 import { createHash } from "node:crypto"
-import type { LlmEvent, ModelRunner } from "../../src/models/types"
+import { ProviderError, type EmbedOptions, type LlmEvent, type ModelRunner } from "../../src/models/types"
 import { seededRandom } from "../../src/platform/random"
-import { openStore, writeChunk, writeVectors, type ChunkRow, type Db, type EmbeddingModel, type VectorIndex } from "../../src/store"
+import {
+  openStore,
+  writeChunk,
+  writeVectors,
+  type BudgetClass,
+  type ChunkRow,
+  type Db,
+  type EmbeddingModel,
+  type VectorIndex
+} from "../../src/store"
 import { ensureVectorIndex, queueUnit } from "../../src/store/vectors"
 import { FakeClock, hashEmbedding, MemoryLogger } from "../../src/testing/index"
 import { ACCOUNT, at, connect, START, type Bench } from "../ingest/support"
@@ -16,6 +25,7 @@ export interface EmbedCall {
   texts: string[]
   purpose: "document" | "query"
   signal: AbortSignal | undefined
+  budget: BudgetClass
 }
 
 /**
@@ -26,6 +36,8 @@ export class WordModels implements ModelRunner {
   readonly calls: EmbedCall[] = []
   /** For each coming call to `embed`: an error to fail with, or a promise the call waits for before it answers. */
   readonly script: (Error | Promise<unknown>)[] = []
+  /** Whether a call that waits on its script goes on when its signal aborts, where the runner's call ends at once as cancelled. */
+  ignoresAbort = false
 
   /** `model` is the embedding model in use, or null for none. */
   constructor(public model: EmbeddingModel | null = WORD_MODEL) {}
@@ -34,17 +46,25 @@ export class WordModels implements ModelRunner {
     return this.model
   }
 
-  async embed(texts: string[], purpose: "document" | "query", options?: { signal?: AbortSignal }): Promise<Float32Array[]> {
-    this.calls.push({ texts, purpose, signal: options?.signal })
+  async embed(texts: string[], purpose: "document" | "query", { signal, budget }: EmbedOptions): Promise<Float32Array[]> {
+    this.calls.push({ texts, purpose, signal, budget })
     const step = this.script.shift()
     if (step instanceof Error) throw step
-    await step
+    await (step === undefined || this.ignoresAbort ? step : unlessAborted(step, signal))
     return texts.map((text) => wordVector(text, this.model?.dimensions ?? WORD_MODEL.dimensions))
   }
 
   stream(): AsyncIterable<LlmEvent> {
     throw new Error("these tests call no language model")
   }
+}
+
+/** Waits for `wait`, or fails as the model runner tells a caller whose signal aborted while the provider was working. */
+function unlessAborted(wait: Promise<unknown>, signal: AbortSignal | undefined): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    signal?.addEventListener("abort", () => reject(new ProviderError("openai", "cancelled")), { once: true })
+    void wait.then(resolve, reject)
+  })
 }
 
 /** The vector the shared word-hash embedder gives a text, at the size of the tests' embedding model unless another is asked for. */
@@ -102,6 +122,7 @@ export function chunkOf(text: string, rest: Partial<ChunkRow> = {}): ChunkRow {
     ts: at(0),
     visibility: "public",
     derivationId: "made-up-derivation",
+    titleObjectId: null,
     ...rest
   }
 }

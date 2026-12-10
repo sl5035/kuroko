@@ -3,6 +3,22 @@ import fs from "node:fs"
 import path from "node:path"
 import { errorCode, KurokoError } from "./errors"
 
+/** What lstat says of one name. A symbolic link is reported as one and never followed. */
+export interface FileEntry {
+  /** The name as the disk spells it; of a path asked of `entry`, its last name as it was asked, and of the folder itself its own name. */
+  name: string
+  kind: "file" | "directory" | "symlink" | "other"
+  size: number
+  /** Milliseconds since the epoch, with the fraction the file system keeps. */
+  modifiedAt: number
+  /** When the file was made, as the file system keeps it; 0 where it keeps none. */
+  createdAt: number
+  inode: number
+  device: number
+  /** The 512-byte blocks the file takes on disk. 0 with a size above 0 is a file whose content is not on this Mac. */
+  blocks: number
+}
+
 /** The only way the core reads or writes files outside its own database and log. */
 export interface Files {
   readText(path: string): Promise<string>
@@ -12,6 +28,12 @@ export interface Files {
   list(dir: string): Promise<string[]>
   /** Size and modification time, or null when nothing is there. */
   stat(path: string): Promise<{ size: number; modifiedAt: number; isDirectory: boolean } | null>
+  /** Every name in a folder with what lstat says of it, by name; a name gone before it was looked at is left out. */
+  entries(dir: string): Promise<FileEntry[]>
+  /** What lstat says of one path, "." being the folder itself; null when nothing is there. A link at the path's end is reported as one. */
+  entry(path: string): Promise<FileEntry | null>
+  /** The file's first `limit` bytes at most, in an array that owns its whole buffer; a link there is not followed. */
+  readBytes(path: string, limit: number): Promise<Uint8Array>
 }
 
 /**
@@ -31,7 +53,19 @@ export class FileOutsideRootError extends KurokoError {
   }
 }
 
+/** Thrown by `readBytes` for a path where the file system holds something other than a regular file. */
+export class NotAFileError extends KurokoError {
+  constructor() {
+    super("the path to read leads to something other than a regular file")
+  }
+}
+
 const FILE_MODE = 0o600
+// Opened so: a link in the file's place is refused, and a FIFO opens at once rather than waiting for a writer for ever.
+const READ_FLAGS = fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW
+// Node runs file calls on four threads that the log's writes and every host lookup share: a volume that stops answering
+// holds no more than these.
+const LOOKS_AT_ONCE = 2
 
 /**
  * Where an absolute path really is, symlinks resolved. A name that is not there yet, or a link that leads nowhere,
@@ -43,6 +77,16 @@ export function realPathOf(target: string): string {
   } catch (err) {
     if (errorCode(err) !== "ENOENT") throw err
     return path.join(realPathOf(path.dirname(target)), path.basename(target))
+  }
+}
+
+/** Where `realPathOf` says, found on the threads Node runs file calls on: a volume that does not answer holds this call, not the core. */
+async function findRealPath(target: string): Promise<string> {
+  try {
+    return await fs.promises.realpath(target)
+  } catch (err) {
+    if (errorCode(err) !== "ENOENT") throw err
+    return path.join(await findRealPath(path.dirname(target)), path.basename(target))
   }
 }
 
@@ -66,13 +110,28 @@ export function isInside(folder: string, target: string): boolean {
  */
 export function nodeFiles(root: string): Files {
   const folder = path.resolve(root)
+  const outside = (given: string): FileOutsideRootError =>
+    new FileOutsideRootError("a path leads outside the folder its files are confined to", given, folder)
   // Resolved afresh on every call, so a link made after this was built is still followed to where it leads.
   const confined = (given: string): string => {
     const target = realPathOf(path.resolve(folder, given))
-    if (!isInside(realPathOf(folder), target)) {
-      throw new FileOutsideRootError("a path leads outside the folder its files are confined to", given, folder)
-    }
+    if (!isInside(realPathOf(folder), target)) throw outside(given)
     return target
+  }
+  const confinedFolder = async (given: string): Promise<string> => {
+    const target = await findRealPath(path.resolve(folder, given))
+    if (!isInside(await findRealPath(folder), target)) throw outside(given)
+    return target
+  }
+  // The path's folder confined as any path is, and its last name kept as it is: a link there is looked at, never followed.
+  const located = async (given: string): Promise<string> => {
+    const target = path.resolve(folder, given)
+    const realFolder = await findRealPath(folder)
+    // The folder itself has no last name inside the folder.
+    if (target === folder) return realFolder
+    const found = path.join(await findRealPath(path.dirname(target)), path.basename(target))
+    if (!isInside(realFolder, found)) throw outside(given)
+    return found
   }
   return {
     readText: async (file) => fs.promises.readFile(confined(file), "utf8"),
@@ -95,7 +154,78 @@ export function nodeFiles(root: string): Files {
         throw err
       }
       return { size: stats.size, modifiedAt: stats.mtimeMs, isDirectory: stats.isDirectory() }
+    },
+    async entries(dir) {
+      const real = await confinedFolder(dir)
+      return lookAtEach(real, (await fs.promises.readdir(real)).sort())
+    },
+    async entry(given) {
+      try {
+        const target = await located(given)
+        return entryOf(path.basename(target), await fs.promises.lstat(target))
+      } catch (err) {
+        // ENOTDIR is a path that runs through a file: nothing is there either.
+        if (errorCode(err) === "ENOENT" || errorCode(err) === "ENOTDIR") return null
+        throw err
+      }
+    },
+    async readBytes(file, limit) {
+      const handle = await fs.promises.open(await located(file), READ_FLAGS)
+      try {
+        const stats = await handle.stat()
+        if (!stats.isFile()) throw new NotAFileError()
+        const bytes = new Uint8Array(Math.min(limit, stats.size))
+        let filled = 0
+        while (filled < bytes.length) {
+          const { bytesRead } = await handle.read(bytes, filled, bytes.length - filled, filled)
+          if (bytesRead === 0) break
+          filled += bytesRead
+        }
+        // A file that shrank since it was looked at reads short: a copy of what was read owns a buffer of its own size.
+        return filled === bytes.length ? bytes : bytes.slice(0, filled)
+      } finally {
+        await handle.close()
+      }
     }
+  }
+}
+
+/** What lstat says of each name in a folder, in the names' order, a few names at a time; a name gone meanwhile is left out. */
+async function lookAtEach(folder: string, names: string[]): Promise<FileEntry[]> {
+  const found: Array<FileEntry | null> = []
+  // One queue for every look: each takes the next name that none has taken.
+  const waiting = names.entries()
+  let failed = false
+  const lookInTurn = async (): Promise<void> => {
+    // Once one look has failed, the other takes no further name of a folder whose listing nobody waits for.
+    for (const [at, name] of waiting) {
+      if (failed) return
+      try {
+        found[at] = entryOf(name, await fs.promises.lstat(path.join(folder, name)))
+      } catch (err) {
+        if (errorCode(err) !== "ENOENT") {
+          failed = true
+          throw err
+        }
+        found[at] = null
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: LOOKS_AT_ONCE }, lookInTurn))
+  return found.filter((entry) => entry !== null)
+}
+
+function entryOf(name: string, stats: fs.Stats): FileEntry {
+  const kind = stats.isFile() ? "file" : stats.isDirectory() ? "directory" : stats.isSymbolicLink() ? "symlink" : "other"
+  return {
+    name,
+    kind,
+    size: stats.size,
+    modifiedAt: stats.mtimeMs,
+    createdAt: stats.birthtimeMs,
+    inode: stats.ino,
+    device: stats.dev,
+    blocks: stats.blocks
   }
 }
 

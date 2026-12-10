@@ -1,9 +1,12 @@
-// Shapes checked on 2026-12-04 against Anthropic's API documentation and the types of @anthropic-ai/sdk, version 1.17.0.
+// Shapes checked on 2026-12-04 against Anthropic's API documentation and the types of @anthropic-ai/sdk, version 1.17.0;
+// those of the list of models were written from the same types on 2026-12-08.
 import { Anthropic, APIError, APIUserAbortError } from "@anthropic-ai/sdk"
 import { z } from "zod"
 import type { Fetch } from "../platform/http"
 import { withOwnHeaders } from "./ownHeaders"
 import {
+  asksForTools,
+  type ListedModel,
   type LlmEvent,
   type LlmImage,
   type LlmMessage,
@@ -44,6 +47,8 @@ const JSON_TYPE = "application/json"
 // The SDK cannot be told to set no timer of its own, so it is given the longest one a timer can hold.
 const LONGEST_TIMER_MS = 2 ** 31 - 1
 const NOTHING_COUNTED: Counted = { input: 0, cacheWritten: 0, cacheRead: 0, output: 0 }
+// The most models the provider lists on a page. A listing asks for that one page, whatever it says of more.
+const LISTED_AT_ONCE = 1_000
 // The policies under which the provider bills a refusal that came before it wrote anything, as its documentation listed them on 2026-12-05.
 const BILLED_UNWRITTEN: ReadonlySet<string> = new Set(["bio", "frontier_llm", "reasoning_extraction"])
 // How each model is told not to think before it answers. A model that is not listed cannot be told so, or not in a way known here.
@@ -82,6 +87,9 @@ const MESSAGE_DELTA_SCHEMA = z.object({
   delta: z.object({ stop_reason: z.string().nullish(), stop_details: z.object({ category: z.string().nullish() }).nullish() }),
   usage: USAGE_SCHEMA
 })
+// A list of models is read item by item: one that cannot be read is left out, and the others are still listed.
+const LISTED_SCHEMA = z.array(z.unknown())
+const LISTED_MODEL_SCHEMA = z.object({ id: z.string(), display_name: z.string().nullish(), lifecycle: z.string().nullish() })
 // No caller could keep to a wait of more than a day, and a number too long to hold is no time at all: such a header is taken as none.
 const LONGEST_WAIT_SECONDS = 24 * 60 * 60
 const SECONDS_SCHEMA = z
@@ -109,7 +117,15 @@ export function createAnthropicProvider({ fetch, apiKey, baseUrl = DEFAULT_BASE_
     openTelemetry: false,
     webhookKey: null
   })
-  return { name: NAME, stream: (request) => streamReply(client, request) }
+  return {
+    name: NAME,
+    stream(request) {
+      // Tools wait for this adapter's first run against its provider: a request that asks for them is refused, and nothing is sent.
+      if (asksForTools(request)) throw new ProviderError(NAME, "bad_request")
+      return streamReply(client, request)
+    },
+    listModels: (signal) => listModels(client, signal)
+  }
 }
 
 async function* streamReply(client: Anthropic, request: LlmRequest): AsyncGenerator<LlmEvent> {
@@ -224,6 +240,25 @@ function endOf(counted: Counted | undefined, { reason, category }: Stopped): Llm
   const billed = reason !== "refusal" || (counted?.output ?? 0) > 0 || BILLED_UNWRITTEN.has(category ?? "")
   const spent = usage === null ? undefined : { usage, billed }
   throw new ProviderError(NAME, reason === "refusal" ? "refused" : "unavailable", undefined, undefined, spent)
+}
+
+/**
+ * The models the key may use, in the provider's order, each under its display name. Every one answers, since the provider
+ * has no embedding model; one it has retired is left out, since a call to it fails.
+ */
+async function listModels(client: Anthropic, signal: AbortSignal): Promise<ListedModel[]> {
+  try {
+    const { data } = await client.models.list({ limit: LISTED_AT_ONCE }, { signal })
+    return LISTED_SCHEMA.parse(data).flatMap((item): ListedModel[] => {
+      const model = LISTED_MODEL_SCHEMA.safeParse(item)
+      if (!model.success || model.data.lifecycle === "retired") return []
+      const { id, display_name: displayName, lifecycle } = model.data
+      const name = displayName?.trim() ?? ""
+      return [{ id, name: name === "" ? id : name, kind: "answer", deprecated: lifecycle === "deprecated" }]
+    })
+  } catch (err) {
+    throw toProviderError(err, signal)
+  }
 }
 
 /** The failure a caller is told of: its kind, its status and the wait the provider asked for, and nothing of what was sent or said. */

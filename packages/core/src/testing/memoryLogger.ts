@@ -7,11 +7,13 @@ export interface LogRecord {
   fields: LogFields
 }
 
-const SHORTEST_SAMPLE = 4
+/** The fewest characters of a sample that `assertNoContent` looks for: a shorter one would match by accident. */
+export const SHORTEST_SAMPLE = 4
 
 /** A logger that keeps every record as it was given, at every level, so a test can read them and check them for content. */
 export class MemoryLogger implements Logger {
   private readonly kept: LogRecord[] = []
+  private failure: { matches: (record: LogRecord) => boolean; error: Error } | null = null
 
   get records(): readonly LogRecord[] {
     return this.kept
@@ -46,7 +48,18 @@ export class MemoryLogger implements Logger {
     }
   }
 
+  /** Throws `error` in place of keeping the next record that `matches`, as a logger that cannot write it would; later ones are kept. */
+  failNext(matches: (record: LogRecord) => boolean, error: Error): void {
+    this.failure = { matches, error }
+  }
+
   private keep(level: LogLevel, scope: string, event: string, fields: LogFields = {}): void {
-    this.kept.push({ level, scope, event, fields })
+    const record = { level, scope, event, fields }
+    const failure = this.failure
+    if (failure?.matches(record) === true) {
+      this.failure = null
+      throw failure.error
+    }
+    this.kept.push(record)
   }
 }

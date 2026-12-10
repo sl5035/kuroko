@@ -6,10 +6,13 @@ import {
   ANSWER_CITATION_SCHEMA,
   ANSWER_ERROR_SCHEMA,
   ANSWER_ID_SCHEMA,
+  ANSWER_LINE_REASON_SCHEMA,
   ANSWER_LINE_SCHEMA,
   ANSWER_OUTCOME_SCHEMA,
   ANSWER_TIMINGS_SCHEMA,
-  LEG_STATUSES_SCHEMA
+  LEG_STATUSES_SCHEMA,
+  SUGGESTION_STATE_SCHEMA,
+  TRAIL_STEP_SCHEMA
 } from "./shapes"
 
 export interface EventDefinition {
@@ -69,12 +72,19 @@ export const EVENTS = {
     params: z.strictObject({ meetingId: z.string() }),
     window: true
   },
-  // What an answer is doing before its first line: searching, then waiting for the model.
+  "sources.changed": {
+    // The accounts whose listing is now another than it was, one that was connected or removed among them. A client that
+    // wants to know what changed asks for the list.
+    params: z.strictObject({ accountIds: z.array(z.string()).min(1) }),
+    window: true
+  },
+  // What an answer is doing: searching, waiting for the model, following up with a deeper search of its own and waiting again,
+  // then waiting for its lines' checks. `following_up` and `checking` are told and never stored: answer.get says `running`.
   "answer.state": {
     params: z
       .strictObject({
         answerId: ANSWER_ID_SCHEMA,
-        state: z.enum(["retrieving", "generating"]),
+        state: z.enum(["retrieving", "generating", "following_up", "checking"]),
         // The question the answer is for, as it was typed or as it was taken from a meeting: with the state retrieving,
         // which is the first thing told of an answer, and with no other.
         question: z.string().optional()
@@ -82,9 +92,27 @@ export const EVENTS = {
       .refine(({ state, question }) => (state === "retrieving") === (question !== undefined)),
     window: true
   },
-  // One line of an answer, sent the moment it has passed its checks. Nothing else of a model's reply is ever sent.
+  // A step of an answer's deeper search, once it has run: told only after `following_up`, while the answer runs. It is
+  // content, as a line is.
+  "answer.step": {
+    params: z.strictObject({ answerId: ANSWER_ID_SCHEMA, step: TRAIL_STEP_SCHEMA }),
+    window: true
+  },
+  // One line of an answer, sent the moment it has passed its checks in code, or, where it was held for the check of what it
+  // claims, once that check has confirmed it. Nothing else of a model's reply is ever sent.
   "answer.line": {
     params: z.strictObject({ answerId: ANSWER_ID_SCHEMA, line: ANSWER_LINE_SCHEMA }),
+    window: true
+  },
+  // What the check of one line came to, by the line's number, sent once for every line that was sent as `checking`, before
+  // the answer's end. A line that was settled is told of again only as `withdrawn`, when it goes with another line.
+  "answer.check": {
+    params: z.strictObject({
+      answerId: ANSWER_ID_SCHEMA,
+      n: z.int().positive(),
+      state: z.enum(["confirmed", "not_confirmed", "withdrawn"]),
+      reason: ANSWER_LINE_REASON_SCHEMA
+    }),
     window: true
   },
   // Every excerpt the answer cites so far, sent before the first line that cites one not told of yet.
@@ -112,11 +140,22 @@ export const EVENTS = {
       ),
     window: true
   },
-  // The stored answers that are no longer what a client read: the lines of one went with a source its model was sent, or
-  // the answer went with the meeting it was asked in. A client that wants to know which asks for each.
+  // The stored answers that are no longer what a client read: lines or a deeper search's steps went with a source its model was sent, an
+  // answer that told a line ended keeping none, or the meeting went. An id may be of one not yet shown. A client asks for each it wants.
   "answers.changed": {
     params: z.strictObject({ answerIds: z.array(ANSWER_ID_SCHEMA).min(1) }),
     window: true
+  },
+  // The chip that shows and whether chips are paused, told at each change of either.
+  "suggestion.state": { params: SUGGESTION_STATE_SCHEMA, window: true },
+  // What calendar.events answers is now another than it was: a cue came or went, the match changed, or a meeting became one the
+  // meeting in session could be matched to or stopped being one. A client that wants it asks.
+  "calendar.changed": { params: z.strictObject({}), window: true },
+  // The subjects of which a value, or the time it held, is no longer what a client read: it changed, or what it rested on was
+  // deleted. What an owner is called and how a beginning is known can change with no event. Ids alone, and to no window.
+  "facts.changed": {
+    params: z.strictObject({ subjectIds: z.array(z.string().min(1)).min(1) }),
+    window: false
   }
 } as const satisfies Record<string, EventDefinition>
 

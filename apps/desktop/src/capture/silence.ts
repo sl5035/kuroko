@@ -1,5 +1,5 @@
-/** Below this RMS a mic is sending digital silence. A live mic stays above it. */
-export const SILENCE_RMS = 1e-4
+import { SILENCE_RMS } from "@shared/capture"
+
 /** How long a mic may send only digital silence before it counts as dead. */
 export const DEAD_MIC_MS = 2000
 /** How long a source may send only digital silence before it is said to be silent. */

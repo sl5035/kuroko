@@ -17,7 +17,8 @@ import { ECHO_HOLD_MS } from "../../src/live/echo"
 import { reconnectDelayMs } from "../../src/live/session"
 import { startCore } from "../../src/main"
 import { memorySecrets } from "../../src/platform/secrets"
-import { appendMeetingLine, insertMeeting, MIGRATIONS, openDatabase, openStore, type Db } from "../../src/store/index"
+import { MEETING_REST_MS } from "../../src/server/scheduler"
+import { appendMeetingLine, insertMeeting, MIGRATIONS, openDatabase, openStore, readBackupState, type Db } from "../../src/store/index"
 import {
   createTestPlatform,
   FakeClock,
@@ -121,12 +122,15 @@ async function replay({ client, platform }: TestCore, events: RecordedEvent[] = 
   }
 }
 
-/** Lets a core's background work go on, one job each time its clock lets it, until nothing is queued. */
-async function settled({ client, platform }: TestCore): Promise<void> {
+/**
+ * Lets a core's background work go on, one job each time its clock lets it, until nothing is queued. The clock moves `restMs` at
+ * each look, which is none unless a meeting's rest is in the way: that rest follows each job taken while a meeting is live.
+ */
+async function settled({ client, platform }: TestCore, restMs = 0): Promise<void> {
   for (;;) {
     const { pending, running } = (await client.call("health", {})).jobs
     if (pending + running === 0) return
-    platform.clock.advance(0)
+    platform.clock.advance(restMs)
     await eventLoopTurn()
   }
 }
@@ -313,7 +317,8 @@ describe("a meeting in which the other side answers at once", () => {
     const { meetingId } = await client.call("session.start", { title: TITLE, source: "transcript" })
     await replay(testCore, QUICK)
     await client.call("session.finish", {})
-    await settled(testCore)
+    // The last line was stored while the meeting was live: the rest that followed is still under way.
+    await settled(testCore, MEETING_REST_MS)
 
     const got = await client.call("meetings.get", { meetingId })
     const { hits } = await client.call("search.query", { query: "who is on call that night" })
@@ -461,6 +466,33 @@ describe("a session that takes audio", () => {
     expect(toneAsStored().flatMap((stored) => filesHolding(home, stored))).toEqual([])
     // An identifier or a few words: twenty milliseconds of audio written as text are over eight hundred characters.
     expect(Math.max(...texts.map((text) => text.length))).toBeLessThan(100)
+  })
+
+  test("shows in usage.summary what its stream came to, open 60 s and sent 45 s of audio, at AssemblyAI's price for the time open, and still does once its meeting is erased", async () => {
+    const { client, platform } = await meetingCore({ stt: new ScriptedStt(), secrets: memorySecrets(STT_KEYS) })
+    const { meetingId } = await client.call("session.start", { source: "audio", keep: false })
+    for (const frame of frames(1, 0, 45_000, 0)) client.sendAudio(frame)
+    // The core serves a connection in order, so by this answer it has taken every frame sent before it.
+    await client.call("session.get", {})
+    platform.clock.advance(60_000)
+
+    const during = await client.call("usage.summary", {})
+    await client.call("session.finish", {})
+    const after = await client.call("usage.summary", {})
+
+    const row = {
+      day: "2026-11-18",
+      provider: "assemblyai",
+      streams: 1,
+      openMs: 60_000,
+      audioMs: 45_000,
+      costUsd: expect.closeTo(0.005, 12)
+    }
+    expect(during).toEqual({ usage: [], speech: [row] })
+    expect(after).toEqual({ usage: [], speech: [row] })
+    expect(await client.call("meetings.list", {})).toEqual({ meetings: [] })
+    expect(JSON.stringify(after)).not.toContain(meetingId)
+    expect(await client.call("usage.summary", { since: "2026-11-18T15:00:00.001Z" })).toEqual({ usage: [], speech: [] })
   })
 
   test("is paused, with a notice that says so, by a provider whose streams keep failing, and leaves no stream open to be billed", async () => {
@@ -750,7 +782,8 @@ describe("a meeting of many units that is erased", () => {
         endMs: sentence * 1_000 + 900
       })
     }
-    await settled(testCore)
+    // The meeting is live: the background work rests after each job that stores or cuts its lines.
+    await settled(testCore, MEETING_REST_MS)
     onTestFinished(() => testCore.platform.logger.assertNoContent(["porcupine", "Sentence"]))
     return meetingId
   }
@@ -831,7 +864,8 @@ describe("the files of a data folder once a meeting is erased", () => {
     const { meetingId } = await client.call("session.start", { title: `The ${animal} review`, source: "transcript", keep })
     await client.call("session.transcriptEvent", { kind: "final", channel: "system", text: SAID[animal], startMs: 1_000, endMs: 1_900 })
     await client.call("session.finish", {})
-    if (keep) await settled(testCore)
+    // The line was stored while the meeting was live: the rest that followed is still under way.
+    if (keep) await settled(testCore, MEETING_REST_MS)
     onTestFinished(() => testCore.platform.logger.assertNoContent(Object.keys(SAID)))
     return meetingId
   }
@@ -1111,6 +1145,8 @@ describe("a core started on such a folder by a build that brings a migration", (
     said: ["xylophonequartz stays between us", "marmaladewombat too"]
   }
   const KEPT = { id: "meeting-kept", title: "Okapi planning", said: ["the heronledger is due on Friday"] }
+  // An answer prepared in the kept meeting and never shown, whose question holds a word of its own.
+  const UNSHOWN = { id: "answer-unshown", question: "Who signed off the quokkaharbour budget?" }
   // Every schema since the one that brought the meetings, but this build's own: each is one a start can find and has to migrate.
   const OLDER_SCHEMAS = MIGRATIONS.map((migration) => migration.version).filter((version) => version >= 3 && version < MIGRATIONS.length)
 
@@ -1146,6 +1182,17 @@ describe("a core started on such a folder by a build that brings a migration", (
         )
       }
     }
+    // Only a schema that tells an answer shown from one never shown can hold such an answer.
+    if (db.get("SELECT 1 AS found FROM pragma_table_info('answer') WHERE name = 'shown_at'") !== undefined) {
+      db.run(
+        `INSERT INTO answer (id, meeting_id, asked_at, trigger, question, state, shown_at)
+         VALUES (?, ?, ?, 'suggested', ?, 'not_recorded', NULL)`,
+        UNSHOWN.id,
+        KEPT.id,
+        AT_START,
+        UNSHOWN.question
+      )
+    }
     db.close()
     return temp
   }
@@ -1173,7 +1220,9 @@ describe("a core started on such a folder by a build that brings a migration", (
       expect(copy.get("PRAGMA user_version")).toEqual({ user_version: version })
       expect(copy.all("SELECT id, status FROM meeting")).toEqual([{ id: KEPT.id, status: "live" }])
       expect(copy.all("SELECT DISTINCT meeting_id FROM meeting_segment")).toEqual([{ meeting_id: KEPT.id }])
-      for (const words of ["Zebrafinch", "xylophonequartz", "marmaladewombat"]) expect(filesHolding(temp.home, words)).toEqual([])
+      for (const words of ["Zebrafinch", "xylophonequartz", "marmaladewombat", "quokkaharbour"]) {
+        expect(filesHolding(temp.home, words)).toEqual([])
+      }
       expect(filesHolding(temp.home, "heronledger")).toContain(path.join("backups", copies[0] ?? ""))
       // The core that serves has both settled: the one erased, the other left interrupted for a session to carry on in.
       expect((await client.call("meetings.list", {})).meetings).toMatchObject([{ meetingId: KEPT.id, status: "interrupted", lines: 1 }])
@@ -1188,4 +1237,60 @@ describe("a core started on such a folder by a build that brings a migration", (
       ])
     }
   )
+
+  test.each(OLDER_SCHEMAS)(
+    "marks for the backups the meeting it erased before the copy of a database of schema %i, and each migration that erases",
+    async (version) => {
+      const testCore = await meetingCore({ clock: new FakeClock(START + 600_000) }, olderFolderWithLiveMeetings(version))
+      const at = new Date(START + 600_000).toISOString()
+
+      // The meeting, and each migration the start ran that erases: the record's own on a folder older than it, and any later one.
+      const erasures = 1 + MIGRATIONS.filter((migration) => migration.version > version && migration.erases === true).length
+      expect(readBackupState(ownConnection(testCore))).toEqual({
+        startedAt: at,
+        erasures,
+        rewrittenThrough: 0,
+        erasedAt: at,
+        owedSince: at
+      })
+    }
+  )
+
+  test("marks only the migrations that erase when a start that migrates finds no meeting to erase", async () => {
+    // The schema before the record's own migration, which erases: the start then marks at least one, whatever migrations follow.
+    const version = MIGRATIONS.findIndex((migration) => migration.name === "backup_state")
+    const temp = ownTempHome()
+    const migrations = MIGRATIONS.slice(0, version)
+    openStore({ paths: temp.paths, clock: new FakeClock(START), logger: new MemoryLogger(), vecExtensionPath: null, migrations }).close()
+
+    const testCore = await meetingCore({ clock: new FakeClock(START + 600_000) }, temp)
+
+    const erasures = MIGRATIONS.filter((migration) => migration.version > version && migration.erases === true).length
+    expect(readBackupState(ownConnection(testCore))?.erasures).toBe(erasures)
+  })
+
+  test("marks for the backups an answer prepared and never shown that it erased before the copy, as it marks a meeting", async () => {
+    // The schema before the record of erasures, which tells an answer shown from one never shown; no meeting is left unkept.
+    const version = MIGRATIONS.findIndex((migration) => migration.name === "backup_state")
+    const temp = ownTempHome()
+    const migrations = MIGRATIONS.slice(0, version)
+    const db = openStore({ paths: temp.paths, clock: new FakeClock(START), logger: new MemoryLogger(), vecExtensionPath: null, migrations })
+    db.run("INSERT INTO meeting (id, title, started_at, status, keep) VALUES (?, ?, ?, 'finished', 1)", KEPT.id, KEPT.title, AT_START)
+    db.run(
+      `INSERT INTO answer (id, meeting_id, asked_at, trigger, question, state, shown_at)
+       VALUES (?, ?, ?, 'suggested', ?, 'not_recorded', NULL)`,
+      UNSHOWN.id,
+      KEPT.id,
+      AT_START,
+      UNSHOWN.question
+    )
+    db.close()
+
+    const testCore = await meetingCore({ clock: new FakeClock(START + 600_000) }, temp)
+
+    // The answer, and each migration the start ran that erases.
+    const erasures = 1 + MIGRATIONS.filter((migration) => migration.version > version && migration.erases === true).length
+    expect(readBackupState(ownConnection(testCore))?.erasures).toBe(erasures)
+    expect(ownConnection(testCore).all("SELECT id FROM answer")).toEqual([])
+  })
 })

@@ -1,10 +1,16 @@
+import { CHECK_PROMPT } from "../answer/prompts/check"
 import {
+  asksForTools,
   ProviderError,
+  TAKES_TOOLS,
   type EmbeddingProvider,
   type EmbedRequest,
+  type ListedModel,
   type LlmEvent,
   type LlmProvider,
+  type LlmReplay,
   type LlmRequest,
+  type LlmToolCall,
   type LlmUsage,
   type ProviderName
 } from "../models/types"
@@ -13,25 +19,49 @@ import { KurokoError } from "../platform/errors"
 import { HashEmbedder } from "./hashEmbedder"
 
 type EndEvent = Extract<LlmEvent, { type: "end" }>
-/** What a scripted end event reports: what the reply used, or `uncounted`, as an end comes whose provider gave no count. */
-type EndStep = (Partial<LlmUsage> | { uncounted: true }) & { stop?: EndEvent["stop"] }
+/** What a scripted end reports: what the reply used, or `uncounted`; why it stopped; what goes back from a turn that asked for calls. */
+type EndStep = (Partial<LlmUsage> | { uncounted: true }) & { stop?: EndEvent["stop"]; replay?: LlmReplay }
 
 /**
- * One step of a scripted reply: a piece of text, a wait that lasts until the test has moved the clock past it, a failure,
+ * One step of a scripted reply: a piece of text, a call, a wait that lasts until the test has moved the clock past it, a failure,
  * the end event with what it reports, or `cutOff`, which closes the stream with no end event as a lost connection can.
  */
-export type ReplyStep = string | { pauseMs: number } | { fail: Error } | { end: EndStep } | { cutOff: true }
+export type ReplyStep = string | { call: LlmToolCall } | { pauseMs: number } | { fail: Error } | { end: EndStep } | { cutOff: true }
 
 /** The steps of a reply, or what makes them from the request. Steps that run out without ending are followed by a plain end event. */
 export type ScriptedReply = ReplyStep[] | ((request: LlmRequest) => ReplyStep[])
 
-/** What a scripted embedding call does before it answers: wait on the clock, or fail instead of answering. */
-export type EmbedStep = { pauseMs: number } | { fail: Error }
+/**
+ * What a scripted embedding call does: wait on the clock, fail instead of answering, answer with vectors of so many numbers
+ * in place of the length it was asked for, or report a count of its own.
+ */
+export type EmbedStep = { pauseMs: number } | { fail: Error } | { dimensions: number } | { inputTokens: number }
 
-/** Thrown for a call no reply was scripted for; it names the call's place among the calls, never what was asked. */
+/** What a scripted listing of the models does before it answers: wait on the clock, or fail instead of answering. */
+export type ModelListStep = { pauseMs: number } | { fail: Error }
+
+/** Thrown by a scripted double for a call it cannot answer from its script; it names a place at most, never what was asked. */
 export class UnscriptedCallError extends KurokoError {}
 
 const NO_USAGE: LlmUsage = { inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0 }
+// What a check that no test scripted is answered: a stand-in confirms nothing, and takes nothing away, by itself.
+const NOTHING_STATED: ReplyStep[] = [JSON.stringify({ support: [], against: [], verdict: "NOT_STATED" })]
+
+/** Whether a request puts a line of an answer to the checker: it alone asks for a reply under the checker's schema. */
+export function isLineCheck(request: Pick<LlmRequest, "jsonSchema">): boolean {
+  return request.jsonSchema?.name === CHECK_PROMPT.schema.name
+}
+
+/**
+ * A reply that confirms the line a check puts: SUPPORTED, pointing at every segment of the excerpts the line cites. Code
+ * still holds it to those segments, so it confirms only a line whose names and numbers they hold.
+ */
+export function confirming(request: LlmRequest): ReplyStep[] {
+  const cited = /^Cites: (.+)$/m.exec(request.messages.at(-1)?.text ?? "")?.[1]?.split(", ") ?? []
+  const ids = [...(request.cachedContext ?? "").matchAll(/^\[((E\d+)\.\d+)\]/gm)]
+  const support = ids.flatMap(([, id, excerpt]) => (id !== undefined && excerpt !== undefined && cited.includes(excerpt) ? [id] : []))
+  return [JSON.stringify({ support, against: [], verdict: "SUPPORTED" })]
+}
 
 /**
  * A model provider whose replies the test writes, and that keeps every request it was sent. Its embedding calls answer
@@ -43,9 +73,14 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
   private readonly embedder: HashEmbedder
   private readonly replies: ScriptedReply[] = []
   private everyReply: ScriptedReply | undefined
+  private readonly checkReplies: ScriptedReply[] = []
+  private everyCheckReply: ScriptedReply = NOTHING_STATED
   private readonly embedSteps: EmbedStep[][] = []
+  private listed: ListedModel[] = []
+  private listSteps: ModelListStep[] = []
   private readonly seen: LlmRequest[] = []
   private readonly seenEmbeds: EmbedRequest[] = []
+  private readonly seenListings: AbortSignal[] = []
 
   /** The clock is what a scripted pause waits on; the name is "openai" when omitted. */
   constructor({ clock, name = "openai" }: { clock: Clock; name?: ProviderName }) {
@@ -64,6 +99,11 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
     return this.seenEmbeds
   }
 
+  /** The signal each listing was handed, in order: how many there were, and whether each was called off. */
+  get listings(): readonly AbortSignal[] {
+    return this.seenListings
+  }
+
   /** Scripts the reply to one call: the first that has none yet. */
   reply(reply: ScriptedReply): this {
     this.replies.push(reply)
@@ -76,42 +116,98 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
     return this
   }
 
-  /** Scripts what one embedding call does before it answers: the first that has nothing scripted yet. */
+  /** Scripts the reply to one line check: the first that has none yet. No reply scripted by `reply` goes to a line check. */
+  checkReply(reply: ScriptedReply): this {
+    this.checkReplies.push(reply)
+    return this
+  }
+
+  /** Scripts the reply to every line check that no reply of its own is left for; until then such a check is answered NOT_STATED. */
+  checkReplyAlways(reply: ScriptedReply): this {
+    this.everyCheckReply = reply
+    return this
+  }
+
+  /** Scripts what one embedding call does: the first that has nothing scripted yet. */
   embedReply(steps: EmbedStep[]): this {
     this.embedSteps.push(steps)
     return this
   }
 
-  /** Takes the call's reply from the script at once; like any provider's, the reply itself begins when it is first read. */
+  /** Scripts what every later listing of the models answers, after the steps; until then a listing answers no model. */
+  listReply(models: ListedModel[], steps: ModelListStep[] = []): this {
+    this.listed = models
+    this.listSteps = steps
+    return this
+  }
+
+  /**
+   * Takes the call's reply from the script at once; like any provider's, the reply itself begins when it is first read. A call
+   * that asks for tools of a provider whose adapter takes none is refused at once instead, as that adapter refuses it, and takes no reply.
+   */
   stream(request: LlmRequest): AsyncIterable<LlmEvent> {
     this.seen.push(request)
-    return this.play(request, this.seen.length, this.replies.shift() ?? this.everyReply)
+    if (!TAKES_TOOLS.has(this.name) && asksForTools(request)) throw new ProviderError(this.name, "bad_request")
+    const scripted = isLineCheck(request) ? (this.checkReplies.shift() ?? this.everyCheckReply) : (this.replies.shift() ?? this.everyReply)
+    return this.play(request, this.seen.length, scripted)
   }
 
   async embed(request: EmbedRequest): Promise<{ vectors: Float32Array[]; inputTokens: number }> {
     this.seenEmbeds.push(request)
     this.refuseIfCancelled(request.signal)
+    let { dimensions } = request
+    let counted: number | undefined
     for (const step of this.embedSteps.shift() ?? []) {
       if ("fail" in step) throw step.fail
-      await this.pause(step.pauseMs, request.signal)
+      if ("dimensions" in step) dimensions = step.dimensions
+      else if ("inputTokens" in step) counted = step.inputTokens
+      else await this.pause(step.pauseMs, request.signal)
     }
-    return this.embedder.embed(request)
+    const embedded = await this.embedder.embed({ ...request, dimensions })
+    return { ...embedded, inputTokens: counted ?? embedded.inputTokens }
+  }
+
+  /** Plays the script; a pause the signal ends throws ProviderError `cancelled`. */
+  async listModels(signal: AbortSignal): Promise<ListedModel[]> {
+    this.seenListings.push(signal)
+    this.refuseIfCancelled(signal)
+    for (const step of this.listSteps) {
+      if ("fail" in step) throw step.fail
+      await this.pause(step.pauseMs, signal)
+    }
+    // A copy for each listing, as a provider's answers are: what one caller changes in its answer is in no later one.
+    return this.listed.map((model) => ({ ...model }))
   }
 
   private async *play(request: LlmRequest, call: number, scripted: ScriptedReply | undefined): AsyncGenerator<LlmEvent, void, void> {
     if (scripted === undefined) throw new UnscriptedCallError(`no reply is scripted for call ${call} to stream`)
     this.refuseIfCancelled(request.signal)
+    const told: LlmToolCall[] = []
     for (const step of typeof scripted === "function" ? scripted(request) : scripted) {
       if (typeof step === "string") yield { type: "text", text: step }
-      else if ("pauseMs" in step) await this.pause(step.pauseMs, request.signal)
+      else if ("call" in step) {
+        told.push(step.call)
+        yield { type: "tool_call", call: step.call }
+      } else if ("pauseMs" in step) await this.pause(step.pauseMs, request.signal)
       else if ("fail" in step) throw step.fail
       else if ("cutOff" in step) return
       else {
-        yield endEvent(step.end)
+        yield this.endEvent(step.end, told)
         return
       }
     }
-    yield endEvent({})
+    yield this.endEvent({}, told)
+  }
+
+  /**
+   * A turn's end, which by default asks for the calls it told of and sends back a copy of each, as a provider sends items of its own.
+   * Its usage is made of the step's counts alone: a replay in it would leave the turn's recording unreadable.
+   */
+  private endEvent({ stop, replay, ...used }: EndStep, told: readonly LlmToolCall[]): EndEvent {
+    const usage = "uncounted" in used ? null : { ...NO_USAGE, ...used }
+    const stopped = stop ?? (told.length === 0 ? "complete" : "tool_calls")
+    if (stopped !== "tool_calls") return { type: "end", usage, stop: stopped }
+    return { type: "end", usage, stop: stopped, replay: replay ?? { provider: this.name, items: told.map((call) => ({ ...call })) } }
   }
 
   private refuseIfCancelled(signal: AbortSignal | undefined): void {
@@ -127,8 +223,4 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
       throw err
     }
   }
-}
-
-function endEvent({ stop = "complete", ...used }: EndStep): EndEvent {
-  return { type: "end", usage: "uncounted" in used ? null : { ...NO_USAGE, ...used }, stop }
 }

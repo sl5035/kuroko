@@ -59,6 +59,26 @@ const SHELL_PACKAGES = {
   message: "Of this workspace's packages the shell may import only @kuroko/protocol and @kuroko/core/client: the core is another process."
 }
 
+// What reaches the network or runs another program. The shell does each in one file alone: the sign-in to Google sends its
+// one request and listens for Google's answer, the check of FileVault runs fdesetup and the diagnostics export runs ditto.
+const SIGN_IN_REQUEST = "apps/desktop/src/main/google/oauth.ts"
+const SIGN_IN_LISTENER = "apps/desktop/src/main/google/loopback.ts"
+const FILE_VAULT_CHECK = "apps/desktop/src/main/sources/fileVault.ts"
+const DIAGNOSTICS_EXPORT = "apps/desktop/src/main/diagnostics/exporter.ts"
+const ONLY_THE_SIGN_IN =
+  "The shell reaches the network only to sign in to Google: src/main/google/oauth.ts sends the one request, loopback.ts gets the answer."
+const LISTENER = { regex: "^(node:)?http$", message: ONLY_THE_SIGN_IN }
+const PROGRAMS = {
+  regex: "^(node:)?child_process$",
+  message:
+    "Only src/main/sources/fileVault.ts and src/main/diagnostics/exporter.ts may run another program from the shell: fdesetup, which tells whether FileVault is on, and ditto, which writes a diagnostics zip."
+}
+const WAYS_OUT = [LISTENER, { regex: "^(node:)?(https|http2|net|tls|dgram|dns|dns/promises)$", message: ONLY_THE_SIGN_IN }, PROGRAMS]
+// Electron's own client is refused by its name, imported or read from the module: the rest of Electron is the shell's to import.
+const ELECTRON_NET = { selector: taken(["net"], "'electron'"), message: ONLY_THE_SIGN_IN }
+// What reaches the network with no import, in the main process or in a preload.
+const NETWORK_GLOBALS = ["fetch", "WebSocket", "EventSource", "XMLHttpRequest"]
+
 // Kept in one place: a block that sets no-restricted-syntax again replaces these instead of adding to them.
 const RESTRICTED_SYNTAX = [
   { selector: "ExportDefaultDeclaration", message: "Use named exports only." },
@@ -103,6 +123,24 @@ function refuseImports(patterns, ...otherSyntax) {
   }
 }
 
+/** The shell's refusals of imports: the interface's code as `interfaceCode` finds it, the core's internals, every way out but `own`. */
+function shellImports(interfaceCode, own) {
+  const ways = [interfaceCode, SHELL_PACKAGES, ...WAYS_OUT.filter((pattern) => pattern !== own)]
+  return refuseImports(ways, ELECTRON_NET, { selector: taken(LOADERS), message: USE_IMPORT })
+}
+
+/** The globals that reach the network, refused to a file of the shell but `own`. */
+function shellGlobals(own) {
+  const globals = NETWORK_GLOBALS.filter((name) => name !== own).map((name) => ({ name, message: ONLY_THE_SIGN_IN }))
+  return { "no-restricted-globals": ["error", { checkGlobalObject: true, globalObjects: ["global"], globals }] }
+}
+
+/** What the shell may not read as a member: Electron's client, from the module however it was taken, and the loaders of modules. */
+function shellMembers() {
+  const loaders = LOADERS.map((property) => ({ property, message: USE_IMPORT }))
+  return { "no-restricted-properties": ["error", { property: "net", message: ONLY_THE_SIGN_IN }, ...loaders] }
+}
+
 /**
  * What each part of packages/core/src may import from the rest of it. A part is a folder, or a file directly in
  * src named without its extension; a part with no row may import only itself.
@@ -139,8 +177,17 @@ const MODEL_SDKS = [
   { library: "@anthropic-ai/sdk", adapter: `${CORE_SRC}/models/anthropic.ts` }
 ]
 
-// The libraries the core may import besides Node's own modules. A model SDK joins them only through the table above.
-const CORE_LIBRARIES = ["@kuroko/protocol", "sqlite-vec", "ws", "zod", ...MODEL_SDKS.map(({ library }) => library)]
+// Each library that reads what a stranger wrote, with the one file that may import it: that file runs only in a worker
+// thread, where a hostile file meets the thread's bounds and not the core's.
+const THREAD_LIBRARIES = [{ library: "unpdf", file: `${CORE_SRC}/connectors/localfs/pdfText.ts` }]
+
+// The libraries the core may import besides Node's own modules. A model SDK or a thread's library joins them only through
+// a table above.
+const CORE_LIBRARIES = [
+  ...["@kuroko/protocol", "sqlite-vec", "ws", "zod"],
+  ...MODEL_SDKS.map(({ library }) => library),
+  ...THREAD_LIBRARIES.map(({ library }) => library)
+]
 
 // The built-in modules that leave time, randomness, the network and other processes alone, with their subpaths.
 // Every other one is platform/'s only: a list of the dangerous ones would miss the next one Node adds.
@@ -155,8 +202,16 @@ function refuseModelSdks(adapter) {
   }))
 }
 
-/** What a file of the core's source is refused from outside the core; `adapter` is the file itself when it is a model SDK's. */
-function coreImports(adapter) {
+/** The refusal of every thread's library to a file that is not the one that runs it; `file` is that file itself when it is one. */
+function refuseThreadLibraries(file) {
+  return THREAD_LIBRARIES.filter((entry) => entry.file !== file).map((entry) => ({
+    target: `^${entry.library}(/.*)?$`,
+    message: `Only ${entry.file} may import ${entry.library}: it runs in a worker thread.`
+  }))
+}
+
+/** What a file of the core's source is refused from outside the core; `file` is the file itself when it owns a library above. */
+function coreImports(file) {
   return [
     "error",
     { target: "^electron(/|$)", message: "The core runs without Electron." },
@@ -164,7 +219,8 @@ function coreImports(adapter) {
     { target: "^(@kuroko/evals|packages/evals)(/|$)", message: "The core never imports the evaluation code." },
     // By its own name the core could reach its test doubles from code that ships.
     { target: "^@kuroko/core(/|$)", message: "Code inside the core imports its own files by relative path." },
-    ...refuseModelSdks(adapter),
+    ...refuseModelSdks(file),
+    ...refuseThreadLibraries(file),
     {
       // Everything else must be on the list: the core's own source and manifest, a built-in module, or a listed library.
       target: `^(?!${CORE_SRC}(/|$)|packages/core/package\\.json$|node:|(${[...BARE_BUILTINS, ...CORE_LIBRARIES].join("|")})$)`,
@@ -174,23 +230,50 @@ function coreImports(adapter) {
 }
 
 const USE_CLOCK = "Only platform/ may read the clock or set a timer: use the Clock seam."
+const USE_ZONE = "Only platform/ may read the Mac's time zone, or a time in it: use the Clock seam."
 const USE_RANDOM = "Only platform/ may draw random numbers: use the Random seam."
 const USE_HTTP = "Only platform/ may reach the network: use the Http seam."
 const USE_WEBSOCKETS = "Only platform/ may open a socket: use the WebSockets seam."
+const USE_FOLDER_WATCH = "Only platform/ may watch a folder: use the FolderWatch seam."
 const USE_NAMES = "Reach it by its own name, not through the global object: the rules here read names."
 const USE_LOGGER = "Only the command line writes to its process's streams: everything else goes through the Logger seam."
 const USE_IMPORT = "Load modules with import and a plain string, so the import rules can judge what is loaded."
 const USE_WIRING =
   "Only the wiring builds the real seams and takes a data folder: everything else is handed a clock, a random source and a network client."
+const USE_RECORDER =
+  "Only the recorder, the testing entry, and the recorder's and platform/'s tests may import what opens a session with a real source."
 
 const TIMERS = ["setTimeout", "setInterval", "setImmediate", "clearTimeout", "clearInterval", "clearImmediate"]
+// What reads the time zone the process runs in, or a time in it: a day is read in the Mac's zone by its name, through the clock.
+const LOCAL_TIME = [
+  "getTimezoneOffset",
+  ...["FullYear", "Month", "Date", "Day", "Hours", "Minutes", "Seconds", "Milliseconds"].map((part) => `get${part}`),
+  ...["FullYear", "Month", "Date", "Hours", "Minutes", "Seconds", "Milliseconds"].map((part) => `set${part}`),
+  ...["toLocaleString", "toLocaleDateString", "toLocaleTimeString", "toDateString", "toTimeString"],
+  "resolvedOptions"
+]
 const CRYPTO_RANDOM = ["randomUUID", "getRandomValues", "randomBytes", "randomInt", "randomFill", "randomFillSync"]
+// What watches a folder or a file. node:fs stays among the inert modules for all it does besides, so these are refused by name.
+const FOLDER_WATCHERS = ["watch", "watchFile", "unwatchFile"]
+// What the recorder wraps the real HTTP seam in: each reaches the network as createHttp does, and is kept as closely.
+const RECORDER_NETWORK = ["liveNetwork", "recordingHttp"]
+// What opens a session with a source on that network, and the command whose record and probe open one: each reaches the
+// source's own hosts. Their files are kept by path as well, since record and probe are names other objects have too.
+const SESSION_OPENERS = ["openSession", "runRecorder"]
+const SESSION_FILES = { target: `^${CORE_SRC}/testing/recorder/(session|record|probe|command)(\\.[cm]?[jt]sx?)?$`, message: USE_RECORDER }
 // What builds a real seam, a whole platform of them, or takes hold of a data folder and its socket.
-const REAL_SEAMS = ["systemClock", "entropySeed", "monitorLoopDelay", "fileLogger", "createHttp", "createWebSockets", "createPlatform"]
+const REAL_SEAMS = [
+  ...["systemClock", "entropySeed", "monitorLoopDelay", "fileLogger", "createHttp", "createWebSockets", "createPlatform"],
+  "tmutilTimeMachine",
+  "nodeFolderWatch",
+  "createWorkers",
+  ...RECORDER_NETWORK,
+  ...SESSION_OPENERS
+]
 const FOLDER_AND_SOCKET = ["lockHome", "clearStaleSocket", "listenUnixSocket", "connectUnixSocket"]
 const WIRING = [...REAL_SEAMS, ...FOLDER_AND_SOCKET]
 // What loads a module from a string the import rules never see.
-const LOADERS = ["createRequire", "getBuiltinModule"]
+const LOADERS = ["createRequire", "getBuiltinModule", "require"]
 
 const GLOBAL_OBJECT = "/^(globalThis|global)$/"
 
@@ -234,15 +317,22 @@ const SEAM_PROPERTIES = [
   { object: "process", property: "hrtime", message: USE_CLOCK },
   { object: "process", property: "uptime", message: USE_CLOCK },
   { object: "AbortSignal", property: "timeout", message: USE_CLOCK },
+  { object: "Intl", property: "DateTimeFormat", message: USE_ZONE },
+  ...LOCAL_TIME.map((property) => ({ property, message: USE_ZONE })),
   { object: "Math", property: "random", message: USE_RANDOM },
-  ...CRYPTO_RANDOM.map((property) => ({ property, message: USE_RANDOM }))
+  ...CRYPTO_RANDOM.map((property) => ({ property, message: USE_RANDOM })),
+  ...FOLDER_WATCHERS.map((property) => ({ property, message: USE_FOLDER_WATCH }))
 ]
 
 const SEAM_SYNTAX = [
   { selector: "NewExpression[callee.name='Date'][arguments.length=0]", message: `'new Date()' reads the clock. ${USE_CLOCK}` },
   { selector: "CallExpression[callee.name='Date']", message: `'Date()' reads the clock. ${USE_CLOCK}` },
+  {
+    selector: "NewExpression[callee.name='Date'][arguments.length>1]",
+    message: `'new Date(year, month, …)' reads a time in the Mac's zone. ${USE_ZONE}`
+  },
   // The rules above know these objects by name, so each has to be named where it is used.
-  { selector: viaGlobalObject(["Date", "Math", "crypto", "process", "AbortSignal"]), message: USE_NAMES },
+  { selector: viaGlobalObject(["Date", "Math", "crypto", "process", "AbortSignal", "Intl"]), message: USE_NAMES },
   {
     selector: `VariableDeclarator[init.name=${GLOBAL_OBJECT}], AssignmentExpression[right.name=${GLOBAL_OBJECT}]`,
     message: `The global object may not be copied or taken apart. ${USE_NAMES}`
@@ -254,7 +344,8 @@ const SEAM_SYNTAX = [
   {
     selector: "ExportAllDeclaration[source.value=/^(node:)?crypto$/]:not([exported])",
     message: `Re-exporting all of node:crypto passes its random functions on. ${USE_RANDOM}`
-  }
+  },
+  { selector: taken(FOLDER_WATCHERS, "/^(node:)?fs(\\/promises)?$/"), message: USE_FOLDER_WATCH }
 ]
 
 const STREAM_PROPERTIES = ["stdout", "stderr"].map((property) => ({ object: "process", property, message: USE_LOGGER }))
@@ -466,8 +557,9 @@ export default tseslint.config(
     files: [`${CORE_SRC}/**`],
     rules: { "kuroko/package-imports": coreImports(), "kuroko/core-layers": ["error", CORE_LAYERS] }
   },
-  // An adapter is refused what every file of the core is, but for the SDK that is its own.
+  // An adapter is refused what every file of the core is, but for the SDK that is its own; so is a thread's library's file.
   ...MODEL_SDKS.map(({ adapter }) => ({ files: [adapter], rules: { "kuroko/package-imports": coreImports(adapter) } })),
+  ...THREAD_LIBRARIES.map(({ file }) => ({ files: [file], rules: { "kuroko/package-imports": coreImports(file) } })),
   {
     // The test harness starts a whole core, so it alone among the test doubles may import main.ts.
     files: [`${CORE_SRC}/testing/core.ts`],
@@ -511,9 +603,21 @@ export default tseslint.config(
   },
   {
     // A benchmark times real work, so the evaluation's command line builds the real clock, which it takes from the
-    // core's `clock` entry, and hands it on; it builds no other seam.
+    // core's `clock` entry, and hands it on; it hands record and probe to the recorder's command, and builds no other seam.
     files: ["packages/evals/src/cli.ts"],
-    rules: restrict({ seams: true, streams: true, wiring: WIRING.filter((name) => name !== "systemClock") })
+    rules: restrict({ seams: true, streams: true, wiring: WIRING.filter((name) => name !== "systemClock" && name !== "runRecorder") })
+  },
+  {
+    // A recording is made by asking the source itself, so the recorder builds the real HTTP seam, around a network of
+    // its own that keeps what was said. It is handed its clock, and builds no other seam.
+    files: [`${CORE_SRC}/testing/recorder/live.ts`],
+    rules: restrict({ seams: true, streams: true, wiring: WIRING.filter((name) => name !== "createHttp") })
+  },
+  {
+    // What that file makes of the seam reaches the network too, so one file alone takes it: the one that opens a session
+    // with a source, on an allow-list of its own.
+    files: [`${CORE_SRC}/testing/recorder/session.ts`],
+    rules: restrict({ seams: true, streams: true, wiring: WIRING.filter((name) => !RECORDER_NETWORK.includes(name)) })
   },
   {
     // A process's first file hands the command the streams of its own process.
@@ -534,12 +638,30 @@ export default tseslint.config(
     // The protocol's source is left out: its own list already refuses every module but zod.
     files: [`${CORE_SRC}/**`],
     ignores: [PLATFORM],
-    rules: { "kuroko/seam-imports": ["error", ...SEAM_MODULES] }
+    rules: { "kuroko/seam-imports": ["error", ...SEAM_MODULES, SESSION_FILES] }
   },
   {
     files: ["packages/evals/src/**", "packages/*/test/**"],
     ignores: [PLATFORM_TESTS],
-    rules: { "kuroko/seam-imports": ["error", ...SEAM_MODULES, ...UNLISTED_CLIENTS] }
+    rules: { "kuroko/seam-imports": ["error", ...SEAM_MODULES, ...UNLISTED_CLIENTS, SESSION_FILES] }
+  },
+  {
+    // The recorder opens its sessions, and the testing entry hands its command on. The two files that build and take the
+    // recorder's network keep their own lines above.
+    files: [`${CORE_SRC}/testing/recorder/**`, `${CORE_SRC}/testing/index.ts`],
+    ignores: [`${CORE_SRC}/testing/recorder/live.ts`, `${CORE_SRC}/testing/recorder/session.ts`],
+    rules: {
+      ...restrict({ seams: true, streams: true, wiring: WIRING.filter((name) => !SESSION_OPENERS.includes(name)) }),
+      "kuroko/seam-imports": ["error", ...SEAM_MODULES]
+    }
+  },
+  {
+    // The recorder's tests open sessions with a stand-in for a source, and build no real seam either.
+    files: ["packages/core/test/testing/recorder/**"],
+    rules: {
+      ...restrict({ seams: true, wiring: REAL_SEAMS.filter((name) => !SESSION_OPENERS.includes(name)) }),
+      "kuroko/seam-imports": ["error", ...SEAM_MODULES, ...UNLISTED_CLIENTS]
+    }
   },
   {
     // The app's unit tests. Its tests of the whole app (e2e) start the real app, and have only the real clock to wait on.
@@ -590,10 +712,15 @@ export default tseslint.config(
   },
   {
     files: SHELL,
-    rules: refuseImports([INTERFACE_CODE, SHELL_PACKAGES])
+    rules: { ...shellImports(INTERFACE_CODE), ...shellGlobals(), ...shellMembers() }
   },
   {
     files: SHELL_FOLDERS,
-    rules: refuseImports([INTERFACE_CODE_BESIDE_OWN, SHELL_PACKAGES])
-  }
+    rules: shellImports(INTERFACE_CODE_BESIDE_OWN)
+  },
+  // Each file the shell's ways out are kept to is allowed its own, and refused everything else the shell is.
+  { files: [SIGN_IN_REQUEST], rules: shellGlobals("fetch") },
+  { files: [SIGN_IN_LISTENER], rules: shellImports(INTERFACE_CODE_BESIDE_OWN, LISTENER) },
+  { files: [FILE_VAULT_CHECK], rules: shellImports(INTERFACE_CODE_BESIDE_OWN, PROGRAMS) },
+  { files: [DIAGNOSTICS_EXPORT], rules: shellImports(INTERFACE_CODE_BESIDE_OWN, PROGRAMS) }
 )

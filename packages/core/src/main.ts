@@ -2,43 +2,79 @@ import path from "node:path"
 import { type Client, RpcError } from "@kuroko/protocol"
 import packageJson from "../package.json"
 import { connectCore } from "./client/index"
-import { createRetriever } from "./index/retrieval"
+import { createAccessTokens } from "./connectors/google/token"
+import { CONNECTORS, type ConnectorRegistry } from "./connectors/registry"
+import { createQueryEmbedder, createRetriever } from "./index/retrieval"
+import type { Candidates } from "./ingest/accounts"
+import { calendarHandlers, releaseGoogleGrant, requestCalendarRead, settleCalendar } from "./ingest/calendar"
+import { CHECK_JOB, checkHandlers } from "./ingest/check"
 import { derivationHandlers } from "./ingest/derive"
-import { disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
-import { truncationHandlers } from "./ingest/truncate"
+import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
+import { isoTime } from "./ingest/encoding"
+import { bringFactsUpToDate, enqueueFactsOwed, factDerivationHandlers } from "./ingest/facts"
+import { createFolderWatches } from "./ingest/folderWatches"
+import { refetchHandlers } from "./ingest/refetch"
+import { onSchedule, queueDailyCheck, queueReads } from "./ingest/schedule"
+import { createSourceHosts } from "./ingest/sourceHosts"
+import { sweepHandlers, sweepNow } from "./ingest/sweep"
+import { createAccountStops, isRead, syncHandlers, type SyncJobSeams } from "./ingest/syncJob"
+import { TRUNCATE_LOG_JOB, truncateLogSoon, truncationHandlers } from "./ingest/truncate"
 import { STT_PROVIDERS } from "./live/stt/index"
 import { createAnthropicProvider } from "./models/anthropic"
+import { createBudget, type Budget } from "./models/budget"
 import { withCassette, type Cassette } from "./models/cassette"
 import { CATALOG, costOf } from "./models/catalog"
+import { resolveRole } from "./models/config"
 import { createOpenAiProvider } from "./models/openai"
 import { createProviderRegistry, type ProviderAdapters } from "./models/registry"
 import { createModelRunner } from "./models/run"
+import { type ModelRunner, TAKES_TOOLS } from "./models/types"
 import { type Clock, systemClock } from "./platform/clock"
 import { errorCode } from "./platform/errors"
 import { HomeInUseError, type HomeLock, lockHome } from "./platform/homeLock"
 import { createPlatform, type Platform } from "./platform/index"
 import type { Logger } from "./platform/logger"
 import { homePaths, prepareHome, type HomePaths } from "./platform/paths"
+import { inertTimeMachine } from "./platform/timeMachine"
 import { clearStaleSocket, listenUnixSocket } from "./platform/unixSocket"
-import { createAnswers, tellAnswersChanged } from "./server/answers"
-import { createEmbeddingWork, followedBy } from "./server/embedding"
+import { type Answers, createAnswers, tellAnswersChanged } from "./server/answers"
+import { createBackups } from "./server/backups"
+import { createEmbeddingWork, EMBED_JOB, followedBy } from "./server/embedding"
+import { tellFactsChanged } from "./server/facts"
 import { createHandlers } from "./server/handlers"
+import { createKeytermSource } from "./server/keyterms"
+import { createMeetingCalendar } from "./server/meetingCalendar"
 import { createMeetingLog, type MeetingLog } from "./server/meetingLog"
+import { createCoreQuestionWatch } from "./server/questions"
 import { createRpcServer, type RpcServer } from "./server/rpc"
-import { createScheduler } from "./server/scheduler"
+import { createScheduler, NOTHING_HELD } from "./server/scheduler"
 import { createSessionService } from "./server/session"
 import { chooseStt, type SttProviderTable } from "./server/stt"
+import { createCoreSuggestions } from "./server/suggestions"
 import {
   correctVectorTimes,
+  deleteUnshownLeftovers,
+  eraseUnshownAnswers,
   failRunningAnswers,
+  finishRestore,
+  listAccounts,
+  markErased,
   MIGRATIONS,
   openDatabase,
   openStore,
+  readAccountState,
   readSettings,
   removeOrphanVectors,
+  restartUnavailableWaits,
+  RestoreRefusedError,
   schemaVersion,
+  settleOwed,
+  settleRestore,
+  swapInBackup,
+  undoRestore,
   unfinishedMeetings,
-  type Db
+  type Db,
+  type RestoreRequest
 } from "./store/index"
 import { deleteUnkeptLeftovers } from "./store/meetings"
 
@@ -53,15 +89,31 @@ export interface StartCoreOptions {
   coreVersion?: string
   /** Whether the core serves the methods the protocol marks as development ones; when omitted it does not. */
   devMethods?: boolean
+  /** The file the core's worker threads are started from; with none, no task runs in a thread and each answers `unavailable`. */
+  workerScript?: string
   /** The speech-to-text providers a session may use, in place of the real ones. */
   sttProviders?: SttProviderTable
   /** What builds each model provider's client, in place of the adapters that reach the providers; a test puts its doubles here. */
   adapters?: ProviderAdapters
+  /** What builds each source's connector, in place of the registry of the real ones; a test puts a scripted source here. */
+  connectors?: ConnectorRegistry
   /**
    * Has every call to a model provider recorded, or answered from a recording with no provider reached. A recording holds
    * prompts and replies whole: it is for tests and evaluation runs over made-up data, and neither the app nor the command line sets it.
    */
   cassette?: Cassette
+  /**
+   * Whether the core keeps its backups, daily and after each erasure with the file rewritten first: a core that runs until it is
+   * stopped does, and one started for a command or a test does not unless told.
+   */
+  backups?: boolean
+  /** A backup to put in place of the database before the store opens; refused, with nothing changed, unless it passes its checks. */
+  restore?: RestoreRequest
+  /**
+   * Whether the core has tmutil keep its folders out of Time Machine, as it does when this is omitted: false hands it a Time Machine
+   * that runs nothing, whatever its platform brings, which a run from the source tree asks for so that the tests of the whole app run none.
+   */
+  tmutil?: boolean
 }
 
 /** A running core. */
@@ -83,8 +135,22 @@ interface Parts {
   startedAt: number
   coreVersion: string
   devMethods: boolean
+  /** Whether the core was given a file to start its worker threads from. */
+  workerScript: boolean
   sttProviders: SttProviderTable
   adapters: ProviderAdapters
+  connectors: ConnectorRegistry
+  keepsBackups: boolean
+  /** Whether the start put a backup in place of the database: one it was asked to restore, or one a start cut short had swapped in. */
+  restored: boolean
+}
+
+/** A backup swapped in for the database, on which no open of the store has succeeded yet. */
+interface Swap {
+  /** The folder that holds the database and side files it replaced. */
+  replaced: string
+  /** What this start was asked to restore; none for a swap that an earlier start left. */
+  request?: RestoreRequest
 }
 
 export interface UseCoreOptions extends StartCoreOptions {
@@ -105,17 +171,22 @@ const INTERRUPTED = "interrupted"
 // How often `withCore` tries while another core takes the folder up or gives it up, and how long it waits between two tries.
 const HANDOVER_TRIES = 50
 const HANDOVER_WAIT_MS = 100
+// A swap that an earlier start made waits for an open to confirm or undo it, which any start does before it serves.
+const RESTORE_CUT_SHORT =
+  "a restore that was cut short has to be settled first: start Kuroko or run `kuroko status` once, then restore again"
 
 /**
- * Runs `use` against the core serving a data folder or, when none is, against one started here for the length of the call.
- * A core that is just starting or stopping there is waited for: `use` then runs again from its start, so once it has done what
- * cannot be done twice it must let no `unavailable` out. `use` is handed the caller's own clock beside the client, to time by.
+ * Runs `use` against the core serving a data folder or one started here for the call, handing it the caller's clock and which of the two.
+ * A core starting or stopping there is waited for and `use` runs again: past what cannot be done twice it must let no `unavailable` out.
  */
-export async function withCore<T>(options: UseCoreOptions, use: (client: Client, clock: Clock) => Promise<T>): Promise<T> {
+export async function withCore<T>(
+  options: UseCoreOptions,
+  use: (client: Client, clock: Clock, started: boolean) => Promise<T>
+): Promise<T> {
   const clock = options.platform?.clock ?? systemClock()
   for (let tries = 1; ; tries++) {
     try {
-      return await useOrStart(options, (client) => use(client, clock))
+      return await useOrStart(options, (client, started) => use(client, clock, started))
     } catch (err) {
       // A use that was told to end has lost its connection to that, and not to a core that will serve again.
       if (tries === HANDOVER_TRIES || options.signal?.aborted === true || !isHandover(err)) throw err
@@ -124,13 +195,16 @@ export async function withCore<T>(options: UseCoreOptions, use: (client: Client,
   }
 }
 
-async function useOrStart<T>({ client, signal, ...start }: UseCoreOptions, use: (client: Client) => Promise<T>): Promise<T> {
+async function useOrStart<T>(
+  { client, signal, ...start }: UseCoreOptions,
+  use: (client: Client, started: boolean) => Promise<T>
+): Promise<T> {
   signal?.throwIfAborted()
   const served = await connectIfServed(homePaths(path.resolve(start.home)).socket, client)
-  if (served !== undefined) return closingAfter(served, use, signal)
+  if (served !== undefined) return closingAfter(served, (found) => use(found, false), signal)
   const core = await startCore(start)
   try {
-    return await closingAfter(await connectCore({ socketPath: core.socketPath, client }), use, signal)
+    return await closingAfter(await connectCore({ socketPath: core.socketPath, client }), (own) => use(own, true), signal)
   } finally {
     await core.stop()
   }
@@ -191,13 +265,34 @@ export async function startCore(options: StartCoreOptions): Promise<Core> {
 
 /** Opens the log and the store of a folder whose lock is held, and serves them. */
 async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions): Promise<Core> {
-  const platform = createPlatform({ paths, overrides: options.platform })
-  const startedAt = platform.clock.monotonic()
+  const overrides = options.tmutil === false ? { ...options.platform, timeMachine: inertTimeMachine() } : options.platform
+  const platform = createPlatform({ paths, overrides, workerScript: options.workerScript })
+  const { clock, logger } = platform
+  const startedAt = clock.monotonic()
   let db: Db | undefined
   try {
-    eraseUnkeptBeforeCopy(paths, platform.logger)
-    db = openStore({ paths, clock: platform.clock, logger: platform.logger, vecExtensionPath: options.vecExtensionPath })
-    const { coreVersion = packageJson.version, devMethods = false, sttProviders = STT_PROVIDERS, adapters = ADAPTERS, cassette } = options
+    const swap = swapBeforeOpening(paths, options.restore, platform)
+    const opened = openOrUndo(paths, swap, { clock, logger, vecExtensionPath: options.vecExtensionPath })
+    db = opened.db
+    // Before anything is served: once a core has served on the swap, putting back what it replaced would lose that work.
+    if (swap !== undefined) finishRestore(swap.replaced, logger)
+    // Marked once the store is open: the schema they were erased under may have had no record to mark them in.
+    if (opened.erased > 0) markErased(db, isoTime(clock.now()))
+    if (swap !== undefined) {
+      // Owed no more only when the backup's file was rewritten after its newest erasure, and this open marked none since.
+      settleOwed(db)
+      if (swap.request === undefined) logger.info(SCOPE, "restore_settled", { outcome: "finished" })
+      else logger.info(SCOPE, "restored", { schemaVersion: opened.schemaVersion, forced: swap.request.force })
+    }
+    const {
+      coreVersion = packageJson.version,
+      devMethods = false,
+      sttProviders = STT_PROVIDERS,
+      adapters = ADAPTERS,
+      connectors = CONNECTORS,
+      cassette,
+      backups = false
+    } = options
     return await serve({
       paths,
       lock,
@@ -206,8 +301,12 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       startedAt,
       coreVersion,
       devMethods,
+      workerScript: options.workerScript !== undefined,
       sttProviders,
-      adapters: withCassette(adapters, cassette)
+      adapters: withCassette(adapters, cassette),
+      connectors,
+      keepsBackups: backups,
+      restored: swap !== undefined
     })
   } catch (err) {
     db?.close()
@@ -218,40 +317,111 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
 }
 
 /**
- * Erases what a process that died left of the meetings that were not to be kept, in a database that is about to be migrated.
- * A migration is run behind a copy of the database: erased only once the store is open, such a meeting would stay in the copy.
+ * Settles what a restore cut short left, then swaps in the backup this start was asked to restore. Returns the swap on which no
+ * open has succeeded yet, this start's or one an earlier start left; a restore asked for while such a swap waits is refused.
  */
-function eraseUnkeptBeforeCopy(paths: HomePaths, logger: Logger): void {
+function swapBeforeOpening(
+  paths: HomePaths,
+  request: RestoreRequest | undefined,
+  { clock, logger }: Pick<Platform, "clock" | "logger">
+): Swap | undefined {
+  const settled = settleRestore(paths, logger)
+  if (request === undefined) return settled === undefined ? undefined : { replaced: settled }
+  // A second swap would leave two folders of what was replaced, and a start could no longer tell which one to put back.
+  if (settled !== undefined) throw new RestoreRefusedError(RESTORE_CUT_SHORT)
+  return { replaced: swapInBackup(paths, request, { clock, logger, newestVersion: MIGRATIONS.length }), request }
+}
+
+/**
+ * Opens the store, having erased what the meetings not to be kept left, and gives the schema it found before migrating: a restored
+ * backup's own. A swap whose open fails is undone, which loses nothing: no core has served on it.
+ */
+function openOrUndo(
+  paths: HomePaths,
+  swap: Swap | undefined,
+  { clock, logger, vecExtensionPath }: Pick<Platform, "clock" | "logger"> & Pick<StartCoreOptions, "vecExtensionPath">
+): { db: Db; erased: number; schemaVersion: number } {
+  try {
+    const found = eraseUnkeptBeforeCopy(paths, logger)
+    return { db: openStore({ paths, clock, logger, vecExtensionPath }), ...found }
+  } catch (err) {
+    if (swap !== undefined) {
+      undoRestore(paths, swap.replaced)
+      // A restore asked for at this start hears of its failure from the error.
+      if (swap.request === undefined) logger.info(SCOPE, "restore_settled", { outcome: "undone" })
+    }
+    throw err
+  }
+}
+
+/**
+ * Erases what a process that died left of the meetings not to be kept and of the answers it never showed, in a database about to be
+ * migrated. A migration runs behind a copy: erased only once the store is open, either would stay in it.
+ */
+function eraseUnkeptBeforeCopy(paths: HomePaths, logger: Logger): { erased: number; schemaVersion: number } {
   const db = openDatabase({ file: paths.dbFile, vecExtensionPath: null, logger })
   try {
-    if (schemaVersion(db) >= MIGRATIONS.length) return
+    const version = schemaVersion(db)
+    if (version >= MIGRATIONS.length) return { erased: 0, schemaVersion: version }
     const erased = deleteUnkeptLeftovers(db)
     if (erased > 0) logger.info(SCOPE, "unkept_meetings_erased", { meetings: erased })
+    const answers = deleteUnshownLeftovers(db)
+    if (answers > 0) logger.info("answer", "unshown_erased", { answers })
+    return { erased: erased + answers, schemaVersion: version }
   } finally {
     db.close()
   }
 }
 
 /**
- * Builds what a core holds a meeting with, beside what takes its lines into the event log: the choice of a speech-to-text
- * provider and the session. Before any of it is served, it settles what a process that died in the middle of a meeting left.
+ * Builds what a core holds a meeting with, beside what takes its lines into the event log: the choice of a speech-to-text provider,
+ * the chips, the watch for questions, the session and the meeting calendar; it settles what a core that died in a meeting left.
  */
 function prepareMeetings(
   { platform, db, sttProviders }: Pick<Parts, "platform" | "db" | "sttProviders">,
   meetingLog: MeetingLog,
-  publish: RpcServer["publish"]
+  publish: RpcServer["publish"],
+  models: ModelRunner,
+  answers: Answers,
+  budget: Budget
 ) {
   const { clock, logger, random, secrets, allowList, sockets } = platform
   const stt = chooseStt({ db, clock, logger, secrets, allowList, sockets, providers: sttProviders })
-  const sessionService = createSessionService({ db, clock, random, logger, sttProvider: stt.provider, meetingLog, publish })
+  const keyterms = createKeytermSource({ db, clock, logger, attendees: () => meetingCalendar.attendeeNames() })
+  const suggestions = createCoreSuggestions({
+    db,
+    clock,
+    logger,
+    answers,
+    budget,
+    publish,
+    saidTo: (meetingId) => sessionService.session.saidTo(meetingId)
+  })
+  const questions = createCoreQuestionWatch({ db, clock, random, logger, runner: models, listener: suggestions, budget })
+  const sessionService = createSessionService({
+    db,
+    clock,
+    random,
+    logger,
+    sttProvider: stt.provider,
+    keyterms,
+    meetingLog,
+    questions,
+    suggestions,
+    calendar: { changed: () => meetingCalendar.changed() },
+    publish
+  })
+  const meetingCalendar = createMeetingCalendar({ db, clock, logger, standing: sessionService.standing, publish })
   // A process that died between storing a line and appending its event left the log a line short of a meeting it keeps.
   for (const meeting of unfinishedMeetings(db)) if (meeting.keep) meetingLog.catchUp(meeting.id)
   sessionService.session.recover()
-  return { meetingLog, stt, sessionService }
+  return { meetingLog, stt, sessionService, suggestions, meetingCalendar }
 }
 
 /** Puts an open store on the socket, and returns the handle that takes it all down again. */
-async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMethods, sttProviders, adapters }: Parts): Promise<Core> {
+async function serve(parts: Parts): Promise<Core> {
+  const { paths, lock, platform, db, startedAt, coreVersion, devMethods, workerScript, sttProviders, adapters, connectors, keepsBackups } =
+    parts
   const { clock, logger, random, secrets } = platform
   const uptimeMs = (): number => Math.round(clock.monotonic() - startedAt)
   let follow: (stop: Promise<void>) => void = () => {}
@@ -281,6 +451,7 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
     logger
   })
   const models = createModelRunner({ ...seams, secrets, settings, catalog: CATALOG, costOf, providers })
+  const budget = createBudget({ db, clock, logger, secrets, catalog: CATALOG, costOf })
   const embedding = createEmbeddingWork({ ...seams, models })
   const retrieve = createRetriever({ db, clock, logger, models, backlogPending: embedding.backlogPending })
   const meetingLog = createMeetingLog({
@@ -291,20 +462,91 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
     wake: () => scheduler.wake(),
     endAnswers: (meetingId) => answers.cancelAskedIn(meetingId)
   })
+  const candidates: Candidates = new Map()
+  // What an account's connector is built from, and how each credential offered in an account's place stands: the methods
+  // and the check job share both, so that they reach a source the same way and each sees what the other made of an offer.
+  const accounts = {
+    connectors,
+    secrets,
+    files: (root: string) => platform.files(root),
+    http: platform.http,
+    sockets: platform.sockets,
+    workers: platform.workers,
+    clock,
+    logger,
+    settings,
+    candidates
+  }
+  // A part of the list of their own: a host a source shares with a model provider, or with a session's speech-to-text,
+  // stays when the source's last credential goes.
+  const sourceHosts = createSourceHosts({ db, connectors, secrets, settings, allowList: platform.allowList.part() })
+  const watches = createFolderWatches({ ...seams, folderWatch: platform.folderWatch, wake: () => scheduler.wake() })
+  const stops = createAccountStops()
+  // A check is called off only when its account is removed: it runs for a paused account, and an offer waits for it.
+  const leaving = createAccountStops()
+  // One for the calendar's reads and the removals alike: the token a removal forgets is the one the reads would use.
+  const tokens = createAccessTokens({ http: platform.http, clock })
+  const tellSourcesChanged = (accountId: string): void => rpc.publish("sources.changed", { accountIds: [accountId] })
+  // Shared by every job that asks a source about one of an account's streams, by its cursor, by its listing or by id:
+  // stopping the account's reads calls off each of them.
+  const readSeams: SyncJobSeams = {
+    ...accounts,
+    db,
+    random,
+    stops,
+    onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds),
+    onFactsChanged: (subjectIds) => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds),
+    onChanged: tellSourcesChanged
+  }
   const scheduler = createScheduler({
     db,
     clock,
     logger,
+    // Somebody waits for a check, and what a removal or an erasure takes away was asked to go, from the log file too: each is
+    // short, and reads and cuts are many.
+    first: [CHECK_JOB, DISCONNECT_JOB, TRUNCATE_LOG_JOB],
+    // Live alone: a paused meeting hears nothing, and one left paused must not hold a first read to five jobs a second.
+    inMeeting: () => meetings.sessionService.standing().state === "live",
+    // The embedding of chunks is the one kind of job that calls a model unasked: it waits while the cap holds such work.
+    held() {
+      const { paused, nextLookAt } = budget.standing("embed")
+      return paused === null ? NOTHING_HELD : { kinds: [EMBED_JOB], until: nextLookAt }
+    },
     handlers: {
       // A unit that was cut again may hold chunks that wait for their vectors.
       ...followedBy(derivationHandlers({ db, clock, models }), embedding.chunksMayWait),
+      ...factDerivationHandlers({
+        db,
+        clock,
+        logger,
+        onFactsChanged: (subjectIds) => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
+      }),
       ...disconnectHandlers({
         db,
         clock,
         random,
-        onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds)
+        onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds),
+        onFactsChanged: (subjectIds) => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
       }),
-      ...truncationHandlers({ db, clock, random }),
+      ...truncationHandlers({ db }),
+      ...onSchedule(
+        { db, clock, random, leaving, hostsMayHaveChanged: () => sourceHosts.mayHaveChanged() },
+        checkHandlers({ ...accounts, db, random, onChanged: tellSourcesChanged })
+      ),
+      ...syncHandlers(readSeams),
+      ...refetchHandlers(readSeams),
+      ...sweepHandlers(readSeams),
+      ...calendarHandlers({
+        ...seams,
+        http: platform.http,
+        secrets,
+        tokens,
+        stops,
+        settings,
+        version: coreVersion,
+        onChanged: tellSourcesChanged,
+        rowsChanged: () => meetings.meetingCalendar.changed()
+      }),
       ...embedding.handlers,
       ...meetingLog.handlers
     }
@@ -314,34 +556,114 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
     ...seams,
     runner: models,
     retrieve,
+    bringUpToDate(subjectId) {
+      const onFactsChanged = (subjectIds: string[]): void => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
+      bringFactsUpToDate({ db, clock, logger, onFactsChanged }, subjectId)
+    },
     saidTo: (meetingId) => meetings.sessionService.session.saidTo(meetingId),
-    publish: (event, params) => rpc.publish(event, params)
+    briefFor: (meetingId) => meetings.meetingCalendar.briefFor(meetingId),
+    publish: (event, params) => rpc.publish(event, params),
+    followUp: {
+      embedQueries: createQueryEmbedder({ db, clock, logger, models }),
+      deepTakesTools() {
+        try {
+          return TAKES_TOOLS.has(resolveRole("answer.deep", settings(), secrets, CATALOG).provider)
+        } catch (err) {
+          // No key serves deep answers: no deeper search can be asked of them, which the answer then says.
+          if (err instanceof RpcError && err.code === "not_configured") return false
+          throw err
+        }
+      },
+      budget
+    }
   })
   // Before the socket listens: a start that cannot queue what it has to finish must not come to serve at all.
   resumeRemovals({ db, clock, random })
-  settleWhatADeadCoreLeft(db, logger)
-  const meetings = prepareMeetings({ platform, db, sttProviders }, meetingLog, (event, params) => rpc.publish(event, params))
+  // A source's secret that the core holds as it starts has that source's hosts allowed before any job asks for them.
+  sourceHosts.mayHaveChanged()
+  // Every stream that is read is read at a start, and each account's daily check is asked for where none waits.
+  queueReads({ db, clock, random })
+  for (const account of listAccounts(db)) queueDailyCheck({ db, clock, random }, account.id)
+  // A restored backup holds again what a source deleted after it was taken, until a sweep of the stream finds it gone.
+  if (parts.restored) sweepEveryStreamRead({ db, clock, random })
+  // The calendar is read at a start too while a switch asks for it; with both off, whatever a core left of it goes.
+  settleCalendar({ db, clock, random, settings })
+  enqueueFactsOwed({ db, clock, random })
+  settleWhatADeadCoreLeft(seams)
+  const meetings = prepareMeetings(
+    { platform, db, sttProviders },
+    meetingLog,
+    (event, params) => rpc.publish(event, params),
+    models,
+    answers,
+    budget
+  )
   embedding.modelMayHaveChanged()
+  const backups = createBackups({
+    db,
+    paths,
+    clock,
+    logger,
+    timeMachine: platform.timeMachine,
+    secondFolder: () => settings()["backups.secondFolder"],
+    // A rewrite or a check holds the loop: no meeting in session and no answer being worked out may wait for it.
+    idle: () => meetings.sessionService.standing().state === "idle" && !answers.answering()
+  })
   const handlers = createHandlers({
     ...state,
     ...seams,
     ...meetings,
     pid: process.pid,
     loopDelay: platform.loopDelay,
-    secrets,
     catalog: CATALOG,
+    providers,
+    allowList: platform.allowList,
+    knownHosts: [...Object.values(CATALOG), ...Object.values(sttProviders), ...Object.values(connectors)].flatMap((entry) => entry.hosts),
     models,
+    budget,
     retrieve,
     answers,
-    files: (root) => platform.files(root),
+    ...accounts,
+    devMethods,
     startedAt,
+    backups,
     wake() {
       embedding.chunksMayWait()
       scheduler.wake()
     },
-    modelsMayHaveChanged() {
+    stopReads: (accountId) => stops.stop(accountId),
+    stopChecks: (accountId) => leaving.stop(accountId),
+    credentialsMayHaveChanged: () => sourceHosts.mayHaveChanged(),
+    releaseGrant(account) {
+      releaseGoogleGrant({ http: platform.http, clock, logger, secrets, tokens, settings }, account)
+      // The removal took the account's calendar rows: windows stop showing its meetings now, not at the next edge of a cue.
+      meetings.meetingCalendar.changed()
+    },
+    foldersMayHaveChanged: () => void watches.mayHaveChanged(),
+    secretSet(accountId) {
+      sourceHosts.mayHaveChanged()
+      queueReads({ db, clock, random }, accountId)
+      queueDailyCheck({ db, clock, random }, accountId)
+      requestCalendarRead({ db, clock, random, settings }, accountId)
+    },
+    resumed() {
+      // A source that was away before the sleep is tried as after its first failure: the network the Mac wakes to is another.
+      restartUnavailableWaits(db, isoTime(clock.now()))
+      queueReads({ db, clock, random })
+      requestCalendarRead({ db, clock, random, settings })
+      // The core's timers do not count the Mac's sleep: a cue that came or went meanwhile is told now.
+      meetings.meetingCalendar.changed()
+      scheduler.wake()
+      // A folder whose watch was refused or ended is watched again: the Mac may wake to a disk that was away.
+      void watches.mayHaveChanged()
+    },
+    configurationMayHaveChanged() {
+      // Where a source is reached is a setting too.
+      sourceHosts.mayHaveChanged()
       providers.mayHaveChanged()
       embedding.modelMayHaveChanged()
+      settleCalendar({ db, clock, random, settings })
+      meetings.meetingCalendar.changed()
       scheduler.wake()
     },
     // The shutdown method has nobody to tell of a failed stop: whoever waits on `stopped` hears of it.
@@ -361,12 +683,18 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
     rpc.publish("core.status", { status: "stopping" })
     // While the connections are still there to hear of it, and the store is still open to take what the session holds.
     meetings.sessionService.interrupt()
+    // What the chips and the cue still wait for, such as the end of a pause, would read the store once it is closed.
+    meetings.suggestions.stop()
+    meetings.meetingCalendar.stop()
     // While the socket still carries their end to whoever follows them, and well before the store closes.
     answers.cancelAll()
+    // A watch keeps the process alive, and a change it told later would queue a read in a store that is closing.
+    watches.close()
     await closeSocket()
     try {
       // The store stays open until the background work has let go of it.
       await scheduler.stop()
+      await backups.stop()
       db.close()
       logger.info(SCOPE, "stopped", { uptimeMs: uptimeMs() })
     } finally {
@@ -379,26 +707,56 @@ async function serve({ paths, lock, platform, db, startedAt, coreVersion, devMet
   }
 
   try {
-    logger.info(SCOPE, "ready", { ...state, secrets: secrets.names().length, startMs: uptimeMs() })
+    logger.info(SCOPE, "ready", { ...state, workerScript, secrets: secrets.names().length, startMs: uptimeMs() })
+    // Within the guard: the backups write their record as they begin, and a start that cannot write it must not go on serving.
+    if (keepsBackups) backups.start()
   } catch (err) {
     // A start that fails this late must not leave the socket serving a core that reported it could not start.
     await closeSocket()
     throw err
   }
+  // The cue keeps its own time from what the calendar holds at the start, once the socket is there to tell windows on.
+  meetings.meetingCalendar.changed()
   // Begun last, so that a start that fails has no background work to stop before its store is closed.
   scheduler.start()
+  // Not awaited, and only once the socket listens: a folder on a disk that does not answer never keeps a core from serving.
+  void watches.mayHaveChanged()
   return { paths, socketPath: paths.socket, stop, stopped }
 }
 
 /**
- * Puts right what only a start can tell was left half done: an answer still marked as running has nobody working it out, and
- * while the vector extension was not loaded a chunk that went left its vector behind, and one that took another time the old time.
+ * Puts right what only a start can tell was left half done: an answer still marked as running has nobody working it out, a chunk that
+ * went in a migration or without the vector extension left its vector behind, and one that took another time without it the old time.
  */
-function settleWhatADeadCoreLeft(db: Db, logger: Platform["logger"]): void {
+function settleWhatADeadCoreLeft({ db, clock, random, logger }: Pick<Platform, "clock" | "random" | "logger"> & { db: Db }): void {
   const answers = failRunningAnswers(db, INTERRUPTED)
   if (answers > 0) logger.info("answer", "interrupted", { answers })
-  const vectors = removeOrphanVectors(db)
+  // An answer prepared before anyone asked and never shown has nobody left to show it to: it goes, as at its meeting's end.
+  const unshown = db.transaction(() => {
+    const erased = eraseUnshownAnswers(db).length
+    if (erased > 0) truncateLogSoon({ db, clock, random })
+    return erased
+  })
+  if (unshown > 0) logger.info("answer", "unshown_erased", { answers: unshown })
+  const vectors = db.transaction(() => {
+    const removed = removeOrphanVectors(db)
+    // A vector is made of what its chunk said, and the chunk may have gone with a deletion: the log file is emptied as after any erasure.
+    if (removed > 0) truncateLogSoon({ db, clock, random })
+    return removed
+  })
   if (vectors > 0) logger.info("store", "orphan_vectors_removed", { vectors })
   const times = correctVectorTimes(db)
   if (times > 0) logger.info("store", "vector_times_corrected", { vectors: times })
+}
+
+/** Makes the sweep of every stream that is read due now: a sweep under way goes on, and its run decides for any other. */
+function sweepEveryStreamRead(seams: Pick<Platform, "clock" | "random"> & { db: Db }): void {
+  const { db } = seams
+  db.transaction(() => {
+    for (const account of listAccounts(db)) {
+      const state = readAccountState(db, account.id)
+      if (!isRead(account, state)) continue
+      sweepNow(seams, account.id, state.streams)
+    }
+  })
 }

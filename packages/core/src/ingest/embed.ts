@@ -109,7 +109,7 @@ async function embed(
   const startedAt = clock.monotonic()
   let vectors: Float32Array[]
   try {
-    vectors = await models.embed(due.map(embeddingText), "document", { signal })
+    vectors = await models.embed(due.map(embeddingText), "document", { signal, budget: "unprompted" })
   } catch (err) {
     if (!(err instanceof ProviderError)) throw err
     // Called off by whoever runs the step, the request says nothing of the provider: the chunks keep their place, uncounted.

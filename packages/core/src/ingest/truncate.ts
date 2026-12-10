@@ -1,9 +1,8 @@
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import type { Random } from "../platform/random"
+import { markErased } from "../store/backupState"
 import { truncateLog, type Db } from "../store/database"
-import { hasOwedJob } from "../store/jobs"
-import { DERIVE_JOB } from "./derive"
 import { isoTime } from "./encoding"
 import { enqueue, type JobHandlers } from "./jobs"
 
@@ -18,8 +17,8 @@ export const TRUNCATE_LONGEST_WAIT_MS = 10_000
 export class LogInUseError extends KurokoError {}
 
 /**
- * Asks for the write-ahead log to be emptied once the erasures have been quiet for a moment: until then it holds the pages
- * as they were. Call it in the transaction that erased, so that the request is stored with the erasure or not at all.
+ * Asks for the write-ahead log to be emptied once the erasures have been quiet for a moment, since until then it holds the pages
+ * as they were, and marks the erasure for the backups. Call it in the transaction that erased: both are stored with it or not at all.
  */
 export function truncateLogSoon(seams: { db: Db; clock: Clock; random: Random }): void {
   enqueue(seams, {
@@ -29,16 +28,14 @@ export function truncateLogSoon(seams: { db: Db; clock: Clock; random: Random })
     delayMs: TRUNCATE_QUIET_MS,
     maxWaitMs: TRUNCATE_LONGEST_WAIT_MS
   })
+  markErased(seams.db, isoTime(seams.clock.now()))
 }
 
 /** What a job runner needs to empty the log. A run that another connection kept from it fails, and so is tried again later. */
-export function truncationHandlers(seams: { db: Db; clock: Clock; random: Random }): JobHandlers {
-  const { db, clock } = seams
+export function truncationHandlers({ db }: { db: Db }): JobHandlers {
   return {
     [TRUNCATE_LOG_JOB]: () => {
       if (!truncateLog(db)) throw new LogInUseError("the write-ahead log was not emptied: another connection is using the database")
-      // A derivation still owed takes a deleted text out of its chunks only when it runs: the log is emptied again after it.
-      if (hasOwedJob(db, DERIVE_JOB, isoTime(clock.now()))) truncateLogSoon(seams)
     }
   }
 }

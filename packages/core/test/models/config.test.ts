@@ -23,7 +23,22 @@ function holding(providers: ProviderName[]): Secrets {
 
 /** The settings of a new core, with one role given to a provider's made-up model. */
 function withRole(role: TextRole, provider: ProviderName): Settings {
-  const settings = { "answer.notes": "", "stt.provider": null, "stt.endpoints": {}, ...settingsAsNew() }
+  const settings: Settings = {
+    "answer.notes": "",
+    "answer.withdraw": false,
+    "stt.provider": null,
+    "stt.endpoints": {},
+    "stt.keyterms": false,
+    "stt.ownTerms": [],
+    "stt.blockedTerms": [],
+    "meeting.brief": false,
+    "meeting.cue": false,
+    "sources.endpoints": {},
+    "meeting.suggestions": "off",
+    "cost.dailyCapUsd": 5,
+    "backups.secondFolder": null,
+    ...settingsAsNew()
+  }
   settings["models.roles"][role] = { provider, model: `made-up-${provider}-numbat`, effort: "high" }
   return settings
 }
@@ -31,8 +46,18 @@ function withRole(role: TextRole, provider: ProviderName): Settings {
 function withEmbedding(provider: ProviderName): Settings {
   return {
     "answer.notes": "",
+    "answer.withdraw": false,
     "stt.provider": null,
     "stt.endpoints": {},
+    "stt.keyterms": false,
+    "stt.ownTerms": [],
+    "stt.blockedTerms": [],
+    "meeting.brief": false,
+    "meeting.cue": false,
+    "sources.endpoints": {},
+    "meeting.suggestions": "off",
+    "cost.dailyCapUsd": 5,
+    "backups.secondFolder": null,
     ...settingsAsNew(),
     "models.embedding": { provider, model: `made-up-${provider}-embedding`, dimensions: 256 }
   }

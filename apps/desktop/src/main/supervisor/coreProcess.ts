@@ -38,12 +38,17 @@ export function coreEnvironment(env: NodeJS.ProcessEnv, system: SystemFolders): 
 }
 
 /**
- * The arguments of the core's process: its data folder and the sqlite-vec library. A run from the source tree adds
- * the flag that has the core serve its development methods, which a packaged app's core never does.
+ * The arguments of the core's process: its data folder and the sqlite-vec library. A run from the source tree adds the flag that
+ * has the core serve its development methods, and the one that has it run no tmutil when told to; a packaged app's core gets neither.
  */
-export function coreArguments({ home, vecExtension, packaged }: Pick<CoreProcessOptions, "home" | "vecExtension" | "packaged">): string[] {
+export function coreArguments({
+  home,
+  vecExtension,
+  packaged,
+  tmutil
+}: Pick<CoreProcessOptions, "home" | "vecExtension" | "packaged" | "tmutil">): string[] {
   const always = ["--home", home, "--vec-extension", vecExtension]
-  return packaged ? always : [...always, "--dev"]
+  return packaged ? always : [...always, "--dev", ...(tmutil ? [] : ["--no-tmutil"])]
 }
 
 /** Thrown instead of connecting to a socket that was there before the core's process started: it is another core's. */
@@ -74,6 +79,8 @@ export interface CoreProcessOptions {
   vecExtension: string
   /** Whether the app is a packaged one, and not a run from the source tree. */
   packaged: boolean
+  /** Whether the core has tmutil keep the data folder out of Time Machine: a run from the source tree may be told it does not. */
+  tmutil: boolean
   env: NodeJS.ProcessEnv
 }
 

@@ -3,10 +3,11 @@ import { AccountBeingRemovedError } from "../../src/ingest/append"
 import { derivationHandlers, deriveUnit } from "../../src/ingest/derive"
 import { DISCONNECT_JOB, disconnectAccount, disconnectHandlers, REMOVAL_STEPS, resumeRemovals } from "../../src/ingest/disconnect"
 import { embedBatch, vectorIndexInUse } from "../../src/ingest/embed"
+import { factDerivationHandlers } from "../../src/ingest/facts"
 import { drain, enqueue, runDue, type RunSummary } from "../../src/ingest/jobs"
 import { TRUNCATE_LOG_JOB, truncationHandlers } from "../../src/ingest/truncate"
 import { searchKeyword } from "../../src/index/keyword"
-import { finishAnswer, insertAnswer, listAccounts, readAccount, removeOrphanVectors } from "../../src/store"
+import { finishAnswer, insertAnswer, listAccounts, readAccount, removeOrphanVectors, saveLimit } from "../../src/store"
 import { embeddings, fullVectorRows, openVectorBench, storedVectors } from "../index/support"
 import { modelsOver } from "../server/support"
 import {
@@ -60,7 +61,29 @@ function refuseDeletes(bench: Bench, table: (typeof EVERY_TABLE)[number] | "job"
   return { allow: () => bench.db.exec("DROP TRIGGER refuse_deletes") }
 }
 
-/** Fills two accounts with events, chunks, a cursor and a failure each. */
+/** Stores, as an account's sweeps would, a sweep of each of so many streams, and so many ids gathered in the first of them. */
+function gathered(bench: Bench, accountId: string, { streams, ids }: { streams: number; ids: number }): void {
+  bench.db.transaction(() => {
+    for (let stream = 0; stream < streams; stream++) {
+      bench.db.run(
+        "INSERT INTO sweep (account_id, stream, phase, due_at, updated_at) VALUES (?, ?, 'idle', ?, ?)",
+        accountId,
+        `team-${stream}`,
+        at(0),
+        at(0)
+      )
+    }
+    for (let id = 0; id < ids; id++) {
+      bench.db.run(
+        "INSERT INTO sweep_item (account_id, stream, object_id, found) VALUES (?, 'team-0', ?, 'listed')",
+        accountId,
+        `issue-${id}`
+      )
+    }
+  })
+}
+
+/** Fills two accounts with events, chunks, a cursor, a failure and a limit each. */
 async function twoAccounts(): Promise<Bench> {
   const bench = openBench()
   connect(bench.db, OTHER_ACCOUNT)
@@ -68,11 +91,20 @@ async function twoAccounts(): Promise<Bench> {
     const failures = [{ source: "slack", kind: "message", objectId: "m9", reason: "unreadable_item" }]
     append(bench, [message("m1"), issue("issue-1"), document("doc-1")], { accountId, cursor: "page-2", failures })
     append(bench, [removal("tombstone", message("m1"), at(5))], { accountId })
+    saveLimit(bench.db, { accountId, resource: "core", until: at(60), at: at(0) })
   }
   await deriveQueued(bench)
-  // The two deletions left the database's log file to be emptied: done here, so that a test begins with nothing queued.
-  await drain(bench, truncationHandlers(bench), { ignoreDelays: true })
+  // Each issue's facts are read, and the two deletions left the database's log file to be emptied: done here, so that a
+  // test begins with nothing queued.
+  await drain(bench, { ...factDerivationHandlers(bench), ...truncationHandlers(bench) }, { ignoreDelays: true })
   return bench
+}
+
+/** The requests the queue gave up after their five tries, by their kind and the account each was handed. */
+function givenUp(bench: Bench): unknown[] {
+  return bench.db.all(
+    "SELECT kind, json_extract(payload_json, '$.accountId') AS accountId FROM job WHERE status = 'failed' ORDER BY kind, accountId"
+  )
 }
 
 /** Runs the removals that were asked for until none is due, as the background work does. */
@@ -163,6 +195,42 @@ describe("the removal of an account, run to its end by the background work", () 
     expect(requests(bench)).toEqual([])
   })
 
+  test("takes the requests to cut a unit and to read an item of it that failed for good, in the run that takes the account, and leaves another account's", async () => {
+    const bench = await twoAccounts()
+    for (const accountId of [ACCOUNT, OTHER_ACCOUNT]) append(bench, [issue("issue-9", { key: "ENG-9" })], { accountId })
+    // The database refuses every chunk and every claim: the cut and the reading of each account's new issue fail at their five tries.
+    bench.db.exec(
+      `CREATE TRIGGER refuse_chunks BEFORE INSERT ON chunk BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;
+       CREATE TRIGGER refuse_claims BEFORE INSERT ON claim BEGIN SELECT RAISE(ABORT, 'refused by the test'); END`
+    )
+    const tried = await drain(bench, { ...derivationHandlers(bench), ...factDerivationHandlers(bench) }, { ignoreDelays: true })
+    bench.db.exec("DROP TRIGGER refuse_chunks; DROP TRIGGER refuse_claims")
+    const before = givenUp(bench)
+    const refusal = refuseDeletes(bench, "source_account")
+    disconnectAccount(bench, ACCOUNT)
+
+    // Every step but the last, which is refused: the account still has its row, and the queue what it gave up of it.
+    await removing(bench)
+    const beforeTheLastStep = { account: readAccount(bench.db, ACCOUNT)?.status, givenUp: givenUp(bench) }
+    refusal.allow()
+    bench.clock.advance(30 * SECOND)
+    expect(await removing(bench)).toMatchObject({ failed: 0 })
+
+    expect(tried).toEqual({ done: 0, failed: 20 })
+    expect(before).toEqual([
+      { kind: "derive", accountId: OTHER_ACCOUNT },
+      { kind: "derive", accountId: ACCOUNT },
+      { kind: "facts", accountId: OTHER_ACCOUNT },
+      { kind: "facts", accountId: ACCOUNT }
+    ])
+    expect(beforeTheLastStep).toEqual({ account: "disconnected", givenUp: before })
+    expect(readAccount(bench.db, ACCOUNT)).toBeUndefined()
+    expect(givenUp(bench)).toEqual([
+      { kind: "derive", accountId: OTHER_ACCOUNT },
+      { kind: "facts", accountId: OTHER_ACCOUNT }
+    ])
+  })
+
   test("asks for the database's log file to be emptied in the run that takes the account, two seconds on, and in no run before", async () => {
     const bench = await twoAccounts()
     const handlers = disconnectHandlers(bench)
@@ -195,12 +263,13 @@ describe("the removal of an account, run to its end by the background work", () 
 
   test("removes each of them itself, without leaning on the database to follow a deleted account", async () => {
     const bench = await twoAccounts()
+    const withLimits = [...ACCOUNT_TABLES, "sync_limit"]
     bench.db.exec("PRAGMA foreign_keys = OFF")
 
     await removed(bench, ACCOUNT)
 
-    expect(held(bench, ACCOUNT)).toEqual([0, 0, 0, 0, 0])
-    expect(held(bench, OTHER_ACCOUNT)).toEqual([4, 3, 2, 1, 1])
+    expect(held(bench, ACCOUNT, withLimits)).toEqual([0, 0, 0, 0, 0, 0])
+    expect(held(bench, OTHER_ACCOUNT, withLimits)).toEqual([4, 3, 2, 1, 1, 1])
   })
 
   test("takes the account's text out of the full-text index, and leaves the index in step", async () => {
@@ -293,7 +362,10 @@ describe("the removal of an account, run to its end by the background work", () 
 describe("the steps of a removal", () => {
   const NOTES = 30
 
-  /** A bench whose account holds thirty short notes, each a chunk, and whose other account holds one. */
+  /**
+   * A bench whose account holds thirty short notes, each a chunk, and a sweep with an id it gathered, and whose other account
+   * holds one note; each has a limit.
+   */
   async function withNotes(): Promise<Bench> {
     const bench = openBench()
     connect(bench.db, OTHER_ACCOUNT)
@@ -302,9 +374,49 @@ describe("the steps of a removal", () => {
     )
     append(bench, notes, { cursor: "page-2", failures: [{ source: "gdrive", kind: "document", objectId: "note-x", reason: "too_large" }] })
     append(bench, [document("note-kept", { text: "The quokka census is kept." })], { accountId: OTHER_ACCOUNT })
+    for (const accountId of [ACCOUNT, OTHER_ACCOUNT]) saveLimit(bench.db, { accountId, resource: "core", until: at(60), at: at(0) })
+    gathered(bench, ACCOUNT, { streams: 1, ids: 1 })
     await deriveQueued(bench)
     return bench
   }
+
+  test("a step may take 8 chunks of 1,600 bytes in all, or 100 objects that answers name, 500 heads, 100 events of 1,000,000 bytes in all, 500 failures, 500 cursors, 500 limits, 500 gathered ids or 500 sweeps, the tables in that order", () => {
+    expect(REMOVAL_STEPS).toEqual([
+      { table: "chunk", rows: 8, bytes: 1_600 },
+      { table: "answer_object", rows: 100 },
+      { table: "object_head", rows: 500 },
+      { table: "source_event", rows: 100, bytes: 1_000_000 },
+      { table: "sync_failure", rows: 500 },
+      { table: "sync_stream", rows: 500 },
+      { table: "sync_limit", rows: 500 },
+      { table: "sweep_item", rows: 500 },
+      { table: "sweep", rows: 500 }
+    ])
+  })
+
+  test("the ids an account's sweeps gathered go 500 to a step, then the sweeps, then the account", async () => {
+    const bench = openBench()
+    const handlers = disconnectHandlers(bench)
+    gathered(bench, ACCOUNT, { streams: 2, ids: 1_001 })
+    disconnectAccount(bench, ACCOUNT)
+    const left: number[][] = []
+    const there: boolean[] = []
+
+    for (let run = 0; run < 5; run++) {
+      await runDue(bench, handlers, { limit: 1 })
+      left.push(held(bench, ACCOUNT, ["sweep_item", "sweep"]))
+      there.push(readAccount(bench.db, ACCOUNT) !== undefined)
+    }
+
+    expect(left).toEqual([
+      [501, 2],
+      [1, 2],
+      [0, 2],
+      [0, 0],
+      [0, 0]
+    ])
+    expect(there).toEqual([true, true, true, true, false])
+  })
 
   test("a step is bounded by the content it takes too: long chunks and large events go one to a run, however few rows that is", async () => {
     const bench = openBench()
@@ -341,8 +453,8 @@ describe("the steps of a removal", () => {
   test("each run takes rows of one table and no more than a step may, the tables in turn, and the last run the account and its request", async () => {
     const bench = await withNotes()
     const handlers = disconnectHandlers(bench)
-    // An answer that was cut from one of the notes: the note of that is a row of the account too.
-    const everyTable = [...ACCOUNT_TABLES, "answer_object"]
+    // An answer that was cut from one of the notes: the note of that is a row of the account too, as its limit and its sweep are.
+    const everyTable = [...ACCOUNT_TABLES, "answer_object", "sync_limit", "sweep_item", "sweep"]
     insertAnswer(bench.db, {
       id: "answer-1",
       meetingId: null,
@@ -351,12 +463,14 @@ describe("the steps of a removal", () => {
       question: "How many herons?",
       promptVersion: "p"
     })
-    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, totalMs: 1 }
+    const timings = { retrievalMs: 1, firstTextMs: 1, firstLineMs: 1, firstConfirmedMs: null, totalMs: 1 }
     const objects = [{ accountId: ACCOUNT, source: "gdrive", objectId: "note-0" }]
     finishAnswer(bench.db, "answer-1", {
       state: "cited",
       reason: null,
       text: "The heron count stood at 0 [E1]",
+      lines: null,
+      checkVersion: null,
       timings,
       citations: [],
       objects
@@ -376,7 +490,7 @@ describe("the steps of a removal", () => {
       return tables.filter((table) => table.rows !== 0)
     })
     const most = new Map(REMOVAL_STEPS.map((step) => [step.table as string, step.rows]))
-    expect(left[0]).toEqual([NOTES, NOTES, NOTES, 1, 1, 1])
+    expect(left[0]).toEqual([NOTES, NOTES, NOTES, 1, 1, 1, 1, 1, 1])
     expect(taken.filter((tables) => tables.length > 1)).toEqual([])
     expect(taken.flat().filter(({ table, rows: count }) => count < 1 || count > (most.get(table) ?? 0))).toEqual([])
     expect([...new Set(taken.flat().map(({ table }) => table))]).toEqual(REMOVAL_STEPS.map((step) => step.table))
@@ -435,7 +549,8 @@ describe("the steps of a removal", () => {
     expect(bench.db.all("SELECT object_id FROM source_event WHERE object_id = 'note-new'")).toEqual([])
   })
 
-  test("another job that falls due while an account is being removed is run after one more step at most, not after the last", async () => {
+  // A core takes due checks, a removal's steps and the log's emptying before every other kind of job: there only those get this turn.
+  test("in a queue that takes the oldest job first, another job that falls due while an account is being removed is run after one more step at most, not after the last", async () => {
     const bench = await withNotes()
     const handlers = { ...derivationHandlers(bench), ...disconnectHandlers(bench) }
     disconnectAccount(bench, ACCOUNT)
@@ -467,8 +582,9 @@ describe("the steps of a removal", () => {
     const tooEarly = await removing(bench)
     bench.clock.advance(30 * SECOND)
 
-    expect(failed).toEqual({ done: 1, failed: 1 })
-    // The chunks went in the step before; the heads, and everything a later step takes, are all there.
+    expect(failed).toEqual({ done: 2, failed: 1 })
+    // What the timeline held of the issue went first and the chunks in the step after; the heads, and everything a later
+    // step takes, are all there.
     expect(left).toMatchObject({
       held: [4, 3, 0, 1, 1],
       status: "disconnected",
@@ -508,7 +624,8 @@ describe("resumeRemovals", () => {
     resumeRemovals(bench)
     const asked = requests(bench)
 
-    expect(tried).toEqual({ done: 0, failed: 5 })
+    // The first run took what the timeline held of the account's issue; every run after it met the refusal.
+    expect(tried).toEqual({ done: 1, failed: 5 })
     expect(givenUp).toMatchObject([{ key: ACCOUNT, status: "failed", attempts: 5 }])
     expect(leftAlone).toEqual({ done: 0, failed: 0 })
     expect(asked).toMatchObject([
@@ -524,6 +641,8 @@ describe("resumeRemovals", () => {
     const bench = await twoAccounts()
     refuseDeletes(bench, "chunk")
     disconnectAccount(bench, ACCOUNT)
+    // Its first run takes what the timeline held of the account's issue: the chunks, which are refused, are the step after.
+    await runDue(bench, disconnectHandlers(bench), { limit: 1 })
     bench.clock.advance(SECOND)
     disconnectAccount(bench, OTHER_ACCOUNT)
     // The older of the two requests is run, and fails.

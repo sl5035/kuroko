@@ -7,11 +7,15 @@ export interface Migration {
   version: number
   name: string
   sql: string
+  /** Whether it erases content, as a deletion would: the copy taken before it then holds what it erased, so it counts as an erasure. */
+  erases?: boolean
 }
 
 export interface MigrateOptions {
   /** Called once, before the first pending migration, and only when the database already has a schema. */
   beforeMigrate?: () => void
+  /** Called inside the transaction of each migration that erases, after its SQL; never for a database that had no schema. */
+  onErasure?: () => void
   logger: Logger
 }
 
@@ -19,7 +23,11 @@ export interface MigrateOptions {
  * Applies the migrations the database has not seen, each in its own transaction, and returns the versions before and after.
  * References between tables are checked at the end of each migration, not during it, so a table others refer to can be rebuilt.
  */
-export function migrate(db: Db, migrations: readonly Migration[], { beforeMigrate, logger }: MigrateOptions): { from: number; to: number } {
+export function migrate(
+  db: Db,
+  migrations: readonly Migration[],
+  { beforeMigrate, onErasure, logger }: MigrateOptions
+): { from: number; to: number } {
   migrations.forEach((migration, index) => {
     if (migration.version !== index + 1) {
       throw new KurokoError(
@@ -41,8 +49,11 @@ export function migrate(db: Db, migrations: readonly Migration[], { beforeMigrat
   suspendForeignKeys(db)
   try {
     if (from > 0) beforeMigrate?.()
+    // A new database held nothing a migration could erase.
+    const afterErasing = from > 0 ? onErasure : undefined
     for (const migration of pending) {
-      if (apply(db, migration)) logger.info("store", "migration_applied", { version: migration.version, name: migration.name })
+      if (!apply(db, migration, afterErasing)) continue
+      logger.info("store", "migration_applied", { version: migration.version, name: migration.name })
     }
   } finally {
     db.exec("PRAGMA foreign_keys = ON")
@@ -67,13 +78,14 @@ function suspendForeignKeys(db: Db): void {
 }
 
 /** Applies one migration and says whether it did: false when the database had it already. */
-function apply(db: Db, migration: Migration): boolean {
+function apply(db: Db, migration: Migration, onErasure: (() => void) | undefined): boolean {
   try {
     return db.transaction(() => {
       // Read again now that the write lock is held: another process may have applied it since the version was first read.
       if (schemaVersion(db) >= migration.version) return false
       db.exec(migration.sql)
       assertReferencesIntact(db)
+      if (migration.erases === true) onErasure?.()
       db.exec(`PRAGMA user_version = ${migration.version}`)
       return true
     })

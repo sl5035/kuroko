@@ -1,0 +1,253 @@
+import fs from "node:fs"
+import path from "node:path"
+import type { MethodResult } from "@kuroko/protocol"
+import { describe, expect, onTestFinished, test } from "vitest"
+import { personRef, type PayloadOf } from "../../src/connectors/contract"
+import { entityIdOf, identityIdOf } from "../../src/ledger/ids"
+import { openDatabase, readIdentity, readPrincipal, type Db } from "../../src/store/index"
+import { FakeClock, MemoryLogger, ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
+import { at, issue, NUMBER_FOURTEEN, numberFourteen, START } from "../ingest/support"
+import { ownTempHome } from "../platform/support"
+import { clockAfter, eventLoopTurn, ownTestCore, SMALL_WORKSPACE } from "../server/support"
+import { caughtUp, clockAtStart, withAccount } from "./support"
+
+type Stretch = MethodResult<"facts.get">["facts"][number]["history"][number]
+type Value = Pick<Stretch, "valueKind" | "valueKey" | "text" | "category">
+
+/** The account a load of the sample workspace makes, named after its folder. */
+const SMALL = "fixture-small"
+/** When the workspace's first issue was made, when it changed hands and when its due date moved, by its tracker's clock. */
+const MADE = "2026-10-01T09:30:00.000Z"
+const HANDED_OVER = "2026-10-10T10:05:00.000Z"
+const MOVED = "2026-11-05T09:10:00.000Z"
+/** The id the workspace's tracker gives a person or a state: its generator numbers them. */
+const trackerId = (n: number): string => `00000000-0000-4000-8000-000000000${n}`
+/** The identity of one of the tracker's people, which is what an owner is keyed by. */
+const identityOf = (n: number): string => identityIdOf(SMALL, "linear", personRef("linear", trackerId(n)))
+const MAYA = identityOf(101)
+const THEO = identityOf(102)
+const SAM = identityOf(103)
+/** The id of the entity that an object of the workspace is: the subject of its facts. */
+const subjectOf = (source: string, objectId: string): string => entityIdOf({ accountId: SMALL, source, objectId })
+
+/** The three kinds of value an item's own record gives: a person by their identity, a state by its id or its name, and a day. */
+const owner = (valueKey: string, text: string): Value => ({ valueKind: "identity", valueKey, text, category: null })
+const state = (valueKey: string, text: string, category: string): Value => ({ valueKind: "category", valueKey, text, category })
+const day = (text: string): Value => ({ valueKind: "date", valueKey: text, text, category: null })
+
+/** One stretch of an answer: asserted, and still holding since a change its source recorded, unless the test says otherwise. */
+function stretch(value: Value, validFrom: string, rest: Partial<Stretch> = {}): Stretch {
+  return { status: "asserted", ...value, validFrom, validTo: null, basis: "recorded", ...rest }
+}
+
+/** A connection of the test's own to the database of a data folder, closed when the test finishes. */
+function ownConnection(dbFile: string): Db {
+  const db = openDatabase({ file: dbFile, vecExtensionPath: null, logger: new MemoryLogger() })
+  onTestFinished(() => db.close())
+  return db
+}
+
+/** A whole core that has loaded the sample workspace as far as its clock stands. */
+async function loaded(clock: FakeClock = clockAfter(SMALL_WORKSPACE), temp?: TempHome): Promise<TestCore> {
+  const testCore = await ownTestCore({ devMethods: true, clock }, temp)
+  await testCore.client.call("dev.seed", { path: SMALL_WORKSPACE })
+  return testCore
+}
+
+describe("the facts of the sample workspace's tracker items", () => {
+  test("give the first issue's first owner and its second, each with its time, and its due date with the time it moved", async () => {
+    const { client } = await loaded()
+    const [begun, reviewed] = ["2026-10-12T09:20:00.000Z", "2026-11-03T10:00:00.000Z"]
+    const theo = stretch(owner(THEO, "Theo Brandt"), HANDED_OVER)
+    const maya = stretch(owner(MAYA, "Maya Okafor"), MADE, { validTo: HANDED_OVER, basis: "created" })
+    const inReview = stretch(state(trackerId(203), "In Review", "started"), reviewed)
+    const inProgress = stretch(state(trackerId(202), "In Progress", "started"), begun, { validTo: reviewed })
+    const toDo = stretch(state(trackerId(201), "Todo", "todo"), MADE, { validTo: begun, basis: "created" })
+    const later = stretch(day("2026-11-21"), MOVED)
+    const sooner = stretch(day("2026-11-14"), MADE, { validTo: MOVED, basis: "created" })
+
+    expect(await client.call("facts.get", { key: "ENG-101" })).toEqual({
+      subject: { id: subjectOf("linear", "issue:ENG-101"), type: "issue", label: "ENG-101", source: "linear" },
+      facts: [
+        { predicate: "owner", single: true, current: [theo], replaced: maya, history: [theo, maya] },
+        // Its last two states are of one category under two ids: both are kept.
+        { predicate: "status", single: true, current: [inReview], replaced: inProgress, history: [inReview, inProgress, toDo] },
+        { predicate: "due_date", single: true, current: [later], replaced: sooner, history: [later, sooner] }
+      ]
+    })
+  })
+
+  test("key the owner of the issue that never changed hands by the identity its version's own ids name, who is the one person the chat knows too", async () => {
+    const { client, core } = await loaded()
+    const db = ownConnection(core.paths.dbFile)
+
+    const [who] = (await client.call("facts.get", { key: "ENG-102" })).facts
+
+    // Since the issue was made: its record holds changes, and none of them is of its owner.
+    const sam = stretch(owner(SAM, "Sam Whitlock"), "2026-10-02T10:00:00.000Z", { basis: "created" })
+    expect(who).toEqual({ predicate: "owner", single: true, current: [sam], replaced: null, history: [sam] })
+    // Two of the issue's three versions hold a change of its state, and none a change of hands: the id is the one beside its fields.
+    expect(
+      db.get(
+        `SELECT count(*) AS versions, sum(payload_json LIKE '%"field":"status"%') AS changedState,
+           sum(payload_json LIKE '%"field":"assignee"%') AS changedHands
+         FROM source_event WHERE object_id = 'issue:ENG-102'`
+      )
+    ).toEqual({ versions: 3, changedState: 2, changedHands: 0 })
+    // The identity is one the tracker's events named, and its person is the chat's too: one person of two identities.
+    const principalId = readIdentity(db, SAM)?.principalId ?? ""
+    expect(readIdentity(db, identityIdOf(SMALL, "slack", personRef("slack", "U03")))?.principalId).toBe(principalId)
+    expect(readPrincipal(db, principalId)?.displayName).toBe("Sam Whitlock")
+    expect(db.get("SELECT count(*) AS identities FROM identity WHERE principal_id = ?", principalId)).toEqual({ identities: 2 })
+  })
+
+  test("give the pull request its state when it was opened and when it was merged, and neither an owner nor a day", async () => {
+    const { client } = await loaded()
+    const [opened, mergedAt] = ["2026-10-27T11:00:00.000Z", "2026-11-02T09:45:00.000Z"]
+    // The code host gives a state no id, so each is keyed by its name.
+    const merged = stretch(state("merged", "merged", "done"), mergedAt)
+    const open = stretch(state("open", "open", "started"), opened, { validTo: mergedAt, basis: "created" })
+
+    expect(await client.call("facts.get", { key: "#214" })).toEqual({
+      subject: {
+        id: subjectOf("github", "pull_request:tallybrook/ledger-service#214"),
+        type: "pull_request",
+        label: "#214",
+        source: "github"
+      },
+      // Its record names no owner and no day: the timeline holds neither property of it.
+      facts: [{ predicate: "status", single: true, current: [merged], replaced: open, history: [merged, open] }]
+    })
+  })
+
+  test("follow the workspace as it is loaded further: the owner a load of the fifth of October names is replaced by the next load's", async () => {
+    const clock = new FakeClock(Date.parse("2026-10-05T00:00:00.000Z"))
+    const { client } = await loaded(clock)
+    const early = await client.call("facts.get", { key: "ENG-101" })
+    const told: string[][] = []
+    client.on("facts.changed", ({ subjectIds }) => void told.push(subjectIds))
+    await client.subscribe(["facts.changed"])
+
+    // By the eleventh the tracker holds two versions more: the first issue changed hands, and work began on the second.
+    clock.advance(Date.parse("2026-10-11T00:00:00.000Z") - clock.now())
+    await client.call("dev.seed", { path: SMALL_WORKSPACE })
+    const [who] = (await client.call("facts.get", { key: "ENG-101" })).facts
+
+    // One stored version, which holds no change: each value is what that version shows, at the version's own time.
+    expect(early.facts.map(({ predicate, current, replaced }) => [predicate, current, replaced])).toEqual([
+      ["owner", [stretch(owner(MAYA, "Maya Okafor"), MADE, { basis: "observed" })], null],
+      ["status", [stretch(state(trackerId(201), "Todo", "todo"), MADE, { basis: "observed" })], null],
+      ["due_date", [stretch(day("2026-11-14"), MADE, { basis: "observed" })], null]
+    ])
+    // The hand-over names her as its earlier side: she is now known to have owned the issue since it was made.
+    const theo = stretch(owner(THEO, "Theo Brandt"), HANDED_OVER)
+    const maya = stretch(owner(MAYA, "Maya Okafor"), MADE, { validTo: HANDED_OVER, basis: "created" })
+    expect(who).toEqual({ predicate: "owner", single: true, current: [theo], replaced: maya, history: [theo, maya] })
+    // The load told of each issue whose facts it read anew, once; the method then found nothing left to read or to tell.
+    const subjects = [subjectOf("linear", "issue:ENG-101"), subjectOf("linear", "issue:ENG-102")]
+    expect(told.map((subjectIds) => subjectIds.join()).toSorted()).toEqual(subjects.toSorted())
+  })
+})
+
+describe("a load that fails before the facts of what it stored are read", () => {
+  test("leaves them to the background work, which tells whoever listens whose facts it read: each subject's id, once", async () => {
+    const folder = path.join(ownTempHome().home, "workspace")
+    fs.mkdirSync(folder)
+    const tasks = [issue("issue-1"), issue("issue-2", { key: "ENG-143", title: "Renew the keys" })]
+    fs.writeFileSync(path.join(folder, "tracker.jsonl"), tasks.map((event) => `${JSON.stringify(event)}\n`).join(""))
+    // A stream that cannot be read: its name is taken by a folder.
+    fs.mkdirSync(path.join(folder, "zebra.jsonl"))
+    const { client, platform } = await ownTestCore({ devMethods: true, clock: new FakeClock(START) })
+    const told: string[][] = []
+    client.on("facts.changed", ({ subjectIds }) => void told.push(subjectIds))
+    await client.subscribe(["facts.changed"])
+    const waiting = async (): Promise<number> => (await client.call("health", {})).jobs.pending
+
+    await expect(client.call("dev.seed", { path: folder })).rejects.toMatchObject({ code: "internal" })
+    // One job each time the clock lets the background work go on: the chunks of the two tasks, and the facts of each.
+    for (let turn = 0; turn < 10 && (await waiting()) > 0; turn++) {
+      platform.clock.advance(0)
+      await eventLoopTurn()
+    }
+
+    expect(await client.call("health", {})).toMatchObject({ jobs: { pending: 0, running: 0, failed: 0 } })
+    const subjects = ["issue-1", "issue-2"].map((objectId) => entityIdOf({ accountId: "fixture-workspace", source: "linear", objectId }))
+    expect(told.map((subjectIds) => subjectIds.join()).toSorted()).toEqual(subjects.toSorted())
+  })
+})
+
+describe("a core that starts on a folder whose items an earlier build stored", () => {
+  test("has queued each live issue and pull request by the time it has started, and reads their facts in the background", async () => {
+    const temp = ownTempHome()
+    const first = await loaded(clockAfter(SMALL_WORKSPACE), { ...temp, remove: () => {} })
+    const dbFile = first.core.paths.dbFile
+    await first.stop()
+    // What an earlier build left of the workspace: its events and its chunks, with nothing named, claimed or queued.
+    const earlier = ownConnection(dbFile)
+    earlier.exec("DELETE FROM job; DELETE FROM alias; DELETE FROM entity; DELETE FROM identity; DELETE FROM principal")
+    const left = earlier.get("SELECT (SELECT count(*) FROM claim) AS claims, (SELECT count(*) FROM fact) AS facts")
+    earlier.close()
+
+    const second = await ownTestCore({ clock: clockAfter(SMALL_WORKSPACE) }, temp)
+    const own = ownConnection(dbFile)
+    const waiting = (): number => own.get<{ jobs: number }>("SELECT count(*) AS jobs FROM job WHERE kind = 'facts'")?.jobs ?? -1
+    const read = (): number => own.get<{ items: number }>("SELECT count(DISTINCT object_id) AS items FROM claim")?.items ?? -1
+    const atStart = waiting() + read()
+    // One job each time the clock lets the background work go on.
+    for (let turn = 0; turn < 10 && waiting() > 0; turn++) {
+      second.platform.clock.advance(0)
+      await eventLoopTurn()
+    }
+
+    expect(left).toEqual({ claims: 0, facts: 0 })
+    // Before the clock was turned once, each of the three items was queued, or read already where the background work had begun.
+    expect(atStart).toBe(3)
+    expect(waiting()).toBe(0)
+    expect(own.get("SELECT count(*) AS claims, count(DISTINCT object_id) AS items FROM claim")).toEqual({ claims: 14, items: 3 })
+    // Each is found by its key again: the reading named what the earlier build had not.
+    expect(own.all("SELECT label FROM entity WHERE type IN ('issue', 'pull_request') ORDER BY label")).toEqual([
+      { label: "#214" },
+      { label: "ENG-101" },
+      { label: "ENG-102" }
+    ])
+  })
+})
+
+describe("an issue its code host made a pull request and then merged, each version read as it came", () => {
+  test("is one subject: no version set aside, its number names the pull request, open then merged, and only its id is told", async () => {
+    const host = new ScriptedSource({ source: "github" })
+    host.stream("issues").yields([numberFourteen("issue", 1)])
+    const clock = clockAtStart()
+    const { testCore, client, db, accountId } = await withAccount(host, clock)
+    const told: string[][] = []
+    client.on("facts.changed", ({ subjectIds }) => void told.push(subjectIds))
+    await client.subscribe(["facts.changed"])
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(testCore, db)
+    const asIssue = await client.call("facts.get", { key: "#14" })
+
+    // Made a pull request under its number, so under its id, and then merged: each version read when the source is next asked.
+    const merged: Partial<PayloadOf<"issue">> = { fields: { status: "merged", assignee: null }, statusCategory: "done" }
+    for (const version of [numberFourteen("pull_request", 5), numberFourteen("pull_request", 9, merged)]) {
+      host.stream("issues").yields([version])
+      clock.advance(60_000)
+      await caughtUp(testCore, db)
+    }
+    const { accounts } = await client.call("sources.list", {})
+    const asMerged = await client.call("facts.get", { key: "#14" })
+
+    const subject = { id: entityIdOf({ accountId, source: "github", objectId: NUMBER_FOURTEEN }), label: "#14", source: "github" }
+    expect(asIssue.subject).toEqual({ ...subject, type: "issue" })
+    // Every version stored, none of them a failure of the item: an issue made a pull request is one object.
+    expect(accounts).toMatchObject([{ accountId, events: 3, failures: 0, streams: [{ stream: "issues", setAside: 0 }] }])
+    // No version holds a change, so each state stands from the version that showed it; with no id, a state is keyed by its name.
+    const mergedNow = stretch(state("merged", "merged", "done"), at(9), { basis: "observed" })
+    const openBefore = stretch(state("open", "open", "started"), at(1), { validTo: at(9), basis: "observed" })
+    expect(asMerged).toEqual({
+      subject: { ...subject, type: "pull_request" },
+      facts: [{ predicate: "status", single: true, current: [mergedNow], replaced: openBefore, history: [mergedNow, openBefore] }]
+    })
+    // Once as its state was first read and once as it was merged: the version that made it a pull request changed no fact.
+    expect(told).toEqual([[subject.id], [subject.id]])
+  })
+})

@@ -1,8 +1,24 @@
-import { createAnswerEngine, type AnswerEngine, type AnswerEvent, type AnswerSink } from "../../src/answer/engine"
-import type { Retrieval, RetrievalLeg, Retrieve, RetrieveInput } from "../../src/index/types"
-import { ProviderError, type LlmEvent, type ModelRunner, type RoleRequest } from "../../src/models/types"
+import type { ClaimVerdict } from "../../src/answer/claimCheck"
+import { createAnswerEngine, type AnswerEngine, type AnswerEvent, type AnswerSink, type FollowUpSeams } from "../../src/answer/engine"
+import type { BringUpToDate, RecordSeams } from "../../src/answer/entityRoute"
+import type { DatedLine } from "../../src/answer/evidence"
+import type { EventTimes } from "../../src/answer/segments"
+import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
+import type { EmbedQueries, QueryVector, Retrieval, RetrievalLeg, Retrieve, RetrieveInput } from "../../src/index/types"
+import { bringFactsUpToDate } from "../../src/ingest/facts"
+import type { MeetingBrief } from "../../src/ledger/brief"
+import {
+  ProviderError,
+  type LlmEvent,
+  type LlmReplay,
+  type LlmToolCall,
+  type LlmUsage,
+  type ModelRunner,
+  type RoleRequest
+} from "../../src/models/types"
 import type { ChunkRow } from "../../src/store/chunks"
 import type { Db } from "../../src/store/database"
+import type { DatedFact } from "../../src/store/facts"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 import { append, at, deriveQueued, document, issue, message, openBench, type Bench } from "../ingest/support"
 
@@ -52,6 +68,114 @@ export async function seededBench(): Promise<Bench> {
   return bench
 }
 
+/** A plain question about the made-up ticket below, which its record answers. */
+export const TRACKED_QUESTION = "Who owns ENG-142?"
+export const TRACKED_TITLE = "ENG-142 Rotate the signing keys"
+/** The line code composes from the ticket's record to answer that question. */
+export const TRACKED_LINE = "Theo Brandt owns ENG-142 (since 2026-12-01; was Maya Okafor)"
+
+type TicketChange = PayloadOf<"issue">["changes"][number]
+
+// The ids the ticket's tracker gives its two people.
+const TRACKED_MAYA = personRef("linear", "u-maya")
+const TRACKED_THEO = personRef("linear", "u-theo")
+
+/**
+ * The made-up ticket ENG-142 as its tracker had it at noon UTC of a day of December 2026, day 0 being 30 November: Maya
+ * Okafor's until she handed it to Theo Brandt on the 1st, in review since the 3rd, each person and state with its id.
+ */
+export function trackedTicket(day: number, payload: Partial<PayloadOf<"issue">> = {}): SourceEvent {
+  const handOver: TicketChange = {
+    field: "assignee",
+    from: "Maya Okafor",
+    to: "Theo Brandt",
+    at: "2026-12-01T10:05:00.000Z",
+    actorRef: TRACKED_MAYA,
+    fromRef: TRACKED_MAYA,
+    toRef: TRACKED_THEO
+  }
+  const review: TicketChange = {
+    field: "status",
+    from: "In Progress",
+    to: "In Review",
+    at: "2026-12-03T09:00:00.000Z",
+    actorRef: TRACKED_THEO,
+    fromRef: "s-doing",
+    toRef: "s-review",
+    fromCategory: "started",
+    toCategory: "started"
+  }
+  const handedOver = day >= 1
+  const inReview = day >= 3
+  const whole: Partial<PayloadOf<"issue">> = {
+    createdAt: "2026-11-20T09:00:00.000Z",
+    fields: { status: inReview ? "In Review" : "In Progress", assignee: handedOver ? "Theo Brandt" : "Maya Okafor", dueDate: "2026-12-18" },
+    refs: { assignee: [handedOver ? TRACKED_THEO : TRACKED_MAYA], status: inReview ? "s-review" : "s-doing" },
+    statusCategory: "started",
+    changes: [...(handedOver ? [handOver] : []), ...(inReview ? [review] : [])],
+    ...payload
+  }
+  return issue("issue-142", whole, { occurredAt: new Date(Date.UTC(2026, 11, day, 12)).toISOString() })
+}
+
+/**
+ * A bench at the moment the questions are asked: the ticket as of days 0, 1 and 3 and the kick-off message, all cut into
+ * chunks. No job has read the ticket's facts.
+ */
+export async function trackedBench(): Promise<Bench> {
+  const bench = openBench(new FakeClock(NOW))
+  append(bench, [trackedTicket(0), trackedTicket(1), trackedTicket(3), KICKOFF_MESSAGE])
+  await deriveQueued(bench)
+  return bench
+}
+
+/** What a core hands its engine to read the record with: a subject's facts brought up to date from the bench's own log. */
+export function upToDateOn(bench: Bench): BringUpToDate {
+  return (subjectId) => bringFactsUpToDate(bench, subjectId)
+}
+
+/**
+ * Brings a subject up to date on the bench's own log once `ms` have passed on its clock, noting each subject it is asked for, in order;
+ * given alone, as a core hands it to its engine, and in the seams a core hands a record's reading.
+ */
+export function upToDateAfter(bench: Bench, ms = 0): { seams: RecordSeams; bringUpToDate: BringUpToDate; broughtUpToDate: string[] } {
+  const broughtUpToDate: string[] = []
+  const upToDate = upToDateOn(bench)
+  const bringUpToDate: BringUpToDate = (subjectId) => {
+    broughtUpToDate.push(subjectId)
+    bench.clock.advance(ms)
+    upToDate(subjectId)
+  }
+  return { seams: { db: bench.db, bringUpToDate }, bringUpToDate, broughtUpToDate }
+}
+
+/** What the ticket's record says once Maya Okafor has handed it to Theo Brandt and it is in review, each line with its day. */
+export const TRACKED_RECORD: readonly DatedLine[] = [
+  { text: "owner: Maya Okafor, from when it was made until 2026-12-01", at: "2026-11-20", ownTime: true },
+  { text: "owner: Theo Brandt, from 2026-12-01, holds today", at: "2026-12-01", ownTime: true },
+  { text: "status: In Progress, from when it was made until 2026-12-03", at: "2026-11-20", ownTime: true },
+  { text: "status: In Review, from 2026-12-03, holds today", at: "2026-12-03", ownTime: true },
+  { text: "due date: 2026-12-18, from when it was made, holds today", at: "2026-11-20", ownTime: true }
+]
+
+/** A message that names the ticket by its key. Its channel is not the kick-off's, posted the same minute: no window holds both. */
+export const MENTION_MESSAGE = message("m-mention", {
+  text: "Maya Okafor is rotating the signing keys before the audit, tracked in ENG-142."
+})
+export const MENTION_TITLE = "#launch, 2026-10-10 09:00"
+/** A question that names no key, so the ticket's record does not answer it: it is searched for, and the search answers with the mention. */
+export const ROTATION = "Who is rotating the signing keys?"
+/** A line that only the ticket's record states: its owner now, and since when, and who had it before. */
+export const RECORD_HEADLINE = "Theo Brandt is rotating the signing keys (since 2026-12-01; was Maya Okafor)"
+
+/** The tracked ticket's bench with the message that names the ticket by its key, cut into a window of its own. */
+export async function mentionBench(): Promise<Bench> {
+  const bench = await trackedBench()
+  append(bench, [MENTION_MESSAGE])
+  await deriveQueued(bench)
+  return bench
+}
+
 /** The id of the stored chunk with this title. */
 export function chunkTitled(db: Db, title: string): string {
   const chunk = db.get<{ id: string }>("SELECT id FROM chunk WHERE title = ?", title)
@@ -78,6 +202,75 @@ export function chunkRow(change: Partial<ChunkRow> = {}): ChunkRow {
     ts: at(0),
     visibility: "public",
     derivationId: "made-up-derivation",
+    titleObjectId: null,
+    ...change
+  }
+}
+
+/**
+ * A made-up chunk of these parts, each on a line of its own and the span of an event of its own: the first part is of
+ * the event numbered `firstSeq`, the next of the one after it.
+ */
+export function chunkOf(parts: readonly string[], change: Partial<ChunkRow> = {}, firstSeq = 1): ChunkRow {
+  const spans = parts.map((part, index) => {
+    const start = parts.slice(0, index).reduce((length, before) => length + before.length + 1, 0)
+    return { objectId: `object-${firstSeq + index}`, eventSeq: firstSeq + index, start, end: start + part.length }
+  })
+  return chunkRow({ text: parts.join("\n"), spans, ...change })
+}
+
+/** A stretch of a made-up channel as a chunk that no store holds: two messages, the first on who leads the work and when it is due. */
+export const CHANNEL_CHUNK = chunkOf(
+  [
+    "Jonas Reiter (2026-10-01 09:45): Kicking off the billing migration. Maya is leading it, tracked in ENG-101. The target is Nov 14, ahead of the November invoice run.",
+    "Maya Okafor (2026-10-01 09:52): Dual-write goes on next week. Theo is helping with the ledger side."
+  ],
+  { id: "channel", unitKind: "window", title: "#billing-migration, 2026-10-01 09:45", ts: "2026-10-01T09:52:00.000Z" }
+)
+
+/** The issue the two messages speak of, as a chunk of its own: its source has since recorded another owner and a later day. */
+export const ISSUE_CHUNK = chunkOf(
+  [
+    [
+      "ENG-101 Billing migration",
+      "Move invoice and payment writes to the ledger service.",
+      "Status: In progress · Assignee: Theo Brandt · Due date: 2026-11-21",
+      "History:",
+      "2026-10-10: assignee Maya Okafor → Theo Brandt",
+      "2026-10-20: due date 2026-11-14 → 2026-11-21"
+    ].join("\n")
+  ],
+  { id: "issue", source: "linear", unitKind: "issue", title: "ENG-101 Billing migration", ts: "2026-10-20T11:30:00.000Z" },
+  3
+)
+
+/** When the events happened that the two chunks were cut from: each of the two messages, and the issue's last change. */
+export const CHUNK_EVENT_TIMES: EventTimes = new Map([
+  [1, "2026-10-01T09:45:00.000Z"],
+  [2, "2026-10-01T09:52:00.000Z"],
+  [3, "2026-10-20T11:30:00.000Z"]
+])
+
+/** A whole believed row, by default Theo Brandt's ownership of ENG-101 from a change its tracker recorded on 2026-10-10. */
+export function stretch(change: Partial<DatedFact> = {}): DatedFact {
+  return {
+    subjectId: "entity-eng-101",
+    predicate: "owner",
+    episodeId: "owner-theo",
+    valueKind: "identity",
+    valueKey: "identity-theo",
+    valueText: "Theo Brandt",
+    valueCategory: null,
+    validFrom: "2026-10-10T09:30:00.000Z",
+    validTo: null,
+    closedBy: null,
+    status: "asserted",
+    tier: 1,
+    single: true,
+    recordedAt: "2026-12-06T09:00:00.000Z",
+    retractedAt: null,
+    retractReason: null,
+    basis: "recorded",
     ...change
   }
 }
@@ -91,20 +284,26 @@ export interface SearchOptions {
   searchMs?: number
   /** Called while a search is under way. */
   onSearch?: () => void
+  /** The chunks a search for each of these queries answers with, best first; a search for any other answers with the chunks given. */
+  byQuery?: Readonly<Record<string, readonly string[]>>
 }
 
-/** A search that finds nothing by itself: it answers with the chunks the test names, best first, and keeps what it was asked. */
+/**
+ * A search that finds nothing by itself: it answers with the chunks the test names, best first, or with those it names for the
+ * search's query, and keeps what it was asked.
+ */
 export function retrieverOf(
   bench: Bench,
   chunkIds: readonly string[],
-  { legs = ALL_LEGS_OK, foundBy = [], searchMs = 0, onSearch }: SearchOptions = {}
+  { legs = ALL_LEGS_OK, foundBy = [], searchMs = 0, onSearch, byQuery = {} }: SearchOptions = {}
 ): { retrieve: Retrieve; asked: RetrieveInput[] } {
   const asked: RetrieveInput[] = []
+  const answers = new Map(Object.entries(byQuery))
   const retrieve: Retrieve = (input) => {
     asked.push(input)
     bench.clock.advance(searchMs)
     onSearch?.()
-    const hits = chunkIds.map((chunkId, index) => {
+    const hits = (answers.get(input.query) ?? chunkIds).map((chunkId, index) => {
       const row = bench.db.get<{ rowid: number }>("SELECT rowid FROM chunk WHERE id = ?", chunkId)
       return { chunkId, chunkRowid: row?.rowid ?? -1, score: 1 / (index + 1), legs: foundBy[index] ?? ["keyword" as const] }
     })
@@ -137,9 +336,40 @@ export function ended(stop: Extract<LlmEvent, { type: "end" }>["stop"] = "comple
   return { type: "event", event: { type: "end", usage: USAGE, stop }, afterMs }
 }
 
+/** The end of a scripted reply whose provider counted what it used as `usage`, or gave no count. */
+export function endedUsing(usage: LlmUsage | null, stop: Extract<LlmEvent, { type: "end" }>["stop"] = "complete", afterMs = 0): ReplyStep {
+  return { type: "event", event: { type: "end", usage, stop }, afterMs }
+}
+
+/** A call in a scripted turn, told so many milliseconds after what came before it. */
+export function called(call: LlmToolCall, afterMs = 0): ReplyStep {
+  return { type: "event", event: { type: "tool_call", call }, afterMs }
+}
+
+/** The end of a scripted turn that asks for the calls it told: `replay` is what goes back with their results. */
+export function askedFor(replay: LlmReplay, afterMs = 0, usage: LlmUsage | null = USAGE): ReplyStep {
+  return { type: "event", event: { type: "end", usage, stop: "tool_calls", replay }, afterMs }
+}
+
 /** A failure in place of the rest of a scripted reply. */
 export function threw(error: unknown, afterMs = 0): ReplyStep {
   return { type: "throw", error, afterMs }
+}
+
+/**
+ * What makes a round's vectors in the test's stead: it keeps every request it is sent, and answers each query as `vectorOf`
+ * says, by default with no vector.
+ */
+export function embedderOf(vectorOf: (query: string) => QueryVector = () => "off"): {
+  embedQueries: EmbedQueries
+  requests: Parameters<EmbedQueries>[]
+} {
+  const requests: Parameters<EmbedQueries>[] = []
+  const embedQueries: EmbedQueries = (queries, options) => {
+    requests.push([[...queries], options])
+    return Promise.resolve(queries.map((query) => vectorOf(query)))
+  }
+  return { embedQueries, requests }
 }
 
 export function pause(): Pause & { step: ReplyStep } {
@@ -154,6 +384,13 @@ export function pause(): Pause & { step: ReplyStep } {
   return { reached, resume: () => resume(), step: { type: "pause", arrive: () => arrive(), resumed } }
 }
 
+/** A checker's reply as a test scripts one. */
+export function verdict(verdict: ClaimVerdict, support: string[] = [], against: string[] = []): string {
+  return JSON.stringify({ support, against, verdict })
+}
+
+const NOTHING_STATED = verdict("NOT_STATED")
+
 interface RunnerCall {
   role: string
   request: RoleRequest
@@ -167,10 +404,11 @@ interface RunnerCall {
 export class ScriptedRunner implements ModelRunner {
   readonly calls: RunnerCall[] = []
   private readonly replies: ReplyStep[][] = []
+  private readonly checks: ReplyStep[][] = []
 
   constructor(
     private readonly clock: FakeClock,
-    private readonly options: { ignoresAbort?: boolean; onCall?: () => void } = {}
+    private readonly options: { ignoresAbort?: boolean; onCall?: (role: string) => void } = {}
   ) {}
 
   /** Scripts the reply to the next call that has none yet. */
@@ -178,9 +416,20 @@ export class ScriptedRunner implements ModelRunner {
     this.replies.push(steps)
   }
 
+  /** Scripts the reply to the next line check that has none yet. One that is left without is answered NOT_STATED. */
+  check(...steps: ReplyStep[]): void {
+    this.checks.push(steps)
+  }
+
+  /** The calls made for a role, in order. */
+  callsTo(role: string): RunnerCall[] {
+    return this.calls.filter((call) => call.role === role)
+  }
+
   stream(role: string, request: RoleRequest, purposeRef?: string): AsyncIterable<LlmEvent> {
     this.calls.push({ role, request, purposeRef })
-    this.options.onCall?.()
+    this.options.onCall?.(role)
+    if (role === "classify") return this.play(this.checks.shift() ?? [said(NOTHING_STATED), ended()], request.signal)
     const steps = this.replies.shift()
     if (steps === undefined) throw new Error("the test scripted no reply for this call")
     return this.play(steps, request.signal)
@@ -262,6 +511,12 @@ export interface EngineOptions extends SearchOptions {
   sink?: AnswerSink
   /** Where a meeting in session was said to; without it no meeting is in session. */
   saidTo?: (meetingId: string) => number | undefined
+  /** The brief of a meeting in session; without it no meeting has one. */
+  briefFor?: (meetingId: string) => MeetingBrief | undefined
+  /** What brings a subject's facts up to date, in place of the reading of the bench's own log. */
+  bringUpToDate?: BringUpToDate
+  /** What a deeper search takes; without it, no answer follows up. */
+  followUp?: FollowUpSeams
 }
 
 /** An engine over a bench, a scripted runner and a search that answers with the chunks titled so, best first. */
@@ -276,8 +531,11 @@ export function engineOver(bench: Bench, titles: readonly string[], options: Eng
     logger,
     runner,
     retrieve: options.retrieve ?? retrieve,
+    bringUpToDate: options.bringUpToDate ?? upToDateOn(bench),
     sink: options.sink ?? told.sink,
-    saidTo: options.saidTo ?? (() => undefined)
+    saidTo: options.saidTo ?? (() => undefined),
+    briefFor: options.briefFor ?? (() => undefined),
+    followUp: options.followUp
   })
   return { bench, engine, runner, logger, told, asked }
 }

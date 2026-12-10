@@ -9,3 +9,9 @@ apps/desktop/src/shared/i18n/locales/
 fixtures/workspaces/
 # Reports a test run writes when it is asked for one, such as with `vitest --reporter=json`.
 .vitest/
+# Written by the recorder, or by hand from a vendor's reference, and read through a schema: their layout is their writer's.
+fixtures/recordings/
+# Linear's published schema, kept byte for byte as Linear's repository holds it.
+packages/core/test/connectors/linear/vendor/
+# Slack's published schema for app manifests, kept byte for byte as Slack's repository holds it.
+packages/core/test/connectors/slack/vendor/

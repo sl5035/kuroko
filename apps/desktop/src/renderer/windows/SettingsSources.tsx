@@ -1,22 +1,16 @@
 import { useId } from "react"
 import { t } from "@shared/i18n"
 import { useCoreCall, useCoreStatus } from "@/lib/core"
-import { useRefreshWhileVisible } from "@/lib/hooks"
-import {
-  failuresInWords,
-  holdingsInWords,
-  lastReadInWords,
-  NO_SOURCE_IN_WORDS,
-  runFailureInWords,
-  sourceStateInWords,
-  type Source
-} from "@/lib/sources"
+import { useEvent, useRefreshWhileVisible } from "@/lib/hooks"
+import { failuresInWords, holdingsInWords, offeredSources, sourceStateInWords, type Source } from "@/lib/sources"
 import { unreadOf } from "@/lib/unread"
 import { cn } from "@/lib/utils"
-import { Cell, ColumnName, RowName, Table } from "@/components/ui/table"
+import { SourceAccount, SourceStreams } from "./SettingsSourceAccount"
+import { AddSource } from "./SettingsSourceCredential"
+import { ConnectGoogle } from "./SettingsSourceGoogle"
 import { SettingsUnread } from "./SettingsUnread"
 
-/** How often the core is asked again while the window is in sight: no event says that a source was read or connected. */
+/** How often the core is asked again while the window is in sight: no event says that a source was read. */
 const REFRESH_MS = 5_000
 
 const STATE_LOOKS: Record<Source["status"], string> = {
@@ -25,11 +19,19 @@ const STATE_LOOKS: Record<Source["status"], string> = {
   error: "text-amber-200"
 }
 
-/** The sources the core is connected to, and what it has read from each. Nothing here changes one. */
+/** The sources the core is connected to: how each account it runs stands, what it has read from each, and the form that adds one. */
 export function SettingsSources() {
   const list = useCoreCall("sources.list", {})
   const unread = unreadOf(useCoreStatus(), list)
+  // None where every source this build has is one for development: such a source is connected from the command line.
+  const offered = offeredSources()
+  // Google's grant is given in the browser, in a sign-in that a form of its own starts: every other source's credential is pasted.
+  const pasted = offered.filter((source) => source !== "google")
   useRefreshWhileVisible(list.reload, REFRESH_MS)
+  // An account that was connected, set up, checked or removed changes the list, wherever that was asked for.
+  useEvent("core:event", (said) => {
+    if (said.event === "sources.changed") list.changed()
+  })
 
   return (
     <div className="space-y-6">
@@ -39,27 +41,39 @@ export function SettingsSources() {
         )}
       </p>
       <SettingsUnread unread={unread} retry={list.reload} />
-      {list.data && <Sources sources={list.data.accounts} />}
+      {list.data && <Sources sources={list.data.accounts} onChanged={list.changed} />}
+      {/* Drawn also while the list is not: the form holds what is typed into it, and the shell answers for a core that is away. */}
+      {pasted.length > 0 && <AddSource offered={pasted} onAdded={list.changed} />}
+      {offered.includes("google") && <ConnectGoogle onConnected={list.changed} />}
     </div>
   )
 }
 
+interface SourcesProps {
+  sources: Source[]
+  onChanged: () => void
+}
+
 /** Each source the core lists, in the core's order, or how one is connected while there is none. */
-function Sources({ sources }: { sources: Source[] }) {
+function Sources({ sources, onChanged }: SourcesProps) {
   if (sources.length === 0) {
-    return <p className="selectable max-w-prose text-body text-fg-3">{NO_SOURCE_IN_WORDS}</p>
+    return <p className="selectable max-w-prose text-body text-fg-3">{t("No source is connected yet. Add one below.")}</p>
   }
   const now = new Date()
   return (
     <>
-      {sources.map((source) => (
-        <SourceFacts key={source.accountId} source={source} now={now} />
-      ))}
+      {sources.map((source) =>
+        source.managed ? (
+          <SourceAccount key={source.accountId} source={source} now={now} onChanged={onChanged} />
+        ) : (
+          <SourceFacts key={source.accountId} source={source} now={now} />
+        )
+      )}
     </>
   )
 }
 
-/** One source: its name, its kind and its state, what it holds, and when each of its streams was last read. */
+/** A source the core does not run itself: its name, its kind and its state, what it holds, and when each of its streams was last read. */
 function SourceFacts({ source, now }: { source: Source; now: Date }) {
   const heading = useId()
   const failures = failuresInWords(source.failures)
@@ -76,30 +90,7 @@ function SourceFacts({ source, now }: { source: Source; now: Date }) {
       </div>
       <p className="text-body text-fg-2">{holdingsInWords(source)}</p>
       {failures && <p className="text-body text-amber-200">{failures}</p>}
-      {source.streams.length > 0 && (
-        <Table>
-          <thead>
-            <tr>
-              <ColumnName>{t("Stream")}</ColumnName>
-              <ColumnName>{t("Last read")}</ColumnName>
-            </tr>
-          </thead>
-          <tbody>
-            {source.streams.map(({ stream, lastOkAt, lastError }) => {
-              const failure = runFailureInWords(lastError)
-              return (
-                <tr key={stream}>
-                  <RowName>{stream}</RowName>
-                  <Cell>
-                    {lastReadInWords(lastOkAt, now)}
-                    {failure && <span className="ml-3 text-amber-200">{failure}</span>}
-                  </Cell>
-                </tr>
-              )
-            })}
-          </tbody>
-        </Table>
-      )}
+      <SourceStreams source={source} now={now} />
     </section>
   )
 }

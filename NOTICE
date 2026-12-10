@@ -6,3 +6,54 @@ This product includes software from meetingly-ai
 fb2baa9a388efd6addf0b310d090e081c7de19cc, licensed under the Apache
 License, Version 2.0. The desktop app in apps/desktop started as that
 code and has been modified since.
+
+The tests of packages/core include Linear's published GraphQL schema
+(https://github.com/linear/linear, packages/sdk/src/schema.graphql, as of
+@linear/sdk 104.1.0, fetched 2026-12-06), licensed under the MIT License,
+whose text is beside it in packages/core/test/connectors/linear/vendor.
+The queries Kuroko sends are checked against it; it is no part of the app.
+
+The prices in packages/core/src/models/prices.generated.json are taken
+from LiteLLM's model_prices_and_context_window.json
+(https://github.com/BerriAI/litellm) at commit
+311ff90e2df5e4b73a1b8833df851107c737c8df, read on 2026-12-06, licensed
+under the MIT License, whose text follows.
+
+MIT License
+
+Copyright (c) 2023 Berri AI
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The tests of packages/core include Slack's published JSON schema for app
+manifests (https://github.com/slackapi/manifest-schema,
+schemas/manifest.schema.1.0.0.json, at tag v0.7.0, fetched 2026-12-08),
+licensed under the MIT License, whose text is beside it in
+packages/core/test/connectors/slack/vendor. The manifest Kuroko gives its
+users is checked against it; it is no part of the app.
+
+The core includes unpdf (https://github.com/unjs/unpdf), version 2.2.3,
+licensed under the MIT License, with which it reads the text of PDF
+files. unpdf embeds PDF.js (https://github.com/mozilla/pdf.js), version
+6.5.438, licensed under the Apache License, Version 2.0; the JBIG2
+decoder of PDFium (https://pdfium.googlesource.com/pdfium), licensed
+under the BSD 3-Clause License with parts under the Apache License,
+Version 2.0; and OpenJPEG (https://github.com/uclouvain/openjpeg),
+licensed under the BSD 2-Clause License. The text of each licence is in
+the package's dist/licenses folder.

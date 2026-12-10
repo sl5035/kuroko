@@ -4,6 +4,7 @@ import { z } from "zod"
 import { KurokoError } from "../platform/errors"
 import type { ProviderAdapters, ProviderClient } from "./registry"
 import {
+  PROVIDER_NAMES,
   ProviderError,
   type EmbeddingProvider,
   type EmbedRequest,
@@ -28,13 +29,22 @@ const USAGE_SCHEMA = z.strictObject({
   cacheWriteTokens: z.number(),
   outputTokens: z.number()
 })
+const REPLAY_SCHEMA = z.strictObject({ provider: z.enum(PROVIDER_NAMES), items: z.array(z.unknown()) })
 const EVENT_SCHEMA: z.ZodType<LlmEvent> = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("text"), text: z.string() }),
   z.strictObject({
-    type: z.literal("end"),
-    usage: USAGE_SCHEMA.nullable(),
-    stop: z.enum(["complete", "length"])
-  })
+    type: z.literal("tool_call"),
+    call: z.strictObject({ id: z.string(), name: z.string(), input: z.unknown().optional() })
+  }),
+  z
+    .strictObject({
+      type: z.literal("end"),
+      usage: USAGE_SCHEMA.nullable(),
+      stop: z.enum(["complete", "length", "tool_calls"]),
+      replay: REPLAY_SCHEMA.optional()
+    })
+    // What goes back to the provider comes with a turn that asked for calls, and with no other.
+    .refine((end) => (end.stop === "tool_calls") === (end.replay !== undefined), { path: ["replay"] })
 ])
 const FAILURE_SCHEMA = z.strictObject({
   failure: z.enum(["auth", "rate_limited", "unavailable", "bad_request", "timeout", "stalled", "refused"]),
@@ -77,21 +87,23 @@ export function withCassette(adapters: ProviderAdapters, cassette: Cassette | un
 }
 
 /**
- * Passes every call through to the provider and writes what came back as one JSON line, under the request's key. A call
- * the provider fails is kept with its failure. A call that was cancelled, or whose reply was left unread, is not kept.
+ * Passes every call through to the provider and writes each reply or embedding as one JSON line under the request's key, with
+ * the failure of a call the provider failed. A call that was cancelled, or whose reply was left unread, is not kept.
  */
 export function recording(provider: ProviderClient, sink: CassetteSink): ProviderClient {
   const embed = provider.embed?.bind(provider)
   return {
     name: provider.name,
     stream: (request) => recordStream(provider, request, sink),
+    // A listing is kept nowhere: no answer a recording replays depends on one.
+    listModels: (signal) => provider.listModels(signal),
     ...(embed === undefined ? {} : { embed: (request: EmbedRequest) => recordEmbed(embed, request, sink) })
   }
 }
 
 /**
- * Answers every call from the lines of a recording, as the provider `name`, and reaches nothing. Each line answers one call,
- * and calls with the same request get their lines in the order they were recorded. A request no unused line answers throws CassetteError.
+ * Answers each reply and embedding from a recording, as the provider `name`, and reaches nothing: a call takes the next unused
+ * line of its request in the order recorded, and throws CassetteError when none is left, as a listing of the models always does.
  */
 export function replaying(lines: Iterable<string>, name: ProviderName): LlmProvider & EmbeddingProvider {
   const streams = new Map<string, StreamLine[]>()
@@ -112,6 +124,9 @@ export function replaying(lines: Iterable<string>, name: ProviderName): LlmProvi
       const line = take(embeds, request) ?? missing("embed", request)
       if (line.failure !== undefined) throw failed(name, line.failure)
       return { vectors: line.vectors.map((vector) => Float32Array.from(vector)), inputTokens: line.inputTokens }
+    },
+    async listModels() {
+      throw new CassetteError("a recording answers no listing of models")
     }
   }
 }

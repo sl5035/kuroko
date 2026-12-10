@@ -11,7 +11,10 @@
     "./client": "./src/client/index.ts",
     "./clock": "./src/platform/clock.ts",
     "./events": "./src/connectors/contract.ts",
+    "./linear-stand-in": "./src/testing/linearStandIn.ts",
     "./process": "./src/bin/core.ts",
+    "./slack-stand-in": "./src/testing/slackStandIn.ts",
+    "./slack-workspace": "./src/testing/slackWorkspace.ts",
     "./testing": "./src/testing/index.ts"
   },
   "scripts": {
@@ -22,12 +25,15 @@
     "@kuroko/protocol": "workspace:*",
     "openai": "catalog:",
     "sqlite-vec": "0.1.9",
+    "unpdf": "2.2.3",
     "ws": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",
     "@types/ws": "catalog:",
+    "ajv": "8.20.0",
+    "graphql": "17.1.0",
     "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

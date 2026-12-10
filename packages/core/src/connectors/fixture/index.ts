@@ -1,8 +1,6 @@
 import { createHash } from "node:crypto"
 import path from "node:path"
-import { describeIssues } from "@kuroko/protocol"
 import { z } from "zod"
-import { KurokoError } from "../../platform/errors"
 import type { Files } from "../../platform/files"
 import { type Batch, type Connector, type Cursor, type ItemFailure, sourceEventSchema } from "../contract"
 
@@ -11,10 +9,12 @@ export interface FixtureConnectorOptions {
   files: Files
   /** The most lines a batch takes in, events and lines that are not events alike; 50 when omitted. */
   batchSize?: number
+  /** The streams an account chose to read, by name; every stream the folder holds when omitted. */
+  containers?: readonly string[]
 }
 
-/** What an account of the fixture source is configured with: the workspace folder, and the batch size if not the default. */
-export const fixtureConfigSchema = z.strictObject({
+/** The fixture source's own options: the workspace folder, and the batch size if not the default. */
+export const fixtureOptionsSchema = z.strictObject({
   path: z.string().refine((folder) => path.isAbsolute(folder)),
   batchSize: z.int().positive().optional()
 })
@@ -22,6 +22,8 @@ export const fixtureConfigSchema = z.strictObject({
 const SOURCE = "fixture"
 const EXTENSION = ".jsonl"
 const DEFAULT_BATCH_SIZE = 50
+// A folder answers at once, so only this wait keeps a workspace that is polled from being read without a pause.
+const POLL_SECONDS = 60
 
 /**
  * How many lines of a stream's file the runs before this one consumed, and the hash of those lines: a file that was
@@ -37,17 +39,24 @@ const identitySchema = z.object({ source: nameSchema, kind: nameSchema, objectId
  * Reads a workspace folder as a source, so that made-up workspaces enter through the same ingest path as real ones.
  * A line that is not an event is reported as a failure and passed over; an event later than the window ends the run.
  */
-export function createFixtureConnector({ files, batchSize = DEFAULT_BATCH_SIZE }: FixtureConnectorOptions): Connector {
+export function createFixtureConnector({ files, batchSize = DEFAULT_BATCH_SIZE, containers }: FixtureConnectorOptions): Connector {
   return {
     source: SOURCE,
-    capabilities: { incremental: true, fidelity: "upsert", push: false },
+    capabilities: { incremental: true, fidelity: "upsert", push: false, listed: [], pollSeconds: POLL_SECONDS },
+    // A folder takes no credential, so nothing can be wrong with one and there is nobody it acts as.
+    async check() {
+      const streams = await streamsOf(files)
+      return {
+        problem: null,
+        identity: null,
+        missing: [],
+        containers: streams.map((stream) => ({ id: stream, name: stream, visibility: "public" })),
+        expiresAt: null
+      }
+    },
     async streams() {
-      const names = await files.list(".")
-      // A hidden file, such as the lock an editor keeps beside a file it has open, is no part of a workspace.
-      return names
-        .filter((name) => name.length > EXTENSION.length && name.endsWith(EXTENSION) && !name.startsWith("."))
-        .map((name) => name.slice(0, -EXTENSION.length))
-        .sort()
+      const held = await streamsOf(files)
+      return containers === undefined ? held : held.filter((stream) => containers.includes(stream))
     },
     async *sync(stream, cursor, window) {
       const consumed = consumedLines(cursor)
@@ -79,13 +88,22 @@ export function createFixtureConnector({ files, batchSize = DEFAULT_BATCH_SIZE }
   }
 }
 
-/** What a cursor holds; no lines for a stream never read. A cursor comes back from the database, so its shape is checked. */
+/** Every stream a workspace folder holds, by its name and in the order of the names. */
+async function streamsOf(files: Files): Promise<string[]> {
+  const names = await files.list(".")
+  // A hidden file, such as the lock an editor keeps beside a file it has open, is no part of a workspace.
+  return names
+    .filter((name) => name.length > EXTENSION.length && name.endsWith(EXTENSION) && !name.startsWith("."))
+    .map((name) => name.slice(0, -EXTENSION.length))
+    .sort()
+}
+
+/**
+ * What a cursor holds: no lines for a stream never read, and none for a cursor this connector did not write, which
+ * counts as no cursor. Reading a file again from its start is safe: the log takes each event once.
+ */
 function consumedLines(cursor: Cursor | null): z.output<typeof cursorSchema> {
-  if (cursor === null) return { line: 0, hash: hashOf([]) }
-  const parsed = cursorSchema.safeParse(cursor)
-  // The stream is not named: its name is a file's, which is the user's own.
-  if (!parsed.success) throw new KurokoError(`the cursor of a fixture stream is invalid: ${describeIssues(parsed.error)}`)
-  return parsed.data
+  return cursorSchema.safeParse(cursor).data ?? { line: 0, hash: hashOf([]) }
 }
 
 /** The hash of some lines as their file holds them, each joined to the next by a line break. */

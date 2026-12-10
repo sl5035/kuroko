@@ -2,11 +2,14 @@ import { useState } from "react"
 import { ArrowLeft, Trash } from "lucide-react"
 import { t } from "@shared/i18n"
 import type { CoreFailure } from "@shared/ipc"
-import { core, useCoreCall } from "@/lib/core"
+import { core, useCoreCall, useCoreSettings, useCoreStatus, type CoreCall } from "@/lib/core"
 import { useEvent } from "@/lib/hooks"
 import { byDay, dayInWords, deletionInWords, lengthInWords, linesInWords, pastMeetings, timeOfDay, type Meeting } from "@/lib/meetings"
 import { storedLines, toTurns, type Turn } from "@/lib/transcript"
+import { failureInWords, unreadOf } from "@/lib/unread"
 import { Button } from "@/components/ui/button"
+import { Toggle } from "@/components/ui/fields"
+import { SettingsUnread } from "./SettingsUnread"
 
 /** The most meetings the core lists in one answer. */
 const MOST_LISTED = 200
@@ -20,7 +23,7 @@ function titleOf(meeting: Meeting): string {
   return meeting.title ?? t("Untitled meeting")
 }
 
-/** The meetings the core keeps: the list of them, or one of them opened to read. */
+/** Suggestions in a meeting, and the meetings the core keeps: the list of them, or one of them opened to read. */
 export function SettingsMeetings() {
   const [openId, setOpenId] = useState<string | null>(null)
   const list = useCoreCall("meetings.list", { limit: MOST_LISTED })
@@ -30,6 +33,65 @@ export function SettingsMeetings() {
   })
 
   if (openId !== null) return <MeetingReader key={openId} meetingId={openId} onClose={() => setOpenId(null)} />
+  return (
+    <div className="space-y-8">
+      <Suggestions />
+      <MeetingList list={list} onOpen={setOpenId} />
+    </div>
+  )
+}
+
+/** The switch for suggestions, saved as it is flipped, and what turning it on sends, and to whom. */
+function Suggestions() {
+  const settings = useCoreSettings()
+  const unread = unreadOf(useCoreStatus(), settings)
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const on = settings.data?.settings["meeting.suggestions"] === "chips"
+
+  const flip = async (value: boolean): Promise<void> => {
+    setBusy(true)
+    setProblem(null)
+    const failure = await settings.update({ "meeting.suggestions": value ? "chips" : "off" })
+    setBusy(false)
+    if (failure) setProblem(failureInWords(failure))
+  }
+
+  return (
+    <div className="space-y-4">
+      <p className="max-w-prose text-body text-fg-2">
+        {t(
+          "With suggestions on, Kuroko listens in a live meeting for a question of the other side that your sources could answer, and prepares the answer before you ask. The panel shows the question and that an answer is ready, never the answer, until you open it."
+        )}
+      </p>
+      <p className="max-w-prose text-body text-fg-2">
+        {t(
+          "Each line of the other side that Kuroko's rules take for a question goes to the model that serves Classifying, with the six lines said before it, twelve a minute at most. For each one that model calls a question, Kuroko searches your sources, sending that line to the embedding model, and sends the answer model and the model that checks a line what it sends when you ask, whether or not you open the answer: twelve answers an hour at most."
+        )}
+      </p>
+      <SettingsUnread unread={unread} retry={settings.reload} />
+      {settings.data && (
+        <div className="flex items-center gap-3">
+          <Toggle checked={on} onChange={(value) => void flip(value)} disabled={busy} label={t("Suggestions")} />
+          <span className="text-body text-fg">{t("Suggestions")}</span>
+          <span role="status" className="min-w-0 flex-1 text-ui text-fg-3">
+            {on
+              ? t("On: the other side's questions are judged, and answered before you ask.")
+              : t("Off: nothing is judged or answered before you ask.")}
+          </span>
+        </div>
+      )}
+      {problem && (
+        <p role="alert" className="max-w-prose text-body text-amber-200">
+          {problem}
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** The meetings that are over, by day, each opening to read; or why there are none to list. */
+function MeetingList({ list, onOpen }: { list: CoreCall<"meetings.list">; onOpen: (meetingId: string) => void }) {
   if (list.data === null) {
     return list.error ? <Unread error={list.error} retry={list.reload} /> : <p className="text-body text-fg-3">{t("Loading…")}</p>
   }
@@ -44,7 +106,7 @@ export function SettingsMeetings() {
           <h2 className="text-ui font-medium text-fg-3">{day.label}</h2>
           <ul>
             {day.meetings.map((meeting) => (
-              <MeetingRow key={meeting.meetingId} meeting={meeting} onOpen={() => setOpenId(meeting.meetingId)} />
+              <MeetingRow key={meeting.meetingId} meeting={meeting} onOpen={() => onOpen(meeting.meetingId)} />
             ))}
           </ul>
         </section>

@@ -137,7 +137,8 @@ const QUERIES: SearchBenchResult["queries"] = {
 const CHUNKS_PER_TRANSACTION = 1_000
 const EXACT_TABLE = "bench_exact_scan"
 const BENCH_MODEL = { model: "bench-clusters", dimensions: BENCH_DIMENSIONS }
-const SILENT: Logger = { debug() {}, info() {}, warn() {}, error() {} }
+/** The logger of the core's parts that the evaluation runs by itself, outside a core: nobody reads what they log. */
+export const SILENT: Logger = { debug() {}, info() {}, warn() {}, error() {} }
 
 /**
  * Builds a temporary database of made-up chunks with their vectors, through the store's own writers, then times keyword
@@ -310,7 +311,7 @@ async function timePass(
   const hybrid: number[] = []
   for (const { text } of questions) {
     const startedAt = clock.monotonic()
-    await retrieve({ query: text, limit: HITS, filters: { sources } })
+    await retrieve({ query: text, limit: HITS, filters: { sources }, budget: "asked" })
     hybrid.push(clock.monotonic() - startedAt)
   }
   const vectorExactScan = questions.map((question) => timed(clock, () => exact.push(searchExactly(db, question.vector, sources))))
@@ -343,7 +344,7 @@ function timed(clock: Clock, work: () => unknown): number {
 }
 
 /** The median and the 95th percentile of the timings: for each, the smallest timing that so large a share of them does not exceed. */
-function latency(timings: number[]): Latency {
+export function latency(timings: number[]): Latency {
   const sorted = timings.toSorted((a, b) => a - b)
   const at = (share: number): number => Math.round((sorted[Math.ceil(share * sorted.length) - 1] ?? 0) * 100) / 100
   return { p50: at(0.5), p95: at(0.95) }

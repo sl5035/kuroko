@@ -3,10 +3,16 @@ import { once } from "node:events"
 import http, { type IncomingMessage, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
 
-/** An excerpt of the evidence a text request brought: its number, the line that labels it, and its text. */
+/** An excerpt of the evidence a request brought: its number, the line that labels it, and its text. */
 interface SentExcerpt {
   n: number
   label: string
+  text: string
+}
+
+/** A segment of the evidence a line check brought: the name a verdict points at it by, and its text. */
+interface SentSegment {
+  id: string
   text: string
 }
 
@@ -16,20 +22,53 @@ interface SentExcerpt {
  */
 type ServedRequest =
   | { kind: "text"; model: string; question: string; excerpts: SentExcerpt[]; said: string[]; reply: string }
+  // A line of an answer put to the provider: its one message whole, what that names, and every segment sent with it.
+  // `sent` is the text of everything the request brought, item by item: there a test looks for what no check may carry.
+  | {
+      kind: "check"
+      model: string
+      message: string
+      question: string
+      line: string
+      cites: number[]
+      segments: SentSegment[]
+      sent: string
+      reply: string
+    }
+  // A turn of a deeper search, which offers tools: the excerpts of the first search and then those its calls showed, how
+  // many results of calls it brought back, and what it was answered: a search for `searched`, or else `reply`.
+  | {
+      kind: "turn"
+      model: string
+      question: string
+      excerpts: SentExcerpt[]
+      results: number
+      searched: string | null
+      reply: string
+    }
+  // A line put to the classifier: the line it heard, without the lines said before it, and the verdict it was told.
+  | { kind: "verdict"; model: string; heard: string; reply: string }
   | { kind: "embeddings"; model: string; dimensions: number; texts: string[] }
 
 export interface ScriptedModelServer {
   /** The address a core is given in place of OpenAI's own. */
   url: string
-  /** Every request that was served, in the order they came. One that was refused is not among them. */
+  /** Every request that was served, in the order they came. One that was refused is not among them, nor is a listing of the models. */
   requests(): ServedRequest[]
   /** How many requests were refused because they came without the key. */
   refused(): number
+  /** How many times it listed its models for the key. */
+  listings(): number
   /**
-   * Keeps the reply to every text request back from now on, so that an answer stays in the making. `arrived` resolves
-   * once such a request has come, and `release` has the replies sent, the ones kept back first.
+   * Keeps back the reply to every question and every turn of a deeper search from now on, so that an answer stays in the making.
+   * `arrived` resolves once one has come, and `release` sends the replies, the kept ones first. A line check and a verdict never are.
    */
   holdReplies(): { arrived: Promise<void>; release(): void }
+  /**
+   * Has the provider find against every line put to it from now on: it says that the first segment of an excerpt the
+   * line cites says otherwise. Until a test asks for this it finds against no line.
+   */
+  findAgainstLines(): void
 }
 
 /** What an embeddings request asks for: vectors of `dimensions` numbers for the texts, as base64 or as lists of numbers. */
@@ -40,17 +79,43 @@ interface EmbeddingsRequest {
   base64: boolean
 }
 
+/** The models the provider lists for the key, in its order: names no provider gives a model, one of them for vectors. */
+export const LISTED_MODELS = ["made-up-wombat-2", "made-up-quoll-mini", "text-embedding-made-up"]
+/** When each listed model was made, as OpenAI writes it: seconds since 1970. */
+const LISTED_ON = 1_764_979_200
 /** What the answer engine's model says when the excerpts do not answer the question. */
 const NOT_RECORDED = "NOT_RECORDED"
+/** What it says when the answer takes more than the excerpts it was sent: a deeper search follows. */
+const NEEDS_DEEP = "NEEDS_DEEP"
 /**
- * The questions the provider has a reply for. A reply is one line as the answer engine reads one, and `holds` is what
- * that line takes from a source: the line cites the first excerpt that holds all of it.
+ * The questions the provider has a reply for, each with the `kind` the classifier is told it asks for and one line as the engine reads one,
+ * citing the first excerpt that holds all of `holds`, what it takes from a source. A `deep` one's line is written by a deeper search alone.
  */
-const SCRIPTS: ReadonlyArray<{ asks: RegExp; line: string; holds: readonly string[] }> = [
+const SCRIPTS: ReadonlyArray<{ asks: RegExp; kind: string; line: string; holds: readonly string[]; deep?: true }> = [
   {
     asks: /\bwho owns\b.*\bbilling migration\b/i,
+    kind: "owner",
     line: "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor)",
     holds: ["Theo Brandt", "Maya Okafor", "2026-10-10"]
+  },
+  {
+    asks: /\bwho\b.*\bcard form\b/i,
+    kind: "owner",
+    line: "Bram Osei has the card form retry (since 2026-10-06; was Ada Lindqvist)",
+    holds: ["Retry the card form once", "Bram Osei", "Ada Lindqvist", "2026-10-06"]
+  },
+  {
+    asks: /\bwhy\b.*\bdual-write\b.*\btwo weeks\b/i,
+    kind: "decision",
+    line: "Dual-write runs for two weeks before cutover, as one week would not cover a full invoice cycle",
+    holds: ["two weeks", "full invoice cycle"],
+    deep: true
+  },
+  {
+    asks: /\bwho owns\b.*\bpdf export\b/i,
+    kind: "owner",
+    line: "Sam Whitlock owns the invoice PDF export",
+    holds: ["Sam Whitlock", "PDF export"]
   }
 ]
 // How the answer engine writes its one message: the excerpts inside a wrapper, each under a numbered label line, then the question.
@@ -61,8 +126,20 @@ const QUESTION = "\nQuestion: "
 const SAID_OPENING = "\n<conversation>\n"
 const SAID_CLOSING = "\n</conversation>"
 const LABEL_LINE = /^\[E(\d+)\] (.*)$/
+/** How the core names the reply it asks of a checker: a request for that reply is a line check. */
+const CHECK_REPLY = "line_check"
+/** How it names the classifier's, on whether the line heard asks what the records could answer. Any other request is a question. */
+const VERDICT_REPLY = "question_verdict"
+// How the classifier's one message ends: the line it judges, inside a wrapper of its own, after any lines said before it.
+const HEARD_LINE = /<heard>(.*)<\/heard>$/
+// How a line check writes a segment of an excerpt, and its one message: the question, the line, and the excerpts the line cites.
+const SEGMENT_LINE = /^\[(E\d+\.\d+)\] (.*)$/
+const CHECKED = { question: "Question: ", line: "Line: ", cites: "Cites: " }
+/** What a checker says of a line it finds nothing for or against. */
+const NOT_STATED = { support: [], against: [], verdict: "NOT_STATED" }
 const WORD = /[\p{L}\p{N}]+/gu
 const JSON_TYPE = { "content-type": "application/json" }
+const RESPONSE_ID = "resp_scripted"
 const MESSAGE_ID = "msg_scripted"
 /** Where the one part of a reply's message sits: every event about it says so. */
 const AT = { item_id: MESSAGE_ID, output_index: 0, content_index: 0 }
@@ -103,13 +180,78 @@ function evidenceOf(message: string): { question: string; excerpts: SentExcerpt[
   }
 }
 
-/** What the provider says to a question, given the excerpts that came with it. */
-function replyTo(question: string, excerpts: readonly SentExcerpt[]): string {
+/** What the provider says to a question, given the excerpts that came with it: as a turn of a deeper search when `deep`. */
+function replyTo(question: string, excerpts: readonly SentExcerpt[], deep = false): string {
   const script = SCRIPTS.find(({ asks }) => asks.test(question))
   if (script === undefined) return NOT_RECORDED
+  // Asked before any deeper search, it says that one is needed, whatever the excerpts hold.
+  if (script.deep === true && !deep) return NEEDS_DEEP
   const cited = excerpts.find(({ text }) => script.holds.every((said) => text.includes(said)))
   // Excerpts that do not hold what the line says do not answer the question either.
   return cited === undefined ? NOT_RECORDED : `${script.line} [E${cited.n}]`
+}
+
+/** What a line check asks, read out of its message and of the evidence it keeps in the provider's cache. */
+function checkOf(message: string, evidence: string): { question: string; line: string; cites: number[]; segments: SentSegment[] } {
+  const lines = message.split("\n")
+  const told = (opening: string): string => lines.find((line) => line.startsWith(opening))?.slice(opening.length) ?? ""
+  const segments = evidence.split("\n").flatMap((line) => {
+    const segment = SEGMENT_LINE.exec(line)
+    return segment === null ? [] : [{ id: segment[1], text: segment[2] }]
+  })
+  return {
+    question: told(CHECKED.question),
+    line: told(CHECKED.line),
+    cites: (told(CHECKED.cites).match(/\d+/g) ?? []).map(Number),
+    segments
+  }
+}
+
+/**
+ * A checker's reply on a line: SUPPORTED, pointing at each segment that holds part of it, when the excerpts the line
+ * cites hold all that its script takes from a source. Else NOT_STATED, as for a line no script wrote.
+ */
+function verdictOn(line: string, cited: readonly SentSegment[]): string {
+  const holds = SCRIPTS.find((script) => script.line === line)?.holds ?? []
+  const support = cited.filter(({ text }) => holds.some((said) => text.includes(said)))
+  const stated = holds.length > 0 && holds.every((said) => support.some(({ text }) => text.includes(said)))
+  return JSON.stringify(stated ? { support: support.map(({ id }) => id), against: [], verdict: "SUPPORTED" } : NOT_STATED)
+}
+
+/** A checker's reply that finds against a line: the first segment of an excerpt it cites says otherwise. With none sent, NOT_STATED. */
+function verdictAgainst(cited: readonly SentSegment[]): string {
+  return JSON.stringify(cited.length === 0 ? NOT_STATED : { support: [], against: [cited[0].id], verdict: "CONTRADICTED" })
+}
+
+/** The classifier's reply on a line heard: an ask of its kind for a question the provider has a reply for, and no for any other. */
+function judgementOn(heard: string): string {
+  const script = SCRIPTS.find(({ asks }) => asks.test(heard))
+  return JSON.stringify(script === undefined ? { verdict: "no", kind: "other" } : { verdict: "ask", kind: script.kind })
+}
+
+/** A count of tokens as OpenAI gives one: here the words of what was asked are the tokens in, and the pieces said those out. */
+function usageOf(asked: string, pieces: number): Record<string, unknown> {
+  const inputTokens = wordsOf(asked).length
+  return {
+    input_tokens: inputTokens,
+    input_tokens_details: { cached_tokens: 0 },
+    output_tokens: pieces,
+    output_tokens_details: { reasoning_tokens: 0 },
+    total_tokens: inputTokens + pieces
+  }
+}
+
+/** An event of a streamed reply: its type, and what else it says of the reply. */
+interface StreamEvent {
+  type: string
+  [member: string]: unknown
+}
+
+/** Events as OpenAI streams them, each under its type and numbered by its place. */
+function asStream(events: readonly StreamEvent[]): string {
+  return events
+    .map((event, position) => `event: ${event.type}\ndata: ${JSON.stringify({ ...event, sequence_number: position })}\n\n`)
+    .join("")
 }
 
 /**
@@ -119,17 +261,9 @@ function replyTo(question: string, excerpts: readonly SentExcerpt[]): string {
 function streamed(model: string, asked: string, text: string): string {
   const part = { type: "output_text", text, annotations: [], logprobs: [] }
   const message = { id: MESSAGE_ID, type: "message", role: "assistant", status: "completed", content: [part] }
-  const response = { id: "resp_scripted", object: "response", status: "in_progress", model, output: [], usage: null }
+  const response = { id: RESPONSE_ID, object: "response", status: "in_progress", model, output: [], usage: null }
   const pieces = text.match(/\S+\s*/g) ?? []
-  const inputTokens = wordsOf(asked).length
-  const usage = {
-    input_tokens: inputTokens,
-    input_tokens_details: { cached_tokens: 0 },
-    output_tokens: pieces.length,
-    output_tokens_details: { reasoning_tokens: 0 },
-    total_tokens: inputTokens + pieces.length
-  }
-  const events = [
+  return asStream([
     { type: "response.created", response },
     { type: "response.in_progress", response },
     { type: "response.output_item.added", output_index: 0, item: { ...message, status: "in_progress", content: [] } },
@@ -138,11 +272,32 @@ function streamed(model: string, asked: string, text: string): string {
     { type: "response.output_text.done", ...AT, text, logprobs: [] },
     { type: "response.content_part.done", ...AT, part },
     { type: "response.output_item.done", output_index: 0, item: message },
-    { type: "response.completed", response: { ...response, status: "completed", output: [message], usage } }
-  ]
-  return events
-    .map((event, position) => `event: ${event.type}\ndata: ${JSON.stringify({ ...event, sequence_number: position })}\n\n`)
-    .join("")
+    { type: "response.completed", response: { ...response, status: "completed", output: [message], usage: usageOf(asked, pieces.length) } }
+  ])
+}
+
+/**
+ * A turn as OpenAI streams one that asks for a call: the finished call, at the reply's first place, then the finished
+ * response that holds it as its whole output. The call counts as one piece.
+ */
+function called(model: string, asked: string, query: string): string {
+  // Every member the core's search tool takes: null wherever the search is to look everywhere.
+  const input = { query, sources: null, since: null, until: null }
+  const call = {
+    id: "fc_scripted",
+    type: "function_call",
+    status: "completed",
+    call_id: "call_scripted",
+    name: "search",
+    arguments: JSON.stringify(input)
+  }
+  return asStream([
+    { type: "response.output_item.done", output_index: 0, item: call },
+    {
+      type: "response.completed",
+      response: { id: RESPONSE_ID, object: "response", status: "completed", model, output: [call], usage: usageOf(asked, 1) }
+    }
+  ])
 }
 
 /** A text's vector, made of its words alone: each adds to the one place its hash names, and the whole is scaled to length 1. */
@@ -155,12 +310,67 @@ function vectorOf(text: string, dimensions: number): number[] {
   return vector.map((weight) => weight / length)
 }
 
+/** A text request as this provider reads one: its message, what it keeps in the provider's cache, and what it asks for. */
+interface TextRequest {
+  model: string
+  message: string
+  cached: string
+  /** The text of every input item in the order sent: the instructions, each part of what is cached, and the message. */
+  sent: string
+  /** What it wants back: an answer to a question, a line's check, or the classifier's verdict on a line heard. */
+  wants: "answer" | "check" | "verdict"
+}
+
 /** What a text request asks for, or undefined for a body that is not one as OpenAI's client sends it for a streamed reply. */
-function textRequest(body: unknown): { model: string; message: string } | undefined {
+function textRequest(body: unknown): TextRequest | undefined {
   if (!isRecord(body) || typeof body.model !== "string" || body.stream !== true || !Array.isArray(body.input)) return undefined
-  // The answer engine's one message comes last, after the instructions and what is kept in the provider's cache.
+  // The one message comes last, after the instructions and what is kept in the provider's cache.
   const last: unknown = body.input.at(-1)
-  return isRecord(last) && typeof last.content === "string" ? { model: body.model, message: last.content } : undefined
+  if (!isRecord(last) || typeof last.content !== "string") return undefined
+  // What is kept in the provider's cache comes as a list of parts: a line check has its segments there.
+  const textOf = (part: unknown): string => (isRecord(part) && typeof part.text === "string" ? part.text : "")
+  const parts = body.input.flatMap((item: unknown) => (isRecord(item) && Array.isArray(item.content) ? item.content : []))
+  const cached = parts.map(textOf).join("\n")
+  const sent = body.input.flatMap((item: unknown) => {
+    if (!isRecord(item)) return []
+    return typeof item.content === "string" ? [item.content] : Array.isArray(item.content) ? item.content.map(textOf) : []
+  })
+  const format = isRecord(body.text) && isRecord(body.text.format) ? body.text.format.name : undefined
+  const wants = format === CHECK_REPLY ? "check" : format === VERDICT_REPLY ? "verdict" : "answer"
+  return { model: body.model, message: last.content, cached, sent: sent.join("\n"), wants }
+}
+
+/** A turn of a deeper search as this provider reads one: the answer engine's one message, and what the turn brings back. */
+interface TurnRequest {
+  model: string
+  message: string
+  /** The output of each call it brings back, in the order sent: each holds the excerpts that call showed. */
+  results: string[]
+  /** Whether a call may answer it: not once it brings a round back, nor when the core asks for the answer itself. */
+  mayCall: boolean
+}
+
+/** A message's text: its content when that is a string, or the text of its part when the core sent it as a list of parts. */
+function messageText(content: unknown): string | undefined {
+  if (typeof content === "string") return content
+  const part: unknown = Array.isArray(content) ? content.find((item: unknown) => isRecord(item) && item.type === "input_text") : undefined
+  return isRecord(part) && typeof part.text === "string" ? part.text : undefined
+}
+
+/** What a turn of a deeper search asks for, or undefined for a body that is not one as OpenAI's client sends it with tools. */
+function turnRequest(body: Record<string, unknown>): TurnRequest | undefined {
+  const { model, input } = body
+  if (typeof model !== "string" || body.stream !== true || !Array.isArray(input) || !Array.isArray(body.tools)) return undefined
+  // The engine's message ends the messages the input opens with, and the rounds follow it, each opened by what the model
+  // sent. The question is read from that message alone: the user's notes come before it, and a note ends each round.
+  const opening = input.findIndex((item: unknown) => !isRecord(item) || (item.role !== "developer" && item.role !== "user"))
+  const last: unknown = input[(opening === -1 ? input.length : opening) - 1]
+  const message = isRecord(last) && last.role === "user" ? messageText(last.content) : undefined
+  if (message === undefined) return undefined
+  const results = input.flatMap((item: unknown) =>
+    isRecord(item) && item.type === "function_call_output" && typeof item.output === "string" ? [item.output] : []
+  )
+  return { model, message, results, mayCall: results.length === 0 && body.tool_choice !== "none" }
 }
 
 /** What an embeddings request asks for, or undefined for a body that is not one. */
@@ -194,6 +404,11 @@ function embeddingsOf({ model, dimensions, texts, base64 }: EmbeddingsRequest): 
   return { object: "list", data, model, usage: { prompt_tokens: tokens, total_tokens: tokens } }
 }
 
+/** What the list of models answers, as OpenAI's does: each model's id, the kind of object it is, when it was made and whose it is. */
+function modelsListed(): unknown {
+  return { object: "list", data: LISTED_MODELS.map((id) => ({ id, object: "model", created: LISTED_ON, owned_by: "made-up" })) }
+}
+
 function answer(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, JSON_TYPE).end(JSON.stringify(body))
 }
@@ -204,29 +419,75 @@ function refuse(response: ServerResponse, status: number, code: string, message:
 }
 
 /**
- * Plays OpenAI's part on a port of this Mac, for a core whose settings give it that address: the text endpoint
- * answers a question from the excerpts sent with it, and the embeddings endpoint makes vectors of words. It serves
- * a request that brings `key` and refuses any other, so no test reaches a real provider or uses a real key.
+ * Plays OpenAI's part on a port of this Mac: it answers questions, a deeper search's turns and line checks, makes vectors of words and
+ * lists three made-up models. It serves a request that brings `key` and refuses any other, so no test reaches a real provider.
  */
 export async function scriptedModelServer(key: string): Promise<{ models: ScriptedModelServer; close(): Promise<void> }> {
   const served: ServedRequest[] = []
   let refused = 0
+  let listings = 0
   // Replies are sent once this resolves, which is at once unless a test holds them.
   let released: Promise<void> = Promise.resolve()
   let release = (): void => {}
   let arrived = (): void => {}
+  let findsAgainst = false
 
   async function reply(body: unknown, response: ServerResponse): Promise<void> {
+    // A request that offers tools is a turn of a deeper search, read apart: its last item is no longer its question.
+    if (isRecord(body) && body.tools !== undefined) return turn(body, response)
     const asked = textRequest(body)
     if (asked === undefined) return refuse(response, 400, "invalid_request", "This is no request for a streamed reply.")
+    if (asked.wants === "check") return check(asked, response)
+    if (asked.wants === "verdict") return verdict(asked, response)
     const { question, excerpts, said } = evidenceOf(asked.message)
     const text = replyTo(question, excerpts)
     served.push({ kind: "text", model: asked.model, question, excerpts, said, reply: text })
+    return sendWhenReleased(response, streamed(asked.model, asked.message, text))
+  }
+
+  /**
+   * Answers a turn of a deeper search: with a search for the question's words while it may take a call, and else as a
+   * question is answered, from the first search's excerpts and those its calls showed, each under its own number.
+   */
+  async function turn(body: Record<string, unknown>, response: ServerResponse): Promise<void> {
+    const asked = turnRequest(body)
+    if (asked === undefined) return refuse(response, 400, "invalid_request", "This is no turn of a deeper search.")
+    const { question, excerpts } = evidenceOf(asked.message)
+    const shown = [...excerpts, ...asked.results.flatMap((result) => evidenceOf(result).excerpts)]
+    const searched = asked.mayCall ? question : null
+    const text = searched === null ? replyTo(question, shown, true) : ""
+    served.push({ kind: "turn", model: asked.model, question, excerpts: shown, results: asked.results.length, searched, reply: text })
+    return sendWhenReleased(
+      response,
+      searched === null ? streamed(asked.model, asked.message, text) : called(asked.model, asked.message, searched)
+    )
+  }
+
+  /** Sends the events of a reply once replies are no longer kept back. */
+  async function sendWhenReleased(response: ServerResponse, events: string): Promise<void> {
     arrived()
     await released
     // A core that went while its reply was kept back has nobody left to read it.
     if (response.destroyed) return
-    response.writeHead(200, { "content-type": "text/event-stream" }).end(streamed(asked.model, asked.message, text))
+    response.writeHead(200, { "content-type": "text/event-stream" }).end(events)
+  }
+
+  /** Answers a line check at once, also while a test holds the replies: only an answer is kept in the making. */
+  function check({ model, message, cached, sent }: TextRequest, response: ServerResponse): void {
+    const { question, line, cites, segments } = checkOf(message, cached)
+    // The dot keeps excerpt 1 from taking the segments of excerpt 12.
+    const cited = segments.filter(({ id }) => cites.some((n) => id.startsWith(`E${n}.`)))
+    const text = findsAgainst ? verdictAgainst(cited) : verdictOn(line, cited)
+    served.push({ kind: "check", model, message, question, line, cites, segments, sent, reply: text })
+    response.writeHead(200, { "content-type": "text/event-stream" }).end(streamed(model, message, text))
+  }
+
+  /** Answers the classifier at once too, also while a test holds the replies: a core waits 2,500 ms for a verdict and no longer. */
+  function verdict({ model, message }: TextRequest, response: ServerResponse): void {
+    const heard = HEARD_LINE.exec(message)?.[1] ?? ""
+    const text = judgementOn(heard)
+    served.push({ kind: "verdict", model, heard, reply: text })
+    response.writeHead(200, { "content-type": "text/event-stream" }).end(streamed(model, message, text))
   }
 
   function embed(body: unknown, response: ServerResponse): void {
@@ -245,7 +506,11 @@ export async function scriptedModelServer(key: string): Promise<{ models: Script
     const { pathname } = new URL(request.url ?? "/", "http://localhost")
     if (request.method === "POST" && pathname === "/v1/responses") return reply(body, response)
     if (request.method === "POST" && pathname === "/v1/embeddings") return embed(body, response)
-    refuse(response, 404, "not_found", "This provider serves its text endpoint and its embeddings endpoint alone.")
+    if (request.method === "GET" && pathname === "/v1/models") {
+      listings += 1
+      return answer(response, 200, modelsListed())
+    }
+    refuse(response, 404, "not_found", "This provider serves its text endpoint, its embeddings endpoint and its list of models alone.")
   }
 
   const server = http.createServer((request, response) => {
@@ -260,9 +525,13 @@ export async function scriptedModelServer(key: string): Promise<{ models: Script
       url: `http://localhost:${port}/v1`,
       requests: () => [...served],
       refused: () => refused,
+      listings: () => listings,
       holdReplies() {
         released = new Promise((resolve) => (release = resolve))
         return { arrived: new Promise((resolve) => (arrived = resolve)), release: () => release() }
+      },
+      findAgainstLines() {
+        findsAgainst = true
       }
     },
     close: () =>

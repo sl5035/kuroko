@@ -1,5 +1,5 @@
-// The address, parameters, messages and close codes here are the ones Deepgram's documentation gave on 2026-12-04
-// (developers.deepgram.com: the live audio reference, and the pages on its control messages and its errors).
+// The address, parameters, messages and close codes here are the ones Deepgram's documentation gave on 2026-12-04 (developers.deepgram.com:
+// the live audio reference, the pages on control messages and errors); its Error message was read on the page on Configure on 2026-12-06.
 import { AUDIO_SAMPLE_RATE_HZ } from "@kuroko/protocol"
 import { z } from "zod"
 import { openStream, type CloudSttOptions, type CloudSttProvider, type Dialect, type Wire } from "./stream"
@@ -24,7 +24,8 @@ const PARAMETERS: Readonly<Record<string, string>> = {
   utterance_end_ms: "1000",
   // The audio and what was said in it are kept no longer than it takes to answer, and train nothing.
   mip_opt_out: "true",
-  // Key terms are names, and this keeps them out of the provider's records of the account's use.
+  // Key terms are names. The provider says this keeps those given in an address out of its records of the account's use; of
+  // those sent in a Configure message, as here, its pages said nothing on 2026-12-06.
   redact_usage: "true"
 }
 const SAMPLES_PER_MS = AUDIO_SAMPLE_RATE_HZ / 1000
@@ -34,6 +35,13 @@ const AUDIO = { least: 20 * SAMPLES_PER_MS, most: 100 * SAMPLES_PER_MS, leastAtE
 const KEEP_ALIVE = { everyMs: 3_000, message: { type: "KeepAlive" } }
 const MOST_KEYTERMS = 100
 const KEYTERM_LIMIT_EXCEEDED = "CONFIGURE_KEYTERM_LIMIT_EXCEEDED"
+// Why the provider says it refused a change, by the codes its page on Configure lists; any other text of its own is not logged.
+const REFUSAL_CODES: ReadonlySet<string> = new Set([
+  KEYTERM_LIMIT_EXCEEDED,
+  "CONFIGURE_KEYTERMS_NOT_SUPPORTED",
+  "CONFIGURE_ALREADY_PENDING",
+  "CONFIGURE_INTERNAL_ERROR"
+])
 // The close code for audio the provider could not read.
 const POLICY_VIOLATION = 1008
 
@@ -52,7 +60,8 @@ const MESSAGE_SCHEMA = z.discriminatedUnion("type", [
   z.object({ type: z.literal("UtteranceEnd") }),
   z.object({ type: z.literal("Metadata") }),
   z.object({ type: z.literal("ConfigureSuccess") }),
-  z.object({ type: z.literal("ConfigureFailure"), code: z.string() })
+  z.object({ type: z.literal("ConfigureFailure"), code: z.string() }),
+  z.object({ type: z.literal("Error") })
 ])
 
 type Message = z.output<typeof MESSAGE_SCHEMA>
@@ -80,6 +89,14 @@ function deepgram(wire: Wire, options: CloudSttOptions, keyterms: string[]): Dia
     wire.say({ type: "Configure", keyterms: asked })
   }
 
+  /** Says what the provider made of the change that awaited its answer: how many terms, and never which. */
+  function note(failure?: string): void {
+    if (asked === undefined) return
+    const fields = { provider: "deepgram", terms: asked.length }
+    if (failure === undefined) options.logger.info("stt", "keyterms_taken", fields)
+    else options.logger.warn("stt", "keyterms_refused", { ...fields, code: REFUSAL_CODES.has(failure) ? failure : "other" })
+  }
+
   function answered(failure?: string): void {
     const refused = asked
     asked = undefined
@@ -88,6 +105,13 @@ function deepgram(wire: Wire, options: CloudSttOptions, keyterms: string[]): Dia
       wanted = refused.slice(0, Math.floor(refused.length / 2))
     }
     ask()
+  }
+
+  function hearError(): void {
+    // The provider's words quote the message it could not read, key terms and all: the log says only that it refused one.
+    options.logger.warn("stt", "provider_error", { provider: "deepgram", configuring: asked !== undefined })
+    // The stream goes on with the settings it had, so a change that awaited its answer has it, and is not asked again.
+    answered()
   }
 
   function endTurn(): void {
@@ -120,13 +144,19 @@ function deepgram(wire: Wire, options: CloudSttOptions, keyterms: string[]): Dia
     opened() {
       connected = true
       ask()
+      // The provider reads the key in the handshake, and refuses there a key it does not take.
+      wire.accepted()
     },
     received(message) {
       if (message.type === "Results") hearResults(message)
       else if (message.type === "UtteranceEnd") endTurn()
       else if (message.type === "Metadata") wire.finished()
-      else if (message.type === "ConfigureSuccess") answered()
-      else answered(message.code)
+      else if (message.type === "Error") hearError()
+      else {
+        const failure = message.type === "ConfigureFailure" ? message.code : undefined
+        note(failure)
+        answered(failure)
+      }
     },
     updateKeyterms(terms) {
       wanted = allowed(terms)

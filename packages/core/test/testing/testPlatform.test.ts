@@ -6,8 +6,11 @@ import {
   createTestPlatform,
   FakeClock,
   fakeLoopDelay,
+  InlineWorkers,
   MemoryLogger,
+  MemoryTimeMachine,
   RecordedHttp,
+  ScriptedFolderWatch,
   ScriptedSockets,
   UnrecordedRequestError
 } from "../../src/testing/index"
@@ -27,6 +30,12 @@ describe("createTestPlatform", () => {
     expect(() => platform.sockets.connect("wss://stream.example.com/v1")).toThrow(HostNotAllowedError)
     expect(platform.secrets.names()).toEqual([])
     expect([platform.loopDelay.p50(), platform.loopDelay.p99()]).toEqual([0, 0])
+    expect(platform.timeMachine).toBeInstanceOf(MemoryTimeMachine)
+    expect(platform.timeMachine.calls).toEqual([])
+    expect(platform.folderWatch).toBeInstanceOf(ScriptedFolderWatch)
+    expect(platform.folderWatch.watching()).toEqual([])
+    expect(platform.workers).toBeInstanceOf(InlineWorkers)
+    expect(platform.workers.runs).toEqual([])
   })
 
   test("its network doubles refuse what the real seams would, by the platform's own allow-list and into its own log", async () => {
@@ -56,6 +65,20 @@ describe("createTestPlatform", () => {
     platform.http.assertAllUsed()
   })
 
+  test("its HTTP double hands the stand-in a test names what no recording answers, once the platform's allow-list holds the host", async () => {
+    const url = "https://api.example.com/v1/items"
+    const platform = createTestPlatform({
+      recordings: [{ request: { method: "GET", url }, response: { status: 200, body: "recorded" } }],
+      standIn: ({ method }) => ({ status: 200, body: `stood in for a ${method}` })
+    })
+
+    await expect(platform.http.fetch(url)).rejects.toThrow(HostNotAllowedError)
+    platform.allowList.allow("api.example.com")
+
+    expect(await (await platform.http.fetch(url)).text()).toBe("recorded")
+    expect(await (await platform.http.fetch(url)).text()).toBe("stood in for a GET")
+  })
+
   test("its random source is seeded with 1, so every run draws the same values", () => {
     const { random } = createTestPlatform()
     const expected = seededRandom(1)
@@ -64,7 +87,7 @@ describe("createTestPlatform", () => {
     expect([random.next(), random.next()]).toEqual([expected.next(), expected.next()])
   })
 
-  test("each platform has its own doubles", () => {
+  test("each platform has its own doubles", async () => {
     const first = createTestPlatform()
     const second = createTestPlatform()
     first.clock.advance(1_000)
@@ -72,12 +95,16 @@ describe("createTestPlatform", () => {
     first.allowList.allow("api.example.com")
     first.secrets.set("openai.apiKey", "made-up")
     first.random.next()
+    await first.timeMachine.exclude(["/made-up/db"])
 
     expect(second.clock.monotonic()).toBe(0)
     expect(second.logger.records).toEqual([])
     expect(second.allowList.hosts()).toEqual([])
     expect(second.secrets.names()).toEqual([])
     expect(second.random.next()).toBe(seededRandom(1).next())
+    expect(second.timeMachine.calls).toEqual([])
+    expect(second.folderWatch).not.toBe(first.folderWatch)
+    expect(second.workers).not.toBe(first.workers)
   })
 
   test("uses each seam the test supplies in place of its own, and builds its network doubles on them", async () => {
@@ -87,14 +114,27 @@ describe("createTestPlatform", () => {
       logger: new MemoryLogger(),
       allowList: createAllowList(["api.example.com"]),
       secrets: memorySecrets({ "openai.apiKey": "made-up" }),
-      loopDelay: fakeLoopDelay()
+      loopDelay: fakeLoopDelay(),
+      timeMachine: new MemoryTimeMachine(),
+      folderWatch: new ScriptedFolderWatch(),
+      workers: new InlineWorkers()
     }
     const url = "https://api.example.com/v1/items"
     const recordings = [{ request: { method: "GET", url }, response: { status: 429, headers: { "retry-after": "30" } } }]
 
     const platform = createTestPlatform({ ...overrides, recordings })
 
-    for (const name of ["clock", "random", "logger", "allowList", "secrets", "loopDelay"] as const) {
+    for (const name of [
+      "clock",
+      "random",
+      "logger",
+      "allowList",
+      "secrets",
+      "loopDelay",
+      "timeMachine",
+      "folderWatch",
+      "workers"
+    ] as const) {
       expect(platform[name]).toBe(overrides[name])
     }
     expect((await platform.http.fetch(url)).status).toBe(429)
@@ -106,10 +146,16 @@ describe("createTestPlatform", () => {
   })
 
   test("keeps its own double for a seam the test leaves out or passes as undefined", () => {
-    const platform = createTestPlatform({ secrets: memorySecrets({ "slack.token": "made-up" }), clock: undefined, recordings: undefined })
+    const platform = createTestPlatform({
+      secrets: memorySecrets({ "slack.token": "made-up" }),
+      clock: undefined,
+      recordings: undefined,
+      timeMachine: undefined
+    })
 
     expect(platform.secrets.names()).toEqual(["slack.token"])
     expect(platform.clock).toBeInstanceOf(FakeClock)
     expect(platform.http).toBeInstanceOf(RecordedHttp)
+    expect(platform.timeMachine).toBeInstanceOf(MemoryTimeMachine)
   })
 })

@@ -1,12 +1,28 @@
 import { useEffect, useState } from "react"
-import { Activity, Cable, Captions, ChartColumn, Cpu, KeyRound, NotebookPen } from "lucide-react"
+import {
+  Activity,
+  Cable,
+  CalendarDays,
+  Captions,
+  ChartColumn,
+  Cpu,
+  KeyRound,
+  NotebookPen,
+  ScrollText,
+  SlidersHorizontal,
+  SpellCheck
+} from "lucide-react"
 import { t } from "@shared/i18n"
 import type { SettingsSectionName } from "@shared/types"
 import { api, log } from "@/lib/api"
 import { plainError } from "@/lib/errors"
 import { useEvent } from "@/lib/hooks"
+import { SettingsActivity } from "./SettingsActivity"
+import { SettingsCalendar } from "./SettingsCalendar"
 import { SettingsDiagnostics } from "./SettingsDiagnostics"
+import { SettingsGeneral } from "./SettingsGeneral"
 import { SettingsKeys } from "./SettingsKeys"
+import { SettingsKeyterms } from "./SettingsKeyterms"
 import { SettingsMeetings } from "./SettingsMeetings"
 import { SettingsModels } from "./SettingsModels"
 import { SettingsNotes, TypedNotes, useTypedNotes } from "./SettingsNotes"
@@ -18,11 +34,15 @@ import { SettingsUsage } from "./SettingsUsage"
 const SECTIONS: SettingsSection[] = [
   // The one section another window asks for by name: its id is that name.
   { id: "keys" satisfies SettingsSectionName, label: t("Keys"), icon: KeyRound, view: SettingsKeys },
+  { id: "general", label: t("General"), icon: SlidersHorizontal, view: SettingsGeneral },
   { id: "models", label: t("Models"), icon: Cpu, view: SettingsModels },
   { id: "notes", label: t("Notes"), icon: NotebookPen, view: SettingsNotes },
+  { id: "keyterms", label: t("Key terms"), icon: SpellCheck, view: SettingsKeyterms },
   { id: "sources", label: t("Sources"), icon: Cable, view: SettingsSources },
   { id: "meetings", label: t("Meetings"), icon: Captions, view: SettingsMeetings },
+  { id: "calendar", label: t("Calendar"), icon: CalendarDays, view: SettingsCalendar },
   { id: "usage", label: t("Usage"), icon: ChartColumn, view: SettingsUsage },
+  { id: "activity", label: t("Activity"), icon: ScrollText, view: SettingsActivity },
   { id: "diagnostics", label: t("Diagnostics"), icon: Activity, view: SettingsDiagnostics }
 ]
 

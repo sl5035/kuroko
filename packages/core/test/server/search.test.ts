@@ -194,6 +194,17 @@ describe("search.query", () => {
     expect((await found(["exact", "keyword", "vector"])).legs).toEqual(ALL_LEGS_OK)
   })
 
+  test("has the embedding of its query metered as asked for, beside the chunks' own, which nobody asked for", async () => {
+    const { bench, peer } = await searchingByMeaning([ROLLOUT_NOTE, LUNCH_NOTE])
+
+    await query(peer, { query: "rollout on Monday" })
+
+    expect(bench.db.all("SELECT role, budget FROM model_call ORDER BY rowid")).toEqual([
+      { role: "embed", budget: "unprompted" },
+      { role: "embed", budget: "asked" }
+    ])
+  })
+
   test("still answers by key and by word when the embedding model's provider fails, and says that search by meaning failed", async () => {
     const { peer, embedder, logs } = await searchingByMeaning([ROLLOUT_NOTE, LUNCH_NOTE])
     embedder.embedReply([{ fail: new ProviderError("openai", "bad_request", 400) }])
@@ -338,16 +349,20 @@ describe("search.open", () => {
     expect(await current()).toEqual([true, true])
   })
 
-  test("marks a span as no longer current once its object is deleted, and no version older than the newest changes that", async () => {
+  test("marks no span for a version older than its object's newest, and opens the chunk no more once an object it was cut from is deleted", async () => {
     const { bench, peer } = await searching([KICKOFF, REPLY])
     const chunkId = chunkIdOf(bench, "#launch: The rollout starts on Monday.")
 
     append(bench, [message("m-kickoff", { text: "An earlier draft.", createdAt: at(1) }, { occurredAt: at(0) })])
     const afterAnOlderVersion = (await open(peer, chunkId)).spans.map((span) => span.current)
+    const found = (await query(peer, { query: "rollout on monday" })).hits.map((hit) => hit.chunkId)
     append(bench, [removal("tombstone", REPLY, at(5))])
 
     expect(afterAnOlderVersion).toEqual([true, true])
-    expect((await open(peer, chunkId)).spans.map((span) => span.current)).toEqual([true, false])
+    expect(found).toEqual([chunkId])
+    // The chunk went as the deletion was stored, with no cut run: what else it held is not shown either until its unit is cut again.
+    expect(await peer.request(2, "search.open", { chunkId })).toEqual(errorOf(2, "not_found", NO_SUCH_CHUNK))
+    expect((await query(peer, { query: "rollout on monday" })).hits).toEqual([])
   })
 
   test("answers not_found for an id no chunk has, and for a chunk its unit no longer has", async () => {

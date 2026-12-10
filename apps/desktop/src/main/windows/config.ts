@@ -22,7 +22,8 @@ export const WINDOW_SPECS: Record<WindowKind, WindowSpec> = {
     minWidth: 120,
     minHeight: 32,
     maxWidth: 900,
-    maxHeight: 120,
+    // The pill, the menu of a meeting's calendar events and a notice under it: 4 + 40 + 4 + 120 + 28 + 4. Taller is cut off unseen.
+    maxHeight: 200,
     resizable: false,
     focusable: false
   },

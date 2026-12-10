@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest"
 import * as z from "zod"
-import { describeIssues, ERROR_CODES, ERROR_OBJECT_SCHEMA, JSON_RPC_ERROR_NUMBERS, NO_QUESTION_HEARD, RpcError } from "../src/errors"
+import {
+  describeIssues,
+  ERROR_CODES,
+  ERROR_OBJECT_SCHEMA,
+  JSON_RPC_ERROR_NUMBERS,
+  MODELS_NOT_LISTED,
+  NO_QUESTION_HEARD,
+  RpcError
+} from "../src/errors"
 
 function issuesOf(schema: z.ZodType, value: unknown): z.ZodError {
   const parsed = schema.safeParse(value)
@@ -49,6 +57,12 @@ describe("error codes", () => {
 describe("the message key of a question that was to be taken from a meeting in which the other side said nothing", () => {
   it("is the one an interface has its words under", () => {
     expect(NO_QUESTION_HEARD).toBe("answer.noQuestionHeard")
+  })
+})
+
+describe("the message key of a listing of models that the provider refused for the key the core holds", () => {
+  it("is the one an interface has its words under", () => {
+    expect(MODELS_NOT_LISTED).toBe("models.notListedForKey")
   })
 })
 

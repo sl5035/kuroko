@@ -1,10 +1,19 @@
 import { describe, expect, onTestFinished, test } from "vitest"
 import { enqueue, type JobHandlers } from "../../src/ingest/jobs"
-import { createScheduler, type Scheduler } from "../../src/server/scheduler"
+import {
+  createScheduler,
+  type Held,
+  MEETING_REST_MS,
+  NOTHING_HELD,
+  type Scheduler,
+  type SchedulerOptions
+} from "../../src/server/scheduler"
 import { leaseJob, openJob } from "../../src/store/index"
 import { FakeClock } from "../../src/testing/index"
 import { at, HOUR, MINUTE, openBench, SECOND, type Bench } from "../ingest/support"
 import { aborted, eventLoopTurn } from "./support"
+
+const DAY = 86_400_000
 
 interface JobSnapshot {
   key: string
@@ -17,21 +26,27 @@ function jobs(bench: Bench): JobSnapshot[] {
   return bench.db.all<JobSnapshot>("SELECT key, status, attempts, locked_until AS lockedUntil FROM job ORDER BY created_at, key")
 }
 
-/** Asks for a job of the made-up kind "tidy", named by its key. */
-function ask(bench: Bench, key: string, delayMs?: number): void {
-  enqueue(bench, { kind: "tidy", key, payload: key, delayMs })
+/** Asks for a job of the made-up kind "tidy" unless another kind is named, named by its key. */
+function ask(bench: Bench, key: string, delayMs?: number, kind = "tidy"): void {
+  enqueue(bench, { kind, key, payload: key, delayMs })
 }
 
-/** A scheduler over the bench's queue whose handler keeps the keys it was given; it is stopped when the test finishes. */
-function scheduling(bench: Bench, handler?: (key: string) => void | Promise<void>) {
+/**
+ * A scheduler over the bench's queue that takes the made-up kinds "tidy" and "mend", and whose handler keeps the keys it
+ * was given; it is stopped when the test finishes.
+ */
+function scheduling(
+  bench: Bench,
+  handler?: (key: string) => void | Promise<void>,
+  options: Pick<SchedulerOptions, "first" | "inMeeting" | "held"> = {}
+) {
   const ran: string[] = []
-  const handlers: JobHandlers = {
-    tidy: async (payload) => {
-      ran.push(String(payload))
-      await handler?.(String(payload))
-    }
+  const work = async (payload: unknown): Promise<void> => {
+    ran.push(String(payload))
+    await handler?.(String(payload))
   }
-  const scheduler = createScheduler({ ...bench, handlers })
+  const handlers: JobHandlers = { tidy: work, mend: work }
+  const scheduler = createScheduler({ ...bench, handlers, ...options })
   onTestFinished(() => scheduler.stop())
   return { scheduler, ran }
 }
@@ -87,6 +102,11 @@ class TickingClock extends FakeClock {
 function benchCountingTimers(): { bench: Bench; clock: CountingClock } {
   const clock = new CountingClock(Date.parse(at(0)))
   return { bench: { ...openBench(), clock }, clock }
+}
+
+/** Holds the kind "mend" until `end` on the bench's clock, and nothing from then on, as a hold that ends at a known moment does. */
+function mendHeldUntil(bench: Bench, end: number): () => Held {
+  return () => (bench.clock.now() < end ? { kinds: ["mend"], until: end } : NOTHING_HELD)
 }
 
 /** A promise and the function that settles it, for a handler the test holds back. */
@@ -374,6 +394,518 @@ describe("the timers of a scheduler", () => {
     await started(scheduler)
 
     expect(clock.pendingTimers).toBe(0)
+  })
+})
+
+describe("a scheduler that is told of meetings", () => {
+  test("in a meeting it rests 200 ms after a job, and a wake at 100 ms does not end the rest", async () => {
+    const bench = openBench()
+    for (const key of ["attic", "cellar", "shed"]) ask(bench, key)
+    const { scheduler, ran } = scheduling(bench, undefined, { inMeeting: () => true })
+
+    await started(scheduler)
+    const ranBy = [ran.length]
+    bench.clock.advance(100)
+    scheduler.wake()
+    await eventLoopTurn()
+    ranBy.push(ran.length)
+    bench.clock.advance(99)
+    await eventLoopTurn()
+    ranBy.push(ran.length)
+    bench.clock.advance(1)
+    await eventLoopTurn()
+
+    expect(MEETING_REST_MS).toBe(200)
+    // At the start, at 100 ms with its wake, at 199 ms and at 200 ms.
+    expect([...ranBy, ran.length]).toEqual([1, 1, 1, 2])
+  })
+
+  test("rests as long after a job that left the queue empty: one queued 100 ms on, with a wake, is taken at 200 ms", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    const { scheduler, ran } = scheduling(bench, undefined, { inMeeting: () => true })
+
+    await started(scheduler)
+    const ranBy = [[...ran]]
+    bench.clock.advance(100)
+    ask(bench, "cellar")
+    scheduler.wake()
+    await eventLoopTurn()
+    ranBy.push([...ran])
+    bench.clock.advance(99)
+    await eventLoopTurn()
+    ranBy.push([...ran])
+    bench.clock.advance(1)
+    await eventLoopTurn()
+
+    // At the start, at 100 ms with the second job and its wake, at 199 ms and at 200 ms.
+    expect([...ranBy, ran]).toEqual([["attic"], ["attic"], ["attic"], ["attic", "cellar"]])
+  })
+
+  test("a stop ends the rest of a meeting at once", async () => {
+    const { bench, clock } = benchCountingTimers()
+    ask(bench, "attic")
+    ask(bench, "cellar")
+    const { scheduler, ran } = scheduling(bench, undefined, { inMeeting: () => true })
+    await started(scheduler)
+    const resting = clock.pendingTimers
+
+    await scheduler.stop()
+    clock.advance(MEETING_REST_MS)
+    await eventLoopTurn()
+
+    // The rest's one timer went with it, and the job that waited behind the rest stays for the next start.
+    expect([resting, clock.pendingTimers]).toEqual([1, 0])
+    expect(ran).toEqual(["attic"])
+    expect(jobs(bench)).toMatchObject([{ key: "cellar", status: "pending" }])
+  })
+
+  test("rests after a job that failed as well", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    ask(bench, "cellar")
+    const { scheduler, ran } = scheduling(
+      bench,
+      (key) => {
+        if (key === "attic") throw new TypeError("could not tidy the attic")
+      },
+      { inMeeting: () => true }
+    )
+
+    await started(scheduler)
+    bench.clock.advance(MEETING_REST_MS - 1)
+    await eventLoopTurn()
+    const nearly = [...ran]
+    bench.clock.advance(1)
+    await eventLoopTurn()
+
+    expect(nearly).toEqual(["attic"])
+    expect(ran).toEqual(["attic", "cellar"])
+    expect(jobs(bench)).toMatchObject([{ key: "attic", status: "pending", attempts: 1 }])
+  })
+
+  test("asks whether a meeting is live after each job: one that began after the first job delays the third", async () => {
+    const bench = openBench()
+    for (const key of ["attic", "cellar", "shed"]) ask(bench, key)
+    let live = false
+    let asked = 0
+    const inMeeting = (): boolean => {
+      asked += 1
+      return live
+    }
+    // The meeting begins while the second job runs: asked before that job, the scheduler would not know of it.
+    const { scheduler, ran } = scheduling(
+      bench,
+      (key) => {
+        if (key === "cellar") live = true
+      },
+      { inMeeting }
+    )
+
+    await started(scheduler)
+    await goOn(bench, 1)
+    const ranBy = [ran.length]
+    bench.clock.advance(MEETING_REST_MS - 1)
+    await eventLoopTurn()
+    ranBy.push(ran.length)
+    bench.clock.advance(1)
+    await eventLoopTurn()
+    ranBy.push(ran.length)
+    bench.clock.advance(MEETING_REST_MS)
+    await eventLoopTurn()
+
+    // The second job followed the first at once; the third came 200 ms after the second, and not a millisecond before.
+    expect(ranBy).toEqual([2, 2, 3])
+    // Once for each job that ran, and not for the look that found the queue empty.
+    expect(asked).toBe(3)
+  })
+
+  test("out of a meeting the next job follows as before, and a wake still cuts the wait", async () => {
+    const bench = openBench()
+    for (const key of ["attic", "cellar", "shed"]) ask(bench, key)
+    const { scheduler, ran } = scheduling(bench, undefined, { inMeeting: () => false })
+
+    await started(scheduler)
+    scheduler.wake()
+    await eventLoopTurn()
+    const woken = ran.length
+    await goOn(bench, 1)
+
+    // The wait after a job is a turn of the clock with no time in it: a wake ends it, and so does the clock without moving on.
+    expect([woken, ran.length]).toEqual([2, 3])
+  })
+
+  test("keeps only the rest after a job whole: a scheduler that waits for work in a meeting looks at once when it is woken", async () => {
+    const bench = openBench()
+    const { scheduler, ran } = scheduling(bench, undefined, { inMeeting: () => true })
+    await started(scheduler)
+
+    ask(bench, "attic")
+    scheduler.wake()
+    await eventLoopTurn()
+    const first = [...ran]
+    // The rest after the attic's job runs out with nothing queued, and the scheduler waits for work as it did at the start.
+    bench.clock.advance(MEETING_REST_MS)
+    await eventLoopTurn()
+    ask(bench, "cellar")
+    scheduler.wake()
+    await eventLoopTurn()
+
+    expect(first).toEqual(["attic"])
+    expect(ran).toEqual(["attic", "cellar"])
+  })
+
+  test("a rest that began in a meeting runs its 200 ms though the meeting ends meanwhile, and none follows the next job", async () => {
+    const bench = openBench()
+    for (const key of ["attic", "cellar", "shed"]) ask(bench, key)
+    let live = true
+    const { scheduler, ran } = scheduling(bench, undefined, { inMeeting: () => live })
+
+    await started(scheduler)
+    live = false
+    bench.clock.advance(MEETING_REST_MS - 1)
+    scheduler.wake()
+    await eventLoopTurn()
+    const ranBy = [ran.length]
+    bench.clock.advance(1)
+    await eventLoopTurn()
+    ranBy.push(ran.length)
+    await goOn(bench, 1)
+
+    expect([...ranBy, ran.length]).toEqual([1, 2, 3])
+  })
+})
+
+describe("a scheduler that is told which kinds go first", () => {
+  /** A bench whose queue holds two jobs to tidy, asked for a second apart, and a second later still one to mend. */
+  function benchWithAnOlderKind(): Bench {
+    const bench = openBench()
+    ask(bench, "attic")
+    bench.clock.advance(SECOND)
+    ask(bench, "cellar")
+    bench.clock.advance(SECOND)
+    ask(bench, "roof", 0, "mend")
+    return bench
+  }
+
+  test("takes a due job of the kinds that go first before an older job of another kind", async () => {
+    const bench = benchWithAnOlderKind()
+    const { scheduler, ran } = scheduling(bench, undefined, { first: ["mend"] })
+
+    await started(scheduler)
+    const atTheStart = [...ran]
+    await goOn(bench, 2)
+
+    // One job a turn, as ever: the turn that took the roof took no other job behind it.
+    expect(atTheStart).toEqual(["roof"])
+    expect(ran).toEqual(["roof", "attic", "cellar"])
+    expect(jobs(bench)).toEqual([])
+  })
+
+  test("a job of a first kind that asks for itself again is taken again before any other, until it asks no more", async () => {
+    const bench = benchWithAnOlderKind()
+    let steps = 0
+    const { scheduler, ran } = scheduling(
+      bench,
+      (key) => {
+        if (key === "roof" && ++steps < 3) ask(bench, "roof", 0, "mend")
+      },
+      { first: ["mend"] }
+    )
+
+    await started(scheduler)
+    await goOn(bench, 4)
+
+    expect(ran).toEqual(["roof", "roof", "roof", "attic", "cellar"])
+    expect(jobs(bench)).toEqual([])
+  })
+
+  // Only a look by kind names the index of open jobs: on a queue without that index it would end the background work.
+  test("with no kind named first, the oldest goes first, in one reading of the queue", async () => {
+    const bench = benchWithAnOlderKind()
+    bench.db.exec("DROP INDEX job_one_open_per_key")
+    const { scheduler, ran } = scheduling(bench)
+
+    await started(scheduler)
+    await goOn(bench, 3)
+
+    expect(ran).toEqual(["attic", "cellar", "roof"])
+    expect(bench.logger.records).toEqual([])
+  })
+
+  // The same queue, without the index a look by kind names: that look is refused, and nothing is read by time in its place.
+  test("looks for the kinds that go first by their kind, and not among every due job in the order of its time", async () => {
+    const bench = benchWithAnOlderKind()
+    bench.db.exec("DROP INDEX job_one_open_per_key")
+    const { scheduler, ran } = scheduling(bench, undefined, { first: ["mend"] })
+
+    await started(scheduler)
+    await goOn(bench, 3)
+
+    expect(ran).toEqual([])
+    expect(bench.logger.records).toEqual([
+      { level: "error", scope: "jobs", event: "scheduler_failed", fields: { error: "Error", code: "ERR_SQLITE_ERROR" } }
+    ])
+  })
+
+  test("takes a job of another kind while none of the first kinds is due, and one of those as soon as its time has come", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    ask(bench, "cellar")
+    ask(bench, "roof", 10 * SECOND, "mend")
+    const { scheduler, ran } = scheduling(bench, undefined, { first: ["mend"] })
+
+    await started(scheduler)
+    const atTheStart = [...ran]
+    bench.clock.advance(10 * SECOND)
+    await eventLoopTurn()
+    const whenItsTimeCame = [...ran]
+    await goOn(bench, 1)
+
+    expect(atTheStart).toEqual(["attic"])
+    expect(whenItsTimeCame).toEqual(["attic", "roof"])
+    expect(ran).toEqual(["attic", "roof", "cellar"])
+  })
+
+  test("a kind named first that the scheduler has no handler for changes nothing: its jobs are left, and the others run", async () => {
+    const bench = openBench()
+    ask(bench, "gate", 0, "polish")
+    ask(bench, "attic")
+    const { scheduler, ran } = scheduling(bench, undefined, { first: ["polish"] })
+
+    await started(scheduler)
+    await goOn(bench, 2)
+
+    expect(ran).toEqual(["attic"])
+    expect(jobs(bench)).toMatchObject([{ key: "gate", status: "pending", attempts: 0 }])
+  })
+
+  test("in a meeting it rests after a job of a first kind as after any other", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    ask(bench, "roof", 0, "mend")
+    const { scheduler, ran } = scheduling(bench, undefined, { first: ["mend"], inMeeting: () => true })
+
+    await started(scheduler)
+    bench.clock.advance(MEETING_REST_MS - 1)
+    await eventLoopTurn()
+    const nearly = [...ran]
+    bench.clock.advance(1)
+    await eventLoopTurn()
+
+    expect(nearly).toEqual(["roof"])
+    expect(ran).toEqual(["roof", "attic"])
+  })
+
+  test("a stop that comes between its two looks ends the turn: the job the second look would find is not taken", async () => {
+    const bench = openBench()
+    const { scheduler, ran } = scheduling(bench, undefined, { first: ["mend"] })
+    await started(scheduler)
+    ask(bench, "attic")
+
+    // The wake has the scheduler look for the kinds that go first in the next microtask; the stop arrives in the one after.
+    scheduler.wake()
+    queueMicrotask(() => void scheduler.stop())
+    await eventLoopTurn()
+
+    expect(ran).toEqual([])
+    expect(jobs(bench)).toMatchObject([{ key: "attic", status: "pending" }])
+  })
+})
+
+describe("a scheduler that is told which kinds to leave untaken", () => {
+  test("leaves a held kind's due job pending while it runs another kind's, and takes it when the hold ends and not a moment before", async () => {
+    const bench = openBench()
+    ask(bench, "roof", 0, "mend")
+    ask(bench, "attic")
+    const { scheduler, ran } = scheduling(bench, undefined, { held: mendHeldUntil(bench, bench.clock.now() + DAY) })
+
+    await started(scheduler)
+    await goOn(bench, 2)
+    const whileHeld = { ran: [...ran], jobs: jobs(bench) }
+    bench.clock.advance(DAY - 1)
+    await eventLoopTurn()
+    const nearly = [...ran]
+    bench.clock.advance(1)
+    await eventLoopTurn()
+
+    // The held job is left as it was: pending, never tried, and held by no runner.
+    expect(whileHeld).toEqual({ ran: ["attic"], jobs: [{ key: "roof", status: "pending", attempts: 0, lockedUntil: null }] })
+    expect(nearly).toEqual(["attic"])
+    expect(ran).toEqual(["attic", "roof"])
+    expect(jobs(bench)).toEqual([])
+  })
+
+  test("sets no timer while a held job waits on a hold with no end, and takes it once a wake finds the hold gone", async () => {
+    const { bench, clock } = benchCountingTimers()
+    ask(bench, "roof", 0, "mend")
+    let hold: Held = { kinds: ["mend"], until: null }
+    const { scheduler, ran } = scheduling(bench, undefined, { held: () => hold })
+
+    await started(scheduler)
+    await goOn(bench, 3)
+    const whileHeld = { ran: [...ran], set: clock.timersSet, pending: clock.pendingTimers }
+    hold = NOTHING_HELD
+    scheduler.wake()
+    await eventLoopTurn()
+
+    // Read as due now, the held job would have the scheduler rest for no time at every turn of the clock.
+    expect(whileHeld).toEqual({ ran: [], set: 0, pending: 0 })
+    expect(ran).toEqual(["roof"])
+  })
+
+  test("looks at a held job at its own time when that comes after the hold's end, with one timer", async () => {
+    const { bench, clock } = benchCountingTimers()
+    ask(bench, "roof", HOUR, "mend")
+    const { scheduler, ran } = scheduling(bench, undefined, { held: mendHeldUntil(bench, clock.now() + MINUTE) })
+
+    await started(scheduler)
+    clock.advance(HOUR - 1)
+    await eventLoopTurn()
+    const nearly = { ran: [...ran], set: clock.timersSet, pending: clock.pendingTimers }
+    clock.advance(1)
+    await eventLoopTurn()
+
+    expect(nearly).toEqual({ ran: [], set: 1, pending: 1 })
+    expect(ran).toEqual(["roof"])
+  })
+
+  test("sets no timer for a hold's end when no job of a held kind waits", async () => {
+    const { bench, clock } = benchCountingTimers()
+    const { scheduler } = scheduling(bench, undefined, { held: mendHeldUntil(bench, clock.now() + MINUTE) })
+
+    await started(scheduler)
+    await goOn(bench, 2)
+
+    expect([clock.timersSet, clock.pendingTimers]).toEqual([0, 0])
+  })
+
+  test("does not take a held kind that goes first, and takes the other kinds' jobs meanwhile", async () => {
+    const bench = openBench()
+    ask(bench, "roof", 0, "mend")
+    ask(bench, "attic")
+    const { scheduler, ran } = scheduling(bench, undefined, { first: ["mend"], held: () => ({ kinds: ["mend"], until: null }) })
+
+    await started(scheduler)
+    await goOn(bench, 2)
+
+    expect(ran).toEqual(["attic"])
+    expect(jobs(bench)).toEqual([{ key: "roof", status: "pending", attempts: 0, lockedUntil: null }])
+  })
+
+  test("lets a job that began before the hold finish, and holds the next of its kind", async () => {
+    const bench = openBench()
+    ask(bench, "roof", 0, "mend")
+    bench.clock.advance(SECOND)
+    ask(bench, "porch", 0, "mend")
+    let hold = NOTHING_HELD
+    const inFlight = gate()
+    const { scheduler, ran } = scheduling(bench, (key) => (key === "roof" ? inFlight.opened : undefined), { held: () => hold })
+    await started(scheduler)
+
+    hold = { kinds: ["mend"], until: null }
+    inFlight.open()
+    await eventLoopTurn()
+    await goOn(bench, 3)
+
+    expect(ran).toEqual(["roof"])
+    expect(jobs(bench)).toEqual([{ key: "porch", status: "pending", attempts: 0, lockedUntil: null }])
+  })
+
+  test("asks before each job: a hold that ends while another kind's job runs lets the held job be taken next", async () => {
+    const bench = openBench()
+    // The held job is the older one: with nothing held it would be taken first.
+    ask(bench, "roof", 0, "mend")
+    bench.clock.advance(SECOND)
+    ask(bench, "attic")
+    let hold: Held = { kinds: ["mend"], until: null }
+    const { scheduler, ran } = scheduling(
+      bench,
+      (key) => {
+        if (key === "attic") hold = NOTHING_HELD
+      },
+      { held: () => hold }
+    )
+
+    await started(scheduler)
+    await goOn(bench, 1)
+
+    expect(ran).toEqual(["attic", "roof"])
+  })
+
+  test("logs a hold once as it begins, with the kinds it takes and the hold's end, once as it ends, and nothing at the passes between", async () => {
+    const bench = openBench()
+    ask(bench, "roof", 0, "mend")
+    for (const key of ["attic", "cellar", "shed"]) ask(bench, key)
+    const end = bench.clock.now() + DAY
+    // A kind the scheduler has no handler for is one it never takes, held or not.
+    const held = (): Held => (bench.clock.now() < end ? { kinds: ["polish", "mend"], until: end } : NOTHING_HELD)
+    const { scheduler, ran } = scheduling(bench, undefined, { held })
+
+    await started(scheduler)
+    await goOn(bench, 3)
+    bench.clock.advance(DAY)
+    await eventLoopTurn()
+    await goOn(bench, 2)
+
+    expect(ran).toEqual(["attic", "cellar", "shed", "roof"])
+    expect(bench.logger.records).toEqual([
+      { level: "info", scope: "jobs", event: "held", fields: { kinds: "mend", until: at(24 * 60) } },
+      { level: "info", scope: "jobs", event: "hold_ended", fields: { kinds: "mend" } }
+    ])
+  })
+
+  test("logs a hold again when the kinds it holds change, in the order of its handlers, and not when only its end or their order moves", async () => {
+    const bench = openBench()
+    let hold: Held = { kinds: ["mend"], until: bench.clock.now() + HOUR }
+    const { scheduler } = scheduling(bench, undefined, { held: () => hold })
+    await started(scheduler)
+
+    for (const next of [
+      { kinds: ["mend"], until: bench.clock.now() + 2 * HOUR },
+      { kinds: ["mend", "tidy"], until: null },
+      { kinds: ["tidy", "mend"], until: null },
+      NOTHING_HELD
+    ]) {
+      hold = next
+      scheduler.wake()
+      await eventLoopTurn()
+    }
+
+    expect(bench.logger.records).toEqual([
+      { level: "info", scope: "jobs", event: "held", fields: { kinds: "mend", until: at(60) } },
+      { level: "info", scope: "jobs", event: "held", fields: { kinds: "tidy,mend", until: null } },
+      { level: "info", scope: "jobs", event: "hold_ended", fields: { kinds: "tidy,mend" } }
+    ])
+  })
+
+  test("aims each look at the end the hold gives at that look: one that moves on is looked at again at its new end, and not before", async () => {
+    const { bench, clock } = benchCountingTimers()
+    const firstEnd = clock.now() + DAY
+    const secondEnd = firstEnd + HOUR
+    ask(bench, "roof", 0, "mend")
+    // As the cap's hold does when a later call keeps the cap reached: at its first end the hold goes on, to an end an hour later.
+    const held = (): Held => {
+      if (clock.now() < firstEnd) return { kinds: ["mend"], until: firstEnd }
+      return clock.now() < secondEnd ? { kinds: ["mend"], until: secondEnd } : NOTHING_HELD
+    }
+    const { scheduler, ran } = scheduling(bench, undefined, { held })
+
+    await started(scheduler)
+    clock.advance(DAY)
+    await eventLoopTurn()
+    await goOn(bench, 5)
+    const atTheFirstEnd = [...ran]
+    clock.advance(HOUR - 1)
+    await eventLoopTurn()
+    const nearly = { ran: [...ran], set: clock.timersSet }
+    clock.advance(1)
+    await eventLoopTurn()
+
+    // One timer for each end: an end kept from the hold's beginning would lie in the past and be looked at again at every turn.
+    expect(atTheFirstEnd).toEqual([])
+    expect(nearly).toEqual({ ran: [], set: 2 })
+    expect(ran).toEqual(["roof"])
   })
 })
 

@@ -263,6 +263,22 @@ describe("searchVectors", () => {
       expect(db.get<{ account: string }>("SELECT account_id AS account FROM chunk WHERE id = 'keys'")?.account).toBe(ACCOUNT)
     })
 
+    test("a chunk of either of two accounts whose removal was asked for, though the vectors of both are still in the index", () => {
+      const { db } = openVectorBench()
+      const index = wordIndex(db)
+      connect(db, OTHER_ACCOUNT)
+      embedded(db, index, KEYS)
+      embedded(db, index, chunkOf("keys of the other team", { id: "theirs", accountId: OTHER_ACCOUNT }))
+      const before = found(db, index, wordVector("keys")).sort()
+
+      setAccountStatus(db, OTHER_ACCOUNT, "disconnected")
+      setAccountStatus(db, ACCOUNT, "disconnected")
+
+      expect(before).toEqual(["keys", "theirs"])
+      expect(found(db, index, wordVector("keys"))).toEqual([])
+      expect(db.all(`SELECT rowid FROM ${index.name}`)).toHaveLength(2)
+    })
+
     test("anything from an index that holds no vector", () => {
       const { db } = openVectorBench()
 

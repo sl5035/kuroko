@@ -27,7 +27,7 @@ vi.mock("electron", () => ({
 
 import { RunAnswers } from "../src/main/answers/runAnswers"
 import { screenQuestions } from "../src/main/answers/screen"
-import { sourceOpener } from "../src/main/answers/sources"
+import { isFileAt, sourceOpener } from "../src/main/answers/sources"
 import { registerIpc } from "../src/main/bridge"
 import { relayCore } from "../src/main/bridge/core"
 import { Supervisor } from "../src/main/supervisor/supervisor"
@@ -51,7 +51,8 @@ const HEALTH: MethodResult<"health"> = {
   sttProvider: null,
   session: "idle",
   models: { answer: true, embedding: true },
-  vectors: { embedded: 0, waiting: 0 }
+  vectors: { embedded: 0, waiting: 0 },
+  backups: { newestAt: null, owed: false, failed: false, secondFolder: "none" }
 }
 /** Every setting as a new core has it, read from the protocol's table: the app keeps no list of the settings. */
 const SETTINGS_AS_NEW = Object.fromEntries(SETTING_KEYS.map((key) => [key, SETTINGS[key].default]))
@@ -166,6 +167,8 @@ function bridge(core = supervised(), interruptedBy: (said: unknown) => boolean =
   const answers = {
     asked: vi.fn((_answerId: string) => {}),
     cited: vi.fn((_answerId: string, _citations: unknown) => {}),
+    readBack: vi.fn((_answer: unknown) => {}),
+    changed: vi.fn((_answerIds: readonly string[]) => {}),
     askedAmong: vi.fn((_answerIds: readonly string[]): string[] => []),
     forget: vi.fn((_answerId: string) => {})
   }
@@ -644,6 +647,33 @@ describe("the core's events, for the windows", () => {
     expect(asked).toEqual([stopped, finished])
   })
 
+  // The relay is handed the windows to tell and nothing else of them: a chip it passes on can show no window and take no focus.
+  it("pass on the chip to every window as the core told it, in one message and nothing more", async () => {
+    const core = supervised()
+    const broadcast = vi.fn((_channel: string, _payload: unknown) => {})
+    relayCore({
+      core: core.supervisor,
+      meeting: NO_MEETING,
+      answers: { asked: () => {}, cited: () => {}, changed: () => {}, readBack: () => {}, askedAmong: () => [], forget: () => {} },
+      windows: { broadcast },
+      setTimer: heldTimers().setTimer,
+      logger: { warn: () => {}, error: () => {} }
+    })
+    core.supervisor.start()
+    const client = await core.ready()
+    broadcast.mockClear()
+
+    client.emit("suggestion.state", {
+      chip: { answerId: "a1", meetingId: "m1", heard: "Who owns the billing migration now?" },
+      paused: false
+    })
+
+    expect(broadcast).toHaveBeenCalledExactlyOnceWith("core:event", {
+      event: "suggestion.state",
+      params: { chip: { answerId: "a1", meetingId: "m1", heard: "Who owns the billing migration now?" }, paused: false }
+    })
+  })
+
   // Another part of the shell may have this connection send it an event that no window may hear.
   it("pass on no other event, though the connection tells of one", async () => {
     const { client, sent } = await readyBridge()
@@ -726,11 +756,72 @@ describe("what the relay notes of the answers the app asks for", () => {
         source: "linear",
         title: "ENG-101",
         url: "https://linear.example/issue/ENG-101",
-        ts: "2026-11-03T10:00:00.000Z"
+        ts: "2026-11-03T10:00:00.000Z",
+        visibility: "public"
       },
-      { n: 2, chunkId: "c2", source: "meeting", title: "Cutover check-in", url: null, ts: "2026-11-04T10:00:00.000Z" }
+      {
+        n: 2,
+        chunkId: "c2",
+        source: "meeting",
+        title: "Cutover check-in",
+        url: null,
+        ts: "2026-11-04T10:00:00.000Z",
+        visibility: "private"
+      }
     ]
   }
+  /** That answer as the core has it stored once it has ended: a line that cites its first source, and one that cites its second. */
+  const STORED: MethodResult<"answer.get"> = {
+    answerId: "a1",
+    askedAt: "2026-11-05T09:00:00.000Z",
+    question: QUESTION.question,
+    state: "cited",
+    reason: null,
+    error: null,
+    lines: [
+      {
+        n: 1,
+        kind: "headline",
+        text: "Maya Okafor owns the billing migration",
+        citations: [1],
+        screenOnly: false,
+        state: "not_confirmed",
+        reason: "unavailable",
+        confirmed: false
+      },
+      {
+        n: 2,
+        kind: "bullet",
+        text: "The cutover is on the tenth",
+        citations: [2],
+        screenOnly: false,
+        state: "not_confirmed",
+        reason: "unavailable",
+        confirmed: false
+      }
+    ],
+    citations: [
+      { n: 1, chunkId: "c1", source: "linear" },
+      { n: 2, chunkId: "c2", source: "meeting" }
+    ],
+    timings: { retrievalMs: 12, firstTextMs: 300, firstLineMs: 420, firstConfirmedMs: null, totalMs: 900 },
+    verdict: null,
+    trail: []
+  }
+  const TICKET = "https://linear.example/issue/ENG-101"
+  const THREAD = "https://slack.example/archives/C01/p1792492500000000"
+  /** What the core says of an answer whose two sources both have an address: the ticket, and a thread of the team's chat. */
+  const BOTH_LINKED = {
+    answerId: "a1",
+    citations: [
+      CITED.citations[0],
+      { n: 2, chunkId: "c3", source: "slack", title: "#billing-migration", url: THREAD, ts: "2026-11-04T10:00:00.000Z" }
+    ]
+  }
+  /** The answer of those two as the core has it stored once it has ended, with a line for each of them likewise. */
+  const BOTH_STORED: MethodResult<"answer.get"> = { ...STORED, citations: [STORED.citations[0], { n: 2, chunkId: "c3", source: "slack" }] }
+  /** What the log gets of a source that was not opened because the shell has no address under that number of that answer. */
+  const NOT_CITED = ["answers", "source not opened", { reason: "not_cited" }]
   /** A core that takes every question, and gives its answer this id. */
   const taking = (answerId: string) => async (method: string) => (method === "answer.ask" ? { answerId } : {})
 
@@ -824,6 +915,22 @@ describe("what the relay notes of the answers the app asks for", () => {
     expect(answers.forget).toHaveBeenCalledExactlyOnceWith("a2")
   })
 
+  // A window that hears that an answer changed is to find no address left of what it cited, whoever asked for it.
+  it("is every answer the core says changed, asked for or only heard of, noted before any window is told of the change", async () => {
+    const { client, answers, sent } = await readyBridge()
+    const toldBefore: number[] = []
+    answers.changed.mockImplementation(() => void toldBefore.push(sent("core:event").length))
+    const changed = { answerIds: ["a1", "elsewhere"] }
+
+    client.emit("answers.changed", changed)
+
+    expect(answers.changed).toHaveBeenCalledExactlyOnceWith(changed.answerIds)
+    // The core names the answers of its other clients too: being named makes none of them one the app asked for.
+    expect(answers.asked).not.toHaveBeenCalled()
+    expect(toldBefore).toEqual([0])
+    expect(sent("core:event")).toEqual([{ event: "answers.changed", params: changed }])
+  })
+
   it("is that a source of an answer which went with its meeting is opened no more, and that no window is listed that answer", async () => {
     const core = supervised()
     const answers = new RunAnswers()
@@ -843,15 +950,22 @@ describe("what the relay notes of the answers the app asks for", () => {
         if (method === "answer.get" && gone.has((params as { answerId: string }).answerId)) {
           throw new RpcError("not_found", "no answer has that id")
         }
-        return {}
+        return method === "answer.get" ? { ...STORED, lines: [] } : {}
       })
     )
     const opened: string[] = []
-    const open = sourceOpener({ answers, openExternal: async (url) => void opened.push(url), logger: { warn: () => {} } })
+    const open = sourceOpener({
+      answers,
+      openExternal: async (url) => void opened.push(url),
+      revealFile: (file) => void opened.push(file),
+      isFile: isFileAt,
+      logger: { warn: () => {} }
+    })
     await relay.call("answer.ask", QUESTION)
     client.emit("answer.citations", CITED)
+    const whileCited = await open({ answerId: "a1", n: 1 })
 
-    // Named while the core still has it, the answer stays: its lines can have gone, and its sources are still its own.
+    // Named while the core still has it, the answer stays: what it lost is its lines, and with them every source it cited.
     client.emit("answers.changed", { answerIds: ["a1"] })
     await settle()
     const whileStored = { ids: answers.ids(), opened: await open({ answerId: "a1", n: 1 }) }
@@ -859,10 +973,203 @@ describe("what the relay notes of the answers the app asks for", () => {
     client.emit("answers.changed", { answerIds: ["a1"] })
     await settle()
 
-    expect(whileStored).toEqual({ ids: ["a1"], opened: true })
+    expect(whileCited).toBe(true)
+    expect(whileStored).toEqual({ ids: ["a1"], opened: false })
     expect(answers.ids()).toEqual([])
     expect(await open({ answerId: "a1", n: 1 })).toBe(false)
     expect(opened).toEqual(["https://linear.example/issue/ENG-101"])
+  })
+
+  it("is what the core has stored of an answer, each time one is read back: for a window, and for the shell itself", async () => {
+    const { call, client, answers } = await readyBridge(async (method) => (method === "answer.get" ? STORED : {}))
+    answers.askedAmong.mockReturnValue(["a1"])
+
+    expect(await call("answer.get", { answerId: "a1" })).toStrictEqual({ ok: true, result: STORED })
+    expect(answers.readBack.mock.calls).toEqual([[STORED]])
+    client.emit("answers.changed", { answerIds: ["a1"] })
+    await settle()
+
+    expect(answers.readBack.mock.calls).toEqual([[STORED], [STORED]])
+    expect(answers.forget).not.toHaveBeenCalled()
+  })
+
+  /**
+   * The relay and what opens a source over the answers of one run, as the shell makes them, on a core that takes every
+   * question as `a1` and gives `stored` each time that answer is read back. Nothing is opened but in `opened`.
+   */
+  async function readingBack(stored: MethodResult<"answer.get">) {
+    const core = supervised()
+    const answers = new RunAnswers()
+    /** The deadlines of the calls that are with the core. */
+    const deadlines = heldTimers()
+    const relay = relayCore({
+      core: core.supervisor,
+      meeting: NO_MEETING,
+      answers,
+      windows: { broadcast: () => {} },
+      setTimer: deadlines.setTimer,
+      logger: { warn: () => {}, error: () => {} }
+    })
+    core.supervisor.start()
+    const client = await core.ready(
+      fakeClient(async (method) => {
+        if (method === "answer.ask") return { answerId: "a1" }
+        return method === "answer.get" ? stored : {}
+      })
+    )
+    const opened: string[] = []
+    const warn = vi.fn()
+    const open = sourceOpener({
+      answers,
+      openExternal: async (url) => void opened.push(url),
+      revealFile: (file) => void opened.push(file),
+      isFile: isFileAt,
+      logger: { warn }
+    })
+    /** Whether each of the answer's two sources was opened when a window asked for it, the ticket first. */
+    const openBoth = async (): Promise<boolean[]> => [await open({ answerId: "a1", n: 1 }), await open({ answerId: "a1", n: 2 })]
+    return { relay, client, answers, openBoth, opened, warn, deadlines: deadlines.waiting }
+  }
+
+  // A source the answer's model was sent is deleted: the core erases the answer's lines, keeps the answer and names it.
+  it("is that a source of an answer which lost its lines is opened no more, and that the answer is still listed for a window", async () => {
+    // The core goes on naming what such an answer cited, the deleted source among it.
+    const { relay, client, answers, openBoth, opened, warn } = await readingBack({ ...BOTH_STORED, lines: [] })
+    await relay.call("answer.ask", QUESTION)
+    client.emit("answer.citations", BOTH_LINKED)
+    const kept = [answers.sourceOf("a1", 1), answers.sourceOf("a1", 2)]
+
+    client.emit("answers.changed", { answerIds: ["a1"] })
+    await settle()
+
+    expect(kept).toEqual([
+      { url: TICKET, source: "linear" },
+      { url: THREAD, source: "slack" }
+    ])
+    expect(await openBoth()).toEqual([false, false])
+    expect(opened).toEqual([])
+    // Each is refused as a source of an answer the app never asked for is.
+    expect(warn.mock.calls).toEqual([NOT_CITED, NOT_CITED])
+    expect(answers.ids()).toEqual(["a1"])
+  })
+
+  // The core names an answer only as it loses its lines or as it goes, so its word is enough: no read of it is waited for.
+  it("is that no source of an answer the core says changed is opened from then on, whatever comes of the shell's read of it", async () => {
+    const { relay, client, answers, openBoth, opened, deadlines } = await readingBack(BOTH_STORED)
+    await relay.call("answer.ask", QUESTION)
+    client.emit("answer.citations", BOTH_LINKED)
+    // A core that is stuck says nothing more.
+    client.call.mockReturnValue(new Promise(() => {}))
+
+    client.emit("answers.changed", { answerIds: ["a1"] })
+    await settle()
+    const whileReading = await openBoth()
+    deadlines[0].fn()
+    await settle()
+
+    expect(whileReading).toEqual([false, false])
+    expect(await openBoth()).toEqual([false, false])
+    expect(opened).toEqual([])
+    expect(answers.ids()).toEqual(["a1"])
+  })
+
+  // The shell reads an answer back by itself only once the core has named it, which the core does as the answer loses its lines.
+  it("is that an answer which a window reads back with its lines keeps its sources", async () => {
+    const { relay, client, openBoth, opened } = await readingBack(BOTH_STORED)
+    await relay.call("answer.ask", QUESTION)
+    client.emit("answer.citations", BOTH_LINKED)
+
+    await relay.call("answer.get", { answerId: "a1" })
+
+    expect(await openBoth()).toEqual([true, true])
+    expect(opened).toEqual([TICKET, THREAD])
+  })
+
+  // A read the core does not answer says nothing of the answer's lines, so what they cite is kept.
+  it("is that an answer keeps its sources when a window's read of it is given up", async () => {
+    const { relay, client, openBoth, opened, deadlines } = await readingBack(BOTH_STORED)
+    await relay.call("answer.ask", QUESTION)
+    client.emit("answer.citations", BOTH_LINKED)
+    // A core that is stuck says nothing more.
+    client.call.mockReturnValue(new Promise(() => {}))
+
+    const reading = relay.call("answer.get", { answerId: "a1" })
+    await settle()
+    deadlines[0].fn()
+
+    expect(await reading).toStrictEqual(UNAVAILABLE)
+    expect(await openBoth()).toEqual([true, true])
+    expect(opened).toEqual([TICKET, THREAD])
+  })
+
+  // A window reads an answer back as it ends, and again each time a core is ready: no event names what was erased meanwhile.
+  // However an answer ends, it keeps the lines shown before: one that nothing is recorded for has shown none.
+  it.each(["cited", "partial", "conflicting", "failed", "cancelled"] as const)(
+    "is that an answer which ended as %s, read back with its lines and later with none, has neither of its sources opened any more",
+    async (state) => {
+      const stored: MethodResult<"answer.get"> = { ...BOTH_STORED, state, error: state === "failed" ? "provider_error" : null }
+      const { relay, client, openBoth, opened } = await readingBack(stored)
+      await relay.call("answer.ask", QUESTION)
+      client.emit("answer.citations", BOTH_LINKED)
+      await relay.call("answer.get", { answerId: "a1" })
+      const whileItHadLines = await openBoth()
+
+      client.call.mockResolvedValue({ ...stored, lines: [] })
+      await relay.call("answer.get", { answerId: "a1" })
+
+      expect(whileItHadLines).toEqual([true, true])
+      expect(await openBoth()).toEqual([false, false])
+      expect(opened).toEqual([TICKET, THREAD])
+    }
+  )
+
+  // The core erases an answer's lines all at once. The shell holds itself to what an answer is read back as, a source at a time.
+  it("is that an answer which is read back citing one of its two sources has that one opened, and the other no more", async () => {
+    const { relay, client, openBoth, opened } = await readingBack({ ...BOTH_STORED, lines: [BOTH_STORED.lines[1]] })
+    await relay.call("answer.ask", QUESTION)
+    client.emit("answer.citations", BOTH_LINKED)
+
+    await relay.call("answer.get", { answerId: "a1" })
+
+    expect(await openBoth()).toEqual([false, true])
+    expect(opened).toEqual([THREAD])
+  })
+
+  // An answer's lines are stored when it ends: a window that is made while one is worked out reads it back with none.
+  it("is that an answer which is still worked out keeps the sources the core told of, though it is read back with no line", async () => {
+    const { relay, client, openBoth, opened } = await readingBack({
+      ...BOTH_STORED,
+      state: "running",
+      lines: [],
+      citations: [],
+      timings: null
+    })
+    await relay.call("answer.ask", QUESTION)
+    client.emit("answer.citations", BOTH_LINKED)
+
+    await relay.call("answer.get", { answerId: "a1" })
+
+    expect(await openBoth()).toEqual([true, true])
+    expect(opened).toEqual([TICKET, THREAD])
+  })
+
+  // A core that starts after one died ends the answer it was working out as interrupted. Read back, it has no line and no timings.
+  it("is that an answer whose core died under it has neither of its sources opened any more once a window reads it back", async () => {
+    const { relay, client, openBoth, opened } = await readingBack({
+      ...BOTH_STORED,
+      state: "failed",
+      error: "interrupted",
+      lines: [],
+      citations: [],
+      timings: null
+    })
+    await relay.call("answer.ask", QUESTION)
+    client.emit("answer.citations", BOTH_LINKED)
+
+    await relay.call("answer.get", { answerId: "a1" })
+
+    expect(await openBoth()).toEqual([false, false])
+    expect(opened).toEqual([])
   })
 
   it("is what opens a cited source: the address the core sent, for an answer the app asked for, and no other", async () => {
@@ -879,7 +1186,13 @@ describe("what the relay notes of the answers the app asks for", () => {
     core.supervisor.start()
     const client = await core.ready(fakeClient(taking("a1")))
     const opened: string[] = []
-    const open = sourceOpener({ answers, openExternal: async (url) => void opened.push(url), logger: { warn: () => {} } })
+    const open = sourceOpener({
+      answers,
+      openExternal: async (url) => void opened.push(url),
+      revealFile: (file) => void opened.push(file),
+      isFile: isFileAt,
+      logger: { warn: () => {} }
+    })
 
     client.emit("answer.citations", CITED)
     // The core told of the answer's sources, and the app has not asked for that answer as far as the shell knows.
@@ -891,6 +1204,67 @@ describe("what the relay notes of the answers the app asks for", () => {
     expect(await open({ answerId: "a1", n: 3 })).toBe(false)
     expect(opened).toEqual(["https://linear.example/issue/ENG-101"])
     expect(answers.ids()).toEqual(["a1"])
+  })
+
+  // The core tells what it told so far of a chip's answer inside the call that opens the chip, so its sources come first.
+  it("is the answer of a chip the core opened: listed for a window made again, its sources opened, and nothing of one refused", async () => {
+    const core = supervised()
+    const answers = new RunAnswers()
+    const relay = relayCore({
+      core: core.supervisor,
+      meeting: NO_MEETING,
+      answers,
+      windows: { broadcast: () => {} },
+      setTimer: heldTimers().setTimer,
+      logger: { warn: () => {}, error: () => {} }
+    })
+    const opened: string[] = []
+    const frame = {}
+    const panel = { mainFrame: frame }
+    registerIpc({
+      core: core.supervisor,
+      relay,
+      answers,
+      openSource: sourceOpener({
+        answers,
+        openExternal: async (url) => void opened.push(url),
+        revealFile: (file) => void opened.push(file),
+        isFile: isFileAt,
+        logger: { warn: () => {} }
+      }),
+      windows: { kindOf: (contents: unknown) => (contents === panel ? "chat" : null), broadcast: () => {}, on: () => {} },
+      settings: { onChange: () => {}, on: () => {} },
+      meeting: { onNotice: () => {} },
+      capture: { onStatus: () => {} }
+    } as never)
+    const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
+      const handler = fake.handlers.get(channel)
+      if (!handler) throw new Error(`The bridge has no handler for ${channel}`)
+      return handler({ sender: panel, senderFrame: frame }, ...args)
+    }
+    const client = fakeClient()
+    client.call.mockImplementation(async (method, params) => {
+      if (method !== "suggestion.open") return {}
+      const { answerId } = params as { answerId: string }
+      client.emit("answer.citations", { ...CITED, answerId })
+      if (answerId === "a1") return {}
+      throw new RpcError("not_found", "no answer waits to be shown under that id")
+    })
+    core.supervisor.start()
+    await core.ready(client)
+
+    const shown = await invoke("core:call", "suggestion.open", { answerId: "a1" })
+    const refused = await invoke("core:call", "suggestion.open", { answerId: "a2" })
+
+    expect([shown, refused]).toStrictEqual([
+      { ok: true, result: {} },
+      { ok: false, error: { code: "not_found" } }
+    ])
+    expect(await invoke("answers:ids")).toEqual(["a1"])
+    expect(await invoke("answers:open-source", { answerId: "a1", n: 1 })).toBe(true)
+    // Its sources were told as for the other, and the app did not ask for it.
+    expect(await invoke("answers:open-source", { answerId: "a2", n: 1 })).toBe(false)
+    expect(opened).toEqual(["https://linear.example/issue/ENG-101"])
   })
 })
 

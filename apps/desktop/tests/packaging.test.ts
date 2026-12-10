@@ -76,6 +76,20 @@ describe("the electron-builder configuration", () => {
       expect(config).toHaveProperty(`mac.extendInfo.${key}`, expect.stringMatching(/^Kuroko \S/))
     }
   })
+
+  // A folder added as a source may lie in a place macOS protects, and the core's first read there asks for it in Kuroko's name.
+  it("says why Kuroko reads a folder in each place macOS protects", () => {
+    for (const key of [
+      "NSDocumentsFolderUsageDescription",
+      "NSDesktopFolderUsageDescription",
+      "NSDownloadsFolderUsageDescription",
+      "NSFileProviderDomainUsageDescription",
+      "NSRemovableVolumesUsageDescription",
+      "NSNetworkVolumesUsageDescription"
+    ]) {
+      expect(config).toHaveProperty(`mac.extendInfo.${key}`, expect.stringMatching(/^Kuroko \S/))
+    }
+  })
 })
 
 describe("the app's dependencies", () => {
@@ -139,6 +153,12 @@ describe("the Electron that is packaged", () => {
   // It then takes the version from package.json, and stops unless that is one exact version.
   it("is named by an exact version", () => {
     expect(appPackage.devDependencies.electron).toMatch(/^\d+\.\d+\.\d+$/)
+  })
+
+  // An Electron before 45 asks for system audio as media that names no device, which the permission rule refuses: it would be silent.
+  it("is 45 or later, which asks for system audio as a display capture", () => {
+    const [major] = appPackage.devDependencies.electron.split(".")
+    expect(Number(major)).toBeGreaterThanOrEqual(45)
   })
 })
 

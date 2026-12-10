@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest"
 import type { CostOf } from "../../src/models/config"
 import { createMeter, type MeteredCall, type Meter } from "../../src/models/meter"
 import { seededRandom } from "../../src/platform/random"
-import { openStore, type Db } from "../../src/store"
+import { BUDGET_CLASSES, openStore, type Db } from "../../src/store"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 import { ownTempHome } from "../platform/support"
 import { closing } from "../store/support"
@@ -30,6 +30,7 @@ function metered(fields: Partial<MeteredCall> = {}): MeteredCall {
     outcome: "ok",
     errorCode: null,
     purposeRef: "answer-1",
+    budget: "asked",
     ...fields
   }
 }
@@ -54,12 +55,21 @@ describe("the meter", () => {
         outcome: "ok",
         errorCode: null,
         at: "2026-12-04T09:00:05.000Z",
-        purposeRef: "answer-1"
+        purposeRef: "answer-1",
+        budget: "asked"
       }
     ])
   })
 
-  test("asks the catalog what the call cost, by its provider, its model and all it used, and keeps the answer as it is", () => {
+  test.each(BUDGET_CLASSES)("keeps who a call was for with its row: %s", (budget) => {
+    const { db, meter } = setup()
+
+    meter.record(metered({ budget }))
+
+    expect(calls(db).map((call) => call.budget)).toEqual([budget])
+  })
+
+  test("asks what Kuroko prices the call at, by its provider, its model and all it used, and keeps the answer as it is", () => {
     const asked: Parameters<CostOf>[] = []
     const { db, meter } = setup((...call) => {
       asked.push(call)
@@ -74,7 +84,7 @@ describe("the meter", () => {
     expect(calls(db)).toMatchObject([{ provider: "anthropic", model: "made-up-bilby-5", costUsd: 0.004321 }])
   })
 
-  test("keeps a call the catalog has no price for without a cost, which is not the same as a call that cost nothing", () => {
+  test("keeps a call Kuroko has no price for without a cost, which is not the same as a call that cost nothing", () => {
     const { db, logger, meter } = setup()
 
     meter.record(metered({ model: "made-up-unlisted" }))
@@ -87,7 +97,7 @@ describe("the meter", () => {
     expect(logger.records).toEqual([])
   })
 
-  test("keeps a call no provider gave a count of without a cost, and asks the catalog nothing: what it cost cannot be told", () => {
+  test("keeps a call no provider gave a count of without a cost, and asks for no price: what it cost cannot be told", () => {
     const asked: Parameters<CostOf>[] = []
     const { db, meter } = setup((...call) => {
       asked.push(call)
@@ -179,7 +189,7 @@ describe("the meter", () => {
     ])
   })
 
-  test("does not fail a call the catalog could not price either, and goes on keeping the calls after it", () => {
+  test("does not fail a call Kuroko could not price either, and goes on keeping the calls after it", () => {
     const { db, logger, meter } = setup((_provider, model, usage) => {
       if (model === "made-up-unpriceable") throw new TypeError("made-up fault in a price list")
       return madeUpCost(_provider, model, usage)

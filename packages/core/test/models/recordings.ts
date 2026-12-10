@@ -47,6 +47,11 @@ export function answered(url: string, status: number, body: unknown, headers: Re
   }
 }
 
+/** A recording of a GET, which carries no body, answered with JSON under any status. */
+export function answeredGet(url: string, status: number, body: unknown, headers: Record<string, string> = {}): RecordedExchange {
+  return { ...answered(url, status, body, headers), request: { method: "GET", url } }
+}
+
 /** Reads a reply to its end. */
 export async function eventsOf(reply: AsyncIterable<LlmEvent>): Promise<LlmEvent[]> {
   const events: LlmEvent[] = []
@@ -73,6 +78,16 @@ export async function failureOf(call: Promise<unknown>): Promise<unknown> {
   )
   if (settled.resolved) throw new Error("the call resolved where it was expected to fail")
   return settled.error
+}
+
+/** What a call throws at once; fails the test when it returns. */
+export function thrownBy(call: () => unknown): unknown {
+  try {
+    call()
+  } catch (error) {
+    return error
+  }
+  throw new Error("the call returned where it was expected to throw")
 }
 
 /** The bodies of the requests the network double kept, in order, read as the JSON they were sent as. */

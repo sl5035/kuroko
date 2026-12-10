@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process"
+import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from "node:child_process"
 import { once } from "node:events"
 import fs from "node:fs"
 import http from "node:http"
@@ -9,6 +9,9 @@ import { onTestFinished } from "vitest"
 import { assertTemporaryHome, FakeClock, tempHome, type TempHome } from "../../src/testing/index"
 
 const PACKAGE_ROOT = path.resolve(import.meta.dirname, "../..")
+const HDIUTIL = "/usr/bin/hdiutil"
+const DF = "/bin/df"
+const CHFLAGS = "/usr/bin/chflags"
 const UPGRADE_REQUEST = [
   "GET / HTTP/1.1",
   "Host: localhost",
@@ -47,6 +50,46 @@ export function ownTempHome(): TempHome {
   const temp = tempHome()
   onTestFinished(() => temp.remove())
   return temp
+}
+
+/**
+ * A folder that is a disk of the current test's own in exFAT, which keeps no hard links, on macOS: an image made, then mounted
+ * where Finder does not show it, and put away when the test finishes.
+ */
+export function exfatDisk(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-exfat-"))
+  const disk = path.join(dir, "disk")
+  fs.mkdirSync(disk)
+  onTestFinished(() => {
+    // Mounted, the folder lies on a disk of its own, which is put away before the folder goes.
+    if (fs.statSync(disk).dev !== fs.statSync(dir).dev) execFileSync(HDIUTIL, ["detach", "-quiet", "-force", disk])
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  const image = path.join(dir, "disk.dmg")
+  execFileSync(HDIUTIL, ["create", "-quiet", "-size", "4m", "-fs", "ExFAT", "-volname", "KUROKOTEST", image])
+  execFileSync(HDIUTIL, ["attach", "-quiet", "-nobrowse", "-noautoopen", "-mountpoint", disk, image])
+  return disk
+}
+
+/**
+ * Locks a file as the Finder does, on macOS, so that nobody can delete it until it is unlocked: by what this returns, or as the test
+ * finishes, so that its folder can go.
+ */
+export function lockFile(file: string): () => void {
+  const unlock = (): void => {
+    if (fs.existsSync(file)) execFileSync(CHFLAGS, ["nouchg", file])
+  }
+  onTestFinished(unlock)
+  execFileSync(CHFLAGS, ["uchg", file])
+  return unlock
+}
+
+/** The bytes the disk that holds a folder has free for this user, as `df` reports them, in whole kibibytes. */
+export function availableBytes(folder: string): number {
+  // The portable form's second line: the disk's name, its kibibytes in all, used and available, then the share used.
+  const available = /\s\d+\s+\d+\s+(\d+)\s+\d+%\s/.exec(execFileSync(DF, ["-Pk", folder], { encoding: "utf8" }))?.[1]
+  if (available === undefined) throw new Error(`df -Pk ${folder} printed no kibibytes available`)
+  return Number(available) * 1024
 }
 
 /**
@@ -165,13 +208,17 @@ export function nextUncaughtException(): Promise<unknown> {
 }
 
 /**
- * Starts one of this package's TypeScript files as a process of its own, the way the command line and the core are run.
- * Its environment holds the temporary directory and nothing else, so no key or data folder of the user's can reach it.
+ * Starts one of this package's TypeScript files as a process of its own, the way the command line and the core are run. Its environment is
+ * the temporary directory, the time zone if one is given and, under Electron as Node, the variable that makes it Node: nothing of the user's.
  */
-export function startProcess(file: string, args: string[]): ChildProcessWithoutNullStreams {
+export function startProcess(file: string, args: string[], timeZone?: string): ChildProcessWithoutNullStreams {
   const child = spawn(process.execPath, ["--import", "tsx", path.resolve(PACKAGE_ROOT, file), ...args], {
     cwd: PACKAGE_ROOT,
-    env: { TMPDIR: os.tmpdir() }
+    env: {
+      TMPDIR: os.tmpdir(),
+      ...(timeZone === undefined ? {} : { TZ: timeZone }),
+      ...(process.versions.electron === undefined ? {} : { ELECTRON_RUN_AS_NODE: "1" })
+    }
   })
   onTestFinished(() => void child.kill("SIGKILL"))
   return child
@@ -185,9 +232,9 @@ export interface ProcessResult {
   stderr: string
 }
 
-/** Runs one of this package's TypeScript files as a process of its own and resolves once it has exited. */
-export async function runProcess(file: string, args: string[]): Promise<ProcessResult> {
-  const child = startProcess(file, args)
+/** Runs one of this package's TypeScript files as a process of its own, in a time zone if one is given, and resolves once it has exited. */
+export async function runProcess(file: string, args: string[], timeZone?: string): Promise<ProcessResult> {
+  const child = startProcess(file, args, timeZone)
   const output = { stdout: "", stderr: "" }
   child.stdout.setEncoding("utf8").on("data", (text: string) => (output.stdout += text))
   child.stderr.setEncoding("utf8").on("data", (text: string) => (output.stderr += text))

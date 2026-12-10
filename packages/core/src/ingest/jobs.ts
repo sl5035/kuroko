@@ -2,7 +2,18 @@ import type { Clock } from "../platform/clock"
 import type { Logger } from "../platform/logger"
 import { newId, type Random } from "../platform/random"
 import type { Db } from "../store/database"
-import { dueJobs, finishJob, insertJob, leaseJob, openJob, recordJobFailure, requeueJob, rescheduleJob, type Job } from "../store/jobs"
+import {
+  dueJobs,
+  dueJobsOfKinds,
+  finishJob,
+  insertJob,
+  leaseJob,
+  openJob,
+  recordJobFailure,
+  requeueJob,
+  rescheduleJob,
+  type Job
+} from "../store/jobs"
 import { failureCode, isoTime } from "./encoding"
 
 /** Work to do in the background. A key names one piece of work of its kind: asking for it twice gives one job. */
@@ -33,6 +44,8 @@ export interface RunOptions {
   ignoreDelays?: boolean
   /** Handed to every handler: it aborts when whoever runs the jobs is stopping. */
   signal?: AbortSignal
+  /** Finds the due jobs by their kind: for handlers of a few kinds with a handful of jobs each, so that no other kind's jobs are read. */
+  byKind?: boolean
 }
 
 export interface RunSummary {
@@ -84,10 +97,11 @@ export function enqueue({ db, clock, random }: { db: Db; clock: Clock; random: R
 export async function runDue(
   { db, clock, logger }: { db: Db; clock: Clock; logger: Logger },
   handlers: JobHandlers,
-  { limit, ignoreDelays = false, signal }: RunOptions
+  { limit, ignoreDelays = false, signal, byKind = false }: RunOptions
 ): Promise<RunSummary> {
   const summary = { done: 0, failed: 0 }
-  for (const job of dueJobs(db, { kinds: Object.keys(handlers), now: isoTime(clock.now()), ignoreDelays, limit })) {
+  const due = { kinds: Object.keys(handlers), now: isoTime(clock.now()), ignoreDelays, limit }
+  for (const job of byKind ? dueJobsOfKinds(db, due) : dueJobs(db, due)) {
     const handler = handlers[job.kind]
     const leasedAt = clock.now()
     if (handler === undefined || !leaseJob(db, job.id, { until: isoTime(leasedAt + LEASE_MS), at: isoTime(leasedAt) })) continue

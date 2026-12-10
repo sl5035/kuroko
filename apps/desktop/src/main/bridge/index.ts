@@ -1,12 +1,18 @@
-import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from "electron"
-import type { InvokeChannel, InvokeMap, ScreenAskReply, SendChannel, SendMap } from "../../shared/ipc"
+import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron"
+import type { DoctorCheck } from "@kuroko/protocol"
+import type { DiagnosticsExportReply, InvokeChannel, InvokeMap, ScreenAskReply, SendChannel, SendMap } from "../../shared/ipc"
+import type { MicrophoneAccess, MicrophonesReply } from "../../shared/types"
 import type { RunAnswers } from "../answers/runAnswers"
 import type { ScreenReplies } from "../answers/screen"
 import type { SourceRef } from "../answers/sources"
 import type { CaptureManager } from "../capture/manager"
+import type { GoogleSignIn } from "../google/signIn"
+import type { LoginItem } from "../loginItem"
 import type { MeetingController } from "../meeting/controller"
 import type { Logger } from "../services/logger"
 import type { SettingsStore } from "../services/settings"
+import type { ShortcutManager } from "../shortcuts"
+import type { SourceAccounts } from "../sources/accounts"
 import type { Supervisor } from "../supervisor/supervisor"
 import type { Vault } from "../vault/vault"
 import type { WindowManager } from "../windows/WindowManager"
@@ -18,9 +24,12 @@ import {
   questionAsked,
   rendererSettingsPatch,
   settingsSection,
+  settingsWindowOnly,
   sourceRef,
   trustedFrame
 } from "./guard"
+import { googleRequests } from "./google"
+import { sourceRequests } from "./sources"
 import { vaultRequests } from "./vault"
 
 export interface IpcDeps {
@@ -42,6 +51,23 @@ export interface IpcDeps {
   openSource(citation: SourceRef): Promise<boolean>
   capture: Pick<CaptureManager<unknown>, "state" | "onStatus">
   vault: Pick<Vault, "set" | "remove">
+  /** The accounts of sources: each one of the core's, with the credential the vault holds for it. */
+  sources: SourceAccounts
+  /** The app's login item: macOS is asked to change it only at a flip of the settings window's switch. */
+  loginItem: LoginItem
+  /**
+   * The microphones by name, which a capture window made for each listing reads and opens none of; and macOS's prompt for the
+   * microphone, which it shows once.
+   */
+  microphones: { list(): Promise<MicrophonesReply>; allow(): Promise<MicrophoneAccess> }
+  /** The global shortcuts, held back while the settings window records one. */
+  shortcuts: Pick<ShortcutManager, "recording">
+  /** The sign-in with Google in the system browser, which connects an account of the grant through the accounts. */
+  signInToGoogle: Pick<GoogleSignIn, "connect">
+  /** The checks only the shell can make, none of which asks any host. */
+  doctor: { shellChecks(): Promise<DoctorCheck[]> }
+  /** Writes a diagnostics export into the data folder and shows it in Finder. */
+  diagnostics: { export(): Promise<DiagnosticsExportReply> }
 }
 
 type Handler<K extends InvokeChannel> = (
@@ -79,15 +105,67 @@ function registerListener<K extends SendChannel>(channel: K, fn: Listener<K>, wi
 }
 
 export function registerIpc(deps: IpcDeps): void {
-  const { settings, windows, meeting, logger, logs, core, relay, answers, askAboutScreen, screenReplies, openSource, capture, vault } = deps
+  const {
+    settings,
+    windows,
+    meeting,
+    logger,
+    logs,
+    core,
+    relay,
+    answers,
+    askAboutScreen,
+    screenReplies,
+    openSource,
+    capture,
+    vault,
+    sources,
+    loginItem,
+    microphones,
+    shortcuts,
+    signInToGoogle,
+    doctor,
+    diagnostics
+  } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
 
   // Settings
   handle("settings:get", () => settings.view())
-  handle("settings:update", (_e, patch) => {
-    settings.update(rendererSettingsPatch(patch))
+  handle("settings:update", (e, input) => {
+    const { shortcuts, ...patch } = rendererSettingsPatch(input, windows.kindOf(e.sender))
+    // Asked at every flip, whatever the store holds: a login item removed in System Settings leaves the store as it was.
+    if (patch.autoLaunch !== undefined) loginItem.set(patch.autoLaunch)
+    // The actions not named keep their keys, even in a form the recorder never writes that a hand-edited file holds.
+    settings.update(shortcuts === undefined ? patch : { ...patch, shortcuts: { ...settings.get().shortcuts, ...shortcuts } })
     return settings.view()
+  })
+  handle("login:state", () => loginItem.state())
+
+  // The microphones. A device's name is told the settings window alone, which only the user opens, and macOS's prompt for the
+  // microphone, whose answer stands, comes of a press there alone.
+  handle("microphones:list", (e) => {
+    settingsWindowOnly(windows.kindOf(e.sender), "microphones:list")
+    return microphones.list()
+  })
+  handle("microphones:allow", (e) => {
+    settingsWindowOnly(windows.kindOf(e.sender), "microphones:allow")
+    return microphones.allow()
+  })
+
+  // The global shortcuts, which the settings window alone holds back, while it records one. The hold also ends with its page,
+  // whose own cleanup does not run when the page goes or loads again.
+  handle("shortcuts:record", (e, recording) => {
+    settingsWindowOnly(windows.kindOf(e.sender), "shortcuts:record")
+    if (typeof recording !== "boolean") throw new Error("Invalid recording: expected true or false")
+    shortcuts.recording(recording)
+  })
+  windows.on("created", (kind: string, contents: WebContents) => {
+    if (kind !== "settings") return
+    const end = (): void => shortcuts.recording(false)
+    contents.on("destroyed", end)
+    contents.on("render-process-gone", end)
+    contents.on("did-start-loading", end)
   })
 
   // Windows
@@ -111,6 +189,16 @@ export function registerIpc(deps: IpcDeps): void {
   handle("windows:center-toolbar", () => windows.centerMain())
   handle("windows:show-settings", (_e, section) => windows.showSettings(settingsSection(section)))
   handle("logs:reveal", () => logs.reveal())
+  // Diagnostics alone lists them, at a press in the window only the user opens: no other window has a use for them.
+  handle("doctor:shell", (e) => {
+    settingsWindowOnly(windows.kindOf(e.sender), "doctor:shell")
+    return doctor.shellChecks()
+  })
+  // An export brings Finder to the front, so it comes of a press in the window only the user opens.
+  handle("diagnostics:export", (e) => {
+    settingsWindowOnly(windows.kindOf(e.sender), "diagnostics:export")
+    return diagnostics.export()
+  })
   handle("app:log", (_e, entry) => {
     // Renderer-side diagnostics land in the same file, in order.
     logger[entry.level]?.(`ui:${entry.scope}`, entry.message, entry.data)
@@ -153,6 +241,22 @@ export function registerIpc(deps: IpcDeps): void {
   const keys = vaultRequests(vault)
   handle("vault:set", (_e, input) => keys.set(input))
   handle("vault:remove", (_e, input) => keys.remove(input))
+
+  // Sources. An account's credential goes with the account, so a window asks the shell to connect one, to add a folder, to replace a
+  // credential and to remove one: no channel answers with a credential. What an account reads, and whether it is read, it asks the core.
+  const accounts = sourceRequests(sources)
+  handle("sources:connect", (_e, input) => accounts.connect(input))
+  // The folder's dialog is a sheet of the window whose page asked, which the sender's check found among the app's.
+  handle("sources:add-folder", (e, input) => {
+    const kind = windows.kindOf(e.sender)
+    const window = kind === null ? null : windows.get(kind)
+    return window === null ? { ok: false, error: { code: "unavailable" } } : accounts.addFolder(input, window)
+  })
+  handle("sources:replace-credential", (_e, input) => accounts.replaceCredential(input))
+  handle("sources:remove", (_e, input) => accounts.remove(input))
+  // Google's grant is given in the system browser and taken by the shell: a window names the client, and is told how that went.
+  const google = googleRequests(signInToGoogle)
+  handle("google:connect", (_e, input) => google.connect(input))
 
   // Push events from services to every window.
   windows.on("state", (state) => windows.broadcast("windows:state", state))

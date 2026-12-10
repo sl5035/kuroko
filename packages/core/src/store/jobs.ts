@@ -89,6 +89,27 @@ export function dueJobs(db: Db, due: { kinds: string[]; now: string; ignoreDelay
     .map(toJob)
 }
 
+/**
+ * What `dueJobs` answers, found by kind and not by time: no job of another kind is read on the way. For a few kinds that
+ * hold a handful of jobs each, in a queue where other kinds may hold many thousands that are due.
+ */
+export function dueJobsOfKinds(db: Db, due: { kinds: string[]; now: string; ignoreDelays: boolean; limit: number }): Job[] {
+  if (due.kinds.length === 0) return []
+  return db
+    .all<JobRow>(
+      // The index is named: left to choose, SQLite walks every due job in the order of its time and looks at each one's kind.
+      `SELECT ${JOB_COLUMNS} FROM job INDEXED BY job_one_open_per_key
+       WHERE kind IN (${due.kinds.map(() => "?").join(", ")}) AND status IN ('pending', 'running')
+         AND run_at <= ? AND (locked_until IS NULL OR locked_until <= ?)
+       ORDER BY run_at LIMIT ?`,
+      ...due.kinds,
+      due.ignoreDelays ? LAST_MOMENT : due.now,
+      due.now,
+      due.limit
+    )
+    .map(toJob)
+}
+
 /** Takes hold of an open job until `until`, and says whether it did: false when it is gone or another runner holds it. */
 export function leaseJob(db: Db, id: string, lease: { until: string; at: string }): boolean {
   const taken = db.run(
@@ -102,15 +123,44 @@ export function leaseJob(db: Db, id: string, lease: { until: string; at: string 
   return taken.changes === 1
 }
 
-/** Removes a job whose work is done. One that was asked for again while it ran stays, pending and no longer held. */
+/** Removes a job whose work is done. One that was asked for again while it ran stays: pending, unheld, its failed tries forgotten. */
 export function finishJob(db: Db, id: string, at: string): void {
   const removed = db.run("DELETE FROM job WHERE id = ? AND status = 'running'", id)
-  if (removed.changes === 0) db.run("UPDATE job SET locked_until = NULL, updated_at = ? WHERE id = ?", at, id)
+  // The run ended without a throw: the tries that failed before it are a row that has ended.
+  if (removed.changes === 0) db.run("UPDATE job SET locked_until = NULL, attempts = 0, updated_at = ? WHERE id = ?", at, id)
 }
 
 /** Deletes every job of a kind and key, whatever its state: for work that is done in the transaction that deletes them. */
 export function deleteJobs(db: Db, kind: string, key: string): void {
   db.run("DELETE FROM job WHERE kind = ? AND key = ?", kind, key)
+}
+
+/**
+ * Deletes every job of the given kinds whose key is the account's id, or begins with it and a colon as the key of a job about one
+ * of its streams does, whatever its state, and returns how many. A job whose key is among `keep` stays.
+ */
+export function deleteAccountJobs(db: Db, kinds: readonly string[], accountId: string, keep: readonly string[] = []): number {
+  if (kinds.length === 0) return 0
+  const ofStream = `${accountId}:`
+  const own = db.all<{ id: string; key: string }>(
+    `SELECT id, key FROM job WHERE kind IN (${kinds.map(() => "?").join(", ")}) AND (key = ? OR substr(key, 1, ?) = ?)`,
+    ...kinds,
+    accountId,
+    ofStream.length,
+    ofStream
+  )
+  const kept = new Set(keep)
+  const gone = own.filter((job) => !kept.has(job.key))
+  for (const { id } of gone) db.run("DELETE FROM job WHERE id = ?", id)
+  return gone.length
+}
+
+/**
+ * Deletes every job that failed for good and whose payload names the account, whatever its kind: for the removal of the
+ * account, in the transaction that takes its row. Nothing takes such a job again, so no run of it would ever end it.
+ */
+export function deleteFailedJobsOf(db: Db, accountId: string): void {
+  db.run("DELETE FROM job WHERE status = 'failed' AND json_extract(payload_json, '$.accountId') = ?", accountId)
 }
 
 /** Records a failed run and lets go of the job: pending again from `runAt`, or failed for good when `runAt` is null. */
@@ -150,17 +200,16 @@ export function nextRunAt(db: Db, kinds: string[]): string | undefined {
   return row?.runAt ?? undefined
 }
 
-/**
- * Whether a job of the kind is owed a run: one whose time has come, or one that failed and waits to be tried again.
- * A job that waits out a delay it was asked for with is not.
- */
-export function hasOwedJob(db: Db, kind: string, now: string): boolean {
-  const owed = db.get(
-    "SELECT 1 AS found FROM job WHERE kind = ? AND status IN ('pending', 'running') AND (run_at <= ? OR attempts > 0) LIMIT 1",
+/** When each open job of a kind that is about one of an account's streams may run, by the job's key. */
+export function openStreamRunTimes(db: Db, kind: string, accountId: string): Map<string, string> {
+  const rows = db.all<{ key: string; runAt: string }>(
+    "SELECT key, run_at AS runAt FROM job WHERE kind = ? AND status IN ('pending', 'running') AND key >= ? AND key < ?",
     kind,
-    now
+    `${accountId}:`,
+    // The character after the colon: the range holds every key that begins with the id and a colon, and no other account's.
+    `${accountId};`
   )
-  return owed !== undefined
+  return new Map(rows.map(({ key, runAt }) => [key, runAt]))
 }
 
 /**

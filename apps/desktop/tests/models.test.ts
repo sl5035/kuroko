@@ -1,4 +1,7 @@
-import { SETTINGS, WINDOW_SETTING_CHANGES_SCHEMA } from "@kuroko/protocol"
+import fs from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import { MODELS_NOT_LISTED, SETTINGS, WINDOW_SETTING_CHANGES_SCHEMA } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import {
   CORE_CHOICE,
@@ -7,15 +10,22 @@ import {
   embeddingDraft,
   isEffort,
   isProvider,
+  listedModelNote,
   METERED_ROLES,
+  modelListAskingInWords,
+  modelListInWords,
+  modelOptions,
   modelSave,
   NO_EDITS,
   PROVIDERS,
   roleDraft,
   roleRows,
+  showModelsInWords,
   withProvider,
+  type ModelListing,
   type ModelSettings
 } from "../src/renderer/lib/models"
+import { failureInWords } from "../src/renderer/lib/unread"
 
 const ROLES_SCHEMA = SETTINGS["models.roles"].schema
 const EMBEDDING_SCHEMA = SETTINGS["models.embedding"].schema
@@ -36,6 +46,21 @@ function changesOf(save: ReturnType<typeof modelSave>): unknown {
   expect(WINDOW_SETTING_CHANGES_SCHEMA.safeParse(save.changes).success).toBe(true)
   return save.changes
 }
+
+/** A made-up model as a provider's list reaches the window: one that answers, that its provider keeps and that Kuroko can price. */
+function listedModel(id: string, more: Partial<ModelListing> = {}): ModelListing {
+  return { id, name: id, kind: "answer", deprecated: false, priced: true, ...more }
+}
+
+/** A provider's list that holds every kind of model, in an order that mixes them. */
+const EVERY_KIND = [
+  listedModel("made-up-embedding-1", { kind: "embedding" }),
+  listedModel("made-up-wombat-2"),
+  listedModel("made-up-image-1", { kind: "other" }),
+  listedModel("made-up-quoll-mini"),
+  listedModel("made-up-embedding-2", { kind: "embedding" }),
+  listedModel("made-up-voice-1", { kind: "other" })
+]
 
 describe("the rows of the Models section", () => {
   it("are one for each role the protocol's setting has, in its order, each with the role in words", () => {
@@ -221,5 +246,173 @@ describe("what saving the Models section sends", () => {
     const edits = { roles: {}, embedding: { provider: "openai", model: " ", dimensions: "512" } } as const
 
     expect(modelSave(UNCHANGED, edits)).toHaveProperty("missing")
+  })
+})
+
+describe("the models a row's field offers from its provider's list", () => {
+  it("are for a role the models that answer, then those Kuroko cannot tell, each in the order the provider listed them", () => {
+    expect(modelOptions(EVERY_KIND, "role").map(({ id }) => id)).toEqual([
+      "made-up-wombat-2",
+      "made-up-quoll-mini",
+      "made-up-image-1",
+      "made-up-voice-1"
+    ])
+  })
+
+  it("are for the embedding model the models that make vectors, then those Kuroko cannot tell, each in the order the provider listed them", () => {
+    expect(modelOptions(EVERY_KIND, "embedding").map(({ id }) => id)).toEqual([
+      "made-up-embedding-1",
+      "made-up-embedding-2",
+      "made-up-image-1",
+      "made-up-voice-1"
+    ])
+  })
+
+  // Every model Anthropic lists answers: it has no embedding model.
+  it("are none for the embedding model from a list of models that all answer", () => {
+    expect(modelOptions([listedModel("claude-made-up-5"), listedModel("claude-made-up-6")], "embedding")).toEqual([])
+  })
+
+  it("are each under the provider's name for it, marked where the provider is retiring it and where Kuroko has no price for it", () => {
+    const marked = [
+      listedModel("claude-made-up-5", { name: "Claude Made-up 5" }),
+      listedModel("claude-made-up-4", { name: "Claude Made-up 4", deprecated: true }),
+      listedModel("claude-made-up-x", { name: "Claude Made-up X", priced: false }),
+      listedModel("claude-made-up-3", { name: "Claude Made-up 3", deprecated: true, priced: false })
+    ]
+
+    expect(modelOptions(marked, "role")).toEqual([
+      { id: "claude-made-up-5", label: "Claude Made-up 5" },
+      { id: "claude-made-up-4", label: "Claude Made-up 4, retiring" },
+      { id: "claude-made-up-x", label: "Claude Made-up X, no price" },
+      { id: "claude-made-up-3", label: "Claude Made-up 3, retiring, no price" }
+    ])
+  })
+})
+
+describe("what is said under a model its provider's list holds", () => {
+  const RETIRING = "OpenAI is retiring this model."
+  const NO_PRICE =
+    "Kuroko has no price for this model, so Usage leaves its calls out of what it says they cost, and nothing Kuroko does by itself runs on it."
+  const LISTING = [
+    listedModel("made-up-kept"),
+    listedModel("made-up-retiring", { deprecated: true }),
+    listedModel("made-up-unpriced", { priced: false }),
+    listedModel("made-up-both", { deprecated: true, priced: false })
+  ]
+
+  it("is that its provider is retiring it, and on a line of its own that Kuroko has no price for it", () => {
+    expect(listedModelNote(LISTING, "made-up-both", "openai")).toEqual([RETIRING, NO_PRICE])
+  })
+
+  it("is either line alone for a model that is only retiring, or only has no price", () => {
+    expect(listedModelNote(LISTING, "made-up-retiring", "openai")).toEqual([RETIRING])
+    expect(listedModelNote(LISTING, "made-up-unpriced", "openai")).toEqual([NO_PRICE])
+  })
+
+  it("is nothing for a model its provider keeps and Kuroko can price", () => {
+    expect(listedModelNote(LISTING, "made-up-kept", "openai")).toEqual([])
+  })
+
+  it("is not said of a model the list does not hold, of which nothing is known", () => {
+    expect(listedModelNote(LISTING, "made-up-typed", "openai")).toBeNull()
+    expect(listedModelNote(LISTING, "", "openai")).toBeNull()
+    expect(listedModelNote([], "made-up-both", "openai")).toBeNull()
+  })
+
+  // A name is saved without the blanks typed around it, so that is the model the row names.
+  it("is of the model named, without the blanks typed around its name", () => {
+    expect(listedModelNote(LISTING, "  made-up-retiring \t", "openai")).toEqual([RETIRING])
+  })
+
+  it("names the provider that is retiring the model", () => {
+    expect(listedModelNote(LISTING, "made-up-retiring", "anthropic")).toEqual(["Anthropic is retiring this model."])
+  })
+
+  // Usage sums the calls it can price and still shows a cost for the role, so a cost it does not know is never what it says.
+  it("says that Usage leaves the calls of a model with no price out of their cost, never that the cost is unknown", () => {
+    const said = [
+      ...(listedModelNote(LISTING, "made-up-unpriced", "openai") ?? []),
+      ...modelOptions(LISTING, "role").map(({ label }) => label)
+    ]
+
+    expect(said[0]).toMatch(/Usage leaves its calls out of what it says they cost/)
+    for (const words of said) expect(words).not.toMatch(/unknown/i)
+  })
+})
+
+describe("what a row says of asking its provider for the models", () => {
+  it("names the provider on the button, and as the one asked while the list is awaited", () => {
+    expect(showModelsInWords("openai")).toBe("Show OpenAI's models")
+    expect(showModelsInWords("anthropic")).toBe("Show Anthropic's models")
+    expect(modelListAskingInWords("openai", false)).toBe("Asking OpenAI for its models…")
+    expect(modelListAskingInWords("anthropic", false)).toBe("Asking Anthropic for its models…")
+  })
+
+  // The request, and the key with it, goes to an address the settings give a provider in place of its own.
+  it("names the address set for the provider as the one asked, where the settings give one", () => {
+    expect(modelListAskingInWords("openai", true)).toBe("Asking the address set for OpenAI for its models…")
+    expect(modelListAskingInWords("anthropic", true)).toBe("Asking the address set for Anthropic for its models…")
+  })
+})
+
+describe("what a row says when its provider's models were not listed", () => {
+  it("sends the user to Keys for a provider whose key the core does not hold", () => {
+    expect(modelListInWords("openai", { code: "not_configured" })).toBe("Add OpenAI's key under Keys to see its models.")
+    expect(modelListInWords("anthropic", { code: "not_configured" })).toBe("Add Anthropic's key under Keys to see its models.")
+  })
+
+  it("says that the provider asks for a wait, and that a name can still be typed", () => {
+    expect(modelListInWords("anthropic", { code: "rate_limited" })).toBe(
+      "Anthropic asks Kuroko to wait before it lists its models again. You can still type a model's name."
+    )
+  })
+
+  // A key that may not list models may still answer: the words under the core's key say so, as every section says them.
+  it("says what a key the provider refused may lack, in the words of the core's message key", () => {
+    const refused = { code: "provider_error", messageKey: MODELS_NOT_LISTED } as const
+
+    expect(modelListInWords("openai", refused)).toBe(failureInWords(refused))
+    expect(modelListInWords("openai", refused)).toBe(
+      "The provider would not list its models for this key. The key may lack that permission, which says nothing of whether it answers. You can still type a model's name."
+    )
+  })
+
+  it("says that the core is not running, as every section says it", () => {
+    expect(modelListInWords("openai", { code: "unavailable" })).toBe(failureInWords({ code: "unavailable" }))
+    expect(modelListInWords("openai", { code: "unavailable" })).toBe("Kuroko's core is not running right now. Try again in a moment.")
+  })
+
+  it.each(["provider_error", "internal"] as const)("names the provider and the code of any other failure: %s", (code) => {
+    expect(modelListInWords("openai", { code })).toBe(
+      `Kuroko couldn't read OpenAI's list of models (${code}). You can still type a model's name.`
+    )
+  })
+})
+
+// scripts/i18n.mjs lists every text passed to t(), so a text in that list is one a translation can replace.
+describe("every one of the texts of a provider's list of models", () => {
+  it("is in the list the interface keeps for translation", () => {
+    const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/shared/i18n/locales/en.json")
+    const listed = JSON.parse(fs.readFileSync(file, "utf8")) as string[]
+    const [unpriced] = listedModelNote([listedModel("made-up-unpriced", { priced: false })], "made-up-unpriced", "openai") ?? []
+    const told = [
+      unpriced,
+      modelListInWords("openai", { code: "unavailable" }),
+      modelListInWords("openai", { code: "provider_error", messageKey: MODELS_NOT_LISTED }),
+      // The others name a provider, a model or a code, so the list holds them as they are written.
+      "Show {provider}'s models",
+      "Asking {provider} for its models…",
+      "Asking the address set for {provider} for its models…",
+      "{name}, retiring",
+      "{name}, no price",
+      "{name}, retiring, no price",
+      "{provider} is retiring this model.",
+      "Add {provider}'s key under Keys to see its models.",
+      "{provider} asks Kuroko to wait before it lists its models again. You can still type a model's name.",
+      "Kuroko couldn't read {provider}'s list of models ({code}). You can still type a model's name."
+    ]
+
+    for (const text of told) expect(listed).toContain(text)
   })
 })

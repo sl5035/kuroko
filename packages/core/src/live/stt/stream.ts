@@ -48,6 +48,8 @@ export interface Wire {
   partial(segment: SttSegment): void
   final(segment: SttSegment): void
   turnEnd(atMs: number): void
+  /** The provider has taken the stream: Deepgram as the connection opens, AssemblyAI at its Begin. */
+  accepted(): void
   /** The provider has said its last word, after it was told that no more audio is coming. */
   finished(): void
   /** The provider has said that it is ending the stream, and why. */
@@ -110,6 +112,7 @@ export function openStream<Message>(
   let firstAudioAt: number | undefined
   let samplesSent = 0
   let refusal: number | undefined
+  let taken = false
   let cancelWait: Cancel = () => {}
   let cancelKeepAlive: Cancel = () => {}
   let settle = (): void => {}
@@ -128,6 +131,11 @@ export function openStream<Message>(
     turnEnd(atMs) {
       // A turn's end follows its last line in one message, and the listener may have ended the stream at that line.
       if (phase !== "ended") listener.turnEnd(onOwnClock(atMs))
+    },
+    accepted() {
+      if (taken || phase === "ended") return
+      taken = true
+      listener.accepted?.()
     },
     finished() {
       if (finishing) close()

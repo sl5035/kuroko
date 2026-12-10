@@ -3,17 +3,20 @@ import path from "node:path"
 import { type EventParams, type MethodParams, type MethodResult, NO_QUESTION_HEARD, RpcError } from "@kuroko/protocol"
 import { describe, expect, onTestFinished, test } from "vitest"
 import { z } from "zod"
-import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
+import { TRUNCATE_LOG_JOB, TRUNCATE_QUIET_MS } from "../../src/ingest/truncate"
+import { replaceObjectClaims } from "../../src/ledger/facts"
+import { entityIdOf } from "../../src/ledger/ids"
 import { ECHO_HOLD_MS } from "../../src/live/echo"
 import type { Cassette } from "../../src/models/cassette"
 import { ProviderError, type LlmRequest } from "../../src/models/types"
 import { memorySecrets } from "../../src/platform/secrets"
 import { MEETINGS_ACCOUNT } from "../../src/server/meetingLog"
-import { insertAnswer, insertJob, openDatabase, openStore, type Db } from "../../src/store/index"
-import { FakeClock, MemoryLogger, type EmbedStep, type ReplyStep, type TestCore } from "../../src/testing/index"
-import { issue, message, removal, SECOND, START } from "../ingest/support"
-import { ownTempHome } from "../platform/support"
-import { clockAfter, eventLoopTurn, excerptTitled, ownTestCore, SMALL_WORKSPACE } from "../server/support"
+import { MEETING_REST_MS } from "../../src/server/scheduler"
+import { insertAnswer, insertJob, openDatabase, openStore, subjectFacts, type Db } from "../../src/store/index"
+import { confirming, FakeClock, isLineCheck, MemoryLogger, type EmbedStep, type ReplyStep, type TestCore } from "../../src/testing/index"
+import { issue, message, MINUTE, removal, SECOND, START } from "../ingest/support"
+import { filesHolding, ownTempHome } from "../platform/support"
+import { clockAfter, eventLoopTurn, excerptTitled, ownTestCore, recordTitled, SMALL_WORKSPACE } from "../server/support"
 
 type AnswerEventName = (typeof ANSWER_EVENTS)[number]
 type Heard = { [E in AnswerEventName]: { name: E; params: EventParams<E> } }[AnswerEventName]
@@ -31,7 +34,7 @@ interface Followed {
   done: EventParams<"answer.done">
 }
 
-const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.citations", "answer.done"] as const
+const ANSWER_EVENTS = ["answer.state", "answer.line", "answer.check", "answer.citations", "answer.done"] as const
 // What a line of a recording says in the open: which kind of call it answers, and the model that was asked.
 const RECORDED_CALL_SCHEMA = z.object({ kind: z.string(), model: z.string() })
 // The key a line of a recording is kept under, which is the same for the same request.
@@ -42,18 +45,22 @@ const QUESTION_SCHEMA = z.object({ question: z.string(), evidence: z.array(OBJEC
 const SPANS_SCHEMA = z.array(z.object({ objectId: z.string() }))
 const KEY = "made-up-openai-key-0123456789"
 const SLOW_EMBEDDING_MS = 10 * SECOND
-const CHUNKS = 33
+const CHUNKS = 34
 const VECTOR_INDEX = "vec_text_embedding_3_small_512"
+const DATABASE_FILE = path.join("db", "kuroko.db")
 // A minute after one of the workspace's messages was posted, and a minute before it was deleted.
 const WHILE_THE_MESSAGE_STOOD = Date.parse("2026-10-21T13:03:00.000Z")
+// A minute after that message was deleted: between the two moments the workspace holds its deletion and nothing else.
+const ONCE_THE_MESSAGE_WAS_DELETED = WHILE_THE_MESSAGE_STOOD + 2 * MINUTE
 // After the design was written and before one of its sections was edited, which gave every section the edit's time.
 const BEFORE_THE_DESIGN_WAS_EDITED = "2026-10-12T00:00:00.000Z"
 const TICKET_TITLE = "ENG-101 Migrate billing to the new ledger service"
 // The workspace's own question about the owner. It names no ticket, and the search by every leg brings none of its evidence.
 const OWNER_QUESTION = "Who owns the billing migration now?"
-// The same question with the ticket named by its key, which every search brings first.
-const TICKET_OWNER_QUESTION = "Who owns ENG-101 now?"
-const STATUS_QUESTION = "What is the status of ENG-101?"
+// The same question with the ticket named by its key, which every search brings first. It and the next ask why as well, which
+// only a model can answer: the record answers a plain question about one issue with no model.
+const TICKET_OWNER_QUESTION = "Who owns ENG-101 now, and why?"
+const STATUS_QUESTION = "What is the status of ENG-101, and why?"
 const BUDGET_QUESTION = "What is the budget?"
 // Its words are in the workspace and its answer is not: the search finds chunks, and only the model can say they do not answer.
 const MIGRATION_BUDGET_QUESTION = "What is the budget for the billing migration?"
@@ -71,6 +78,9 @@ const KEYWORD_LEGS = { exact: "ok", keyword: "ok", vector: "off" }
 const NOT_EVERY_CHUNK = { exact: "ok", keyword: "ok", vector: "partial" }
 // What the stand-in says each reply used: enough for the meter to have something to price.
 const USED = { inputTokens: 1_000, outputTokens: 50 }
+// What a line says of its check as it is told, while the check is under way, and what it says when no verdict was held to it.
+const CHECKING = { state: "checking", reason: null }
+const UNAVAILABLE = { state: "not_confirmed", reason: "unavailable" }
 // Words of the questions, of the replies and of the workspace's own text, none of which is in an identifier or a model's name.
 const CONTENT = [
   "billing",
@@ -123,11 +133,14 @@ async function answeringCore(options: CoreOptions = {}) {
 
 type AnsweringCore = Awaited<ReturnType<typeof answeringCore>>
 
-/** Lets the core's background work go on, a job each time its clock lets it, until `done` says so. */
-async function until({ platform }: TestCore, done: () => boolean | Promise<boolean>): Promise<void> {
+/**
+ * Lets the core's background work go on, a job each time its clock lets it, until `done` says so. The clock moves `restMs` at
+ * each look, which is none unless a meeting's rest is in the way: that rest follows each job taken while a meeting is live.
+ */
+async function until({ platform }: TestCore, done: () => boolean | Promise<boolean>, restMs = 0): Promise<void> {
   for (let turns = 0; turns < 500; turns++) {
     if (await done()) return
-    platform.clock.advance(0)
+    platform.clock.advance(restMs)
     await eventLoopTurn()
   }
   throw new Error("what the test waits for did not come about")
@@ -136,6 +149,14 @@ async function until({ platform }: TestCore, done: () => boolean | Promise<boole
 /** Lets the embedding worker go on until every chunk of the workspace has its vector. */
 function untilEmbedded(core: TestCore): Promise<void> {
   return until(core, async () => (await core.client.call("health", {})).vectors.embedded === CHUNKS)
+}
+
+/** Lets the background work go on until every chunk of the workspace waits for a vector of the model in use, and none has one. */
+function untilEveryChunkWaits(core: TestCore): Promise<void> {
+  return until(core, async () => {
+    const { vectors } = await core.client.call("health", {})
+    return vectors.embedded === 0 && vectors.waiting === CHUNKS
+  })
 }
 
 /** Asks a question, with an image of the screen when one is given, and follows its answer to the end. */
@@ -222,11 +243,37 @@ function ownerReply(db: Db, headline: string = OWNER_HEADLINE) {
   }
 }
 
+/** A reply that names the migration's owner in the changed-value form, citing the ticket's record alone, with what the reply used. */
+function recordReply(request: LlmRequest) {
+  return [`${OWNER_HEADLINE} [E${recordTitled(request, TICKET_TITLE)}]\n`, { end: USED }]
+}
+
+/** The stages a client was told an answer went through, in order. */
+function stagesOf(core: AnsweringCore, answerId: string): string[] {
+  return core.heard.flatMap((event) => (event.name === "answer.state" && event.params.answerId === answerId ? [event.params.state] : []))
+}
+
+/** How many calls each role of the answer models made, as the meter keeps them. */
+function answerCalls(core: AnsweringCore): unknown[] {
+  return ownConnection(core).all("SELECT role, count(*) AS calls FROM model_call WHERE role <> 'embed' GROUP BY role ORDER BY role")
+}
+
 /** The first request the stand-in was sent. */
 function firstRequest({ llm }: AnsweringCore): LlmRequest {
   const [request] = llm.requests
   if (request === undefined) throw new Error("the stand-in was sent no request")
   return request
+}
+
+/** The id of the one segment a line's check was sent whose text holds these words. */
+function segmentHolding(request: LlmRequest, words: string): string {
+  const ids = (request.cachedContext ?? "").split("\n").flatMap((line) => {
+    const id = /^\[(E\d+\.\d+)\] /.exec(line)?.[1]
+    return id !== undefined && line.includes(words) ? [id] : []
+  })
+  const [id] = ids
+  if (id === undefined || ids.length > 1) throw new Error(`the check was sent ${ids.length} segments that hold the words looked for`)
+  return id
 }
 
 /** A connection of the test's own to a core's database, opened the way the core opens its own. */
@@ -267,6 +314,23 @@ function vectorsOfNoChunk(db: Db): number[] {
         VECTOR_INDEX
       )?.vectors ?? -1
   )
+}
+
+/**
+ * A run of the bytes of each whole vector that belongs to a chunk the index no longer keeps a vector of. Most numbers of a
+ * word-hash vector are zero: the run goes from the first that is not to the second, and is short enough to lie whole in a page.
+ */
+function bytesOfVectorsOfNoChunk(db: Db): Buffer[] {
+  const left = db.all<{ embedding: Uint8Array }>(
+    `SELECT embedding FROM ${VECTOR_INDEX}_full WHERE rowid NOT IN (SELECT chunk_rowid FROM chunk_embedding WHERE index_name = ?)`,
+    VECTOR_INDEX
+  )
+  return left.map(({ embedding }) => {
+    const bytes = Uint8Array.from(embedding)
+    const numbers = new Float32Array(bytes.buffer)
+    const [first = 0, second = first] = [...numbers.keys()].filter((position) => numbers[position] !== 0)
+    return Buffer.from(bytes.subarray(first * 4, (second + 1) * 4))
+  })
 }
 
 /** A workspace folder of the test's own that holds one ticket and nothing else, for a core to load beside what it holds. */
@@ -383,11 +447,14 @@ describe("a core that holds a key and has loaded the small workspace", () => {
       "answer.line",
       "answer.citations",
       "answer.line",
+      "answer.state",
+      "answer.check",
+      "answer.check",
       "answer.done"
     ])
     expect(answer.lines).toEqual([
-      { kind: "headline", text: STATUS_HEADLINE, citations: [1], screenOnly: false, confirmed: false },
-      { kind: "bullet", text: "more on it is in the team's chat", citations: [2], screenOnly: false, confirmed: false }
+      { n: 1, kind: "headline", text: STATUS_HEADLINE, citations: [1], screenOnly: false, ...CHECKING, confirmed: false },
+      { n: 2, kind: "bullet", text: "more on it is in the team's chat", citations: [2], screenOnly: false, ...CHECKING, confirmed: false }
     ])
     expect(answer.citations.map((citation) => citation.n)).toEqual([1, 2])
     expect(answer.citations[0]).toMatchObject({ source: "linear", title: TICKET_TITLE, url: "https://linear.example/issue/ENG-101" })
@@ -420,13 +487,23 @@ describe("a core that holds a key and has loaded the small workspace", () => {
 
     const cited = ownerExcerpts(db)
     expect(answer.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
-    expect(answer.lines).toEqual([{ kind: "headline", text: OWNER_HEADLINE, citations: cited, screenOnly: false, confirmed: false }])
+    expect(answer.lines).toEqual([
+      { n: 1, kind: "headline", text: OWNER_HEADLINE, citations: cited, screenOnly: false, ...CHECKING, confirmed: false }
+    ])
     expect(answer.citations.map((citation) => citation.n)).toEqual([...cited].sort((a, b) => a - b))
-    expect(answer.events).toEqual(["answer.state", "answer.state", "answer.citations", "answer.line", "answer.done"])
+    expect(answer.events).toEqual([
+      "answer.state",
+      "answer.state",
+      "answer.citations",
+      "answer.line",
+      "answer.state",
+      "answer.check",
+      "answer.done"
+    ])
   })
 
   // What the search brings and what no check can see are held here as they are: the test fails on the day either changes.
-  test("asked who owns the billing migration in the workspace's own words, is sent the kick-off's claim and nothing that says who owns it now, and shows a reply that repeats that claim as cited: no check knows that a claim was replaced", async () => {
+  test("asked who owns the billing migration in the workspace's own words, is sent the kick-off's claim, and last the ticket's record, since the kick-off names its key: a reply that repeats the kick-off's claim still passes the checks in code", async () => {
     const core = await answeringCore()
     const db = ownConnection(core)
     core.llm.reply(() => [
@@ -437,28 +514,149 @@ describe("a core that holds a key and has loaded the small workspace", () => {
     const answer = await ask(core, OWNER_QUESTION)
 
     const kickOff = excerptsCutFrom(db, OWNER_EVIDENCE.previousEvidence)
+    const labels = (firstRequest(core).messages[0]?.text ?? "").split("\n").filter((line) => /^\[E\d+\] /.test(line))
     expect(kickOff).toHaveLength(1)
-    expect(excerptsCutFrom(db, OWNER_EVIDENCE.evidence)).toEqual([])
+    expect(excerptsCutFrom(db, OWNER_EVIDENCE.evidence)).toEqual([8])
+    expect(labels[7]).toBe(`[E8] source: linear · record of the issue: ${TICKET_TITLE} · visibility: public`)
     expect(answer.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
     expect(answer.lines).toEqual([
-      { kind: "headline", text: REPLACED_OWNER_HEADLINE, citations: kickOff, screenOnly: false, confirmed: false }
+      { n: 1, kind: "headline", text: REPLACED_OWNER_HEADLINE, citations: kickOff, screenOnly: false, ...CHECKING, confirmed: false }
     ])
+  })
+
+  test("asked who owns the billing migration in the workspace's own words, is sent the ticket's record because the kick-off names its key, and shows a reply that cites it with the owner now and the one before as cited", async () => {
+    const core = await answeringCore()
+    const db = ownConnection(core)
+    core.llm.reply(recordReply).checkReply(confirming)
+
+    const answer = await ask(core, OWNER_QUESTION)
+
+    const sent = (firstRequest(core).messages[0]?.text ?? "").split("\n")
+    const label = `[E8] source: linear · record of the issue: ${TICKET_TITLE} · visibility: public`
+    // What the record is cited as: the last chunk of the ticket's own text.
+    const ticket = db.get<{ id: string }>("SELECT id FROM chunk WHERE title = ? ORDER BY ordinal DESC", TICKET_TITLE)
+    const head = db.get<{ latestSeq: number }>(
+      "SELECT latest_seq AS latestSeq FROM object_head WHERE source = ? AND object_id = ?",
+      "linear",
+      "issue:ENG-101"
+    )
+    const stored = db.all(
+      "SELECT n, chunk_id AS chunkId, object_id AS objectId, event_seq AS eventSeq FROM answer_citation WHERE answer_id = ?",
+      answer.answerId
+    )
+    const line = { n: 1, kind: "headline", text: OWNER_HEADLINE, citations: [8], screenOnly: false }
+    expect(sent.slice(sent.indexOf(label), sent.indexOf("</evidence>"))).toEqual([
+      label,
+      "owner: Maya Okafor, from when it was made until 2026-10-10",
+      "owner: Theo Brandt, from 2026-10-10, holds today",
+      "status: Todo, from when it was made until 2026-10-12",
+      "status: In Progress, from 2026-10-12 until 2026-11-03",
+      "status: In Review, from 2026-11-03, holds today",
+      "due date: 2026-11-14, from when it was made until 2026-11-05",
+      "due date: 2026-11-21, from 2026-11-05, holds today"
+    ])
+    expect(answer.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
+    expect(answer.lines).toEqual([{ ...line, ...CHECKING, confirmed: false }])
+    expect(core.heard.flatMap((event) => (event.name === "answer.check" ? [event.params] : []))).toEqual([
+      { answerId: answer.answerId, n: 1, state: "confirmed", reason: "supported" }
+    ])
+    expect(answer.citations).toEqual([
+      {
+        n: 8,
+        chunkId: ticket?.id,
+        source: "linear",
+        title: TICKET_TITLE,
+        url: "https://linear.example/issue/ENG-101",
+        ts: "2026-11-05T09:10:00.000Z",
+        visibility: "public"
+      }
+    ])
+    expect(stored).toEqual([{ n: 8, chunkId: ticket?.id, objectId: "issue:ENG-101", eventSeq: head?.latestSeq }])
+  })
+
+  test("keeps nothing of what an answer said that was sent the ticket's record once the ticket is deleted at its source", async () => {
+    const workspace = path.join(ownTempHome().home, "workspace")
+    fs.cpSync(SMALL_WORKSPACE, workspace, { recursive: true })
+    const core = await answeringCore({ workspace: false })
+    await core.client.call("dev.seed", { path: workspace })
+    await untilEmbedded(core)
+    core.llm.reply(recordReply)
+    const answer = await ask(core, OWNER_QUESTION)
+    const changes = await hearingChanges(core)
+    const deleted = removal("tombstone", issue("issue:ENG-101"), "2026-11-06T00:00:00.000Z")
+
+    fs.appendFileSync(path.join(workspace, "linear.jsonl"), `${JSON.stringify(deleted)}\n`)
+    await core.client.call("dev.seed", { path: workspace })
+    const after = await core.client.call("answer.get", { answerId: answer.answerId })
+
+    expect(answer.lines.map(({ text, citations }) => ({ text, citations }))).toEqual([{ text: OWNER_HEADLINE, citations: [8] }])
+    expect(after).toMatchObject({ state: "cited", question: OWNER_QUESTION, lines: [] })
+    expect(after.citations).toEqual(answer.citations.map(({ n, chunkId, source }) => ({ n, chunkId, source })))
+    expect(changes).toEqual([{ answerIds: [answer.answerId], texts: [null] }])
+  })
+
+  test("lets the checker find the kick-off's claim replaced by the ticket's record", async () => {
+    const core = await answeringCore()
+    const db = ownConnection(core)
+    const kickOff = (): number[] => excerptsCutFrom(db, OWNER_EVIDENCE.previousEvidence)
+    core.llm
+      .reply(() => [`${REPLACED_OWNER_HEADLINE} [E${kickOff().join("][E")}]\n`, { end: USED }])
+      // The kick-off was posted on 2026-10-01, and the record holds the owner from 2026-10-10, a change the tracker recorded.
+      .checkReply((request) => {
+        const support = [segmentHolding(request, "Kicking off the billing migration")]
+        const against = [segmentHolding(request, "owner: Theo Brandt, from 2026-10-10, holds today")]
+        return [JSON.stringify({ support, against, verdict: "SUPERSEDED" })]
+      })
+
+    const answer = await ask(core, OWNER_QUESTION)
+
+    const line = { n: 1, kind: "headline", text: REPLACED_OWNER_HEADLINE, citations: kickOff(), screenOnly: false }
+    const replaced = { state: "not_confirmed", reason: "superseded" }
+    expect(answer.lines).toEqual([{ ...line, ...CHECKING, confirmed: false }])
+    expect(core.heard.flatMap((event) => (event.name === "answer.check" ? [event.params] : []))).toEqual([
+      { answerId: answer.answerId, n: 1, ...replaced }
+    ])
+    expect(answer.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
+    expect((await core.client.call("answer.get", { answerId: answer.answerId })).lines).toEqual([
+      { ...line, ...replaced, confirmed: false }
+    ])
+  })
+
+  test("searches a question that names the key and more, and sends the ticket's chunk first and its record last", async () => {
+    const core = await answeringCore()
+    core.llm.reply(["NOT_RECORDED\n", { end: USED }])
+
+    // The whole app's question holds more than asking words, so code cannot tell that the record is all it asks: it is searched.
+    await ask(core, "Who owns ENG-101, the billing migration?")
+
+    const request = firstRequest(core)
+    const labels = (request.messages[0]?.text ?? "").split("\n").filter((line) => /^\[E\d+\] /.test(line))
+    expect(ownConnection(core).all("SELECT role FROM model_call WHERE role <> 'embed'")).toEqual([{ role: "answer.fast" }])
+    expect([excerptTitled(request, TICKET_TITLE), recordTitled(request, TICKET_TITLE)]).toEqual([1, labels.length])
   })
 
   test("drops the same reply with the wrong name in it, and the answer ends as not recorded: nothing the reply said was supported", async () => {
     const core = await answeringCore()
     core.llm.reply(ownerReply(ownConnection(core), OWNER_HEADLINE.replace(OWNER, "Sam Whitlock")))
+    // Nothing of the reply held up, so a deeper search follows: its model answers at once that nothing is recorded.
+    core.llm.reply(["NOT_RECORDED\n"])
 
     const answer = await ask(core, TICKET_OWNER_QUESTION)
 
-    expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "unsupported" })
-    expect(answer.events).toEqual(["answer.state", "answer.state", "answer.done"])
-    expect(core.llm.requests).toHaveLength(1)
+    expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
+    expect(answer.events).toEqual(["answer.state", "answer.state", "answer.state", "answer.state", "answer.done"])
+    expect(stagesOf(core, answer.answerId)).toEqual(["retrieving", "generating", "following_up", "generating"])
+    expect(core.llm.requests).toHaveLength(2)
+    expect(answerCalls(core)).toEqual([
+      { role: "answer.deep", calls: 1 },
+      { role: "answer.fast", calls: 1 }
+    ])
     expect(await core.client.call("answer.get", { answerId: answer.answerId })).toMatchObject({
       state: "not_recorded",
-      reason: "unsupported",
+      reason: "model_said_so",
       lines: [],
-      citations: []
+      citations: [],
+      trail: []
     })
     expect(core.platform.logger.records.find((record) => record.event === "timing")?.fields).toMatchObject({ lines: 0, droppedName: 1 })
   })
@@ -466,10 +664,17 @@ describe("a core that holds a key and has loaded the small workspace", () => {
   test("drops the same reply with a date that no excerpt it cites holds, though the ticket holds its year, its month and its day in other dates", async () => {
     const core = await answeringCore()
     core.llm.reply(ownerReply(ownConnection(core), OWNER_HEADLINE.replace("2026-10-10", "2026-10-11")))
+    // Nothing of the reply held up, so a deeper search follows: its model answers at once that nothing is recorded.
+    core.llm.reply(["NOT_RECORDED\n"])
 
     const answer = await ask(core, TICKET_OWNER_QUESTION)
 
-    expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "unsupported" })
+    expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
+    expect(stagesOf(core, answer.answerId)).toEqual(["retrieving", "generating", "following_up", "generating"])
+    expect(answerCalls(core)).toEqual([
+      { role: "answer.deep", calls: 1 },
+      { role: "answer.fast", calls: 1 }
+    ])
     expect(answer.lines).toEqual([])
     expect(core.platform.logger.records.find((record) => record.event === "timing")?.fields).toMatchObject({ lines: 0, droppedNumber: 1 })
   })
@@ -509,10 +714,12 @@ describe("a core that holds a key and has loaded the small workspace", () => {
       state: "cited",
       reason: null,
       error: null,
-      lines: answer.lines,
+      // A line is told while it is checked and read back as what the check came to: the stand-in finds nothing stated.
+      lines: answer.lines.map((line) => ({ ...line, state: "not_confirmed", reason: "not_stated" })),
       citations: answer.citations.map(({ n, chunkId, source }) => ({ n, chunkId, source })),
       timings: answer.done.timings,
-      verdict: null
+      verdict: null,
+      trail: []
     }
     expect(before).toEqual(stored)
     expect(await core.client.call("answer.get", { answerId: answer.answerId })).toEqual({ ...stored, verdict: "right" })
@@ -586,11 +793,42 @@ describe("a core that holds a key and has loaded the small workspace", () => {
     expect(usage).toEqual([
       // Two replies of 1,000 tokens in and 50 out, at two dollars and ten dollars a million.
       { day: "2026-11-07", role: "answer.fast", calls: 2, inputTokens: 2_000, cachedTokens: 0, outputTokens: 100, costUsd: 0.005 },
+      // The check of each answer's one line, to which the stand-in replies without a token to count.
+      { day: "2026-11-07", role: "classify", calls: 2, inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: 0 },
       { day: "2026-11-07", role: "embed", calls: 3, inputTokens: words, cachedTokens: 0, outputTokens: 0, costUsd: expect.any(Number) }
     ])
     // The stand-in counts a token for every word, and the catalog asks two cents for a million of them.
-    expect(usage[1]?.costUsd).toBeCloseTo((words * 0.02) / 1_000_000, 12)
-    expect(await core.client.call("usage.summary", { since: "2026-11-08T00:00:00.000Z" })).toEqual({ usage: [] })
+    expect(usage[2]?.costUsd).toBeCloseTo((words * 0.02) / 1_000_000, 12)
+    expect(await core.client.call("usage.summary", { since: "2026-11-08T00:00:00.000Z" })).toEqual({ usage: [], speech: [] })
+  })
+
+  test("records an answer's reads as one entry with every excerpt and its question, and sends one call of the answer model, the checks of its line and the question's embedding", async () => {
+    const core = await answeringCore()
+    // The workspace's own embedding calls carry the moment the clock stood at: what the answer sent and read comes after it.
+    core.platform.clock.advance(1)
+    const since = new Date(core.platform.clock.now()).toISOString()
+    core.llm.reply(recordReply).checkReply(confirming)
+
+    const answer = await ask(core, OWNER_QUESTION)
+
+    const read = ownConnection(core).all<{ source: string; title: string }>(
+      "SELECT c.source, c.title FROM read_audit r JOIN chunk c ON c.id = r.chunk_id WHERE r.purpose_ref = ? ORDER BY r.seq",
+      answer.answerId
+    )
+    const checks = core.llm.requests.filter(isLineCheck).length
+    expect(read.length).toBeGreaterThanOrEqual(2)
+    expect(checks).toBe(answer.lines.length)
+    expect(await core.client.call("audit.reads", { since })).toEqual({
+      reads: [{ at: since, actor: "answer", purposeRef: answer.answerId, question: OWNER_QUESTION, reads: read.length, excerpts: read }]
+    })
+    expect(await core.client.call("audit.sends", { since })).toEqual({
+      models: [
+        { provider: "openai", role: "answer.fast", calls: 1, failed: 0, lastAt: since },
+        { provider: "openai", role: "classify", calls: checks, failed: 0, lastAt: since },
+        { provider: "openai", role: "embed", calls: 1, failed: 0, lastAt: since }
+      ],
+      speech: []
+    })
   })
 
   test("writes none of the questions, of the replies or of the workspace's text to its log", async () => {
@@ -599,6 +837,8 @@ describe("a core that holds a key and has loaded the small workspace", () => {
     core.llm
       .reply(ownerReply(db))
       .reply(ownerReply(db, OWNER_HEADLINE.replace(OWNER, "Sam Whitlock")))
+      // The deeper search that follows the reply none of whose lines held up.
+      .reply(["NOT_RECORDED\n"])
       .reply(["NOT_RECORDED\n"])
       .reply((request) => [`${STATUS_HEADLINE} [E${excerptTitled(request, TICKET_TITLE)}]\n- more on it is in the team's chat [E2]\n`])
     const owner = await ask(core, TICKET_OWNER_QUESTION)
@@ -617,10 +857,134 @@ describe("a core that holds a key and has loaded the small workspace", () => {
       records.filter((record) => record.scope === "answer").map((record) => [record.event, record.fields.outcome, record.fields.reason])
     ).toEqual([
       ["timing", "cited", null],
-      ["timing", "not_recorded", "unsupported"],
+      ["timing", "not_recorded", "model_said_so"],
       ["timing", "not_recorded", "model_said_so"],
       ["timing", "cited", null]
     ])
+  })
+})
+
+describe("a core asked a plain question about one issue of the small workspace", () => {
+  const OWNER_OF_TICKET = "Who owns ENG-101?"
+  const STATUS_OF_TICKET = "What is the status of ENG-101?"
+  // The lines the core composes from the ticket's record. The one of its state is the line the stand-in is scripted to write.
+  const OWNER_LINE = `${OWNER} owns ENG-101 (since 2026-10-10; was ${OWNER_BEFORE})`
+  const STATUS_LINE = STATUS_HEADLINE
+  const TICKET = { accountId: "fixture-small", source: "linear", objectId: "issue:ENG-101" }
+  // What is told of an answer whose one line the core composed: no stage of a model, and no check.
+  const TOLD = ["answer.state", "answer.citations", "answer.line", "answer.done"]
+
+  /** The one line of an answer composed from the record, as it is told: confirmed by the record, which is its check. */
+  function recorded(text: string): Line {
+    return { n: 1, kind: "headline", text, citations: [1], screenOnly: false, state: "confirmed", reason: "record", confirmed: true }
+  }
+
+  /** How many requests each provider's stand-in was sent: for answers and their checks, and for embeddings. */
+  function requestsSent({ providers }: TestCore): number[][] {
+    return Object.values(providers).map((provider) => [provider.requests.length, provider.embedRequests.length])
+  }
+
+  test("answers who owns it and what state it is in from the record, each with the value before it, and sends no request to any model", async () => {
+    const core = await answeringCore()
+    const db = ownConnection(core)
+    const sentBefore = requestsSent(core)
+
+    const owner = await ask(core, OWNER_OF_TICKET)
+    const status = await ask(core, STATUS_OF_TICKET)
+
+    const answers = [owner, status]
+    const served = await Promise.all(answers.map(({ answerId }) => core.client.call("answer.get", { answerId })))
+    const opened = await core.client.call("search.open", { chunkId: owner.citations[0]?.chunkId ?? "" })
+    const objects = answers.map(({ answerId }) =>
+      db.all("SELECT source, object_id AS objectId FROM answer_object WHERE answer_id = ?", answerId)
+    )
+    expect(answers.map((answer) => answer.lines)).toEqual([[recorded(OWNER_LINE)], [recorded(STATUS_LINE)]])
+    expect(answers.map((answer) => answer.events)).toEqual([TOLD, TOLD])
+    expect(answers.map((answer) => answer.done)).toEqual(
+      answers.map(({ answerId }) => ({
+        answerId,
+        outcome: "cited",
+        timings: { retrievalMs: null, firstTextMs: null, firstLineMs: 0, firstConfirmedMs: 0, totalMs: 0 },
+        legs: null
+      }))
+    )
+    // Each cites the ticket's own text, cut from its newest version.
+    expect(owner.citations).toMatchObject([{ n: 1, source: "linear", title: TICKET_TITLE, url: "https://linear.example/issue/ENG-101" }])
+    expect(status.citations).toEqual(owner.citations)
+    expect(opened.spans).toMatchObject([{ objectId: TICKET.objectId, current: true }])
+    expect(requestsSent(core)).toEqual(sentBefore)
+    // Only the chunks' vectors were metered, asked for as the workspace was loaded.
+    expect(db.all("SELECT DISTINCT role FROM model_call")).toEqual([{ role: "embed" }])
+    expect(served.map(({ state, lines }) => ({ state, lines }))).toEqual(answers.map(({ lines }) => ({ state: "cited", lines })))
+    expect(objects).toEqual([[{ source: "linear", objectId: TICKET.objectId }], [{ source: "linear", objectId: TICKET.objectId }]])
+  })
+
+  test("answers them on a core that holds no key at all, where any question for a model fails", async () => {
+    const core = await answeringCore({ key: false })
+
+    const owner = await ask(core, OWNER_OF_TICKET)
+    const status = await ask(core, STATUS_OF_TICKET)
+    const forAModel = await ask(core, STATUS_QUESTION)
+
+    expect([owner.lines, status.lines]).toEqual([[recorded(OWNER_LINE)], [recorded(STATUS_LINE)]])
+    expect([owner.done.outcome, status.done.outcome]).toEqual(["cited", "cited"])
+    expect(forAModel.done).toMatchObject({ outcome: "failed", error: "not_configured" })
+    expect(requestsSent(core)).toEqual([
+      [0, 0],
+      [0, 0]
+    ])
+  })
+
+  test("keeps nothing of what such an answer said once the ticket is deleted at its source, and tells whoever listens that it changed", async () => {
+    const workspace = path.join(ownTempHome().home, "workspace")
+    fs.cpSync(SMALL_WORKSPACE, workspace, { recursive: true })
+    const core = await answeringCore({ workspace: false })
+    await core.client.call("dev.seed", { path: workspace })
+    await untilEmbedded(core)
+    const answer = await ask(core, OWNER_OF_TICKET)
+    const changes = await hearingChanges(core)
+    const deleted = removal("tombstone", issue("issue:ENG-101"), "2026-11-06T00:00:00.000Z")
+    fs.appendFileSync(path.join(workspace, "linear.jsonl"), `${JSON.stringify(deleted)}\n`)
+    // Asked again, the question is searched for and put to the model as any other: the model finds no answer.
+    core.llm.reply(["NOT_RECORDED\n", { end: USED }])
+
+    await core.client.call("dev.seed", { path: workspace })
+    const after = await core.client.call("answer.get", { answerId: answer.answerId })
+    const again = await ask(core, OWNER_OF_TICKET)
+
+    expect(answer.lines).toEqual([recorded(OWNER_LINE)])
+    expect(after).toMatchObject({ state: "cited", question: OWNER_OF_TICKET, lines: [] })
+    expect(changes).toEqual([{ answerIds: [answer.answerId], texts: [null] }])
+    expect(ownConnection(core).all("SELECT text, lines_json AS lines FROM answer WHERE id = ?", answer.answerId)).toEqual([
+      { text: null, lines: null }
+    ])
+    // The key names nothing any more, so no line is composed from what the timeline held of the ticket.
+    expect(await core.client.call("facts.get", { key: "ENG-101" })).toEqual({ subject: null, facts: [] })
+    expect(again.lines).toEqual([])
+    expect(again.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
+    expect(core.llm.requests).toHaveLength(1)
+  })
+
+  test("reads a record no job has read, through the function the core's own wiring hands its engine, and tells whoever listens of that reading alone", async () => {
+    const core = await answeringCore()
+    const db = ownConnection(core)
+    const subjectId = entityIdOf(TICKET)
+    // As of an item whose facts no job has read: no claim was read from it, and nothing is believed of it.
+    replaceObjectClaims(db, TICKET, [], new Date(core.platform.clock.now()).toISOString())
+    const believed = subjectFacts(db, subjectId)
+    const told: string[][] = []
+    core.client.on("facts.changed", ({ subjectIds }) => void told.push(subjectIds))
+    await core.client.subscribe(["facts.changed"])
+
+    const answer = await ask(core, OWNER_OF_TICKET)
+    // Asked again with nothing new in the log: a reading that changes no fact is told to nobody.
+    const again = await ask(core, OWNER_OF_TICKET)
+
+    expect(believed).toEqual([])
+    expect(answer.lines).toEqual([recorded(OWNER_LINE)])
+    expect(answer.done.outcome).toBe("cited")
+    expect(again.lines).toEqual([recorded(OWNER_LINE)])
+    expect(told).toEqual([[subjectId]])
   })
 })
 
@@ -675,7 +1039,7 @@ describe("a core whose chunks have their vectors, asked a question whose own vec
 
       expect(answer.done).toMatchObject({ outcome: "cited", legs: { exact: "ok", keyword: "ok", vector } })
       expect(answer.lines).toEqual([
-        { kind: "headline", text: OWNER_HEADLINE, citations: ownerExcerpts(db), screenOnly: false, confirmed: false }
+        { n: 1, kind: "headline", text: OWNER_HEADLINE, citations: ownerExcerpts(db), screenOnly: false, ...CHECKING, confirmed: false }
       ])
       expect(core.llm.embedRequests.at(-1)).toMatchObject({ purpose: "query", texts: [TICKET_OWNER_QUESTION] })
     }
@@ -722,13 +1086,15 @@ describe("a question that comes with an image of the screen", () => {
     expect(answer.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
     expect(answer.lines).toEqual([
       {
+        n: 1,
         kind: "headline",
         text: STATUS_HEADLINE,
         citations: [excerptTitled(firstRequest(core), TICKET_TITLE)],
         screenOnly: false,
+        ...CHECKING,
         confirmed: false
       },
-      { kind: "bullet", text: SCREEN_HEADLINE, citations: [], screenOnly: true, confirmed: false }
+      { n: 2, kind: "bullet", text: SCREEN_HEADLINE, citations: [], screenOnly: true, ...UNAVAILABLE, confirmed: false }
     ])
   })
 
@@ -740,7 +1106,7 @@ describe("a question that comes with an image of the screen", () => {
     const served = await core.client.call("answer.get", { answerId: answer.answerId })
 
     const [message] = firstRequest(core).messages
-    const line = { kind: "headline", text: SCREEN_HEADLINE, citations: [], screenOnly: true, confirmed: false }
+    const line = { n: 1, kind: "headline", text: SCREEN_HEADLINE, citations: [], screenOnly: true, ...UNAVAILABLE, confirmed: false }
     expect(core.llm.requests).toHaveLength(1)
     expect(message?.images).toEqual([SCREEN])
     expect(message?.text).toContain(NOTHING_SENT)
@@ -792,7 +1158,8 @@ describe("a question asked in a meeting that is in session", () => {
     }
     // A line of the microphone is stored once the echo filter has had its second with it.
     core.platform.clock.advance(ECHO_HOLD_MS)
-    if (keep) await untilSearchable(core, meetingId, lines.at(-1)?.[1] ?? "")
+    const said = lines.map(([, text]) => text)
+    if (keep) await untilSearchable(core, meetingId, said)
     return meetingId
   }
 
@@ -802,12 +1169,18 @@ describe("a question asked in a meeting that is in session", () => {
     return chunk?.text ?? ""
   }
 
-  /** Lets the background work go on until a kept meeting's chunk holds the line, and has its vector. */
-  function untilSearchable(core: AnsweringCore, meetingId: string, line: string): Promise<void> {
-    return until(core, async () => {
+  /**
+   * Lets the background work go on until a kept meeting's chunk holds every one of the lines, and has its vector. The last line said
+   * is not the last stored: a line of the microphone is stored after the echo's hold, and cuts the chunk again behind the others.
+   */
+  function untilSearchable(core: AnsweringCore, meetingId: string, lines: readonly string[]): Promise<void> {
+    const searchable = async (): Promise<boolean> => {
       const { vectors } = await core.client.call("health", {})
-      return ownChunk(core, meetingId).includes(line) && vectors.embedded === CHUNKS + 1 && vectors.waiting === 0
-    })
+      const chunk = ownChunk(core, meetingId)
+      return lines.every((line) => chunk.includes(line)) && vectors.embedded === CHUNKS + 1 && vectors.waiting === 0
+    }
+    // The meeting is live: the background work rests after each job that stores, cuts or embeds a line of it.
+    return until(core, searchable, MEETING_REST_MS)
   }
 
   /** What a request holds as its evidence: everything up to the end of the evidence block. */
@@ -980,7 +1353,7 @@ describe("a question asked in a meeting that is in session", () => {
         endMs: 5_000
       })
       core.platform.clock.advance(ECHO_HOLD_MS)
-      await untilSearchable(core, core.meetingId, LOOKING)
+      await untilSearchable(core, core.meetingId, [LOOKING])
       core.platform.clock.advance(500)
       const answer = await followed(core, answerId)
 
@@ -1062,6 +1435,9 @@ describe("a question asked in a meeting that is in session", () => {
       expect(answer.done).toMatchObject({ outcome: "cancelled" })
       expect(core.llm.requests).toEqual([])
       expect(ownConnection(core).all("SELECT id FROM answer")).toEqual([])
+      // The one answer asked in the meeting went with it.
+      const deletions = core.platform.logger.records.filter((record) => record.event === "meeting_deleted")
+      expect(deletions.map((record) => record.fields)).toEqual([{ meetingId: core.meetingId, answers: 1 }])
     })
 
     test("leaves an answer asked outside the meeting to its end", async () => {
@@ -1337,7 +1713,8 @@ describe("a question asked in a meeting that is in session", () => {
 
       expect(again.done).toMatchObject({ outcome: "cited" })
       expect(searchedBy(core)).toEqual([[STATUS_QUESTION], [STATUS_QUESTION]])
-      expect(core.llm.requests.map((request) => request.messages[0]?.text.includes("<conversation>"))).toEqual([false, false])
+      // Each answer's own request, and the check of its line after it: none holds a conversation.
+      expect(core.llm.requests.map((request) => request.messages[0]?.text.includes("<conversation>"))).toEqual([false, false, false, false])
       const outside = { meetingId: null, trigger: "typed", question: STATUS_QUESTION }
       expect(askedAs(core)).toEqual([outside, outside])
     })
@@ -1414,6 +1791,9 @@ describe("a question asked in a meeting that is in session", () => {
       expect(sentTheMeeting).toEqual([{ answerId: outside.answerId }])
       expect(changes).toEqual([{ answerIds: [inside.answerId, outside.answerId], texts: [undefined, null] }])
       expect(await core.client.call("answer.get", { answerId: outside.answerId })).toMatchObject({ state: "cited", lines: [] })
+      // The log counts both of them, and not the third answer the core holds, which the meeting had no part in.
+      const deletions = core.platform.logger.records.filter((record) => record.event === "meeting_deleted")
+      expect(deletions.map((record) => record.fields)).toEqual([{ meetingId: core.meetingId, answers: 2 }])
     })
 
     test("and of none when no answer was asked in the meeting and none was sent it", async () => {
@@ -1501,7 +1881,7 @@ describe("a core that runs without the vector extension", () => {
     expect(found.hits.flatMap((hit) => hit.legs)).not.toContain("vector")
     expect(answer.done).toMatchObject({ outcome: "cited", legs: KEYWORD_LEGS })
     expect(answer.lines).toEqual([
-      { kind: "headline", text: OWNER_HEADLINE, citations: ownerExcerpts(db), screenOnly: false, confirmed: false }
+      { n: 1, kind: "headline", text: OWNER_HEADLINE, citations: ownerExcerpts(db), screenOnly: false, ...CHECKING, confirmed: false }
     ])
     expect(core.llm.embedRequests).toEqual([])
     expect(core.platform.logger.records.filter((record) => record.level === "error")).toEqual([])
@@ -1536,6 +1916,29 @@ describe("a core that stops while an answer is being worked out", () => {
     ])
     expect(core.platform.logger.records.filter((record) => record.level === "error")).toEqual([])
   })
+
+  test("ends an answer whose reply is over and whose line is still being checked the same way, and stores the line as one nothing checked", async () => {
+    const core = await answeringCore()
+    core.llm.reply(statusReply).checkReply([{ pauseMs: 60 * SECOND }])
+    const { answerId } = await core.client.call("answer.ask", { question: STATUS_QUESTION })
+    await until(core, () => core.llm.requests.some(isLineCheck))
+    const whileChecked = ownConnection(core).all("SELECT state, lines_json AS lines FROM answer")
+
+    await core.core.stop()
+    await core.client.closed
+
+    const db = ownConnection(core)
+    const unchecked = '[{"n":1,"kind":"headline","state":"not_confirmed","reason":"unavailable"}]'
+    expect(whileChecked).toEqual([{ state: "running", lines: null }])
+    expect(core.heard.at(-1)).toMatchObject({ name: "answer.done", params: { answerId, outcome: "cancelled" } })
+    expect(db.all("SELECT state, lines_json AS lines FROM answer")).toEqual([{ state: "cancelled", lines: unchecked }])
+    // The reply had ended, and the check that was cut short is on the meter as cancelled: nothing was written after the store had closed.
+    expect(db.all("SELECT role, outcome FROM model_call WHERE role <> 'embed' ORDER BY role")).toEqual([
+      { role: "answer.fast", outcome: "ok" },
+      { role: "classify", outcome: "cancelled" }
+    ])
+    expect(core.platform.logger.records.filter((record) => record.level === "warn" || record.level === "error")).toEqual([])
+  })
 })
 
 describe("a core that is started to record its model calls, and one started on what it recorded", () => {
@@ -1548,11 +1951,13 @@ describe("a core that is started to record its model calls, and one started on w
     const replaying = await answeringCore({ cassette: { replay: lines } })
     const replayed = await ask(replaying, STATUS_QUESTION)
 
-    // The chunks' vectors, the question's vector and the reply: every call the first core made is a line, under its request's key.
+    // The chunks' vectors, the question's vector, the reply and the check of its line: every call the first core made is a line,
+    // under its request's key.
     expect(lines.map((line) => RECORDED_CALL_SCHEMA.parse(JSON.parse(line)))).toEqual([
       { kind: "embed", model: "text-embedding-3-small" },
       { kind: "embed", model: "text-embedding-3-small" },
-      { kind: "stream", model: "gpt-6.2-sol" }
+      { kind: "stream", model: "gpt-6.2-sol" },
+      { kind: "stream", model: "gpt-6-luna" }
     ])
     expect(recorded.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
     expect(replayed.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
@@ -1578,9 +1983,10 @@ describe("a core that is started to record its model calls, and one started on w
     await replaying.client.call("secrets.set", { name: "openai.apiKey", value: `${KEY}-another` })
     const second = await ask(replaying, STATUS_QUESTION)
 
+    // Each reply is followed by the check of its line: the two replies answer one request, and the two checks, of different lines, do not.
     const replies = lines.map((line) => RECORDED_KEY_SCHEMA.parse(JSON.parse(line))).filter((line) => line.kind === "stream")
-    expect(replies).toHaveLength(2)
-    expect(replies[0]?.key).toBe(replies[1]?.key)
+    expect(replies).toHaveLength(4)
+    expect(replies[0]?.key).toBe(replies[2]?.key)
     expect(recorded.map((answer) => answer.lines.map((line) => line.text))).toEqual([[STATUS_HEADLINE], [shorter]])
     expect([first.lines, second.lines]).toEqual(recorded.map((answer) => answer.lines))
     expect(replaying.platform.logger.records.filter((record) => record.event === "provider_built")).toHaveLength(2)
@@ -1653,14 +2059,18 @@ describe("a core whose answer model has failed three tries in a row", () => {
 
     expect(failed.done).toMatchObject({ outcome: "failed", error: "provider_error" })
     expect([rescued, fromTheBackup, fromItsOwn].map((answer) => answer.done.outcome)).toEqual(["cited", "cited", "cited"])
+    // A line's check goes to the model that is the answers' backup too, and reads as a call sent there: the checks are left out.
+    const answers = core.llm.requests.filter((request) => !isLineCheck(request))
     // The first answer used up two tries. The second answer's first try was the third, and its retry already went to the backup.
-    expect(core.llm.requests.map(({ model, effort }) => [model, effort])).toEqual([OWN, OWN, OWN, BACKUP, BACKUP, OWN])
+    expect(answers.map(({ model, effort }) => [model, effort])).toEqual([OWN, OWN, OWN, BACKUP, BACKUP, OWN])
     const breaker = { role: "answer.fast", provider: "openai", model: "gpt-6.2-sol" }
     expect(core.platform.logger.records.filter((record) => record.event.startsWith("breaker_"))).toEqual([
       { level: "warn", scope: "models", event: "breaker_opened", fields: breaker },
       { level: "info", scope: "models", event: "breaker_closed", fields: breaker }
     ])
-    expect(await core.client.call("usage.summary", {})).toMatchObject({ usage: [{ role: "answer.fast", calls: 6 }, { role: "embed" }] })
+    expect(await core.client.call("usage.summary", {})).toMatchObject({
+      usage: [{ role: "answer.fast", calls: 6 }, { role: "classify", calls: 3 }, { role: "embed" }]
+    })
   })
 
   test("fails the answers fast for that minute when the role has no other model to go to, and counts as its calls only those that were sent", async () => {
@@ -1694,6 +2104,290 @@ describe("a core whose answer model has failed three tries in a row", () => {
   })
 })
 
+describe("a core that checks what the lines of its answers claim", () => {
+  const CONFIRMED = { state: "confirmed", reason: "supported" }
+  // How the meter keeps a check: one that was cut at the role's limit, one that the open breaker turned away, and one that was answered.
+  const CUT = { outcome: "timeout", errorCode: "overall", totalMs: 2_500 }
+  const TURNED_AWAY = { outcome: "error", errorCode: "breaker_open", totalMs: 0 }
+  const answeredIn = (totalMs: number) => ({ outcome: "ok", errorCode: null, totalMs })
+
+  /** A checker that takes so long over a line, and then says that the excerpts the line cites state it. */
+  const confirmingAfter =
+    (pauseMs: number) =>
+    (request: LlmRequest): ReplyStep[] => [{ pauseMs }, ...confirming(request)]
+
+  /** A reply of so many lines that each cite the ticket: how it stands, and under it lines that hold no name and no number. */
+  const linesOnTheTicket = (lines: 2 | 3) => (request: LlmRequest) => {
+    const ticket = `[E${excerptTitled(request, TICKET_TITLE)}]`
+    const under = ["- it was in progress before", "- its review is under way"].slice(0, lines - 1)
+    return [`${STATUS_HEADLINE} ${ticket}\n`, ...under.map((line) => `${line} ${ticket}\n`), { end: USED }]
+  }
+
+  /**
+   * Asks a question, how the ticket stands unless another is given, and returns the answer's id once the core has said that
+   * the answer waits for its lines' checks.
+   */
+  async function askedAndChecking(core: AnsweringCore, question: string = STATUS_QUESTION): Promise<string> {
+    const { answerId } = await core.client.call("answer.ask", { question })
+    const waits = (event: Heard): boolean => event.name === "answer.state" && event.params.state === "checking"
+    await until(core, () => core.heard.some((event) => event.params.answerId === answerId && waits(event)))
+    return answerId
+  }
+
+  /** What the core told of the checks of an answer's lines: each line's number with what its check came to, in the order told. */
+  function checksTold(core: AnsweringCore, answerId: string): unknown[] {
+    const told = core.heard.flatMap((event) => (event.name === "answer.check" && event.params.answerId === answerId ? [event.params] : []))
+    return told.map(({ n, state, reason }) => ({ n, state, reason }))
+  }
+
+  /** What a client knows of an answer by now: how the core reads it back, what it was told of its lines' checks, and whether of its end. */
+  async function knownOf(core: AnsweringCore, answerId: string) {
+    // Had a check been told, or the end, it would have arrived before this answer.
+    const { state } = await core.client.call("answer.get", { answerId })
+    const ended = core.heard.some((event) => event.name === "answer.done" && event.params.answerId === answerId)
+    return { state, checks: checksTold(core, answerId), ended }
+  }
+
+  /** What the check of each line of a stored answer came to, in the order of the lines. */
+  async function checksStored(core: AnsweringCore, answerId: string): Promise<unknown[]> {
+    const { lines } = await core.client.call("answer.get", { answerId })
+    return lines.map(({ state, reason }) => ({ state, reason }))
+  }
+
+  /** How many line checks the provider's stand-in was sent. */
+  function checksSent({ llm }: AnsweringCore): number {
+    return llm.requests.filter(isLineCheck).length
+  }
+
+  /** How each call for the role that checks ended, oldest first, as the meter kept it. */
+  function checksMetered(db: Db): unknown[] {
+    return db.all("SELECT outcome, error_code AS errorCode, total_ms AS totalMs FROM model_call WHERE role = 'classify' ORDER BY rowid")
+  }
+
+  test("counts a check that takes 2,499 ms: its line is told as confirmed and read back so, and the answer ends with it and not a millisecond sooner", async () => {
+    const core = await answeringCore()
+    core.llm.reply(statusReply).checkReplyAlways(confirmingAfter(2_499))
+
+    const answerId = await askedAndChecking(core)
+    core.platform.clock.advance(2_498)
+    const justBefore = await knownOf(core, answerId)
+    core.platform.clock.advance(1)
+    const answer = await followed(core, answerId)
+
+    expect(justBefore).toEqual({ state: "running", checks: [], ended: false })
+    expect(checksTold(core, answerId)).toEqual([{ n: 1, ...CONFIRMED }])
+    expect(answer.done).toMatchObject({ outcome: "cited", timings: { totalMs: 2_499 } })
+    expect((await core.client.call("answer.get", { answerId })).lines).toEqual([{ ...answer.lines[0], ...CONFIRMED, confirmed: true }])
+    expect(checksMetered(ownConnection(core))).toEqual([answeredIn(2_499)])
+  })
+
+  test("does not count a check that takes 2,500 ms, and does not send it again: its line stays not confirmed, and the call is kept as one that was cut, with no count and no cost", async () => {
+    const core = await answeringCore()
+    core.llm.reply(statusReply).checkReplyAlways(confirmingAfter(2_500))
+
+    const answerId = await askedAndChecking(core)
+    core.platform.clock.advance(2_499)
+    const justBefore = await knownOf(core, answerId)
+    core.platform.clock.advance(1)
+    const answer = await followed(core, answerId)
+    core.platform.clock.advance(10_000)
+    // Had the check been sent a second time, the stand-in would have been asked before this answer.
+    await core.client.call("health", {})
+
+    expect(justBefore).toEqual({ state: "running", checks: [], ended: false })
+    expect(checksTold(core, answerId)).toEqual([{ n: 1, ...UNAVAILABLE }])
+    expect(answer.done).toMatchObject({ outcome: "cited", timings: { totalMs: 2_500 } })
+    expect(await checksStored(core, answerId)).toEqual([UNAVAILABLE])
+    expect(checksSent(core)).toBe(1)
+    // The provider was reached and gave no count: the call used nothing that is known, and what it cost cannot be told.
+    const kept = "SELECT outcome, error_code AS errorCode, total_ms AS totalMs, input_tokens AS inputTokens, cost_usd AS costUsd"
+    expect(ownConnection(core).all(`${kept} FROM model_call WHERE role = 'classify'`)).toEqual([{ ...CUT, inputTokens: 0, costUsd: null }])
+  })
+
+  test("sends no check for the next line after three late checks, which the three lines of one slow answer make: not a millisecond short of a minute later, and again a minute later", async () => {
+    const core = await answeringCore()
+    const late = confirmingAfter(2_500)
+    core.llm.reply(linesOnTheTicket(3)).replyAlways(statusReply)
+    core.llm.checkReply(late).checkReply(late).checkReply(late).checkReplyAlways(confirming)
+
+    const slow = await askedAndChecking(core)
+    core.platform.clock.advance(2_500)
+    await followed(core, slow)
+    const next = await ask(core, STATUS_QUESTION)
+    const afterTheNext = checksSent(core)
+    core.platform.clock.advance(59_999)
+    const beforeTheMinuteIsOver = await ask(core, STATUS_QUESTION)
+    const afterAlmostAMinute = checksSent(core)
+    core.platform.clock.advance(1)
+    const afterTheMinute = await ask(core, STATUS_QUESTION)
+
+    const unchecked = [{ n: 1, ...UNAVAILABLE }]
+    expect(checksTold(core, slow)).toEqual([1, 2, 3].map((n) => ({ n, ...UNAVAILABLE })))
+    expect([checksTold(core, next.answerId), checksTold(core, beforeTheMinuteIsOver.answerId)]).toEqual([unchecked, unchecked])
+    expect([afterTheNext, afterAlmostAMinute, checksSent(core)]).toEqual([3, 3, 4])
+    expect(checksTold(core, afterTheMinute.answerId)).toEqual([{ n: 1, ...CONFIRMED }])
+    expect(checksMetered(ownConnection(core))).toEqual([CUT, CUT, CUT, TURNED_AWAY, TURNED_AWAY, answeredIn(0)])
+    // One slow answer opened the breaker by itself, and nothing else was worth a warning.
+    expect(core.platform.logger.records.filter((record) => record.level === "warn" || record.level === "error")).toEqual([
+      { level: "warn", scope: "models", event: "breaker_opened", fields: { role: "classify", provider: "openai", model: "gpt-6-luna" } }
+    ])
+  })
+
+  test("checks only the first line of the first answer after a minute without checks, turning the others away while that check is under way, and every line of the answer after it", async () => {
+    const core = await answeringCore()
+    const late = confirmingAfter(2_500)
+    core.llm.replyAlways(linesOnTheTicket(3))
+    core.llm.checkReply(late).checkReply(late).checkReply(late).checkReply(confirmingAfter(1_500)).checkReplyAlways(confirming)
+    const db = ownConnection(core)
+
+    const slow = await askedAndChecking(core)
+    core.platform.clock.advance(2_500)
+    await followed(core, slow)
+    core.platform.clock.advance(60_000)
+    const afterTheMinute = await askedAndChecking(core)
+    const whileTheFirstIsChecked = checksSent(core)
+    core.platform.clock.advance(1_500)
+    await followed(core, afterTheMinute)
+    const meteredByThen = checksMetered(db)
+    const afterThat = await ask(core, STATUS_QUESTION)
+
+    expect(whileTheFirstIsChecked).toBe(4)
+    expect(await checksStored(core, afterTheMinute)).toEqual([CONFIRMED, UNAVAILABLE, UNAVAILABLE])
+    expect(meteredByThen).toEqual([CUT, CUT, CUT, TURNED_AWAY, TURNED_AWAY, answeredIn(1_500)])
+    expect(await checksStored(core, afterThat.answerId)).toEqual([CONFIRMED, CONFIRMED, CONFIRMED])
+    expect(checksSent(core)).toBe(7)
+  })
+
+  // The row a core that dies in the middle of such an answer leaves behind: the next start ends it as interrupted, with no line.
+  test("holds nothing of an answer in its store while a check is under way, also once the check of another line has settled: the answer is running, with no text and no line", async () => {
+    const core = await answeringCore()
+    core.llm
+      .reply(linesOnTheTicket(2))
+      .checkReply(confirming)
+      .checkReply([{ pauseMs: 60 * SECOND }])
+
+    const { answerId } = await core.client.call("answer.ask", { question: STATUS_QUESTION })
+    await until(core, () => checksTold(core, answerId).length > 0)
+    const stored = ownConnection(core).all("SELECT state, text, lines_json FROM answer WHERE id = ?", answerId)
+    const read = await core.client.call("answer.get", { answerId })
+
+    expect(checksTold(core, answerId)).toEqual([{ n: 1, ...CONFIRMED }])
+    expect(stored).toEqual([{ state: "running", text: null, lines_json: null }])
+    expect(read).toMatchObject({ state: "running", lines: [], citations: [], timings: null })
+  })
+
+  test("sends no check when no key serves the role that checks, and logs nothing for it: the line is told as one nothing checked, and the answer ends as it would have", async () => {
+    const core = await answeringCore()
+    const haiku = { provider: "anthropic", model: "claude-haiku-5-5", effort: "none" } as const
+    const roles = { "answer.fast": null, "answer.deep": null, classify: haiku, extract: null }
+    await core.client.call("settings.update", { changes: { "models.roles": roles } })
+    core.llm.reply(statusReply)
+
+    const answer = await ask(core, STATUS_QUESTION)
+
+    expect(answer.done).toMatchObject({ outcome: "cited" })
+    expect(answer.lines).toMatchObject([{ n: 1, ...CHECKING }])
+    expect(checksTold(core, answer.answerId)).toEqual([{ n: 1, ...UNAVAILABLE }])
+    expect(Object.values(core.providers).map((provider) => provider.requests.filter(isLineCheck).length)).toEqual([0, 0])
+    expect(checksMetered(ownConnection(core))).toEqual([])
+    expect(core.platform.logger.records.filter((record) => record.level === "warn" || record.level === "error")).toEqual([])
+  })
+
+  describe("once settings.set has turned on what lets a checked line be withdrawn, asked what only search by meaning finds chunks for", () => {
+    // Three lines in small letters that hold no name and no number, so each passes the checks in code whatever its excerpt says.
+    const THREE_LINES = ["the first excerpt holds it [E1]\n", "- the second says more [E2]\n", "- the third agrees [E3]\n"]
+
+    /**
+     * Asks for the budget in a core that holds lines back: its model replies with the three lines, and its checker takes so
+     * long over each. Returns the core and the answer's id once the core has said that the answer waits for its lines' checks.
+     */
+    async function askedAndHolding(checkMs: number) {
+      const core = await answeringCore()
+      await core.client.call("settings.set", { changes: { "answer.withdraw": true } })
+      core.llm.reply(THREE_LINES).checkReplyAlways(confirmingAfter(checkMs))
+      return { core, answerId: await askedAndChecking(core, BUDGET_QUESTION) }
+    }
+
+    /** What a client was told of an answer by now, beside its checks: the stages, and the numbers of the lines. */
+    async function toldOf(core: AnsweringCore, answerId: string) {
+      const known = await knownOf(core, answerId)
+      const mine = core.heard.filter((event) => event.params.answerId === answerId)
+      const stages = mine.flatMap((event) => (event.name === "answer.state" ? [event.params.state] : []))
+      return { ...known, stages, lines: mine.flatMap((event) => (event.name === "answer.line" ? [event.params.line.n] : [])) }
+    }
+
+    /** The fields of the log line the core wrote of its one answer. */
+    function logged({ platform }: AnsweringCore) {
+      return platform.logger.records.find((record) => record.scope === "answer" && record.event === "timing")?.fields
+    }
+
+    test("holds each line that rests on search by meaning alone until its check has confirmed it: three whose checks each take 2,499 ms are all told then, in the reply's order, and not a millisecond sooner", async () => {
+      const { core, answerId } = await askedAndHolding(2_499)
+      const sentAtOnce = checksSent(core)
+      core.platform.clock.advance(2_498)
+      const justBefore = await toldOf(core, answerId)
+      core.platform.clock.advance(1)
+      const answer = await followed(core, answerId)
+
+      expect(sentAtOnce).toBe(3)
+      expect(justBefore).toEqual({
+        state: "running",
+        checks: [],
+        ended: false,
+        stages: ["retrieving", "generating", "checking"],
+        lines: []
+      })
+      expect(answer.lines.map(({ n, state, reason, confirmed }) => ({ n, state, reason, confirmed }))).toEqual(
+        [1, 2, 3].map((n) => ({ n, ...CONFIRMED, confirmed: true }))
+      )
+      expect(checksTold(core, answerId)).toEqual([])
+      expect(answer.done).toMatchObject({ outcome: "cited" })
+      expect(checksMetered(ownConnection(core))).toEqual([answeredIn(2_499), answeredIn(2_499), answeredIn(2_499)])
+      // The third line waited one check's time, not three.
+      expect(logged(core)).toMatchObject({
+        lines: 3,
+        confirmed: 3,
+        droppedHeld: 0,
+        firstLineMs: 2_499,
+        firstConfirmedMs: 2_499,
+        totalMs: 2_499
+      })
+    })
+
+    test("never shows such a line when its check takes 2,500 ms: with all three dropped so, nothing of the reply held up, the deeper search that follows finds nothing either, and each check is kept as a call that was cut", async () => {
+      const { core, answerId } = await askedAndHolding(2_500)
+      core.llm.reply(["NOT_RECORDED\n"])
+      core.platform.clock.advance(2_499)
+      const justBefore = await toldOf(core, answerId)
+      core.platform.clock.advance(1)
+      const answer = await followed(core, answerId)
+
+      expect(justBefore).toEqual({
+        state: "running",
+        checks: [],
+        ended: false,
+        stages: ["retrieving", "generating", "checking"],
+        lines: []
+      })
+      expect(answer.lines).toEqual([])
+      expect(stagesOf(core, answerId)).toEqual(["retrieving", "generating", "checking", "following_up", "generating"])
+      expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
+      expect(await core.client.call("answer.get", { answerId })).toMatchObject({
+        state: "not_recorded",
+        reason: "model_said_so",
+        lines: []
+      })
+      expect(answerCalls(core)).toEqual([
+        { role: "answer.deep", calls: 1 },
+        { role: "answer.fast", calls: 1 },
+        { role: "classify", calls: 3 }
+      ])
+      expect(checksMetered(ownConnection(core))).toEqual([CUT, CUT, CUT])
+      expect(logged(core)).toMatchObject({ lines: 0, droppedHeld: 3 })
+    })
+  })
+})
+
 describe("a core started on a data folder in which a core died while it was working an answer out", () => {
   test("ends that answer as failed, interrupted, and leaves every answer that had ended as it was", async () => {
     const temp = ownTempHome()
@@ -1724,7 +2418,7 @@ describe("a core started on a data folder in which a core died while it was work
 })
 
 describe("a core whose embedding model is set to one whose name differs from the model in use only in its capitals", () => {
-  test("stores the change and tells of it, embeds the chunks for that model too, still rebuilds its index and takes a key, and starts again on the same folder", async () => {
+  test("stores the change and tells of it, makes that model's index beside the first under a name no index had, holds its embedding since Kuroko has no price for it, still rebuilds its index and takes a key, and starts again on the same folder", async () => {
     const temp = ownTempHome()
     const secrets = memorySecrets({ "openai.apiKey": KEY })
     const first = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE), secrets }, temp)
@@ -1734,32 +2428,48 @@ describe("a core whose embedding model is set to one whose name differs from the
     first.client.on("settings.changed", ({ keys }) => void told.push(keys))
     await first.client.subscribe(["settings.changed"])
     const renamed = { provider: "openai", model: "Text-Embedding-3-Small", dimensions: 512 } as const
+    const documentsEmbedded = (core: TestCore): number =>
+      core.providers.openai.embedRequests.filter(({ purpose }) => purpose === "document").length
+    const embeddedBefore = documentsEmbedded(first)
 
     const { settings } = await first.client.call("settings.update", { changes: { "models.embedding": renamed } })
     await until(first, () => told.length > 0)
-    await untilEmbedded(first)
+    await untilEveryChunkWaits(first)
     const rebuilt = await first.client.call("index.rebuild", {})
     const keyTaken = await first.client.call("secrets.set", { name: "openai.apiKey", value: KEY })
-    await untilEmbedded(first)
+    await untilEveryChunkWaits(first)
+    const embeddedAfter = documentsEmbedded(first)
     await first.core.stop()
     await first.client.closed
     const second = await ownTestCore({ clock: first.platform.clock, secrets }, temp)
     const db = ownConnection(second)
     const indexes = (): object[] => db.all("SELECT name, model FROM vector_index ORDER BY created_at, name")
-    await until(second, () => indexes().length === 1)
+    await untilEveryChunkWaits(second)
 
     expect(settings["models.embedding"]).toEqual(renamed)
     expect(told).toEqual([["models.embedding"]])
-    expect(rebuilt).toEqual({ accounts: [{ accountId: "fixture-small", units: 28, chunks: CHUNKS, failed: 0 }] })
+    expect(rebuilt).toEqual({ accounts: [{ accountId: "fixture-small", units: 29, chunks: CHUNKS, failed: 0 }] })
     expect(keyTaken).toEqual({})
-    expect(await second.client.call("health", {})).toMatchObject({ status: "ok", vectors: { embedded: CHUNKS, waiting: 0 } })
-    // The renamed model's index was made beside the first one, under a name no index had: the first went once this one lacked nothing.
-    expect(indexes()).toEqual([{ name: "vec_text_embedding_3_small_512_2", model: "Text-Embedding-3-Small" }])
+    // Kuroko has no price for the model by that name, so nothing is sent to it that the cap could not count.
+    expect([embeddedAfter, documentsEmbedded(second)]).toEqual([embeddedBefore, 0])
+    expect(await second.client.call("health", {})).toMatchObject({
+      status: "ok",
+      jobs: { failed: 0 },
+      vectors: { embedded: 0, waiting: CHUNKS }
+    })
+    // The renamed model's index was made beside the first one, under a name no index had; the first stays while this one lacks its vectors.
+    expect(indexes()).toEqual([
+      { name: "vec_text_embedding_3_small_512", model: "text-embedding-3-small" },
+      { name: "vec_text_embedding_3_small_512_2", model: "Text-Embedding-3-Small" }
+    ])
     expect(
       [...first.platform.logger.records, ...second.platform.logger.records].filter(({ event }) => event === "vector_index_removed")
-    ).toEqual([
-      { level: "info", scope: "store", event: "vector_index_removed", fields: { model: "text-embedding-3-small", dimensions: 512 } }
-    ])
+    ).toEqual([])
+    // Each core held the embedding as it found the model in use without a price, and never let go of it.
+    const holds = ({ platform }: TestCore): object[] =>
+      platform.logger.records.filter(({ scope, event }) => scope === "jobs" && (event === "held" || event === "hold_ended"))
+    const held = { level: "info", scope: "jobs", event: "held", fields: { kinds: "embed", until: null } }
+    expect([holds(first), holds(second)]).toEqual([[held], [held]])
   })
 })
 
@@ -1904,6 +2614,77 @@ describe("a core started with the vector extension on a data folder in which a c
       { level: "info", scope: "store", event: "orphan_vectors_removed", fields: { vectors: inTheIndex } }
     ])
   })
+
+  /**
+   * Such a folder, whose core without the extension read the workspace on to `readTo` and emptied the log file after the
+   * message's deletion before it stopped: an emptying that waits after the next start is of that start's asking.
+   */
+  async function folderWithVectorsLeft(readTo: number) {
+    const temp = ownTempHome()
+    const clock = new FakeClock(WHILE_THE_MESSAGE_STOOD)
+    const first = await ownTestCore({ devMethods: true, clock, secrets: memorySecrets({ "openai.apiKey": KEY }) }, temp)
+    const seeded = await first.client.call("dev.seed", { path: SMALL_WORKSPACE })
+    await until(first, async () => (await first.client.call("health", {})).vectors.embedded === seeded.chunks)
+    await first.core.stop()
+    await first.client.closed
+    // What follows of the workspace, the message's deletion first, is loaded by a core that cannot touch the index's tables.
+    clock.advance(readTo - clock.now())
+    const second = await ownTestCore({ devMethods: true, clock, vecExtensionPath: null }, temp)
+    await second.client.call("dev.seed", { path: SMALL_WORKSPACE })
+    clock.advance(TRUNCATE_QUIET_MS)
+    await until(second, async () => (await second.client.call("health", {})).jobs.pending === 0)
+    await second.core.stop()
+    await second.client.closed
+    return { temp, clock, db: ownConnection(second) }
+  }
+
+  test.each([
+    // The fewest a start can find: that core read on to the message's deletion alone, which took one chunk.
+    ["one vector alone", ONCE_THE_MESSAGE_WAS_DELETED, 1],
+    // To the workspace's end it also read two tickets anew, and a chunk written again in other words leaves its vector too.
+    ["three vectors", clockAfter(SMALL_WORKSPACE).now(), 3]
+  ])(
+    "has the log file emptied 2,000 ms after it cleared what was left, %s: the database file holds that until then, and no file after",
+    async (_what, readTo, vectors) => {
+      const { temp, clock, db } = await folderWithVectorsLeft(readTo)
+      const left = bytesOfVectorsOfNoChunk(db)
+      const holding = (): string[] => [...new Set(left.flatMap((bytes) => filesHolding(temp.home, bytes)))]
+      const before = holding()
+      const startedAt = clock.now()
+
+      const third = await ownTestCore({ clock }, temp)
+      const asked = db.all("SELECT kind, run_at AS runAt FROM job")
+      clock.advance(TRUNCATE_QUIET_MS - 1)
+      const untilThen = { jobs: (await third.client.call("health", {})).jobs, files: holding() }
+      clock.advance(1)
+      await until(third, async () => (await third.client.call("health", {})).jobs.pending === 0)
+
+      expect(left).toHaveLength(vectors)
+      expect(before).toEqual([DATABASE_FILE])
+      expect(asked).toEqual([{ kind: TRUNCATE_LOG_JOB, runAt: new Date(startedAt + TRUNCATE_QUIET_MS).toISOString() }])
+      expect(untilThen).toEqual({ jobs: { pending: 1, running: 0, failed: 0 }, files: [DATABASE_FILE] })
+      expect(holding()).toEqual([])
+    }
+  )
+
+  test("clears none of them where that emptying cannot be asked for: the start fails, and the next one clears them and asks", async () => {
+    const { temp, clock, db } = await folderWithVectorsLeft(clockAfter(SMALL_WORKSPACE).now())
+    const left = vectorsOfNoChunk(db)
+    db.exec(
+      "CREATE TRIGGER refuse BEFORE INSERT ON job WHEN NEW.kind = 'truncate-log' BEGIN SELECT RAISE(ABORT, 'refused by the test'); END"
+    )
+
+    await expect(ownTestCore({ clock }, { ...temp, remove: () => {} })).rejects.toThrow("refused by the test")
+    const refused = { vectors: vectorsOfNoChunk(db), jobs: db.all("SELECT kind FROM job") }
+    db.exec("DROP TRIGGER refuse")
+    await ownTestCore({ clock }, temp)
+
+    expect(left).toEqual([3, 3])
+    // Cleared without the request, they would stay in the database file with nothing asked to empty the log over them.
+    expect(refused).toEqual({ vectors: left, jobs: [] })
+    expect(vectorsOfNoChunk(db)).toEqual([0, 0])
+    expect(db.all("SELECT kind FROM job")).toEqual([{ kind: TRUNCATE_LOG_JOB }])
+  })
 })
 
 describe("a core started with the vector extension on a data folder in which a core without it gave chunks another time", () => {
@@ -1979,7 +2760,7 @@ describe("a core that holds a key, of the chunks that are cut outside a load", (
     const rebuilt = await core.client.call("index.rebuild", {})
     await untilEmbedded(core)
 
-    expect(rebuilt).toEqual({ accounts: [{ accountId: "fixture-small", units: 28, chunks: CHUNKS, failed: 0 }] })
+    expect(rebuilt).toEqual({ accounts: [{ accountId: "fixture-small", units: 29, chunks: CHUNKS, failed: 0 }] })
     expect(db.get("SELECT text_hash AS textHash FROM chunk WHERE rowid = ?", stale.rowid)).toEqual({ textHash: stale.textHash })
     expect(db.all("SELECT text_hash AS textHash FROM chunk_embedding WHERE chunk_rowid = ?", stale.rowid)).toEqual([
       { textHash: stale.textHash }

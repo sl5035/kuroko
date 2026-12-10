@@ -1,7 +1,16 @@
 import type { Clock } from "../platform/clock"
 import type { Logger } from "../platform/logger"
 import type { HomePaths } from "../platform/paths"
-import { clearErasedHashesInBackups, copyBeforeMigrating, pruneBackups, settleCopy, settleUnusedCopies, type UnusedCopy } from "./backup"
+import {
+  BACKUPS_KEPT,
+  clearErasedHashesInBackups,
+  copyBeforeMigrating,
+  pruneBackups,
+  settleCopy,
+  settleUnusedCopies,
+  type UnusedCopy
+} from "./backup"
+import { markErased } from "./backupState"
 import { openDatabase, truncateLog, type Db } from "./database"
 import { clearErasedHashes } from "./events"
 import { migrate, schemaVersion, type Migration } from "./migrate"
@@ -12,7 +21,10 @@ export {
   countAccountRows,
   deleteAccount,
   deleteAccountRows,
+  dueFailures,
+  giveUpFailures,
   insertAccount,
+  insertManagedAccount,
   isBeingRemoved,
   listAccounts,
   listFailures,
@@ -20,33 +32,66 @@ export {
   listStreams,
   markStreamError,
   markStreamOk,
+  nextFailureAt,
+  OTHER_IDENTITY,
   readAccount,
+  readAccountState,
   readFailure,
   readStream,
+  restartStream,
+  saveAccountConfig,
+  saveCheckAnswer,
+  saveCheckError,
   saveCursor,
   saveFailure,
+  setAccountPaused,
   setAccountStatus,
+  type AccountCheck,
   type AccountCounts,
+  type AccountIdentity,
   type AccountInUse,
+  type AccountState,
   type AccountStatus,
   type AccountTable,
+  type CheckAnswer,
   type FailedItem,
   type FailureCount,
   type FailureRef,
+  type OfferedContainer,
   type RowLimit,
   type SourceAccount,
   type StreamRef,
   type StreamState
 } from "./accounts"
 export {
+  addAlias,
+  deleteAliases,
+  deleteAliasesReadAbout,
+  deleteAliasesReadFrom,
+  foldName,
+  hasAliases,
+  resolveName,
+  type AliasKind,
+  type AliasTarget,
+  type NameMatch,
+  type NewAlias
+} from "./aliases"
+export {
+  answerHasErasedObject,
   answersAskedIn,
+  deleteUnshownLeftovers,
   eraseAnswersFrom,
+  eraseUnshownAnswers,
   failRunningAnswers,
   finishAnswer,
+  followUpsSince,
   insertAnswer,
+  isAnswerHidden,
   readAnswer,
   recordReads,
   saveAnswerVerdict,
+  showAnswer,
+  startFollowUp,
   type AnswerCitation,
   type AnswerEnd,
   type AnswerOutcome,
@@ -55,13 +100,74 @@ export {
   type AnswerTrigger,
   type AnswerVerdict,
   type NewAnswer,
-  type StoredAnswer
+  type StoredAnswer,
+  type TrailStep
 } from "./answers"
-export { backupDatabase, pruneBackups, type BackupOptions, type PruneOptions } from "./backup"
+export {
+  backupDatabase,
+  BACKUPS_KEPT,
+  backupTakenAt,
+  checkCopy,
+  CopyAbandonedError,
+  CopyCheckFailedError,
+  immutableUrl,
+  keepOnly,
+  keepOnlyOwn,
+  newestBackup,
+  placeCopy,
+  pruneBackups,
+  takeBackup,
+  type BackupOptions,
+  type PruneOptions,
+  type TakeBackupOptions
+} from "./backup"
+export { markErased, markRewritten, readBackupState, settleOwed, startBackupState, type BackupState } from "./backupState"
+export { itemsInRepository, repositoryHoldsLiveItem } from "./brief"
+export {
+  ASK_KINDS,
+  CANDIDATE_OUTCOMES,
+  CANDIDATE_SHAPES,
+  CANDIDATE_VERDICTS,
+  CHIP_OUTCOMES,
+  insertCandidate,
+  meetingCandidates,
+  meetingChips,
+  noteCandidateAnswer,
+  settleCandidate,
+  settleCandidatesLeftPending,
+  settleChip,
+  type AskKind,
+  type CandidateEnding,
+  type CandidateOutcome,
+  type CandidateRecord,
+  type CandidateShape,
+  type CandidateVerdict,
+  type ChipOutcome,
+  type ChipRecord
+} from "./candidates"
+export {
+  deleteAllCalendar,
+  deleteCalendarEventsOf,
+  deleteCalendarOf,
+  deleteStaleCalendarEvents,
+  readCalendarEvent,
+  readCalendarEvents,
+  readCalendarReads,
+  replaceCalendarWindow,
+  saveCalendarRead,
+  type CalendarAttendeeRow,
+  type CalendarPersonRow,
+  type CalendarRead,
+  type CalendarRow,
+  type StoredCalendarEvent
+} from "./calendar"
 export {
   chunkedUnits,
+  countChunksNaming,
   deleteChunksFrom,
+  deleteChunksNaming,
   meetingChunkRowids,
+  ownUnitChunks,
   readChunk,
   unitChunkHashes,
   writeChunk,
@@ -71,26 +177,57 @@ export {
   type ChunkSpan,
   type UnitRef
 } from "./chunks"
+export {
+  accountClaimObjects,
+  deleteObjectClaims,
+  insertClaim,
+  keyClaims,
+  liveObjectsWithoutClaims,
+  objectDerivations,
+  type ClaimMethod,
+  type ClaimOp,
+  type ClaimQuote,
+  type EffectiveBasis,
+  type FactKey,
+  type KeyClaim,
+  type NewClaim,
+  type ValueKind
+} from "./claims"
 export { openDatabase, truncateLog, type Db, type OpenDatabaseOptions, type SqlValue } from "./database"
+export {
+  accountEntityIds,
+  deleteEntity,
+  deleteUnspokenTopic,
+  objectEntityId,
+  readEntity,
+  upsertEntity,
+  type Entity,
+  type EntityType
+} from "./entities"
 export {
   erasePayloadsBefore,
   hasLaterVersion,
   insertEvent,
+  keptVersions,
   liveComments,
+  liveCommentVersions,
   liveMessagesCreated,
   liveName,
   liveObject,
   livePlacements,
   liveThread,
   liveTranscriptLines,
+  newestVersion,
   readHead,
   readPlacement,
   sortsAfter,
   writeHead,
   type EventOp,
+  type KeptVersion,
   type LiveMember,
   type LivePlacement,
   type NewEvent,
+  type NewestVersion,
   type ObjectHead,
   type ObjectName,
   type ObjectRef,
@@ -98,16 +235,36 @@ export {
   type VersionRef,
   type Visibility
 } from "./events"
+export { deleteAccountExtractionRuns } from "./extractionRuns"
+export {
+  deleteKeyFacts,
+  factEvidence,
+  factsAsOf,
+  subjectFacts,
+  writeKey,
+  type DatedFact,
+  type EvidenceRole,
+  type Fact,
+  type FactEvidence,
+  type FactStatus,
+  type KeyChange,
+  type RetractReason,
+  type Stretch,
+  type StretchLink
+} from "./facts"
 export {
   countJobs,
+  deleteAccountJobs,
+  deleteFailedJobsOf,
   deleteJobs,
   dueJobs,
+  dueJobsOfKinds,
   finishJob,
-  hasOwedJob,
   insertJob,
   leaseJob,
   nextRunAt,
   openJob,
+  openStreamRunTimes,
   recordJobFailure,
   releaseJobs,
   requeueJob,
@@ -115,6 +272,7 @@ export {
   type Job,
   type JobStatus
 } from "./jobs"
+export { issuePrefixes, openProjectNames, peopleNamedSince, repositoryNames, spokenName } from "./keyterms"
 export {
   appendMeetingLine,
   deleteMeeting,
@@ -136,8 +294,111 @@ export {
 } from "./meetings"
 export { migrate, schemaVersion, type MigrateOptions, type Migration } from "./migrate"
 export { MIGRATIONS } from "./migrations"
-export { insertModelCall, usageSummary, type ModelCall, type ModelCallOutcome, type UsageRow } from "./modelCalls"
+export {
+  BUDGET_CLASSES,
+  callTimes,
+  insertModelCall,
+  spendSince,
+  usageSummary,
+  type BudgetClass,
+  type CallTime,
+  type ClassSpend,
+  type ModelCall,
+  type ModelCallOutcome,
+  type UsageRow
+} from "./modelCalls"
+export {
+  accountIdentities,
+  deleteIdentity,
+  deletePrincipal,
+  describeIdentity,
+  eraseIdentityNames,
+  hasIdentity,
+  insertIdentity,
+  joinPerson,
+  markSeen,
+  peopleWithAddress,
+  peopleWithEmail,
+  peopleWithExternalId,
+  peopleWithHandle,
+  readIdentity,
+  readPrincipal,
+  renamePrincipal,
+  standsAlone,
+  type Identity,
+  type IdentityKind,
+  type IdentityNames,
+  type IdentityRef,
+  type LinkMethod,
+  type NewIdentity,
+  type Principal
+} from "./people"
+export { finishRestore, RestoreRefusedError, settleRestore, swapInBackup, undoRestore, type RestoreRequest } from "./restore"
+export {
+  freeBytesAt,
+  fullTextIndexes,
+  hasRoomToRewrite,
+  MERGE_PAGES,
+  MERGE_SPACER_ROWID,
+  MERGE_SPACER_WORD,
+  MERGE_STEPS_AT_MOST,
+  mergeFullTextIndexes,
+  rewriteDatabase
+} from "./rewrite"
 export { readSetting, readSettings, writeSetting, writeSettings } from "./settings"
+export {
+  clearUnavailableRuns,
+  countUnavailableRun,
+  dropPassedLimits,
+  endReconcile,
+  limitedUntil,
+  markStreamBlocked,
+  readStreamRun,
+  restartUnavailableWaits,
+  saveLimit,
+  setAsideCounts,
+  streamBlockedBy,
+  type StreamBlock,
+  type StreamRun
+} from "./streamRuns"
+export {
+  closeSttUsageLeftOpen,
+  insertSttUsage,
+  sttSpendSince,
+  sttUsageSummary,
+  updateSttUsage,
+  type SttUsage,
+  type SttUsageCount,
+  type SttUsageRow
+} from "./sttUsage"
+export {
+  beginComparing,
+  beginListing,
+  beginSweep,
+  clearSweepItems,
+  compareStep,
+  confirmSweep,
+  endSweep,
+  endSweepReading,
+  forgetSweepItems,
+  giveUpSweep,
+  hasSweepItemsToRead,
+  planSweep,
+  putOffSweep,
+  readSweep,
+  setSweepDue,
+  storeListedPage,
+  streamsToReread,
+  sweepItemsToRead,
+  sweepsShown,
+  type HeldSweep,
+  type Sweep,
+  type SweepFailure,
+  type SweepFinding,
+  type SweepItem,
+  type SweepPhase,
+  type SweepShown
+} from "./sweeps"
 export {
   correctVectorTimes,
   countVectors,
@@ -165,8 +426,6 @@ export {
   type VectorCounts,
   type VectorIndex
 } from "./vectors"
-
-const BACKUPS_KEPT = 3
 
 export interface OpenStoreOptions {
   paths: HomePaths
@@ -206,7 +465,7 @@ function migrateBehindCopy(db: Db, migrations: readonly Migration[], backups: { 
     copy = copyBeforeMigrating(db, schemaVersion(db), { dir, clock, logger })
   }
   try {
-    migrate(db, migrations, { logger, beforeMigrate: takeCopy })
+    migrate(db, migrations, { logger, beforeMigrate: takeCopy, onErasure: () => markErased(db, new Date(clock.now()).toISOString()) })
   } catch (err) {
     // A start that fails again and again would otherwise leave a copy each time, each the same as the database still is.
     try {

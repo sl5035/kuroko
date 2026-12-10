@@ -1,10 +1,14 @@
 import { afterEach, describe, expect, test, vi } from "vitest"
+import { z } from "zod"
+import { recording, replaying } from "../../src/models/cassette"
 import { CATALOG } from "../../src/models/catalog"
 import { createOpenAiProvider } from "../../src/models/openai"
-import type { Effort, EmbedRequest, LlmEvent, LlmRequest } from "../../src/models/types"
+import { LONGEST_RETRY_MS } from "../../src/models/run"
+import type { Effort, EmbedRequest, LlmEvent, LlmProvider, LlmReplay, LlmRequest, LlmToolRound, RoleRequest } from "../../src/models/types"
 import type { RecordedExchange } from "../../src/testing/index"
 import {
   answered,
+  answeredGet,
   API_KEY,
   benchFor,
   bodiesOf,
@@ -16,11 +20,14 @@ import {
   sse,
   streamed,
   streamedAs,
+  thrownBy,
   type WireEvent
 } from "./recordings"
+import { calls, elapse, openModelBench, reading } from "./support"
 
 const RESPONSES = "https://api.openai.com/v1/responses"
 const EMBEDDINGS = "https://api.openai.com/v1/embeddings"
+const MODELS = "https://api.openai.com/v1/models"
 const MESSAGE_ID = "msg_5d0e93b1a47c"
 /** Where the one part of a reply's message sits: every event about it says so. */
 const AT = { item_id: MESSAGE_ID, output_index: 1, content_index: 0 }
@@ -48,6 +55,151 @@ const EMBED: EmbedRequest = { model: "text-embedding-3-small", dimensions: 4, te
 const GARBLED = 'event: response.output_text.delta\ndata: {"delta": "starts on\n\n'
 /** What must never be found in a failure or in the log: the key, and something of everything that was sent or said. */
 const CONTENT = [API_KEY, "numbered excerpts", "checkout rollout", "weekly release review", "Monday [E1]", "drafting that message"]
+/** Three made-up models as OpenAI lists them: one it names a day to shut down, one it names none for, one it says nothing of. */
+const LISTED_MODELS = [
+  listedModel("made-up-wombat-2", { shutdown_date: "2027-01-15" }),
+  listedModel("made-up-quoll-mini", { shutdown_date: null }),
+  listedModel("text-embedding-made-up")
+]
+/** What must never be found in a listing's failure or in the log: the key, and the id of every model listed. */
+const LISTED_CONTENT = [API_KEY, "made-up-wombat-2", "made-up-quoll-mini", "text-embedding-made-up"]
+/** The question with two tools the model may call, as a deep answer would send it. */
+const WITH_TOOLS: LlmRequest = {
+  ...ASK,
+  tools: [
+    {
+      name: "search",
+      description: "Searches what the sources hold.",
+      inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false }
+    },
+    {
+      name: "read",
+      description: "Reads an excerpt whole.",
+      inputSchema: { type: "object", properties: { excerpt: { type: "string" } }, required: ["excerpt"], additionalProperties: false }
+    }
+  ]
+}
+/** The model's reasoning as its item is finished: sealed, since the provider keeps nothing of a reply to go on from. */
+const SEALED = { ...REASONING, encrypted_content: "bWFkZS11cCByZWFzb25pbmc=" }
+/** What the model writes to itself before its calls, as its item is finished. */
+const PREAMBLE = {
+  id: "msg_9c4e21f7b38a",
+  status: "completed",
+  type: "message",
+  role: "assistant",
+  content: [{ type: "output_text", text: "Searching the release notes.", annotations: [], logprobs: [] }],
+  phase: "commentary"
+}
+/** Two calls the model asks for side by side, each as its item is finished, its members in the provider's order. */
+const SEARCH_CALL = {
+  id: "fc_3b9e05d1c7a2",
+  type: "function_call",
+  status: "completed",
+  arguments: '{"query":"checkout rollout start"}',
+  call_id: "call_8f41c2e6d0b7",
+  name: "search"
+}
+const READ_CALL = {
+  id: "fc_c62a7f09e1d4",
+  type: "function_call",
+  status: "completed",
+  arguments: '{"excerpt":"E1"}',
+  call_id: "call_1d7b3e9a5c20",
+  name: "read"
+}
+/** Finished items no turn of calls can be read from, each at its place: what is wrong with each, and the item. */
+const UNREADABLE_ITEMS: [told: string, place: number, item: unknown][] = [
+  ["of no type", 1, without(SEARCH_CALL, "type")],
+  ["at a place that is no whole number", 1.5, SEARCH_CALL],
+  ["at a place below 0", -1, SEARCH_CALL],
+  ["a call with no call_id", 1, without(SEARCH_CALL, "call_id")],
+  ["a call whose arguments are not a string", 1, { ...SEARCH_CALL, arguments: { query: "checkout rollout start" } }]
+]
+/** The two tools of `WITH_TOOLS` as the provider is sent them: each a strict function, in their order. */
+const SENT_TOOLS = [
+  {
+    type: "function",
+    name: "search",
+    description: "Searches what the sources hold.",
+    parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false },
+    strict: true
+  },
+  {
+    type: "function",
+    name: "read",
+    description: "Reads an excerpt whole.",
+    parameters: { type: "object", properties: { excerpt: { type: "string" } }, required: ["excerpt"], additionalProperties: false },
+    strict: true
+  }
+]
+/** The model's reasoning, what it wrote to itself and the one call it asked for on the turn after a round, each as its item is finished. */
+const SEALED_AGAIN = { ...REASONING, id: "rs_d1c6cbb0b1df", encrypted_content: "bWFkZS11cCByZWFzb25pbmcsIHNlY29uZCB0dXJu" }
+const PREAMBLE_AGAIN = {
+  ...PREAMBLE,
+  id: "msg_df5e1d0b08f6",
+  content: [{ type: "output_text", text: "Checking whether the rollout moved.", annotations: [], logprobs: [] }]
+}
+const RECHECK_CALL = {
+  ...SEARCH_CALL,
+  id: "fc_eb5ec2639e5b",
+  arguments: '{"query":"checkout rollout moved"}',
+  call_id: "call_3e5f4973f6e2"
+}
+/** What a search found, as its caller wraps it for the model. */
+const FOUND = "<excerpts>[E1] Release notes, 30 November: the checkout rollout starts on Monday.</excerpts>"
+/** The first round of a run as it goes back: the turn as it ended, a result for each call in the order they were told, and a note. */
+const FIRST_ROUND: LlmToolRound = {
+  replay: { provider: "openai", items: [SEALED, PREAMBLE, SEARCH_CALL, READ_CALL] },
+  results: [
+    { callId: "call_8f41c2e6d0b7", text: FOUND },
+    { callId: "call_1d7b3e9a5c20", text: "Reading E1 failed: its source could not be reached.", failed: true }
+  ],
+  note: "Two rounds are left."
+}
+const SECOND_ROUND: LlmToolRound = {
+  replay: { provider: "openai", items: [SEALED_AGAIN, PREAMBLE_AGAIN, RECHECK_CALL] },
+  results: [{ callId: "call_3e5f4973f6e2", text: "<excerpts></excerpts>" }],
+  note: "One round is left."
+}
+/** The round that leaves none: its turn's reasoning and one more search, which found nothing, and the note that says so. */
+const THIRD_ROUND: LlmToolRound = {
+  replay: {
+    provider: "openai",
+    items: [
+      { ...REASONING, id: "rs_7c3a9e05b1f2", encrypted_content: "bWFkZS11cCByZWFzb25pbmcsIHRoaXJkIHJvdW5k" },
+      { ...SEARCH_CALL, id: "fc_2d8b6f41a9c3", arguments: '{"query":"checkout rollout owner"}', call_id: "call_9e0c5a7d3b16" }
+    ]
+  },
+  results: [{ callId: "call_9e0c5a7d3b16", text: "<excerpts></excerpts>" }],
+  note: "No round is left: answer from what was found."
+}
+/** A round that Anthropic's turn began, as it would come back to a run whose turns two providers served. */
+const THEIR_ROUND: LlmToolRound = {
+  replay: {
+    provider: "anthropic",
+    items: [{ type: "tool_use", id: "toolu_01Kq7MadeUp", name: "search", input: { query: "checkout rollout" } }]
+  },
+  results: [{ callId: "toolu_01Kq7MadeUp", text: "<excerpts></excerpts>" }],
+  note: "One round is left."
+}
+/** The model's reasoning and its answer on the turn after its last round, each as its item is finished. */
+const SEALED_LAST = { ...REASONING, id: "rs_a43d1ee61f5e", encrypted_content: "bWFkZS11cCByZWFzb25pbmcsIHRoaXJkIHR1cm4=" }
+const ANSWER = {
+  ...PREAMBLE,
+  id: "msg_84b990452706",
+  content: [{ type: "output_text", text: "The checkout rollout starts on Monday [E1].", annotations: [], logprobs: [] }],
+  phase: "final_answer"
+}
+/** What these tests read of a request's input: what each item is, and the parts of each message sent as a list of them. */
+const SENT_INPUT_SCHEMA = z.object({
+  input: z.array(
+    z.object({
+      type: z.string().optional(),
+      role: z.string().optional(),
+      content: z.union([z.string(), z.array(z.object({ prompt_cache_breakpoint: z.unknown().optional() }))]).optional()
+    })
+  )
+})
 
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -173,6 +325,144 @@ function refusal(): WireEvent[] {
   return stream(deltas, { type: "refusal", refusal: REFUSAL }, completed(usage(64, 0, 11)))
 }
 
+/**
+ * A turn as the provider streams one, written by hand from the SDK's event types, since no keyed run has recorded one: begun,
+ * then each item's events in the order given, then `ending`, whose response lists the finished items with every seal changed.
+ */
+function turn(items: WireEvent[][], ending: Ending): WireEvent[] {
+  const events = items.flat()
+  // The ending's list differs from the finished items in each seal, so that an adapter that read the items there is found out.
+  const output = events.flatMap((event) => (event.type === "response.output_item.done" ? [resealed(event.item)] : []))
+  const numbered: WireEvent[] = [
+    { type: "response.created", response: response() },
+    { type: "response.in_progress", response: response() },
+    ...events,
+    { type: ending.type, response: response({ output, ...ending.fields }) }
+  ]
+  return numbered.map((event, position) => ({ ...event, sequence_number: position }))
+}
+
+function resealed(item: unknown): unknown {
+  if (typeof item !== "object" || item === null || !("encrypted_content" in item)) return item
+  return { ...item, encrypted_content: "b3RoZXJ3aXNlIHNlYWxlZA==" }
+}
+
+/** The events of the model's reasoning at its place: added with nothing sealed in it yet, then finished as `item`. */
+function reasoningAt(place: number, item: { encrypted_content: string }): WireEvent[] {
+  const { encrypted_content: _sealed, ...begun } = item
+  return [
+    { type: "response.output_item.added", output_index: place, item: begun },
+    { type: "response.output_item.done", output_index: place, item }
+  ]
+}
+
+/** The events of a message at its place: added empty, each of its parts written in two pieces, then finished as `item`. */
+function messageAt(place: number, item: { id: string; content: { text: string }[] }): WireEvent[] {
+  const parts = item.content.flatMap((part, index) => {
+    const at = { item_id: item.id, output_index: place, content_index: index }
+    return [
+      { type: "response.content_part.added", ...at, part: { ...part, text: "" } },
+      ...halves(part.text).map((delta) => ({ type: "response.output_text.delta", ...at, delta, logprobs: [] })),
+      { type: "response.output_text.done", ...at, text: part.text, logprobs: [] },
+      { type: "response.content_part.done", ...at, part }
+    ]
+  })
+  return [
+    { type: "response.output_item.added", output_index: place, item: { ...item, status: "in_progress", content: [] } },
+    ...parts,
+    { type: "response.output_item.done", output_index: place, item }
+  ]
+}
+
+/** The events of a call at its place: added with no arguments, its arguments written in two pieces, then finished as `item`. */
+function callAt(place: number, item: { id: string; arguments: string }): WireEvent[] {
+  const at = { item_id: item.id, output_index: place }
+  return [
+    { type: "response.output_item.added", output_index: place, item: { ...item, arguments: "", status: "in_progress" } },
+    ...halves(item.arguments).map((delta) => ({ type: "response.function_call_arguments.delta", ...at, delta })),
+    { type: "response.function_call_arguments.done", ...at, arguments: item.arguments },
+    { type: "response.output_item.done", output_index: place, item }
+  ]
+}
+
+/** A text cut in two at its middle: the arguments of each call here are then two pieces neither of which is JSON. */
+function halves(text: string): string[] {
+  const middle = Math.floor(text.length / 2)
+  return [text.slice(0, middle), text.slice(middle)]
+}
+
+/** The item without one of its members, the others in their order. */
+function without(item: Record<string, unknown>, member: string): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(item).filter(([name]) => name !== member))
+}
+
+/** What goes back to the provider from a reply whose last event is `last`, when that is an end that carries it. */
+function replayOf(last: LlmEvent | undefined): LlmReplay | undefined {
+  return last?.type === "end" ? last.replay : undefined
+}
+
+/** A message of the user's as it is sent marked for the provider's cache: one part, which ends what the provider is to keep. */
+function marked(text: string | undefined): Record<string, unknown> {
+  return { role: "user", content: [{ type: "input_text", text, prompt_cache_breakpoint: { mode: "explicit" } }] }
+}
+
+/** The outputs of a round's calls as the provider is sent them: one for each result, in their order, with its text alone. */
+function outputsOf({ results }: LlmToolRound): Record<string, unknown>[] {
+  return results.map(({ callId, text }) => ({ type: "function_call_output", call_id: callId, output: text }))
+}
+
+/** What each item of a request's input is, in order: its type, or the role of a message sent without one. */
+function kindsOf(body: unknown): string[] {
+  return SENT_INPUT_SCHEMA.parse(body).input.map(({ type, role }) => type ?? role ?? "neither")
+}
+
+/** The places in a request's input of the items that carry a mark for the provider's cache. */
+function marksOf(body: unknown): number[] {
+  return SENT_INPUT_SCHEMA.parse(body).input.flatMap(({ content }, place) =>
+    Array.isArray(content) && content.some((part) => part.prompt_cache_breakpoint !== undefined) ? [place] : []
+  )
+}
+
+/**
+ * Asks `WITH_TOOLS`'s question in two rounds of calls and an answer, each request made from the ends before it as the
+ * slow path is to make them, and gives each turn's events.
+ */
+async function inTwoRounds(provider: LlmProvider): Promise<LlmEvent[][]> {
+  const notes = ["One round is left.", "No round is left: answer from what was found."]
+  const turns: LlmEvent[][] = []
+  const rounds: LlmToolRound[] = []
+  for (;;) {
+    // The same tools on every turn, and each turn's end marked for the next, but the last's: no turn comes after it.
+    const asked = { ...WITH_TOOLS, toolRounds: [...rounds], cacheTurns: rounds.length < notes.length }
+    const events = await eventsOf(provider.stream(asked))
+    turns.push(events)
+    const replay = replayOf(events.at(-1))
+    const note = notes[rounds.length]
+    if (replay === undefined || note === undefined) return turns
+    // A result for each call, in the order the calls were told.
+    const told = events.flatMap((event) => (event.type === "tool_call" ? [event.call] : []))
+    rounds.push({ replay, results: told.map(({ id }) => ({ callId: id, text: FOUND })), note })
+  }
+}
+
+/** Runs the two rounds on the network double, through a recording: what was sent, the lines written, and each turn's events. */
+async function twoRoundsRecorded() {
+  const { http, provider } = setup([
+    streamed(
+      RESPONSES,
+      turn([reasoningAt(0, SEALED), messageAt(1, PREAMBLE), callAt(2, SEARCH_CALL), callAt(3, READ_CALL)], completed(usage(900, 0, 60)))
+    ),
+    streamed(
+      RESPONSES,
+      turn([reasoningAt(0, SEALED_AGAIN), messageAt(1, PREAMBLE_AGAIN), callAt(2, RECHECK_CALL)], completed(usage(1420, 896, 40)))
+    ),
+    streamed(RESPONSES, turn([reasoningAt(0, SEALED_LAST), messageAt(1, ANSWER)], completed(usage(1610, 1408, 30))))
+  ])
+  const lines: string[] = []
+  const turns = await inTwoRounds(recording(provider, (line) => lines.push(line)))
+  return { http, lines, turns }
+}
+
 /** An error as the provider answers with one: its message quotes the request, as such messages can. */
 function errorBody(code: string, type = "invalid_request_error"): unknown {
   return { error: { message: `Could not process "When does the checkout rollout start?"`, type, param: null, code } }
@@ -191,6 +481,16 @@ function embeddings(vectors: number[][], order = vectors.map((_, index) => index
     model: "text-embedding-3-small",
     usage: { prompt_tokens: 19, total_tokens: 19 }
   }
+}
+
+/** A made-up model as OpenAI's list of models writes one, with `fields` in place of or beside what it writes of every model. */
+function listedModel(id: string, fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return { id, object: "model", created: 1796374800, owned_by: "system", ...fields }
+}
+
+/** The list of models as the provider answers with it, around what it lists. */
+function modelsPage(data: unknown): unknown {
+  return { object: "list", data }
 }
 
 describe("a reply from OpenAI", () => {
@@ -287,6 +587,210 @@ describe("a reply from OpenAI", () => {
         reasoning: { effort: "none" },
         text: { format: { type: "json_schema", name: "question_check", schema, strict: true } }
       })
+    ])
+  })
+})
+
+describe("a turn of calls from OpenAI", () => {
+  test("tells two calls side by side as two events, in their order, each once its item is finished", async () => {
+    const wire = turn([reasoningAt(0, SEALED), callAt(1, SEARCH_CALL), callAt(2, READ_CALL)], completed(usage(900, 0, 60)))
+    const { provider } = setup([streamed(RESPONSES, wire)])
+
+    const events = await eventsOf(provider.stream(WITH_TOOLS))
+
+    expect(events).toHaveLength(3)
+    expect(events[0]).toStrictEqual({
+      type: "tool_call",
+      call: { id: "call_8f41c2e6d0b7", name: "search", input: { query: "checkout rollout start" } }
+    })
+    expect(events[1]).toStrictEqual({ type: "tool_call", call: { id: "call_1d7b3e9a5c20", name: "read", input: { excerpt: "E1" } } })
+    expect(events[2]).toMatchObject({ type: "end", stop: "tool_calls" })
+  })
+
+  test("tells each call as soon as its item is finished, and not before: a turn cut off before its end has told the calls whose items finished", async () => {
+    // Cut off before its ending, with the second call's arguments whole and its item not yet finished.
+    const items = [reasoningAt(0, SEALED), callAt(1, SEARCH_CALL), callAt(2, READ_CALL).slice(0, -1)]
+    const { provider } = setup([streamed(RESPONSES, turn(items, completed(usage(900, 0, 60))).slice(0, -1))])
+
+    const { events, error } = await failedReply(provider.stream(WITH_TOOLS))
+
+    expect(events).toStrictEqual([
+      { type: "tool_call", call: { id: "call_8f41c2e6d0b7", name: "search", input: { query: "checkout rollout start" } } }
+    ])
+    expectProviderError(error, { provider: "openai", failure: "unavailable" })
+  })
+
+  test("ends the turn as asking for calls, with every item of its output in order, each as it came", async () => {
+    // The `created_by` the provider writes is kept with the rest: it is left out only of what goes back.
+    const creator = "resp_0b6f2e41c9a7d3550e18"
+    const sealed = { ...SEALED, created_by: creator }
+    const search = { ...SEARCH_CALL, created_by: creator }
+    const wire = turn([reasoningAt(0, sealed), callAt(1, search), callAt(2, READ_CALL)], completed(usage(900, 0, 60)))
+    const { provider } = setup([streamed(RESPONSES, wire)])
+
+    const end = (await eventsOf(provider.stream(WITH_TOOLS))).at(-1)
+
+    expect(end).toStrictEqual({
+      type: "end",
+      usage: { inputTokens: 900, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 60 },
+      stop: "tool_calls",
+      replay: { provider: "openai", items: [sealed, search, READ_CALL] }
+    })
+    // Member for member, as each item's own event finished it: not as it was added, nor as the ending lists it.
+    expect(JSON.stringify(replayOf(end)?.items)).toBe(JSON.stringify([sealed, search, READ_CALL]))
+  })
+
+  test("keeps the message the model wrote before its calls in its place, and hands on its text", async () => {
+    const wire = turn(
+      [reasoningAt(0, SEALED), messageAt(1, PREAMBLE), callAt(2, SEARCH_CALL), callAt(3, READ_CALL)],
+      completed(usage(900, 0, 60))
+    )
+    const { provider } = setup([streamed(RESPONSES, wire)])
+
+    const events = await eventsOf(provider.stream(WITH_TOOLS))
+
+    expect(events.map((event) => event.type)).toEqual(["text", "text", "tool_call", "tool_call", "end"])
+    expect(events.slice(0, 2)).toEqual([
+      { type: "text", text: "Searching the " },
+      { type: "text", text: "release notes." }
+    ])
+    expect(JSON.stringify(replayOf(events.at(-1))?.items)).toBe(JSON.stringify([SEALED, PREAMBLE, SEARCH_CALL, READ_CALL]))
+  })
+
+  test("keeps an item of a type it does not know in its place, tells nothing of it, and sends it back with the turn", async () => {
+    // A type the provider could begin to send after the SDK's types were read: the turn must not fail for it.
+    const unknown = { id: "mu_6b2f0d9e4a17", type: "made_up_item", status: "completed", detail: { origin: "made up" } }
+    const itsEvents: WireEvent[] = [
+      { type: "response.output_item.added", output_index: 1, item: { ...unknown, status: "in_progress" } },
+      { type: "response.output_item.done", output_index: 1, item: unknown }
+    ]
+    const wire = turn([reasoningAt(0, SEALED), itsEvents, callAt(2, SEARCH_CALL)], completed(usage(900, 0, 60)))
+    const { http, provider } = setup([streamed(RESPONSES, wire), streamed(RESPONSES, reply(PIECES, completed(usage(900, 0, 9))))])
+
+    const events = await eventsOf(provider.stream(WITH_TOOLS))
+
+    expect(events.map((event) => event.type)).toEqual(["tool_call", "end"])
+    const end = events.at(-1)
+    if (end?.type !== "end" || end.replay === undefined) throw new Error("the turn did not end asking for calls")
+    expect(JSON.stringify(end.replay.items)).toBe(JSON.stringify([SEALED, unknown, SEARCH_CALL]))
+
+    const round: LlmToolRound = {
+      replay: end.replay,
+      results: [{ callId: "call_8f41c2e6d0b7", text: FOUND }],
+      note: "Two rounds are left."
+    }
+    await eventsOf(provider.stream({ ...WITH_TOOLS, toolRounds: [round] }))
+
+    const sentBack = ["reasoning", "made_up_item", "function_call", "function_call_output", "user"]
+    expect(kindsOf(bodiesOf(http)[1])).toEqual(["developer", "user", ...sentBack])
+    expect(http.requests[1]?.body).toContain(JSON.stringify(unknown))
+  })
+
+  test("tells a call whose arguments are not JSON with no input, so that its caller can answer it as failed", async () => {
+    const unfinished = { ...SEARCH_CALL, arguments: '{"query":"checkout rollout' }
+    const { provider } = setup([streamed(RESPONSES, turn([reasoningAt(0, SEALED), callAt(1, unfinished)], completed(usage(900, 0, 60))))])
+
+    const [told, end] = await eventsOf(provider.stream(WITH_TOOLS))
+
+    expect(told).toStrictEqual({ type: "tool_call", call: { id: "call_8f41c2e6d0b7", name: "search" } })
+    expect(replayOf(end)?.items).toEqual([SEALED, unfinished])
+  })
+
+  test("ends a turn cut at its length as length, after the calls that came, with nothing to send back", async () => {
+    const cutOff = turn([reasoningAt(0, SEALED), callAt(1, SEARCH_CALL)], incomplete("max_output_tokens", usage(900, 0, 300)))
+    const { provider } = setup([streamed(RESPONSES, cutOff)])
+
+    expect(await eventsOf(provider.stream(WITH_TOOLS))).toStrictEqual([
+      { type: "tool_call", call: { id: "call_8f41c2e6d0b7", name: "search", input: { query: "checkout rollout start" } } },
+      { type: "end", usage: { inputTokens: 900, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 300 }, stop: "length" }
+    ])
+  })
+
+  test("takes the finished items in the order of their places, and tells the calls in the order they finished", async () => {
+    const wire = turn([reasoningAt(0, SEALED), callAt(2, READ_CALL), callAt(1, SEARCH_CALL)], completed(usage(900, 0, 60)))
+    const { provider } = setup([streamed(RESPONSES, wire)])
+
+    const events = await eventsOf(provider.stream(WITH_TOOLS))
+
+    expect(events.flatMap((event) => (event.type === "tool_call" ? [event.call.id] : []))).toEqual([
+      "call_1d7b3e9a5c20",
+      "call_8f41c2e6d0b7"
+    ])
+    expect(replayOf(events.at(-1))?.items).toEqual([SEALED, SEARCH_CALL, READ_CALL])
+  })
+
+  test("reads a reply to a request without tools as it always did: a finished call in it is no event, and the reply ends complete with nothing to send back", async () => {
+    const wire = turn([reasoningAt(0, SEALED), callAt(1, SEARCH_CALL), callAt(2, READ_CALL)], completed(usage(900, 0, 60)))
+    const { provider } = setup([streamed(RESPONSES, wire)])
+
+    expect(await eventsOf(provider.stream(ASK))).toStrictEqual([
+      { type: "end", usage: { inputTokens: 900, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 60 }, stop: "complete" }
+    ])
+  })
+
+  test.each<[string, Partial<LlmRequest>]>([
+    ["a choice of tool", { toolChoice: "auto" }],
+    ["a round of calls", { toolRounds: [FIRST_ROUND] }],
+    ["a mark for caching turns", { cacheTurns: true }]
+  ])("reads a reply to a request without tools as it always did, though the request carries %s", async (_label, carried) => {
+    const wire = turn([reasoningAt(0, SEALED), callAt(1, SEARCH_CALL), callAt(2, READ_CALL)], completed(usage(900, 0, 60)))
+    const { provider } = setup([streamed(RESPONSES, wire)])
+
+    expect(await eventsOf(provider.stream({ ...ASK, ...carried }))).toStrictEqual([
+      { type: "end", usage: { inputTokens: 900, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 60 }, stop: "complete" }
+    ])
+  })
+
+  test.each(UNREADABLE_ITEMS)(
+    "reads a reply to a request without tools as it always did, though its finished item is %s",
+    async (_told, place, item) => {
+      const odd: WireEvent = { type: "response.output_item.done", output_index: place, item }
+      const { provider } = setup([streamed(RESPONSES, turn([reasoningAt(0, SEALED), [odd]], completed(usage(900, 0, 60))))])
+
+      expect(await eventsOf(provider.stream(ASK))).toStrictEqual([
+        { type: "end", usage: { inputTokens: 900, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 60 }, stop: "complete" }
+      ])
+    }
+  )
+
+  test("fails a turn of calls whose finished items leave a place empty, or name one place twice, as unavailable", async () => {
+    const ending = completed(usage(900, 0, 60))
+    const unwhole = [
+      turn([reasoningAt(0, SEALED), callAt(2, SEARCH_CALL)], ending),
+      // A place far out of range leaves places empty like any other, and must make nothing as long as itself.
+      turn([reasoningAt(0, SEALED), callAt(2 ** 31, SEARCH_CALL)], ending),
+      turn([reasoningAt(0, SEALED), callAt(1, SEARCH_CALL), callAt(1, READ_CALL)], ending),
+      // One place empty and another named twice, yet three items that end at place 2 as a whole turn's do: no count alone finds it.
+      turn([reasoningAt(0, SEALED), callAt(2, SEARCH_CALL), callAt(2, READ_CALL)], ending)
+    ]
+
+    for (const wire of unwhole) {
+      const { provider } = setup([streamed(RESPONSES, wire)])
+      const { error } = await failedReply(provider.stream(WITH_TOOLS))
+
+      expectProviderError(error, { provider: "openai", failure: "unavailable" })
+      expect(error).toMatchObject({
+        spent: { usage: { inputTokens: 900, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 60 }, billed: true }
+      })
+    }
+  })
+
+  test.each(UNREADABLE_ITEMS)("fails a reply whose finished item is %s, as unavailable", async (_told, place, item) => {
+    const odd: WireEvent = { type: "response.output_item.done", output_index: place, item }
+    const { provider } = setup([streamed(RESPONSES, turn([reasoningAt(0, SEALED), [odd]], completed(usage(900, 0, 60))))])
+
+    const { events, error } = await failedReply(provider.stream(WITH_TOOLS))
+
+    expect(events).toEqual([])
+    expectProviderError(error, { provider: "openai", failure: "unavailable" })
+  })
+
+  test("keeps nothing to send back from a reply that asked for no call", async () => {
+    const { provider } = setup([streamed(RESPONSES, reply(PIECES, completed(usage(900, 0, 60))))])
+
+    expect(await eventsOf(provider.stream(WITH_TOOLS))).toStrictEqual([
+      ...PIECES.map((text) => ({ type: "text", text })),
+      { type: "end", usage: { inputTokens: 900, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 60 }, stop: "complete" }
     ])
   })
 })
@@ -444,7 +948,8 @@ describe("the request OpenAI is sent", () => {
     const requests = await sent(setup(recordings()))
 
     expect(requests.map((request) => request.headers.authorization)).toEqual([`Bearer ${API_KEY}`, `Bearer ${API_KEY}`])
-    expect(requests).toEqual(unset)
+    // The SDK hands each request a signal of its own: everything else of the two is the same.
+    expect(requests).toEqual(unset.map((request) => ({ ...request, signal: expect.any(AbortSignal) })))
   })
 
   test("goes to the address the adapter was given in place of OpenAI's own", async () => {
@@ -455,6 +960,396 @@ describe("the request OpenAI is sent", () => {
     await eventsOf(provider.stream(ASK))
 
     expect(bench.http.requests.map((request) => request.url)).toEqual([proxied])
+  })
+})
+
+describe("the request OpenAI is sent with tools", () => {
+  test("carries each tool as a strict function in its order, the choice of tool, calls side by side, the sealed reasoning, and every earlier turn's reasoning", async () => {
+    const { http, provider } = setup([streamed(RESPONSES, reply(PIECES, completed(usage(40, 0, 9))))])
+
+    await eventsOf(provider.stream(WITH_TOOLS))
+
+    expect(bodiesOf(http)).toEqual([
+      {
+        model: "gpt-6.2-sol",
+        input: [
+          { role: "developer", content: ASK.system },
+          { role: "user", content: ASK.messages[0]?.text }
+        ],
+        reasoning: { effort: "low", context: "all_turns" },
+        max_output_tokens: 300,
+        tools: SENT_TOOLS,
+        tool_choice: "auto",
+        parallel_tool_calls: true,
+        include: ["reasoning.encrypted_content"],
+        prompt_cache_options: { mode: "explicit" },
+        store: false,
+        stream: true
+      }
+    ])
+  })
+
+  test("asks for no call when the request says none", async () => {
+    const { http, provider } = setup([streamed(RESPONSES, reply(PIECES, completed(usage(40, 0, 9))))])
+
+    await eventsOf(provider.stream({ ...WITH_TOOLS, toolChoice: "none" }))
+
+    expect(bodiesOf(http)).toEqual([expect.objectContaining({ tools: SENT_TOOLS, tool_choice: "none", parallel_tool_calls: true })])
+  })
+
+  test.each<[string, Partial<LlmRequest>]>([
+    ["a choice of no tool", { toolChoice: "none" }],
+    ["a choice of any tool", { toolChoice: "auto" }],
+    ["a mark for caching turns, though it is false", { cacheTurns: false }],
+    ["an empty list of rounds", { toolRounds: [] }]
+  ])("sends a request without tools as today, though it carries %s", async (_label, carried) => {
+    const answer = streamed(RESPONSES, reply(PIECES, completed(usage(40, 0, 9))))
+    const { http, provider } = setup([answer, answer])
+
+    await eventsOf(provider.stream(ASK))
+    await eventsOf(provider.stream({ ...ASK, ...carried }))
+
+    const [today, carrying] = http.requests.map((request) => request.body)
+    expect(http.requests).toHaveLength(2)
+    expect(carrying).toBe(today)
+  })
+
+  test("marks the question's end for the provider's cache when asked to cache the turn, with no tools as with them", async () => {
+    const answer = streamed(RESPONSES, reply(PIECES, completed(usage(40, 0, 9))))
+    const { http, provider } = setup([answer, answer, answer, answer])
+
+    await eventsOf(provider.stream({ ...ASK, cacheTurns: true }))
+    await eventsOf(provider.stream({ ...WITH_TOOLS, cacheTurns: true }))
+    await eventsOf(provider.stream({ ...ASK, cacheTurns: false }))
+    await eventsOf(provider.stream(ASK))
+
+    const [withoutTools, withTools, notAsked, unsaid] = bodiesOf(http)
+    const markedQuestion = [{ role: "developer", content: ASK.system }, marked(ASK.messages[0]?.text)]
+    expect(withoutTools).toEqual({
+      model: "gpt-6.2-sol",
+      input: markedQuestion,
+      reasoning: { effort: "low" },
+      max_output_tokens: 300,
+      prompt_cache_options: { mode: "explicit" },
+      store: false,
+      stream: true
+    })
+    expect(withTools).toEqual(expect.objectContaining({ input: markedQuestion }))
+    const plainQuestion = [
+      { role: "developer", content: ASK.system },
+      { role: "user", content: ASK.messages[0]?.text }
+    ]
+    expect([notAsked, unsaid]).toEqual([
+      expect.objectContaining({ input: plainQuestion }),
+      expect.objectContaining({ input: plainQuestion })
+    ])
+  })
+
+  test("marks the last image of a question that has images, and not its text", async () => {
+    const { http, provider } = setup([streamed(RESPONSES, reply(PIECES, completed(usage(1800, 0, 9))))])
+    const wholeScreen = Buffer.from("made-up pixels of a made-up screen").toString("base64")
+    const oneWindow = Buffer.from("made-up pixels of a made-up window").toString("base64")
+    const images = [
+      { mediaType: "image/png" as const, base64: wholeScreen },
+      { mediaType: "image/jpeg" as const, base64: oneWindow }
+    ]
+
+    await eventsOf(
+      provider.stream({ ...WITH_TOOLS, messages: [{ role: "user", text: "What is on the screen?", images }], cacheTurns: true })
+    )
+
+    expect(bodiesOf(http)).toEqual([
+      expect.objectContaining({
+        input: [
+          { role: "developer", content: ASK.system },
+          {
+            role: "user",
+            content: [
+              { type: "input_text", text: "What is on the screen?" },
+              { type: "input_image", image_url: `data:image/png;base64,${wholeScreen}`, detail: "auto" },
+              {
+                type: "input_image",
+                image_url: `data:image/jpeg;base64,${oneWindow}`,
+                detail: "auto",
+                prompt_cache_breakpoint: { mode: "explicit" }
+              }
+            ]
+          }
+        ]
+      })
+    ])
+  })
+
+  test("sends each round after the question: its turn's items as they came, an output for each call in the order of the results, then its note as the user's", async () => {
+    const { http, provider } = setup([streamed(RESPONSES, reply(PIECES, completed(usage(900, 0, 9))))])
+    // The read's item finished first, so its result comes first, though the turn lists the search before it.
+    const round: LlmToolRound = { ...FIRST_ROUND, results: FIRST_ROUND.results.toReversed() }
+
+    await eventsOf(provider.stream({ ...WITH_TOOLS, toolRounds: [round] }))
+
+    expect(bodiesOf(http)).toEqual([
+      expect.objectContaining({
+        input: [
+          { role: "developer", content: ASK.system },
+          marked(ASK.messages[0]?.text),
+          SEALED,
+          PREAMBLE,
+          SEARCH_CALL,
+          READ_CALL,
+          { type: "function_call_output", call_id: "call_1d7b3e9a5c20", output: "Reading E1 failed: its source could not be reached." },
+          { type: "function_call_output", call_id: "call_8f41c2e6d0b7", output: FOUND },
+          { role: "user", content: "Two rounds are left." }
+        ]
+      })
+    ])
+    // Member for member, in the order the provider wrote them: `toEqual` above cannot see the order.
+    for (const item of round.replay.items) expect(http.requests[0]?.body).toContain(JSON.stringify(item))
+  })
+
+  test("sends each round with no tools as with them, and nothing of what tools add", async () => {
+    const { http, provider } = setup([streamed(RESPONSES, reply(PIECES, completed(usage(900, 0, 9))))])
+
+    await eventsOf(provider.stream({ ...ASK, toolRounds: [FIRST_ROUND] }))
+
+    expect(bodiesOf(http)).toEqual([
+      {
+        model: "gpt-6.2-sol",
+        input: [
+          { role: "developer", content: ASK.system },
+          marked(ASK.messages[0]?.text),
+          ...FIRST_ROUND.replay.items,
+          ...outputsOf(FIRST_ROUND),
+          { role: "user", content: "Two rounds are left." }
+        ],
+        reasoning: { effort: "low" },
+        max_output_tokens: 300,
+        prompt_cache_options: { mode: "explicit" },
+        store: false,
+        stream: true
+      }
+    ])
+  })
+
+  test("sends back every member of an item but `created_by`, which the provider writes on output only, the others in their order", async () => {
+    const { http, provider } = setup([streamed(RESPONSES, reply(PIECES, completed(usage(900, 0, 9))))])
+    const creator = "resp_0b6f2e41c9a7d3550e18"
+    // Written in the middle of the call's members, as the provider may: the members after it keep their place.
+    const search = {
+      id: "fc_3b9e05d1c7a2",
+      type: "function_call",
+      created_by: creator,
+      status: "completed",
+      arguments: '{"query":"checkout rollout start"}',
+      call_id: "call_8f41c2e6d0b7",
+      name: "search"
+    }
+    const round: LlmToolRound = {
+      ...FIRST_ROUND,
+      replay: { provider: "openai", items: [{ ...SEALED, created_by: creator }, PREAMBLE, search, READ_CALL] }
+    }
+    const kept = JSON.stringify(round.replay)
+
+    await eventsOf(provider.stream({ ...WITH_TOOLS, toolRounds: [round] }))
+
+    const sent = http.requests[0]?.body
+    for (const item of [SEALED, PREAMBLE, SEARCH_CALL, READ_CALL]) expect(sent).toContain(JSON.stringify(item))
+    expect(sent).not.toContain("created_by")
+    // Left out on the way out: what the turn kept is what the provider wrote.
+    expect(JSON.stringify(round.replay)).toBe(kept)
+  })
+
+  test("keeps the marks earlier turns placed, the question's end and every round's note but the last, whatever the request says of caching", async () => {
+    const answer = streamed(RESPONSES, reply(PIECES, completed(usage(1400, 0, 9))))
+    const { http, provider } = setup([answer, answer])
+
+    // Three rounds, since with two the only earlier note is also the latest.
+    const toolRounds = [FIRST_ROUND, SECOND_ROUND, THIRD_ROUND]
+
+    await eventsOf(provider.stream({ ...WITH_TOOLS, toolRounds, cacheTurns: false }))
+    await eventsOf(provider.stream({ ...WITH_TOOLS, toolRounds }))
+
+    const input = [
+      { role: "developer", content: ASK.system },
+      marked(ASK.messages[0]?.text),
+      ...FIRST_ROUND.replay.items,
+      ...outputsOf(FIRST_ROUND),
+      marked("Two rounds are left."),
+      ...SECOND_ROUND.replay.items,
+      ...outputsOf(SECOND_ROUND),
+      marked("One round is left."),
+      ...THIRD_ROUND.replay.items,
+      ...outputsOf(THIRD_ROUND),
+      { role: "user", content: "No round is left: answer from what was found." }
+    ]
+    expect(bodiesOf(http)).toEqual([expect.objectContaining({ input }), expect.objectContaining({ input })])
+  })
+
+  test("marks the last round's note too when asked to cache the turn", async () => {
+    const { http, provider } = setup([streamed(RESPONSES, reply(PIECES, completed(usage(1400, 0, 9))))])
+
+    await eventsOf(provider.stream({ ...WITH_TOOLS, toolRounds: [FIRST_ROUND, SECOND_ROUND], cacheTurns: true }))
+
+    expect(bodiesOf(http)).toEqual([
+      expect.objectContaining({
+        input: [
+          { role: "developer", content: ASK.system },
+          marked(ASK.messages[0]?.text),
+          ...FIRST_ROUND.replay.items,
+          ...outputsOf(FIRST_ROUND),
+          marked("Two rounds are left."),
+          ...SECOND_ROUND.replay.items,
+          ...outputsOf(SECOND_ROUND),
+          marked("One round is left.")
+        ]
+      })
+    ])
+  })
+
+  test("keeps the cached context's own mark before the question's", async () => {
+    const { http, provider } = setup([streamed(RESPONSES, reply(PIECES, completed(usage(1400, 0, 9))))])
+
+    await eventsOf(provider.stream({ ...WITH_TOOLS, cachedContext: BRIEF, toolRounds: [FIRST_ROUND] }))
+
+    expect(bodiesOf(http)).toEqual([
+      expect.objectContaining({
+        input: [
+          { role: "developer", content: ASK.system },
+          marked(BRIEF),
+          marked(ASK.messages[0]?.text),
+          ...FIRST_ROUND.replay.items,
+          ...outputsOf(FIRST_ROUND),
+          { role: "user", content: "Two rounds are left." }
+        ]
+      })
+    ])
+  })
+
+  test("puts no mark on messages that end with the assistant's turn", async () => {
+    const answer = streamed(RESPONSES, reply(PIECES, completed(usage(60, 0, 9))))
+    const { http, provider } = setup([answer, answer])
+    const messages: LlmRequest["messages"] = [
+      { role: "user", text: "Who owns the billing migration?" },
+      { role: "assistant", text: "Saoirse owns it [E2]." }
+    ]
+
+    await eventsOf(provider.stream({ ...WITH_TOOLS, messages, cacheTurns: true }))
+    await eventsOf(provider.stream({ ...WITH_TOOLS, messages, toolRounds: [FIRST_ROUND] }))
+
+    const conversation = [
+      { role: "developer", content: ASK.system },
+      { role: "user", content: "Who owns the billing migration?" },
+      { role: "assistant", content: "Saoirse owns it [E2]." }
+    ]
+    expect(bodiesOf(http)).toEqual([
+      expect.objectContaining({ input: conversation }),
+      expect.objectContaining({
+        input: [...conversation, ...FIRST_ROUND.replay.items, ...outputsOf(FIRST_ROUND), { role: "user", content: "Two rounds are left." }]
+      })
+    ])
+  })
+
+  test("refuses a round that another provider's turn began, as a bad request, before anything is sent", () => {
+    const { http, provider } = setup([streamed(RESPONSES, reply(PIECES, completed(usage(40, 0, 9))))])
+
+    const refusal = thrownBy(() => provider.stream({ ...WITH_TOOLS, toolRounds: [FIRST_ROUND, THEIR_ROUND] }))
+
+    expectProviderError(refusal, { provider: "openai", failure: "bad_request" })
+    expect(http.requests).toEqual([])
+  })
+
+  test("is metered as a call that reached no provider when it refuses another provider's round", async () => {
+    const { runner, clock, db } = openModelBench({
+      client: (_double, options) => createOpenAiProvider({ fetch: options.fetch, apiKey: options.apiKey })
+    })
+    const deep: RoleRequest = {
+      system: ASK.system,
+      messages: ASK.messages,
+      maxOutputTokens: 300,
+      tools: WITH_TOOLS.tools,
+      toolRounds: [FIRST_ROUND, THEIR_ROUND],
+      budget: "asked"
+    }
+
+    const refused = reading(runner.stream("answer.deep", deep))
+    await clock.turn()
+    // Long enough for a second try to have gone out, had the failure been one to try again.
+    await elapse(clock, LONGEST_RETRY_MS)
+
+    expect(await refused.ended).toMatchObject({ provider: "openai", failure: "bad_request" })
+    expect(refused.events).toEqual([])
+    expect(calls(db)).toMatchObject([
+      {
+        role: "answer.deep",
+        provider: "openai",
+        costUsd: 0,
+        firstTokenMs: null,
+        totalMs: 0,
+        outcome: "error",
+        errorCode: "bad_request"
+      }
+    ])
+  })
+})
+
+describe("two rounds of calls with OpenAI", () => {
+  test("sends the second and third requests with every earlier turn as it came, the message before its calls included", async () => {
+    const { http } = await twoRoundsRecorded()
+
+    const firstRound = ["reasoning", "message", "function_call", "function_call", "function_call_output", "function_call_output", "user"]
+    const secondRound = ["reasoning", "message", "function_call", "function_call_output", "user"]
+    expect(bodiesOf(http).map(kindsOf)).toEqual([
+      ["developer", "user"],
+      ["developer", "user", ...firstRound],
+      ["developer", "user", ...firstRound, ...secondRound]
+    ])
+    // Byte for byte, each reasoning item with the seal its own finished event gave it.
+    const [, second, third] = http.requests.map((request) => request.body)
+    for (const item of [SEALED, PREAMBLE, SEARCH_CALL, READ_CALL]) {
+      expect(second).toContain(JSON.stringify(item))
+      expect(third).toContain(JSON.stringify(item))
+    }
+    for (const item of [SEALED_AGAIN, PREAMBLE_AGAIN, RECHECK_CALL]) expect(third).toContain(JSON.stringify(item))
+  })
+
+  test("keeps every earlier cache mark in the third request, and adds none at its end", async () => {
+    const { http } = await twoRoundsRecorded()
+
+    // The question is at place 1 and the first round's note at 8; the second round's note, at 13, ends the third request.
+    expect(bodiesOf(http).map(marksOf)).toEqual([[1], [1, 8], [1, 8]])
+  })
+
+  test("asks for the same tools, choice of tool, calls side by side, sealed reasoning and every earlier turn's reasoning on every request of the run", async () => {
+    const { http } = await twoRoundsRecorded()
+
+    // With other tools or another context, a later turn would lose the cached prefix or the earlier turns' reasoning, unseen.
+    const besidesInput = {
+      model: "gpt-6.2-sol",
+      input: expect.any(Array),
+      reasoning: { effort: "low", context: "all_turns" },
+      max_output_tokens: 300,
+      tools: SENT_TOOLS,
+      tool_choice: "auto",
+      parallel_tool_calls: true,
+      include: ["reasoning.encrypted_content"],
+      prompt_cache_options: { mode: "explicit" },
+      store: false,
+      stream: true
+    }
+    expect(bodiesOf(http)).toEqual([besidesInput, besidesInput, besidesInput])
+  })
+
+  test("replays from its recording to the same events, each later request made from a replayed end finding its line", async () => {
+    const { lines, turns } = await twoRoundsRecorded()
+
+    const replayed = await inTwoRounds(replaying(lines, "openai"))
+
+    expect(lines).toHaveLength(3)
+    expect(turns.map((events) => events.map((event) => event.type))).toEqual([
+      ["text", "text", "tool_call", "tool_call", "end"],
+      ["text", "text", "tool_call", "end"],
+      ["text", "text", "end"]
+    ])
+    expect(replayed).toStrictEqual(turns)
   })
 })
 
@@ -826,6 +1721,152 @@ describe("embeddings from OpenAI", () => {
   })
 })
 
+describe("the models OpenAI lists", () => {
+  test("are the provider's list in order, named by their ids, of no kind it says, and retiring once it names a day to shut down", async () => {
+    const { provider } = setup([answeredGet(MODELS, 200, modelsPage(LISTED_MODELS))])
+
+    const models = await provider.listModels(new AbortController().signal)
+
+    expect(models).toEqual([
+      { id: "made-up-wombat-2", name: "made-up-wombat-2", kind: null, deprecated: true },
+      { id: "made-up-quoll-mini", name: "made-up-quoll-mini", kind: null, deprecated: false },
+      { id: "text-embedding-made-up", name: "text-embedding-made-up", kind: null, deprecated: false }
+    ])
+  })
+
+  test("are asked for in one GET with no body, which carries the key as a bearer token", async () => {
+    const { http, provider } = setup([answeredGet(MODELS, 200, modelsPage(LISTED_MODELS))])
+
+    await provider.listModels(new AbortController().signal)
+
+    expect(http.requests.map(({ method, url, body }) => [method, url, body])).toEqual([["GET", MODELS, ""]])
+    expect(http.requests[0]?.headers.authorization).toBe(`Bearer ${API_KEY}`)
+  })
+
+  test("leave out an item without an id and one whose id is no text, and keep the rest", async () => {
+    const items = [
+      without(listedModel("made-up-wombat-2"), "id"),
+      listedModel("made-up-quoll-mini"),
+      { ...listedModel("made-up-numbat"), id: 7 }
+    ]
+    const { provider } = setup([answeredGet(MODELS, 200, modelsPage(items))])
+
+    const models = await provider.listModels(new AbortController().signal)
+
+    expect(models).toEqual([{ id: "made-up-quoll-mini", name: "made-up-quoll-mini", kind: null, deprecated: false }])
+  })
+
+  test.each([
+    [401, "invalid_api_key", "auth"],
+    [403, "unsupported_country_region_territory", "auth"],
+    [500, "server_error", "unavailable"]
+  ] as const)(
+    "fail as a reply does when the provider answers with status %i and the code %s: as %s, with the status",
+    async (status, code, failure) => {
+      const { http, provider } = setup([answeredGet(MODELS, status, errorBody(code))])
+
+      const error = await failureOf(provider.listModels(new AbortController().signal))
+
+      expectProviderError(error, { provider: "openai", failure, status })
+      expect(http.requests).toHaveLength(1)
+    }
+  )
+
+  test("fail as rate limited, with the wait the provider asked for", async () => {
+    const { provider } = setup([answeredGet(MODELS, 429, errorBody("rate_limit_exceeded", "rate_limit_error"), { "retry-after": "2" })])
+
+    const error = await failureOf(provider.listModels(new AbortController().signal))
+
+    expectProviderError(error, { provider: "openai", failure: "rate_limited", status: 429, retryAfterMs: 2_000 })
+  })
+
+  test.each<[told: string, answer: RecordedExchange]>([
+    [
+      "a body that is no JSON",
+      {
+        request: { method: "GET", url: MODELS },
+        response: { status: 200, headers: { "content-type": "application/json" }, body: '{"object": "list", "data": [' }
+      }
+    ],
+    ["data that is no list", answeredGet(MODELS, 200, modelsPage(listedModel("made-up-wombat-2")))]
+  ])("fail as unavailable when the provider answers with %s", async (_told, answer) => {
+    const { provider } = setup([answer])
+
+    const error = await failureOf(provider.listModels(new AbortController().signal))
+
+    expectProviderError(error, { provider: "openai", failure: "unavailable" })
+  })
+
+  test("reach no one when the listing's signal had aborted before it began, and are told as cancelled", async () => {
+    const { http, provider } = setup([answeredGet(MODELS, 200, modelsPage(LISTED_MODELS))])
+
+    const error = await failureOf(provider.listModels(AbortSignal.abort()))
+
+    expectProviderError(error, { provider: "openai", failure: "cancelled" })
+    expect(http.requests).toEqual([])
+  })
+
+  test("are told as cancelled when the listing is called off before the provider has answered", async () => {
+    const listed = answeredGet(MODELS, 200, modelsPage(LISTED_MODELS))
+    const { clock, http, provider } = setup([{ ...listed, response: { ...listed.response, afterMs: 1_000 } }])
+    const caller = new AbortController()
+
+    const listing = failureOf(provider.listModels(caller.signal))
+    await clock.turn()
+    caller.abort()
+
+    expectProviderError(await listing, { provider: "openai", failure: "cancelled" })
+    expect(http.requests).toHaveLength(1)
+  })
+
+  test("hold nothing of the key or of a model's id, and neither does the log", async () => {
+    const { logger, provider } = setup([
+      answeredGet(MODELS, 200, modelsPage(LISTED_MODELS)),
+      answeredGet(MODELS, 401, errorBody("invalid_api_key"))
+    ])
+
+    await provider.listModels(new AbortController().signal)
+    const error = await failureOf(provider.listModels(new AbortController().signal))
+
+    const told = JSON.stringify([error, error instanceof Error ? [error.message, error.stack, String(error.cause)] : error])
+    for (const content of LISTED_CONTENT) expect(told).not.toContain(content)
+    logger.assertNoContent(LISTED_CONTENT)
+  })
+
+  test("are asked of the address the adapter was given in place of OpenAI's own", async () => {
+    const proxied = "https://models.example.com/relay/v1/models"
+    const bench = benchFor(["models.example.com"], [answeredGet(proxied, 200, modelsPage(LISTED_MODELS))])
+    const provider = createOpenAiProvider({ fetch: bench.http.fetch, apiKey: API_KEY, baseUrl: "https://models.example.com/relay/v1" })
+
+    await provider.listModels(new AbortController().signal)
+
+    expect(bench.http.requests.map((request) => request.url)).toEqual([proxied])
+  })
+
+  test("are asked for once when the provider fails the listing, and never again", async () => {
+    const { http, provider } = setup([
+      answeredGet(MODELS, 503, errorBody("server_is_overloaded", "service_unavailable_error")),
+      answeredGet(MODELS, 200, modelsPage(LISTED_MODELS))
+    ])
+
+    await failureOf(provider.listModels(new AbortController().signal))
+
+    expect(http.requests.map((request) => request.headers["x-stainless-retry-count"])).toEqual(["0"])
+    expect(() => http.assertAllUsed()).toThrow("1 recordings were never requested")
+  })
+
+  test("are asked through the fetch the adapter was handed: with OpenAI's host not on the allow-list, nothing is sent", async () => {
+    const bench = benchFor([], [answeredGet(MODELS, 200, modelsPage(LISTED_MODELS))])
+    const provider = createOpenAiProvider({ fetch: bench.http.fetch, apiKey: API_KEY })
+
+    const error = await failureOf(provider.listModels(new AbortController().signal))
+
+    expectProviderError(error, { provider: "openai", failure: "unavailable" })
+    expect(bench.http.requests).toEqual([])
+    expect(bench.logger.records).toEqual([{ level: "warn", scope: "http", event: "refused", fields: { host: "api.openai.com" } }])
+  })
+})
+
 describe("what the OpenAI adapter leaves to the model runner and to the Http seam", () => {
   test.each([408, 409, 429, 500, 502, 503, 504])("sends a call that failed with status %i once, and never again", async (status) => {
     const { http, provider } = setup([
@@ -859,7 +1900,8 @@ describe("what the OpenAI adapter leaves to the model runner and to the Http sea
     await eventsOf(provider.stream({ ...ASK, cachedContext: BRIEF }))
 
     expect(http.requests).toHaveLength(2)
-    expect(http.requests[1]).toEqual(http.requests[0])
+    // The SDK hands each request a signal of its own: everything else of the two is the same.
+    expect(http.requests[1]).toEqual({ ...http.requests[0], signal: expect.any(AbortSignal) })
   })
 
   test("sends every request through the fetch it was handed: a host that is not on the allow-list is never reached", async () => {

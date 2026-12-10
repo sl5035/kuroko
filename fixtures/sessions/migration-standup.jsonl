@@ -1,0 +1,87 @@
+{"atMs":3200,"kind":"final","channel":"system","text":"Okay, can you all hear me?","startMs":1000,"endMs":2600}
+{"atMs":3250,"kind":"turnEnd","channel":"system","text":"","startMs":2600,"endMs":2600}
+{"atMs":5400,"kind":"final","channel":"microphone","text":"Yes, loud and clear.","startMs":3600,"endMs":4800}
+{"atMs":5450,"kind":"turnEnd","channel":"microphone","text":"","startMs":4800,"endMs":4800}
+{"atMs":8800,"kind":"final","channel":"system","text":"Who owns the billing migration now?","startMs":6000,"endMs":8200}
+{"atMs":8850,"kind":"turnEnd","channel":"system","text":"","startMs":8200,"endMs":8200}
+{"atMs":12800,"kind":"final","channel":"microphone","text":"Has anyone reviewed the ledger write path yet?","startMs":10000,"endMs":12200}
+{"atMs":12850,"kind":"turnEnd","channel":"microphone","text":"","startMs":12200,"endMs":12200}
+{"atMs":15900,"kind":"final","channel":"system","text":"Who owns ENG-102?","startMs":14000,"endMs":15300}
+{"atMs":15950,"kind":"turnEnd","channel":"system","text":"","startMs":15300,"endMs":15300}
+{"atMs":19200,"kind":"final","channel":"system","text":"Who owns ENG-102 now?","startMs":17000,"endMs":18600}
+{"atMs":19250,"kind":"turnEnd","channel":"system","text":"","startMs":18600,"endMs":18600}
+{"atMs":24400,"kind":"final","channel":"system","text":"Theo merged the ledger write path on Monday.","startMs":21000,"endMs":23800}
+{"atMs":24450,"kind":"turnEnd","channel":"system","text":"","startMs":23800,"endMs":23800}
+{"atMs":29100,"kind":"final","channel":"system","text":"What do you think about moving the standup to Thursdays?","startMs":25500,"endMs":28500}
+{"atMs":29150,"kind":"turnEnd","channel":"system","text":"","startMs":28500,"endMs":28500}
+{"atMs":32600,"kind":"final","channel":"system","text":"Is it raining where you are?","startMs":30500,"endMs":32000}
+{"atMs":32650,"kind":"turnEnd","channel":"system","text":"","startMs":32000,"endMs":32000}
+{"atMs":36600,"kind":"final","channel":"system","text":"So the launch is still the 21st","startMs":34000,"endMs":36000}
+{"atMs":36650,"kind":"turnEnd","channel":"system","text":"","startMs":36000,"endMs":36000}
+{"atMs":42100,"kind":"final","channel":"system","text":"Is the cutover window still","startMs":40000,"endMs":41500}
+{"atMs":42150,"kind":"turnEnd","channel":"system","text":"","startMs":41500,"endMs":41500}
+{"atMs":43000,"kind":"partial","channel":"system","text":"thirty","startMs":42699,"endMs":42950}
+{"atMs":43900,"kind":"final","channel":"system","text":"thirty minutes?","startMs":42699,"endMs":43300}
+{"atMs":43950,"kind":"turnEnd","channel":"system","text":"","startMs":43300,"endMs":43300}
+{"atMs":49000,"kind":"final","channel":"system","text":"And the read-only window","startMs":47000,"endMs":48400}
+{"atMs":49050,"kind":"turnEnd","channel":"system","text":"","startMs":48400,"endMs":48400}
+{"atMs":50300,"kind":"partial","channel":"system","text":"is it still","startMs":49600,"endMs":50250}
+{"atMs":51800,"kind":"final","channel":"system","text":"is it still half an hour?","startMs":49600,"endMs":51200}
+{"atMs":51850,"kind":"turnEnd","channel":"system","text":"","startMs":51200,"endMs":51200}
+{"atMs":57100,"kind":"final","channel":"system","text":"What is the cap on webhook retries now?","startMs":54000,"endMs":56500}
+{"atMs":57150,"kind":"turnEnd","channel":"system","text":"","startMs":56500,"endMs":56500}
+{"atMs":63600,"kind":"final","channel":"system","text":"Who reviewed the ledger write path?","startMs":61000,"endMs":63000}
+{"atMs":63650,"kind":"turnEnd","channel":"system","text":"","startMs":63000,"endMs":63000}
+{"atMs":70600,"kind":"final","channel":"system","text":"And who was it that wrote the","startMs":68000,"endMs":70000}
+{"atMs":70650,"kind":"turnEnd","channel":"system","text":"","startMs":70000,"endMs":70000}
+{"atMs":73600,"kind":"final","channel":"microphone","text":"Sorry, go on.","startMs":72000,"endMs":73000}
+{"atMs":73650,"kind":"turnEnd","channel":"microphone","text":"","startMs":73000,"endMs":73000}
+{"atMs":82100,"kind":"final","channel":"system","text":"billing migration design?","startMs":79999,"endMs":81500}
+{"atMs":82150,"kind":"turnEnd","channel":"system","text":"","startMs":81500,"endMs":81500}
+{"atMs":88100,"kind":"final","channel":"system","text":"And what's the budget for","startMs":86000,"endMs":87500}
+{"atMs":88150,"kind":"turnEnd","channel":"system","text":"","startMs":87500,"endMs":87500}
+{"atMs":99600,"kind":"final","channel":"system","text":"the whole billing migration?","startMs":97500,"endMs":99000}
+{"atMs":99650,"kind":"turnEnd","channel":"system","text":"","startMs":99000,"endMs":99000}
+{"atMs":116600,"kind":"final","channel":"system","text":"Quick round on the invoice side before we close for the day. The new totals match the figures finance sent","startMs":110000,"endMs":116000}
+{"atMs":122600,"kind":"final","channel":"system","text":"over on Tuesday, and the email layout is approved by design as well. The one piece still missing, as far","startMs":116400,"endMs":122000}
+{"atMs":128600,"kind":"final","channel":"system","text":"as I can tell, is the file customers download from the portal, so who is doing the invoice PDF export?","startMs":122400,"endMs":128000}
+{"atMs":128650,"kind":"turnEnd","channel":"system","text":"","startMs":128000,"endMs":128000}
+{"atMs":137600,"kind":"final","channel":"system","text":"Alright, one more thing on the ledger work before we go. The write path has been quiet since the deploy, and","startMs":131000,"endMs":137000}
+{"atMs":143600,"kind":"final","channel":"system","text":"the dashboards look clean on both sides of the cutover plan. Before anybody flips anything in production, I really want","startMs":137400,"endMs":143000}
+{"atMs":149600,"kind":"final","channel":"system","text":"to be sure I read the setup right, so tell me plainly: which feature flag switches the ledger writes on?","startMs":143400,"endMs":149000}
+{"atMs":149650,"kind":"turnEnd","channel":"system","text":"","startMs":149000,"endMs":149000}
+{"atMs":154100,"kind":"final","channel":"system","text":"So how long does","startMs":152000,"endMs":153500}
+{"atMs":154150,"kind":"turnEnd","channel":"system","text":"","startMs":153500,"endMs":153500}
+{"atMs":155300,"kind":"partial","channel":"system","text":"dual-write run","startMs":154699,"endMs":155250}
+{"atMs":157400,"kind":"final","channel":"system","text":"dual-write run before the cutover?","startMs":154699,"endMs":156800}
+{"atMs":157450,"kind":"turnEnd","channel":"system","text":"","startMs":156800,"endMs":156800}
+{"atMs":169950,"kind":"final","channel":"system","text":"Who is leading the billing migration at this point?","startMs":166350,"endMs":169350}
+{"atMs":170000,"kind":"turnEnd","channel":"system","text":"","startMs":169350,"endMs":169350}
+{"atMs":174450,"kind":"final","channel":"system","text":"When is the billing migration supposed to be done?","startMs":170850,"endMs":173850}
+{"atMs":174500,"kind":"turnEnd","channel":"system","text":"","startMs":173850,"endMs":173850}
+{"atMs":178950,"kind":"final","channel":"system","text":"Where does ENG-101 stand right now?","startMs":175350,"endMs":178350}
+{"atMs":179000,"kind":"turnEnd","channel":"system","text":"","startMs":178350,"endMs":178350}
+{"atMs":183450,"kind":"final","channel":"system","text":"How many days does dual-write last before we switch over?","startMs":179850,"endMs":182850}
+{"atMs":183500,"kind":"turnEnd","channel":"system","text":"","startMs":182850,"endMs":182850}
+{"atMs":187950,"kind":"final","channel":"system","text":"Who put together the design doc for the ledger move?","startMs":184350,"endMs":187350}
+{"atMs":188000,"kind":"turnEnd","channel":"system","text":"","startMs":187350,"endMs":187350}
+{"atMs":192450,"kind":"final","channel":"system","text":"Do we have a budget figure for the migration work?","startMs":188850,"endMs":191850}
+{"atMs":192500,"kind":"turnEnd","channel":"system","text":"","startMs":191850,"endMs":191850}
+{"atMs":196950,"kind":"final","channel":"system","text":"Who is our account manager at the payment processor?","startMs":193350,"endMs":196350}
+{"atMs":197000,"kind":"turnEnd","channel":"system","text":"","startMs":196350,"endMs":196350}
+{"atMs":201450,"kind":"final","channel":"system","text":"Did anyone review the write path to the new ledger?","startMs":197850,"endMs":200850}
+{"atMs":201500,"kind":"turnEnd","channel":"system","text":"","startMs":200850,"endMs":200850}
+{"atMs":205950,"kind":"final","channel":"system","text":"Who is on ENG-102 these days?","startMs":202350,"endMs":205350}
+{"atMs":206000,"kind":"turnEnd","channel":"system","text":"","startMs":205350,"endMs":205350}
+{"atMs":210450,"kind":"final","channel":"system","text":"How long will the read-only window last on cutover night?","startMs":206850,"endMs":209850}
+{"atMs":210500,"kind":"turnEnd","channel":"system","text":"","startMs":209850,"endMs":209850}
+{"atMs":214950,"kind":"final","channel":"system","text":"How many retries does a webhook get before it gives up?","startMs":211350,"endMs":214350}
+{"atMs":215000,"kind":"turnEnd","channel":"system","text":"","startMs":214350,"endMs":214350}
+{"atMs":219450,"kind":"final","channel":"system","text":"What flag turns on the writes to the new ledger?","startMs":215850,"endMs":218850}
+{"atMs":219500,"kind":"turnEnd","channel":"system","text":"","startMs":218850,"endMs":218850}
+{"atMs":229950,"kind":"final","channel":"system","text":"Is Theo still the one in charge of the billing migration?","startMs":222500,"endMs":225000}
+{"atMs":229999,"kind":"turnEnd","channel":"system","text":"","startMs":225000,"endMs":225000}
+{"atMs":230000,"kind":"final","channel":"system","text":"What state is ENG-101 in at the moment?","startMs":225800,"endMs":228000}
+{"atMs":230000,"kind":"turnEnd","channel":"system","text":"","startMs":228000,"endMs":228000}
+{"atMs":238100,"kind":"final","channel":"system","text":"Thanks all, talk tomorrow.","startMs":236000,"endMs":237500}
+{"atMs":238150,"kind":"turnEnd","channel":"system","text":"","startMs":237500,"endMs":237500}

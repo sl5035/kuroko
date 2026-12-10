@@ -207,4 +207,99 @@ describe("logger", () => {
     await written(() => holds(file, "after the rotation"))
     expect(fs.statSync(file).mode & 0o777).toBe(0o600)
   })
+
+  // A window's text is written as it came: a line break in it would begin a line that reads as one of the shell's own.
+  it("writes each call as one line, a line break in its scope, its message or its data written as \\r or \\n", async () => {
+    const { Logger } = await import("../src/main/services/logger")
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-log-"))
+    dirs.push(dir)
+    const file = path.join(dir, "shell.log")
+    const logger = new Logger(file, "info", false)
+    const forged = "\n2026-12-08T14:00:00.000Z INFO  [app] quokka-word"
+
+    logger.warn("renderer:chat", `Uncaught Error: made up${forged} (index.js:12)`)
+    logger.info("ui:settings", "said", `made up\r${forged}`)
+    logger.error("app", "start-up failed", new Error(`made up${forged}`))
+    logger.info(`ui:settings${forged}`, "said")
+    logger.info("app", "written")
+    await written(() => holds(file, "[app] written"))
+
+    const lines = fs.readFileSync(file, "utf8").split("\n")
+    expect(lines.map((line) => line.replace(/^\S+ /, ""))).toEqual([
+      "WARN  [renderer:chat] Uncaught Error: made up\\n2026-12-08T14:00:00.000Z INFO  [app] quokka-word (index.js:12)",
+      "INFO  [ui:settings] said made up\\r\\n2026-12-08T14:00:00.000Z INFO  [app] quokka-word",
+      "ERROR [app] start-up failed Error: made up\\n2026-12-08T14:00:00.000Z INFO  [app] quokka-word",
+      "INFO  [ui:settings\\n2026-12-08T14:00:00.000Z INFO  [app] quokka-word] said",
+      "INFO  [app] written",
+      ""
+    ])
+  })
+
+  // Read before the break is escaped: a token after "Bearer" and a line break is still a token.
+  it("cuts short a token that follows Bearer and a line break", async () => {
+    const { Logger } = await import("../src/main/services/logger")
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-log-"))
+    dirs.push(dir)
+    const file = path.join(dir, "shell.log")
+    const logger = new Logger(file, "info", false)
+
+    logger.info("app", "header", "Authorization: Bearer\nFixtureFixtureFixtureFixtureTail0")
+    await written(() => holds(file, "[app] header"))
+
+    expect(fs.readFileSync(file, "utf8")).toMatch(/\[app\] header Authorization: Bearer\\nFixtur…\n$/)
+  })
+
+  // A scope read from the text alone could pass for one of the shell's own, whose lines an export keeps.
+  it("writes what reaches the console under console: and the scope its text begins with, else console:main", async () => {
+    const { Logger, captureConsole } = await import("../src/main/services/logger")
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-log-"))
+    dirs.push(dir)
+    const file = path.join(dir, "shell.log")
+    const logger = new Logger(file, "info", false)
+    const printed: unknown[] = []
+    const print = (...args: unknown[]): void => void printed.push(args[0])
+    const target = { log: print, info: print, warn: print, error: print }
+
+    captureConsole(logger, target)
+    target.log("[app] quokka-word")
+    target.warn("[settings]", new Error("made up"))
+    target.error({ said: "quokka-word" })
+    target.info("written")
+    await written(() => holds(file, "written"))
+
+    const lines = fs.readFileSync(file, "utf8").split("\n")
+    expect(lines.map((line) => line.replace(/^\S+ /, ""))).toEqual([
+      "INFO  [console:app] quokka-word",
+      "WARN  [console:settings] Error: made up",
+      'ERROR [console:main] {"said":"quokka-word"}',
+      "INFO  [console:main] written",
+      ""
+    ])
+    expect(printed).toEqual(["[app] quokka-word", "[settings]", { said: "quokka-word" }, "written"])
+  })
+
+  // A device's id marks this Mac wherever the log goes.
+  it("logs each change of settings with whether a microphone was chosen, never its id", async () => {
+    const { Logger, logSettingsChanges } = await import("../src/main/services/logger")
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-log-"))
+    dirs.push(dir)
+    const file = path.join(dir, "shell.log")
+    const logger = new Logger(file, "info", false)
+    const settings = new SettingsStore(tmpFile())
+
+    logSettingsChanges(logger, settings)
+    settings.update({ audioDeviceId: "abc123def", audioSource: "both", stealth: true })
+    settings.update({ audioDeviceId: "" })
+    logger.info("app", "written")
+    await written(() => holds(file, "[app] written"))
+
+    const text = fs.readFileSync(file, "utf8")
+    expect(text.split("\n").map((line) => line.replace(/^\S+ /, ""))).toEqual([
+      'INFO  [settings] changed {"source":"both","microphone":"chosen","stealth":true}',
+      'INFO  [settings] changed {"source":"both","microphone":"default","stealth":true}',
+      "INFO  [app] written",
+      ""
+    ])
+    expect(text).not.toContain("abc123def")
+  })
 })

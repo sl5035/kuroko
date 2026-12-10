@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import type { EventChannel, EventMap } from "@shared/ipc"
-import type { SettingsView, WindowSettings, WindowsState } from "@shared/types"
+import type { SettingsPatch, SettingsView, WindowsState } from "@shared/types"
 import { api } from "./api"
 import { refreshWhileVisible } from "./refresh"
 
@@ -11,13 +11,13 @@ export function useEvent<K extends EventChannel>(channel: K, handler: (payload: 
   useEffect(() => api.on(channel, (payload) => ref.current(payload)), [channel])
 }
 
-export function useSettings(): [SettingsView | null, (patch: Partial<WindowSettings>) => Promise<void>] {
+export function useSettings(): [SettingsView | null, (patch: SettingsPatch) => Promise<void>] {
   const [settings, setSettings] = useState<SettingsView | null>(null)
   useEffect(() => {
     void api.invoke("settings:get").then(setSettings)
   }, [])
   useEvent("settings:changed", setSettings)
-  const update = useCallback(async (patch: Partial<WindowSettings>) => {
+  const update = useCallback(async (patch: SettingsPatch) => {
     setSettings(await api.invoke("settings:update", patch))
   }, [])
   return [settings, update]

@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { createAnthropicProvider } from "../../src/models/anthropic"
 import { CATALOG } from "../../src/models/catalog"
-import type { Effort, LlmEvent, LlmRequest } from "../../src/models/types"
+import { TAKES_TOOLS, type Effort, type LlmEvent, type LlmRequest, type LlmTool, type LlmToolRound } from "../../src/models/types"
 import type { RecordedExchange } from "../../src/testing/index"
 import {
   answered,
+  answeredGet,
   API_KEY,
   benchFor,
   bodiesOf,
@@ -16,10 +17,12 @@ import {
   sse,
   streamed,
   streamedAs,
+  thrownBy,
   type WireEvent
 } from "./recordings"
 
 const MESSAGES = "https://api.anthropic.com/v1/messages"
+const MODELS = "https://api.anthropic.com/v1/models?limit=1000"
 
 /** A question as the answer engine sends it. Every word of it is made up, like everything else in this file. */
 const ASK: LlmRequest = {
@@ -43,6 +46,29 @@ const CONTENT = [API_KEY, "numbered excerpts", "checkout rollout", "weekly relea
 /** The counts a reply begins with when most of its prompt was read from the provider's cache. */
 const MOSTLY_CACHED = { input_tokens: 304, cache_creation_input_tokens: 0, cache_read_input_tokens: 1536, output_tokens: 1 }
 const UNCACHED = { input_tokens: 40, output_tokens: 1 }
+/** A tool a deep answer may offer the model. */
+const TOOL: LlmTool = {
+  name: "search",
+  description: "Searches the release notes.",
+  inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false }
+}
+/** A round of one call as a later turn would send it back, in the shape the provider's own turn would have. */
+const ROUND: LlmToolRound = {
+  replay: {
+    provider: "anthropic",
+    items: [{ type: "tool_use", id: "toolu_01Kq7MadeUp", name: "search", input: { query: "checkout rollout" } }]
+  },
+  results: [{ callId: "toolu_01Kq7MadeUp", text: "<excerpts></excerpts>" }],
+  note: "Two rounds are left."
+}
+/** Three made-up models as Anthropic lists them: one in use, one it has deprecated, one of no stage it says. */
+const LISTED_MODELS = [
+  listedModel("made-up-bilby-6", { display_name: "  Made-up Bilby 6 " }),
+  listedModel("made-up-potoroo-5", { display_name: "Made-up Potoroo 5", lifecycle: "deprecated" }),
+  listedModel("made-up-bilby-5-large", { display_name: "Made-up Bilby 5 Large", lifecycle: undefined })
+]
+/** What must never be found in a listing's failure or in the log: the key, and the id of every model listed. */
+const LISTED_CONTENT = [API_KEY, "made-up-bilby-6", "made-up-potoroo-5", "made-up-bilby-5-large"]
 
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -99,6 +125,32 @@ function errorBody(type: string): unknown {
     error: { type, message: `Could not process "When does the checkout rollout start?"` },
     request_id: "req_011Cmadeup7Qz"
   }
+}
+
+/**
+ * A made-up model as Anthropic's list of models writes one, with `fields` in place of or beside what it writes of every
+ * model; a field given as undefined is left out. Its capabilities are null, as the provider may write them.
+ */
+function listedModel(id: string, fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    type: "model",
+    id,
+    display_name: id,
+    created_at: "2026-10-01T00:00:00Z",
+    lifecycle: "active",
+    deprecated_at: null,
+    retires_at: null,
+    line: null,
+    max_input_tokens: 1_000_000,
+    max_tokens: 128_000,
+    capabilities: null,
+    ...fields
+  }
+}
+
+/** A page of the list of models as the provider answers with one: what it lists, and whether more follow. */
+function modelsPage(data: Record<string, unknown>[], hasMore = false): unknown {
+  return { data, has_more: hasMore, first_id: data.at(0)?.id ?? null, last_id: data.at(-1)?.id ?? null }
 }
 
 describe("a reply from Anthropic", () => {
@@ -423,7 +475,8 @@ describe("the request Anthropic is sent", () => {
     const requests = await sent(setup([streamed(MESSAGES, reply(PIECES))]))
 
     expect(requests.map((request) => request.headers.authorization)).toEqual([`Bearer ${API_KEY}`])
-    expect(requests).toEqual(unset)
+    // The SDK hands each request a signal of its own: everything else of the two is the same.
+    expect(requests).toEqual(unset.map((request) => ({ ...request, signal: expect.any(AbortSignal) })))
   })
 
   test("goes to the address the adapter was given in place of Anthropic's own", async () => {
@@ -434,6 +487,37 @@ describe("the request Anthropic is sent", () => {
     await eventsOf(provider.stream(ASK))
 
     expect(bench.http.requests.map((request) => request.url)).toEqual([proxied])
+  })
+})
+
+describe("a request to Anthropic that asks for tools", () => {
+  test.each<[string, Partial<LlmRequest>]>([
+    ["tools", { tools: [TOOL] }],
+    ["a choice of tool", { toolChoice: "auto" }],
+    ["a round of calls", { toolRounds: [ROUND] }],
+    ["a mark for caching turns, though it is false", { cacheTurns: false }]
+  ])("is refused when it carries %s, as a bad request, before anything is sent", (_label, asking) => {
+    const { http, provider } = setup([streamed(MESSAGES, reply(PIECES))])
+
+    const refusal = thrownBy(() => provider.stream({ ...ASK, ...asking }))
+
+    expectProviderError(refusal, { provider: "anthropic", failure: "bad_request" })
+    expect(http.requests).toEqual([])
+  })
+
+  test("is not one that leaves each of them undefined: that is sent as a request without them", async () => {
+    const { http, provider } = setup([streamed(MESSAGES, reply(PIECES)), streamed(MESSAGES, reply(PIECES))])
+
+    await eventsOf(provider.stream(ASK))
+    await eventsOf(provider.stream({ ...ASK, tools: undefined, toolChoice: undefined, toolRounds: undefined, cacheTurns: undefined }))
+
+    const [bare, unset] = http.requests.map((request) => request.body)
+    expect(http.requests).toHaveLength(2)
+    expect(unset).toBe(bare)
+  })
+
+  test("leaves Anthropic out of the providers that take tools: OpenAI's is the one adapter that does", () => {
+    expect([...TAKES_TOOLS]).toEqual(["openai"])
   })
 })
 
@@ -693,6 +777,195 @@ describe("a call to Anthropic that is cancelled", () => {
   })
 })
 
+describe("the models Anthropic lists", () => {
+  test("are the provider's list in its order, each under its display name trimmed, answering, and retiring once deprecated", async () => {
+    const { provider } = setup([answeredGet(MODELS, 200, modelsPage(LISTED_MODELS))])
+
+    const models = await provider.listModels(new AbortController().signal)
+
+    expect(models).toEqual([
+      { id: "made-up-bilby-6", name: "Made-up Bilby 6", kind: "answer", deprecated: false },
+      { id: "made-up-potoroo-5", name: "Made-up Potoroo 5", kind: "answer", deprecated: true },
+      { id: "made-up-bilby-5-large", name: "Made-up Bilby 5 Large", kind: "answer", deprecated: false }
+    ])
+  })
+
+  test.each([
+    ["empty", ""],
+    ["blank", "  "],
+    ["null", null],
+    ["left out", undefined]
+  ])("name a model by its id where its display name is %s", async (_told, displayName) => {
+    const { provider } = setup([answeredGet(MODELS, 200, modelsPage([listedModel("made-up-quokka-4", { display_name: displayName })]))])
+
+    const models = await provider.listModels(new AbortController().signal)
+
+    expect(models).toEqual([{ id: "made-up-quokka-4", name: "made-up-quokka-4", kind: "answer", deprecated: false }])
+  })
+
+  test("leave out a model the provider has retired, which no call can use", async () => {
+    const items = [listedModel("made-up-dunnart-3", { lifecycle: "retired" }), listedModel("made-up-bilby-6")]
+    const { provider } = setup([answeredGet(MODELS, 200, modelsPage(items))])
+
+    const models = await provider.listModels(new AbortController().signal)
+
+    expect(models.map(({ id }) => id)).toEqual(["made-up-bilby-6"])
+  })
+
+  test("take a model whose capabilities are null as one whose capabilities are written out: none of them is read", async () => {
+    const effort = { supported: true, low: { supported: true }, medium: { supported: true }, high: { supported: true }, xhigh: null }
+    const items = [listedModel("made-up-bilby-6"), listedModel("made-up-potoroo-5", { capabilities: { effort } })]
+    const { provider } = setup([answeredGet(MODELS, 200, modelsPage(items))])
+
+    const models = await provider.listModels(new AbortController().signal)
+
+    expect(models.map(({ id }) => id)).toEqual(["made-up-bilby-6", "made-up-potoroo-5"])
+  })
+
+  test("leave out an item without an id and one whose id is no text, and keep the rest", async () => {
+    const { id: _id, ...nameless } = listedModel("made-up-bilby-6")
+    const items = [nameless, listedModel("made-up-potoroo-5"), { ...listedModel("made-up-numbat"), id: 7 }]
+    const { provider } = setup([answeredGet(MODELS, 200, modelsPage(items))])
+
+    const models = await provider.listModels(new AbortController().signal)
+
+    expect(models).toEqual([{ id: "made-up-potoroo-5", name: "made-up-potoroo-5", kind: "answer", deprecated: false }])
+  })
+
+  test("are asked for in one GET of a thousand at most, with no body, the key as a bearer token, and the API version", async () => {
+    const { http, provider } = setup([answeredGet(MODELS, 200, modelsPage(LISTED_MODELS))])
+
+    await provider.listModels(new AbortController().signal)
+
+    expect(http.requests.map(({ method, url, body }) => [method, url, body])).toEqual([["GET", MODELS, ""]])
+    expect(http.requests[0]?.headers.authorization).toBe(`Bearer ${API_KEY}`)
+    expect(http.requests[0]?.headers["anthropic-version"]).toBe("2026-10-21")
+  })
+
+  test("are the first page alone, whatever it says of more", async () => {
+    const next = "https://api.anthropic.com/v1/models?limit=1000&after_id=made-up-bilby-5-large"
+    const { http, provider } = setup([
+      answeredGet(MODELS, 200, modelsPage(LISTED_MODELS, true)),
+      answeredGet(next, 200, modelsPage([listedModel("made-up-quokka-4")]))
+    ])
+
+    const models = await provider.listModels(new AbortController().signal)
+
+    expect(models).toHaveLength(3)
+    expect(http.requests).toHaveLength(1)
+  })
+
+  test.each([
+    [401, "authentication_error", "auth"],
+    [403, "permission_error", "auth"],
+    [500, "api_error", "unavailable"]
+  ] as const)(
+    "fail as a reply does when the provider answers with status %i and the type %s: as %s, with the status",
+    async (status, type, failure) => {
+      const { http, provider } = setup([answeredGet(MODELS, status, errorBody(type))])
+
+      const error = await failureOf(provider.listModels(new AbortController().signal))
+
+      expectProviderError(error, { provider: "anthropic", failure, status })
+      expect(http.requests).toHaveLength(1)
+    }
+  )
+
+  test("fail as rate limited, with the wait the provider asked for", async () => {
+    const { provider } = setup([answeredGet(MODELS, 429, errorBody("rate_limit_error"), { "retry-after": "2" })])
+
+    const error = await failureOf(provider.listModels(new AbortController().signal))
+
+    expectProviderError(error, { provider: "anthropic", failure: "rate_limited", status: 429, retryAfterMs: 2_000 })
+  })
+
+  test.each<[told: string, answer: RecordedExchange]>([
+    [
+      "a body that is no JSON",
+      {
+        request: { method: "GET", url: MODELS },
+        response: { status: 200, headers: { "content-type": "application/json" }, body: '{"data": [' }
+      }
+    ],
+    ["data that is no list", answeredGet(MODELS, 200, { data: listedModel("made-up-bilby-6"), has_more: false })]
+  ])("fail as unavailable when the provider answers with %s", async (_told, answer) => {
+    const { provider } = setup([answer])
+
+    const error = await failureOf(provider.listModels(new AbortController().signal))
+
+    expectProviderError(error, { provider: "anthropic", failure: "unavailable" })
+  })
+
+  test("reach no one when the listing's signal had aborted before it began, and are told as cancelled", async () => {
+    const { http, provider } = setup([answeredGet(MODELS, 200, modelsPage(LISTED_MODELS))])
+
+    const error = await failureOf(provider.listModels(AbortSignal.abort()))
+
+    expectProviderError(error, { provider: "anthropic", failure: "cancelled" })
+    expect(http.requests).toEqual([])
+  })
+
+  test("are told as cancelled when the listing is called off before the provider has answered", async () => {
+    const listed = answeredGet(MODELS, 200, modelsPage(LISTED_MODELS))
+    const { clock, http, provider } = setup([{ ...listed, response: { ...listed.response, afterMs: 1_000 } }])
+    const caller = new AbortController()
+
+    const listing = failureOf(provider.listModels(caller.signal))
+    await clock.turn()
+    caller.abort()
+
+    expectProviderError(await listing, { provider: "anthropic", failure: "cancelled" })
+    expect(http.requests).toHaveLength(1)
+  })
+
+  test("hold nothing of the key or of a model's id, and neither does the log", async () => {
+    const { logger, provider } = setup([
+      answeredGet(MODELS, 200, modelsPage(LISTED_MODELS)),
+      answeredGet(MODELS, 401, errorBody("authentication_error"))
+    ])
+
+    await provider.listModels(new AbortController().signal)
+    const error = await failureOf(provider.listModels(new AbortController().signal))
+
+    const told = JSON.stringify([error, error instanceof Error ? [error.message, error.stack, String(error.cause)] : error])
+    for (const content of LISTED_CONTENT) expect(told).not.toContain(content)
+    logger.assertNoContent(LISTED_CONTENT)
+  })
+
+  test("are asked of the address the adapter was given in place of Anthropic's own", async () => {
+    const proxied = "https://models.example.com/relay/v1/models?limit=1000"
+    const bench = benchFor(["models.example.com"], [answeredGet(proxied, 200, modelsPage(LISTED_MODELS))])
+    const provider = createAnthropicProvider({ fetch: bench.http.fetch, apiKey: API_KEY, baseUrl: "https://models.example.com/relay" })
+
+    await provider.listModels(new AbortController().signal)
+
+    expect(bench.http.requests.map((request) => request.url)).toEqual([proxied])
+  })
+
+  test("are asked for once when the provider fails the listing, and never again", async () => {
+    const { http, provider } = setup([
+      answeredGet(MODELS, 529, errorBody("overloaded_error")),
+      answeredGet(MODELS, 200, modelsPage(LISTED_MODELS))
+    ])
+
+    await failureOf(provider.listModels(new AbortController().signal))
+
+    expect(http.requests.map((request) => request.headers["x-stainless-retry-count"])).toEqual(["0"])
+    expect(() => http.assertAllUsed()).toThrow("1 recordings were never requested")
+  })
+
+  test("are asked through the fetch the adapter was handed: with Anthropic's host not on the allow-list, nothing is sent", async () => {
+    const bench = benchFor([], [answeredGet(MODELS, 200, modelsPage(LISTED_MODELS))])
+    const provider = createAnthropicProvider({ fetch: bench.http.fetch, apiKey: API_KEY })
+
+    const error = await failureOf(provider.listModels(new AbortController().signal))
+
+    expectProviderError(error, { provider: "anthropic", failure: "unavailable" })
+    expect(bench.http.requests).toEqual([])
+    expect(bench.logger.records).toEqual([{ level: "warn", scope: "http", event: "refused", fields: { host: "api.anthropic.com" } }])
+  })
+})
+
 describe("what the Anthropic adapter leaves to the model runner and to the Http seam", () => {
   test.each([408, 409, 429, 500, 502, 503, 504, 529])("sends a call that failed with status %i once, and never again", async (status) => {
     const { http, provider } = setup([answered(MESSAGES, status, errorBody("api_error")), streamed(MESSAGES, reply(PIECES))])
@@ -712,7 +985,8 @@ describe("what the Anthropic adapter leaves to the model runner and to the Http 
     await eventsOf(provider.stream({ ...ASK, cachedContext: BRIEF }))
 
     expect(http.requests).toHaveLength(2)
-    expect(http.requests[1]).toEqual(http.requests[0])
+    // The SDK hands each request a signal of its own: everything else of the two is the same.
+    expect(http.requests[1]).toEqual({ ...http.requests[0], signal: expect.any(AbortSignal) })
   })
 
   test("sends every request through the fetch it was handed: a host that is not on the allow-list is never reached", async () => {

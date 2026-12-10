@@ -1,23 +1,47 @@
 import { describe, expect, test } from "vitest"
 import {
+  answerHasErasedObject,
   answersAskedIn,
+  deleteUnshownLeftovers,
   eraseAnswersFrom,
+  eraseUnshownAnswers,
   failRunningAnswers,
   finishAnswer,
+  followUpsSince,
+  insertAccount,
   insertAnswer,
+  isAnswerHidden,
+  MIGRATIONS,
+  newestVersion,
   readAnswer,
   recordReads,
   saveAnswerVerdict,
+  showAnswer,
+  startFollowUp,
   type AnswerCitation,
   type AnswerEnd,
   type AnswerOutcome,
   type AnswerTrigger,
   type Db,
   type NewAnswer,
-  type StoredAnswer
+  type StoredAnswer,
+  type TrailStep
 } from "../../src/store/index"
 import { disconnectAccount } from "../../src/ingest/disconnect"
-import { ACCOUNT, append, at, message, openBench, removal } from "../ingest/support"
+import { FakeClock } from "../../src/testing/index"
+import { ACCOUNT, afterMs, append, at, connect, HOUR, issue, message, openBench, OTHER_ACCOUNT, removal, START } from "../ingest/support"
+import {
+  databaseAt,
+  fillKnowledge,
+  fillMeeting,
+  fillModelsAndAnswers,
+  insert,
+  migrateTo,
+  rowsOf as everyRowOf,
+  tableNames,
+  TIME
+} from "./migrations/support"
+import { planOf } from "./support"
 
 const ASKED: NewAnswer = {
   id: "answer-1",
@@ -27,16 +51,59 @@ const ASKED: NewAnswer = {
   question: "Who owns the billing migration now?",
   promptVersion: "made-up-prompt-1"
 }
-const RUNNING: StoredAnswer = { ...ASKED, state: "running", reason: null, text: null, timings: null, citations: [], verdict: null }
+const RUNNING: StoredAnswer = {
+  ...ASKED,
+  state: "running",
+  reason: null,
+  text: null,
+  lines: null,
+  trail: null,
+  checkVersion: null,
+  timings: null,
+  citations: [],
+  verdict: null
+}
 const OWNER_CITATION: AnswerCitation = { n: 1, chunkId: "chunk-owner", source: "linear", objectId: "issue-101", eventSeq: 7 }
 const KICKOFF_CITATION: AnswerCitation = { n: 3, chunkId: "chunk-kickoff", source: "slack", objectId: "m-kickoff", eventSeq: 2 }
 const CITED: AnswerEnd = {
   state: "cited",
   reason: null,
   text: "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor) [E1][E3]\n- ENG-101 is in review [E1]",
-  timings: { retrievalMs: 35, firstTextMs: 480, firstLineMs: 515, totalMs: 650 },
+  lines: null,
+  checkVersion: null,
+  timings: { retrievalMs: 35, firstTextMs: 480, firstLineMs: 515, firstConfirmedMs: null, totalMs: 650 },
   citations: [KICKOFF_CITATION, OWNER_CITATION],
   objects: []
+}
+// An end whose lines were checked: the headline was confirmed, and the bullet was taken away, so the text holds the headline alone.
+const CHECKED: AnswerEnd = {
+  ...CITED,
+  text: "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor) [E1][E3]",
+  lines: [
+    { n: 1, kind: "headline", state: "confirmed", reason: "supported" },
+    { n: 2, kind: "bullet", state: "withdrawn", reason: "contradicted" }
+  ],
+  checkVersion: "made-up-check-1"
+}
+const CHECKED_JSON =
+  '[{"n":1,"kind":"headline","state":"confirmed","reason":"supported"},{"n":2,"kind":"bullet","state":"withdrawn","reason":"contradicted"}]'
+// The steps of a deeper search, in the order they ran: a search by its words, a read around an excerpt by its title, a search again.
+const TRAIL: TrailStep[] = [
+  { round: 1, tool: "search", say: "billing migration owner", found: 3 },
+  { round: 1, tool: "read", say: "ENG-101 Migrate billing to the new ledger service", found: 2 },
+  { round: 2, tool: "search", say: "ledger service handover", found: 0 }
+]
+// An answer that showed no line: its deeper search ran those steps, and its model then said that nothing it found answers the question.
+const SEARCHED: AnswerEnd = {
+  state: "not_recorded",
+  reason: "model_said_so",
+  text: null,
+  lines: null,
+  checkVersion: null,
+  timings: { retrievalMs: 35, firstTextMs: 480, firstLineMs: null, firstConfirmedMs: null, totalMs: 21_400 },
+  citations: [],
+  objects: [],
+  trail: TRAIL
 }
 
 /** A meeting that is live, for an answer to be asked in. */
@@ -47,6 +114,11 @@ function meeting(db: Db, id: string): string {
 
 function rowsOf(db: Db, table: "answer" | "answer_citation" | "answer_feedback" | "read_audit"): unknown[] {
   return db.all(`SELECT * FROM ${table} ORDER BY rowid`)
+}
+
+/** What the one answer of a store holds of its lines: their text, what their checks came to, and the version they were checked under. */
+function linesHeld(db: Db): unknown {
+  return db.get("SELECT text, lines_json, check_version FROM answer")
 }
 
 describe("answersAskedIn", () => {
@@ -83,18 +155,40 @@ describe("insertAnswer", () => {
         reason: null,
         text: null,
         prompt_version: "made-up-prompt-1",
-        timings_json: null
+        timings_json: null,
+        lines_json: null,
+        check_version: null,
+        trail_json: null,
+        follow_up_at: null,
+        follow_up_version: null,
+        shown_at: at(0)
       }
     ])
   })
 
-  test.each(["typed", "manual", "auto"] as const)("stores what set the question off: %s", (trigger: AnswerTrigger) => {
+  test.each(["typed", "manual", "auto", "suggested"] as const)("stores what set the question off: %s", (trigger: AnswerTrigger) => {
     const { db } = openBench()
 
     insertAnswer(db, { ...ASKED, trigger })
 
     expect(readAnswer(db, "answer-1")?.trigger).toBe(trigger)
   })
+
+  test.each([
+    ["typed", at(0)],
+    ["manual", at(0)],
+    ["auto", at(0)],
+    ["suggested", null]
+  ] as const)(
+    "stores an answer of every kind but suggested as shown when it is asked, and a suggested one as hidden: %s, shown at %s",
+    (trigger, shownAt) => {
+      const { db } = openBench()
+
+      insertAnswer(db, { ...ASKED, trigger })
+
+      expect(db.get("SELECT shown_at FROM answer")).toEqual({ shown_at: shownAt })
+    }
+  )
 
   test("stores the meeting an answer was asked in, and refuses a meeting that is not there", () => {
     const { db } = openBench()
@@ -112,6 +206,46 @@ describe("insertAnswer", () => {
 
     expect(() => insertAnswer(db, { ...ASKED, question: "When is it due?" })).toThrow(/UNIQUE constraint failed/)
     expect(readAnswer(db, "answer-1")?.question).toBe("Who owns the billing migration now?")
+  })
+})
+
+describe("startFollowUp", () => {
+  test("notes when a deeper search started for a running answer and under which instructions, and leaves an answer that has ended as it is", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+    insertAnswer(db, { ...ASKED, id: "answer-2" })
+    finishAnswer(db, "answer-2", CITED)
+    const ended = readAnswer(db, "answer-2")
+
+    startFollowUp(db, "answer-1", { at: at(1), version: "made-up-slow-1" })
+    startFollowUp(db, "answer-2", { at: at(1), version: "made-up-slow-1" })
+
+    expect(db.all("SELECT id, state, follow_up_at, follow_up_version FROM answer ORDER BY id")).toEqual([
+      { id: "answer-1", state: "running", follow_up_at: at(1), follow_up_version: "made-up-slow-1" },
+      { id: "answer-2", state: "cited", follow_up_at: null, follow_up_version: null }
+    ])
+    expect(readAnswer(db, "answer-2")).toEqual(ended)
+  })
+})
+
+describe("followUpsSince", () => {
+  test("counts a deeper search that started a millisecond after the time it is given, and not one that started at that time", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+    startFollowUp(db, "answer-1", { at: afterMs(60_000), version: "made-up-slow-1" })
+
+    expect([followUpsSince(db, afterMs(59_999)), followUpsSince(db, afterMs(60_000))]).toEqual([1, 0])
+  })
+
+  test("counts every answer that followed up, whether it has ended or still runs, and none that did not", () => {
+    const { db } = openBench()
+    for (const id of ["answer-1", "answer-2", "answer-3"]) insertAnswer(db, { ...ASKED, id })
+    startFollowUp(db, "answer-1", { at: at(1), version: "made-up-slow-1" })
+    startFollowUp(db, "answer-2", { at: at(2), version: "made-up-slow-1" })
+    finishAnswer(db, "answer-1", SEARCHED)
+    finishAnswer(db, "answer-3", CITED)
+
+    expect([followUpsSince(db, at(0)), followUpsSince(db, at(1)), followUpsSince(db, at(2))]).toEqual([2, 1, 0])
   })
 })
 
@@ -136,6 +270,75 @@ describe("finishAnswer", () => {
     ])
   })
 
+  test("stores what the check of each line came to beside the text, and the version of the instructions the lines were checked under", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+
+    finishAnswer(db, "answer-1", CHECKED)
+
+    expect(readAnswer(db, "answer-1")).toEqual({
+      ...RUNNING,
+      state: "cited",
+      text: CHECKED.text,
+      lines: CHECKED.lines,
+      checkVersion: "made-up-check-1",
+      timings: CITED.timings,
+      citations: [OWNER_CITATION, KICKOFF_CITATION]
+    })
+    // Byte for byte: each line's number, kind, state and reason, in that order, and nothing of what a line says.
+    expect(linesHeld(db)).toEqual({ text: CHECKED.text, lines_json: CHECKED_JSON, check_version: "made-up-check-1" })
+  })
+
+  test("stores how long it took until a line was first confirmed among the timings, and reads it back as stored", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+    const timings = { ...CITED.timings, firstConfirmedMs: 1_300 }
+
+    finishAnswer(db, "answer-1", { ...CHECKED, timings })
+
+    expect(readAnswer(db, "answer-1")?.timings).toEqual(timings)
+  })
+
+  test("stores neither for an end that names no line: such an answer reads back without them", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+
+    finishAnswer(db, "answer-1", CITED)
+
+    expect(linesHeld(db)).toEqual({ text: CITED.text, lines_json: null, check_version: null })
+    expect(readAnswer(db, "answer-1")).toMatchObject({ lines: null, checkVersion: null })
+  })
+
+  test("stores the steps of a deeper search beside the text, as JSON, and reads them back in the order they ran", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+
+    finishAnswer(db, "answer-1", { ...CITED, trail: TRAIL })
+
+    expect(readAnswer(db, "answer-1")).toEqual({
+      ...RUNNING,
+      state: "cited",
+      text: CITED.text,
+      trail: TRAIL,
+      timings: CITED.timings,
+      citations: [OWNER_CITATION, KICKOFF_CITATION]
+    })
+    expect(db.get("SELECT text, trail_json FROM answer")).toEqual({ text: CITED.text, trail_json: JSON.stringify(TRAIL) })
+  })
+
+  test.each([
+    ["names no trail", undefined],
+    ["names a trail of no step", []]
+  ] as const)("stores no trail for an end that %s, and such an answer reads back with none", (_what, trail) => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+
+    finishAnswer(db, "answer-1", { ...SEARCHED, trail })
+
+    expect(db.get("SELECT trail_json FROM answer")).toEqual({ trail_json: null })
+    expect(readAnswer(db, "answer-1")).toMatchObject({ state: "not_recorded", text: null, trail: null })
+  })
+
   test.each([
     ["cited", null],
     ["partial", null],
@@ -151,7 +354,9 @@ describe("finishAnswer", () => {
       state,
       reason,
       text: null,
-      timings: { retrievalMs: 35, firstTextMs: null, firstLineMs: null, totalMs: 40 },
+      lines: null,
+      checkVersion: null,
+      timings: { retrievalMs: 35, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 40 },
       citations: [],
       objects: []
     })
@@ -160,7 +365,7 @@ describe("finishAnswer", () => {
       ...RUNNING,
       state,
       reason,
-      timings: { retrievalMs: 35, firstTextMs: null, firstLineMs: null, totalMs: 40 }
+      timings: { retrievalMs: 35, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 40 }
     })
   })
 
@@ -212,6 +417,9 @@ describe("the objects an answer's excerpts were cut from", () => {
   const ROOT = { accountId: ACCOUNT, source: "slack", objectId: "m-root" }
   const REPLY = { accountId: ACCOUNT, source: "slack", objectId: "m-reply" }
   const ISSUE = { accountId: ACCOUNT, source: "linear", objectId: "issue-101" }
+  const REPLY_DELETED = removal("tombstone", message("m-reply"), at(5))
+  // The reply under the id it had, in a version newer than its deletion.
+  const REPLY_ANEW = message("m-reply", { parentId: "m-root", text: "The rollout starts on Tuesday." }, { occurredAt: at(6) })
 
   /** A store with three answers that have ended: the first cut from a thread's two messages, the second from an issue, the third from nothing. */
   function threeAnswers() {
@@ -279,6 +487,135 @@ describe("the objects an answer's excerpts were cut from", () => {
     expect(objectsOf(bench.db)).toEqual([])
   })
 
+  test("keep an answer from storing what the checks of its lines came to, with what it said, when one has been deleted by the time it ends", () => {
+    const bench = openBench()
+    append(bench, [message("m-root"), message("m-reply", { parentId: "m-root" })])
+    append(bench, [removal("tombstone", message("m-reply"), at(5))])
+    insertAnswer(bench.db, ASKED)
+
+    finishAnswer(bench.db, "answer-1", { ...CHECKED, objects: [ROOT, REPLY] })
+
+    // The version says under which instructions lines were checked, and nothing of the lines: it stays.
+    expect(linesHeld(bench.db)).toEqual({ text: null, lines_json: null, check_version: "made-up-check-1" })
+    expect(readAnswer(bench.db, "answer-1")).toMatchObject({ state: "cited", text: null, lines: null, checkVersion: "made-up-check-1" })
+  })
+
+  test("take what the checks of an answer's lines came to with what it said when one is deleted, and leave the version they were checked under", () => {
+    const bench = openBench()
+    append(bench, [message("m-root")])
+    insertAnswer(bench.db, ASKED)
+    finishAnswer(bench.db, "answer-1", { ...CHECKED, objects: [ROOT] })
+    const before = linesHeld(bench.db)
+
+    const erased = eraseAnswersFrom(bench.db, ROOT)
+
+    expect(before).toEqual({ text: CHECKED.text, lines_json: CHECKED_JSON, check_version: "made-up-check-1" })
+    expect(erased).toEqual(["answer-1"])
+    expect(linesHeld(bench.db)).toEqual({ text: null, lines_json: null, check_version: "made-up-check-1" })
+    expect(readAnswer(bench.db, "answer-1")).toMatchObject({ state: "cited", text: null, lines: null, checkVersion: "made-up-check-1" })
+  })
+
+  test("leave an answer whose every line was taken away what the checks came to: it stored no text, and names no object to lose that with", () => {
+    const bench = openBench()
+    append(bench, [message("m-root")])
+    insertAnswer(bench.db, ASKED)
+    const lines = [{ n: 1, kind: "headline", state: "withdrawn", reason: "contradicted" }] as const
+    const end = { ...CHECKED, state: "not_recorded", reason: "unsupported", text: null, lines, citations: [], objects: [ROOT] } as const
+    finishAnswer(bench.db, "answer-1", end)
+
+    const erased = eraseAnswersFrom(bench.db, ROOT)
+
+    expect(erased).toEqual([])
+    expect(objectsOf(bench.db)).toEqual([])
+    expect(readAnswer(bench.db, "answer-1")).toMatchObject({ state: "not_recorded", text: null, lines, checkVersion: "made-up-check-1" })
+  })
+
+  test("are stored with an answer that ends with no text and a trail of one step or more, and with none that ends with neither", () => {
+    const bench = openBench()
+    append(bench, [message("m-root"), message("m-reply", { parentId: "m-root" })])
+    const trails = [TRAIL.slice(0, 1), [], undefined]
+    trails.forEach((trail, index) => {
+      insertAnswer(bench.db, { ...ASKED, id: `answer-${index + 1}` })
+      finishAnswer(bench.db, `answer-${index + 1}`, { ...SEARCHED, trail, objects: [ROOT, REPLY] })
+    })
+
+    expect(objectsOf(bench.db)).toEqual([
+      { answerId: "answer-1", ...REPLY },
+      { answerId: "answer-1", ...ROOT }
+    ])
+    expect(readAnswer(bench.db, "answer-1")).toMatchObject({ state: "not_recorded", text: null, trail: TRAIL.slice(0, 1) })
+  })
+
+  test("take the steps of an answer's deeper search with what it said when one is deleted, and name an answer that held only those steps", () => {
+    const bench = openBench()
+    append(bench, [message("m-root"), message("m-reply", { parentId: "m-root" })])
+    const ends = [
+      { ...CHECKED, trail: TRAIL, objects: [ROOT, REPLY] },
+      { ...SEARCHED, objects: [REPLY] },
+      { ...SEARCHED, objects: [ISSUE] }
+    ]
+    ends.forEach((end, index) => {
+      insertAnswer(bench.db, { ...ASKED, id: `answer-${index + 1}` })
+      startFollowUp(bench.db, `answer-${index + 1}`, { at: at(1), version: "made-up-slow-1" })
+      finishAnswer(bench.db, `answer-${index + 1}`, end)
+    })
+
+    const erased = eraseAnswersFrom(bench.db, REPLY)
+
+    expect([...erased].sort()).toEqual(["answer-1", "answer-2"])
+    expect(bench.db.all("SELECT id, text, lines_json, trail_json FROM answer ORDER BY id")).toEqual([
+      { id: "answer-1", text: null, lines_json: null, trail_json: null },
+      { id: "answer-2", text: null, lines_json: null, trail_json: null },
+      { id: "answer-3", text: null, lines_json: null, trail_json: JSON.stringify(TRAIL) }
+    ])
+    // The time each deeper search started and the version of its instructions say nothing of what it found: both stay, for the day's count.
+    expect(bench.db.all("SELECT DISTINCT follow_up_at, follow_up_version FROM answer")).toEqual([
+      { follow_up_at: at(1), follow_up_version: "made-up-slow-1" }
+    ])
+  })
+
+  test("pass over an answer that names the object and holds neither a text nor a trail any more: its steps went with another of its objects", () => {
+    const bench = openBench()
+    append(bench, [message("m-root"), message("m-reply", { parentId: "m-root" })])
+    insertAnswer(bench.db, ASKED)
+    finishAnswer(bench.db, "answer-1", { ...SEARCHED, objects: [ROOT, REPLY] })
+    const first = eraseAnswersFrom(bench.db, REPLY)
+
+    const second = eraseAnswersFrom(bench.db, ROOT)
+
+    expect([first, second]).toEqual([["answer-1"], []])
+    expect(objectsOf(bench.db)).toEqual([
+      { answerId: "answer-1", ...REPLY },
+      { answerId: "answer-1", ...ROOT }
+    ])
+  })
+
+  test("keep an answer from storing the steps of its deeper search, with its text and its lines, when one has been deleted by the time it ends", () => {
+    const bench = openBench()
+    append(bench, [message("m-root"), message("m-reply", { parentId: "m-root" })])
+    append(bench, [removal("tombstone", message("m-reply"), at(5))])
+    insertAnswer(bench.db, ASKED)
+
+    finishAnswer(bench.db, "answer-1", { ...CHECKED, trail: TRAIL, objects: [ROOT, REPLY] })
+
+    expect(bench.db.get("SELECT text, lines_json, trail_json FROM answer")).toEqual({ text: null, lines_json: null, trail_json: null })
+    expect(readAnswer(bench.db, "answer-1")).toMatchObject({ state: "cited", text: null, lines: null, trail: null })
+    expect(objectsOf(bench.db)).toEqual([])
+  })
+
+  test("take the steps of a deeper search that read a line of a past meeting with that line, as a meeting's erasure reaches an answer asked elsewhere", () => {
+    const bench = openBench()
+    insertAccount(bench.db, { id: "meetings", source: "meeting", label: "Meetings", config: {}, status: "connected", createdAt: at(0) })
+    const line = { accountId: "meetings", source: "meeting", objectId: "transcript_segment:meeting-past/4" }
+    insertAnswer(bench.db, ASKED)
+    finishAnswer(bench.db, "answer-1", { ...SEARCHED, objects: [line] })
+
+    const erased = eraseAnswersFrom(bench.db, line)
+
+    expect(erased).toEqual(["answer-1"])
+    expect(readAnswer(bench.db, "answer-1")).toMatchObject({ meetingId: null, state: "not_recorded", text: null, trail: null })
+  })
+
   test("keep an answer from storing what it said when the account of one is on its way out", () => {
     const bench = openBench()
     append(bench, [message("m-root")])
@@ -289,6 +626,116 @@ describe("the objects an answer's excerpts were cut from", () => {
 
     expect(readAnswer(bench.db, "answer-1")).toMatchObject({ state: "cited", text: null })
     expect(objectsOf(bench.db)).toEqual([])
+  })
+
+  test.each([
+    ["deleted and written anew under its id", [REPLY_DELETED, REPLY_ANEW]],
+    ["written anew and its deletion stored behind that version", [REPLY_ANEW, REPLY_DELETED]]
+  ])(
+    "keep an answer from storing what it said when, since it was asked, one was %s: it is live again as the answer ends",
+    (_how, since) => {
+      const bench = openBench()
+      append(bench, [message("m-root"), message("m-reply", { parentId: "m-root" })])
+      insertAnswer(bench.db, ASKED)
+      bench.clock.advance(1)
+      append(bench, since)
+
+      finishAnswer(bench.db, "answer-1", { ...CITED, objects: [ROOT, REPLY] })
+
+      expect(newestVersion(bench.db, REPLY)).toMatchObject({ op: "upsert", occurredAt: at(6) })
+      expect(readAnswer(bench.db, "answer-1")).toMatchObject({ state: "cited", text: null, citations: [OWNER_CITATION, KICKOFF_CITATION] })
+      expect(objectsOf(bench.db)).toEqual([])
+    }
+  )
+
+  test("keep an answer from storing what it said when the log received a deletion of one in the millisecond the answer was asked, and not when it received it 1 ms before: when the source dates the deletion does not count", () => {
+    // An hour on: the source dates the deletion long before either question, and the log receives it as the first is asked.
+    const bench = openBench(new FakeClock(START + HOUR))
+    append(bench, [message("m-root"), message("m-reply", { parentId: "m-root" })])
+    append(bench, [REPLY_DELETED, REPLY_ANEW])
+    insertAnswer(bench.db, { ...ASKED, id: "asked-in-that-millisecond", askedAt: afterMs(HOUR) })
+    insertAnswer(bench.db, { ...ASKED, id: "asked-1-ms-later", askedAt: afterMs(HOUR + 1) })
+
+    for (const id of ["asked-in-that-millisecond", "asked-1-ms-later"]) finishAnswer(bench.db, id, { ...CITED, objects: [ROOT, REPLY] })
+
+    expect(readAnswer(bench.db, "asked-in-that-millisecond")?.text).toBeNull()
+    expect(readAnswer(bench.db, "asked-1-ms-later")?.text).toBe(CITED.text)
+  })
+
+  test.each([
+    ["only changed", REPLY_ANEW],
+    ["only went out of sight", removal("absent", message("m-reply"), at(5))]
+  ])("leave an answer what it said when one %s since the answer was asked", (_how, since) => {
+    const bench = openBench()
+    append(bench, [message("m-root"), message("m-reply", { parentId: "m-root" })])
+    insertAnswer(bench.db, ASKED)
+    bench.clock.advance(1)
+    append(bench, [since])
+
+    finishAnswer(bench.db, "answer-1", { ...CITED, objects: [ROOT, REPLY] })
+
+    expect(readAnswer(bench.db, "answer-1")?.text).toBe(CITED.text)
+    expect(objectsOf(bench.db)).toEqual([
+      { answerId: "answer-1", ...REPLY },
+      { answerId: "answer-1", ...ROOT }
+    ])
+  })
+
+  test.each([
+    ["an object its model was not sent", message("m-other"), ACCOUNT],
+    ["an object of the same id under another source", issue("m-reply"), ACCOUNT],
+    ["an object of the same id under another account", message("m-reply"), OTHER_ACCOUNT]
+  ])("leave an answer what it said when what was deleted since it was asked is %s", (_what, other, accountId) => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [message("m-reply")])
+    append(bench, [other], { accountId })
+    insertAnswer(bench.db, ASKED)
+    bench.clock.advance(1)
+    append(bench, [removal("tombstone", other, at(5))], { accountId })
+
+    finishAnswer(bench.db, "answer-1", { ...CITED, objects: [REPLY] })
+
+    expect(readAnswer(bench.db, "answer-1")?.text).toBe(CITED.text)
+    expect(objectsOf(bench.db)).toEqual([{ answerId: "answer-1", ...REPLY }])
+  })
+
+  test("are looked for among the log's deletions by the account, the source and the object: no version of another object is read", () => {
+    const bench = openBench()
+    append(bench, [message("m-reply")])
+    insertAnswer(bench.db, ASKED)
+
+    const plan = planOf(bench.db, (noting) => finishAnswer(noting, "answer-1", { ...CITED, objects: [REPLY] }))
+    const ofTheLog = plan.split(" || ").filter((steps) => steps.includes("source_event"))
+
+    // One statement reads the log: it walks the versions of the object alone, and reads once when its answer was asked.
+    expect(ofTheLog.map((steps) => steps.split(" | "))).toEqual([
+      [
+        "SEARCH source_event USING INDEX source_event_object (account_id=? AND source=? AND object_id=?)",
+        "SCALAR SUBQUERY 1",
+        "SEARCH answer USING INDEX sqlite_autoindex_answer_1 (id=?)"
+      ]
+    ])
+  })
+
+  test("are erased for an answer by the rule its end was stored by: once one is deleted, and from the moment the removal of their account is asked", () => {
+    const bench = threeAnswers()
+    const erasedFor = (): boolean[] => ["answer-1", "answer-2", "answer-3"].map((id) => answerHasErasedObject(bench.db, id))
+    const before = erasedFor()
+
+    append(bench, [removal("tombstone", message("m-reply"), at(5))])
+    const deleted = erasedFor()
+    disconnectAccount(bench, ACCOUNT)
+
+    expect([before, deleted]).toEqual([
+      [false, false, false],
+      [true, false, false]
+    ])
+    // No step of the removal has run: the issue's answer still keeps what it said.
+    expect([erasedFor(), texts(bench.db)]).toEqual([
+      [true, true, false],
+      [null, CITED.text, null]
+    ])
   })
 })
 
@@ -353,6 +800,50 @@ describe("readAnswer", () => {
     db.run("UPDATE answer SET timings_json = ? WHERE id = ?", JSON.stringify({ totalMs: "soon" }), "answer-1")
 
     expect(() => readAnswer(db, "answer-1")).toThrow(/totalMs/)
+  })
+
+  test("reads timings stored before the time to the first confirmed line was kept as those of an answer with no line confirmed, and leaves the row as it is", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+    finishAnswer(db, "answer-1", CITED)
+    const storedBefore = '{"retrievalMs":35,"firstTextMs":480,"firstLineMs":515,"totalMs":650}'
+    db.run("UPDATE answer SET timings_json = ? WHERE id = ?", storedBefore, "answer-1")
+
+    expect(readAnswer(db, "answer-1")?.timings).toEqual({ ...CITED.timings, firstConfirmedMs: null })
+    expect(db.get("SELECT timings_json FROM answer")).toEqual({ timings_json: storedBefore })
+  })
+
+  const LINE = { n: 1, kind: "headline", state: "confirmed", reason: "supported" }
+
+  test.each([
+    ["a line whose check is still under way", [{ ...LINE, state: "checking" }], /state/],
+    ["a line of a kind the store never writes", [{ ...LINE, kind: "side" }], /kind/],
+    ["a line with no number from 1", [{ ...LINE, n: 0 }], /"n"/],
+    ["a line with no reason", [{ ...LINE, reason: "" }], /reason/],
+    ["a line that holds what it says", [{ ...LINE, text: "Theo Brandt owns the billing migration" }], /Unrecognized key/],
+    ["what is no list of lines", LINE, /expected array/]
+  ])("refuses %s in what is kept of the lines' checks, instead of handing it on", (_what, lines, refusal) => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+    finishAnswer(db, "answer-1", CHECKED)
+    db.run("UPDATE answer SET lines_json = ? WHERE id = ?", JSON.stringify(lines), "answer-1")
+
+    expect(() => readAnswer(db, "answer-1")).toThrow(refusal)
+  })
+
+  const STEP = { round: 1, tool: "search", say: "billing migration owner", found: 3 }
+
+  test.each([
+    ["a step of a tool no deeper search calls", [{ ...STEP, tool: "browse" }], /tool/],
+    ["a step that holds more than a step does", [{ ...STEP, text: "Theo Brandt owns the billing migration" }], /Unrecognized key/],
+    ["what is no list of steps", STEP, /expected array/]
+  ])("refuses %s in what is kept of a deeper search's steps, instead of handing it on", (_what, trail, refusal) => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+    finishAnswer(db, "answer-1", { ...CITED, trail: TRAIL })
+    db.run("UPDATE answer SET trail_json = ? WHERE id = ?", JSON.stringify(trail), "answer-1")
+
+    expect(() => readAnswer(db, "answer-1")).toThrow(refusal)
   })
 })
 
@@ -420,5 +911,145 @@ describe("an answer that is deleted", () => {
     expect(db.all("SELECT DISTINCT answer_id FROM answer_citation")).toEqual([{ answer_id: "answer-2" }])
     expect(db.all("SELECT answer_id FROM answer_feedback")).toEqual([{ answer_id: "answer-2" }])
     expect(db.all("SELECT purpose_ref FROM read_audit ORDER BY seq")).toEqual([{ purpose_ref: "answer-1" }, { purpose_ref: "answer-2" }])
+  })
+})
+
+describe("isAnswerHidden", () => {
+  test("says an answer is hidden only while it is a suggested one not yet shown, however it ended, and not for an id no row has", () => {
+    const { db } = openBench()
+    for (const trigger of ["typed", "manual", "auto", "suggested"] as const) {
+      insertAnswer(db, { ...ASKED, id: `answer-${trigger}`, trigger })
+      finishAnswer(db, `answer-${trigger}`, CITED)
+    }
+    insertAnswer(db, { ...ASKED, id: "answer-running", trigger: "suggested" })
+    const ids = ["answer-typed", "answer-manual", "answer-auto", "answer-suggested", "answer-running", "answer-9"]
+    const before = ids.map((id) => isAnswerHidden(db, id))
+
+    showAnswer(db, "answer-suggested", at(1))
+
+    expect(before).toEqual([false, false, false, true, true, false])
+    expect(ids.map((id) => isAnswerHidden(db, id))).toEqual([false, false, false, false, true, false])
+  })
+})
+
+describe("showAnswer", () => {
+  test("shows a hidden answer once: a second call is false, and the time it was first shown stays", () => {
+    const { db } = openBench()
+    insertAnswer(db, { ...ASKED, trigger: "suggested" })
+
+    const shown = [showAnswer(db, "answer-1", at(1)), showAnswer(db, "answer-1", at(2))]
+
+    expect(shown).toEqual([true, false])
+    expect(db.get("SELECT shown_at FROM answer")).toEqual({ shown_at: at(1) })
+  })
+
+  test("is false for an answer that is not hidden and for an id no row has, and changes nothing", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+
+    const shown = [showAnswer(db, "answer-1", at(1)), showAnswer(db, "answer-9", at(1))]
+
+    expect(shown).toEqual([false, false])
+    expect(db.all("SELECT id, shown_at FROM answer")).toEqual([{ id: "answer-1", shown_at: at(0) }])
+  })
+})
+
+describe("eraseUnshownAnswers", () => {
+  const OBJECT = { accountId: ACCOUNT, source: "slack", objectId: "m-kickoff" }
+
+  /**
+   * A store with answers asked in two meetings, each ended with its citations and its object but one still worked out: two
+   * of the first meeting's and one of the second's were prepared and never shown; one prepared and one typed were shown.
+   */
+  function preparedAnswers(): Db {
+    const { db } = openBench()
+    const prepared = { ...ASKED, meetingId: meeting(db, "meeting-1"), trigger: "suggested" } as const
+    insertAnswer(db, { ...prepared, id: "answer-hidden" })
+    insertAnswer(db, { ...prepared, id: "answer-running" })
+    insertAnswer(db, { ...prepared, id: "answer-shown" })
+    insertAnswer(db, { ...ASKED, id: "answer-typed", meetingId: "meeting-1" })
+    insertAnswer(db, { ...prepared, id: "answer-elsewhere", meetingId: meeting(db, "meeting-2") })
+    for (const id of ["answer-hidden", "answer-shown", "answer-typed", "answer-elsewhere"]) {
+      finishAnswer(db, id, { ...CITED, objects: [OBJECT] })
+    }
+    showAnswer(db, "answer-shown", at(1))
+    return db
+  }
+
+  /** The answers a store holds, and those of them that cite an excerpt and name an object. */
+  function held(db: Db): { answers: string[]; citing: string[]; naming: string[] } {
+    const ids = (sql: string): string[] => db.all<{ id: string }>(sql).map(({ id }) => id)
+    return {
+      answers: ids("SELECT id FROM answer ORDER BY id"),
+      citing: ids("SELECT DISTINCT answer_id AS id FROM answer_citation ORDER BY id"),
+      naming: ids("SELECT answer_id AS id FROM answer_object ORDER BY id")
+    }
+  }
+
+  test("erases the answers of a meeting prepared and never shown, with their citations and objects, and returns their ids", () => {
+    const db = preparedAnswers()
+
+    const erased = eraseUnshownAnswers(db, "meeting-1")
+
+    expect(erased.sort()).toEqual(["answer-hidden", "answer-running"])
+    const kept = ["answer-elsewhere", "answer-shown", "answer-typed"]
+    expect(held(db)).toEqual({ answers: kept, citing: kept, naming: kept })
+    expect(eraseUnshownAnswers(db, "meeting-1")).toEqual([])
+  })
+
+  test("erases with no meeting named every answer prepared and never shown, of every meeting", () => {
+    const db = preparedAnswers()
+
+    const erased = eraseUnshownAnswers(db)
+
+    expect(erased.sort()).toEqual(["answer-elsewhere", "answer-hidden", "answer-running"])
+    const kept = ["answer-shown", "answer-typed"]
+    expect(held(db)).toEqual({ answers: kept, citing: kept, naming: kept })
+    expect(eraseUnshownAnswers(db)).toEqual([])
+  })
+})
+
+// It is for a start that is about to migrate a database, on a connection of its own, before the copy of it is taken.
+describe("deleteUnshownLeftovers", () => {
+  // The schema the helpers that fill a database were written for, and the one that brought the time an answer was shown.
+  const FILLED_AT = MIGRATIONS.findIndex((migration) => migration.name === "erased_hashes") + 1
+  const SHOWN_AT = MIGRATIONS.findIndex((migration) => migration.name === "suggested_answers") + 1
+
+  test("finds nothing to delete in a database from before the answers", () => {
+    const db = databaseAt(3)
+
+    expect(deleteUnshownLeftovers(db)).toBe(0)
+
+    expect(db.get("PRAGMA user_version")).toEqual({ user_version: 3 })
+  })
+
+  test("finds nothing to delete in a database whose answers have no time they were shown, and leaves every row as it is", () => {
+    const db = databaseAt(FILLED_AT)
+    fillKnowledge(db)
+    fillMeeting(db)
+    fillModelsAndAnswers(db)
+    migrateTo(db, SHOWN_AT - 1)
+    const before = everyRowOf(db, tableNames(db))
+
+    expect(deleteUnshownLeftovers(db)).toBe(0)
+
+    expect(before.answer).toHaveLength(1)
+    expect(everyRowOf(db, tableNames(db))).toEqual(before)
+  })
+
+  test("deletes the answers prepared and never shown in a database that has that time, with their citations, and keeps one shown", () => {
+    const db = databaseAt(SHOWN_AT)
+    const asked = { meeting_id: null, asked_at: TIME, trigger: "suggested", question: ASKED.question, state: "cited", reason: null }
+    const ended = { text: "On Monday [1].", prompt_version: null, timings_json: null, lines_json: null, check_version: null }
+    insert(db, "answer", { ...asked, ...ended, id: "answer-hidden", shown_at: null })
+    insert(db, "answer", { ...asked, ...ended, id: "answer-shown", shown_at: TIME })
+    for (const id of ["answer-hidden", "answer-shown"]) {
+      insert(db, "answer_citation", { answer_id: id, n: 1, chunk_id: "chunk-1", source: "slack", object_id: "m1", event_seq: 1 })
+    }
+
+    expect(deleteUnshownLeftovers(db)).toBe(1)
+
+    expect(db.all("SELECT id FROM answer")).toEqual([{ id: "answer-shown" }])
+    expect(db.all("SELECT answer_id FROM answer_citation")).toEqual([{ answer_id: "answer-shown" }])
   })
 })

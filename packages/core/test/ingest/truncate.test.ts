@@ -1,7 +1,7 @@
 import fs from "node:fs"
 import { describe, expect, test } from "vitest"
 import { derivationHandlers } from "../../src/ingest/derive"
-import { drain } from "../../src/ingest/jobs"
+import { drain, runDue } from "../../src/ingest/jobs"
 import {
   LogInUseError,
   TRUNCATE_LOG_JOB,
@@ -11,7 +11,7 @@ import {
   truncationHandlers
 } from "../../src/ingest/truncate"
 import { KurokoError } from "../../src/platform/errors"
-import { openDatabase } from "../../src/store"
+import { openDatabase, readBackupState } from "../../src/store"
 import { closing } from "../store/support"
 import { append, at, deriveQueued, document, message, openBench, refuseObject, removal, SECOND, type Bench } from "./support"
 
@@ -103,6 +103,29 @@ describe("truncateLogSoon", () => {
 
     expect(requests(bench)).toEqual([])
   })
+
+  test("marks the erasure for the backups at the clock's time, with the transaction it is called in or not at all", () => {
+    const bench = openBench()
+    bench.clock.advance(5 * SECOND)
+
+    expect(() =>
+      bench.db.transaction(() => {
+        truncateLogSoon(bench)
+        throw new KurokoError("the erasure failed")
+      })
+    ).toThrow("the erasure failed")
+    const rolledBack = { requests: requests(bench), record: readBackupState(bench.db) }
+    bench.db.transaction(() => truncateLogSoon(bench))
+
+    expect(rolledBack).toEqual({ requests: [], record: undefined })
+    expect(readBackupState(bench.db)).toEqual({
+      startedAt: at(0, 5),
+      erasures: 1,
+      rewrittenThrough: 0,
+      erasedAt: at(0, 5),
+      owedSince: at(0, 5)
+    })
+  })
 })
 
 describe("appendBatch and the database's log file", () => {
@@ -129,21 +152,29 @@ describe("appendBatch and the database's log file", () => {
     expect(requests(bench)).toEqual([waitingUntil(at(0, 2))])
   })
 
-  test("a batch that erases nothing asks for nothing: new versions, an object out of sight, and deletions that find no content", () => {
+  test("a batch that erases nothing asks for nothing: new versions and an object out of sight", () => {
     const bench = openBench()
     append(bench, [message("m1"), document("doc-1")])
     append(bench, [message("m1", { text: "Another wording." }, { occurredAt: at(1) })])
+
     append(bench, [removal("absent", document("doc-1"), at(1))])
+
+    expect(requests(bench)).toEqual([])
+  })
+
+  test("a deletion that finds no content asks all the same: the cursor stored with it may drop what its connector kept of the object", () => {
+    const bench = openBench()
+    bench.clock.advance(30 * SECOND)
+
     append(bench, [removal("tombstone", message("m-never-seen"), at(1))])
-    const beforeAnyErasure = requests(bench)
+    const neverSeen = requests(bench)
     erase(bench, "m2")
     bench.db.exec("DELETE FROM job")
-
     // A second deletion of the same message, as a source that reports it again does, finds its content gone already.
     append(bench, [removal("tombstone", message("m2"), at(2))])
 
-    expect(beforeAnyErasure).toEqual([])
-    expect(requests(bench)).toEqual([])
+    expect(neverSeen).toEqual([waitingUntil(at(0, 32))])
+    expect(requests(bench)).toEqual([waitingUntil(at(0, 32))])
   })
 
   test("a batch that fails after it erased leaves no request: the erasure and the request are stored together or not at all", () => {
@@ -320,7 +351,8 @@ describe("the job that empties the log", () => {
 describe("the job that empties the log, and a derivation that is still owed", () => {
   const handlers = (bench: Bench) => ({ ...derivationHandlers(bench), ...truncationHandlers(bench) })
 
-  test("is asked for again when a derivation was due as it ran: what that derivation takes out of a chunk is emptied out after it", async () => {
+  // A deletion takes its chunks as it is stored, and a derivation erases nothing: none that is owed has the log emptied again.
+  test("is not asked for again when a derivation was due as it ran: it runs once after an erasure", async () => {
     const bench = openBench()
     erase(bench, "m1")
     await deriveQueued(bench)
@@ -331,34 +363,32 @@ describe("the job that empties the log, and a derivation that is still owed", ()
     append(bench, [removal("tombstone", document("doc-1"), at(1))])
     const queued = bench.db.all("SELECT kind, run_at AS runAt FROM job ORDER BY run_at")
 
-    const ran = await drain(bench, handlers(bench))
-    const asked = requests(bench)
-    bench.clock.advance(1_999)
-    const early = await drain(bench, handlers(bench))
-    bench.clock.advance(1)
+    const first = await runDue(bench, handlers(bench), { limit: 1 })
+    const left = bench.db.all("SELECT kind, run_at AS runAt FROM job ORDER BY run_at")
+    const rest = await drain(bench, handlers(bench))
 
-    // The older job runs first: the log is emptied before the derivation has taken the document out of its chunk.
+    // The older job runs first: the log is emptied while the derivation of the document's unit is still due.
     expect(queued).toEqual([
       { kind: TRUNCATE_LOG_JOB, runAt: at(0, 2) },
       { kind: "derive", runAt: at(0, 3) }
     ])
-    expect(ran).toEqual({ done: 2, failed: 0 })
-    expect(asked).toEqual([waitingUntil(at(0, 5))])
-    expect(early).toEqual({ done: 0, failed: 0 })
-    expect(await drain(bench, handlers(bench))).toEqual({ done: 1, failed: 0 })
+    expect(first).toEqual({ done: 1, failed: 0 })
+    expect(left).toEqual([{ kind: "derive", runAt: at(0, 3) }])
+    expect(rest).toEqual({ done: 1, failed: 0 })
     expect(bench.db.all("SELECT kind FROM job")).toEqual([])
   })
 
-  test("is asked for again while a derivation that failed waits for another try, and is done with once that try has run", async () => {
+  test("is not asked for again while a derivation that failed waits for another try, nor once that try has run", async () => {
     const bench = openBench()
     append(bench, [document("doc-1")])
     await deriveQueued(bench)
-    bench.db.exec("CREATE TRIGGER refuse_deletes BEFORE DELETE ON chunk BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
-    append(bench, [removal("tombstone", document("doc-1"), at(1))])
-    // The derivation fails a second after the deletion, and so is tried again thirty-one seconds after it.
+    bench.db.exec("CREATE TRIGGER refuse_chunks BEFORE INSERT ON chunk BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
+    // A deletion, whose chunk goes with it, and beside it a document whose chunk the database refuses.
+    append(bench, [removal("tombstone", document("doc-1"), at(1)), document("doc-2")])
+    // That document's derivation fails a second after the deletion, and so is tried again thirty-one seconds after it.
     bench.clock.advance(SECOND)
     const failed = await drain(bench, handlers(bench))
-    bench.db.exec("DROP TRIGGER refuse_deletes")
+    bench.db.exec("DROP TRIGGER refuse_chunks")
     bench.clock.advance(SECOND)
     const runs: unknown[] = []
 
@@ -367,12 +397,42 @@ describe("the job that empties the log, and a derivation that is still owed", ()
       bench.clock.advance(TRUNCATE_QUIET_MS)
     }
 
-    expect(failed).toEqual({ done: 0, failed: 1 })
-    // Until then the log is emptied every two seconds, the chunk still holding what was deleted.
-    expect(runs.slice(0, 15)).toEqual(Array.from({ length: 15 }, (_, n) => ({ second: 2 * n + 2, done: 1, failed: 0, chunks: 1 })))
-    // At thirty-two seconds the derivation runs first, being due since the second before, and the last emptying follows it.
-    expect(runs.slice(15)).toEqual([{ second: 32, done: 2, failed: 0, chunks: 0 }])
+    // The derivation of the deleted document's unit has nothing to do, and the other's fails.
+    expect(failed).toEqual({ done: 1, failed: 1 })
+    // The log is emptied at two seconds, and at no other time for as long as the derivation waits.
+    expect(runs.slice(0, 15)).toEqual([
+      { second: 2, done: 1, failed: 0, chunks: 0 },
+      ...Array.from({ length: 14 }, (_, n) => ({ second: 2 * n + 4, done: 0, failed: 0, chunks: 0 }))
+    ])
+    // At thirty-two seconds the derivation runs, being due since the second before, and no emptying follows it.
+    expect(runs.slice(15)).toEqual([{ second: 32, done: 1, failed: 0, chunks: 1 }])
     expect(bench.db.all("SELECT kind FROM job")).toEqual([])
+  })
+
+  // Each erasure was marked as it asked for the job, so a run of the job owes the backups no further rewrite.
+  test("marks no erasure of its own as it runs, with a derivation due or with none", async () => {
+    const bench = openBench()
+    erase(bench, "m1")
+    await deriveQueued(bench)
+    bench.clock.advance(3 * SECOND)
+    append(bench, [document("doc-1")])
+    const queued = bench.db.all("SELECT kind, run_at AS runAt FROM job ORDER BY run_at")
+    const marked = readBackupState(bench.db)
+
+    const besideDerivation = { ...(await runDue(bench, handlers(bench), { limit: 1 })), record: readBackupState(bench.db) }
+    await drain(bench, handlers(bench))
+    erase(bench, "m2")
+    await deriveQueued(bench)
+    bench.clock.advance(TRUNCATE_QUIET_MS)
+    const alone = { runs: await emptied(bench), record: readBackupState(bench.db) }
+
+    expect(queued).toEqual([
+      { kind: TRUNCATE_LOG_JOB, runAt: at(0, 2) },
+      { kind: "derive", runAt: at(0, 3) }
+    ])
+    expect(marked).toEqual({ startedAt: at(0), erasures: 1, rewrittenThrough: 0, erasedAt: at(0), owedSince: at(0) })
+    expect(besideDerivation).toEqual({ done: 1, failed: 0, record: marked })
+    expect(alone).toEqual({ runs: 1, record: { ...marked, erasures: 2, erasedAt: at(0, 3) } })
   })
 
   test("is not asked for again for a derivation that waits out the quiet period of its messages", async () => {

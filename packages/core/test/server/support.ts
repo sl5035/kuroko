@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import {
+  type Client,
   type ErrorCode,
   type EventName,
   JSON_RPC_ERROR_NUMBERS,
@@ -15,24 +16,32 @@ import {
 import { onTestFinished } from "vitest"
 import { z } from "zod"
 import { isoTimeSchema } from "../../src/connectors/contract"
+import { createFixtureConnector } from "../../src/connectors/fixture/index"
+import { syncStream } from "../../src/ingest/sync"
+import type { CandidateListener } from "../../src/live/questions/watch"
 import { STT_PROVIDERS } from "../../src/live/stt/index"
 import type { SttProvider } from "../../src/live/stt/types"
+import { createBudget } from "../../src/models/budget"
 import { CATALOG, costOf } from "../../src/models/catalog"
 import { keyNameOf } from "../../src/models/config"
-import { createProviderRegistry } from "../../src/models/registry"
+import { createProviderRegistry, type ProviderRegistry } from "../../src/models/registry"
 import { createModelRunner } from "../../src/models/run"
 import type { LlmRequest, ModelRunner, ProviderName } from "../../src/models/types"
 import { createAllowList } from "../../src/platform/http"
 import { seededRandom } from "../../src/platform/random"
 import { memorySecrets, type Secrets } from "../../src/platform/secrets"
 import { connectUnixSocket, listenUnixSocket } from "../../src/platform/unixSocket"
+import { createKeytermSource } from "../../src/server/keyterms"
+import type { MeetingCalendar } from "../../src/server/meetingCalendar"
 import { createMeetingLog } from "../../src/server/meetingLog"
 import { meetingsHandlers } from "../../src/server/meetings"
+import { createCoreQuestionWatch } from "../../src/server/questions"
 import { createRpcServer, type RpcServer, type RpcServerOptions, type ServiceHandlers } from "../../src/server/rpc"
-import { createSessionService, sessionHandlers } from "../../src/server/session"
+import { createSessionService, sessionHandlers, type SessionSeams } from "../../src/server/session"
 import { chooseStt, type SttProviderTable } from "../../src/server/stt"
 import { readSettings } from "../../src/store/index"
 import {
+  createTestPlatform,
   FakeClock,
   MemoryLogger,
   RecordedHttp,
@@ -43,7 +52,7 @@ import {
   type TestCore,
   type TestCoreOptions
 } from "../../src/testing/index"
-import { openBench, type Bench } from "../ingest/support"
+import { ACCOUNT, NEVER, openBench, type Bench } from "../ingest/support"
 import { ownTempHome, stoppedAfterTest } from "../platform/support"
 
 export type Frame = string | Uint8Array
@@ -75,7 +84,8 @@ export const HEALTH: MethodResult<"health"> = {
   sttProvider: null,
   session: "idle",
   models: { answer: false, embedding: false },
-  vectors: { embedded: 0, waiting: 0 }
+  vectors: { embedded: 0, waiting: 0 },
+  backups: { newestAt: null, owed: false, failed: false, secondFolder: "none" }
 }
 
 /** How the legs of a search end in a core that holds no vectors: by key and by word they searched, by meaning there was nothing to. */
@@ -91,8 +101,9 @@ export const STORED_ANSWER: MethodResult<"answer.get"> = {
   error: null,
   lines: [],
   citations: [],
-  timings: { retrievalMs: 1, firstTextMs: null, firstLineMs: null, totalMs: 2 },
-  verdict: null
+  timings: { retrievalMs: 1, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 2 },
+  verdict: null,
+  trail: []
 }
 
 /** What the stand-in for search.open answers with, whatever chunk is asked for. */
@@ -110,6 +121,30 @@ export const OPENED: MethodResult<"search.open"> = {
 export const SETTINGS_AS_NEW: MethodResult<"settings.get">["settings"] = SETTINGS_SCHEMA.parse(
   Object.fromEntries(SETTING_KEYS.map((key) => [key, SETTINGS[key].default]))
 )
+
+/** What the stand-in for diagnostics.report answers with: the report of a new core, which holds nothing and reaches no host. */
+export const REPORT: MethodResult<"diagnostics.report"> = {
+  store: { schemaVersion: 1, databaseBytes: 4_096, logBytes: 0, freePages: 0, rows: {} },
+  jobs: [],
+  accounts: [],
+  settings: {
+    roles: SETTINGS_AS_NEW["models.roles"],
+    embedding: null,
+    sttProvider: null,
+    keyterms: false,
+    ownTerms: 0,
+    blockedTerms: 0,
+    withdraw: false,
+    notesLength: 0,
+    endpoints: { models: [], stt: [], sources: [] }
+  },
+  modelCalls: [],
+  speech: [],
+  vectors: null,
+  hosts: [],
+  otherHosts: 0,
+  knownHosts: ["api.openai.com"]
+}
 
 /** The meeting the stand-ins for the session and meetings methods answer with, whatever is asked. */
 export const MEETING: MethodResult<"meetings.get">["meeting"] = {
@@ -137,19 +172,37 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   hello: () => ({ protocolVersion: PROTOCOL_VERSION, coreVersion: HEALTH.coreVersion, capabilities: [], pid: 4242 }),
   health: () => HEALTH,
   shutdown: () => ({}),
+  "system.resumed": () => ({}),
+  "doctor.run": () => ({ checks: [] }),
+  "doctor.checkStore": () => ({ check: { id: "store", status: "ok", code: "store_checked", fields: { tables: 0 } } }),
+  "diagnostics.report": () => REPORT,
   "secrets.set": () => ({}),
   "secrets.status": () => ({ secrets: [] }),
   "settings.get": () => ({ settings: SETTINGS_AS_NEW }),
   "settings.update": () => ({ settings: SETTINGS_AS_NEW }),
   "settings.set": () => ({ settings: SETTINGS_AS_NEW }),
+  "models.list": () => ({ models: [] }),
   "search.query": () => ({ hits: [], legs: KEYWORD_LEGS }),
   "search.open": () => OPENED,
   "sources.list": () => ({ accounts: [] }),
+  "sources.connect": () => ({ accountId: "account-stand-in" }),
+  "sources.setSecret": () => ({}),
+  "sources.check": () => ({}),
+  "sources.configure": () => ({}),
+  "sources.pause": () => ({}),
+  "sources.resume": () => ({}),
+  "sources.syncNow": () => ({}),
+  "sources.sweepNow": () => ({}),
+  "sources.confirmSweep": () => ({}),
+  "sources.remove": () => ({}),
+  "sources.replaceCredential": () => ({ offerId: "offer-stand-in" }),
+  "facts.get": () => ({ subject: null, facts: [] }),
   "answer.ask": () => ({ answerId: STORED_ANSWER.answerId }),
   "answer.cancel": () => ({ cancelled: false }),
   "answer.feedback": () => ({}),
   "answer.get": () => STORED_ANSWER,
-  "usage.summary": () => ({ usage: [] }),
+  "usage.summary": () => ({ usage: [], speech: [] }),
+  "usage.budget": () => ({ capUsd: 5, unpromptedUsd: 0, unpricedCalls: 0, askedUsd: 0, speechUsd: 0, paused: null }),
   "index.rebuild": () => ({ accounts: [] }),
   "session.start": () => ({ meetingId: MEETING.meetingId }),
   "session.pause": () => ({}),
@@ -161,7 +214,16 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "meetings.list": () => ({ meetings: [] }),
   "meetings.get": () => ({ meeting: MEETING, lines: [] }),
   "meetings.delete": () => ({}),
-  "dev.seed": () => SEEDED
+  "suggestion.get": () => ({ chip: null, paused: false }),
+  "suggestion.open": () => ({}),
+  "suggestion.dismiss": () => ({}),
+  "calendar.events": () => ({ cue: null, match: null, candidates: [] }),
+  "calendar.match": () => ({}),
+  "audit.sends": () => ({ models: [], speech: [] }),
+  "audit.reads": () => ({ reads: [] }),
+  "dev.seed": () => SEEDED,
+  "dev.embedQuestion": () => ({ model: "text-embedding-3-small", dimensions: 512, ms: 0 }),
+  "dev.checkLine": () => ({ outcome: "dropped", check: "citation", chunks: ["made-up-chunk"] })
 }
 
 /** The number the evidence a model was sent gives to the excerpt with this title: the number a reply cites it by. */
@@ -172,11 +234,22 @@ export function excerptTitled(request: LlmRequest, title: string): number {
   return Number(number)
 }
 
+/** The number the evidence a model was sent gives to the tracker's record of the issue or pull request with this title. */
+export function recordTitled(request: LlmRequest, title: string): number {
+  const named = [`record of the issue: ${title} `, `record of the pull request: ${title} `]
+  const label = request.messages[0]?.text.split("\n").find((line) => named.some((words) => line.includes(words)))
+  const number = /^\[E(\d+)\]/.exec(label ?? "")?.[1]
+  if (number === undefined) throw new Error(`the evidence holds no record of an item titled ${title}`)
+  return Number(number)
+}
+
 /** A model runner over a bench's store, built as a core builds its own, with a scripted stand-in for each provider. */
 export interface BenchModels {
   models: ModelRunner
   secrets: Secrets
   providers: Readonly<Record<ProviderName, ScriptedLlm>>
+  /** What hands the runner each provider's stand-in while the provider's key is held, as a core's registry hands its clients. */
+  registry: ProviderRegistry
 }
 
 /**
@@ -199,7 +272,7 @@ export function modelsOver(bench: Bench, keys: readonly ProviderName[] = [], sec
     logger
   })
   const models = createModelRunner({ ...bench, secrets, settings, catalog: CATALOG, costOf, providers: registry })
-  return { models, secrets, providers }
+  return { models, secrets, providers, registry }
 }
 
 /** The small made-up workspace kept in the repository, found from this file's own place. */
@@ -230,10 +303,21 @@ export function recordedSession(): RecordedEvent[] {
     .map((line) => RECORDED_EVENT_SCHEMA.parse(JSON.parse(line)))
 }
 
-/** A clock set just after the last moment of a workspace, as its workspace.json gives it: a seed then loads all of it. */
-export function clockAfter(workspace: string): FakeClock {
+/**
+ * A clock set just after the last moment of a workspace, as its workspace.json gives it, its calendar read in `zone`, UTC when
+ * omitted: a seed then loads all of it.
+ */
+export function clockAfter(workspace: string, zone?: string): FakeClock {
   const { end } = WORKSPACE_SCHEMA.parse(JSON.parse(fs.readFileSync(path.join(workspace, "workspace.json"), "utf8")))
-  return new FakeClock(Date.parse(end) + 1)
+  return new FakeClock(Date.parse(end) + 1, zone)
+}
+
+/** A bench that holds the small workspace, read through the fixture connector, with the clock just after its last moment. */
+export async function sampleBench(): Promise<Bench> {
+  const bench = openBench(clockAfter(SMALL_WORKSPACE))
+  const connector = createFixtureConnector({ files: createTestPlatform().files(SMALL_WORKSPACE) })
+  for (const stream of await connector.streams()) await syncStream(bench, { account: { id: ACCOUNT }, connector, stream, signal: NEVER })
+  return bench
 }
 
 /** Lets everything that is ready to run do so: one turn of the event loop, taken without a timer. */
@@ -266,6 +350,9 @@ export async function serveRpc(
 /** A made-up key for each speech-to-text provider, as a core that was handed both holds them. */
 export const STT_KEYS = { "assemblyai.apiKey": "made-up-quoll-key-0123456789", "deepgram.apiKey": "made-up-numbat-key-9876543210" }
 
+/** Hands a candidate on to nobody, for a test of the watch alone. */
+const NO_CANDIDATE_LISTENER: CandidateListener = { nominated: () => {}, asked: () => {} }
+
 export interface LiveOptions {
   /** The store and seams to build on; a bench of the test's own when omitted. */
   bench?: Bench
@@ -273,14 +360,28 @@ export interface LiveOptions {
   secrets?: Record<string, string>
   /** A provider to hand the session whichever is configured, such as a ScriptedStt; the real ones on scripted sockets when omitted. */
   provider?: SttProvider
+  /** The model providers the core holds a made-up key for; none when omitted. */
+  modelKeys?: ProviderName[]
+  /** Whoever the watch for questions hands a candidate on to; nobody when omitted. */
+  listener?: CandidateListener
+  /** What the session tells of the user's words and of its states; a stand-in that notes each call in `chipsTold` when omitted. */
+  suggestions?: SessionSeams["suggestions"]
+  /** What a start tells of the meeting it started; a stand-in that does nothing when omitted. */
+  calendar?: Pick<MeetingCalendar, "started">
 }
 
 /**
- * What a core builds for its meeting session, on a bench: the choice of a speech-to-text provider, the meeting log and the
- * session itself. `published` keeps what the session told, `wakes` counts the calls to the background work, and
- * `answersEnded` names each meeting whose answers the log had ended.
+ * What a core builds for its meeting session on a bench, the watch for questions among it: `published` keeps what the session
+ * told, `counts` the background work's wakes and each meeting whose answers the log ended, and `llms` the scripted model providers.
  */
-export function liveParts({ bench = openBench(), secrets: keys = {}, provider }: LiveOptions = {}) {
+export function liveParts({
+  bench = openBench(),
+  secrets: keys = {},
+  provider,
+  modelKeys = [],
+  listener = NO_CANDIDATE_LISTENER,
+  suggestions
+}: LiveOptions = {}) {
   const secrets = memorySecrets(keys)
   const allowList = createAllowList()
   const sockets = new ScriptedSockets({ allowList, logger: bench.logger })
@@ -294,16 +395,31 @@ export function liveParts({ bench = openBench(), secrets: keys = {}, provider }:
   })
   const published: { event: string; params: unknown }[] = []
   const relay: { publish: RpcServer["publish"] } = { publish: () => {} }
+  const { models, providers: llms } = modelsOver(bench, modelKeys, secrets)
+  // Each call of the stand-in, as "userSpoke meeting-1" or "sessionChanged meeting-1 live".
+  const chipsTold: string[] = []
   const sessionService = createSessionService({
     ...bench,
     sttProvider: stt.provider,
+    keyterms: createKeytermSource({ ...bench, attendees: () => [] }),
     meetingLog,
+    questions: createCoreQuestionWatch({
+      ...bench,
+      runner: models,
+      listener,
+      budget: createBudget({ ...bench, secrets, catalog: CATALOG, costOf })
+    }),
+    suggestions: suggestions ?? {
+      userSpoke: (meetingId) => void chipsTold.push(`userSpoke ${meetingId}`),
+      sessionChanged: (meetingId, state) => void chipsTold.push(`sessionChanged ${meetingId} ${state}`)
+    },
+    calendar: { changed: () => {} },
     publish(event, params) {
       published.push({ event, params })
       relay.publish(event, params)
     }
   })
-  return { bench, secrets, allowList, sockets, stt, meetingLog, sessionService, published, counts, relay }
+  return { bench, secrets, allowList, sockets, stt, meetingLog, sessionService, published, counts, relay, llms, chipsTold }
 }
 
 /**
@@ -314,8 +430,8 @@ export async function serveLive(options: LiveOptions = {}) {
   const parts = liveParts(options)
   const { bench, meetingLog, sessionService } = parts
   const handlers = {
-    ...sessionHandlers(sessionService),
-    ...meetingsHandlers({ db: bench.db, meetingLog, standing: sessionService.standing })
+    ...sessionHandlers(sessionService, options.calendar ?? { started: () => {} }),
+    ...meetingsHandlers({ db: bench.db, meetingLog, logger: bench.logger, standing: sessionService.standing })
   }
   const { rpc, socketPath, logger } = await serveRpc(handlers, (connectionId, frame) => sessionService.session.audio(connectionId, frame))
   parts.relay.publish = rpc.publish
@@ -346,6 +462,25 @@ function onlyProvider(provider: SttProvider): SttProviderTable {
  */
 export function ownTestCore(options?: TestCoreOptions, temp: TempHome = ownTempHome()): Promise<TestCore> {
   return stoppedAfterTest(startTestCore(options, temp))
+}
+
+/**
+ * Resolves with an account as a whole core lists it once no check of it is under way, looking again at each `sources.changed`
+ * the client hears. The client has asked to hear them, and the check is asked for after this is called.
+ */
+export function checkEnded(client: Client, accountId: string): Promise<MethodResult<"sources.list">["accounts"][number]> {
+  return new Promise((resolve, reject) => {
+    const stop = client.on("sources.changed", ({ accountIds }) => {
+      if (!accountIds.includes(accountId)) return
+      // The check job tells as the last thing it does, so the first listing after its event names no check under way.
+      void client.call("sources.list", {}).then(({ accounts }) => {
+        const account = accounts.find((listed) => listed.accountId === accountId)
+        if (account === undefined || account.checking) return
+        stop()
+        resolve(account)
+      }, reject)
+    })
+  })
 }
 
 /** Connects without saying hello; the connection is closed when the test finishes. */

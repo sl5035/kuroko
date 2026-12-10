@@ -1,10 +1,12 @@
+import { personRef } from "@kuroko/core/events"
 import { describe, expect, test } from "vitest"
 import { emitWorkspace } from "../../src/workspaces/emit"
 import { SMALL_WORLD } from "../../src/workspaces/small"
 import type { TaskChanged } from "../../src/world/timeline"
+import { PEOPLE_SOURCES } from "../../src/world/world"
 import { both, dayOf, happenings, holds, only } from "../support"
 
-const { timeline, people, channels, questions } = SMALL_WORLD
+const { timeline, people, channels, states, questions } = SMALL_WORLD
 const MESSAGES = happenings(SMALL_WORLD, "message.posted")
 const DECISIONS = happenings(SMALL_WORLD, "decision.made")
 const CAPPED_AT_FIVE = "webhook retries are capped at 5"
@@ -84,6 +86,69 @@ describe("the small world", () => {
 
     expect(new Set(people.map((person) => person.id)).size).toBe(people.length)
     expect(named.filter((id) => !people.some((person) => person.id === id))).toEqual([])
+  })
+
+  test("knows each person by an id of each source they act in: all five in the chat and the tracker, two on GitHub and in the documents", () => {
+    const { events } = emitWorkspace(SMALL_WORLD)
+    const actors = PEOPLE_SOURCES.flatMap((source) => events[source].map((event) => event.actorRef))
+    const identities = people.flatMap((person) => Object.entries(person.ids).map(([source, id]) => personRef(source, id)))
+
+    // Every source hands out ids of its own shape, so no id of a person is like another: nothing joins two of them by accident.
+    expect(Object.fromEntries(people.map((person) => [person.id, person.ids]))).toEqual({
+      maya: { slack: "U01", linear: "00000000-0000-4000-8000-000000000101", github: "4101", gdrive: "7001" },
+      theo: { slack: "U02", linear: "00000000-0000-4000-8000-000000000102", github: "4102", gdrive: "7002" },
+      sam: { slack: "U03", linear: "00000000-0000-4000-8000-000000000103" },
+      ines: { slack: "U04", linear: "00000000-0000-4000-8000-000000000104" },
+      jonas: { slack: "U05", linear: "00000000-0000-4000-8000-000000000105" }
+    })
+    // A source has an id for nobody who does nothing there: each of the fourteen is the actor of some event of its source.
+    expect(identities).toHaveLength(14)
+    expect([...new Set(actors)].sort()).toEqual([...identities].sort())
+  })
+
+  test("gives everyone a handle and an address of their own, and the two GitHub knows a login that is no name of anyone elsewhere", () => {
+    const logins = people.flatMap((person) => person.login ?? [])
+    const elsewhere = [
+      ...people.flatMap((person) => [person.name, ...person.aliases, person.handle]),
+      ...happenings(SMALL_WORLD, "person.renamed").map((renamed) => renamed.handle)
+    ].map((word) => word.toLowerCase())
+
+    expect(people.map((person) => [person.handle, person.login, person.email])).toEqual([
+      ["maya", "mokafor", "maya@tallybrook.example"],
+      ["theo", "tbrandt", "theo@tallybrook.example"],
+      ["sam", undefined, "sam@tallybrook.example"],
+      ["ines", undefined, "ines@tallybrook.example"],
+      ["jonas", undefined, "jonas@tallybrook.example"]
+    ])
+    // A login that was also a handle or a given name would name two people, the lone login and whoever the address joins.
+    expect(logins.filter((login) => elsewhere.includes(login.toLowerCase()))).toEqual([])
+  })
+
+  test("renames one person once: the tracker comes to know Sam Whitlock by a handle nobody else has", () => {
+    const renamed = only(happenings(SMALL_WORLD, "person.renamed"))
+
+    expect({ who: nameOf(renamed.by), source: renamed.source, handle: renamed.handle, on: dayOf(renamed.at) }).toEqual({
+      who: "Sam Whitlock",
+      source: "linear",
+      handle: "whit",
+      on: "2026-10-26"
+    })
+    expect(people.flatMap((person) => [person.handle, person.login])).not.toContain(renamed.handle)
+  })
+
+  test("keeps its tasks in four states of the tracker, each under an id of its own and counted as to do, started or done", () => {
+    const given = [
+      ...happenings(SMALL_WORLD, "task.created").map((task) => task.status),
+      ...happenings(SMALL_WORLD, "task.changed").flatMap((change) => (change.field === "status" ? [change.to] : []))
+    ]
+
+    expect(states).toEqual([
+      { id: "00000000-0000-4000-8000-000000000201", name: "Todo", category: "todo" },
+      { id: "00000000-0000-4000-8000-000000000202", name: "In Progress", category: "started" },
+      { id: "00000000-0000-4000-8000-000000000203", name: "In Review", category: "started" },
+      { id: "00000000-0000-4000-8000-000000000204", name: "Done", category: "done" }
+    ])
+    expect([...new Set(given)].sort()).toEqual(states.map((state) => state.name).sort())
   })
 
   test("posts every message in a channel it has", () => {

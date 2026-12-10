@@ -2,10 +2,11 @@ import type { ModelRunner } from "../models/types"
 import type { Clock } from "../platform/clock"
 import { errorFields, type Logger } from "../platform/logger"
 import type { Db } from "../store/database"
+import type { BudgetClass } from "../store/modelCalls"
 import { findVectorIndex, hasVectors, nextEmbeddingAt, type VectorIndex } from "../store/vectors"
 import { fuseByRank, type RankedHit } from "./fusion"
 import { searchKeys, searchKeyword } from "./keyword"
-import type { LegStatus, RetrievalFilters, RetrievalLeg, Retrieve } from "./types"
+import type { EmbedQueries, LegStatus, QueryVector, RetrievalFilters, RetrievalLeg, Retrieve } from "./types"
 import { candidateCount, searchVectors } from "./vectors"
 
 export interface RetrieverDependencies {
@@ -73,9 +74,9 @@ export function createRetriever({ db, clock, logger, models, backlogPending }: R
   }
 
   /** Asks for the question's vector; resolves to it, or to "failed" when the provider does not give one. It never rejects. */
-  async function embedQuestion(question: string, signal: AbortSignal): Promise<Float32Array | typeof FAILED> {
+  async function embedQuestion(question: string, budget: BudgetClass, signal: AbortSignal): Promise<Float32Array | typeof FAILED> {
     try {
-      const [vector] = await models.embed([question], "query", { signal })
+      const [vector] = await models.embed([question], "query", { signal, budget })
       return vector ?? FAILED
     } catch (err) {
       // The isolation boundary: the search goes on by keyword. An asking called off here is no failure of the provider's.
@@ -91,9 +92,24 @@ export function createRetriever({ db, clock, logger, models, backlogPending }: R
     filters: RetrievalFilters
   ): Promise<VectorLeg> {
     const vector = await within(clock, embedding, sentAt + EMBEDDING_CAP_MS - clock.monotonic(), signal)
-    if (vector === FAILED) return { status: FAILED, hits: [] }
+    return searchByVector(index, vector ?? "timed_out", startedAt, limit, filters)
+  }
+
+  /**
+   * Searches by the question's vector, unless the search has run out of time, and says how that ended. Told why there is no
+   * vector, it ends so; where there is no index to search, it takes no part.
+   */
+  function searchByVector(
+    index: VectorIndex | undefined,
+    vector: QueryVector,
+    startedAt: number,
+    limit: number,
+    filters: RetrievalFilters
+  ): VectorLeg {
+    if (index === undefined) return { status: OFF, hits: [] }
+    if (typeof vector === "string") return { status: vector, hits: [] }
     // The legs before this one cannot be cut short, so a search they have used up is not made longer still.
-    if (vector === undefined || clock.monotonic() - startedAt >= SEARCH_CAP_MS) return { status: "timed_out", hits: [] }
+    if (clock.monotonic() - startedAt >= SEARCH_CAP_MS) return { status: "timed_out", hits: [] }
     try {
       const hits = searchVectors(db, index, vector, { limit, ...filters })
       // Said with the hits: a chunk that has no vector yet is one this leg could not have found.
@@ -105,22 +121,28 @@ export function createRetriever({ db, clock, logger, models, backlogPending }: R
     }
   }
 
-  return async ({ query, limit, filters = {}, legs, signal }) => {
+  return async ({ query, limit, filters = {}, legs, vector: made, budget, signal }) => {
     signal?.throwIfAborted()
     const startedAt = clock.monotonic()
     const depth = searchDepths(limit).perLeg
     const searches = (leg: RetrievalLeg): boolean => legs === undefined || legs.includes(leg)
     const index = searches("vector") ? searchableIndex(db, models) : undefined
     const asking = new AbortController()
-    // Asked first, so that the provider works on the question while the legs that need no provider run.
-    const asked = index === undefined ? undefined : { index, embedding: embedQuestion(query, asking.signal), startedAt, signal }
+    // Asked first, so that the provider works on the question while the legs that need no provider run. A search handed its
+    // vector, or why it has none, asks for nothing.
+    const asked =
+      index === undefined || made !== undefined
+        ? undefined
+        : { index, embedding: embedQuestion(query, budget, asking.signal), startedAt, signal }
     try {
       // Those legs hold the event loop until they are done: a request that had not left by then would wait for them.
       const sentAt = asked === undefined ? startedAt : await requestSent(clock, signal)
       const exact = searches("exact") ? searchKeys(db, { query, limit: depth, ...filters }) : []
       const keyword = searches("keyword") ? searchKeyword(db, { query, limit: depth, ...filters }) : []
       const vector: VectorLeg =
-        asked === undefined ? { status: "off", hits: [] } : await searchByMeaning({ ...asked, sentAt }, depth, filters)
+        asked === undefined
+          ? searchByVector(index, made ?? "off", startedAt, depth, filters)
+          : await searchByMeaning({ ...asked, sentAt }, depth, filters)
       const fused = fuseByRank([
         { leg: "exact", hits: exact },
         { leg: "keyword", hits: keyword },
@@ -133,6 +155,46 @@ export function createRetriever({ db, clock, logger, models, backlogPending }: R
       return { hits: [...named, ...others].slice(0, limit), legs: statuses }
     } finally {
       // Whatever ended the search, an asking still under way has nobody left to answer.
+      asking.abort()
+    }
+  }
+}
+
+/**
+ * Builds what makes the vectors of a round's queries in one request: given up 900 ms after it left, as a search's own is, and
+ * not made at all where there is no index to search by meaning.
+ */
+export function createQueryEmbedder({ db, clock, logger, models }: RetrieverDependencies): EmbedQueries {
+  /** Asks for each query's vector in one request; resolves to them, or to "failed" unless the provider gives one each. It never rejects. */
+  async function embedAll(
+    queries: readonly string[],
+    budget: BudgetClass,
+    signal: AbortSignal,
+    purposeRef: string | undefined
+  ): Promise<Float32Array[] | typeof FAILED> {
+    try {
+      const vectors = await models.embed([...queries], "query", { budget, signal, purposeRef })
+      return vectors.length === queries.length ? vectors : FAILED
+    } catch (err) {
+      // The isolation boundary: each search goes on by keyword. An asking called off here is no failure of the provider's.
+      if (!signal.aborted) logger.warn("index", "query_embedding_failed", errorFields(err))
+      return FAILED
+    }
+  }
+
+  return async (queries, { budget, signal, purposeRef }) => {
+    signal?.throwIfAborted()
+    const each = (vector: QueryVector): QueryVector[] => queries.map(() => vector)
+    if (queries.length === 0 || searchableIndex(db, models) === undefined) return each("off")
+    const asking = new AbortController()
+    const embedding = embedAll(queries, budget, asking.signal, purposeRef)
+    try {
+      await requestSent(clock, signal)
+      const vectors = await within(clock, embedding, EMBEDDING_CAP_MS, signal)
+      if (vectors === undefined) return each("timed_out")
+      return vectors === FAILED ? each(FAILED) : vectors
+    } finally {
+      // Whatever ended the wait, an asking still under way has nobody left to answer.
       asking.abort()
     }
   }

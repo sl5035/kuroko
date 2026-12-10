@@ -2,6 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { describe, expect, onTestFinished, test } from "vitest"
 import { memorySecrets } from "../../src/platform/secrets"
+import { MEETING_REST_MS } from "../../src/server/scheduler"
 import { openDatabase } from "../../src/store/index"
 import { createTestPlatform, FakeClock, MemoryLogger, ScriptedStt, type TestCore } from "../../src/testing/index"
 import { ownTempHome, startProcess } from "../platform/support"
@@ -39,12 +40,15 @@ function recording(name: string, lines: unknown[]): string {
   return file
 }
 
-/** Lets a core's background work go on, one job each time its clock lets it, until nothing is queued. */
+/**
+ * Lets a core's background work go on, one job each time its clock lets it, until nothing is queued. The clock moves by the
+ * rest that follows a job taken while a meeting was live: begun then, it ends only as its time passes.
+ */
 async function settled({ client, platform }: TestCore): Promise<void> {
   for (;;) {
     const { pending, running } = (await client.call("health", {})).jobs
     if (pending + running === 0) return
-    platform.clock.advance(0)
+    platform.clock.advance(MEETING_REST_MS)
     await eventLoopTurn()
   }
 }

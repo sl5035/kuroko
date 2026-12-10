@@ -1,5 +1,8 @@
+import fs from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 import * as protocol from "@kuroko/protocol"
-import { ERROR_CODES, NO_QUESTION_HEARD, type ErrorCode } from "@kuroko/protocol"
+import { ERROR_CODES, MODELS_NOT_LISTED, NO_QUESTION_HEARD, type ErrorCode } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
 import { failureInWords, unreadOf } from "../src/renderer/lib/unread"
 import type { CoreState } from "../src/shared/types"
@@ -47,8 +50,23 @@ describe("what the core refused under a message key, in words", () => {
     )
   })
 
+  // A key restricted from listing models may still answer, so the words never call it invalid.
+  it("says that the provider would not list its models for the key, which says nothing of whether it answers, when a listing was refused", () => {
+    expect(failureInWords({ code: "provider_error", messageKey: MODELS_NOT_LISTED })).toBe(
+      "The provider would not list its models for this key. The key may lack that permission, which says nothing of whether it answers. You can still type a model's name."
+    )
+  })
+
   it("is found among what the protocol exports: the key of a question that was not heard is one of them", () => {
     expect(exportedKeys).toContain(NO_QUESTION_HEARD)
+  })
+
+  // scripts/i18n.mjs lists every text passed to t(), so a text in that list is one a translation can replace.
+  it("is said in words the interface keeps for translation, for each of the protocol's keys", () => {
+    const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/shared/i18n/locales/en.json")
+    const listed = JSON.parse(fs.readFileSync(file, "utf8")) as string[]
+
+    for (const messageKey of exportedKeys) expect(listed).toContain(failureInWords({ code: "internal", messageKey }))
   })
 
   // A key the protocol gains and the app has no words for is said by its code, which says less: that fails here.

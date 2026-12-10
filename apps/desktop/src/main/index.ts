@@ -1,19 +1,44 @@
-import { app, BrowserWindow, dialog, safeStorage, session as electronSession, shell, webContents } from "electron"
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  powerMonitor,
+  safeStorage,
+  session as electronSession,
+  shell,
+  systemPreferences,
+  webContents
+} from "electron"
+import { randomBytes } from "node:crypto"
+import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { RunAnswers } from "./answers/runAnswers"
 import { screenQuestions, ScreenReplies } from "./answers/screen"
-import { sourceOpener } from "./answers/sources"
+import { isFileAt, sourceOpener } from "./answers/sources"
+import { settingsApplier } from "./applySettings"
 import { registerIpc } from "./bridge"
 import { relayCore } from "./bridge/core"
 import { CaptureManager } from "./capture/manager"
+import { microphoneLister } from "./capture/microphones"
+import { passFrameOn, systemAudioTracker } from "./capture/systemAudio"
 import { captureChannel, captureWindow } from "./capture/window"
+import { archiveWithDitto, diagnosticsExporter, exportFacts } from "./diagnostics/exporter"
+import type { AppFacts } from "./diagnostics/files"
+import { endpointHosts } from "./diagnostics/scrub"
+import { pressedShellChecks, type ShellCheckDeps } from "./doctor/shellChecks"
 import { developmentSwitches, dropRuntimeSettings, type DevelopmentSwitches } from "./environment"
+import { googleTokenFetch } from "./google/oauth"
+import { googleSignIn } from "./google/signIn"
+import { loginItem } from "./loginItem"
 import { MeetingController } from "./meeting/controller"
 import { dataPaths, openDataFolder, type DataPaths } from "./paths"
 import { installPermissionHandlers } from "./permissions"
-import { Logger } from "./services/logger"
+import { captureConsole, Logger, logSettingsChanges } from "./services/logger"
 import { captureScreen } from "./services/capture"
 import { SettingsStore } from "./services/settings"
+import { sourceAccounts } from "./sources/accounts"
+import { fileVaultState, runProgram } from "./sources/fileVault"
 import { t } from "../shared/i18n"
 import { handOverKeys } from "./vault/handOver"
 import { keychainBox } from "./vault/secretBox"
@@ -23,6 +48,7 @@ import { finishBeforeQuit } from "./quit"
 import { coreSupervisor } from "./supervisor"
 import { setTimer } from "./timer"
 import { createTray } from "./tray"
+import { tellCoreOfWakes } from "./wake"
 import { appPage, capturePage } from "./windows/page"
 import { PlacementStore } from "./windows/placement"
 import { WindowManager } from "./windows/WindowManager"
@@ -72,13 +98,59 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   process.on("unhandledRejection", (reason) => console.error("[main] unhandled rejection:", reason))
 
   const logger = new Logger(paths.log, switches.logLevel)
-  captureConsole(logger)
+  captureConsole(logger, console)
   logger.info("app", "starting", { version: app.getVersion(), electron: process.versions.electron, packaged: app.isPackaged })
 
   const settings = new SettingsStore(paths.settings)
   const vault = new Vault(paths.vault, { box: keychainBox(safeStorage), logger })
   // The log folder in the file manager, with the shell's own log selected.
   const openLogs = (): void => shell.showItemInFolder(logger.file)
+  // What the checks only the shell can make read, afresh at each run: Diagnostics' press and an export's facts.
+  const shellCheckDeps: ShellCheckDeps = {
+    home: paths.home,
+    freeBytes: (folder) => {
+      const { bavail, bsize } = fs.statfsSync(folder)
+      return bavail * bsize
+    },
+    fileBytes: (file) => fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0,
+    mediaAccess: (device) => systemPreferences.getMediaAccessStatus(device),
+    systemAudio: () => systemAudio.heard(),
+    keychain: safeStorage,
+    vault,
+    fileVault: () => fileVaultState(runProgram),
+    loginItem: () => login.state(),
+    autoLaunch: () => settings.get().autoLaunch,
+    logger
+  }
+  // A zip of facts for finding out what went wrong, written into the data folder on a press in Diagnostics and sent nowhere.
+  const exportDiagnostics = diagnosticsExporter({
+    home: paths.home,
+    shellLog: logger.file,
+    identity: () => ({
+      home: os.homedir(),
+      user: os.userInfo().username,
+      host: os.hostname(),
+      microphoneId: settings.get().audioDeviceId || null
+    }),
+    now: () => Date.now(),
+    setTimer,
+    turn: () => new Promise((resolve) => setImmediate(resolve)),
+    facts: exportFacts({ app: appFacts, settings: () => settings.view(), shellChecks: shellCheckDeps }),
+    askCore: async () => {
+      const client = core.client
+      if (client === null) throw new Error("no core is connected")
+      const [health, report, coreSettings] = await Promise.all([
+        client.call("health", {}),
+        client.call("diagnostics.report", {}),
+        client.call("settings.get", {})
+      ])
+      return { health, report, endpoints: endpointHosts(coreSettings.settings) }
+    },
+    coreState: () => core.status.state,
+    archive: archiveWithDitto,
+    reveal: (file) => shell.showItemInFolder(file),
+    logger
+  })
   const pages = {
     app: appPage(path.join(__dirname, "../renderer/index.html"), switches.rendererUrl),
     capture: capturePage(path.join(__dirname, "../renderer/capture.html"), switches.rendererUrl)
@@ -89,29 +161,56 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     home: paths.home,
     mainFolder: __dirname,
     packaged: app.isPackaged,
+    tmutil: switches.tmutil,
     resourcesPath: process.resourcesPath,
     appPath: app.getAppPath(),
     env: process.env,
     kill: (pid, signal) => void process.kill(pid, signal),
     logger
   })
-  // Before the meeting's controller, which hears of a ready core after this does: a core that is started again in a
-  // meeting has been sent its keys by the time it is asked to carry the meeting on.
-  handOverKeys({ vault, core, logger })
+  // The meeting's controller waits on this: a core is asked for a session only once its connection was sent the keys.
+  const keys = handOverKeys({ vault, core, logger })
+  // An account of a source and its credential are the shell's to make, replace and remove together.
+  const sources = sourceAccounts({ vault, core, setTimer, logger, fileVaultState: () => fileVaultState(runProgram) })
+  // Google's grant is given in the system browser and exchanged here, at the one address the shell sends a request to.
+  const signInToGoogle = googleSignIn({
+    openExternal: (url) => shell.openExternal(url),
+    fetch: googleTokenFetch(),
+    randomBytes,
+    setTimer,
+    sources,
+    logger
+  })
   const capture = new CaptureManager({
     makeWindow: () => captureWindow(windows.createCapture()),
     makeChannel: captureChannel,
     setTimer,
     // The meeting takes the audio: each frame goes to the core, or is kept while the core is away.
-    sink: (frame) => meeting.hear(frame),
+    sink: (frame) => passFrameOn(frame, meeting, systemAudio),
     logger
   })
+  // What the last capture heard of system audio, for the shell's checks: macOS lets no app read whether it may record it.
+  const systemAudio = systemAudioTracker(capture)
+  // The settings window's list of the microphones: each listing makes a capture window of its own, which opens no device.
+  const listMicrophones = microphoneLister({
+    makeWindow: () => captureWindow(windows.createCapture()),
+    makeChannel: captureChannel,
+    setTimer,
+    access: () => systemPreferences.getMediaAccessStatus("microphone"),
+    logger
+  })
+  // The prompt shows only while macOS has not been asked, and its yes or no says no more: the window is told what macOS says.
+  const allowMicrophone = async () => {
+    await systemPreferences.askForMediaAccess("microphone")
+    return systemPreferences.getMediaAccessStatus("microphone")
+  }
   const meeting = new MeetingController({
     core,
     capture,
     captureOptions: () => ({ source: settings.get().audioSource, deviceId: settings.get().audioDeviceId }),
     setTimer,
-    logger
+    logger,
+    keys
   })
   // The shell asks no model and holds no answer: of the answers of this run it keeps the ids, and where their sources are.
   const answers = new RunAnswers()
@@ -122,26 +221,30 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     ask: (params) => relay.ask(params),
     logger
   })
-  // Only an address the core sent as a citation's gets this far, and the system browser is all that opens it.
-  const openSource = sourceOpener({ answers, openExternal: (url) => shell.openExternal(url), logger })
+  // Only an address the core sent as a citation's gets this far: the system browser opens it, or Finder shows a cited file.
+  const openSource = sourceOpener({
+    answers,
+    openExternal: (url) => shell.openExternal(url),
+    revealFile: (file) => shell.showItemInFolder(file),
+    isFile: isFileAt,
+    logger
+  })
   const screenReplies = new ScreenReplies({ tellPanel: () => windows.send("chat", "answers:screen", undefined) })
   const shortcuts = new ShortcutManager({ settings, windows, meeting, askAboutScreen, screenReplies })
 
-  let lastShortcuts = JSON.stringify(settings.get().shortcuts)
-  const applySettings = () => {
-    const s = settings.get()
-    windows.setStealth(s.stealth)
-    if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: s.autoLaunch })
-    const serialized = JSON.stringify(s.shortcuts)
-    if (serialized !== lastShortcuts) {
-      lastShortcuts = serialized
-      shortcuts.register()
-    }
-  }
+  const applier = settingsApplier({ windows, shortcuts, registered: settings.get().shortcuts })
+  const applySettings = () => applier(settings.get())
+  // Asked of macOS only at a flip of General's switch, never as the app starts: a removal in System Settings stands.
+  const login = loginItem({
+    packaged: app.isPackaged,
+    set: (openAtLogin) => app.setLoginItemSettings({ openAtLogin }),
+    status: () => app.getLoginItemSettings().status
+  })
 
   const onReady = (): void => {
     app.dock?.hide()
     core.start()
+    tellCoreOfWakes({ power: powerMonitor, core, logger })
     installPermissionHandlers({
       session: electronSession.defaultSession,
       windows,
@@ -163,7 +266,14 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       screenReplies,
       openSource,
       capture,
-      vault
+      vault,
+      sources,
+      loginItem: login,
+      microphones: { list: listMicrophones, allow: allowMicrophone },
+      shortcuts,
+      signInToGoogle,
+      doctor: { shellChecks: pressedShellChecks(shellCheckDeps) },
+      diagnostics: { export: exportDiagnostics }
     })
     instrument({ logger, settings, windows })
     applySettings()
@@ -200,26 +310,23 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
   app.on("will-quit", () => {
     logger.info("app", "quitting")
     shortcuts.unregister()
+    signInToGoogle.close()
   })
   finishBeforeQuit(app, { windows, relay, meeting, capture, core, setTimer, logger })
 }
 
-/** Everything already written with console.* lands in the log file too. */
-function captureConsole(logger: Logger): void {
-  const scopeOf = (args: unknown[]): { scope: string; message: string } => {
-    const first = typeof args[0] === "string" ? args[0] : ""
-    const match = first.match(/^\[([a-z-]+)\]\s*(.*)$/i)
-    const rest = args.slice(1).map((a) => (a instanceof Error ? `${a.name}: ${a.message}` : typeof a === "string" ? a : safeJson(a)))
-    if (match) return { scope: match[1], message: [match[2], ...rest].filter(Boolean).join(" ") }
-    return { scope: "main", message: [first || safeJson(args[0]), ...rest].filter(Boolean).join(" ") }
-  }
-  for (const level of ["log", "info", "warn", "error"] as const) {
-    const original = console[level].bind(console)
-    console[level] = (...args: unknown[]) => {
-      const { scope, message } = scopeOf(args)
-      logger[level === "log" ? "info" : level](scope, message)
-      original(...args)
-    }
+/** What the shell knows of itself and this Mac for a diagnostics export, read afresh for each. */
+function appFacts(): AppFacts {
+  return {
+    appVersion: app.getVersion(),
+    packaged: app.isPackaged,
+    electron: process.versions.electron,
+    chromium: process.versions.chrome,
+    node: process.versions.node,
+    macos: process.getSystemVersion(),
+    arch: process.arch,
+    memoryBytes: os.totalmem(),
+    uptimeSeconds: os.uptime()
   }
 }
 
@@ -231,13 +338,7 @@ interface InstrumentDeps {
 
 /** Log the lifecycle events that matter when diagnosing a meeting afterwards. */
 function instrument({ logger, settings, windows }: InstrumentDeps): void {
-  settings.onChange((s) =>
-    logger.info("settings", "changed", {
-      source: s.audioSource,
-      device: s.audioDeviceId || "default",
-      stealth: s.stealth
-    })
-  )
+  logSettingsChanges(logger, settings)
 
   // Renderer console output (audio capture warnings live there) goes to the same file.
   const attach = (kind: string, contents: Electron.WebContents) => {
@@ -250,12 +351,4 @@ function instrument({ logger, settings, windows }: InstrumentDeps): void {
     contents.on("render-process-gone", (_e, details) => logger.error(`renderer:${kind}`, "process gone", details))
   }
   windows.on("created", (kind: string, contents: Electron.WebContents) => attach(kind, contents))
-}
-
-function safeJson(value: unknown): string {
-  try {
-    return JSON.stringify(value) ?? String(value)
-  } catch {
-    return String(value)
-  }
 }

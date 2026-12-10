@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useReducer } from "react"
+import type { MeetingStartOptions } from "@shared/ipc"
 import { api } from "./api"
 import { core } from "./core"
 import { useEvent } from "./hooks"
@@ -10,7 +11,7 @@ import { NO_TRANSCRIPT, transcriptReducer, type Transcript } from "./transcript"
 export interface MeetingView extends MeetingStanding {
   notice: string | null
   /** Asks the shell for a meeting. A refusal is kept as `refusal`, for the window to say why. */
-  start(options: { keep: boolean }): Promise<void>
+  start(options: MeetingStartOptions): Promise<void>
   dismissRefusal(): void
 }
 
@@ -57,7 +58,7 @@ export function useMeeting(): MeetingView {
     say({ type: "shell", notice: said })
   })
 
-  const start = useCallback(async (options: { keep: boolean }): Promise<void> => {
+  const start = useCallback(async (options: MeetingStartOptions): Promise<void> => {
     dispatch({ type: "startAsked" })
     const reply = await api.invoke("meeting:start", options)
     if (!reply.ok) dispatch({ type: "startRefused", error: reply.error })

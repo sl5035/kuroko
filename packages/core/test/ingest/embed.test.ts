@@ -19,11 +19,40 @@ import {
   WordModels,
   wordVector
 } from "../index/support"
-import { ACCOUNT, append, at, document, MINUTE, removal, SECOND, START, storedChunks, TurnCountingClock, type Bench } from "./support"
+import {
+  ACCOUNT,
+  append,
+  at,
+  comment,
+  document,
+  issue,
+  message,
+  MINUTE,
+  removal,
+  SECOND,
+  START,
+  storedChunks,
+  TurnCountingClock,
+  type Bench
+} from "./support"
 
 const PLAN = document("doc-plan", { title: "Launch plan", text: "We launch in two steps." })
 const KEYS = document("doc-keys", { title: "Signing keys", text: "The keys are rotated every quarter." })
 const PLAN_UNIT = { accountId: ACCOUNT, source: "gdrive", unitKey: "doc:doc-plan" }
+// A thread of two messages, whose one chunk is titled after its channel and its first message.
+const KICKOFF = message("m-kickoff", { text: "The rollout starts on Monday.", createdAt: at(1) }, { occurredAt: at(1) })
+const REPLY = message("m-reply", { text: "Monday works.", createdAt: at(2), parentId: "m-kickoff" }, { occurredAt: at(20) })
+// An issue and a comment on it: the comment's chunk is cut from the comment alone, and titled after the issue.
+const QUORUM = issue("issue-1", { key: "OPS-7", title: "Zebrafinch quorum", text: "The zebrafinch quorum meets in the vault on Friday." })
+const NOTE = comment("comment-1", { parentId: "issue-1", text: "The staging keys are done.", createdAt: at(1) }, { occurredAt: at(1) })
+const NOTE_TEXT = "Priya Raman (2026-10-10 09:01): The staging keys are done."
+// An edit of the comment after a deletion of the issue at minute 5, which took the comment out of sight with it: it is live again.
+const EDITED = comment(
+  "comment-1",
+  { parentId: "issue-1", text: "The staging keys are done and checked.", createdAt: at(1) },
+  { occurredAt: at(6) }
+)
+const EDITED_TEXT = "Priya Raman (2026-10-10 09:01): The staging keys are done and checked."
 const THREE_SECTIONS = "# Goals\n\nWe launch in two steps.\n\n# Steps\n\nRotate the keys, then tell everyone.\n\n# Risks\n\nNone yet.\n"
 const NOTHING_TO_DO = { embedded: 0, more: false, retryAt: null }
 
@@ -175,6 +204,44 @@ describe("deriving with an embedding model in use", () => {
     ])
   })
 
+  // A newer version is no removal: until its unit is cut again the chunk stays what a search finds, and what the worker sends.
+  test("a chunk keeps its place in the queue while the comment it was cut from has a newer version", async () => {
+    const { bench, models, deps } = await benchWith([QUORUM, NOTE])
+    const titled = "Comment on OPS-7 Zebrafinch quorum"
+    // The comment again, word for word and of the same moment, under a name that sorts after: its chunk is what it was, time and all.
+    append(bench, [{ ...NOTE, sourceVersion: `${NOTE.sourceVersion}-seen-again` }])
+    const whileNewer = await embedBatch(deps)
+
+    await derive(bench, models)
+    const afterTheCut = { queued: queued(bench.db), batch: await embedBatch(deps) }
+
+    // Both chunks were due, and are sent in the one batch.
+    expect(whileNewer).toEqual({ embedded: 2, more: false, retryAt: null })
+    expect(storedChunks(bench.db).map((chunk) => chunk.title)).toEqual([titled, "OPS-7 Zebrafinch quorum"])
+    expect(afterTheCut).toEqual({ queued: [], batch: NOTHING_TO_DO })
+    expect(models.calls.map((call) => call.texts)).toEqual([
+      [expect.stringMatching(/^OPS-7 Zebrafinch quorum\n/), `${titled}\n${NOTE_TEXT}`]
+    ])
+    expect(embeddings(bench.db)).toHaveLength(2)
+  })
+
+  // A cut queues what it wrote. A chunk that has no vector for another reason is the job's that queues every such chunk.
+  test("a cut that writes no chunk queues none and makes no index, though a chunk of its unit has no vector yet", async () => {
+    const bench = openVectorBench()
+    const models = new WordModels()
+    append(bench, [PLAN])
+    // Cut with no embedding model in use: the chunk waits for no vector.
+    await drain(bench, derivationHandlers(bench), { ignoreDelays: true })
+
+    expect(deriveUnit({ ...bench, models }, PLAN_UNIT)).toEqual({ written: 0, deleted: 0, unchanged: 1 })
+
+    expect(queued(bench.db)).toEqual([])
+    expect(findVectorIndex(bench.db, WORD_MODEL)).toBeUndefined()
+    // The job that queues every chunk without a vector is what finds it.
+    expect(await queueAllUnembedded({ ...bench, models })).toBe(1)
+    expect(queued(bench.db).map((row) => row.chunkRowid)).toEqual([rowOf(bench, "Launch plan")])
+  })
+
   test("asked to rewrite every chunk, queues none that has the vector of its text", async () => {
     const { bench, models, deps } = await benchWith([PLAN, KEYS])
     await embedBatch(deps)
@@ -234,7 +301,8 @@ describe("embedBatch", () => {
       {
         texts: ["Launch plan\nWe launch in two steps.", "Signing keys\nThe keys are rotated every quarter."],
         purpose: "document",
-        signal: undefined
+        signal: undefined,
+        budget: "unprompted"
       }
     ])
     expect(queued(bench.db)).toEqual([])
@@ -276,6 +344,204 @@ describe("embedBatch", () => {
     expect(models.calls.map((call) => call.texts.length)).toEqual([64, 6])
     expect(models.calls[0]?.texts[0]).toBe("note-0\nnote-0 is one of many")
     expect(countVectors(bench.db, index)).toEqual({ embedded: 70, waiting: 0 })
+  })
+
+  test("embeds every batch as work Kuroko does by itself, which nobody asked for", async () => {
+    const bench = openVectorBench()
+    const models = new WordModels()
+    wordIndex(bench.db)
+    for (let n = 0; n < EMBED_BATCH_SIZE + 6; n++) writeChunk(bench.db, chunkOf(`note-${n} is one of many`))
+    await queueAllUnembedded({ ...bench, models })
+
+    while ((await embedBatch({ ...bench, models })).more);
+
+    expect(models.calls.map((call) => [call.texts.length, call.budget])).toEqual([
+      [64, "unprompted"],
+      [6, "unprompted"]
+    ])
+  })
+
+  // The item's chunk went as its removal was stored, and its place in the queue with it: its unit is cut again in a job of its own.
+  test.each(["tombstone", "absent"] as const)(
+    "sends nothing of an item whose newest version is %s, whose unit is still to be cut again",
+    async (op) => {
+      const { bench, models, deps } = await benchWith([PLAN, KEYS])
+      append(bench, [removal(op, KEYS, at(5))])
+      const waiting = queued(bench.db).map((row) => row.chunkRowid)
+
+      const result = await embedBatch(deps)
+
+      expect(waiting).toEqual([rowOf(bench, "Launch plan")])
+      expect(result).toEqual({ embedded: 1, more: false, retryAt: null })
+      expect(models.calls.map((call) => call.texts)).toEqual([["Launch plan\nWe launch in two steps."]])
+      expect(storedChunks(bench.db).map((chunk) => chunk.title)).toEqual(["Launch plan"])
+      expect(queued(bench.db)).toEqual([])
+      bench.logger.assertNoContent(["Signing keys", "rotated"])
+    }
+  )
+
+  test("sends nothing of a thread while one of its messages is deleted, and what is left of it once it is cut again", async () => {
+    const { bench, models, deps } = await benchWith([KICKOFF, REPLY])
+    append(bench, [removal("tombstone", REPLY, at(30))])
+
+    const before = await embedBatch(deps)
+    await derive(bench, models)
+    const after = await embedBatch(deps)
+
+    expect([before, after]).toEqual([NOTHING_TO_DO, { embedded: 1, more: false, retryAt: null }])
+    expect(models.calls.map((call) => call.texts)).toEqual([[expect.not.stringContaining("Monday works.")]])
+    expect(models.calls[0]?.texts[0]).toContain("The rollout starts on Monday.")
+  })
+
+  // A title is its unit's: every chunk of a thread opens with its first message, also one cut from later messages alone.
+  test("sends no chunk of a thread under the words of its first message once that is deleted, and the rest once the thread is cut again", async () => {
+    const long = (word: string): string => Array.from({ length: 150 }, () => word).join(" ")
+    const opening = message("m-opening", { text: "Zebrafinch quorum meets in the vault.", createdAt: at(1) }, { occurredAt: at(1) })
+    const replies = [1, 2, 3].map((n) =>
+      message(`m-reply-${n}`, { text: long(`reply${n}`), createdAt: at(1 + n), parentId: "m-opening" }, { occurredAt: at(1 + n) })
+    )
+    const { bench, models, deps } = await benchWith([opening, ...replies])
+    const titles = storedChunks(bench.db).map((chunk) => chunk.title)
+    append(bench, [removal("tombstone", opening, at(30))])
+
+    const before = await embedBatch(deps)
+    const waiting = queued(bench.db)
+    await derive(bench, models)
+    const after = await embedBatch(deps)
+
+    expect(titles).toEqual(Array.from({ length: 3 }, () => "#launch: Zebrafinch quorum meets in the vault."))
+    expect([before, waiting]).toEqual([NOTHING_TO_DO, []])
+    expect(after).toEqual({ embedded: 3, more: false, retryAt: null })
+    expect(models.calls.map((call) => call.texts.map((text) => text.slice(0, 22)))).toEqual([
+      ["#launch: reply1 reply1", "#launch: reply1 reply1", "#launch: reply1 reply1"]
+    ])
+    expect(JSON.stringify(models.calls)).not.toMatch(/zebrafinch/i)
+  })
+
+  // A stretch of a channel is titled after the channel and a time: only the chunk a deleted message is in holds a word of it.
+  test("sends the other chunk of a stretch of a channel while one of its messages is deleted, which holds no word of that message", async () => {
+    const long = (word: string): string => Array.from({ length: 150 }, () => word).join(" ")
+    const early = message("m-early", { text: `Zebrafinch ${long("early")}`, createdAt: at(1) }, { occurredAt: at(1) })
+    const late = message("m-late", { text: long("late"), createdAt: at(2) }, { occurredAt: at(2) })
+    const { bench, models, deps } = await benchWith([early, late])
+    const titles = storedChunks(bench.db).map((chunk) => chunk.title)
+    append(bench, [removal("tombstone", early, at(30))])
+
+    const result = await embedBatch(deps)
+
+    expect(titles).toEqual(["#launch, 2026-10-10 09:00", "#launch, 2026-10-10 09:00"])
+    expect(models.calls.map((call) => call.texts)).toEqual([[`#launch, 2026-10-10 09:00\nMaya Okafor (2026-10-10 09:02): ${long("late")}`]])
+    expect(result).toEqual({ embedded: 1, more: false, retryAt: null })
+    expect(queued(bench.db)).toEqual([])
+  })
+
+  // A comment's title names what the comment was made on, and no span of its chunk does: the item's key and title are in it all the same.
+  test("sends nothing under the key and title of an item whose newest version is absent, and a comment on it under no name once it is cut again", async () => {
+    const { bench, models, deps } = await benchWith([QUORUM, NOTE])
+    const titles = storedChunks(bench.db).map((chunk) => chunk.title)
+    append(bench, [removal("absent", QUORUM, at(5))])
+
+    const before = await embedBatch(deps)
+    const waiting = queued(bench.db)
+    await derive(bench, models)
+    const after = await embedBatch(deps)
+
+    expect(titles.toSorted()).toEqual(["Comment on OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum"])
+    expect([before, waiting]).toEqual([NOTHING_TO_DO, []])
+    // The comment is live, and is embedded as soon as its title names nothing: what it was made on stays removed.
+    expect(after).toEqual({ embedded: 1, more: false, retryAt: null })
+    expect(models.calls.map((call) => call.texts)).toEqual([[`Comment\n${NOTE_TEXT}`]])
+    expect(queued(bench.db)).toEqual([])
+    bench.logger.assertNoContent(["Zebrafinch", "OPS-7", "staging"])
+  })
+
+  // A deletion takes the comment out of sight with the item: what is sent of the comment is a version from after the deletion.
+  test("sends nothing of an item deleted since, nor of the comment that went with it, and a later version of the comment under no name once it is cut", async () => {
+    const { bench, models, deps } = await benchWith([QUORUM, NOTE])
+    const titles = storedChunks(bench.db).map((chunk) => chunk.title)
+    append(bench, [removal("tombstone", QUORUM, at(5))])
+
+    const before = await embedBatch(deps)
+    const waiting = queued(bench.db)
+    await derive(bench, models)
+    const afterTheCut = await embedBatch(deps)
+    append(bench, [EDITED])
+    await derive(bench, models)
+    const after = await embedBatch(deps)
+
+    expect(titles.toSorted()).toEqual(["Comment on OPS-7 Zebrafinch quorum", "OPS-7 Zebrafinch quorum"])
+    expect([before, waiting, afterTheCut]).toEqual([NOTHING_TO_DO, [], NOTHING_TO_DO])
+    expect(after).toEqual({ embedded: 1, more: false, retryAt: null })
+    expect(models.calls.map((call) => call.texts)).toEqual([[`Comment\n${EDITED_TEXT}`]])
+    expect(queued(bench.db)).toEqual([])
+    bench.logger.assertNoContent(["Zebrafinch", "OPS-7", "staging"])
+  })
+
+  // The comment's newest version says what it is made on now, and its chunk is titled after what an older version was made on.
+  test("sends nothing under the key and title of an item deleted since, in the chunk of a comment moved to another item meanwhile", async () => {
+    const other = issue("issue-2", { key: "OPS-8", title: "Staging keys" })
+    const { bench, models, deps } = await benchWith([QUORUM, other, NOTE])
+    const moved = comment("comment-1", { parentId: "issue-2", text: "The staging keys are done.", createdAt: at(1) }, { occurredAt: at(4) })
+    append(bench, [moved, removal("tombstone", QUORUM, at(5))])
+
+    const before = await embedBatch(deps)
+    await derive(bench, models)
+    const after = await embedBatch(deps)
+
+    // The other item's own chunk, and then the comment under that item's name: never under the deleted one's.
+    expect(models.calls.map((call) => call.texts)).toEqual([
+      [expect.stringMatching(/^OPS-8 Staging keys\n/)],
+      [`Comment on OPS-8 Staging keys\n${NOTE_TEXT}`]
+    ])
+    expect(JSON.stringify(models.calls)).not.toMatch(/zebrafinch|OPS-7/i)
+    expect([before, after]).toEqual([
+      { embedded: 1, more: false, retryAt: null },
+      { embedded: 1, more: false, retryAt: null }
+    ])
+  })
+
+  // The message's newest version places it in its thread, and the chunk that holds its words is the one of the stretch it left.
+  test("sends nothing of a message deleted since it left its stretch of a channel for a thread, whose stretch is still to be cut again", async () => {
+    const opening = message("m-opening", { text: "Zebrafinch quorum meets in the vault.", createdAt: at(1) }, { occurredAt: at(1) })
+    const lunch = message("m-lunch", { text: "Lunch is at noon.", createdAt: at(2) }, { occurredAt: at(2) })
+    const reply = message("m-agreed", { text: "Agreed.", createdAt: at(3), parentId: "m-opening" }, { occurredAt: at(3) })
+    const { bench, models, deps } = await benchWith([opening, lunch])
+    append(bench, [reply, removal("tombstone", opening, at(4))])
+    const waiting = queued(bench.db)
+
+    const before = await embedBatch(deps)
+    await derive(bench, models)
+    const after = await embedBatch(deps)
+
+    // The stretch's chunk went as the deletion was stored, and its place in the queue with it.
+    expect([waiting, before]).toEqual([[], NOTHING_TO_DO])
+    expect(after).toEqual({ embedded: 2, more: false, retryAt: null })
+    // Cut again, the stretch is the message that is left, and the reply a thread by itself.
+    expect(models.calls.flatMap((call) => call.texts).toSorted()).toEqual([
+      "#launch, 2026-10-10 09:00\nMaya Okafor (2026-10-10 09:02): Lunch is at noon.",
+      "#launch: Agreed.\nMaya Okafor (2026-10-10 09:03): Agreed."
+    ])
+    bench.logger.assertNoContent(["Zebrafinch", "vault"])
+  })
+
+  // The newer version stays the newest, and its cut still waits: the chunk is the one cut from the version the deletion erases.
+  test("sends nothing of a version that a deletion stored behind a newer one erased, and the newer version once its cut has run", async () => {
+    const newer = issue(
+      "issue-1",
+      { key: "OPS-7", title: "Wombat quorum", text: "The wombat quorum meets on Monday." },
+      { occurredAt: at(9) }
+    )
+    const { bench, models, deps } = await benchWith([QUORUM])
+    append(bench, [newer])
+    append(bench, [removal("tombstone", QUORUM, at(5))])
+
+    const before = await embedBatch(deps)
+    await derive(bench, models)
+    const after = await embedBatch(deps)
+
+    expect([before, after]).toEqual([NOTHING_TO_DO, { embedded: 1, more: false, retryAt: null }])
+    expect(models.calls.map((call) => call.texts)).toEqual([[expect.stringMatching(/^OPS-7 Wombat quorum\n/)]])
+    expect(JSON.stringify(models.calls)).not.toMatch(/zebrafinch/i)
   })
 
   test("does nothing, and asks the provider nothing, when no embedding model is in use or the vector extension is missing", async () => {
@@ -556,6 +822,41 @@ describe("queueAllUnembedded", () => {
     expect(clock.turns - turnsBefore).toBe(3)
     expect(countVectors(bench.db, index)).toEqual({ embedded: 0, waiting: 4_001 })
     expect(queued(bench.db).at(-1)).toMatchObject({ chunkRowid: rowidOf(bench.db, "note-4000"), nextAt: at(1) })
+  })
+
+  test("queues nothing of an item deleted since, whose chunk went with the deletion and whose unit is still to be cut again", async () => {
+    const bench = openVectorBench()
+    append(bench, [PLAN, KEYS])
+    // Cut with no embedding model in use: neither chunk waits for a vector yet.
+    await drain(bench, derivationHandlers(bench), { ignoreDelays: true })
+    append(bench, [removal("tombstone", KEYS, at(5))])
+
+    expect(await queueAllUnembedded({ ...bench, models: new WordModels() })).toBe(1)
+    expect(storedChunks(bench.db).map((chunk) => chunk.title)).toEqual(["Launch plan"])
+    expect(queued(bench.db).map((row) => row.chunkRowid)).toEqual([rowOf(bench, "Launch plan")])
+  })
+
+  test("queues no comment's chunk that is titled after an item deleted since, nor the comment that went with it, and queues a later version once it is cut and names nothing", async () => {
+    const bench = openVectorBench()
+    const models = new WordModels()
+    append(bench, [QUORUM, NOTE])
+    // Cut with no embedding model in use, before the deletion and after it: no cut queues a chunk here.
+    await drain(bench, derivationHandlers(bench), { ignoreDelays: true })
+    append(bench, [removal("tombstone", QUORUM, at(5))])
+
+    const titledAfterIt = await queueAllUnembedded({ ...bench, models })
+    const waiting = queued(bench.db)
+    await drain(bench, derivationHandlers(bench), { ignoreDelays: true })
+    const wentWithIt = { queued: await queueAllUnembedded({ ...bench, models }), chunks: storedChunks(bench.db).length }
+    append(bench, [EDITED])
+    await drain(bench, derivationHandlers(bench), { ignoreDelays: true })
+    const namingNothing = await queueAllUnembedded({ ...bench, models })
+
+    expect([titledAfterIt, waiting]).toEqual([0, []])
+    expect(wentWithIt).toEqual({ queued: 0, chunks: 0 })
+    expect(namingNothing).toBe(1)
+    expect(storedChunks(bench.db).map((chunk) => chunk.title)).toEqual(["Comment"])
+    expect(queued(bench.db).map((row) => row.chunkRowid)).toEqual([rowOf(bench, "Comment")])
   })
 
   test("queues none that has its vector or waits already, and nothing without a model or without the extension", async () => {

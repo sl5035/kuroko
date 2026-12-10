@@ -22,19 +22,36 @@ import { describeAnswerEnd, describeSearch } from "../../src/cli/print"
 import { connectCore } from "../../src/client/index"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
 import { ECHO_HOLD_MS } from "../../src/live/echo"
-import { MIGRATIONS, openDatabase } from "../../src/store/index"
+import { MEETING_REST_MS } from "../../src/server/scheduler"
+import { backupDatabase, markErased, MIGRATIONS, openDatabase, openStore, writeSetting, type Db } from "../../src/store/index"
 import { lockHome } from "../../src/platform/homeLock"
+import type { HomePaths } from "../../src/platform/paths"
 import { memorySecrets } from "../../src/platform/secrets"
-import { createTestPlatform, FakeClock, fakeLoopDelay, MemoryLogger, type TestPlatform } from "../../src/testing/index"
+import {
+  confirming,
+  createTestPlatform,
+  FakeClock,
+  fakeLoopDelay,
+  isLineCheck,
+  MemoryLogger,
+  type TestPlatform
+} from "../../src/testing/index"
 import { standInCore } from "../client/support"
 import { cutOffAtTheDoor, leaveStaleSocket, logRecords, ownTempHome, runProcess, temporary } from "../platform/support"
-import { clockAfter, eventLoopTurn, excerptTitled, ownTestCore, SETTINGS_AS_NEW, SMALL_WORKSPACE } from "../server/support"
-import { answeringCore, homeFlag, ownHost, runCommand } from "./support"
+import { clockAfter, eventLoopTurn, excerptTitled, ownTestCore, REPORT, SETTINGS_AS_NEW, SMALL_WORKSPACE } from "../server/support"
+import { tempDir } from "../store/support"
+import { answeringCore, homeFlag, ownHost, runCommand, settled, SOURCES_WHAT } from "./support"
 
 const USAGE = `usage: kuroko <command> [options]
 
   status [--home <dir>] [--json]
       print the health of the core, its background work and its sources
+  doctor [--deep] [--home <dir>] [--json]
+      run the core's checks: the database, search by meaning, the clock, each model provider's key,
+      the speech-to-text key, each source's credential;
+      --deep also has SQLite check every table, which holds the core meanwhile and is not done during a meeting
+  diagnostics [--home <dir>]
+      print the core's part of a diagnostics export, as JSON: counts, sizes, codes and settings, nothing a source or a meeting said
   serve [--home <dir>] [--dev]
       run the core in the foreground until interrupted; --dev also serves the development methods
   seed <folder> [--home <dir>]
@@ -44,10 +61,25 @@ const USAGE = `usage: kuroko <command> [options]
   ask ["<question>"] [--meeting <id>] [--home <dir>] [--json]
       answer a question from what the sources hold, with the sources each line rests on, or say that it is not recorded;
       --meeting names the meeting it is asked in, and alone answers what the other side said last in that meeting
+  facts <key> [--home <dir>] [--json]
+      print what the fact timeline holds of an issue or a pull request, named by its key such as ENG-101: who owns it,
+      what state it is in and when it is due, each value with the days it held
   usage [--home <dir>] [--json]
-      print what the model calls used, by day and by role: their number, their tokens and their cost
+      print what the model calls used, by day and by role, and what the speech-to-text streams came to, by day and by provider
   sources [--home <dir>] [--json]
       list the connected sources
+  sources connect <source> [--label <text>] [--options <json>] [--home <dir>] [--json]
+      connect an account of a source, for development: its credential is read from KUROKO_SOURCE_<SOURCE>_<SLOT>, as
+      KUROKO_SOURCE_FIXTURE_TOKEN, and handed to the core that serves the folder, which holds it until it stops and saves it nowhere
+  sources check <account> [--home <dir>] [--json]
+      ask the source who the account's credential acts as, what it lacks and what can be read with it
+  sources configure <account> [--container <id>] [--since <date>] [--home <dir>] [--json]
+      choose what the account reads, of what its last check offered, and how far back; --container may be given more than once
+  sources pause | resume | sync | remove <account> [--home <dir>] [--json]
+      stop reading an account, read it again, read it now, or take it away with everything read through it
+  sources sweep <account> [--home <dir>] [--json]
+      compare now what Kuroko holds of each stream of the account with everything its source lists, as it does once a day:
+      what the source then says was deleted is erased, and what it does not show is hidden
   rebuild index [--home <dir>]
       derive the search index again from the event log, in place
   settings [--home <dir>] [--json]
@@ -65,6 +97,9 @@ const USAGE = `usage: kuroko <command> [options]
       print a meeting's lines
   meetings delete <id> [--home <dir>] [--json]
       erase a meeting: its lines, and what the event log and the search hold of them
+  restore [--from <file>] [--force] [--home <dir>]
+      put a backup in place of the database, the data folder's newest when --from is not given; no core may run on the folder,
+      and a backup older than the newest erasure is refused unless --force: it would bring back what was erased after it
 
 --home defaults to KUROKO_HOME, or else to the development data folder.
 `
@@ -80,7 +115,8 @@ const HEALTHY = {
   sttProvider: null,
   session: "idle",
   models: { answer: false, embedding: false },
-  vectors: { embedded: 0, waiting: 0 }
+  vectors: { embedded: 0, waiting: 0 },
+  backups: { newestAt: null, owed: false, failed: false, secondFolder: "none" }
 }
 // What `status --json` prints: the result of each of the two methods the command calls.
 const STATUS_SCHEMA = z.strictObject({ health: METHODS.health.result, sources: METHODS["sources.list"].result.shape.accounts })
@@ -92,6 +128,7 @@ const KEYWORD_LEGS = { exact: "ok", keyword: "ok", vector: "off" }
 // What status prints of the models and the vectors of a core that holds no key.
 const NO_MODELS = ["answer model: not set up", "embedding model: not set up", "vectors: 0 embedded, 0 waiting"]
 const ASK_WHAT = "ask needs a question, or --meeting <id> alone to answer what the other side said last in that meeting"
+const FACTS_WHAT = "facts needs the key of an issue or a pull request, such as ENG-101"
 const REBUILD_WHAT = "rebuild needs to be told what to rebuild: index"
 const SET_WHAT = "settings set needs a key and a value"
 const SET_WHICH = `settings set needs the key of a setting: ${SETTING_KEYS.join(", ").replaceAll(".", "\\.")}`
@@ -100,8 +137,8 @@ const OTHER_SETTINGS_PRINTED = SETTING_KEYS.filter((key) => key !== "answer.note
   .map((key) => `${key}: ${JSON.stringify(SETTINGS[key].default)}\n`)
   .join("")
 const NO_KEY_SET = SECRET_NAMES.map((name) => `${name}: not set\n`).join("")
-const SMALL_ACCOUNT = 'fixture-small: fixture "small", connected, 54 events, 33 chunks, 0 failures'
-const SMALL_STREAMS = ["docs", "github", "linear", "meetings", "slack"].map(
+const SMALL_ACCOUNT = 'fixture-small: fixture "small", connected, 70 events, 34 chunks, 0 failures'
+const SMALL_STREAMS = ["docs", "github", "linear", "meetings", "people", "slack"].map(
   (stream) => `  ${stream}: last read at 2026-11-07T00:00:00.000Z`
 )
 // A hit and an account as a stand-in for a core answers with them, unless a test says otherwise.
@@ -117,11 +154,25 @@ const HIT = {
   score: 1.5,
   legs: ["keyword"]
 }
+// How a core lists an account it does not run itself, beside what the account holds, and a stream that no job reads.
+const UNMANAGED = {
+  managed: false,
+  configured: false,
+  containers: [],
+  since: null,
+  identity: null,
+  checking: false,
+  check: null,
+  secrets: [],
+  candidate: null
+}
+const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null }
 const ACCOUNT = {
   accountId: "fixture-plans",
   source: "fixture",
   label: "plans",
   status: "connected",
+  ...UNMANAGED,
   streams: [],
   events: 1,
   chunks: 1,
@@ -129,25 +180,41 @@ const ACCOUNT = {
 }
 // What the stand-in for a core answers dev.seed with, unless a test says otherwise.
 const SEEDED_ONE = { accountId: "fixture-stand-in", streams: 1, events: 1, chunks: 1, rejected: 0, heldBack: 0 }
-// What a stand-in for a core tells of an answer: its source, the line that cites it and its end. Under them, what the
-// command prints of such an answer.
-const SOURCE_TOLD = { n: 1, chunkId: "c0ffee", source: "gdrive", title: "Quarterly plan", url: null, ts: "2026-11-01T09:00:00.000Z" }
+// What a stand-in for a core tells of an answer: its source, the line that cites it, what the line's check came to and
+// its end. Under them, what the command prints of such an answer.
+const SOURCE_TOLD = {
+  n: 1,
+  chunkId: "c0ffee",
+  source: "gdrive",
+  title: "Quarterly plan",
+  url: null,
+  ts: "2026-11-01T09:00:00.000Z",
+  visibility: "public" as const
+}
 const LINE_TOLD: EventParams<"answer.line">["line"] = {
+  n: 1,
   kind: "headline",
   text: "The plan is ready.",
   citations: [1],
   screenOnly: false,
+  state: "checking",
+  reason: null,
   confirmed: false
 }
+const CHECK_TOLD = { n: 1, state: "not_confirmed", reason: "not_stated" } as const
 const END_TOLD = {
   outcome: "cited",
-  timings: { retrievalMs: 1, firstTextMs: 2, firstLineMs: 3, totalMs: 4 },
+  timings: { retrievalMs: 1, firstTextMs: 2, firstLineMs: 3, firstConfirmedMs: null, totalMs: 4 },
   legs: { exact: "ok", keyword: "ok", vector: "ok" }
 } as const
-const UNCONFIRMED = "unconfirmed: nothing checked what a line says of the sources it cites, so read each line with its source"
+const NOT_CONFIRMED =
+  "not confirmed: the check did not find that a line's sources say it, or could not be made: read each such line with its source"
+const WITHDRAWN = "withdrawn: the check found against a line printed above: disregard it"
 const ANSWER_PRINTED = [
   "The plan is ready. [1]",
-  UNCONFIRMED,
+  "checks:",
+  "  line 1: not confirmed (not_stated)",
+  NOT_CONFIRMED,
   "sources:",
   "  [1] Quarterly plan (gdrive, 2026-11-01)",
   "timings: search 1 ms, first text 2 ms, first line 3 ms, total 4 ms",
@@ -192,7 +259,7 @@ interface AskedCore {
   /** Answers the call with the id of the answer that was asked for. */
   answer(answerId: string): void
   /** Sends an event of an answer, as a core sends it to every connection that listens for it. */
-  tell<E extends "answer.line" | "answer.citations" | "answer.done">(event: E, params: EventParams<E>): void
+  tell<E extends "answer.line" | "answer.check" | "answer.citations" | "answer.done">(event: E, params: EventParams<E>): void
   /** Closes the connection, as a core that dies does. */
   hangUp(): void
 }
@@ -224,6 +291,18 @@ describe("parseCommand", () => {
   test("reads status with the folder it names and whether JSON was asked for", () => {
     expect(parseCommand(["status", "--home", "/data/kuroko"], io)).toEqual({ name: "status", home: "/data/kuroko", json: false })
     expect(parseCommand(["status", "--json", "--home=/data/kuroko"], io)).toEqual({ name: "status", home: "/data/kuroko", json: true })
+  })
+
+  test("reads doctor with the folder it names, whether JSON was asked for and whether every table is to be checked", () => {
+    const doctor = { name: "doctor", home: "/data/kuroko", json: false, deep: false }
+
+    expect(parseCommand(["doctor", "--home", "/data/kuroko"], io)).toEqual(doctor)
+    expect(parseCommand(["doctor", "--deep", "--json", "--home=/data/kuroko"], io)).toEqual({ ...doctor, json: true, deep: true })
+  })
+
+  test("reads diagnostics with the folder it names", () => {
+    expect(parseCommand(["diagnostics", "--home", "/data/kuroko"], io)).toEqual({ name: "diagnostics", home: "/data/kuroko" })
+    expect(parseCommand(["diagnostics", "--home=/data/kuroko"], io)).toEqual({ name: "diagnostics", home: "/data/kuroko" })
   })
 
   test("reads serve with the folder it names and whether the development methods were asked for", () => {
@@ -335,6 +414,21 @@ describe("parseCommand", () => {
     })
   })
 
+  test("reads restore with the backup it names, if any, and whether it is to be put in place though it is older than an erasure", () => {
+    const restore = { name: "restore", home: "/data/kuroko", force: false }
+
+    expect(parseCommand(["restore", "--home", "/data/kuroko"], io)).toEqual(restore)
+    expect(parseCommand(["restore", "--from", "backups/made-up.db", "--home=/data/kuroko"], io)).toEqual({
+      ...restore,
+      from: "backups/made-up.db"
+    })
+    expect(parseCommand(["restore", "--force", "--home", "/data/kuroko", "--from=/kept/made-up.db"], io)).toEqual({
+      ...restore,
+      from: "/kept/made-up.db",
+      force: true
+    })
+  })
+
   test("reads ask with its question, wherever among the options it stands, and whether JSON was asked for", () => {
     const asked = { name: "ask", home: "/data/kuroko", json: false, question: "Who owns the rollout?" }
 
@@ -360,6 +454,15 @@ describe("parseCommand", () => {
     })
   })
 
+  test("reads facts with the key to look up, wherever among the options it stands, and whether JSON was asked for", () => {
+    const facts = { name: "facts", home: "/data/kuroko", json: false, key: "ENG-101" }
+
+    expect(parseCommand(["facts", "ENG-101", "--home", "/data/kuroko"], io)).toEqual(facts)
+    expect(parseCommand(["facts", "--json", "--home=/data/kuroko", "#214"], io)).toEqual({ ...facts, json: true, key: "#214" })
+    // As long a key as the core takes.
+    expect(parseCommand(["facts", "k".repeat(200), "--home", "/data/kuroko"], io)).toEqual({ ...facts, key: "k".repeat(200) })
+  })
+
   test("reads usage as it reads status", () => {
     expect(parseCommand(["usage", "--home", "/data/kuroko"], io)).toEqual({ name: "usage", home: "/data/kuroko", json: false })
     expect(parseCommand(["usage", "--json", "--home", "/data/kuroko"], io)).toEqual({ name: "usage", home: "/data/kuroko", json: true })
@@ -374,9 +477,12 @@ describe("parseCommand", () => {
 
     expect(parseCommand(["status"], io)).toEqual({ name: "status", home: development, json: false })
     expect(parseCommand(["serve"], io)).toEqual({ name: "serve", home: development, dev: false })
+    expect(parseCommand(["doctor", "--deep"], io)).toMatchObject({ home: development })
+    expect(parseCommand(["diagnostics"], io)).toEqual({ name: "diagnostics", home: development })
     expect(parseCommand(["sources"], io)).toMatchObject({ home: development })
     expect(parseCommand(["seed", "fixtures/made-up"], io)).toMatchObject({ home: development })
     expect(parseCommand(["search", "rollout"], io)).toMatchObject({ home: development })
+    expect(parseCommand(["facts", "ENG-101"], io)).toMatchObject({ home: development })
     expect(parseCommand(["rebuild", "index"], io)).toMatchObject({ home: development })
     expect(parseCommand(["settings"], io)).toMatchObject({ home: development })
     expect(parseCommand(["settings", "set", "answer.notes", "made-up notes"], io)).toMatchObject({ home: development })
@@ -407,7 +513,14 @@ describe("parseCommand", () => {
     [["status", "--home="], "--home needs a folder"],
     [["serve", "--home", ""], "--home needs a folder"],
     [["serve", "--dev=wombat-value"], "an option is missing its value, or was given one it does not take"],
-    [["sources", "wombat-value"], "unexpected argument"],
+    [["doctor", "store"], "unexpected argument"],
+    [["doctor", "--dev"], "unknown option"],
+    [["doctor", "--deep=wombat-value"], "an option is missing its value, or was given one it does not take"],
+    [["doctor", "--home="], "--home needs a folder"],
+    [["diagnostics", "report"], "unexpected argument"],
+    [["diagnostics", "--json"], "unknown option"],
+    [["diagnostics", "--home="], "--home needs a folder"],
+    [["sources", "wombat-value"], SOURCES_WHAT],
     [["sources", "--dev"], "unknown option"],
     [["seed"], "seed needs a folder"],
     [["seed", "--home", "/data/kuroko"], "seed needs a folder"],
@@ -443,6 +556,15 @@ describe("parseCommand", () => {
     [["ask", "wombat-value", "numbat-value"], "unexpected argument"],
     [["ask", "wombat-value", "--limit", "3"], "unknown option"],
     [["ask", "wombat-value", "--home="], "--home needs a folder"],
+    [["facts"], FACTS_WHAT],
+    [["facts", "--json"], FACTS_WHAT],
+    [["facts", ""], FACTS_WHAT],
+    [["facts", "  "], FACTS_WHAT],
+    [["facts", "\u200B"], FACTS_WHAT],
+    [["facts", "k".repeat(201)], FACTS_WHAT],
+    [["facts", "wombat-value", "numbat-value"], "unexpected argument"],
+    [["facts", "wombat-value", "--limit", "2"], "unknown option"],
+    [["facts", "wombat-value", "--home="], "--home needs a folder"],
     [["usage", "wombat-value"], "unexpected argument"],
     [["usage", "--since", "2026-12-01"], "unknown option"],
     [["rebuild"], REBUILD_WHAT],
@@ -493,7 +615,14 @@ describe("parseCommand", () => {
     [["meetings", "show", "wombat-value", "numbat-value"], "unexpected argument"],
     [["meetings", "Delete", "wombat-value"], "unexpected argument"],
     [["meetings", "--keep"], "unknown option"],
-    [["meetings", "--home="], "--home needs a folder"]
+    [["meetings", "--home="], "--home needs a folder"],
+    [["restore", "wombat-value"], "unexpected argument"],
+    [["restore", "--from", "wombat-value", "numbat-value"], "unexpected argument"],
+    [["restore", "--from"], "an option is missing its value, or was given one it does not take"],
+    [["restore", "--from="], "--from needs the file of a backup"],
+    [["restore", "--force=wombat-value"], "an option is missing its value, or was given one it does not take"],
+    [["restore", "--json"], "unknown option"],
+    [["restore", "--home="], "--home needs a folder"]
   ])("%j is a usage error that says what is wrong without repeating what was typed", (argv, reason) => {
     expect(() => parseCommand(argv, io)).toThrow(UsageError)
     expect(() => parseCommand(argv, io)).toThrow(new RegExp(`^${reason}$`))
@@ -522,6 +651,7 @@ describe("kuroko status", () => {
         "background jobs: 0 waiting, 0 running, 0 failed",
         "speech-to-text: not set up",
         "session: idle",
+        "backups: newest none, second folder none",
         "sources: none",
         ""
       ].join("\n")
@@ -540,16 +670,27 @@ describe("kuroko status", () => {
         source: "slack",
         label: 'The "made-up" workspace',
         status: "error",
+        ...UNMANAGED,
         streams: [
-          { stream: "channel:launch", lastOkAt: "2026-03-02T09:00:00.000Z", lastError: null },
-          { stream: "channel:random", lastOkAt: "2026-03-01T09:00:00.000Z", lastError: "ECONNRESET" },
-          { stream: "channel:new", lastOkAt: null, lastError: null }
+          { stream: "channel:launch", lastOkAt: "2026-03-02T09:00:00.000Z", lastError: null, ...NOT_RUN },
+          { stream: "channel:random", lastOkAt: "2026-03-01T09:00:00.000Z", lastError: "ECONNRESET", ...NOT_RUN },
+          { stream: "channel:new", lastOkAt: null, lastError: null, ...NOT_RUN }
         ],
         events: 1,
         chunks: 2,
         failures: 1
       },
-      { accountId: "acct-side", source: "linear", label: "Tickets", status: "paused", streams: [], events: 0, chunks: 0, failures: 0 }
+      {
+        accountId: "acct-side",
+        source: "linear",
+        label: "Tickets",
+        status: "paused",
+        ...UNMANAGED,
+        streams: [],
+        events: 0,
+        chunks: 0,
+        failures: 0
+      }
     ]
     const standIn = await answeringCore({ health: { ...HEALTHY, jobs }, "sources.list": { accounts } })
     const host = ownHost()
@@ -560,6 +701,7 @@ describe("kuroko status", () => {
       "background jobs: 7 waiting, 1 running, 2 failed",
       "speech-to-text: not set up",
       "session: idle",
+      "backups: newest none, second folder none",
       "sources:",
       '  acct-work: slack "The \\"made-up\\" workspace", error, 1 event, 2 chunks, 1 failure',
       "    channel:launch: last read at 2026-03-02T09:00:00.000Z",
@@ -568,6 +710,30 @@ describe("kuroko status", () => {
       '  acct-side: linear "Tickets", paused, 0 events, 0 chunks, 0 failures',
       ""
     ])
+  })
+
+  test("prints when the newest backup was taken, and after it whether a fresh one is owed, whether the latest failed and how the second folder stands", async () => {
+    const printed = async (backups: MethodResult<"health">["backups"]) => {
+      const standIn = await answeringCore({ health: { ...HEALTHY, backups }, "sources.list": { accounts: [] } })
+      const host = ownHost()
+      const exit = await runCommand(["status", ...homeFlag(standIn.home)], host)
+      const printedLines = host.stdout().split("\n")
+      return { exit, line: printedLines.find((line) => line.startsWith("backups: ")) }
+    }
+    const newestAt = "2026-12-08T09:00:00.000Z"
+
+    expect(await printed({ newestAt, owed: false, failed: false, secondFolder: "current" })).toEqual({
+      exit: 0,
+      line: "backups: newest 2026-12-08T09:00:00.000Z, second folder current"
+    })
+    expect(await printed({ newestAt, owed: true, failed: true, secondFolder: "unreachable" })).toEqual({
+      exit: 0,
+      line: "backups: newest 2026-12-08T09:00:00.000Z, a fresh one owed after an erasure, the latest rewrite or copy failed, second folder unreachable"
+    })
+    expect(await printed({ newestAt: null, owed: true, failed: false, secondFolder: "behind" })).toEqual({
+      exit: 0,
+      line: "backups: newest none, a fresh one owed after an erasure, second folder behind"
+    })
   })
 
   test("closes its connection to the core it found running, so the command can end", async () => {
@@ -594,10 +760,11 @@ describe("kuroko status", () => {
     expect(await runCommand(["status", ...homeFlag(home), "--json"], host)).toBe(0)
 
     expect(host.stdout()).toMatch(/^\{.*\}\n$/)
-    // One job waits: the workspace holds a deletion, and the core empties its log file of it two seconds after the load.
+    // One job waits: the workspace holds a deletion, and the core empties its log file of it two seconds after the load. The
+    // deletion is an erasure, which a fresh backup is owed for: no core keeps the backups of this folder to take it.
     expect(STATUS_SCHEMA.parse(JSON.parse(host.stdout()))).toEqual({
-      health: { ...HEALTHY, uptimeMs: 12, jobs: { pending: 1, running: 0, failed: 0 } },
-      sources: [expect.objectContaining({ accountId: "fixture-small", events: 54, chunks: 33 })]
+      health: { ...HEALTHY, uptimeMs: 12, jobs: { pending: 1, running: 0, failed: 0 }, backups: { ...HEALTHY.backups, owed: true } },
+      sources: [expect.objectContaining({ accountId: "fixture-small", events: 70, chunks: 34 })]
     })
   })
 
@@ -675,6 +842,182 @@ describe("kuroko status", () => {
   })
 })
 
+describe("kuroko doctor", () => {
+  // What a stand-in for a core answers doctor.run with, unless a test says otherwise: a check with nothing more to say, one
+  // with two fields, and one whose field names its source. None failed. Under them, what the command prints of them.
+  const CHECKS = [
+    { id: "vectors", status: "warn", code: "no_embedding_model", fields: {} },
+    { id: "clock", status: "ok", code: "clock_ok", fields: { host: "api.github.com", macAheadMs: -1_200 } },
+    { id: "source.github-1", status: "unknown", code: "no_credential", fields: { source: "github" } }
+  ]
+  const PRINTED = [
+    "warn     vectors          no_embedding_model",
+    "ok       clock            clock_ok            host=api.github.com macAheadMs=-1200",
+    "unknown  source.github-1  no_credential       source=github"
+  ]
+  const STORE_OK = { id: "store", status: "ok", code: "store_ok", fields: { schemaVersion: 14, databaseBytes: 4_096_000, logBytes: 0 } }
+  const STARTED_ONE =
+    "No core runs on this data folder, so this command started one: it holds only the keys the environment gives, and no source's credential."
+
+  test("prints a line for each check, its status, id and code in columns and after them its fields, and exits with 0 when none failed", async () => {
+    const standIn = await answeringCore({ "doctor.run": { checks: CHECKS } })
+    const host = ownHost()
+
+    expect(await runCommand(["doctor", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe([...PRINTED, ""].join("\n"))
+    expect(host.stderr()).toBe("")
+    expect(standIn.calls()).toEqual([{ method: "doctor.run", params: {} }])
+  })
+
+  test("--json prints the checks as one line of JSON, exactly as the core answered, and nothing else", async () => {
+    const standIn = await answeringCore({ "doctor.run": { checks: CHECKS } })
+    const host = ownHost()
+
+    expect(await runCommand(["doctor", "--json", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(`${JSON.stringify({ checks: CHECKS })}\n`)
+    expect(host.stderr()).toBe("")
+  })
+
+  test("--deep then has SQLite check every table, and prints that check where the store's stood, with --json too", async () => {
+    const stored = { id: "store", status: "ok", code: "store_checked", fields: { tables: 31 } }
+    const standIn = await answeringCore({ "doctor.run": { checks: [STORE_OK, ...CHECKS] }, "doctor.checkStore": { check: stored } })
+    const [text, asJson] = [ownHost(), ownHost()]
+
+    expect(await runCommand(["doctor", "--deep", ...homeFlag(standIn.home)], text)).toBe(0)
+    expect(await runCommand(["doctor", "--deep", "--json", ...homeFlag(standIn.home)], asJson)).toBe(0)
+
+    expect(text.stdout()).toBe(["ok       store            store_checked       tables=31", ...PRINTED, ""].join("\n"))
+    expect(JSON.parse(asJson.stdout())).toEqual({ checks: [stored, ...CHECKS] })
+    expect(standIn.calls()).toEqual([
+      { method: "doctor.run", params: {} },
+      { method: "doctor.checkStore", params: {} },
+      { method: "doctor.run", params: {} },
+      { method: "doctor.checkStore", params: {} }
+    ])
+  })
+
+  test("exits with 1 and says on stderr that a check failed once every check is printed, and with --json too", async () => {
+    const rejected = {
+      id: "key.deepgram",
+      status: "fail",
+      code: "key_rejected",
+      fields: { provider: "deepgram", customAddress: false, status: 401 }
+    }
+    const limited = { id: "source.linear-1", status: "warn", code: "rate_limited", fields: { source: "linear", until: null } }
+    const checks = [...CHECKS, rejected, limited]
+    const standIn = await answeringCore({ "doctor.run": { checks } })
+    const [text, asJson] = [ownHost(), ownHost()]
+
+    expect(await runCommand(["doctor", ...homeFlag(standIn.home)], text)).toBe(1)
+    expect(await runCommand(["doctor", "--json", ...homeFlag(standIn.home)], asJson)).toBe(1)
+
+    expect(text.stdout()).toBe(
+      [
+        ...PRINTED,
+        "fail     key.deepgram     key_rejected        provider=deepgram customAddress=false status=401",
+        "warn     source.linear-1  rate_limited        source=linear until=null",
+        ""
+      ].join("\n")
+    )
+    expect(JSON.parse(asJson.stdout())).toEqual({ checks })
+    expect([text.stderr(), asJson.stderr()]).toEqual(["kuroko: a check failed\n", "kuroko: a check failed\n"])
+  })
+
+  test("exits with 1 when SQLite finds a table damaged, though no check before it failed", async () => {
+    const damaged = { id: "store", status: "fail", code: "store_damaged", fields: { table: "chunk" } }
+    const standIn = await answeringCore({ "doctor.run": { checks: [STORE_OK, ...CHECKS] }, "doctor.checkStore": { check: damaged } })
+    const host = ownHost()
+
+    expect(await runCommand(["doctor", "--deep", ...homeFlag(standIn.home)], host)).toBe(1)
+
+    expect(host.stdout()).toBe(["fail     store            store_damaged       table=chunk", ...PRINTED, ""].join("\n"))
+    expect(host.stderr()).toBe("kuroko: a check failed\n")
+  })
+
+  test("on a core of its own says first that it started one, which holds only the keys the environment gives and no source's credential", async () => {
+    const { home, paths } = ownTempHome()
+    const host = ownHost()
+
+    expect(await runCommand(["doctor", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      STARTED_ONE,
+      expect.stringMatching(
+        new RegExp(`^ok       store    store_ok            schemaVersion=${MIGRATIONS.length} databaseBytes=\\d+ logBytes=\\d+$`)
+      ),
+      "warn     vectors  no_embedding_model",
+      "unknown  clock    no_server_time",
+      ""
+    ])
+    expect(host.stderr()).toBe("")
+    expect(fs.existsSync(paths.socket)).toBe(false)
+  })
+
+  test("--json on a core of its own prints the checks alone, as one line of JSON that fits the method's schema", async () => {
+    const { home } = ownTempHome()
+    const host = ownHost()
+
+    expect(await runCommand(["doctor", "--json", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toMatch(/^\{.*\}\n$/)
+    const { checks } = METHODS["doctor.run"].result.parse(JSON.parse(host.stdout()))
+    expect(checks.map(({ status, id, code }) => `${status} ${id} ${code}`)).toEqual([
+      "ok store store_ok",
+      "warn vectors no_embedding_model",
+      "unknown clock no_server_time"
+    ])
+  })
+
+  test("on a core that already serves the folder says nothing of starting one, and --deep prints that core's check of every table", async () => {
+    const { home, client } = await ownTestCore()
+    const { check } = await client.call("doctor.checkStore", {})
+    const host = ownHost()
+
+    expect(await runCommand(["doctor", "--deep", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      `ok       store    store_checked       tables=${String(check.fields.tables)}`,
+      "warn     vectors  no_embedding_model",
+      "unknown  clock    no_server_time",
+      ""
+    ])
+    expect(host.stderr()).toBe("")
+  })
+})
+
+describe("kuroko diagnostics", () => {
+  // What the command prints: the results of the two methods it calls, each under a name of its own.
+  const PRINTED_SCHEMA = z.strictObject({ health: METHODS.health.result, report: METHODS["diagnostics.report"].result })
+
+  test("prints the core's health and then its report as JSON laid out over lines, exactly as the core answered", async () => {
+    const standIn = await answeringCore({ health: HEALTHY, "diagnostics.report": REPORT })
+    const host = ownHost()
+
+    expect(await runCommand(["diagnostics", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(`${JSON.stringify({ health: HEALTHY, report: REPORT }, null, 2)}\n`)
+    expect(host.stderr()).toBe("")
+    expect(standIn.calls()).toEqual([
+      { method: "health", params: {} },
+      { method: "diagnostics.report", params: {} }
+    ])
+  })
+
+  test("on a core of its own prints JSON alone, whose report fits the method's schema and whose health fits health's", async () => {
+    const { home, paths } = ownTempHome()
+    const host = ownHost()
+
+    expect(await runCommand(["diagnostics", ...homeFlag(home)], host)).toBe(0)
+
+    const { health, report } = PRINTED_SCHEMA.parse(JSON.parse(host.stdout()))
+    expect([health.schemaVersion, report.store.schemaVersion]).toEqual([MIGRATIONS.length, MIGRATIONS.length])
+    expect(host.stderr()).toBe("")
+    expect(fs.existsSync(paths.socket)).toBe(false)
+  })
+})
+
 describe("kuroko serve", () => {
   test("runs a core on the data folder in the foreground until it is interrupted", async () => {
     const { home, paths } = ownTempHome()
@@ -733,9 +1076,9 @@ describe("kuroko seed", () => {
 
     expect(await runCommand(["seed", SMALL_WORKSPACE, ...homeFlag(home)], host)).toBe(0)
 
-    expect(host.stdout()).toBe("seeded fixture-small: 5 streams, 54 events, 33 chunks\n")
+    expect(host.stdout()).toBe("seeded fixture-small: 6 streams, 70 events, 34 chunks\n")
     expect(host.stderr()).toBe("")
-    expect(await client.call("sources.list", {})).toMatchObject({ accounts: [{ accountId: "fixture-small", events: 54, chunks: 33 }] })
+    expect(await client.call("sources.list", {})).toMatchObject({ accounts: [{ accountId: "fixture-small", events: 70, chunks: 34 }] })
   })
 
   test("starts a core of its own when none is running, which serves the development methods, and leaves what it loaded", async () => {
@@ -747,7 +1090,7 @@ describe("kuroko seed", () => {
     expect(await runCommand(["seed", SMALL_WORKSPACE, ...homeFlag(home)], seeding, platform())).toBe(0)
     expect(await runCommand(["sources", ...homeFlag(home)], listing, platform())).toBe(0)
 
-    expect(seeding.stdout()).toBe("seeded fixture-small: 5 streams, 54 events, 33 chunks\n")
+    expect(seeding.stdout()).toBe("seeded fixture-small: 6 streams, 70 events, 34 chunks\n")
     expect(listing.stdout()).toBe([SMALL_ACCOUNT, ...SMALL_STREAMS, ""].join("\n"))
     expect(fs.existsSync(paths.socket)).toBe(false)
   })
@@ -776,8 +1119,8 @@ describe("kuroko seed", () => {
   })
 
   test.each([
-    [1, "kuroko: 1 item is not an event and was left out: correct its line and seed again\n"],
-    [28, "kuroko: 28 items are not events and were left out: correct their lines and seed again\n"]
+    [1, "kuroko: 1 item was left out, as no event or as one the log refused: correct its line and seed again\n"],
+    [28, "kuroko: 28 items were left out, as no events or as ones the log refused: correct their lines and seed again\n"]
   ])("exits with 1 when the load left %s out, having printed what was loaded all the same", async (rejected, complaint) => {
     const standIn = await answeringCore({ "dev.seed": { ...SEEDED_ONE, events: 0, chunks: 0, rejected } })
     const host = ownHost()
@@ -803,7 +1146,9 @@ describe("kuroko seed", () => {
     expect(failed).toBe(1)
     expect(first.stdout()).toBe("seeded fixture-typo: 1 stream, 0 events, 0 chunks\n")
     // The stream's 28 lines tell of 26 messages: one of them was edited, and one deleted.
-    expect(first.stderr()).toBe("kuroko: 26 items are not events and were left out: correct their lines and seed again\n")
+    expect(first.stderr()).toBe(
+      "kuroko: 26 items were left out, as no events or as ones the log refused: correct their lines and seed again\n"
+    )
     expect(await runCommand(["seed", folder, ...homeFlag(home)], second, platform())).toBe(0)
     expect(second.stdout()).toBe("seeded fixture-typo: 1 stream, 28 events, 18 chunks\n")
   })
@@ -820,7 +1165,7 @@ describe("kuroko seed", () => {
     expect(await runCommand(["seed", folder, ...homeFlag(home)], first, platform())).toBe(1)
     expect(await runCommand(["seed", folder, ...homeFlag(home)], second, platform())).toBe(1)
 
-    const complaint = "kuroko: 1 item is not an event and was left out: correct its line and seed again\n"
+    const complaint = "kuroko: 1 item was left out, as no event or as one the log refused: correct its line and seed again\n"
     expect([first.stderr(), second.stderr()]).toEqual([complaint, complaint])
     expect(second.stdout()).toBe("seeded fixture-typo: 1 stream, 28 events, 18 chunks\n")
   })
@@ -889,7 +1234,7 @@ describe("what is printed of a search by meaning", () => {
   })
 
   test("after an answer, only of one that took no part or could not reach every chunk", () => {
-    const timings = { retrievalMs: 4, firstTextMs: null, firstLineMs: null, totalMs: 9 }
+    const timings = { retrievalMs: 4, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 9 }
     const end = (vector: "ok" | "partial"): string =>
       describeAnswerEnd({ answerId: "01JE0ANSWER", outcome: "cited", timings, legs: { ...BY_KEY_AND_WORD, vector } }, [], [])
 
@@ -899,24 +1244,81 @@ describe("what is printed of a search by meaning", () => {
 })
 
 describe("what is printed after an answer's lines", () => {
-  const TIMINGS_PRINTED = "timings: search 1 ms, first text 2 ms, first line 3 ms, total 4 ms\n"
-  const end = (lines: EventParams<"answer.line">["line"][]): string =>
-    describeAnswerEnd({ answerId: "01JE0ANSWER", ...END_TOLD }, [], lines)
+  type Line = EventParams<"answer.line">["line"]
+  const TIMINGS_PRINTED = "timings: search 1 ms, first text 2 ms, first line 3 ms, total 4 ms"
+  // A line as its check can leave it: found stated, found not stated, and taken back, which leaves it no text and no source.
+  const CONFIRMED: Line = { ...LINE_TOLD, state: "confirmed", reason: "supported", confirmed: true }
+  const NOT_STATED: Line = { ...LINE_TOLD, state: "not_confirmed", reason: "not_stated" }
+  const CONTRADICTED: Line = { ...LINE_TOLD, text: "", citations: [], state: "withdrawn", reason: "contradicted" }
+  const printed = (lines: Line[]): string[] => describeAnswerEnd({ answerId: "01JE0ANSWER", ...END_TOLD }, [], lines).split("\n")
 
-  test("says that nothing checked what a line claims, as long as one line that was shown is not confirmed", () => {
-    expect(end([LINE_TOLD])).toBe(`${UNCONFIRMED}\n${TIMINGS_PRINTED}`)
-    expect(
-      end([
-        { ...LINE_TOLD, confirmed: true },
-        { ...LINE_TOLD, kind: "bullet" }
-      ])
-    ).toBe(`${UNCONFIRMED}\n${TIMINGS_PRINTED}`)
-    expect(end([{ ...LINE_TOLD, citations: [], screenOnly: true }])).toBe(`${UNCONFIRMED}\n${TIMINGS_PRINTED}`)
+  test("says what the check of each line came to, by the line's number and with the reason, and how to read a line that is not confirmed", () => {
+    expect(printed([CONFIRMED, { ...NOT_STATED, n: 2 }])).toEqual([
+      "checks:",
+      "  line 1: confirmed (supported)",
+      "  line 2: not confirmed (not_stated)",
+      NOT_CONFIRMED,
+      TIMINGS_PRINTED,
+      ""
+    ])
+    expect(printed([{ ...LINE_TOLD, citations: [], screenOnly: true, state: "not_confirmed", reason: "unavailable" }])).toEqual([
+      "checks:",
+      "  line 1: not confirmed (unavailable)",
+      NOT_CONFIRMED,
+      TIMINGS_PRINTED,
+      ""
+    ])
   })
 
-  test("says nothing of it when every line was confirmed, and when no line was shown", () => {
-    expect(end([{ ...LINE_TOLD, confirmed: true }])).toBe(TIMINGS_PRINTED)
-    expect(end([])).toBe(TIMINGS_PRINTED)
+  test("says neither sentence when every line was confirmed, and nothing of checks when no line was shown", () => {
+    expect(printed([CONFIRMED])).toEqual(["checks:", "  line 1: confirmed (supported)", TIMINGS_PRINTED, ""])
+    expect(printed([])).toEqual([TIMINGS_PRINTED, ""])
+  })
+
+  test("says of a line that was withdrawn that the line printed above is to be disregarded, after what it says of a line that is not confirmed", () => {
+    expect(printed([CONFIRMED, { ...CONTRADICTED, n: 2 }])).toEqual([
+      "checks:",
+      "  line 1: confirmed (supported)",
+      "  line 2: withdrawn (contradicted)",
+      WITHDRAWN,
+      TIMINGS_PRINTED,
+      ""
+    ])
+    expect(printed([NOT_STATED, { ...CONTRADICTED, n: 2 }])).toEqual([
+      "checks:",
+      "  line 1: not confirmed (not_stated)",
+      "  line 2: withdrawn (contradicted)",
+      NOT_CONFIRMED,
+      WITHDRAWN,
+      TIMINGS_PRINTED,
+      ""
+    ])
+  })
+
+  test("says of a line whose check was never told that it is still being checked, with no reason and neither sentence", () => {
+    expect(printed([LINE_TOLD])).toEqual(["checks:", "  line 1: checking", TIMINGS_PRINTED, ""])
+  })
+
+  test.each([
+    ["needs_deep_search", "the question needs a deeper search, which was not started this time"],
+    ["deep_unavailable", "a deeper search was due, and only an OpenAI model for deep answers, with an OpenAI key, can run one so far"],
+    ["limit_reached", "the deeper search reached its limit of time, input or rounds before it had an answer"]
+  ] as const)(
+    "says why nothing is recorded of an answer whose deeper search was not started, could not run or was cut (%s)",
+    (reason, why) => {
+      const end = { answerId: "01JE0ANSWER", ...END_TOLD, outcome: "not_recorded", reason } as const
+
+      expect(describeAnswerEnd(end, [], []).split("\n")).toEqual([`not recorded: ${why}`, TIMINGS_PRINTED, ""])
+    }
+  )
+
+  test("says how long it took until a line was first confirmed, between the time to the first line and the total, and nothing of it when no line was", () => {
+    const timings = { retrievalMs: 35, firstTextMs: 300, firstLineMs: 300, firstConfirmedMs: 1_300, totalMs: 1_300 }
+    const took = (confirmedAfter: number | null): string =>
+      describeAnswerEnd({ answerId: "01JE0ANSWER", ...END_TOLD, timings: { ...timings, firstConfirmedMs: confirmedAfter } }, [], [])
+
+    expect(took(1_300)).toBe("timings: search 35 ms, first text 300 ms, first line 300 ms, first confirmed 1300 ms, total 1300 ms\n")
+    expect(took(null)).toBe("timings: search 35 ms, first text 300 ms, first line 300 ms, total 1300 ms\n")
   })
 })
 
@@ -952,7 +1354,8 @@ describe("kuroko search", () => {
     expect(await titles()).toHaveLength(10)
     expect(await titles("--limit", "3")).toEqual((await titles()).slice(0, 3))
     expect(await titles("--source", "linear")).toEqual([
-      "1. ENG-101 Migrate billing to the new ledger service (linear, 2026-11-05) [keyword]"
+      "1. Billing migration (linear, 2026-10-01) [keyword]",
+      "2. ENG-101 Migrate billing to the new ledger service (linear, 2026-11-05) [keyword]"
     ])
     expect(
       (await titles("--source", "linear", "--source", "gdrive", "--limit", "50")).map((line) => line.replace(/^.*\((\w+), .*$/, "$1"))
@@ -1030,11 +1433,15 @@ describe("kuroko search", () => {
 })
 
 describe("kuroko ask", () => {
-  const STATUS_QUESTION = "What is the status of ENG-101?"
+  // It asks why as well, which only a model can answer: the record answers a plain question about one issue with no model.
+  const STATUS_QUESTION = "What is the status of ENG-101, and why?"
   const TICKET = "ENG-101 Migrate billing to the new ledger service"
   const HEADLINE = "ENG-101 is In Review (since 2026-11-03; was In Progress)"
   const TICKET_SOURCE = `  [1] ${TICKET} (linear, 2026-11-05) https://linear.example/issue/ENG-101`
   const NO_TIME = "timings: search 0 ms, first text 0 ms, first line 0 ms, total 0 ms"
+  // What is printed under an answer of one line, and of two, when the stand-in answered their checks as it answers one nobody scripted.
+  const ONE_NOT_STATED = ["checks:", "  line 1: not confirmed (not_stated)", NOT_CONFIRMED]
+  const TWO_NOT_STATED = ["checks:", "  line 1: not confirmed (not_stated)", "  line 2: not confirmed (not_stated)", NOT_CONFIRMED]
   const headline = (request: Parameters<typeof excerptTitled>[0]): string => `${HEADLINE} [E${excerptTitled(request, TICKET)}]\n`
 
   test("prints the answer's lines, then each source by its number with its title, source, date and link, and the timings", async () => {
@@ -1047,7 +1454,7 @@ describe("kuroko ask", () => {
     expect(host.stdout().split("\n")).toEqual([
       `${HEADLINE} [1]`,
       "- more on it is in the team's chat [2]",
-      UNCONFIRMED,
+      ...TWO_NOT_STATED,
       "sources:",
       TICKET_SOURCE,
       expect.stringMatching(/^ {2}\[2\] \S.* \(\w+, \d{4}-\d{2}-\d{2}\)( https:\/\/\S+)?$/),
@@ -1055,7 +1462,48 @@ describe("kuroko ask", () => {
       ""
     ])
     expect(host.stderr()).toBe("")
-    expect(llm.requests).toHaveLength(1)
+    // The question was put once, and each of the two lines to the checker.
+    expect(llm.requests.map(isLineCheck)).toEqual([false, true, true])
+  })
+
+  test("prints under the lines what the check of each came to, and neither sentence when the checker found every line stated", async () => {
+    const { home, llm } = await coreWithModels()
+    llm.reply((request) => [headline(request)]).checkReplyAlways(confirming)
+    const host = ownHost()
+
+    expect(await runCommand(["ask", STATUS_QUESTION, ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      `${HEADLINE} [1]`,
+      "checks:",
+      "  line 1: confirmed (supported)",
+      "sources:",
+      TICKET_SOURCE,
+      "timings: search 0 ms, first text 0 ms, first line 0 ms, first confirmed 0 ms, total 0 ms",
+      ""
+    ])
+  })
+
+  test("prints what the record says to a plain question about one issue, with the issue as its source and no model asked", async () => {
+    const { home, providers } = await coreWithModels()
+    const sent = (): number[][] => Object.values(providers).map((provider) => [provider.requests.length, provider.embedRequests.length])
+    const sentBefore = sent()
+    const host = ownHost()
+
+    expect(await runCommand(["ask", "Who owns ENG-101?", ...homeFlag(home)], host)).toBe(0)
+
+    // Neither a search nor a model's text was waited for, so neither is timed.
+    expect(host.stdout().split("\n")).toEqual([
+      "Theo Brandt owns ENG-101 (since 2026-10-10; was Maya Okafor) [1]",
+      "checks:",
+      "  line 1: confirmed (record)",
+      "sources:",
+      TICKET_SOURCE,
+      "timings: first line 0 ms, first confirmed 0 ms, total 0 ms",
+      ""
+    ])
+    expect(host.stderr()).toBe("")
+    expect(sent()).toEqual(sentBefore)
   })
 
   test("says of a partial answer how it fell short, after the lines that passed", async () => {
@@ -1071,7 +1519,7 @@ describe("kuroko ask", () => {
     expect(host.stdout().split("\n")).toEqual([
       `- ${HEADLINE} [1]`,
       "partial: the reply's headline did not pass its checks, or no line that did cites a source",
-      UNCONFIRMED,
+      ...ONE_NOT_STATED,
       "sources:",
       TICKET_SOURCE,
       NO_TIME,
@@ -1091,9 +1539,9 @@ describe("kuroko ask", () => {
 
     expect(await exit).toBe(0)
     expect(meanwhile).toBe(`${HEADLINE} [1]\n`)
-    expect(host.stdout().split("\n").slice(1, 5)).toEqual([
+    expect(host.stdout().split("\n").slice(1, 8)).toEqual([
       "- more on it is in the team's chat [2]",
-      UNCONFIRMED,
+      ...TWO_NOT_STATED,
       "sources:",
       TICKET_SOURCE
     ])
@@ -1140,7 +1588,7 @@ describe("kuroko ask", () => {
     await client.call("answer.cancel", { answerId: asked[0] ?? "" })
 
     expect(await exit).toBe(0)
-    expect(host.stdout().split("\n")).toEqual([`${HEADLINE} [1]`, "cancelled", UNCONFIRMED, "sources:", TICKET_SOURCE, NO_TIME, ""])
+    expect(host.stdout().split("\n")).toEqual([`${HEADLINE} [1]`, "cancelled", ...ONE_NOT_STATED, "sources:", TICKET_SOURCE, NO_TIME, ""])
     expect(host.stderr()).toBe("")
   })
 
@@ -1157,7 +1605,7 @@ describe("kuroko ask", () => {
 
     const exit = runCommand(["ask", STATUS_QUESTION, ...homeFlag(home)], host)
     for (let turns = 0; turns < 500 && host.stdout() === ""; turns++) await eventLoopTurn()
-    await client.call("answer.ask", { question: "Who owns ENG-101 now?" })
+    await client.call("answer.ask", { question: "Who owns ENG-101 now, and why?" })
     for (let turns = 0; turns < 500 && ended.length === 0; turns++) await eventLoopTurn()
     const endedMeanwhile = [...ended]
     platform.clock.advance(5_000)
@@ -1167,7 +1615,7 @@ describe("kuroko ask", () => {
     expect(host.stdout().split("\n")).toEqual([
       `${HEADLINE} [1]`,
       "- it was In Progress before [1]",
-      UNCONFIRMED,
+      ...TWO_NOT_STATED,
       "sources:",
       TICKET_SOURCE,
       "timings: search 0 ms, first text 0 ms, first line 0 ms, total 5000 ms",
@@ -1181,6 +1629,7 @@ describe("kuroko ask", () => {
     const standIn = await coreAsked((core) => {
       core.tell("answer.citations", { answerId: "its-own", citations: [SOURCE_TOLD] })
       core.tell("answer.line", { answerId: "its-own", line: LINE_TOLD })
+      core.tell("answer.check", { answerId: "its-own", ...CHECK_TOLD })
       core.tell("answer.citations", { answerId: "another", citations: [another] })
       core.tell("answer.line", { answerId: "another", line: { ...LINE_TOLD, text: "Another plan is late." } })
       core.tell("answer.done", { ...END_TOLD, answerId: "another", outcome: "failed", error: "provider_error" })
@@ -1196,6 +1645,64 @@ describe("kuroko ask", () => {
     expect(host.stderr()).toBe("")
   })
 
+  /** A stand-in for a core whose answer has two lines with a source each: the check confirms the first, and takes the second back. */
+  function coreThatWithdraws() {
+    const taken = { state: "withdrawn", reason: "contradicted" } as const
+    return coreAsked((core) => {
+      const answerId = "its-own"
+      core.answer(answerId)
+      core.tell("answer.citations", { answerId, citations: [SOURCE_TOLD] })
+      core.tell("answer.line", { answerId, line: LINE_TOLD })
+      core.tell("answer.citations", { answerId, citations: [SOURCE_TOLD, { ...SOURCE_TOLD, n: 2, title: "Launch notes" }] })
+      core.tell("answer.line", { answerId, line: { ...LINE_TOLD, n: 2, kind: "bullet", text: "It ships on Monday.", citations: [2] } })
+      core.tell("answer.check", { answerId, n: 1, state: "confirmed", reason: "supported" })
+      // Of another answer's first line, which is none of the command's.
+      core.tell("answer.check", { answerId: "another", n: 1, ...taken })
+      core.tell("answer.check", { answerId, n: 2, ...taken })
+      // Of a line the command was never told, and as neither of its lines ends: taken for one of them, it would show.
+      core.tell("answer.check", { answerId, n: 3, state: "not_confirmed", reason: "not_stated" })
+      core.tell("answer.done", { ...END_TOLD, answerId })
+    })
+  }
+
+  test("says of a line that was withdrawn after it was printed that it is to be disregarded, and lists no source that it alone cited", async () => {
+    const standIn = await coreThatWithdraws()
+    const host = ownHost()
+
+    expect(await runCommand(["ask", "Is the plan ready?", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      "The plan is ready. [1]",
+      "- It ships on Monday. [2]",
+      "checks:",
+      "  line 1: confirmed (supported)",
+      "  line 2: withdrawn (contradicted)",
+      WITHDRAWN,
+      "sources:",
+      "  [1] Quarterly plan (gdrive, 2026-11-01)",
+      "timings: search 1 ms, first text 2 ms, first line 3 ms, total 4 ms",
+      ""
+    ])
+    expect(host.stderr()).toBe("")
+  })
+
+  test("--json holds each line as its check left it: a line that was withdrawn under its number, with nothing of what it said or cited, and no source that it alone cited", async () => {
+    const standIn = await coreThatWithdraws()
+    const host = ownHost()
+
+    expect(await runCommand(["ask", "Is the plan ready?", "--json", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(JSON.parse(host.stdout())).toEqual({
+      ...END_TOLD,
+      answerId: "its-own",
+      lines: [
+        { ...LINE_TOLD, state: "confirmed", reason: "supported", confirmed: true },
+        { n: 2, kind: "bullet", text: "", citations: [], screenOnly: false, state: "withdrawn", reason: "contradicted", confirmed: false }
+      ],
+      citations: [SOURCE_TOLD]
+    })
+  })
+
   test("--json prints the answer as one line of JSON: how it ended, its lines, its sources, its timings and what its search rested on", async () => {
     const { home, llm } = await coreWithModels()
     llm.reply((request) => [headline(request)])
@@ -1207,9 +1714,20 @@ describe("kuroko ask", () => {
     expect(JSON.parse(host.stdout())).toEqual({
       answerId: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/),
       outcome: "cited",
-      timings: { retrievalMs: 0, firstTextMs: 0, firstLineMs: 0, totalMs: 0 },
+      timings: { retrievalMs: 0, firstTextMs: 0, firstLineMs: 0, firstConfirmedMs: null, totalMs: 0 },
       legs: { exact: "ok", keyword: "ok", vector: "ok" },
-      lines: [{ kind: "headline", text: HEADLINE, citations: [1], screenOnly: false, confirmed: false }],
+      lines: [
+        {
+          n: 1,
+          kind: "headline",
+          text: HEADLINE,
+          citations: [1],
+          screenOnly: false,
+          state: "not_confirmed",
+          reason: "not_stated",
+          confirmed: false
+        }
+      ],
       citations: [
         {
           n: 1,
@@ -1217,7 +1735,8 @@ describe("kuroko ask", () => {
           source: "linear",
           title: TICKET,
           url: "https://linear.example/issue/ENG-101",
-          ts: "2026-11-05T09:10:00.000Z"
+          ts: "2026-11-05T09:10:00.000Z",
+          visibility: "public"
         }
       ]
     })
@@ -1304,7 +1823,7 @@ describe("kuroko ask", () => {
     expect(host.stdout().split("\n")).toEqual([
       `question: ${STATUS_QUESTION}`,
       `${HEADLINE} [1]`,
-      UNCONFIRMED,
+      ...ONE_NOT_STATED,
       "sources:",
       TICKET_SOURCE,
       NO_TIME,
@@ -1332,7 +1851,7 @@ describe("kuroko ask", () => {
 
     expect(await runCommand(["ask", "And its status?", "--meeting", meetingId, ...homeFlag(home)], host)).toBe(0)
 
-    expect(host.stdout().split("\n")).toEqual([`${HEADLINE} [1]`, UNCONFIRMED, "sources:", TICKET_SOURCE, NO_TIME, ""])
+    expect(host.stdout().split("\n")).toEqual([`${HEADLINE} [1]`, ...ONE_NOT_STATED, "sources:", TICKET_SOURCE, NO_TIME, ""])
     expect(afterTheEvidence(llm)).toEqual([
       "<conversation>",
       "Them: Let us look at ENG-101 next.",
@@ -1356,7 +1875,18 @@ describe("kuroko ask", () => {
     expect(JSON.parse(host.stdout())).toMatchObject({
       outcome: "cited",
       question: STATUS_QUESTION,
-      lines: [{ kind: "headline", text: HEADLINE, citations: [1], screenOnly: false, confirmed: false }]
+      lines: [
+        {
+          n: 1,
+          kind: "headline",
+          text: HEADLINE,
+          citations: [1],
+          screenOnly: false,
+          state: "not_confirmed",
+          reason: "not_stated",
+          confirmed: false
+        }
+      ]
     })
   })
 
@@ -1396,15 +1926,210 @@ describe("kuroko ask", () => {
   })
 })
 
+describe("kuroko facts", () => {
+  /** A stretch as a stand-in for a core answers with one: somebody's, since a change the source recorded, unless a test says otherwise. */
+  const STRETCH = {
+    status: "asserted",
+    valueKind: "identity",
+    valueKey: "made-up-identity",
+    category: null,
+    validTo: null,
+    basis: "recorded"
+  }
+  const ISSUE = { id: "made-up-entity", type: "issue", label: "ENG-7", source: "linear" }
+
+  test("prints, under each property of the issue a key names, its values oldest first, each with the days it held", async () => {
+    const { home } = await loadedCore()
+    const host = ownHost()
+
+    expect(await runCommand(["facts", "ENG-101", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      "ENG-101: issue, linear",
+      "owner:",
+      "  Maya Okafor: 2026-10-01 to 2026-10-10, from when it was made",
+      "  Theo Brandt: since 2026-10-10",
+      "status:",
+      "  Todo (todo): 2026-10-01 to 2026-10-12, from when it was made",
+      "  In Progress (started): 2026-10-12 to 2026-11-03",
+      "  In Review (started): since 2026-11-03",
+      "due date:",
+      "  2026-11-14: 2026-10-01 to 2026-11-05, from when it was made",
+      "  2026-11-21: since 2026-11-05",
+      ""
+    ])
+    expect(host.stderr()).toBe("")
+  })
+
+  test("starts a core of its own when none is running, and prints the facts of what an earlier command loaded", async () => {
+    const { home } = ownTempHome()
+    const platform = (): TestPlatform => createTestPlatform({ clock: clockAfter(SMALL_WORKSPACE) })
+    await runCommand(["seed", SMALL_WORKSPACE, ...homeFlag(home)], ownHost(), platform())
+    const host = ownHost()
+
+    expect(await runCommand(["facts", "eng 102", ...homeFlag(home)], host, platform())).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      "ENG-102: issue, linear",
+      "owner:",
+      "  Sam Whitlock: since 2026-10-02, from when it was made",
+      "status:",
+      "  Todo (todo): 2026-10-02 to 2026-10-06, from when it was made",
+      "  In Progress (started): 2026-10-06 to 2026-10-30",
+      "  Done (done): since 2026-10-30",
+      "due date:",
+      "  2026-10-30: since 2026-10-02, from when it was made",
+      ""
+    ])
+  })
+
+  test("prints no property the record says nothing of: of the pull request its two states, and neither an owner nor a day", async () => {
+    const { home } = await loadedCore()
+    const host = ownHost()
+
+    expect(await runCommand(["facts", "#214", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      "#214: pull request, github",
+      "status:",
+      "  open (started): 2026-10-27 to 2026-11-02, from when it was made",
+      "  merged (done): since 2026-11-02",
+      ""
+    ])
+  })
+
+  test("says that nothing is recorded under a name that names no one thing, and of a thing the timeline holds no fact of, and exits with 0", async () => {
+    const { home } = await loadedCore()
+    const [unknown, person, project] = [ownHost(), ownHost(), ownHost()]
+
+    expect(await runCommand(["facts", "ENG-999", ...homeFlag(home)], unknown)).toBe(0)
+    expect(await runCommand(["facts", "Maya Okafor", ...homeFlag(home)], person)).toBe(0)
+    expect(await runCommand(["facts", "Billing migration", ...homeFlag(home)], project)).toBe(0)
+
+    expect(unknown.stdout()).toBe('not recorded: "ENG-999" names no one issue or pull request\n')
+    expect(person.stdout()).toBe('not recorded: "Maya Okafor" names no one issue or pull request\n')
+    expect(project.stdout()).toBe("Billing migration: project, linear\n  not recorded: the timeline holds no fact of it\n")
+    expect(unknown.stderr() + person.stderr() + project.stderr()).toBe("")
+  })
+
+  test("says of a stretch what it is when it is no value the thing had: one that is proposed or disputed, no owner, and an owner nobody has named", async () => {
+    // Newest first, as the core answers: what somebody said of a next owner, the owner the tracker names by an id alone,
+    // the day nobody had the issue, a name a text gave while the tracker said another, and the first owner a version showed.
+    const nobody = {
+      ...STRETCH,
+      valueKind: "none",
+      valueKey: "",
+      text: "",
+      validFrom: "2026-11-02T10:00:00.000Z",
+      validTo: "2026-11-03T10:00:00.000Z"
+    }
+    const unnamed = { ...STRETCH, text: "", validFrom: "2026-11-03T10:00:00.000Z" }
+    const owners = [
+      { ...STRETCH, text: "Ines Calder", validFrom: "2026-11-04T10:00:00.000Z", status: "proposed", basis: "said" },
+      unnamed,
+      nobody,
+      {
+        ...STRETCH,
+        text: "Jonas Reiter",
+        validFrom: "2026-11-01T10:00:00.000Z",
+        validTo: "2026-11-02T10:00:00.000Z",
+        status: "disputed",
+        basis: "stated"
+      },
+      { ...STRETCH, text: "Sam Whitlock", validFrom: "2026-10-27T11:00:00.000Z", validTo: "2026-11-02T10:00:00.000Z", basis: "observed" }
+    ]
+    // A state the source gave an id and a category, and no name.
+    const state = {
+      ...STRETCH,
+      valueKind: "category",
+      valueKey: "s-7",
+      text: "",
+      category: "started",
+      validFrom: "2026-11-02T10:00:00.000Z"
+    }
+    const held = {
+      subject: ISSUE,
+      facts: [
+        { predicate: "owner", single: true, current: [unnamed], replaced: nobody, history: owners },
+        { predicate: "status", single: true, current: [state], replaced: null, history: [state] }
+      ]
+    }
+    const standIn = await answeringCore({ "facts.get": held })
+    const host = ownHost()
+
+    expect(await runCommand(["facts", "ENG-7", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      "ENG-7: issue, linear",
+      "owner:",
+      "  Sam Whitlock: 2026-10-27 to 2026-11-02, first shown by a version of that day",
+      "  Jonas Reiter: 2026-11-01 to 2026-11-02, as a text stated, disputed",
+      "  none: 2026-11-02 to 2026-11-03",
+      "  no name on record: since 2026-11-03",
+      "  Ines Calder: since 2026-11-04, as was said, proposed",
+      "status:",
+      "  no name on record (started): since 2026-11-02",
+      ""
+    ])
+  })
+
+  test("names a thing that no source holds by its label and its kind alone, and sends the key as it was typed", async () => {
+    const decided = {
+      ...STRETCH,
+      valueKind: "text",
+      valueKey: "cap retries at 3",
+      text: "Cap retries at 3.",
+      validFrom: "2026-10-28T15:00:00.000Z",
+      basis: "stated"
+    }
+    const held = {
+      subject: { id: "made-up-topic", type: "topic", label: "Webhook retries", source: null },
+      facts: [{ predicate: "decision", single: true, current: [decided], replaced: null, history: [decided] }]
+    }
+    const standIn = await answeringCore({ "facts.get": held })
+    const host = ownHost()
+
+    expect(await runCommand(["facts", " Webhook  retries ", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe("Webhook retries: topic\ndecision:\n  Cap retries at 3.: since 2026-10-28, as a text stated\n")
+    // The key goes to the core as it was typed: how a name is compared is the core's to know.
+    expect(standIn.calls()).toEqual([{ method: "facts.get", params: { key: " Webhook  retries " } }])
+  })
+
+  test("--json prints the whole result as one line of JSON that fits the method's schema", async () => {
+    const { home } = await loadedCore()
+    const host = ownHost()
+
+    expect(await runCommand(["facts", "#214", "--json", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toMatch(/^\{.*\}\n$/)
+    expect(METHODS["facts.get"].result.parse(JSON.parse(host.stdout()))).toMatchObject({
+      subject: { type: "pull_request", label: "#214", source: "github" },
+      facts: [
+        {
+          predicate: "status",
+          single: true,
+          current: [{ text: "merged", category: "done" }],
+          replaced: { text: "open", category: "started" }
+        }
+      ]
+    })
+  })
+})
+
 describe("kuroko usage", () => {
   const USED = [
     { day: "2026-12-04", role: "answer.fast", calls: 2, inputTokens: 2_700, cachedTokens: 900, outputTokens: 120, costUsd: 0.00492 },
     { day: "2026-12-04", role: "embed", calls: 1, inputTokens: 410, cachedTokens: 0, outputTokens: 0, costUsd: 0.0000082 },
     { day: "2026-12-05", role: "classify", calls: 3, inputTokens: 90, cachedTokens: 0, outputTokens: 6, costUsd: null }
   ]
+  const STREAMED = [
+    { day: "2026-12-05", provider: "assemblyai", streams: 1, openMs: 60_000, audioMs: 45_000, costUsd: null },
+    { day: "2026-12-05", provider: "deepgram", streams: 2, openMs: 7_200_000, audioMs: 5_400_000, costUsd: 0.432 }
+  ]
 
   test("prints what the model calls used, a line for each day and role: their number, their tokens and their cost", async () => {
-    const standIn = await answeringCore({ "usage.summary": { usage: USED } })
+    const standIn = await answeringCore({ "usage.summary": { usage: USED, speech: [] } })
     const host = ownHost()
 
     expect(await runCommand(["usage", ...homeFlag(standIn.home)], host)).toBe(0)
@@ -1430,6 +2155,48 @@ describe("kuroko usage", () => {
     expect(host.stdout()).toBe("no model call is recorded\n")
   })
 
+  test("prints after the model lines what the speech-to-text streams came to, a line for each day and provider: their number, the audio they were sent, how long they were open and their cost", async () => {
+    const standIn = await answeringCore({ "usage.summary": { usage: USED.slice(0, 1), speech: STREAMED } })
+    const host = ownHost()
+
+    expect(await runCommand(["usage", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(
+      [
+        "2026-12-04  answer.fast: 2 calls, 2700 tokens in, 900 of them cached, 120 out, $0.0049",
+        "2026-12-05  speech-to-text (assemblyai): 1 stream, 0:45 of audio sent, 1:00 open, cost unknown",
+        "2026-12-05  speech-to-text (deepgram): 2 streams, 90:00 of audio sent, 120:00 open, $0.4320",
+        ""
+      ].join("\n")
+    )
+    expect(host.stderr()).toBe("")
+  })
+
+  test("prints the streams after every model line, those of an earlier day too: the two lists are not sorted into one", async () => {
+    const earlier = [{ ...STREAMED[1], day: "2026-12-03" }]
+    const standIn = await answeringCore({ "usage.summary": { usage: USED, speech: earlier } })
+    const host = ownHost()
+
+    expect(await runCommand(["usage", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n").slice(2)).toEqual([
+      "2026-12-05  classify: 3 calls, 90 tokens in, 0 of them cached, 6 out, cost unknown",
+      "2026-12-03  speech-to-text (deepgram): 2 streams, 90:00 of audio sent, 120:00 open, $0.4320",
+      ""
+    ])
+  })
+
+  test("says that no model call is recorded and then prints the stream, for a core that heard a meeting and called no model", async () => {
+    const standIn = await answeringCore({ "usage.summary": { usage: [], speech: STREAMED.slice(0, 1) } })
+    const host = ownHost()
+
+    expect(await runCommand(["usage", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(
+      "no model call is recorded\n2026-12-05  speech-to-text (assemblyai): 1 stream, 0:45 of audio sent, 1:00 open, cost unknown\n"
+    )
+  })
+
   test("--json prints the summary as one line of JSON that fits the method's schema, after the calls an answer made", async () => {
     const { home, llm } = await coreWithModels()
     llm.reply(["NOT_RECORDED\n", { end: { inputTokens: 1_000, outputTokens: 50 } }])
@@ -1445,6 +2212,16 @@ describe("kuroko usage", () => {
         { day: "2026-11-07", role: "embed", calls: 2 }
       ]
     })
+  })
+
+  test("--json prints the streams with the calls, exactly as the core answered", async () => {
+    const answered = { usage: USED, speech: STREAMED }
+    const standIn = await answeringCore({ "usage.summary": answered })
+    const host = ownHost()
+
+    expect(await runCommand(["usage", "--json", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(JSON.parse(host.stdout())).toEqual(answered)
   })
 })
 
@@ -1477,7 +2254,7 @@ describe("kuroko sources", () => {
     expect(host.stdout()).toMatch(/^\{.*\}\n$/)
     expect(METHODS["sources.list"].result.parse(JSON.parse(host.stdout()))).toMatchObject({
       accounts: [
-        { accountId: "fixture-small", source: "fixture", label: "small", status: "connected", events: 54, chunks: 33, failures: 0 }
+        { accountId: "fixture-small", source: "fixture", label: "small", status: "connected", events: 70, chunks: 34, failures: 0 }
       ]
     })
   })
@@ -1491,10 +2268,10 @@ describe("kuroko rebuild index", () => {
 
     expect(await runCommand(["rebuild", "index", ...homeFlag(home)], host)).toBe(0)
 
-    expect(host.stdout()).toBe("rebuilt the index of fixture-small: 28 units, 33 chunks\n")
+    expect(host.stdout()).toBe("rebuilt the index of fixture-small: 29 units, 34 chunks\n")
     expect(host.stderr()).toBe("")
     expect(platform.logger.records.filter((record) => record.event === "index_rebuilt").map((record) => record.fields)).toEqual([
-      { accountId: "fixture-small", units: 28, chunks: 33, failed: 0, durationMs: 0 }
+      { accountId: "fixture-small", units: 29, chunks: 34, failed: 0, durationMs: 0 }
     ])
     expect(await client.call("search.query", { query: "webhook retries" })).toEqual(before)
   })
@@ -1508,7 +2285,7 @@ describe("kuroko rebuild index", () => {
     expect(await runCommand(["rebuild", "index", ...homeFlag(home)], rebuilding, platform())).toBe(0)
     expect(await runCommand(["search", "read-only window", "--limit", "1", ...homeFlag(home)], searching, platform())).toBe(0)
 
-    expect(rebuilding.stdout()).toBe("rebuilt the index of fixture-small: 28 units, 33 chunks\n")
+    expect(rebuilding.stdout()).toBe("rebuilt the index of fixture-small: 29 units, 34 chunks\n")
     expect(searching.stdout()).toMatch(/^1\. Billing sync, 2026-11-04 \(meeting, 2026-11-04\) \[keyword\]\n/)
     expect(fs.existsSync(paths.socket)).toBe(false)
   })
@@ -1580,7 +2357,7 @@ describe("kuroko settings", () => {
 
     expect(setting.stdout()).toBe(NOTES_PRINTED)
     expect(reading.stdout()).toBe(NOTES_PRINTED)
-    expect(setting.stderr() + reading.stderr()).toBe("")
+    expect(`${setting.stderr()}${reading.stderr()}`).toBe("")
     expect(fs.existsSync(paths.socket)).toBe(false)
     platform.logger.assertNoContent(["okapi", "ledger"])
   })
@@ -1640,6 +2417,17 @@ describe("kuroko settings", () => {
     expect(sent.stdout()).toBe(`answer.notes: ""\n${OTHER_SETTINGS_PRINTED.replace("stt.endpoints: {}", `stt.endpoints: ${local}`)}`)
   })
 
+  test("set turns the setting that lets a checked line be withdrawn on with true, and off again with false", async () => {
+    const { home } = await ownTestCore()
+    const [on, off] = [ownHost(), ownHost()]
+
+    expect(await runCommand(["settings", "set", "answer.withdraw", "true", ...homeFlag(home)], on)).toBe(0)
+    expect(await runCommand(["settings", "set", "answer.withdraw", "false", ...homeFlag(home)], off)).toBe(0)
+
+    expect(on.stdout()).toBe(`answer.notes: ""\n${OTHER_SETTINGS_PRINTED.replace("answer.withdraw: false", "answer.withdraw: true")}`)
+    expect(off.stdout()).toBe(`answer.notes: ""\n${OTHER_SETTINGS_PRINTED}`)
+  })
+
   test("prints what is wrong and the usage, exits with 2 and asks no core anything when the value does not fit the setting", async () => {
     const standIn = await answeringCore({})
     const host = ownHost()
@@ -1671,7 +2459,7 @@ describe("kuroko secrets", () => {
     expect(await runCommand(["secrets", ...homeFlag(home)], host, platform)).toBe(0)
 
     expect(host.stdout()).toBe("openai.apiKey: not set\nanthropic.apiKey: set\nassemblyai.apiKey: not set\ndeepgram.apiKey: set\n")
-    expect(host.stdout() + host.stderr()).not.toMatch(/quoll|numbat|made-up/)
+    expect(`${host.stdout()}${host.stderr()}`).not.toMatch(/quoll|numbat|made-up/)
     platform.logger.assertNoContent(["quoll", "numbat", "made-up"])
     expect(fs.existsSync(paths.socket)).toBe(false)
   })
@@ -1683,7 +2471,7 @@ describe("kuroko secrets", () => {
       OPENAI_API_KEY: " ",
       ANTHROPIC_API_KEY: "made-up-quoll-key\r",
       ASSEMBLYAI_API_KEY: "\r",
-      DEEPGRAM_API_KEY: "k".repeat(614)
+      DEEPGRAM_API_KEY: "k".repeat(1_500)
     }
     const host = ownHost(env)
     const platform = createTestPlatform()
@@ -1729,7 +2517,7 @@ describe("kuroko secrets", () => {
     for (const argv of tries) {
       const host = ownHost()
       expect(await runCommand([...argv, ...homeFlag(standIn.home)], host)).toBe(2)
-      expect(host.stdout() + host.stderr()).not.toContain("quoll")
+      expect(`${host.stdout()}${host.stderr()}`).not.toContain("quoll")
     }
 
     expect(standIn.calls()).toEqual([])
@@ -1890,7 +2678,8 @@ describe("kuroko meetings", () => {
     for (;;) {
       const { pending, running } = (await holding.client.call("health", {})).jobs
       if (pending + running === 0) break
-      holding.platform.clock.advance(0)
+      // By the rest that follows a job taken while the meeting was live: begun then, it ends only as its time passes.
+      holding.platform.clock.advance(MEETING_REST_MS)
       await eventLoopTurn()
     }
     await holding.stop()
@@ -1922,7 +2711,7 @@ describe("kuroko meetings", () => {
       "kuroko: RpcError: no meeting has that id\n",
       "kuroko: RpcError: no meeting has that id\n"
     ])
-    expect(showing.stdout() + deleting.stdout()).toBe("")
+    expect(`${showing.stdout()}${deleting.stdout()}`).toBe("")
   })
 
   test("asks for one meeting by its id, and erases one through meetings.delete, printing what the core answers with --json", async () => {
@@ -1963,18 +2752,121 @@ describe("kuroko meetings", () => {
   })
 })
 
-describe("a command that meets a core in the middle of starting or stopping", () => {
-  /** Lets commands that wait on the clock run to their ends: what is ready runs, then the clock moves on by one wait, again and again. */
-  async function settled<T>(clock: FakeClock, commands: Promise<T>): Promise<T> {
-    const state = { over: false }
-    const watched = commands.finally(() => (state.over = true))
-    while (!state.over) {
-      for (let turn = 0; turn < 20; turn++) await eventLoopTurn()
-      clock.advance(100)
-    }
-    return watched
+describe("kuroko restore", () => {
+  const NOON = Date.UTC(2026, 11, 8, 12)
+  const BACKED_UP = "notes as the backup holds them"
+  const SINCE = "notes the store took after the backup"
+  const ERASED_AT = "2026-12-08T09:00:00.000Z"
+  const RESTORED =
+    "the database is as it was when that backup was taken; each source is swept again for what it deleted since, once Kuroko runs"
+
+  /** Leaves in a data folder a store whose notes say `notes`, closed as a core that stopped leaves it. */
+  function storeSaying(paths: HomePaths, notes: string, arrange: (db: Db) => void = () => {}): void {
+    const db = openStore({ paths, clock: new FakeClock(NOON), logger: new MemoryLogger(), vecExtensionPath: null })
+    writeSetting(db, "answer.notes", notes)
+    arrange(db)
+    db.close()
   }
 
+  /** A backup taken at `ms` into `dir`, a folder of the test's own unless one is named, of a store whose notes say `notes`. */
+  function backupSaying(notes: string, dir = tempDir(), ms = NOON): string {
+    const db = openStore({ paths: ownTempHome().paths, clock: new FakeClock(ms), logger: new MemoryLogger(), vecExtensionPath: null })
+    try {
+      writeSetting(db, "answer.notes", notes)
+      return backupDatabase(db, { dir, clock: new FakeClock(ms), logger: new MemoryLogger() })
+    } finally {
+      db.close()
+    }
+  }
+
+  /** The notes of a data folder's store, as `settings` prints them through a core of its own. */
+  async function notesIn(home: string): Promise<string> {
+    const host = ownHost()
+    await runCommand(["settings", "--json", ...homeFlag(home)], host)
+    return METHODS["settings.get"].result.parse(JSON.parse(host.stdout())).settings["answer.notes"]
+  }
+
+  test("puts in place the backup it is given, through a core that it stops at once, and says which backup that was", async () => {
+    const { home, paths } = ownTempHome()
+    storeSaying(paths, SINCE)
+    const backup = backupSaying(BACKED_UP)
+    const host = ownHost()
+    const platform = createTestPlatform()
+
+    expect(await runCommand(["restore", "--from", backup, ...homeFlag(home)], host, platform)).toBe(0)
+
+    expect(host.stdout()).toBe(`restored ${path.basename(backup)}: ${RESTORED}\n`)
+    expect(host.stderr()).toBe("")
+    expect(fs.existsSync(paths.socket)).toBe(false)
+    expect(platform.logger.records.map((record) => record.event)).toContain("stopped")
+    expect(platform.logger.records).toContainEqual({
+      level: "info",
+      scope: "core",
+      event: "restored",
+      fields: { schemaVersion: MIGRATIONS.length, forced: false }
+    })
+    expect(await notesIn(home)).toBe(BACKED_UP)
+  })
+
+  test("puts in place the newest backup of the data folder when it is given none", async () => {
+    const { home, paths } = ownTempHome()
+    storeSaying(paths, SINCE)
+    backupSaying("notes of the older backup", paths.backupsDir, NOON)
+    const newest = backupSaying(BACKED_UP, paths.backupsDir, NOON + 3_600_000)
+    const host = ownHost()
+
+    expect(await runCommand(["restore", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(`restored ${path.basename(newest)}: ${RESTORED}\n`)
+    expect(await notesIn(home)).toBe(BACKED_UP)
+  })
+
+  test("prints one line to stderr and exits with 1 when it is given no backup and the data folder holds none", async () => {
+    const { home, paths } = ownTempHome()
+    storeSaying(paths, SINCE)
+    const host = ownHost()
+
+    expect(await runCommand(["restore", ...homeFlag(home)], host)).toBe(1)
+
+    expect(host.stderr()).toBe("kuroko: KurokoError: no backup is in this data folder's backups: name one with --from <file>\n")
+    expect(host.stdout()).toBe("")
+    expect(await notesIn(home)).toBe(SINCE)
+  })
+
+  test("prints one line to stderr and exits with 1 while a core serves the data folder, which goes on serving its database", async () => {
+    const { home, client, core } = await ownTestCore()
+    await client.call("settings.set", { changes: { "answer.notes": SINCE } })
+    const host = ownHost()
+
+    expect(await runCommand(["restore", "--from", backupSaying(BACKED_UP), ...homeFlag(home)], host)).toBe(1)
+
+    expect(host.stderr()).toBe("kuroko: KurokoError: a core serves this data folder: quit Kuroko, or stop `kuroko serve`, then restore\n")
+    expect(host.stdout()).toBe("")
+    expect((await client.call("settings.get", {})).settings["answer.notes"]).toBe(SINCE)
+    expect(fs.readdirSync(core.paths.dbDir).sort()).toEqual(["kuroko.db", "kuroko.db-shm", "kuroko.db-wal"])
+  })
+
+  test("prints the refusal of a backup older than the newest erasure and exits with 1, and puts it in place with --force", async () => {
+    const { home, paths } = ownTempHome()
+    storeSaying(paths, SINCE, (db) => markErased(db, ERASED_AT))
+    const backup = backupSaying(BACKED_UP)
+    const [refused, forced] = [ownHost(), ownHost()]
+
+    expect(await runCommand(["restore", "--from", backup, ...homeFlag(home)], refused)).toBe(1)
+    const notesLeft = await notesIn(home)
+    expect(await runCommand(["restore", "--from", backup, "--force", ...homeFlag(home)], forced)).toBe(0)
+
+    expect(refused.stderr()).toBe(
+      `kuroko: RestoreRefusedError: this backup was taken before something was erased on ${ERASED_AT}; restoring it would bring that back until its source deletes it again, and a deleted meeting would stay. Add --force to restore it anyway.\n`
+    )
+    expect(refused.stdout()).toBe("")
+    expect(notesLeft).toBe(SINCE)
+    expect(forced.stdout()).toBe(`restored ${path.basename(backup)}: ${RESTORED}\n`)
+    expect(await notesIn(home)).toBe(BACKED_UP)
+  })
+})
+
+describe("a command that meets a core in the middle of starting or stopping", () => {
   /** A stand-in for a core that hangs up on a call a number of times, as a core that stops then does, and answers after that. */
   async function hangingUp(method: string, times: number) {
     const greeting = { protocolVersion: PROTOCOL_VERSION, coreVersion: "9.8.7", capabilities: [], pid: 4242 }
@@ -2014,7 +2906,7 @@ describe("a command that meets a core in the middle of starting or stopping", ()
       for (let turn = 0; turn < 20; turn++) await eventLoopTurn()
       clock.advance(100)
     }
-    const waiting = host.stdout() + host.stderr()
+    const waiting = `${host.stdout()}${host.stderr()}`
     // The core that held the folder lets go of it without ever serving: the command then starts one of its own.
     lock.release()
 
@@ -2058,6 +2950,7 @@ describe("a command that meets a core in the middle of starting or stopping", ()
       if (question === 1) return core.hangUp()
       core.tell("answer.citations", { answerId, citations: [SOURCE_TOLD] })
       core.tell("answer.line", { answerId, line: LINE_TOLD })
+      core.tell("answer.check", { answerId, ...CHECK_TOLD })
       core.tell("answer.done", { ...END_TOLD, answerId })
     })
     const clock = new FakeClock()
@@ -2141,7 +3034,7 @@ describe("a command that is told to end by a signal", () => {
     expect(await ending).toBe(exit)
     await standIn.connectionClosed
     expect(standIn.requests.map((request) => request.method)).toEqual(["hello", "health"])
-    expect(host.stdout() + host.stderr()).toBe("")
+    expect(`${host.stdout()}${host.stderr()}`).toBe("")
   })
 
   test("gives up waiting for a core that is still starting on the folder, without starting one of its own", async () => {
@@ -2159,7 +3052,7 @@ describe("a command that is told to end by a signal", () => {
     host.signal("SIGINT")
 
     expect(await ending).toBe(130)
-    expect(host.stdout() + host.stderr()).toBe("")
+    expect(`${host.stdout()}${host.stderr()}`).toBe("")
     expect(fs.existsSync(paths.socket)).toBe(false)
   })
 
@@ -2200,12 +3093,16 @@ describe("what the commands print of text that came from elsewhere", () => {
   })
 
   test("sources and status print an account's id, source, label, streams and errors the same way", async () => {
+    const swept = {
+      sweepHeld: { at: "2026-03-03T09:00:00.000Z", missing: 21, of: 25 },
+      sweepFailed: { at: "2026-03-02T09:00:00.000Z", error: `stream_gone${UPPER}` }
+    }
     const account = {
       ...ACCOUNT,
       accountId: `fixture-${ESCAPE}`,
       source: `fix${UPPER}ture`,
       label: `the "${FORGED}" ${UPPER}`,
-      streams: [{ stream: `st${ESCAPE}`, lastOkAt: null, lastError: `E${UPPER}` }]
+      streams: [{ stream: `st${ESCAPE}`, lastOkAt: null, lastError: `E${UPPER}`, ...NOT_RUN, ...swept }]
     }
     const standIn = await answeringCore({ health: { ...HEALTHY, coreVersion: `1.0${ESCAPE}` }, "sources.list": { accounts: [account] } })
     const [sources, status] = [ownHost(), ownHost()]
@@ -2216,7 +3113,7 @@ describe("what the commands print of text that came from elsewhere", () => {
     const label = '"the \\"plan\\nstatus: FAKE LINE\\" \\u007f\\u009b31m"'
     expect(sources.stdout().split("\n")).toEqual([
       `fixture-${SHOWN}: fix\\u007f\\u009b31mture ${label}, connected, 1 event, 1 chunk, 0 failures`,
-      `  st${SHOWN}: never read through, last run failed with E\\u007f\\u009b31m`,
+      `  st${SHOWN}: never read through, last run failed with E\\u007f\\u009b31m, last sweep failed with stream_gone\\u007f\\u009b31m at 2026-03-02T09:00:00.000Z, a sweep is held: 21 of 25 items were not listed`,
       ""
     ])
     expect(controls(sources.stdout())).toEqual(["\n", "\n"])
@@ -2241,6 +3138,98 @@ describe("what the commands print of text that came from elsewhere", () => {
     expect(await runCommand(["rebuild", "index", ...homeFlag(standIn.home)], host)).toBe(0)
 
     expect(host.stdout()).toBe(`rebuilt the index of fixture-${SHOWN}\\u007f\\u009b31m: 1 unit, 1 chunk\n`)
+  })
+
+  test("facts prints a thing's label and source, a property's name and a value's text and category the same way, and the key it found nothing under", async () => {
+    const stretch = {
+      status: "asserted",
+      valueKind: "category",
+      valueKey: "s-review",
+      validFrom: "2026-11-03T10:00:00.000Z",
+      validTo: null
+    }
+    const fact = { ...stretch, text: `In ${ESCAPE} Review`, category: `started${UPPER}`, basis: "recorded" }
+    const held = {
+      subject: { id: "made-up-entity", type: "issue", label: `ENG-${ESCAPE}`, source: `lin${UPPER}ear` },
+      facts: [{ predicate: `sta${ESCAPE}tus`, single: true, current: [fact], replaced: null, history: [fact] }]
+    }
+    const standIn = await answeringCore({ "facts.get": held })
+    const nothing = await answeringCore({ "facts.get": { subject: null, facts: [] } })
+    const [found, unknown] = [ownHost(), ownHost()]
+
+    expect(await runCommand(["facts", "ENG-101", ...homeFlag(standIn.home)], found)).toBe(0)
+    expect(await runCommand(["facts", `ENG-${ESCAPE} ${FORGED} ${UPPER}`, ...homeFlag(nothing.home)], unknown)).toBe(0)
+
+    expect(found.stdout().split("\n")).toEqual([
+      `ENG-${SHOWN}: issue, lin\\u007f\\u009b31mear`,
+      `sta${SHOWN}tus:`,
+      `  In ${SHOWN} Review (started\\u007f\\u009b31m): since 2026-11-03`,
+      ""
+    ])
+    expect(unknown.stdout()).toBe(
+      `not recorded: "ENG-${SHOWN} plan\\nstatus: FAKE LINE \\u007f\\u009b31m" names no one issue or pull request\n`
+    )
+    expect(controls(found.stdout() + unknown.stdout())).toEqual(["\n", "\n", "\n", "\n"])
+  })
+
+  test("usage prints a role and a speech-to-text provider the same way", async () => {
+    const used = { day: "2026-12-04", role: `answer${ESCAPE}`, calls: 1, inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: null }
+    const streamed = {
+      day: "2026-12-05",
+      provider: `deep${ESCAPE}gram${UPPER}`,
+      streams: 1,
+      openMs: 60_000,
+      audioMs: 45_000,
+      costUsd: null
+    }
+    const standIn = await answeringCore({ "usage.summary": { usage: [used], speech: [streamed] } })
+    const host = ownHost()
+
+    expect(await runCommand(["usage", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")).toEqual([
+      `2026-12-04  answer${SHOWN}: 1 call, 0 tokens in, 0 of them cached, 0 out, cost unknown`,
+      `2026-12-05  speech-to-text (deep${SHOWN}gram\\u007f\\u009b31m): 1 stream, 0:45 of audio sent, 1:00 open, cost unknown`,
+      ""
+    ])
+    expect(controls(host.stdout())).toEqual(["\n", "\n"])
+  })
+
+  test("doctor prints the text of a check's field the same way", async () => {
+    const fields = { model: `text-${ESCAPE}${FORGED}${UPPER}`, embedded: 1, waiting: 0 }
+    const standIn = await answeringCore({ "doctor.run": { checks: [{ id: "vectors", status: "ok", code: "vectors_ok", fields }] } })
+    const host = ownHost()
+
+    expect(await runCommand(["doctor", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(
+      `ok  vectors  vectors_ok  model=text-${SHOWN}plan\\u000astatus: FAKE LINE\\u007f\\u009b31m embedded=1 waiting=0\n`
+    )
+    expect(controls(host.stdout())).toEqual(["\n"])
+  })
+
+  test("diagnostics writes out what JSON leaves as it is the same way, so its only control characters are the line breaks of its layout", async () => {
+    const health = { ...HEALTHY, coreVersion: `1.0${UPPER}` }
+    const called = {
+      day: "2026-12-04",
+      role: "answer.fast",
+      provider: `open${ESCAPE}ai`,
+      model: `made-up-${FORGED}${UPPER}`,
+      outcome: "ok",
+      errorCode: null,
+      calls: 1,
+      firstTokenMs: null,
+      totalMs: { p50: 900, p95: 900 }
+    }
+    const report = { ...REPORT, modelCalls: [called] }
+    const standIn = await answeringCore({ health, "diagnostics.report": report })
+    const host = ownHost()
+
+    expect(await runCommand(["diagnostics", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout()).toContain('"model": "made-up-plan\\nstatus: FAKE LINE\\u007f\\u009b31m"')
+    expect(controls(host.stdout().replaceAll("\n", ""))).toEqual([])
+    expect(JSON.parse(host.stdout())).toEqual({ health, report })
   })
 
   test("settings prints a setting's value with every control character written out as its code, whatever JSON leaves as it is", async () => {
@@ -2281,7 +3270,7 @@ describe("what the commands print of text that came from elsewhere", () => {
     expect(listing.stdout()).toBe(`${listed}\n`)
     expect(showing.stdout()).toBe(`${listed}\n   0:05  them: The plan ${SHOWN} plan\\u000astatus: FAKE LINE \\u007f\\u009b31m\n`)
     expect(deleting.stdout()).toBe(`erased meeting meeting-${SHOWN}\n`)
-    expect(controls(listing.stdout() + showing.stdout() + deleting.stdout())).toEqual(["\n", "\n", "\n", "\n"])
+    expect(controls(`${listing.stdout()}${showing.stdout()}${deleting.stdout()}`)).toEqual(["\n", "\n", "\n", "\n"])
   })
 
   test("a failure is printed the same way, since its message can name a folder as it was typed", async () => {
@@ -2322,11 +3311,12 @@ describe("kuroko status on a core that holds a source", () => {
 
     expect(await runCommand(["status", ...homeFlag(home)], host)).toBe(0)
 
-    // The job that waits is the emptying of the log file, of what the workspace's one deletion erased.
+    // The job that waits is the emptying of the log file, of what the workspace's one deletion erased, after which a fresh backup is owed.
     expect(host.stdout().split("\n").slice(9)).toEqual([
       "background jobs: 1 waiting, 0 running, 0 failed",
       "speech-to-text: not set up",
       "session: idle",
+      "backups: newest none, a fresh one owed after an erasure, second folder none",
       "sources:",
       ...[SMALL_ACCOUNT, ...SMALL_STREAMS].map((line) => `  ${line}`),
       ""
@@ -2373,9 +3363,11 @@ describe("a command line that is not understood", () => {
     [["status", "--home"], "an option is missing its value, or was given one it does not take"],
     [["status", "wombat-value"], "unexpected argument"],
     [["serve", "--json"], "unknown option"],
+    [["doctor", "--dev"], "unknown option"],
     [["seed"], "seed needs a folder"],
     [["search", "wombat-value", "--limit", "0"], "--limit needs a whole number from 1 to 50"],
-    [["sources", "wombat-value"], "unexpected argument"],
+    [["sources", "wombat-value"], SOURCES_WHAT],
+    [["facts"], FACTS_WHAT],
     [["rebuild"], REBUILD_WHAT],
     [["rebuild", "wombat-value"], REBUILD_WHAT],
     [["settings", "wombat-value"], "unexpected argument"],
@@ -2385,6 +3377,8 @@ describe("a command line that is not understood", () => {
     [["replay"], "replay needs a file"],
     [["meetings", "show"], "meetings show needs the id of a meeting"],
     [["meetings", "wombat-value"], "unexpected argument"],
+    [["restore", "wombat-value"], "unexpected argument"],
+    [["restore", "--from="], "--from needs the file of a backup"],
     [["--help"], "unknown command"]
   ])("%j prints what is wrong and the usage to stderr, and exits with 2", async (argv, reason) => {
     const host = ownHost()

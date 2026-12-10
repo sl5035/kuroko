@@ -23,8 +23,11 @@ export interface CoreRelayDeps {
   core: Pick<Supervisor, "onChange"> & { readonly client: Client | null }
   /** The shell's meeting. Of what a core that stops under it leaves of it, the windows hear from the shell. */
   meeting: Pick<MeetingController, "interruptedBy">
-  /** The answers of this run: told of each one the app asks for, of the sources one cites, and of one the core has no more. */
-  answers: Pick<RunAnswers, "asked" | "cited" | "askedAmong" | "forget">
+  /**
+   * The answers of this run: told of each one the app asks for, of the sources one cites, of those the core says changed,
+   * of each one as it is read back, and of one the core has no more.
+   */
+  answers: Pick<RunAnswers, "asked" | "cited" | "changed" | "readBack" | "askedAmong" | "forget">
   windows: Pick<WindowManager, "broadcast">
   /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
   setTimer(fn: () => void, ms: number): () => void
@@ -142,6 +145,14 @@ export function relayCore({ core, meeting, answers, windows, setTimer, logger }:
     return reply
   }
 
+  /** Opens a chip: its answer is then one the app asked for, listed for a window made again, and its sources open. */
+  async function open(params: unknown): Promise<CoreCallReply<"suggestion.open">> {
+    const reply = await forward("suggestion.open", params)
+    const named = METHODS["suggestion.open"].params.safeParse(params)
+    if (reply.ok && named.success) answers.asked(named.data.answerId)
+    return reply
+  }
+
   /**
    * Reads an answer back, for a window or for the shell itself. One the core no longer has went with the meeting it was
    * asked in: the shell lets go of it too, so that it is listed for no window and no source of it is opened.
@@ -149,6 +160,8 @@ export function relayCore({ core, meeting, answers, windows, setTimer, logger }:
   async function read(params: unknown): Promise<CoreCallReply<"answer.get">> {
     const reply = await forward("answer.get", params)
     const named = METHODS["answer.get"].params.safeParse(params)
+    // One the core still has can have lost its lines to a source that was deleted: no address is kept past the lines that cite it.
+    if (reply.ok) answers.readBack(reply.result)
     if (!reply.ok && reply.error.code === "not_found" && named.success) answers.forget(named.data.answerId)
     return reply
   }
@@ -166,8 +179,12 @@ export function relayCore({ core, meeting, answers, windows, setTimer, logger }:
       const said = { event, params } as CoreEvent
       // Kept before any window hears of a source, so the one a window then asks to have opened is known here.
       if (said.event === "answer.citations") answers.cited(said.params.answerId, said.params.citations)
-      // The core names the answers that changed and not how: of each the app asked for, the shell asks whether it is still there.
-      if (said.event === "answers.changed") for (const answerId of answers.askedAmong(said.params.answerIds)) void read({ answerId })
+      if (said.event === "answers.changed") {
+        // Each lost its lines or went, by the protocol's word: a window that hears of it finds no address of it left to open.
+        answers.changed(said.params.answerIds)
+        // The core names the answers that changed and not how: of each the app asked for, the shell asks whether it is still there.
+        for (const answerId of answers.askedAmong(said.params.answerIds)) void read({ answerId })
+      }
       if (!withheld(said)) windows.broadcast("core:event", said)
     })
   }
@@ -195,6 +212,7 @@ export function relayCore({ core, meeting, answers, windows, setTimer, logger }:
     // A method the protocol keeps from windows is refused as one it does not have.
     if (!isWindowMethod(method)) return refuse("method_not_found", isMethodName(method) ? method : undefined)
     if (method === "answer.get") return read(params)
+    if (method === "suggestion.open") return open(params)
     return method === "answer.ask" ? ask(params) : forward(method, params)
   }
 

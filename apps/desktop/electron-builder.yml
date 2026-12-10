@@ -42,6 +42,13 @@ mac:
     NSMicrophoneUsageDescription: "Kuroko transcribes your meetings from the microphone."
     NSAudioCaptureUsageDescription: "Kuroko can transcribe the other side of the call from system audio."
     NSScreenCaptureUsageDescription: "Kuroko can analyze what is on your screen when you ask it to."
+    # A folder added as a source may lie in a place macOS protects: the core's first read there asks for it in Kuroko's name.
+    NSDocumentsFolderUsageDescription: "Kuroko reads the folders you add here, to answer from the files in them."
+    NSDesktopFolderUsageDescription: "Kuroko reads the folders you add here, to answer from the files in them."
+    NSDownloadsFolderUsageDescription: "Kuroko reads the folders you add here, to answer from the files in them."
+    NSFileProviderDomainUsageDescription: "Kuroko reads the folders you add here, to answer from the files in them."
+    NSRemovableVolumesUsageDescription: "Kuroko reads the folders you add here, to answer from the files in them."
+    NSNetworkVolumesUsageDescription: "Kuroko reads the folders you add here, to answer from the files in them."
 
 # Switches set inside the Electron binary before it is signed, so that changing one breaks the signature.
 electronFuses:

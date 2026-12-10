@@ -1,20 +1,42 @@
-import { PROTOCOL_VERSION } from "@kuroko/protocol"
+import fs from "node:fs"
+import path from "node:path"
+import { PROTOCOL_VERSION, SOURCE_SECRET_SLOTS } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { createAnswerEngine } from "../../src/answer/engine"
+import { CONNECTORS } from "../../src/connectors/registry"
 import { createRetriever } from "../../src/index/retrieval"
 import { enqueue } from "../../src/ingest/jobs"
-import { CATALOG } from "../../src/models/catalog"
+import { createBudget } from "../../src/models/budget"
+import { CATALOG, costOf } from "../../src/models/catalog"
+import { homePaths } from "../../src/platform/paths"
+import { createBackups } from "../../src/server/backups"
 import { createHandlers, type HandlerDependencies } from "../../src/server/handlers"
-import { leaseJob, openJob, queueUnit, recordJobFailure, writeChunk, writeSettings } from "../../src/store/index"
-import { createTestPlatform, fakeLoopDelay } from "../../src/testing/index"
+import { createMeetingCalendar } from "../../src/server/meetingCalendar"
+import { createCoreSuggestions } from "../../src/server/suggestions"
+import {
+  insertManagedAccount,
+  leaseJob,
+  markErased,
+  openJob,
+  queueUnit,
+  readAccount,
+  recordJobFailure,
+  startBackupState,
+  writeChunk,
+  writeSettings
+} from "../../src/store/index"
+import { createTestPlatform, fakeLoopDelay, MemoryTimeMachine } from "../../src/testing/index"
+import { upToDateOn } from "../answer/support"
 import { chunkOf, embedded, openVectorBench, wordIndex } from "../index/support"
 import { at, HOUR, openBench, type Bench } from "../ingest/support"
+import { standInAnswers } from "../live/questions/support"
 import { connectPeer, errorOf, greetedPeer, liveParts, modelsOver, serveRpc, STT_KEYS, successOf } from "./support"
 
 const NOT_GREETED = "hello must succeed on a connection before it calls any other method"
 const NO_JOBS = { pending: 0, running: 0, failed: 0 }
 const NO_MODELS = { answer: false, embedding: false }
 const NO_VECTORS = { embedded: 0, waiting: 0 }
+const NO_BACKUPS = { newestAt: null, owed: false, failed: false, secondFolder: "none" }
 
 /**
  * The core's own handlers on a socket, over a store and seams the test controls; the core is taken to have started 250 ms in.
@@ -25,8 +47,31 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
   const loopDelay = fakeLoopDelay()
   const stops: string[] = []
   const { secrets, stt, sessionService, meetingLog, relay } = liveParts({ bench, secrets: keys })
-  const { models } = modelsOver(bench, [], secrets)
+  const { models, registry } = modelsOver(bench, [], secrets)
   const retrieve = createRetriever({ ...bench, models })
+  const { files, http, sockets, workers, allowList } = createTestPlatform({ clock: bench.clock, logger: bench.logger })
+  const budget = createBudget({ ...bench, secrets, catalog: CATALOG, costOf })
+  const suggestions = createCoreSuggestions({
+    ...bench,
+    answers: standInAnswers(bench.db, bench.clock),
+    budget,
+    publish: (event, params) => relay.publish(event, params),
+    saidTo: (id) => sessionService.session.saidTo(id)
+  })
+  const paths = homePaths(path.dirname(path.dirname(bench.db.file)))
+  // Never started, as in a core started for a command: they say how the backups of the data folder stand all the same.
+  const backups = createBackups({
+    ...bench,
+    paths,
+    timeMachine: new MemoryTimeMachine(),
+    secondFolder: () => null,
+    idle: () => true
+  })
+  const meetingCalendar = createMeetingCalendar({
+    ...bench,
+    standing: sessionService.standing,
+    publish: (event, params) => relay.publish(event, params)
+  })
   const dependencies: HandlerDependencies = {
     coreVersion: "9.8.7",
     pid: 4242,
@@ -39,19 +84,48 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     sessionService,
     meetingLog,
     catalog: CATALOG,
+    providers: registry,
     models,
+    budget,
     retrieve,
-    answers: createAnswerEngine({ ...bench, runner: models, retrieve, sink: () => {}, saidTo: (id) => sessionService.session.saidTo(id) }),
-    files: createTestPlatform().files,
+    answers: createAnswerEngine({
+      ...bench,
+      runner: models,
+      retrieve,
+      bringUpToDate: upToDateOn(bench),
+      sink: () => {},
+      saidTo: (id) => sessionService.session.saidTo(id),
+      briefFor: (id) => meetingCalendar.briefFor(id)
+    }),
+    suggestions,
+    meetingCalendar,
+    files,
+    connectors: CONNECTORS,
+    http,
+    sockets,
+    workers,
+    allowList,
+    knownHosts: [],
+    settings: () => ({ "sources.endpoints": {} }),
+    devMethods: true,
+    candidates: new Map(),
     startedAt: bench.clock.monotonic(),
+    backups,
     wake: () => {},
-    modelsMayHaveChanged: () => {},
+    configurationMayHaveChanged: () => {},
+    secretSet: () => {},
+    credentialsMayHaveChanged: () => {},
+    foldersMayHaveChanged: () => {},
+    stopReads: () => {},
+    stopChecks: () => {},
+    releaseGrant: () => {},
+    resumed: () => {},
     stop: () => void stops.push("stop"),
     ...overrides
   }
   const served = await serveRpc(createHandlers(dependencies), undefined, { devMethods: true })
   relay.publish = served.rpc.publish
-  return { ...served, bench, clock: bench.clock, loopDelay, secrets, stops }
+  return { ...served, bench, clock: bench.clock, loopDelay, secrets, stops, paths }
 }
 
 describe("hello", () => {
@@ -95,7 +169,8 @@ describe("health", () => {
       sttProvider: null,
       session: "idle",
       models: NO_MODELS,
-      vectors: NO_VECTORS
+      vectors: NO_VECTORS,
+      backups: NO_BACKUPS
     }
 
     expect(await peer.request(1, "health", {})).toEqual(successOf(1, { ...health, uptimeMs: 0 }))
@@ -129,6 +204,22 @@ describe("health", () => {
     recordJobFailure(bench.db, idOf("shed"), { attempts: 5, error: "TypeError", runAt: null, at: at(0) })
 
     expect(await peer.request(1, "health", {})).toMatchObject({ result: { jobs: { pending: 2, running: 1, failed: 1 } } })
+  })
+
+  test("says when the newest backup in the data folder was taken, and that a fresh one is owed once something was erased", async () => {
+    const { socketPath, bench, paths } = await serveHandlers()
+    const peer = await greetedPeer(socketPath)
+    for (const name of ["kuroko-2026-10-08T09-00-00-000Z.db", "kuroko-2026-10-09T09-00-00-000Z.db", "notes.txt"]) {
+      fs.writeFileSync(path.join(paths.backupsDir, name), "")
+    }
+    const taken = await peer.request(1, "health", {})
+    startBackupState(bench.db, at(0))
+    markErased(bench.db, at(5))
+
+    expect(taken).toMatchObject({ result: { status: "ok", backups: { ...NO_BACKUPS, newestAt: "2026-10-09T09:00:00.000Z" } } })
+    expect(await peer.request(2, "health", {})).toMatchObject({
+      result: { status: "ok", backups: { ...NO_BACKUPS, newestAt: "2026-10-09T09:00:00.000Z", owed: true } }
+    })
   })
 })
 
@@ -264,5 +355,44 @@ describe("shutdown", () => {
     await peer.request(2, "health", {})
 
     expect(stops).toEqual([])
+  })
+})
+
+describe("system.resumed", () => {
+  test("tells that the Mac woke, once, and answers at once", async () => {
+    const wakes: string[] = []
+    const { socketPath } = await serveHandlers({ resumed: () => void wakes.push("woke") })
+    const peer = await greetedPeer(socketPath)
+
+    // Nothing here moves the clock or runs a job: an answer that waited for what the wake set going would never come.
+    expect(await peer.request(1, "system.resumed", {})).toEqual(successOf(1, {}))
+
+    expect(wakes).toEqual(["woke"])
+  })
+})
+
+describe("sources.remove", () => {
+  test("gives up the account's grant once, after its removal is stored and before its secrets are forgotten", async () => {
+    const bench = openBench()
+    const accountId = "01JE0ACCT0000000000000000A"
+    const config = { containers: [], since: null, options: {} }
+    insertManagedAccount(bench.db, { id: accountId, source: "google", label: "google", config, status: "connected", createdAt: at(0) })
+    const keys = Object.fromEntries(SOURCE_SECRET_SLOTS.google.map((slot) => [`source.${accountId}.${slot}`, `made-up-quoll-${slot}`]))
+    const released: unknown[] = []
+    const served = await serveHandlers(
+      {
+        releaseGrant({ id, source }) {
+          released.push({ id, source, status: readAccount(bench.db, id)?.status, held: served.secrets.names() })
+        }
+      },
+      keys,
+      bench
+    )
+    const peer = await greetedPeer(served.socketPath)
+
+    expect(await peer.request(1, "sources.remove", { accountId })).toEqual(successOf(1, {}))
+
+    expect(released).toEqual([{ id: accountId, source: "google", status: "disconnected", held: Object.keys(keys) }])
+    expect(served.secrets.names()).toEqual([])
   })
 })

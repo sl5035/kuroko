@@ -26,6 +26,18 @@ describe("MemoryLogger", () => {
     expect(second.records).toEqual([])
   })
 
+  test("throws from the next record a test names, once, in place of keeping it, and keeps the records before and after it", () => {
+    const logger = new MemoryLogger()
+    const failure = new Error("the log could not be written")
+    logger.failNext(({ scope, fields }) => scope === "live" && fields.chip === "opened", failure)
+    logger.info("live", "suggestion", { chip: "dismissed" })
+
+    expect(() => logger.info("live", "suggestion", { chip: "opened" })).toThrow(failure)
+    logger.info("live", "suggestion", { chip: "opened" })
+
+    expect(logger.records.map(({ fields }) => fields.chip)).toEqual(["dismissed", "opened"])
+  })
+
   test("does not redact, so a test can see exactly what the code tried to log", () => {
     const logger = new MemoryLogger()
     const header = `Bearer ${"Fixture0".repeat(5)}`

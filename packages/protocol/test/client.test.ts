@@ -21,7 +21,8 @@ const HEALTH_RESULT: MethodResult<"health"> = {
   sttProvider: null,
   session: "idle",
   models: { answer: true, embedding: true },
-  vectors: { embedded: 33, waiting: 0 }
+  vectors: { embedded: 33, waiting: 0 },
+  backups: { newestAt: null, owed: false, failed: false, secondFolder: "none" }
 }
 
 interface Connection {

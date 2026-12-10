@@ -5,14 +5,32 @@ import type { CoreState } from "@shared/types"
 export type AnswerLine = EventParams<"answer.line">["line"]
 type AnswerEnd = EventParams<"answer.done">
 type StoredAnswer = MethodResult<"answer.get">
+type LineCheck = Pick<EventParams<"answer.check">, "state" | "reason">
 
 /** What the core says of an answer as it works one out. */
-export type AnswerEvent = Extract<CoreEvent, { event: "answer.state" | "answer.line" | "answer.citations" | "answer.done" }>
+export type AnswerEvent = Extract<
+  CoreEvent,
+  { event: "answer.state" | "answer.step" | "answer.line" | "answer.check" | "answer.citations" | "answer.done" }
+>
+
+const ANSWER_EVENTS: ReadonlySet<CoreEvent["event"]> = new Set<AnswerEvent["event"]>([
+  "answer.state",
+  "answer.step",
+  "answer.line",
+  "answer.check",
+  "answer.citations",
+  "answer.done"
+])
+
+/** Whether an event of the core's is said of an answer as it is worked out: a window takes up each of those. */
+export function isAnswerEvent(said: CoreEvent): said is AnswerEvent {
+  return ANSWER_EVENTS.has(said.event)
+}
 
 export type AnswerVerdict = NonNullable<StoredAnswer["verdict"]>
 
 /** What the core says a cited piece of text is, as much of it as a window keeps: its address stays with the shell. */
-export type SourceFacts = Pick<AnswerSource, "title" | "ts" | "linked">
+export type SourceFacts = Pick<AnswerSource, "title" | "ts" | "linked" | "visibility">
 
 /** A source an answer cites. A window names it to the shell by its number, and keeps no address of it. */
 export interface AnswerSource {
@@ -27,6 +45,8 @@ export interface AnswerSource {
   ts: string | null
   /** Whether it has an address to open, or null when the core has not said. */
   linked: boolean | null
+  /** Where it was said: a private channel and a direct message are marked; null while the core has not said. */
+  visibility: "public" | "private" | "dm" | null
 }
 
 /** An answer as a window holds it: what the core said of it as it was worked out, or what the core has stored of it. */
@@ -43,15 +63,23 @@ export interface AnswerView {
   aboutScreen: boolean
   /** Whether the core took the question from what the other side said in a meeting, as far as this window knows. */
   heard: boolean
-  /** Where it stands: the search runs, the model is awaited, or how it ended. */
-  state: "retrieving" | "generating" | AnswerEnd["outcome"]
+  /** Where it stands: the search runs, the model is awaited, a deeper search runs, the checks of its lines are, or how it ended. */
+  state: "retrieving" | "generating" | "following_up" | "checking" | AnswerEnd["outcome"]
   /** Why nothing is recorded, for an answer that ended so. */
   reason: StoredAnswer["reason"]
   /** What failed, for an answer that failed. */
   error: StoredAnswer["error"]
-  /** The lines that passed the core's checks, in the order they came. Nothing else of a model's reply is ever here. */
+  /**
+   * The lines that passed the core's checks in code, in the order they came, each with where the check of its claim
+   * stands. One that was withdrawn keeps its place and none of its text. Nothing else of a model's reply is ever here.
+   */
   lines: AnswerLine[]
   sources: AnswerSource[]
+  /**
+   * The steps of its deeper search, in the order they ran: those heard while it ran, then the ones the core stored. None
+   * for an answer that did not follow up, and none once its text is erased.
+   */
+  trail: EventParams<"answer.step">["step"][]
   /** How each leg of its search ended. Only the end of an answer says so: null for one this window did not hear end. */
   legs: AnswerEnd["legs"]
   /** What the user made of it, or null until they say. */
@@ -92,7 +120,7 @@ const MOST_SHOWN = 100
 const MOST_HEARD = 20
 
 function running({ state }: AnswerView): boolean {
-  return state === "retrieving" || state === "generating"
+  return state === "retrieving" || state === "generating" || state === "following_up" || state === "checking"
 }
 
 /** Whether a core in this state has lost its process, and with it whatever it was working out. */
@@ -122,6 +150,7 @@ function unknown(answerId: string): AnswerView {
     error: null,
     lines: [],
     sources: [],
+    trail: [],
     legs: null,
     verdict: null,
     stored: false,
@@ -146,6 +175,17 @@ function changed(answers: AnswerView[], answerId: string, change: (answer: Answe
   return all.filter((answer) => kept.has(answer))
 }
 
+/** A line as its check left it. One that was withdrawn keeps its number and its kind, and nothing of what it said. */
+function checked(line: AnswerLine, { state, reason }: LineCheck): AnswerLine {
+  const kept = state === "withdrawn" ? { text: "", citations: [], screenOnly: false } : {}
+  return { ...line, ...kept, state, reason, confirmed: state === "confirmed" }
+}
+
+/** A line of an answer that has ended: one whose check this window did not hear the end of counts as not checked. */
+function unchecked(line: AnswerLine): AnswerLine {
+  return line.state === "checking" ? checked(line, { state: "not_confirmed", reason: "unavailable" }) : line
+}
+
 function said(answer: AnswerView, { event, params }: AnswerEvent): AnswerView {
   // What is said of an answer the core has let go of was overtaken: nothing of it is taken up again.
   if (answer.gone) return answer
@@ -154,29 +194,41 @@ function said(answer: AnswerView, { event, params }: AnswerEvent): AnswerView {
     case "answer.state":
       // The first thing said of an answer names its question: one the core took from a meeting is known from there.
       return running(answer) ? { ...answer, state: params.state, question: params.question ?? answer.question } : answer
+    case "answer.step":
+      // A window that was made since hears the steps from then on: the ones before come with what is stored at the end.
+      return running(answer) ? { ...answer, trail: [...answer.trail, params.step] } : answer
     case "answer.line":
-      // A line is the model's, so the search is over: a window that was made since was not told that it is.
-      return running(answer) ? { ...answer, state: "generating", lines: [...answer.lines, params.line] } : answer
+      if (!running(answer)) return answer
+      // A line ends the search, whoever wrote it: a window that was made since was not told that it is. One that comes
+      // while the answer waits for its checks was held back for one, and leaves the answer waiting.
+      return { ...answer, state: answer.state === "checking" ? "checking" : "generating", lines: [...answer.lines, params.line] }
+    case "answer.check":
+      // Said of a line this window was told, while its answer runs: a window that was made since holds no such line.
+      if (!running(answer)) return answer
+      return { ...answer, lines: answer.lines.map((line) => (line.n === params.n ? checked(line, params) : line)) }
     case "answer.citations": {
-      const told = params.citations.map(({ n, chunkId, source, title, url, ts }): AnswerSource => ({
+      const told = params.citations.map(({ n, chunkId, source, title, url, ts, visibility }): AnswerSource => ({
         n,
         chunkId,
         source,
         title,
         ts,
-        linked: url !== null
+        linked: url !== null,
+        visibility
       }))
       const numbers = new Set(told.map(({ n }) => n))
       return { ...answer, sources: [...answer.sources.filter(({ n }) => !numbers.has(n)), ...told].sort((a, b) => a.n - b.n) }
     }
-    case "answer.done":
-      return { ...answer, state: params.outcome, reason: params.reason ?? null, error: params.error ?? null, legs: params.legs }
+    case "answer.done": {
+      const { outcome, reason = null, error = null, legs } = params
+      return { ...answer, state: outcome, reason, error, legs, lines: answer.lines.map(unchecked) }
+    }
   }
 }
 
-/** What is stored is what the answer came to: its lines and its sources take the place of what was heard as it ran. */
+/** What is stored is what the answer came to: its lines, its sources and its steps take the place of what was heard as it ran. */
 function read(answer: AnswerView, stored: StoredAnswer): AnswerView {
-  const { question, state, reason, error, lines, citations, verdict } = stored
+  const { question, state, reason, error, lines, citations, verdict, trail } = stored
   if (answer.gone) return answer
   if (state === "running") return { ...answer, question }
   // Lines that are gone went with a source that was deleted, which can be any of these: what was told of them goes too.
@@ -184,9 +236,9 @@ function read(answer: AnswerView, stored: StoredAnswer): AnswerView {
   const sources = citations.map(({ n, chunkId, source }): AnswerSource => {
     // What the core told of the same piece as the answer ran is kept: its store names the piece and its kind alone.
     const told = known.find((kept) => kept.n === n && kept.chunkId === chunkId)
-    return told ?? { n, chunkId, source, title: null, ts: null, linked: null }
+    return told ?? { n, chunkId, source, title: null, ts: null, linked: null, visibility: null }
   })
-  return { ...answer, question, state, reason, error, lines, sources, verdict, stored: true }
+  return { ...answer, question, state, reason, error, lines, sources, trail, verdict, stored: true }
 }
 
 /** Changes an answer that is held, and nothing when it is not: what is said of one this window let go of is dropped. */
@@ -200,6 +252,20 @@ function amended(answers: AnswerView[], answerId: string, change: (answer: Answe
  */
 export function namesSources({ lines }: Pick<AnswerView, "lines">): boolean {
   return lines.length > 0
+}
+
+/** What a window keeps of what `search.open` says a cited piece is: whether it has an address, and not the address. */
+export function openedFacts({ title, ts, url, visibility }: MethodResult<"search.open">): SourceFacts {
+  return { title, ts, linked: url !== null, visibility }
+}
+
+/**
+ * The sources an answer shows. Once a line of it was withdrawn they are the ones a line that stands cites: the core
+ * tells an answer's sources once, and what only a withdrawn line rested on is no source of what is left.
+ */
+export function standingSources({ lines, sources }: Pick<AnswerView, "lines" | "sources">): AnswerSource[] {
+  if (!lines.some(({ state }) => state === "withdrawn")) return sources
+  return sources.filter(({ n }) => lines.some(({ citations }) => citations.includes(n)))
 }
 
 /** The answers a window holds, as a reducer over what the shell lists, what the core says and what the core has stored. */
@@ -243,7 +309,9 @@ export function answersReducer(answers: AnswerView[], action: AnswerAction): Ans
     case "coreIs":
       if (!processGone(action.state)) return answers
       // The next core to start ends them the same way, as answers it found unfinished, and is asked what it has of them.
-      return answers.map((answer) => (running(answer) ? { ...answer, state: "failed", error: "interrupted" } : answer))
+      return answers.map((answer) => {
+        return running(answer) ? { ...answer, state: "failed", error: "interrupted", lines: answer.lines.map(unchecked) } : answer
+      })
   }
 }
 

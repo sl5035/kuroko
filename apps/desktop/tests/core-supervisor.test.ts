@@ -65,6 +65,7 @@ function supervise(home: string, { withCoreFile = true, pid = process.pid } = {}
     home,
     mainFolder,
     packaged: true,
+    tmutil: true,
     resourcesPath: "/app/Resources",
     appPath: "/app",
     env: { HOME: "/Users/someone", TMPDIR: "/var/folders/xy/T/", OPENAI_API_KEY: "sk-made-up-openai-key" },

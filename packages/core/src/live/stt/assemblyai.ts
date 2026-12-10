@@ -1,5 +1,5 @@
-// The address, parameters, messages and close codes here are the ones AssemblyAI's streaming documentation gave on
-// 2026-12-04 (assemblyai.com/docs/streaming); its inactivity timeout and its KeepAlive message were read there on 2026-12-05.
+// The address, parameters, messages and close codes here are the ones AssemblyAI's streaming documentation (assemblyai.com/docs/streaming)
+// gave on 2026-12-04; its inactivity timeout and its KeepAlive message were read there on 2026-12-05, its language setting on 2026-12-06.
 import { AUDIO_SAMPLE_RATE_HZ } from "@kuroko/protocol"
 import { z } from "zod"
 import { openStream, type CloudSttOptions, type CloudSttProvider, type Dialect, type Wire } from "./stream"
@@ -18,6 +18,9 @@ const AUDIO = { least: 50 * SAMPLES_PER_MS, most: 100 * SAMPLES_PER_MS, leastAtE
 // A Mac that sleeps or loses its network ends no session, and one nobody ends is billed until the three-hour limit:
 // the provider is asked to end a session it is sent nothing for so many seconds.
 const INACTIVITY_TIMEOUT_S = 30
+// Kuroko hears English only, and the provider calls one known language its most reliable setting: left unset, it
+// guesses the language turn by turn. The setting is a bias, not a filter.
+const LANGUAGES: readonly string[] = ["en"]
 // Sent while no audio flows, so that only a session nothing reaches any more is ended for inactivity.
 const KEEP_ALIVE = { everyMs: 10_000, message: { type: "KeepAlive" } }
 const MOST_KEYTERMS = 100
@@ -56,19 +59,22 @@ export function createAssemblyAiProvider(options: CloudSttOptions): CloudSttProv
 }
 
 function assemblyAi(wire: Wire, options: CloudSttOptions, keyterms: string[]): Dialect<Message> {
-  // The provider takes new settings only once the session has begun, so key terms given before then wait here.
+  // The provider takes new settings only once the session has begun, so key terms given before then wait here. Those the stream
+  // is opened with wait too, and never ride the address: a list of names can outgrow what an address may hold.
   let began = false
-  let waiting: string[] | undefined
+  let waiting: string[] | undefined = keyterms.length > 0 ? allowed(keyterms) : undefined
 
   function begin(): void {
     began = true
     if (waiting !== undefined) wire.say(replacing(waiting))
     waiting = undefined
+    // The connection opens before the provider has read the key: it answers a key it takes with Begin, and refuses one in an Error.
+    wire.accepted()
   }
 
   return {
     provider: "assemblyai",
-    url: addressFor(options.url, allowed(keyterms)),
+    url: addressFor(options.url),
     headers: { Authorization: options.apiKey },
     audio: AUDIO,
     schema: MESSAGE_SCHEMA,
@@ -88,13 +94,13 @@ function assemblyAi(wire: Wire, options: CloudSttOptions, keyterms: string[]): D
   }
 }
 
-function addressFor(base: string | undefined, keyterms: string[]): string {
+function addressFor(base: string | undefined): string {
   const url = new URL(base ?? ADDRESS)
   url.searchParams.set("speech_model", MODEL)
   url.searchParams.set("sample_rate", String(AUDIO_SAMPLE_RATE_HZ))
   url.searchParams.set("encoding", "pcm_s16le")
   url.searchParams.set("inactivity_timeout", String(INACTIVITY_TIMEOUT_S))
-  if (keyterms.length > 0) url.searchParams.set("keyterms_prompt", JSON.stringify(keyterms))
+  url.searchParams.set("language_codes", JSON.stringify(LANGUAGES))
   return url.href
 }
 

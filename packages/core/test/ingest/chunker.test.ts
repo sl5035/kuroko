@@ -9,7 +9,7 @@ const HALF_A_CHARACTER = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF]
 
 function unitOf(kind: UnitKind, texts: string[], title = "#launch: When does the rollout start?"): Unit {
   const parts = texts.map((text, index) => ({ objectId: `object-${index + 1}`, eventSeq: 10 + index, text }))
-  return { key: "thread:object-1", kind, source: "slack", title, url: null, visibility: "public", ts: at(5), parts }
+  return { key: "thread:object-1", kind, source: "slack", title, titleObjectId: null, url: null, visibility: "public", ts: at(5), parts }
 }
 
 function texts(chunks: Chunk[]): string[] {
@@ -341,7 +341,8 @@ function generatedUnit(random: Random): Unit {
     eventSeq: 100 + index,
     text: generatedText(random)
   }))
-  return { key: "thread:object-0", kind, source: "slack", title: "A made-up unit", url: null, visibility: "public", ts: at(5), parts }
+  const title = "A made-up unit"
+  return { key: "thread:object-0", kind, source: "slack", title, titleObjectId: null, url: null, visibility: "public", ts: at(5), parts }
 }
 
 describe("chunkUnit, over generated units", () => {

@@ -14,8 +14,18 @@ export class FakeClock implements Clock {
   // A Set keeps timers in the order they were set, which is the order timers due at the same moment run in.
   private readonly timers = new Set<Timer>()
 
-  /** `start` is the wall-clock time in epoch milliseconds; 2025-01-01T00:00:00Z when omitted. */
-  constructor(private readonly start: number = DEFAULT_START) {}
+  /**
+   * `start` is the wall-clock time in epoch milliseconds, 2025-01-01T00:00:00Z when omitted; `zone` is the time zone the Mac's calendar
+   * is read in, UTC when omitted.
+   */
+  constructor(
+    private readonly start: number = DEFAULT_START,
+    private readonly zone: string = "UTC"
+  ) {}
+
+  timeZone(): string {
+    return this.zone
+  }
 
   now(): number {
     return this.start + this.elapsed
@@ -55,6 +65,11 @@ export class FakeClock implements Clock {
       due.run()
     }
     this.moveTo(target)
+  }
+
+  /** When the earliest timer that is set falls due, on the monotonic clock; undefined when none is. */
+  nextTimerAt(): number | undefined {
+    return this.nextDue(Infinity)?.at
   }
 
   // A timer may itself advance the clock, so time is never set back to an earlier target.

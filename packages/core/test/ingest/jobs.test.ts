@@ -287,6 +287,66 @@ describe("runDue", () => {
     expect(jobs(bench)).toMatchObject([{ kind: "paint", key: "fence", status: "pending", attempts: 0 }])
   })
 
+  test("with byKind runs the due job of its handlers' kinds and leaves every other", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    bench.clock.advance(SECOND)
+    ask(bench, "fence", 0, "paint")
+    ask(bench, "gate", 10 * SECOND, "paint")
+    ask(bench, "shed", 0, "polish")
+    const { ran, handler } = recording()
+
+    expect(await runDue(bench, { paint: handler, varnish: handler }, { limit: 10, byKind: true })).toEqual({ done: 1, failed: 0 })
+
+    expect(ran).toEqual([{ key: "fence" }])
+    // The older job of another kind, the one of its own kind whose time has not come, and one of a kind it has no handler for.
+    expect(jobs(bench).map((job) => [job.kind, job.key, job.status])).toEqual([
+      ["tidy", "attic", "pending"],
+      ["paint", "gate", "pending"],
+      ["polish", "shed", "pending"]
+    ])
+  })
+
+  test("with byKind keeps to its limit, hands on its signal and ignores delays when told to, as without it", async () => {
+    const bench = openBench()
+    for (const [index, key] of ["a", "b", "c"].entries()) ask(bench, key, index * SECOND)
+    const handed: (AbortSignal | undefined)[] = []
+    const ran: unknown[] = []
+    const handlers: JobHandlers = {
+      tidy: (payload, signal) => {
+        ran.push(payload)
+        handed.push(signal)
+      }
+    }
+    const stopping = new AbortController()
+
+    const first = await runDue(bench, handlers, { limit: 1, byKind: true, signal: stopping.signal })
+    const none = await runDue(bench, handlers, { limit: 10, byKind: true })
+    const hurried = await runDue(bench, handlers, { limit: 1, byKind: true, ignoreDelays: true })
+
+    expect([first, none, hurried]).toEqual([
+      { done: 1, failed: 0 },
+      { done: 0, failed: 0 },
+      { done: 1, failed: 0 }
+    ])
+    expect(ran).toEqual([{ key: "a" }, { key: "b" }])
+    expect(handed).toEqual([stopping.signal, undefined])
+    expect(jobs(bench).map((job) => job.key)).toEqual(["c"])
+  })
+
+  // Only the look by kind names the index of open jobs, so only it is refused where that index is gone.
+  test("with byKind finds its jobs by their kind and not by their time: without the index of open jobs it is refused", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    const { ran, handler } = recording()
+    bench.db.exec("DROP INDEX job_one_open_per_key")
+
+    await expect(runDue(bench, { tidy: handler }, { limit: 1, byKind: true })).rejects.toThrow("no such index: job_one_open_per_key")
+    const byTime = await runDue(bench, { tidy: handler }, { limit: 1 })
+
+    expect([byTime, ran]).toEqual([{ done: 1, failed: 0 }, [{ key: "attic" }]])
+  })
+
   test("holds a job while its handler runs: running, and locked for five minutes", async () => {
     const bench = openBench()
     ask(bench, "attic")
@@ -459,6 +519,74 @@ describe("runDue when a handler throws", () => {
 
     expect(summary).toEqual({ done: 0, failed: 1 })
     expect(jobs(bench)).toMatchObject([{ status: "pending", attempts: 1, lastError: "ENOENT" }])
+  })
+})
+
+describe("a job that asks for itself again", () => {
+  /** Handlers whose job throws in every run but the one of this number, which ends well and asks for the job again. */
+  function endingWellIn(bench: Bench, run: number, delayMs?: number): JobHandlers {
+    let runs = 0
+    return {
+      tidy: () => {
+        runs += 1
+        if (runs !== run) throw new TypeError("could not tidy the attic")
+        ask(bench, "attic", delayMs)
+      }
+    }
+  }
+
+  test("starts its failed tries anew once a run ends well", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    const handlers = endingWellIn(bench, 3, MINUTE)
+    const stood: [number, string, string][] = []
+
+    // Each run is made the moment the job is due: 30,000 and 120,000 ms after the two that fail, and the minute the third asks for.
+    for (const waitMs of [0, 30 * SECOND, 2 * MINUTE, MINUTE]) {
+      bench.clock.advance(waitMs)
+      await runDue(bench, handlers, { limit: 10 })
+      const [job] = jobs(bench)
+      if (job === undefined) throw new Error("the job is gone")
+      stood.push([job.attempts, job.status, job.runAt])
+    }
+    bench.clock.advance(30 * SECOND - 1)
+    const early = await runDue(bench, handlers, { limit: 10 })
+    bench.clock.advance(1)
+    const onTime = await runDue(bench, handlers, { limit: 10 })
+
+    expect(stood).toEqual([
+      [1, "pending", at(0, 30)],
+      [2, "pending", at(2, 30)],
+      [0, "pending", at(3, 30)],
+      // The failure after the run that ended well is a first one again: its next try is 30,000 ms on, and not 480,000.
+      [1, "pending", at(4)]
+    ])
+    expect([early, onTime]).toEqual([
+      { done: 0, failed: 0 },
+      { done: 0, failed: 1 }
+    ])
+  })
+
+  test("is given up only for five failed tries in a row", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    const handlers = endingWellIn(bench, 5)
+    const stood: [number, string][] = []
+
+    // Four failed tries, the run that ends well, four failed tries more, and a fifth.
+    for (const runs of [4, 1, 4, 1]) {
+      for (let run = 0; run < runs; run++) await runDue(bench, handlers, { limit: 10, ignoreDelays: true })
+      const [job] = jobs(bench)
+      if (job === undefined) throw new Error("the job is gone")
+      stood.push([job.attempts, job.status])
+    }
+
+    expect(stood).toEqual([
+      [4, "pending"],
+      [0, "pending"],
+      [4, "pending"],
+      [5, "failed"]
+    ])
   })
 })
 

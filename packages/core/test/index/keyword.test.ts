@@ -300,6 +300,24 @@ describe("searchKeyword", () => {
       expect(storedChunks(bench.db)).toHaveLength(4)
     })
 
+    test("with two accounts on their way out at once, neither is searched by words, by a key among them or by the key alone", async () => {
+      const bench = await twoAccounts()
+      // A statement of its own answers each: the best matches, the matches among a named key's chunks, and a key's chunks.
+      const hits = (): number[] => [
+        searchKeyword(bench.db, { query: "rollout", limit: 10 }).length,
+        searchKeyword(bench.db, { query: "rollout ENG-7", limit: 10 }).length,
+        searchKeys(bench.db, { query: "ENG-7", limit: 10 }).length
+      ]
+      const before = hits()
+
+      disconnectAccount(bench, OTHER_ACCOUNT)
+      disconnectAccount(bench, ACCOUNT)
+
+      expect(before).toEqual([4, 4, 2])
+      expect(hits()).toEqual([0, 0, 0])
+      expect(storedChunks(bench.db)).toHaveLength(4)
+    })
+
     test("makes room under the limit for the hits of the other accounts, and its key puts none of its own chunks first", async () => {
       const bench = await twoAccounts()
       const hits = (limit: number): KeywordHit[] => searchKeyword(bench.db, { query: "rollout went ENG-7", limit })
@@ -394,10 +412,11 @@ describe("searchKeyword", () => {
     test("does not bring back an object that a filter leaves out, or one that was deleted", async () => {
       const bench = await benchWith([TICKET, LOUD])
 
+      expect(found(bench, "rollout ENG-142")).toEqual(["ENG-142 Rotate the signing keys", "Rollout at 7"])
       expect(found(bench, "rollout ENG-142", { sources: ["gdrive"] })).toEqual(["Rollout at 7"])
       append(bench, [removal("tombstone", TICKET, at(5))])
-      // Until its chunk is cut away the deleted object is still found by its words, but its key no longer puts it first.
-      expect(found(bench, "rollout ENG-142")).toEqual(["Rollout at 7", "ENG-142 Rotate the signing keys"])
+      // Its chunk went as the deletion was stored: neither its key nor its words find it, before its unit is cut again as after.
+      expect(found(bench, "rollout ENG-142")).toEqual(["Rollout at 7"])
       await deriveQueued(bench)
       expect(found(bench, "rollout ENG-142")).toEqual(["Rollout at 7"])
     })
