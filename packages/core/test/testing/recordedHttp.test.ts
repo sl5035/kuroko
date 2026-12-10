@@ -411,6 +411,23 @@ describe("RecordedHttp", () => {
     expect(http.rateLimit("api.example.com")).toEqual({ remaining: null, resetAt: null, retryAt: 1_796_540_032_500 })
   })
 
+  test("reads a late response's Date when it arrives, against the clock's time then, as the real seam does", async () => {
+    const clock = new FakeClock(Date.UTC(2026, 11, 8, 14))
+    const late = { status: 200, headers: { date: "Tue, 08 Dec 2026 14:00:00 GMT" }, afterMs: 2_500 }
+    const http = recorded([{ request: { method: "GET", url: ITEMS }, response: late }], clock)
+
+    const asking = http.fetch(ITEMS)
+    await clock.turn()
+    clock.advance(2_499)
+    await clock.turn()
+    const onTheWay = http.serverTime()
+    clock.advance(1)
+    await asking
+
+    expect(onTheWay).toBeNull()
+    expect(http.serverTime()).toEqual({ host: "api.example.com", macAheadMs: 2_500, at: Date.UTC(2026, 11, 8, 14, 0, 2, 500) })
+  })
+
   test("fails a request that is called off while its response is on the way, with the signal's reason", async () => {
     const { http, clock } = answering({ status: 200, body: "never read", afterMs: 2_500 })
     const caller = new AbortController()

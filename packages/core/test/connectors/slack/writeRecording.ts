@@ -253,7 +253,8 @@ function learning({ http, clock }: TestPlatform, learnt: Map<string, Learnt>): H
     },
     // The stand-in tells of no budget and never limits: what the double holds of one is all there is.
     rateLimit: (host, resource) => http.rateLimit(host, resource),
-    limited: (response) => http.limited(response)
+    limited: (response) => http.limited(response),
+    serverTime: () => http.serverTime()
   }
 }
 

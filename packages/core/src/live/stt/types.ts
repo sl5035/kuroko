@@ -42,6 +42,8 @@ export interface SttListener {
   turnEnd(atMs: number): void
   /** The stream is connected, and of the audio that waited for that it let so many samples go, the oldest: it never hears them. */
   dropped(samples: number): void
+  /** The provider took the stream: the key and the request are good. Told at most once, before `closed`. */
+  accepted?(): void
   /** The stream is over, exactly once: after finish or abort with no error, otherwise with why it failed. */
   closed(error?: SttError): void
 }

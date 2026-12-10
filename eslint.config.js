@@ -60,16 +60,18 @@ const SHELL_PACKAGES = {
 }
 
 // What reaches the network or runs another program. The shell does each in one file alone: the sign-in to Google sends its
-// one request and listens for Google's answer, and the check of FileVault runs fdesetup.
+// one request and listens for Google's answer, the check of FileVault runs fdesetup and the diagnostics export runs ditto.
 const SIGN_IN_REQUEST = "apps/desktop/src/main/google/oauth.ts"
 const SIGN_IN_LISTENER = "apps/desktop/src/main/google/loopback.ts"
 const FILE_VAULT_CHECK = "apps/desktop/src/main/sources/fileVault.ts"
+const DIAGNOSTICS_EXPORT = "apps/desktop/src/main/diagnostics/exporter.ts"
 const ONLY_THE_SIGN_IN =
   "The shell reaches the network only to sign in to Google: src/main/google/oauth.ts sends the one request, loopback.ts gets the answer."
 const LISTENER = { regex: "^(node:)?http$", message: ONLY_THE_SIGN_IN }
 const PROGRAMS = {
   regex: "^(node:)?child_process$",
-  message: "Only src/main/sources/fileVault.ts may run another program from the shell: fdesetup, which tells whether FileVault is on."
+  message:
+    "Only src/main/sources/fileVault.ts and src/main/diagnostics/exporter.ts may run another program from the shell: fdesetup, which tells whether FileVault is on, and ditto, which writes a diagnostics zip."
 }
 const WAYS_OUT = [LISTENER, { regex: "^(node:)?(https|http2|net|tls|dgram|dns|dns/promises)$", message: ONLY_THE_SIGN_IN }, PROGRAMS]
 // Electron's own client is refused by its name, imported or read from the module: the rest of Electron is the shell's to import.
@@ -719,5 +721,6 @@ export default tseslint.config(
   // Each file the shell's ways out are kept to is allowed its own, and refused everything else the shell is.
   { files: [SIGN_IN_REQUEST], rules: shellGlobals("fetch") },
   { files: [SIGN_IN_LISTENER], rules: shellImports(INTERFACE_CODE_BESIDE_OWN, LISTENER) },
-  { files: [FILE_VAULT_CHECK], rules: shellImports(INTERFACE_CODE_BESIDE_OWN, PROGRAMS) }
+  { files: [FILE_VAULT_CHECK], rules: shellImports(INTERFACE_CODE_BESIDE_OWN, PROGRAMS) },
+  { files: [DIAGNOSTICS_EXPORT], rules: shellImports(INTERFACE_CODE_BESIDE_OWN, PROGRAMS) }
 )

@@ -612,6 +612,8 @@ async function serve(parts: Parts): Promise<Core> {
     loopDelay: platform.loopDelay,
     catalog: CATALOG,
     providers,
+    allowList: platform.allowList,
+    knownHosts: [...Object.values(CATALOG), ...Object.values(sttProviders), ...Object.values(connectors)].flatMap((entry) => entry.hosts),
     models,
     budget,
     retrieve,

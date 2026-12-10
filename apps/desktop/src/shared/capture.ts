@@ -14,6 +14,9 @@ export const CAPTURE_SOURCES: Readonly<Record<AudioSource, readonly CaptureSourc
   both: ["microphone", "system"]
 }
 
+/** Below this root mean square, a share of full scale, a source sends digital silence. A live mic stays above it. */
+export const SILENCE_RMS = 1e-4
+
 /** What the capture page is asked over its port. `deviceId` is the microphone that was picked, or "" for the default. */
 export type CaptureCommand =
   | { type: "start"; source: AudioSource; deviceId: string }

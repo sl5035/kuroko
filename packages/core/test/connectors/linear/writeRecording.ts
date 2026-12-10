@@ -276,7 +276,8 @@ function learning(http: Http, learnt: Map<string, Learnt>): Http {
     },
     // What the stand-in says of the budgets is not kept: nearly all of each is left, so no read is held back with it or without.
     rateLimit: (host, resource) => http.rateLimit(host, resource),
-    limited: (response) => http.limited(response)
+    limited: (response) => http.limited(response),
+    serverTime: () => http.serverTime()
   }
 }
 

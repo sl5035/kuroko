@@ -1,6 +1,16 @@
 import { describe, expect, expectTypeOf, it } from "vitest"
 import type { EventName } from "../src/events"
-import { isMethodName, METHOD_NAMES, type MethodName, type MethodParams, type MethodResult, METHODS, WINDOW_METHODS } from "../src/methods"
+import {
+  type DoctorCheck,
+  type DoctorCodes,
+  isMethodName,
+  METHOD_NAMES,
+  type MethodName,
+  type MethodParams,
+  type MethodResult,
+  METHODS,
+  WINDOW_METHODS
+} from "../src/methods"
 import { SECRET_NAMES, type SecretName } from "../src/secrets"
 import { MAX_SESSION_MS, type MeetingChannel, type SessionState } from "../src/session"
 import {
@@ -110,6 +120,100 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
   },
   shutdown: { params: {}, result: {} },
   "system.resumed": { params: {}, result: {} },
+  "doctor.run": {
+    params: {},
+    result: {
+      checks: [
+        { id: "store", status: "ok", code: "store_ok", fields: { schemaVersion: 9, databaseBytes: 48_234_496, logBytes: 4_128_272 } },
+        { id: "vectors", status: "warn", code: "no_embedding_model", fields: {} },
+        { id: "clock", status: "warn", code: "clock_off", fields: { host: "api.github.com", macAheadMs: -95_310 } },
+        { id: "key.openai", status: "warn", code: "key_not_listed", fields: { provider: "openai", customAddress: false, status: 403 } },
+        { id: "key.deepgram", status: "fail", code: "key_rejected", fields: { provider: "deepgram", customAddress: false, status: 401 } },
+        { id: "source.01JE0ACCT00000000000000001", status: "warn", code: "key_restricted", fields: { source: "github", missing: 2 } }
+      ]
+    }
+  },
+  "doctor.checkStore": {
+    params: {},
+    result: { check: { id: "store", status: "fail", code: "store_damaged", fields: { table: "chunk" } } }
+  },
+  "diagnostics.report": {
+    params: {},
+    result: {
+      store: {
+        schemaVersion: 9,
+        databaseBytes: 48_234_496,
+        logBytes: 4_128_272,
+        freePages: 3,
+        rows: { chunk: 1_204, event: 3_310, other: 2 }
+      },
+      jobs: [
+        { kind: "embed", status: "pending", count: 2, oldestRunAt: TIME, errors: {} },
+        { kind: "sync", status: "failed", count: 3, oldestRunAt: null, errors: { auth_failed: 2, other: 1 } }
+      ],
+      accounts: [
+        {
+          name: "github 1",
+          source: "github",
+          status: "connected",
+          managed: true,
+          configured: true,
+          streams: 2,
+          events: 410,
+          chunks: 388,
+          setAside: 1,
+          lastOkAt: TIME,
+          lastError: null,
+          limitedUntil: LATER,
+          checkedAt: TIME,
+          checkProblem: "forbidden",
+          checkError: null
+        }
+      ],
+      settings: {
+        roles: CHANGED["models.roles"],
+        embedding: CHANGED["models.embedding"],
+        sttProvider: "deepgram",
+        keyterms: true,
+        ownTerms: 2,
+        blockedTerms: 1,
+        withdraw: true,
+        notesLength: CHANGED["answer.notes"].length,
+        endpoints: { models: ["anthropic"], stt: ["deepgram"], sources: ["fixture"] }
+      },
+      modelCalls: [
+        {
+          day: "2026-03-02",
+          role: "answer.fast",
+          provider: "openai",
+          model: "made-up-wombat-2",
+          outcome: "ok",
+          errorCode: null,
+          calls: 4,
+          firstTokenMs: { p50: 610, p95: 1_420 },
+          totalMs: { p50: 1_900, p95: 3_050 }
+        },
+        {
+          day: "2026-03-02",
+          role: "classify",
+          provider: "openai",
+          model: "made-up-wombat-2",
+          outcome: "error",
+          errorCode: "rate_limited",
+          calls: 1,
+          firstTokenMs: null,
+          totalMs: { p50: 120, p95: 120 }
+        }
+      ],
+      speech: [
+        { day: "2026-03-02", provider: "deepgram", channel: "system", streams: 2, openMs: 1_800_000, audioMs: 1_750_000, keyterms: 1 }
+      ],
+      vectors: { model: "made-up-numbat-embedding", dimensions: 512, embedded: 1_180, waiting: 24 },
+      hosts: ["api.github.com", "api.openai.com"],
+      otherHosts: 2,
+      knownHosts: ["api.anthropic.com", "api.github.com", "api.openai.com"]
+    }
+  },
   "events.subscribe": { params: { topics: ["core.status"] }, result: { topics: ["core.status"] } },
   "events.unsubscribe": { params: { topics: ["core.status"] }, result: { topics: [] } },
   "secrets.set": { params: { name: "openai.apiKey", value: "sk-made-up-key-of-a-sample" }, result: {} },
@@ -359,6 +463,35 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
   "suggestion.get": { params: {}, result: { chip: CHIP, paused: false } },
   "suggestion.open": { params: { answerId: "01JE0ANSWER" }, result: {} },
   "suggestion.dismiss": { params: { answerId: "01JE0ANSWER" }, result: {} },
+  "audit.sends": {
+    params: { since: TIME },
+    result: {
+      models: [
+        { provider: "openai", role: "answer.fast", calls: 12, failed: 1, lastAt: LATER },
+        { provider: "openai", role: "embed", calls: 13, failed: 0, lastAt: LATER }
+      ],
+      speech: [{ provider: "deepgram", channel: "system", streams: 2, audioMs: 1_830_000, keyterms: 1, lastAt: LATER }]
+    }
+  },
+  "audit.reads": {
+    params: { since: TIME, limit: 20 },
+    result: {
+      reads: [
+        {
+          at: LATER,
+          actor: "answer",
+          purposeRef: "made-up-answer",
+          question: "Who owns the billing migration now?",
+          reads: 3,
+          excerpts: [
+            { source: "linear", title: "ENG-101 Migrate billing to the new ledger service" },
+            { source: null, title: null }
+          ]
+        },
+        { at: TIME, actor: "dev.checkLine", purposeRef: null, question: null, reads: 1, excerpts: [{ source: "slack", title: "launch" }] }
+      ]
+    }
+  },
   "dev.seed": {
     params: { path: "/made-up/workspaces/small" },
     result: { accountId: "fixture-small", streams: 5, events: 54, chunks: 33, rejected: 0, heldBack: 2 }
@@ -407,6 +540,9 @@ describe("the method table", () => {
       "health",
       "shutdown",
       "system.resumed",
+      "doctor.run",
+      "doctor.checkStore",
+      "diagnostics.report",
       "events.subscribe",
       "events.unsubscribe",
       "secrets.set",
@@ -441,15 +577,18 @@ describe("the method table", () => {
       "session.transcriptEvent",
       ...MEETINGS_METHODS,
       ...SUGGESTION_METHODS,
+      "audit.sends",
+      "audit.reads",
       "dev.seed",
       "dev.embedQuestion",
       "dev.checkLine"
     ])
   })
 
-  it("lets a window ask for the health, which keys are set and the settings, change some settings, list a provider's models, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, ask and follow an answer, see what the models used and where the cap stands, read where the session stands, keep the meetings, and see, open and dismiss the chip", () => {
+  it("lets a window ask for the health, have the core's checks run, ask which keys are set and the settings, change some settings, list a provider's models, search, open a hit, list the sources, have an account's credential checked, choose what it reads, pause it and read it again or now, let a sweep that was held back go on, ask and follow an answer, see what the models used and where the cap stands, read where the session stands, keep the meetings, see, open and dismiss the chip, and see what was sent from this Mac and what was read from the memory", () => {
     const forWindows = [
       "health",
+      "doctor.run",
       "secrets.status",
       "settings.get",
       "settings.update",
@@ -471,7 +610,9 @@ describe("the method table", () => {
       "usage.budget",
       "session.get",
       ...MEETINGS_METHODS,
-      ...SUGGESTION_METHODS
+      ...SUGGESTION_METHODS,
+      "audit.sends",
+      "audit.reads"
     ]
 
     expect(WINDOW_METHODS).toEqual(forWindows)
@@ -528,6 +669,16 @@ describe("the method table", () => {
   // The command line asks for a sweep now, to see a deletion arrive; the app waits for each stream's daily one.
   it("keeps the method that sweeps an account now from windows", () => {
     expect(METHODS["sources.sweepNow"].window).toBe(false)
+  })
+
+  // SQLite reads each table whole for it and the core waits meanwhile: a window could hold the core longer than it waits for an answer.
+  it("keeps the method that has SQLite check every table from windows", () => {
+    expect(METHODS["doctor.checkStore"].window).toBe(false)
+  })
+
+  // SQLite counts the rows of every table for it and the core waits meanwhile: the shell asks for it as it writes an export.
+  it("keeps the method that reports on the core for a diagnostics export from windows", () => {
+    expect(METHODS["diagnostics.report"].window).toBe(false)
   })
 
   // No window shows the timeline, and a method no window needs is none it may call: the command line reads the facts.
@@ -661,6 +812,138 @@ describe("the method table", () => {
       ["how long the Mac slept", { sleptMs: 28_800_000 }]
     ])("refuses any parameter: %s", (_label, value) => {
       expect(METHODS["system.resumed"].params.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("doctor.run", () => {
+    const { result } = METHODS["doctor.run"]
+    const [STORE] = SAMPLES["doctor.run"].result.checks
+    /** An answer that holds the sample's check of the database alone, with members of it changed. */
+    const withCheck = (changed: object): object => ({ checks: [{ ...STORE, ...changed }] })
+
+    // The lists are what a core answers with, not what the schema takes: a window that knows fewer codes takes a newer core's checks.
+    it("takes a check whose kind and code no list here holds, with a string, a number, a flag and nothing among its fields", () => {
+      const newer = withCheck({
+        id: "backups.daily",
+        status: "unknown",
+        code: "backup_unread",
+        fields: { folder: "backups", kept: 0, encrypted: false, lastAt: null }
+      })
+
+      expect(result.parse(newer)).toStrictEqual(newer)
+    })
+
+    it("takes an id of 32 letters before its dot and 64 after it, a code of 64 characters and a string field of 200", () => {
+      for (const changed of [
+        { id: `${"a".repeat(32)}.x` },
+        { id: `key.${"A".repeat(64)}` },
+        { code: `s${"1".repeat(63)}` },
+        { fields: { model: "m".repeat(200) } }
+      ]) {
+        expect(result.parse(withCheck(changed))).toStrictEqual(withCheck(changed))
+      }
+    })
+
+    it.each([
+      ["a status that is none of the four", withCheck({ status: "bad" })],
+      ["a code that begins with a capital", withCheck({ code: "Store_ok" })],
+      ["a code of 65 characters", withCheck({ code: `s${"1".repeat(64)}` })],
+      ["a field whose name begins with a digit", withCheck({ fields: { "1x": 1 } })],
+      ["a string field of 201 characters", withCheck({ fields: { model: "m".repeat(201) } })],
+      ["a field that holds a list: a check's fields are each one value", withCheck({ fields: { tables: ["chunk", "event"] } })],
+      ["an id with nothing after its dot", withCheck({ id: "store." })],
+      ["an id of 33 letters before its dot", withCheck({ id: `${"a".repeat(33)}.x` })],
+      ["an id of 65 characters after its dot", withCheck({ id: `key.${"A".repeat(65)}` })],
+      ["a check with no fields, which is an empty set of them when there are none", withCheck({ fields: undefined })]
+    ])("its result rejects %s", (_label, given) => {
+      expect(result.safeParse(given).success).toBe(false)
+    })
+
+    // A window may call this one: were the check of every table a parameter of it, any window could hold the core with it.
+    it("takes no parameter that asks for more, such as every table checked", () => {
+      expect(METHODS["doctor.run"].params.safeParse({ deep: true }).success).toBe(false)
+    })
+  })
+
+  describe("doctor.checkStore", () => {
+    it("takes no parameter that asks for more or less: every table is checked, or none is", () => {
+      expect(METHODS["doctor.checkStore"].params.safeParse({ deep: true }).success).toBe(false)
+    })
+  })
+
+  describe("diagnostics.report", () => {
+    const { params, result } = METHODS["diagnostics.report"]
+    const REPORT = SAMPLES["diagnostics.report"].result
+    const [PENDING] = REPORT.jobs
+    const [ACCOUNT_FACTS] = REPORT.accounts
+    const [CALLS] = REPORT.modelCalls
+    const [STREAMS] = REPORT.speech
+    /** The sample report with one of its members replaced. */
+    const withMember = (changed: object): object => ({ ...REPORT, ...changed })
+    const withStore = (changed: object): object => withMember({ store: { ...REPORT.store, ...changed } })
+    const withSettings = (changed: object): object => withMember({ settings: { ...REPORT.settings, ...changed } })
+
+    it.each([
+      ["a time to report from", { since: TIME }],
+      ["a number of days", { days: 30 }]
+    ])("takes no parameter: it reports the last seven days, and refuses %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("takes a report of a core that runs nothing: no job, account, call or stream, and no model that embeds", () => {
+      const quiet = withMember({ jobs: [], accounts: [], modelCalls: [], speech: [], vectors: null, hosts: [], otherHosts: 0 })
+
+      expect(result.parse(quiet)).toStrictEqual(quiet)
+    })
+
+    it("takes the rows of a table named with 64 characters", () => {
+      const named = withStore({ rows: { [`t${"1".repeat(63)}`]: 2 } })
+
+      expect(result.parse(named)).toStrictEqual(named)
+    })
+
+    // Each of these is a report the schema would take but for the one thing its name says.
+    it.each([
+      ["rows counted under a table's name of 65 characters", withStore({ rows: { [`t${"1".repeat(64)}`]: 2 } })],
+      ["rows counted under a table's name with a space in it", withStore({ rows: { "chunk copy": 2 } })],
+      ["a fraction of a row", withStore({ rows: { chunk: 1.5 } })],
+      ["a log file of a negative size", withStore({ logBytes: -1 })],
+      ["a fractional schema version", withStore({ schemaVersion: 9.5 })],
+      ["jobs that are done, which are not reported", withMember({ jobs: [{ ...PENDING, status: "done" }] })],
+      ["a job's kind of no plain form", withMember({ jobs: [{ ...PENDING, kind: "embed now" }] })],
+      ["a pending job due on a date with no time", withMember({ jobs: [{ ...PENDING, oldestRunAt: "2026-03-02" }] })],
+      ["a failed job's code of no plain form", withMember({ jobs: [{ ...PENDING, status: "failed", errors: { "no such table: x": 1 } }] })],
+      [
+        "an account with its label: one is named by its source and its place",
+        withMember({ accounts: [{ ...ACCOUNT_FACTS, label: "Work" }] })
+      ],
+      ["an account in a state no account has", withMember({ accounts: [{ ...ACCOUNT_FACTS, status: "removed" }] })],
+      ["an account whose check found a problem of another kind", withMember({ accounts: [{ ...ACCOUNT_FACTS, checkProblem: "missing" }] })],
+      ["an account's last error of no plain form", withMember({ accounts: [{ ...ACCOUNT_FACTS, lastError: "HTTP 500: busy" }] })],
+      ["a model call's day with its time", withMember({ modelCalls: [{ ...CALLS, day: TIME }] })],
+      ["a model call that ended in another way", withMember({ modelCalls: [{ ...CALLS, outcome: "refused" }] })],
+      ["a model call's code of no plain form", withMember({ modelCalls: [{ ...CALLS, errorCode: "HTTP 429" }] })],
+      [
+        "a time to the first token of a fraction of a millisecond",
+        withMember({ modelCalls: [{ ...CALLS, firstTokenMs: { p50: 610.5, p95: 1_420 } }] })
+      ],
+      ["a spread of times without its 95th percentile", withMember({ modelCalls: [{ ...CALLS, totalMs: { p50: 1_900 } }] })],
+      ["calls without the spread of their total times, which every call has", withMember({ modelCalls: [{ ...CALLS, totalMs: null }] })],
+      ["streams of a channel no meeting has", withMember({ speech: [{ ...STREAMS, channel: "both" }] })],
+      ["a negative count of streams given key terms", withMember({ speech: [{ ...STREAMS, keyterms: -1 }] })],
+      ["the notes in place of their length", withSettings({ notesLength: undefined, notes: "I lead the billing team." })],
+      ["the user's own terms in place of their count", withSettings({ ownTerms: ["Tallybrook"] })],
+      ["the terms never to send in place of their count", withSettings({ blockedTerms: ["Project Quoll"] })],
+      [
+        "the addresses set in place of the providers' own, in place of the providers' names",
+        withSettings({ endpoints: { models: { anthropic: "http://localhost:8787" }, stt: [], sources: [] } })
+      ],
+      ["vectors of no dimensions", withMember({ vectors: { ...REPORT.vectors, dimensions: 0 } })],
+      ["a negative count of the hosts it does not name", withMember({ otherHosts: -1 })],
+      ["no list of the hosts it names", withMember({ hosts: undefined })],
+      ["no list of the hosts Kuroko's own tables name", withMember({ knownHosts: undefined })]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
     })
   })
 
@@ -2380,6 +2663,82 @@ describe("the method table", () => {
     })
   })
 
+  describe("audit.sends", () => {
+    const { params, result } = METHODS["audit.sends"]
+    const SENT = SAMPLES["audit.sends"].result
+    const [CALLS] = SENT.models
+    const [STREAMS] = SENT.speech
+
+    it("takes a result of nothing sent", () => {
+      expect(result.parse({ models: [], speech: [] })).toStrictEqual({ models: [], speech: [] })
+    })
+
+    it.each([
+      ["no time to count from", {}],
+      ["a time without its milliseconds", { since: "2026-03-02T09:00:00Z" }],
+      ["a date alone", { since: "2026-03-02" }],
+      ["a limit, which only the reads take", { since: TIME, limit: 5 }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it.each([
+      ["calls without their provider", { ...SENT, models: [{ ...CALLS, provider: undefined }] }],
+      ["calls without the count of those that failed", { ...SENT, models: [{ ...CALLS, failed: undefined }] }],
+      ["a fractional count of calls", { ...SENT, models: [{ ...CALLS, calls: 1.5 }] }],
+      ["calls with what they cost, which Usage says", { ...SENT, models: [{ ...CALLS, costUsd: 0.04 }] }],
+      ["calls whose last is not a time", { ...SENT, models: [{ ...CALLS, lastAt: "yesterday" }] }],
+      ["streams of a channel no meeting has", { ...SENT, speech: [{ ...STREAMS, channel: "both" }] }],
+      ["the terms a stream was sent in place of their count", { ...SENT, speech: [{ ...STREAMS, keyterms: ["Tallybrook"] }] }],
+      ["a negative length of audio", { ...SENT, speech: [{ ...STREAMS, audioMs: -1 }] }],
+      ["no streams, which are an empty list when none was opened", { models: SENT.models }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("audit.reads", () => {
+    const { params, result } = METHODS["audit.reads"]
+    const READS = SAMPLES["audit.reads"].result
+    const [READ] = READS.reads
+
+    it("takes no limit, which the core then chooses, and a limit of 1 to 200", () => {
+      for (const value of [{ since: TIME }, { since: TIME, limit: 1 }, { since: TIME, limit: 200 }]) {
+        expect(params.parse(value)).toStrictEqual(value)
+      }
+    })
+
+    it.each([
+      ["a limit of 0", { since: TIME, limit: 0 }],
+      ["a limit of 201", { since: TIME, limit: 201 }],
+      ["a fractional limit", { since: TIME, limit: 2.5 }],
+      ["a limit written as a string", { since: TIME, limit: "5" }],
+      ["no time to read from", { limit: 5 }],
+      ["a time without its milliseconds", { since: "2026-03-02T09:00:00Z" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("takes a result of no read, and a read whose every excerpt is gone", () => {
+      const gone = { reads: [{ ...READ, excerpts: [{ source: null, title: null }] }] }
+
+      expect(result.parse({ reads: [] })).toStrictEqual({ reads: [] })
+      expect(result.parse(gone)).toStrictEqual(gone)
+    })
+
+    it.each([
+      ["a read without who read", { reads: [{ ...READ, actor: undefined }] }],
+      ["a read without its question, which is null when no answer is kept for it", { reads: [{ ...READ, question: undefined }] }],
+      ["a read whose time is a date alone", { reads: [{ ...READ, at: "2026-03-02" }] }],
+      ["a negative count of reads", { reads: [{ ...READ, reads: -1 }] }],
+      ["an excerpt with its text", { reads: [{ ...READ, excerpts: [{ source: "linear", title: "ENG-101", text: "Theo owns it." }] }] }],
+      ["an excerpt without its title, which is null when it is gone", { reads: [{ ...READ, excerpts: [{ source: "linear" }] }] }],
+      ["an excerpt by its chunk's id in place of its source and title", { reads: [{ ...READ, excerpts: ["made-up-chunk"] }] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
   it.each(METHOD_NAMES)("isMethodName knows %s", (name) => {
     expect(isMethodName(name)).toBe(true)
   })
@@ -2406,6 +2765,9 @@ describe("the method table", () => {
       | "health"
       | "shutdown"
       | "system.resumed"
+      | "doctor.run"
+      | "doctor.checkStore"
+      | "diagnostics.report"
       | "events.subscribe"
       | "events.unsubscribe"
       | "secrets.set"
@@ -2440,6 +2802,8 @@ describe("the method table", () => {
       | "session.transcriptEvent"
       | (typeof MEETINGS_METHODS)[number]
       | (typeof SUGGESTION_METHODS)[number]
+      | "audit.sends"
+      | "audit.reads"
       | "dev.seed"
       | "dev.embedQuestion"
       | "dev.checkLine"
@@ -2472,6 +2836,113 @@ describe("the method table", () => {
     expectTypeOf<MethodResult<"system.resumed">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodParams<"events.subscribe">>().toEqualTypeOf<{ topics: EventName[] }>()
     expectTypeOf<MethodResult<"events.unsubscribe">>().toEqualTypeOf<{ topics: EventName[] }>()
+  })
+
+  it("gives the doctor's methods their own parameter and result types, and the codes of each kind of check as types of their own", () => {
+    expectTypeOf<MethodParams<"doctor.run">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"doctor.run">>().toEqualTypeOf<{ checks: DoctorCheck[] }>()
+    expectTypeOf<MethodParams<"doctor.checkStore">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"doctor.checkStore">>().toEqualTypeOf<{ check: DoctorCheck }>()
+    expectTypeOf<DoctorCheck>().toEqualTypeOf<{
+      id: string
+      status: "ok" | "warn" | "fail" | "unknown"
+      code: string
+      fields: Record<string, string | number | boolean | null>
+    }>()
+    expectTypeOf<DoctorCodes>().toEqualTypeOf<{
+      readonly store: "store_ok" | "store_checked" | "store_damaged" | "meeting_live"
+      readonly vectors: "vectors_ok" | "vectors_off" | "no_embedding_model"
+      readonly clock: "clock_ok" | "clock_off" | "clock_wrong" | "no_server_time"
+      readonly key:
+        | "key_ok"
+        | "key_rejected"
+        | "key_restricted"
+        | "key_not_listed"
+        | "rate_limited"
+        | "no_reply"
+        | "unavailable"
+        | "not_configured"
+        | "check_failed"
+        | "meeting_live"
+      readonly source:
+        | "source_ok"
+        | "key_rejected"
+        | "key_restricted"
+        | "rate_limited"
+        | "no_reply"
+        | "unavailable"
+        | "no_credential"
+        | "other_identity"
+        | "check_failed"
+    }>()
+  })
+
+  it("gives the diagnostics report no parameter, and a result of counts, sizes, times, codes and names: no setting's text", () => {
+    type Spread = { p50: number; p95: number }
+
+    expectTypeOf<MethodParams<"diagnostics.report">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"diagnostics.report">>().toEqualTypeOf<{
+      store: { schemaVersion: number; databaseBytes: number; logBytes: number; freePages: number; rows: Record<string, number> }
+      jobs: {
+        kind: string
+        status: "pending" | "running" | "failed"
+        count: number
+        oldestRunAt: string | null
+        errors: Record<string, number>
+      }[]
+      accounts: {
+        name: string
+        source: string
+        status: "connected" | "paused" | "error" | "disconnected"
+        managed: boolean
+        configured: boolean
+        streams: number
+        events: number
+        chunks: number
+        setAside: number
+        lastOkAt: string | null
+        lastError: string | null
+        limitedUntil: string | null
+        checkedAt: string | null
+        checkProblem: "auth_failed" | "forbidden" | null
+        checkError: string | null
+      }[]
+      settings: {
+        roles: Settings["models.roles"]
+        embedding: Settings["models.embedding"]
+        sttProvider: "assemblyai" | "deepgram" | null
+        keyterms: boolean
+        ownTerms: number
+        blockedTerms: number
+        withdraw: boolean
+        notesLength: number
+        endpoints: { models: string[]; stt: string[]; sources: string[] }
+      }
+      modelCalls: {
+        day: string
+        role: string
+        provider: string
+        model: string
+        outcome: "ok" | "error" | "cancelled" | "timeout" | "stalled"
+        errorCode: string | null
+        calls: number
+        firstTokenMs: Spread | null
+        totalMs: Spread
+      }[]
+      speech: {
+        day: string
+        provider: string
+        channel: MeetingChannel
+        streams: number
+        openMs: number
+        audioMs: number
+        keyterms: number
+      }[]
+      vectors: { model: string; dimensions: number; embedded: number; waiting: number } | null
+      hosts: string[]
+      otherHosts: number
+      knownHosts: string[]
+    }>()
   })
 
   it("gives the secrets methods their own parameter and result types, none of which returns a key", () => {
@@ -2536,6 +3007,22 @@ describe("the method table", () => {
     }>()
     expectTypeOf<MethodParams<"meetings.delete">>().toEqualTypeOf<{ meetingId: string }>()
     expectTypeOf<MethodResult<"meetings.delete">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodParams<"audit.sends">>().toEqualTypeOf<{ since: string }>()
+    expectTypeOf<MethodResult<"audit.sends">>().toEqualTypeOf<{
+      models: { provider: string; role: string; calls: number; failed: number; lastAt: string }[]
+      speech: { provider: string; channel: MeetingChannel; streams: number; audioMs: number; keyterms: number; lastAt: string }[]
+    }>()
+    expectTypeOf<MethodParams<"audit.reads">>().toEqualTypeOf<{ since: string; limit?: number | undefined }>()
+    expectTypeOf<MethodResult<"audit.reads">>().toEqualTypeOf<{
+      reads: {
+        at: string
+        actor: string
+        purposeRef: string | null
+        question: string | null
+        reads: number
+        excerpts: { source: string | null; title: string | null }[]
+      }[]
+    }>()
   })
 
   it("gives the methods of the chip their own parameter and result types", () => {

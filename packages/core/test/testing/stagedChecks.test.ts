@@ -1017,7 +1017,8 @@ describe("connectorSuite, on the texts a recorded source plants in its responses
             return reply
           },
           rateLimit: (host) => http.rateLimit(host),
-          limited: (response) => http.limited(response)
+          limited: (response) => http.limited(response),
+          serverTime: () => http.serverTime()
         }
       })
     return { ...unbroken(), build }

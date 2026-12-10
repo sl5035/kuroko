@@ -179,6 +179,40 @@ describe("the connection a Deepgram stream asks for", () => {
   })
 })
 
+describe("a Deepgram stream the provider takes", () => {
+  /** A stream asked for with a listener of its own, which notes only that it was told the provider took it, and that it closed. */
+  function taking() {
+    const platform = createTestPlatform({ allowList: createAllowList([HOST]) })
+    const { sockets, clock, logger } = platform
+    const told: string[] = []
+    const listener = { ...listening().listener, accepted: () => void told.push("accepted"), closed: () => void told.push("closed") }
+    createDeepgramProvider({ sockets, clock, logger, apiKey: KEY }).open({ keyterms: [], listener })
+    return { socket: platform.sockets.last(), told }
+  }
+
+  // The provider reads the key in the handshake and refuses there a key it does not take, so a connection that opens took it.
+  test("tells its owner so once, as the connection opens, and not while it is still connecting", () => {
+    const { socket, told } = taking()
+    const whileConnecting = [...told]
+    socket.open()
+    socket.deliver(results(WHO_OWNS, "final at a pause"))
+    socket.deliver(METADATA)
+
+    expect(whileConnecting).toEqual([])
+    expect(told).toEqual(["accepted"])
+  })
+
+  test.each([401, 402, 403, 429, 500])(
+    "tells its owner nothing of it when the handshake is answered with HTTP %i, only that it closed",
+    (status) => {
+      const { socket, told } = taking()
+      socket.refuse(status)
+
+      expect(told).toEqual(["closed"])
+    }
+  )
+})
+
 describe("the audio a Deepgram stream sends", () => {
   test("goes in messages of 20 to 100 ms: a 20 ms frame is sent as it comes, and shorter ones are joined", () => {
     const { stream, socket } = streaming()

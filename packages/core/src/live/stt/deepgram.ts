@@ -144,6 +144,8 @@ function deepgram(wire: Wire, options: CloudSttOptions, keyterms: string[]): Dia
     opened() {
       connected = true
       ask()
+      // The provider reads the key in the handshake, and refuses there a key it does not take.
+      wire.accepted()
     },
     received(message) {
       if (message.type === "Results") hearResults(message)

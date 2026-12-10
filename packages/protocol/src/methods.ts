@@ -6,6 +6,7 @@ import {
   MODEL_NAME_SCHEMA,
   MODEL_PROVIDER_SCHEMA,
   SETTING_CHANGES_SCHEMA,
+  SETTINGS,
   SETTINGS_SCHEMA,
   STT_PROVIDER_NAME_SCHEMA,
   WINDOW_SETTING_CHANGES_SCHEMA
@@ -255,6 +256,69 @@ const LISTED_MODEL_SCHEMA = z.strictObject({
   priced: z.boolean()
 })
 
+/** How a check of the doctor came out: fine, worth a look, broken, or not known. */
+export const DOCTOR_STATUSES = ["ok", "warn", "fail", "unknown"] as const
+
+/**
+ * The codes each kind of the core's checks answers with, a closed list per kind, so that a window can have words for every
+ * one. A check's kind is its id up to the dot.
+ */
+export const DOCTOR_CODES = {
+  store: ["store_ok", "store_checked", "store_damaged", "meeting_live"],
+  vectors: ["vectors_ok", "vectors_off", "no_embedding_model"],
+  clock: ["clock_ok", "clock_off", "clock_wrong", "no_server_time"],
+  key: [
+    "key_ok",
+    "key_rejected",
+    "key_restricted",
+    "key_not_listed",
+    "rate_limited",
+    "no_reply",
+    "unavailable",
+    "not_configured",
+    "check_failed",
+    "meeting_live"
+  ],
+  source: [
+    "source_ok",
+    "key_rejected",
+    "key_restricted",
+    "rate_limited",
+    "no_reply",
+    "unavailable",
+    "no_credential",
+    "other_identity",
+    "check_failed"
+  ]
+} as const
+
+/** The codes of each kind of the core's checks, as types: the typecheck asks a table of words keyed by them for every code. */
+export type DoctorCodes = { [Kind in keyof typeof DOCTOR_CODES]: (typeof DOCTOR_CODES)[Kind][number] }
+
+/**
+ * What one check of the doctor found: a code from the check's own closed list, never prose, so that a window owns the words.
+ * Its fields are counts, sizes, times, codes and Kuroko's own names: nothing a source, a meeting or a person wrote.
+ */
+export const DOCTOR_CHECK_SCHEMA = z.strictObject({
+  // The kind of check, such as "store"; a kind that checks several things adds a dot and the one it checked.
+  id: z.string().regex(/^[a-z][a-z_]{0,31}(\.[A-Za-z0-9_-]{1,64})?$/),
+  status: z.enum(DOCTOR_STATUSES),
+  // Any code of this form, listed or not, so that a window can take the codes of a newer core than it knows.
+  code: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
+  fields: z.record(z.string().regex(/^[a-z][A-Za-z0-9]{0,63}$/), z.union([z.string().max(200), z.number(), z.boolean(), z.null()]))
+})
+
+export type DoctorCheck = z.output<typeof DOCTOR_CHECK_SCHEMA>
+
+/** The most reads `audit.reads` answers with. */
+export const MOST_AUDIT_READS = 200
+
+/** A plain code as the core keeps one: a failure's code, a job's kind, a table's name. */
+export const PLAIN_CODE_SCHEMA = z.string().regex(/^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/)
+const DAY_SCHEMA = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+// The middle and the 95th percentile of a set of durations in milliseconds, each a value of the set.
+const SPREAD_SCHEMA = z.strictObject({ p50: COUNT_SCHEMA, p95: COUNT_SCHEMA })
+
 /** Every method the core serves. A method with no parameters takes an empty object, and no object accepts an unknown key. */
 export const METHODS = {
   hello: {
@@ -303,6 +367,120 @@ export const METHODS = {
   shutdown: { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
   // Tells the core that the Mac woke from sleep: every source is read at once. Sent by the shell, which alone hears of a wake.
   "system.resumed": { params: NOTHING_SCHEMA, result: NOTHING_SCHEMA, window: false, dev: false },
+  // Runs the core's checks and answers with each one's status and code, in a fixed order, storing nothing. Those that ask a
+  // provider or a source run side by side, each within 10 seconds, and the clock is read once they have ended. Run only when somebody asks.
+  "doctor.run": {
+    params: NOTHING_SCHEMA,
+    result: z.strictObject({ checks: z.array(DOCTOR_CHECK_SCHEMA) }),
+    window: true,
+    dev: false
+  },
+  // Has SQLite check every table of the database, one at a time, and answers with the store's check. It holds the core
+  // while each table is read, so no window may ask for it, and nothing is checked while a meeting is in session.
+  "doctor.checkStore": {
+    params: NOTHING_SCHEMA,
+    result: z.strictObject({ check: DOCTOR_CHECK_SCHEMA }),
+    window: false,
+    dev: false
+  },
+  // What the core can say of itself for a diagnostics export: counts, sizes, times, codes and the settings of a fixed list,
+  // and nothing a source, a meeting or a person said. It runs no check and asks no host.
+  "diagnostics.report": {
+    params: NOTHING_SCHEMA,
+    result: z.strictObject({
+      store: z.strictObject({
+        schemaVersion: z.int(),
+        // The database's file as SQLite counts its pages, and the size of its log file (`-wal`) on disk.
+        databaseBytes: COUNT_SCHEMA,
+        logBytes: COUNT_SCHEMA,
+        freePages: COUNT_SCHEMA,
+        // How many rows each table holds, by the table's name; one whose name is of no plain form is counted under "other".
+        rows: z.record(PLAIN_CODE_SCHEMA, COUNT_SCHEMA)
+      }),
+      jobs: z.array(
+        z.strictObject({
+          kind: PLAIN_CODE_SCHEMA,
+          status: z.enum(["pending", "running", "failed"]),
+          count: COUNT_SCHEMA,
+          // When the pending one due first was due; null for running and failed jobs.
+          oldestRunAt: TIME_SCHEMA.nullable(),
+          // How many ended on each code, for failed jobs; empty for the others. A code of no plain form is counted as "other".
+          errors: z.record(PLAIN_CODE_SCHEMA, COUNT_SCHEMA)
+        })
+      ),
+      accounts: z.array(
+        z.strictObject({
+          // The source and the account's place among that source's accounts, oldest first: "github 1". Never its label.
+          name: z.string(),
+          source: z.string(),
+          status: z.enum(["connected", "paused", "error", "disconnected"]),
+          managed: z.boolean(),
+          configured: z.boolean(),
+          streams: COUNT_SCHEMA,
+          events: COUNT_SCHEMA,
+          chunks: COUNT_SCHEMA,
+          setAside: COUNT_SCHEMA,
+          lastOkAt: TIME_SCHEMA.nullable(),
+          lastError: PLAIN_CODE_SCHEMA.nullable(),
+          limitedUntil: TIME_SCHEMA.nullable(),
+          checkedAt: TIME_SCHEMA.nullable(),
+          checkProblem: z.enum(["auth_failed", "forbidden"]).nullable(),
+          checkError: PLAIN_CODE_SCHEMA.nullable()
+        })
+      ),
+      settings: z.strictObject({
+        roles: SETTINGS["models.roles"].schema,
+        embedding: SETTINGS["models.embedding"].schema,
+        sttProvider: STT_PROVIDER_NAME_SCHEMA.nullable(),
+        keyterms: z.boolean(),
+        ownTerms: COUNT_SCHEMA,
+        blockedTerms: COUNT_SCHEMA,
+        withdraw: z.boolean(),
+        notesLength: COUNT_SCHEMA,
+        // The providers and sources with an address set in place of their own: their names, never the address.
+        endpoints: z.strictObject({ models: z.array(z.string()), stt: z.array(z.string()), sources: z.array(z.string()) })
+      }),
+      // The last seven days of model calls, by day, role, provider, model, outcome and code.
+      modelCalls: z.array(
+        z.strictObject({
+          day: DAY_SCHEMA,
+          role: z.string(),
+          provider: z.string(),
+          model: z.string(),
+          outcome: z.enum(["ok", "error", "cancelled", "timeout", "stalled"]),
+          errorCode: PLAIN_CODE_SCHEMA.nullable(),
+          calls: COUNT_SCHEMA,
+          firstTokenMs: SPREAD_SCHEMA.nullable(),
+          totalMs: SPREAD_SCHEMA
+        })
+      ),
+      // The last seven days of speech-to-text streams, by day, provider and channel.
+      speech: z.array(
+        z.strictObject({
+          day: DAY_SCHEMA,
+          provider: z.string(),
+          channel: MEETING_CHANNEL_SCHEMA,
+          streams: COUNT_SCHEMA,
+          openMs: COUNT_SCHEMA,
+          audioMs: COUNT_SCHEMA,
+          // Of them, those opened with key terms.
+          keyterms: COUNT_SCHEMA
+        })
+      ),
+      vectors: z
+        .strictObject({ model: z.string(), dimensions: z.int().positive(), embedded: COUNT_SCHEMA, waiting: COUNT_SCHEMA })
+        .nullable(),
+      // The hosts the core may reach now that Kuroko's own tables name (the model providers', the speech-to-text
+      // providers' and the sources'), sorted; and how many others it may reach, never named: an address set in place of one.
+      hosts: z.array(z.string()),
+      otherHosts: COUNT_SCHEMA,
+      // Every host those tables name, whether the core may reach it now or not, sorted: of the hosts the core's log names, a
+      // diagnostics export keeps these alone by name.
+      knownHosts: z.array(z.string())
+    }),
+    window: false,
+    dev: false
+  },
   // Both answer with every topic the connection is subscribed to once the change is made.
   "events.subscribe": { params: TOPICS_SCHEMA, result: TOPICS_SCHEMA, window: false, dev: false },
   "events.unsubscribe": { params: TOPICS_SCHEMA, result: TOPICS_SCHEMA, window: false, dev: false },
@@ -696,6 +874,62 @@ export const METHODS = {
   // Takes the chip away: its topic gets no chip again, and three chips in a row dismissed or expired pause chips. Nothing for a
   // chip that has gone.
   "suggestion.dismiss": { params: ANSWER_REF_SCHEMA, result: NOTHING_SCHEMA, window: true, dev: false },
+  // What was sent from this Mac at `since` or later, by provider and kind, with no content: the model calls made or tried,
+  // by role (a call an open breaker turned away is none), and the speech-to-text streams, by channel.
+  "audit.sends": {
+    params: z.strictObject({ since: TIME_SCHEMA }),
+    result: z.strictObject({
+      models: z.array(
+        z.strictObject({
+          provider: z.string(),
+          role: z.string(),
+          calls: COUNT_SCHEMA,
+          // Of them, those that did not end well: refused, failed, cut off or called off.
+          failed: COUNT_SCHEMA,
+          lastAt: TIME_SCHEMA
+        })
+      ),
+      speech: z.array(
+        z.strictObject({
+          provider: z.string(),
+          channel: MEETING_CHANNEL_SCHEMA,
+          streams: COUNT_SCHEMA,
+          audioMs: COUNT_SCHEMA,
+          // Of them, those that were also sent names to listen for: the user's own terms and names from the sources.
+          keyterms: COUNT_SCHEMA,
+          lastAt: TIME_SCHEMA
+        })
+      )
+    }),
+    window: true,
+    dev: false
+  },
+  // What was read from the memory at `since` or later, newest first: an entry for each answer, or for each read that served
+  // none, with every excerpt read as it stands now, or as gone.
+  "audit.reads": {
+    params: z.strictObject({ since: TIME_SCHEMA, limit: z.int().min(1).max(MOST_AUDIT_READS).optional() }),
+    result: z.strictObject({
+      reads: z.array(
+        z.strictObject({
+          // When the first of its excerpts was read.
+          at: TIME_SCHEMA,
+          // Who read: "answer", "dev.checkLine", or another part of Kuroko by the name it records.
+          actor: z.string(),
+          // What the read was for, as the reader named it: an answer's id; null for a read that named nothing.
+          purposeRef: z.string().nullable(),
+          // The question of the answer it was for, while that answer is kept and shown; null otherwise.
+          question: z.string().nullable(),
+          // How many excerpts were read, one read twice counted twice.
+          reads: COUNT_SCHEMA,
+          // Each excerpt once, in the order first read: its source and title now; both null for one that is gone, or whose
+          // account is being removed.
+          excerpts: z.array(z.strictObject({ source: z.string().nullable(), title: z.string().nullable() }))
+        })
+      )
+    }),
+    window: true,
+    dev: false
+  },
   // Loads a folder of made-up events as an account named after the folder, and answers once all of it can be searched.
   "dev.seed": {
     params: z.strictObject({ path: z.string().startsWith("/") }),

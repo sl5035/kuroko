@@ -7,7 +7,7 @@ import type { Suggestions } from "../live/questions/suggestions"
 import type { Budget } from "../models/budget"
 import { type ModelCatalog, resolveRole } from "../models/config"
 import type { ProviderRegistry } from "../models/registry"
-import type { Http } from "../platform/http"
+import type { AllowList, Http } from "../platform/http"
 import type { LoopDelay } from "../platform/loopDelay"
 import type { Secrets } from "../platform/secrets"
 import type { WebSockets } from "../platform/websockets"
@@ -17,8 +17,11 @@ import { countJobs } from "../store/jobs"
 import { readSettings } from "../store/settings"
 import { countVectors, findVectorIndex } from "../store/vectors"
 import { answerHandlers } from "./answers"
+import { auditHandlers } from "./audit"
 import type { Backups } from "./backups"
 import { type DevDependencies, devHandlers } from "./dev"
+import { diagnosticsHandlers } from "./diagnostics"
+import { doctorHandlers } from "./doctor"
 import { factsHandlers } from "./facts"
 import { indexHandlers } from "./index"
 import type { MeetingLog } from "./meetingLog"
@@ -49,6 +52,10 @@ export interface HandlerDependencies extends DevDependencies {
   sockets: WebSockets
   /** Where an account's connector runs a task in a thread of its own: a folder's PDFs are read in one. */
   workers: Workers
+  /** The hosts the core may reach, which the report lists. */
+  allowList: Pick<AllowList, "hosts">
+  /** The hosts Kuroko's own tables name: the report names only these. */
+  knownHosts: readonly string[]
   /** The settings as they stand, for whatever builds a source's connector. */
   settings(): Pick<Settings, "sources.endpoints">
   /** Whether the core serves the development methods. */
@@ -155,6 +162,8 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
       dependencies.resumed()
       return {}
     },
+    ...doctorHandlers(dependencies),
+    ...diagnosticsHandlers(dependencies),
     ...secretsHandlers({ ...dependencies, keyChanged: (name) => sessionService.keyChanged(name) }),
     ...settingsHandlers(dependencies),
     ...modelsHandlers(dependencies),
@@ -167,6 +176,7 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
     ...sessionHandlers(sessionService),
     ...meetingsHandlers({ db, meetingLog, logger, standing: sessionService.standing }),
     ...suggestionHandlers(dependencies),
+    ...auditHandlers(dependencies),
     ...devHandlers(dependencies)
   }
 }

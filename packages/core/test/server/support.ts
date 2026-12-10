@@ -118,6 +118,30 @@ export const SETTINGS_AS_NEW: MethodResult<"settings.get">["settings"] = SETTING
   Object.fromEntries(SETTING_KEYS.map((key) => [key, SETTINGS[key].default]))
 )
 
+/** What the stand-in for diagnostics.report answers with: the report of a new core, which holds nothing and reaches no host. */
+export const REPORT: MethodResult<"diagnostics.report"> = {
+  store: { schemaVersion: 1, databaseBytes: 4_096, logBytes: 0, freePages: 0, rows: {} },
+  jobs: [],
+  accounts: [],
+  settings: {
+    roles: SETTINGS_AS_NEW["models.roles"],
+    embedding: null,
+    sttProvider: null,
+    keyterms: false,
+    ownTerms: 0,
+    blockedTerms: 0,
+    withdraw: false,
+    notesLength: 0,
+    endpoints: { models: [], stt: [], sources: [] }
+  },
+  modelCalls: [],
+  speech: [],
+  vectors: null,
+  hosts: [],
+  otherHosts: 0,
+  knownHosts: ["api.openai.com"]
+}
+
 /** The meeting the stand-ins for the session and meetings methods answer with, whatever is asked. */
 export const MEETING: MethodResult<"meetings.get">["meeting"] = {
   meetingId: "meeting-stand-in",
@@ -145,6 +169,9 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   health: () => HEALTH,
   shutdown: () => ({}),
   "system.resumed": () => ({}),
+  "doctor.run": () => ({ checks: [] }),
+  "doctor.checkStore": () => ({ check: { id: "store", status: "ok", code: "store_checked", fields: { tables: 0 } } }),
+  "diagnostics.report": () => REPORT,
   "secrets.set": () => ({}),
   "secrets.status": () => ({ secrets: [] }),
   "settings.get": () => ({ settings: SETTINGS_AS_NEW }),
@@ -186,6 +213,8 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "suggestion.get": () => ({ chip: null, paused: false }),
   "suggestion.open": () => ({}),
   "suggestion.dismiss": () => ({}),
+  "audit.sends": () => ({ models: [], speech: [] }),
+  "audit.reads": () => ({ reads: [] }),
   "dev.seed": () => SEEDED,
   "dev.embedQuestion": () => ({ model: "text-embedding-3-small", dimensions: 512, ms: 0 }),
   "dev.checkLine": () => ({ outcome: "dropped", check: "citation", chunks: ["made-up-chunk"] })
