@@ -10,7 +10,10 @@ export interface PermissionQuestion {
   /** The frame's address; null when the question names no frame. */
   url: string | null
   isMainFrame: boolean
-  /** For "media": the capture devices asked for. System audio names none. Null when the question does not say. */
+  /**
+   * The devices asked for: the microphone ("audio") and the camera ("video") for "media", the display's sound ("audio") and
+   * picture ("video") for "display-capture"; null when the question does not say.
+   */
   media: readonly string[] | null
 }
 
@@ -23,13 +26,13 @@ export interface AppPages {
 /**
  * Whether to grant it. Electron grants everything when nobody answers, so everything is refused here but two things.
  * The capture window, on the capture page, is given audio: the microphone, never the camera, and system audio, which
- * is asked for as media that names no device or as a display capture. The panel's Copy buttons write the clipboard.
+ * is asked for as a display capture. The panel's Copy buttons write the clipboard.
  */
 export function permitted(question: PermissionQuestion, pages: AppPages): boolean {
   const { permission, window, url, isMainFrame, media } = question
   if (!isMainFrame || url === null) return false
   if (window === "capture" && showsAppPage(pages.capture, url)) {
-    return permission === "media" ? media !== null && !media.includes("video") : permission === "display-capture"
+    return permission === "media" ? media !== null && media.includes("audio") && !media.includes("video") : permission === "display-capture"
   }
   return window === "chat" && permission === "clipboard-sanitized-write" && showsAppPage(pages.app, url)
 }
