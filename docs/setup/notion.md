@@ -26,7 +26,7 @@ Without user information, every page is still read and nobody is named: a mentio
 
 ## Give the token to Kuroko
 
-- **In the app:** Settings, Sources, Add, then Notion. The form first shows what Kuroko reads, keeps and sends (the notice below) and a box to tick that you agree: Add stays off, and nothing leaves the window, until the box is ticked and the token typed. Kuroko then checks the token and offers the pages at the top of what it sees. Choose the ones to read, and how far back.
+- **In the app:** Settings, Sources, Add a source: choose Notion. The form first shows what Kuroko reads, keeps and sends (the notice below) and a box to tick that you agree: Add stays off, and nothing leaves the window, until the box is ticked and the token typed. Kuroko then checks the token and offers the pages at the top of what it sees. Choose the ones to read, and how far back.
 - **From the command line,** for development on a throwaway workspace: `sources connect notion` takes the token from the variable `KUROKO_SOURCE_NOTION_TOKEN` ([command-line.md](../command-line.md)). It shows no notice and asks nothing: typing it agrees to what the notice says.
 
 ## What Kuroko reads
