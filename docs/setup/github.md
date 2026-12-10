@@ -63,7 +63,7 @@ For development, the command line connects an account too: `sources connect gith
 - A bot's comments are not read, nor what a bot wrote in a review. Kuroko takes for a bot what GitHub marks as one.
 - A pull request a bot opened is stored without its history, and so without a person's review of it.
 - An edit or a dismissal of a review shows here when its pull request next changes. Whether a review alone changes its pull request at GitHub has not been seen.
-- A review that was never submitted is read if GitHub lists it: Kuroko passes none over, and whether GitHub lists one has not been seen. A review asked of a team is not recorded.
+- A review with no time of its submission, as one never submitted would have, is not read: Kuroko passes it over. Whether GitHub lists one has not been seen. A review asked of a team is not recorded.
 - An issue transferred into a repository you chose is read when GitHub shows it as changed there, and is not looked for.
 - A repository that moves to another owner is no longer reached by its old owner's token. Its reads stop with an error, and it is read from its start under an account of the new owner. What the old owner's account read of it stays in search and answers until you remove that account. A rename alone changes nothing: Kuroko names a repository by GitHub's id.
 

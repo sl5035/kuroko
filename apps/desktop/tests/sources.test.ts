@@ -224,7 +224,7 @@ const FOLDER_LINES = {
   another: { words: "The folder at that place is not the one you added. Remove it and add it again.", wrong: true },
   mayNotRead: {
     words:
-      "Kuroko may not read this folder. Allow it under System Settings, Privacy & Security, Files and Folders, then press Check the folder.",
+      "Kuroko may not read this folder. Allow it under System Settings → Privacy & Security → Files & Folders, then press Check the folder.",
     wrong: true
   }
 } satisfies Record<string, CredentialWords>
@@ -275,7 +275,8 @@ describe("the Sources section", () => {
       containers: "conversations",
       secrets: { userToken: "User OAuth Token" },
       credential: "Create your own Slack app from Kuroko's manifest, install it, and paste its User OAuth Token, which starts xoxp-.",
-      since: true
+      since: true,
+      reachDays: 90
     })
     // A folder on this Mac holds no credential: its sentence says what is read, and the form's own says what is sent where.
     expect(sourceKind("localfs")).toEqual({
@@ -425,7 +426,7 @@ describe("the line of an account's credential", () => {
     const checks: Array<Partial<Source>> = [
       { checking: true },
       { configured: false, check: null },
-      { check: checked(answered({ problem: "forbidden", missing: ["Files and Folders"] })) },
+      { check: checked(answered({ problem: "forbidden", missing: ["Files & Folders"] })) },
       { check: checked(answered(), "unavailable") },
       { check: checked(answered(), "stream_gone") },
       { check: checked(answered(), "internal") },
@@ -447,7 +448,7 @@ describe("the line of an account's credential", () => {
 
   // The core keeps the folder's last answer beside a later check that could not be made, which says where the folder is now.
   it("says what the last check of a folder found, over what an earlier one answered", () => {
-    const forbidden = answered({ problem: "forbidden", missing: ["Files and Folders"] })
+    const forbidden = answered({ problem: "forbidden", missing: ["Files & Folders"] })
     const after = (error: string): CredentialWords | null => credentialInWords(folder({ check: checked(forbidden, error) }), NOW)
 
     expect(after("unavailable")).toEqual(FOLDER_LINES.notFound)
@@ -1045,7 +1046,7 @@ describe("what a row asks before its account is removed", () => {
     const asked = removalInWords({ source: "google", label: "Made-up calendar", secrets: googleSecrets(true) })
 
     expect(asked).toBe(
-      "Remove Made-up calendar? Kuroko erases its calendar rows at once, drops its credential from this Mac and asks Google to end Kuroko's access. A backup of the database that Kuroko made before an update can still hold calendar rows until newer backups replace it. To remove them there too, delete the files in the backups folder of Kuroko's data folder."
+      "Remove Made-up calendar? Kuroko erases its calendar rows at once, drops its credential from this Mac and asks Google to end Kuroko's access. Kuroko's backups made before now still hold calendar rows until it replaces those backups: within the hour once the removal is done, while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it."
     )
     expect(asked).not.toMatch(/Nothing changes at the source/)
   })
@@ -1060,7 +1061,7 @@ describe("what a row asks before its account is removed", () => {
       [...lacking, googleSecrets(false)].map((secrets) => removalInWords({ source: "google", label: "Made-up calendar", secrets }))
     ).toEqual(
       Array(4).fill(
-        "Remove Made-up calendar? Kuroko erases its calendar rows at once and drops its credential from this Mac. It cannot ask Google to end Kuroko's access, since it holds no credential for this account right now: remove Kuroko under your Google Account's third-party access. A backup of the database that Kuroko made before an update can still hold calendar rows until newer backups replace it. To remove them there too, delete the files in the backups folder of Kuroko's data folder."
+        "Remove Made-up calendar? Kuroko erases its calendar rows at once and drops its credential from this Mac. It cannot ask Google to end Kuroko's access, since it holds no credential for this account right now: remove Kuroko under your Google Account's third-party access. Kuroko's backups made before now still hold calendar rows until it replaces those backups: within the hour once the removal is done, while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it."
       )
     )
   })
@@ -1084,7 +1085,7 @@ describe("what a row asks before its account is removed", () => {
     const asked = removalInWords(folder({ label: "Team notes" }))
 
     expect(asked).toBe(
-      "Remove Team notes? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. A backup of the database that Kuroko made before an update can still hold what was read until newer backups replace it. To remove it there too, delete the files in the backups folder of Kuroko's data folder. Nothing changes in the folder."
+      "Remove Team notes? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. Kuroko's backups made before now still hold what was read until it replaces those backups: within the hour once the removal is done, while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it. Nothing changes in the folder."
     )
     expect(asked).not.toMatch(/credential|everything|for good|erase/i)
   })
@@ -1450,6 +1451,7 @@ describe("the consent the form that adds a source asks for", () => {
 
 describe("how far back an account can be set to read", () => {
   const NOT_SET_UP = { source: "fixture", configured: false, since: null }
+  const REACH = new Date(NOW.getTime() - 90 * 86_400_000).toISOString()
 
   it("offers the last twelve months first, then everything, to an account that is not set up: twelve months are 365 days of 86,400,000 ms", () => {
     const now = new Date("2026-12-06T09:00:00.000Z")
@@ -1496,6 +1498,41 @@ describe("how far back an account can be set to read", () => {
     expect(sinceChoices({ source: "fixture", configured: true, since: null }, NOW)).toEqual([
       { id: "everything", label: "Everything", since: null }
     ])
+  })
+
+  // The core reads Slack no further back than 90 days, and reads an account again from the start only where the time it was set
+  // to read from lies later than that: at 90 days exactly nothing is read again.
+  it("names in Slack's choice of everything the 90 days it reads, and whether that reads the account again from the start", () => {
+    const inside = new Date(Date.parse(REACH) + 1).toISOString()
+
+    expect(NOW.getTime() - Date.parse(REACH)).toBe(90 * 86_400_000)
+    expect(sinceChoices({ source: "slack", configured: true, since: REACH }, NOW)).toEqual([
+      { id: "kept", label: "From September 7, as now", since: REACH },
+      { id: "everything", label: "The last 90 days, nothing read again", since: null }
+    ])
+    expect(sinceChoices({ source: "slack", configured: true, since: inside }, NOW)).toEqual([
+      { id: "kept", label: "From September 7, as now", since: inside },
+      { id: "everything", label: "The last 90 days, read again from the start", since: null }
+    ])
+    expect(sinceChoices({ source: "slack", configured: true, since: at(2025, 12, 6) }, NOW)).toEqual([
+      { id: "kept", label: "From December 6, 2025, as now", since: at(2025, 12, 6) },
+      { id: "everything", label: "The last 90 days, nothing read again", since: null }
+    ])
+  })
+
+  it("offers Slack what it offers any source before it is set up, and once it reads everything", () => {
+    expect(sinceChoices({ source: "slack", configured: false, since: null }, NOW)).toEqual([
+      { id: "year", label: "The last twelve months", since: new Date(NOW.getTime() - 365 * 86_400_000).toISOString() },
+      { id: "everything", label: "Everything", since: null }
+    ])
+    expect(sinceChoices({ source: "slack", configured: true, since: null }, NOW)).toEqual([
+      { id: "everything", label: "Everything", since: null }
+    ])
+  })
+
+  it("knows a reach for Slack alone, the 90 days the core reads it back", () => {
+    expect(sourceKind("slack")?.reachDays).toBe(90)
+    expect(SOURCE_NAMES.filter((name) => sourceKind(name)?.reachDays !== undefined)).toEqual(["slack"])
   })
 
   // The core refuses any time for a folder, which is read whole: its manifest, and with it the ids of moved files, would go.
@@ -2022,13 +2059,16 @@ describe("every one of the panel's texts", () => {
       "{stream}: {missing} of the {of} items Kuroko holds were not among those the source lists now, so nothing was changed.",
       "The last look for deleted items failed ({code}): what was deleted at the source may still show here",
       "From {date}, as now",
+      "The last {days} days, read again from the start",
+      "The last {days} days, nothing read again",
       "{count} chosen earlier are not offered by the credential now. Saving leaves them out.",
       "{count} chosen earlier are not offered for the folder as it is now. Saving leaves them out.",
       "This credential can read no {containers} yet. Give it access at the source, then check again.",
       "parts",
       "Remove {label}? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. Its credential is dropped from this Mac. Kuroko's backups made before now still hold what was read until it replaces those backups: within the hour once the removal is done, while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it. Nothing changes at the source.",
-      "Remove {label}? Kuroko erases its calendar rows at once, drops its credential from this Mac and asks Google to end Kuroko's access. A backup of the database that Kuroko made before an update can still hold calendar rows until newer backups replace it. To remove them there too, delete the files in the backups folder of Kuroko's data folder.",
-      "Remove {label}? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. A backup of the database that Kuroko made before an update can still hold what was read until newer backups replace it. To remove it there too, delete the files in the backups folder of Kuroko's data folder. Nothing changes in the folder."
+      "Remove {label}? Kuroko erases its calendar rows at once, drops its credential from this Mac and asks Google to end Kuroko's access. Kuroko's backups made before now still hold calendar rows until it replaces those backups: within the hour once the removal is done, while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it.",
+      "Remove {label}? Kuroko erases its calendar rows at once and drops its credential from this Mac. It cannot ask Google to end Kuroko's access, since it holds no credential for this account right now: remove Kuroko under your Google Account's third-party access. Kuroko's backups made before now still hold calendar rows until it replaces those backups: within the hour once the removal is done, while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it.",
+      "Remove {label}? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. Kuroko's backups made before now still hold what was read until it replaces those backups: within the hour once the removal is done, while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it. Nothing changes in the folder."
     ]
     for (const text of told) expect(listed).toContain(text)
   })

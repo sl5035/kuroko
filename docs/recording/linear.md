@@ -10,7 +10,7 @@ The commands send Linear nothing but reads, and write nothing but `fixtures/reco
 - **Two teams.** The team Linear makes with the workspace, which may hold sample issues of Linear's own, is renamed `Operations` with the key `OPS`, and is never read. A second team, `Engineering` with the key `ENG`, is where everything below happens.
 - **A personal API key,** made as [Connecting Linear](../setup/linear.md) says, with Read alone, and for all teams: the probe has to see both.
 
-**What stays in the file.** The email address is written as `robin@example.test` wherever Linear says it. Your full name, your username and the workspace's address are written as they are, in the address of every issue, comment, project and person, which is why all three are made-up words from the start. The ids Linear gives the workspace, its teams, its items and you stay too. The workspace holds the scenario and nothing else, and once the recording is committed it has served: deleting it ends what those ids lead to.
+**What stays in the file.** The email address is written as `robin@example.test` wherever Linear says it. Your full name, your username and the workspace's address are written as they are, in the address of every issue, comment, project and person, which is why all three are made-up words from the start. The ids Linear gives its teams, its items and you stay too. The workspace holds the scenario and nothing else, and once the recording is committed it has served: deleting it ends what those ids lead to.
 
 ## What may be typed into it
 
@@ -18,7 +18,7 @@ The commands send Linear nothing but reads, and write nothing but `fixtures/reco
 - The email address, which is replaced, is plain ASCII.
 - No title or text holds the word `token` or `bearer` before another word. The recording takes `token expired` for a credential, as Kuroko's log does, and is then not written.
 - An address typed into the workspace is a made-up one that ends in `@example.test`. No file is attached, and no link with a key in it is pasted.
-- No team's key is `SK`, so that nothing Linear makes of it, such as a branch's name `sk-12-…`, has the shape of a model provider's key.
+- No team's key is `SK`, so that nothing Linear says of it has the shape of a model provider's key.
 
 ## The steps, and the waits between them
 
@@ -58,7 +58,7 @@ date -u +%Y-%m-%dT%H:%M:%S.000Z
 
 **A minute after the last removal,** run the second pass, and hold its output against this page.
 
-Not staged here: a bot's comment, which needs an integration in the workspace, and a key that lacks a permission. The connector's tests take both from answers written from Linear's documentation.
+Not staged here: a bot's comment, which needs an integration in the workspace, and a key that lacks a permission. The connector's tests take a bot's comment from answers written from Linear's documentation, and a key that lacks a permission from answers made up from the word Linear's SDK has for it.
 
 **Why the waits.** The connector leaves the newest five seconds of what Linear lists unread, and reads the last minute again, so two minutes on each side of `<during>`, and before each pass, keep every change clear of an edge. From the start of the first pass to the end of the second, nothing but the removals may change in the workspace. The second pass plays back what the first heard, and asks Linear only who the key acts as and which teams it reads, as a check of the key does, then what it lists and each item by its id, so any other change shows there alone, disagrees with what was heard, and a check fails.
 

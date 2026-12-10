@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { homePaths, type CoreConnection } from "@kuroko/core/client"
@@ -15,6 +15,7 @@ import {
   quitApp,
   sealedWithStandInKey,
   showSection,
+  SLACK_TOKEN,
   test,
   windowAt
 } from "./support"
@@ -34,6 +35,17 @@ const CARD_FORM = "Who has the card form retry?"
 const CARD_FORM_LINE = "Bram Osei has the card form retry (since 2026-10-06; was Ada Lindqvist)"
 /** The issue that says so, as the tracker titles it. */
 const ISSUE_TITLE = "ENG-2 Retry the card form once"
+/** Whom the token acts as in the made-up Slack workspace, as Slack names them, and the private channel a check of it offers. */
+const SLACK_SELF = "mokafor"
+const PRIVATE_CHANNEL = "cinder-wharf"
+/** What the form says of a Slack account made while FileVault was off, or not known to be on, by what macOS told the shell. */
+const FILE_VAULT_NOTICE = {
+  off: "FileVault is off, so what Kuroko reads from this source is kept unencrypted on this Mac. Turn FileVault on in System Settings → Privacy & Security.",
+  unknown:
+    "Kuroko could not tell whether FileVault is on, so what it reads from this source may be kept unencrypted on this Mac. FileVault is in System Settings → Privacy & Security."
+} as const
+/** The requests that read what is said in a conversation, which a Slack account makes only once it is set to read one. */
+const READS_A_CONVERSATION = /\/api\/conversations\.(history|replies)$/
 /** Two accounts of the made-up workspace, each under a name and with a made-up key of its own, in the order they are added. */
 const TWO_ACCOUNTS = [
   { label: "Linear one", key: "made-up-key-for-linear-one" },
@@ -97,6 +109,26 @@ function vaultNames(home: string): string[] {
 /** The tests' own environment without a variable that hands a command a credential, a provider's key or a data folder. */
 function withoutKeysOrFolder(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([name]) => !/^KUROKO_|_API_KEY$/.test(name)))
+}
+
+/** What macOS says of FileVault, asked as the shell asks it: fdesetup's status and its one word, within the shell's 5 seconds. */
+function fileVaultNow(): "on" | "off" | "unknown" {
+  const asked = spawnSync("/usr/bin/fdesetup", ["isactive"], { encoding: "utf8", timeout: 5_000 })
+  // A command that could not start or outlasted the limit has an error and no status: it said nothing of FileVault.
+  if (asked.error !== undefined) return "unknown"
+  const said = asked.stdout.trim()
+  if (asked.status === 0 && said === "true") return "on"
+  if (asked.status === 1 && said === "false") return "off"
+  return "unknown"
+}
+
+/** What follows `said` on each line of the shell's log that holds it, in the order written: the data the line was written with. */
+function shellLogged(home: string, said: string): string[] {
+  const lines = fs.readFileSync(path.join(homePaths(home).logsDir, "shell.log"), "utf8").split("\n")
+  return lines.flatMap((line) => {
+    const at = line.indexOf(said)
+    return at === -1 ? [] : [line.slice(at + said.length).trim()]
+  })
 }
 
 test("a Linear account added in Settings is checked and read from a stand-in, answers a question about one of its issues, pauses, and leaves nothing of itself once removed", async ({
@@ -239,6 +271,87 @@ test("a Linear account added in Settings is checked and read from a stand-in, an
   await quitApp(app)
   expect(filesHolding(home, LINEAR_KEY)).toEqual([])
   expect(loggedOf(home, ["wren-lattice", "Lindqvist", "Bram Osei"])).toEqual([])
+})
+
+test("a Slack account added in Settings is checked against a stand-in, with the form's words for the FileVault state macOS gives, offers its conversations with the private one marked, and leaves nothing of itself once removed", async ({
+  home,
+  launchApp,
+  slack
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+
+  // Where the account's requests go is no window's to say: a client of the test's own names the stand-in before anything is added.
+  const client = await connectWhenServed(homePaths(home).socket)
+  await client.call("settings.set", { changes: { "sources.endpoints": { slack: slack.url } } })
+  const [settings] = await Promise.all([app.waitForEvent("window"), toolbar.getByRole("button", { name: "Settings" }).click()])
+  await showSection(settings, "Sources")
+  await expect(settings.getByText(NO_SOURCE, { exact: true })).toBeVisible()
+
+  // The token is pasted as a user's is, once Slack is chosen in the form. macOS is asked of FileVault just before Add is pressed,
+  // as the shell asks it just after: what the form says follows what macOS said, on whichever Mac the test runs.
+  const adding = settings.getByRole("form", { name: "Add a source" })
+  await adding.getByRole("combobox", { name: "Source", exact: true }).selectOption({ label: "Slack" })
+  const tokenField = adding.getByLabel("User OAuth Token", { exact: true })
+  await tokenField.fill(SLACK_TOKEN)
+  const fileVault = fileVaultNow()
+  await adding.getByRole("button", { name: "Add", exact: true }).click()
+  await expect(tokenField).toHaveValue("")
+  const { accounts } = await client.call("sources.list", {})
+  expect(accounts).toHaveLength(1)
+  const [{ accountId }] = accounts
+  expect(vaultNames(home).filter((name) => name.startsWith(`source.${accountId}.`))).toEqual([`source.${accountId}.userToken`])
+
+  // The field is emptied in the update that sets the form's words, so they are final by now. The shell writes its two lines
+  // in one turn, the connection before the warning: the warning is waited for, and looked for again once the app has quit.
+  const alerts = adding.getByRole("alert")
+  if (fileVault === "on") await expect(alerts).toHaveCount(0)
+  else await expect(alerts).toHaveText([FILE_VAULT_NOTICE[fileVault]])
+  const warned = fileVault === "on" ? [] : [JSON.stringify({ source: "slack", state: fileVault })]
+  await expect.poll(() => shellLogged(home, "[sources] account connected")).toEqual([JSON.stringify({ accountId, source: "slack" })])
+  await expect.poll(() => shellLogged(home, "[sources] file vault not on")).toEqual(warned)
+
+  // The check the form asks for by itself names whom the token acts as and offers what the account may choose, in one answer:
+  // each conversation by its name, the private one marked so. Nothing is chosen: the workspace's messages are soon past 90 days.
+  const account = settings.getByRole("region", { name: "Slack", exact: true })
+  const actsAs = async (): Promise<string | undefined> => (await listedAccount(client, accountId)).identity?.name
+  await expect.poll(actsAs, { timeout: ASKED_AGAIN_MS }).toBe(SLACK_SELF)
+  await expect(account.getByText(`Acts as ${SLACK_SELF}`, { exact: true })).toBeVisible({ timeout: ASKED_AGAIN_MS })
+  const offered = (await listedAccount(client, accountId)).check?.answer?.containers ?? []
+  expect(offered.filter(({ visibility }) => visibility === "private").map(({ name }) => name)).toContain(PRIVATE_CHANNEL)
+  const choosing = account.getByRole("form", { name: "What Slack reads" })
+  await expect(choosing.getByRole("checkbox")).toHaveCount(offered.length)
+  for (const { name, visibility } of offered) {
+    await expect(choosing.getByRole("checkbox", { name, exact: true })).toHaveAccessibleDescription(
+      visibility === "private" ? "Private" : ""
+    )
+  }
+
+  // Removing asks first, in the row. Once it is gone, the core lists nothing and the vault holds nothing of it.
+  await account.getByRole("button", { name: "Remove…", exact: true }).click()
+  await account.getByRole("button", { name: "Remove Slack", exact: true }).click()
+  await expect(account).toHaveCount(0)
+  await expect(settings.getByText(NO_SOURCE, { exact: true })).toBeVisible()
+  expect(await client.call("sources.list", {})).toEqual({ accounts: [] })
+  // The listing drops the account once it is marked. Its row, which holds the check's answer, goes only as the removal ends.
+  await expect.poll(async () => (await client.call("diagnostics.report", {})).accounts, { timeout: CORE_READY_MS }).toEqual([])
+  await expect.poll(() => vaultNames(home).filter((name) => name.startsWith(`source.${accountId}.`))).toEqual([])
+  client.close()
+
+  // Searched once the app has quit, so that what it writes as it quits is searched too: no file holds the token, the shell warned
+  // of FileVault only as it did when the account was made, and no log names the workspace's private channel or its person.
+  await quitApp(app)
+  expect(filesHolding(home, SLACK_TOKEN)).toEqual([])
+  expect(shellLogged(home, "[sources] file vault not on")).toEqual(warned)
+  expect(loggedOf(home, [PRIVATE_CHANNEL, SLACK_SELF, "Maya Okafor"])).toEqual([])
+
+  // Read once the app has quit, so that every request its core sent is among them, also one queued when the account was made:
+  // each carried the token, and none read what is said in a conversation.
+  const requested = slack.requests()
+  expect(requested.length).toBeGreaterThan(0)
+  expect(requested.filter(({ authorization }) => authorization !== `Bearer ${SLACK_TOKEN}`)).toEqual([])
+  expect(requested.filter(({ path }) => READS_A_CONVERSATION.test(path))).toEqual([])
 })
 
 test("removing one of two accounts leaves the other's open form as it was, and the kept meetings' row has no control", async ({

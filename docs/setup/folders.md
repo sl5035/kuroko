@@ -11,7 +11,7 @@ Kuroko reads the Markdown, text and PDF files of a folder on this Mac that you a
 3. Kuroko checks the folder, then offers what to read: the whole folder, or for a large one its parts (below). How far back offers only **Everything**: a folder is read whole.
 4. Save the choice. The first read begins at once.
 
-**macOS may ask whether Kuroko may read the folder,** naming Kuroko, when it is in one of the six places it protects: Documents, Desktop, Downloads, iCloud Drive or another file provider, a removable volume and a network volume. Each has its sentence in the app: "Kuroko reads the folders you add here, to answer from the files in them." If it may not, the folder's row says so: allow it under **System Settings > Privacy & Security > Files and Folders**, then press **Check the folder**. A `pnpm kuroko` command that starts a core of its own reads the folder as the terminal does, so macOS asks about the terminal app there, not about Kuroko ([command-line.md](../command-line.md)).
+**macOS may ask whether Kuroko may read the folder,** naming Kuroko, when it is in one of the six places it protects: Documents, Desktop, Downloads, iCloud Drive or another file provider, a removable volume and a network volume. Each has its sentence in the app: "Kuroko reads the folders you add here, to answer from the files in them." If it may not, the folder's row says so: allow it under **System Settings → Privacy & Security → Files & Folders**, then press **Check the folder**. A `pnpm kuroko` command that starts a core of its own reads the folder as the terminal does, so macOS asks about the terminal app there, not about Kuroko ([command-line.md](../command-line.md)).
 
 ## What Kuroko reads
 
@@ -42,8 +42,8 @@ Kuroko reads the Markdown, text and PDF files of a folder on this Mac that you a
 ## A PDF
 
 - **Each PDF is read in a thread of Kuroko's core, one at a time,** within three bounds: 30 seconds, a heap of 256 MB, and 1 GiB of growth of the core's memory while it is read. The last bound is there because a PDF's streams are decoded into memory the heap does not count: a PDF of 1 MB whose stream inflates to 1 GB took the core past 2 GB before the bound existed. A PDF past any bound is recorded as not read, the thread is ended, and the next PDF is read in a new one. In that thread `fetch`, `WebSocket` and `EventSource` throw, and the parser uses no other way to the network.
-- Its text is at most 4,000,000 characters, counted in the thread, so a longer one never reaches the rest of the core.
-- A PDF that was read is parsed again only when its content changed: one that was only saved again is not.
+- The text of its pages is at most 4,000,000 characters, counted in the thread, so a longer one never reaches the rest of the core.
+- A PDF that was read is parsed again when its content changed, when it was renamed or moved inside the folder, or when it comes back after it could not be read or was hidden: one that was only saved again is not.
 
 ## A large folder
 
@@ -65,4 +65,4 @@ Kuroko reads the Markdown, text and PDF files of a folder on this Mac that you a
 - **More than 20 files gone at once, when they are also more than a fifth of what was read, are hidden first:** out of search at once, so that no new answer uses them, their text kept, and erased a day later if they are still gone. An answer already written from one keeps its words until then. One that comes back meanwhile is read again. So a large part of the folder moved away by mistake, or a disk that shows only part of itself, erases nothing on one scan's word.
 - **A file renamed or moved inside the folder keeps its answers** (inside one part of a large folder), and so does one that an editor saves through a temporary file. A file put back from the Trash comes back as a newer version of itself.
 - **The folder itself, renamed, moved or replaced by another of the same name, stops being read,** and nothing is erased. Its row says that its last run failed: `unavailable` while nothing is at that place, which a check then says as "Kuroko cannot find the folder", and `stream_gone` for another folder there. Remove it and add it again.
-- **Removing the folder's account erases everything read through it.** Nothing changes in the folder.
+- **Removing the folder's account erases everything read through it,** though Kuroko's backups made before still hold it until a fresh one replaces them, within the hour ([using-kuroko.md](../using-kuroko.md#settings)). Nothing changes in the folder.

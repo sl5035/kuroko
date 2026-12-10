@@ -55,10 +55,10 @@ describe("whether FileVault is on, as the shell asks macOS", () => {
 describe("what the shell says of an account made while FileVault is not known to be on", () => {
   it("says that FileVault is off, or that Kuroko could not tell whether it is on, each in words of its own", () => {
     expect(fileVaultNotice("off")).toBe(
-      "FileVault is off, so what Kuroko reads from this source is kept unencrypted on this Mac. Turn FileVault on in System Settings, Privacy & Security."
+      "FileVault is off, so what Kuroko reads from this source is kept unencrypted on this Mac. Turn FileVault on in System Settings → Privacy & Security."
     )
     expect(fileVaultNotice("unknown")).toBe(
-      "Kuroko could not tell whether FileVault is on, so what it reads from this source may be kept unencrypted on this Mac. FileVault is in System Settings, Privacy & Security."
+      "Kuroko could not tell whether FileVault is on, so what it reads from this source may be kept unencrypted on this Mac. FileVault is in System Settings → Privacy & Security."
     )
   })
 })

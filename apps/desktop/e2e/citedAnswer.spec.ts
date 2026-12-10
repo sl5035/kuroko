@@ -60,6 +60,8 @@ const WHY_LINE = "Dual-write runs for two weeks before cutover, as one week woul
 const WHY_MESSAGE = "message:C01/1792078500.000000"
 const WHY_TITLE = "#billing-migration, 2026-10-15 15:30"
 const CHAT = "slack.jsonl"
+/** The channel that message was said in, as the chat names it. */
+const WHY_CHANNEL = "C01"
 /** What the panel says behind a line whose check confirmed it, as the title of that word. */
 const CONFIRMED_WHY = "A second model found that this line's sources say it. That is its opinion, and no proof."
 /** What it says behind a line the core wrote from a tracker's record, as the title of the words that say where it came from. */
@@ -99,6 +101,21 @@ async function ask(panel: Page, question: string): Promise<void> {
 /** Where the panel says an answer stands, by the answer's place among those it shows. */
 function standing(panel: Page, place: number): Locator {
   return panel.getByRole("article").nth(place).getByRole("status")
+}
+
+/**
+ * Has a chat of a workspace folder say that one of its conversations is private: each event of the chat's file there, which
+ * `file` names, whose payload names that conversation is written again as private, and every other line is kept as it was.
+ */
+function madePrivate(workspace: string, file: string, containerId: string): void {
+  const events = path.join(workspace, file)
+  const lines = fs.readFileSync(events, "utf8").split("\n")
+  const rewritten = lines.map((line) => {
+    if (line === "") return line
+    const event = JSON.parse(line) as { payload: { containerId?: string } | null }
+    return event.payload?.containerId === containerId ? JSON.stringify({ ...event, visibility: "private" }) : line
+  })
+  fs.writeFileSync(events, rewritten.join("\n"))
 }
 
 test("a key typed into Settings has the core answer a question with its source, in a killed core's place too, until the key is removed", async ({
@@ -374,6 +391,51 @@ test("the steps of a deeper search stay under its answer, and go with its lines 
   expect(await core.call("answer.get", { answerId })).toMatchObject({ state: "cited", lines: [], trail: [] })
   core.close()
   // What was asked, searched for and answered is content: no log has a word of it.
+  expect(loggedOf(home, ["dual-write", "two weeks", "invoice cycle"])).toEqual([])
+})
+
+test("an answer citing a private conversation marks its source Private, and a panel made again shows the mark once the source is opened", async ({
+  home,
+  launchApp,
+  models
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  // A copy of the sample workspace whose chat says that the channel of the message the deeper search finds is private.
+  const workspace = path.join(home, "workspace")
+  fs.cpSync(SAMPLE_WORKSPACE, workspace, { recursive: true })
+  madePrivate(workspace, CHAT, WHY_CHANNEL)
+  const core = await answeringCore(home, models, workspace)
+
+  // The search finds the message as it would in a public channel, and the row of the source it cites carries the mark.
+  await toolbar.getByTitle("Answers and chat").click()
+  let panel = await windowAt(app, "#/chat")
+  const answer = panel.getByRole("article").first()
+  await ask(panel, WHY)
+  await expect(standing(panel, 0)).toHaveText("Cited")
+  await expect(answer.getByText(WHY_LINE)).toBeVisible()
+  const cited = answer.getByRole("list", { name: "Sources" }).getByRole("listitem").filter({ hasText: WHY_TITLE })
+  await expect(cited.getByText("Private", { exact: true })).toBeVisible()
+
+  // The panel's window is gone and another is made, which reads the answer back from the core. Its store keeps no
+  // visibility with an answer: the source is listed by its kind, with no mark until it is opened and the core is asked.
+  await app.evaluate(({ BrowserWindow }) => {
+    for (const window of BrowserWindow.getAllWindows()) if (window.webContents.getURL().endsWith("#/chat")) window.destroy()
+  })
+  await expect.poll(() => app.windows().some((page) => page.url().endsWith("#/chat"))).toBe(false)
+  await toolbar.getByTitle("Answers and chat").click()
+  panel = await windowAt(app, "#/chat")
+  await expect(standing(panel, 0)).toHaveText("Cited")
+  const source = panel.getByRole("article").first().getByRole("list", { name: "Sources" }).getByRole("listitem")
+  await expect(source.getByText("slack", { exact: true })).toBeVisible()
+  await expect(source).not.toContainText("Private")
+  await source.getByRole("button").click()
+  await expect(source).toContainText([WHY_TITLE])
+  await expect(source.getByText("Private", { exact: true })).toBeVisible()
+  core.close()
+  // What was asked, searched for and answered is content: no log has a word of it, also of what the app wrote as it quit.
+  await quitApp(app)
   expect(loggedOf(home, ["dual-write", "two weeks", "invoice cycle"])).toEqual([])
 })
 

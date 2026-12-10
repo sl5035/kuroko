@@ -7,6 +7,7 @@ import { launchEnvironment, launches } from "./launches"
 import { linearStandInServer, type LinearStandInServer } from "./linearServer"
 import { standInMicrophone, toneWav, UNSANDBOXED_AUDIO_SERVICE } from "./microphone"
 import { scriptedModelServer, type ScriptedModelServer } from "./modelServer"
+import { slackStandInServer, type SlackStandInServer } from "./slackServer"
 import { scriptedSttServer, type ScriptedSttServer } from "./sttServer"
 
 export { openedWithStandInKey, sealedWithStandInKey } from "./keychain"
@@ -40,6 +41,8 @@ interface AppFixtures {
   models: ScriptedModelServer
   /** A stand-in for Linear of the test's own, on this Mac, which serves the made-up workspace. It is closed when the test is over. */
   linear: LinearStandInServer
+  /** A stand-in for Slack of the test's own, on this Mac, which serves the made-up workspace. It is closed when the test is over. */
+  slack: SlackStandInServer
 }
 
 /** A line for the scripted provider to say. No log may hold a word of it. */
@@ -53,6 +56,9 @@ export const MODEL_KEY = "made-up-key-for-the-scripted-model-provider"
 
 /** The key a Linear account of a test is given, which is nobody's key: the stand-in reads none. */
 export const LINEAR_KEY = "made-up-key-for-the-linear-stand-in"
+
+/** The token the form is given for Slack: the stand-in accepts any, and the connector one of the form it reads. */
+export const SLACK_TOKEN = "xoxp-made-up-token-for-the-slack-stand-in"
 
 /** The shortest word of a line that is looked for in the logs by itself: a log has "the" and "is" in lines of its own. */
 const SHORTEST_TELLING_WORD = 5
@@ -109,6 +115,15 @@ export const test = base.extend<AppFixtures>({
     const { linear, close } = await linearStandInServer()
     try {
       await use(linear)
+    } finally {
+      await close()
+    }
+  },
+  // eslint-disable-next-line no-empty-pattern -- Playwright reads what a fixture needs from this pattern, and this one needs nothing
+  slack: async ({}, use) => {
+    const { slack, close } = await slackStandInServer()
+    try {
+      await use(slack)
     } finally {
       await close()
     }

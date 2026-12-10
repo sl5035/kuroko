@@ -1,6 +1,6 @@
 # Recording Notion
 
-A recording is what a throwaway workspace of Notion answered when Kuroko's Notion connector read it, as the connector's tests read a source. The tests play it back to the connector, so the connector is held to what Notion really says and not only to Notion's reference. This page is the scenario the recording is made by: what to stage in the workspace, the commands that read it, and what they must print. You stage the workspace and run the commands; whoever builds Kuroko with you runs the tests on what they wrote, and commits it.
+A recording is what a throwaway workspace of Notion answered when Kuroko's Notion connector read it, as the connector's tests read a source. Once the connector's suite test names the file, as it names the one written from Notion's reference, the tests play it back to the connector, so the connector is held to what Notion really says and not only to Notion's reference. This page is the scenario the recording is made by: what to stage in the workspace, the commands that read it, and what they must print. You stage the workspace and run the commands; whoever builds Kuroko with you runs the tests on what they wrote, and commits it.
 
 The commands send Notion nothing but reads, and write nothing but `fixtures/recordings/notion/recorded.json` and, beside it, the shape of Notion's answers in `recorded.shape.json`. Run them from the root of a checkout of Kuroko once `pnpm install` has run, on a Mac whose clock is set automatically. Nobody has made this recording yet: the counts below are what the connector is written to show.
 
@@ -54,7 +54,7 @@ date -u +%Y-%m-%dT%H:%M:%S.000Z
 
 **Two minutes after the last removal,** run the second pass, and hold its output against this page.
 
-**Why the waits.** The connector reads a page only once its last edit is 90 seconds old by Notion's clock, and Notion may keep a page's times to the minute: two minutes before each pass keep every edit clear of that. From the start of the first pass to the end of the second, nothing but the removals may change in the workspace. The second pass plays back what the first heard, and asks Notion only for what its listing names and for each page by its id, so any other change shows there alone, disagrees with what was heard, and a check fails.
+**Why the waits.** The connector reads a page only once its last edit is 90 seconds old by Notion's clock, and Notion may keep a page's times to the minute: two minutes before each pass keep every edit clear of that. From the start of the first pass to the end of the second, nothing but the removals may change in the workspace. The second pass plays back what the first heard, and asks Notion only who the token acts as and which pages it offers, as a check of the token does, then what it lists and each page by its id, so any other change shows there alone, disagrees with what was heard, and a check fails.
 
 ## The commands
 
@@ -132,7 +132,7 @@ What each flag is for:
 - `the shared suite: 14 of 14 checks pass on the source as it answers`, or `13 of 13` where no person has more than one version;
 - `asked the source <n> times, and wrote …/fixtures/recordings/notion/recorded.json`, then `make the scenario's removals now, then run the same command with --after-removals`.
 
-**The second pass** must say `second pass: asked by id, 8 are still there, 1 deleted, 2 out of sight`: `Retired runbook` is `deleted`, and `Vendor contacts` and `Draft announcement` are `out of sight`. It names nothing as `another version than the feed showed`: whether the removals move the time of `Engineering handbook`'s own last edit has not been seen, so if it names that page alone, hand the lines on. It says how many of its answers held `robin@example.test`, and ends `the shared suite: 16 of 16 checks pass on the source as it answers`, or `15 of 15`: two checks more than the first pass. Whether putting `Retired runbook` in the trash moved the time of its last edit is in none of these lines: the file holds Notion's answer for it as the first pass read it and as the second asked for it in the trash, and whoever builds Kuroko with you compares the two.
+**The second pass** must say `second pass: asked by id, 8 are still there, 1 deleted, 2 out of sight`: `Retired runbook` is `deleted`, and `Vendor contacts` and `Draft announcement` are `out of sight`. It names nothing as `another version than the feed showed`: whether the removals move the time of `Engineering handbook`'s own last edit has not been seen, so if it names that page alone, hand the lines on. It says how many of its answers held `robin@example.test`, and `the shared suite: 16 of 16 checks pass on the source as it answers`, or `15 of 15`: two checks more than the first pass. Its last line is `asked the source <n> times, and wrote …/fixtures/recordings/notion/recorded.json`. Whether putting `Retired runbook` in the trash moved the time of its last edit is in none of these lines: the file holds Notion's answer for it as the first pass read it and as the second asked for it in the trash, and whoever builds Kuroko with you compares the two.
 
 ## When a command stops or fails, and afterwards
 
@@ -141,7 +141,7 @@ A command that stops says why in one line that begins `kuroko recorder:`, and wr
 - `set KUROKO_RECORD_NOTION_TOKEN to the throwaway account's secret`: the variable is not set in this shell. Set it as above.
 - `the options cannot be read`, or a line that names a flag: the command was mistyped. Nothing was asked.
 - `the moment inside the scenario, …, has not come yet`: `<during>` was mistyped.
-- `the source says of the credential: auth_failed` or `forbidden`: the token is wrong, has expired, or lacks the Notion API capability. Asking again with a refused token is what gets an account limited: correct the token first.
+- `the source says of the credential: auth_failed` or `forbidden`, or `api.notion.com answered … with <status>: a recording holds no refusal`: the token is wrong, has expired, or lacks the Notion API capability. Asking again with a refused token is what gets an account limited: correct the token first.
 - `the credential does not offer 1 of the containers named`: `<page id>` is not A's 32 digits, or holds its dashes.
 - `a POST to api.notion.com/v1/data_sources/<id>/query was not sent: a recorder only reads`: a query's address is not among the `--reads`. If the id is not the one the first pass named, the connector followed the linked view: hand the lines on.
 - `… of the planted texts are in nothing the source said`: `wren-lattice` or `sorrel-anchor` is not in the workspace as the tables give it.

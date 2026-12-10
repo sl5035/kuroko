@@ -2,7 +2,7 @@
 
 Kuroko reads your Google calendar through a client that you make in a Google Cloud project of your own, which only your Google account can sign in to. It asks Google only to view your calendar's events. The one other thing it ever asks of Google is to end its access, when you remove the account.
 
-**What was run.** The sign-in and the calendar's read are written from Google's pages and are tested against answers written from them. They have **not yet been run against Google,** and nobody has clicked through the steps below: their labels are quoted from Google's help pages, and the first real connection has to confirm them. Settings connects Google, but nothing in Kuroko uses the calendar yet: the meeting brief and the cue that read it come with a later version, and while both are off Kuroko reads nothing ([using-kuroko.md](../using-kuroko.md#googles-calendar)).
+**What was run.** The sign-in and the calendar's read are written from Google's pages and are tested against answers written from them. They have **not yet been run against Google,** and nobody has clicked through the steps below: their labels are quoted from Google's help pages, and the first real connection has to confirm them. Settings connects Google, and Kuroko reads its calendar for the meeting brief and the cue, each off until you switch it on in Settings, Calendar: while both are off Kuroko reads nothing ([using-kuroko.md](../using-kuroko.md#googles-calendar)).
 
 ## Make a client at Google
 
@@ -22,7 +22,7 @@ The labels are Google's own, as its help pages had them on the day at the foot o
 ## Give the client to Kuroko
 
 - **In the app:** Settings, Sources, Connect Google. Paste the client ID and the client secret, which the file holds as `installed.client_id` and `installed.client_secret`, and click **Connect**. Your browser opens Google's page: pick the same account, leave the box for your calendar's events ticked, click **Allow**, and close the tab when it says so. You have five minutes. Kuroko then checks the account, and its row says who it acts as.
-- **FileVault.** Before the account is made, Kuroko asks macOS whether FileVault is on. The account is made either way. When FileVault is off, or Kuroko cannot tell, the form says that what Kuroko reads is, or may be, kept unencrypted on this Mac. Google's policy asks that its users' data be encrypted on a portable device: turn FileVault on in System Settings, Privacy & Security.
+- **FileVault.** Before the account is made, Kuroko asks macOS whether FileVault is on. The account is made either way. When FileVault is off, or Kuroko cannot tell, the form says that what Kuroko reads is, or may be, kept unencrypted on this Mac. Google's policy asks that its users' data be encrypted on a portable device: turn FileVault on in System Settings → Privacy & Security.
 - **From the command line,** for development: `sources connect google` takes the client's ID and secret and a refresh token from three variables ([command-line.md](../command-line.md)). It signs in to nothing and asks nothing about FileVault.
 
 Kuroko asks Google for your account's address (`openid` and `email`), which names who the account acts as, and for the view of your calendar's events (`calendar.events.readonly`), which changes nothing in it. A sign-in in which that box was left unticked connects nothing.
@@ -35,7 +35,7 @@ Kuroko asks Google for your account's address (`openid` and `email`), which name
 - **Left out, and erased here if it was read before:** a cancelled event, an all-day event, one you declined, one with nobody invited and no call, which is a block of your own time, and a recurring meeting that Google gives as its series rather than as the day's meeting.
 - **From which hosts:** `oauth2.googleapis.com`, for an access that lasts about an hour, and `calendarmcp.googleapis.com`, Google's calendar server, and no other.
 - **What it never does:** call a tool of the calendar server that changes anything (it calls `list_events` alone), read another calendar, follow a link, or fetch an attachment.
-- **A check,** when you connect and when you press Check the credential, asks Google for an access and reads who it acts as, and reads no event. Kuroko never checks a Google account by itself.
+- **A check,** when you connect, when you press Check the credential and when you press Run the checks in Settings, Diagnostics, asks Google for an access and reads who it acts as, and reads no event. Kuroko never checks a Google account by itself.
 
 ## What leaves your Mac because of it
 
@@ -61,7 +61,7 @@ Kuroko asks Google for your account's address (`openid` and `email`), which name
 - **Every row goes when both switches go off.**
 - **When Google refuses Kuroko's access,** as when you remove Kuroko under your Google Account's third-party access, or Google ends it, Kuroko erases the account's rows at its next read, and the account's row says that the credential was refused.
 - **Removing the account** erases its calendar rows at once, drops its credential from this Mac, and asks Google to end Kuroko's access. If that request fails, or Kuroko holds no credential for the account then, as its row says, Kuroko stays listed under your Google Account's third-party access until you remove it there.
-- **A backup of the database** that Kuroko made before an update can still hold calendar rows until newer backups replace it: delete the files in `backups/` in Kuroko's data folder to remove them there too.
+- **Kuroko's backups made before an erasure** still hold the calendar rows it erased until a fresh one replaces them, within the hour ([using-kuroko.md](../using-kuroko.md#deleting-and-what-is-really-erased)).
 
 ## When it stops working
 

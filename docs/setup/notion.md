@@ -26,7 +26,7 @@ Without user information, every page is still read and nobody is named: a mentio
 
 ## Give the token to Kuroko
 
-- **In the app:** Settings, Sources, Add, then Notion. The form first shows what Kuroko reads, keeps and sends (the notice below) and a box to tick that you agree: Add stays off, and nothing leaves the window, until the box is ticked and the token typed. Kuroko then checks the token and offers the pages at the top of what it sees. Choose the ones to read, and how far back.
+- **In the app:** Settings, Sources, Add a source: choose Notion. The form first shows what Kuroko reads, keeps and sends (the notice below) and a box to tick that you agree: Add stays off, and nothing leaves the window, until the box is ticked and the token typed. Kuroko then checks the token and offers the pages at the top of what it sees. Choose the ones to read, and how far back.
 - **From the command line,** for development on a throwaway workspace: `sources connect notion` takes the token from the variable `KUROKO_SOURCE_NOTION_TOKEN` ([command-line.md](../command-line.md)). It shows no notice and asks nothing: typing it agrees to what the notice says.
 
 ## What Kuroko reads
@@ -34,7 +34,7 @@ Without user information, every page is still read and nobody is named: a mentio
 - **The pages you choose, and everything under them:** the text of each page, its subpages, the pages in its toggles and columns, the databases that lie in it, and each of their rows with its properties, a line each before the row's own text. And the people they name: by name and, where the token gives them, by email address.
 - **Not read:** comments, uploaded files and images, a linked view of a database that lies elsewhere, a meeting's transcript, and a database at the top of the workspace, which is never offered: it is read only where it lies under a page you choose.
 - **What the check reads:** who the token acts as, and the titles of the pages at the top of what it sees, which it offers. It also asks for the content of the first page you chose, to learn whether the token may read it, and keeps nothing of it; while you have chosen none, it asks for the first page it offers, alone and not its content. It reads at most 50 replies of Notion's search, a hundred pages each: in a workspace of more pages a top page last edited long ago may not be offered, and a connection shared with just the pages to read avoids that. A page shared with an internal connection whose parent page it cannot see is offered; one in a toggle or a column of such a page is not.
-- **How far back:** a page last edited before the day you give is stored as nothing, but is read once to find what lies under it.
+- **How far back:** a page last edited before the day you give is stored as nothing, but its content is still read, at the first read and at each daily look, to find what lies under it.
 - **How late:** a page is read once its last edit is 90 seconds old by Notion's clock, since Notion may keep two edits of one minute under one time. Each page you chose is polled every 5 minutes, through Notion's search, each database's query and the trash, back to 10 minutes before the last poll's end, since search shows an edit late. A first read takes about two requests a page, at two requests a second.
 - **Once a day** Kuroko reads the content of every page and lists every row again, to learn what is gone: about one request for each page and row. A tag in a page that it cannot read gives that day's look up while the tag stands, and finds nothing gone.
 - **From which host:** `api.notion.com`, and no other. Every request names the version of Notion's API it was written for, `2026-12-01`.
@@ -50,7 +50,7 @@ Settings shows this before an account of Notion is added, with a box that reads 
 
 > Kuroko copies to this Mac the text of the pages you choose and of every page under them, the names and email addresses of the people they name, and the titles of the pages at the top of what the token can see, so that you can choose. It keeps them until you remove this source. It sends that text to your embedding provider, and excerpts of it to your answer model when you ask. It sends Notion read requests and nothing else: a personal access token could also write, so Kuroko's code allows eight kinds of read and no other request. Notion's developer terms ask Kuroko for your consent before it collects any of this.
 
-What the notice does not fit is on this page: a row's properties are copied with its text; a page older than the day you give is read once for what lies under it; the check asks for one page's content and keeps none of it; and what is hidden stays on this Mac until you remove the account. Nothing records that the box was ticked.
+What the notice does not fit is on this page: a row's properties are copied with its text; a page older than the day you give is still read each day for what lies under it; the check asks for one page's content and keeps none of it; and what is hidden stays on this Mac until you remove the account. Nothing records that the box was ticked.
 
 ## What a deletion in Notion does here
 
@@ -59,7 +59,7 @@ What the notice does not fit is on this page: a row's properties are copied with
 - **The daily look changes nothing when many pages look gone at once,** more than 20 that are also more than a fifth of the pages and rows Kuroko holds of the page you chose, as when a large part of it goes to the trash or moves out. Settings then says how many, and they stay in search and answers until you choose Ask about the missing items ([using-kuroko.md](../using-kuroko.md#settings)). While a tag it cannot read stands in a page, the daily look finds nothing gone.
 - **A page you chose that is put in the trash** is erased at the next poll, with everything read under it, and nothing of it is read while it stays there. Taken back out, a page stays erased until it changes.
 - **A page you chose that Notion no longer finds,** deleted for good or no longer shared with the token, keeps everything read of it and under it, in search and answers, until you remove the account. Its reads stop with an error until Notion answers for it again.
-- **Removing the account erases everything read through it,** the people included (`sources remove`, [command-line.md](../command-line.md)).
+- **Removing the account erases everything read through it,** the people included (`sources remove`, [command-line.md](../command-line.md)), though Kuroko's backups made before still hold it until a fresh one replaces them, within the hour ([using-kuroko.md](../using-kuroko.md#settings)).
 
 ## When a read stops
 

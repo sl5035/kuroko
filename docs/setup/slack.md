@@ -55,7 +55,7 @@ Slack uninstalls such an app when the member who installed it leaves the workspa
 
 ## Give the token to Kuroko
 
-- **In the app:** Settings, Sources, Add a source: choose Slack, paste the token as its User OAuth Token, and click Add. Before the account is made, Kuroko asks macOS whether FileVault is on. The account is made either way. When FileVault is off, or Kuroko cannot tell, the form says that what Kuroko reads from Slack is kept unencrypted on this Mac, and that FileVault is in System Settings, Privacy & Security. Then Choose what to read offers the channels you are in that are not archived, by name, with How far back.
+- **In the app:** Settings, Sources, Add a source: choose Slack, paste the token as its User OAuth Token, and click Add. Before the account is made, Kuroko asks macOS whether FileVault is on. The account is made either way. When FileVault is off, or Kuroko cannot tell, the form says that what Kuroko reads from Slack is, or may be, kept unencrypted on this Mac, and that FileVault is in System Settings → Privacy & Security. Then Choose what to read offers the channels you are in that are not archived, by name, with How far back.
 - **From the command line,** for development: `sources connect slack` takes the token from the variable `KUROKO_SOURCE_SLACK_USER_TOKEN` ([command-line.md](../command-line.md)). It asks nothing about FileVault.
 
 ## Direct messages, for development only
@@ -98,14 +98,14 @@ Nothing made in the app reads a direct message: an account added in Settings rea
 https://api.slack.com/apps?new_app=1&manifest_json=%7B%22_metadata%22%3A%7B%22major_version%22%3A1%7D%2C%22display_information%22%3A%7B%22name%22%3A%22Kuroko%20(personal)%22%2C%22description%22%3A%22Reads%20the%20conversations%20I%20choose%20into%20Kuroko%20on%20my%20own%20Mac.%20Read-only.%22%7D%2C%22oauth_config%22%3A%7B%22scopes%22%3A%7B%22user%22%3A%5B%22channels%3Ahistory%22%2C%22groups%3Ahistory%22%2C%22channels%3Aread%22%2C%22groups%3Aread%22%2C%22users%3Aread%22%2C%22im%3Ahistory%22%2C%22mpim%3Ahistory%22%2C%22im%3Aread%22%2C%22mpim%3Aread%22%5D%7D%7D%2C%22settings%22%3A%7B%22org_deploy_enabled%22%3Afalse%2C%22socket_mode_enabled%22%3Afalse%2C%22token_rotation_enabled%22%3Afalse%7D%7D
 ```
 
-An excerpt of a direct message is marked Direct message in the panel. A person whom only direct messages name is never among the names sent as key terms.
+An excerpt of a direct message is marked Direct message in the panel. A direct message adds nobody to the names sent as key terms. A person of the workspace is among them all the same where Slack shows that their profile changed in the last 30 days.
 
 ## What Kuroko reads
 
 - **The people of the workspace,** by the name each shows and their handle, and no email address, once a day.
-- **Of each channel you chose,** what people wrote: first messages and the replies in their threads, with their edits. A mention of a person or a channel is written with its name, a link with its address, and a file by its title or name, never its content.
+- **Of each channel you chose,** what people wrote: first messages and the replies in their threads, with their edits. A mention of a person is written with their name, else with the name the message gives them, else as @someone. A mention of a channel is written with the name the message gives it, or with its own name where it is the channel being read, and otherwise as #channel. A link is written with its address, and a file by its title or name, never its content.
 - **How often:** each channel every 2 minutes, which reads its last 72 hours again, and any thread whose replies Slack counts otherwise than before. Once a day, and whenever Kuroko has not read it for 10 minutes, as after your Mac slept, it reads the last 14 days again, with every thread that had a reply in the last 72 hours; after more than 14 days away, back to where it last read. The first read goes back 90 days.
-- **How far back:** 90 days at most, whatever you choose. Moving it to Everything later reads nothing again, since the last twelve months already reach past 90 days. After more than 90 days away, what was said before the last 90 is not read.
+- **How far back:** 90 days at most, whatever you choose. Moving it back later reads nothing again, since the last twelve months already reach past 90 days, and the choice says so: **The last 90 days, nothing read again**. Where the command line set a time within the last 90 days, moving it back reads the account again from the start, and the choice says **The last 90 days, read again from the start**. After more than 90 days away, what was said before the last 90 is not read.
 - **At what pace:** Slack allows an app 50 or more requests a minute, in a workspace, to each method that reads channels. Kuroko spreads an account's requests over the channels it reads, so that all of them together send about 40 a minute: with 20 channels, each sends a request every 30 seconds on average. A first read of many busy channels takes hours, and a channel's new messages wait while a read of it is under way: for minutes once a day while its 14 days are read again. When Slack says that the limit was reached, every channel of the account waits as long as Slack says.
 - **From which host:** `slack.com`, and no other.
 - **Never read:** a bot's messages, notices such as who joined a channel, link previews and attachments, reactions, and files themselves. A channel shared with another company, or waiting to be shared with one, is not offered.
@@ -115,7 +115,7 @@ An excerpt of a direct message is marked Direct message in the panel. A person w
 
 - **To Slack:** your token, and read-only requests that name the channels you chose by their ids, the times read between, the threads read, and the people whose names are looked up. A check of your token asks who it acts as and which scopes it holds, and lists the channels you are in: once a day, and whenever you ask for one or replace the token.
 - **To your model providers:** a message read from Slack is cut into chunks like any other source's. Its text goes to the embedding provider, and its excerpts to the answer model when a question finds them ([using-kuroko.md](../using-kuroko.md#what-leaves-your-mac)). An excerpt of a private channel is marked Private in the panel.
-- **What the copy holds** is other people's names and words. It stays on this Mac, and goes when you remove the account.
+- **What the copy holds** is other people's names and words. It stays on this Mac, and goes from the database when you remove the account.
 
 ## What is not read, or read late
 
@@ -135,7 +135,7 @@ An excerpt of a direct message is marked Direct message in the panel. A person w
 - **When much goes at once,** more than 20 messages of a channel and more than a fifth of those one read looked at, Kuroko erases none of them then. Each is counted in the channel's row among the items that could not be read, and is erased a day later if it is still missing.
 - **A message more than 14 days old is never erased here** by its deletion in Slack. Removing the account erases it.
 - **A channel deleted in Slack** erases nothing here: it stops being read, with an error in its row, and what was read of it stays until you remove the account.
-- **Removing the account erases everything read through it,** the people included (`sources remove`, [command-line.md](../command-line.md)).
+- **Removing the account erases everything read through it,** the people included (`sources remove`, [command-line.md](../command-line.md)), though Kuroko's backups made before still hold it until a fresh one replaces them, within the hour ([using-kuroko.md](../using-kuroko.md#settings)).
 
 ## Slack's terms, and whose reading decides
 

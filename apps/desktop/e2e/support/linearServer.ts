@@ -12,6 +12,8 @@ export interface LinearRequest {
 export interface LinearStandInServer {
   /** The address a core is given in place of Linear's own, as `sources.endpoints` holds it. */
   url: string
+  /** The IP address its server is bound to, as the server gives it once listening. */
+  address: string
   /** Every request answered from the workspace, in the order they came; a request answered with a 404 is not among them. */
   requests(): LinearRequest[]
 }
@@ -39,9 +41,9 @@ export async function linearStandInServer(): Promise<{ linear: LinearStandInServ
   })
   server.listen(0, "localhost")
   await once(server, "listening")
-  const { port } = server.address() as AddressInfo
+  const { address, port } = server.address() as AddressInfo
   return {
-    linear: { url: `http://localhost:${port}`, requests: () => [...answered] },
+    linear: { url: `http://localhost:${port}`, address, requests: () => [...answered] },
     close: () =>
       new Promise((resolve) => {
         server.close(() => resolve())

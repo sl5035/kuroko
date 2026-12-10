@@ -85,6 +85,8 @@ export interface SourceKind<S extends SourceName = SourceName> {
   notice?: { text: string; agreement: string }
   /** Whether an account of it can be set to read only what is newer than a time: a folder is read whole. */
   since: boolean
+  /** How many days back a read of it reaches at most, whatever time it is set to read from; none where that time alone bounds it. */
+  reachDays?: number
 }
 
 // A line for each source the protocol has, which the compiler asks for: a window takes no list from the protocol's code.
@@ -123,7 +125,8 @@ const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
     containers: t("conversations"),
     secrets: { userToken: t("User OAuth Token") },
     credential: t("Create your own Slack app from Kuroko's manifest, install it, and paste its User OAuth Token, which starts xoxp-."),
-    since: true
+    since: true,
+    reachDays: 90
   },
   google: {
     name: t("Google"),
@@ -256,7 +259,7 @@ function folderCheckInWords({ checking, check }: Pick<Source, "checking" | "chec
   if (check.answer?.problem !== "forbidden") return null
   return {
     words: t(
-      "Kuroko may not read this folder. Allow it under System Settings, Privacy & Security, Files and Folders, then press Check the folder."
+      "Kuroko may not read this folder. Allow it under System Settings → Privacy & Security → Files & Folders, then press Check the folder."
     ),
     wrong: true
   }
@@ -545,9 +548,19 @@ export function sinceChoices({ source, configured, since }: Pick<Source, "source
   if (since === null) return [{ id: "everything", label: t("Everything"), since: null }]
   return [
     { id: "kept", label: t("From {date}, as now", { date: dateInWords(new Date(since), now) }), since },
-    // Moving the time back has the core read every stream again from its start, which the choice says.
-    { id: "everything", label: t("Everything, read again from the start"), since: null }
+    { id: "everything", label: everythingInWords(source, since, now), since: null }
   ]
+}
+
+/** What the choice of everything says to an account set up with a time: how far back it reads, and whether from the start again. */
+function everythingInWords(source: string, since: string, now: Date): string {
+  const reachDays = sourceKind(source)?.reachDays
+  // Moving the time back has the core read every stream again from its start, which the choice says.
+  if (reachDays === undefined) return t("Everything, read again from the start")
+  // The core's own comparison: a source of a reach starts again only where the old time lies within it, so not at its very edge.
+  return Date.parse(since) > now.getTime() - reachDays * DAY_MS
+    ? t("The last {days} days, read again from the start", { days: reachDays })
+    : t("The last {days} days, nothing read again", { days: reachDays })
 }
 
 /** The ids `sources.configure` is sent: the ticked ones among those the last check offered, in the check's order. */
@@ -750,21 +763,21 @@ export function removalInWords({ source, label, secrets }: Pick<Source, "source"
   // Its removal has Google revoke the grant a sign-in made: the one request of Kuroko's that changes anything at a source.
   if (signsIn(source) && secrets.every(({ held }) => held)) {
     return t(
-      "Remove {label}? Kuroko erases its calendar rows at once, drops its credential from this Mac and asks Google to end Kuroko's access. A backup of the database that Kuroko made before an update can still hold calendar rows until newer backups replace it. To remove them there too, delete the files in the backups folder of Kuroko's data folder.",
+      "Remove {label}? Kuroko erases its calendar rows at once, drops its credential from this Mac and asks Google to end Kuroko's access. Kuroko's backups made before now still hold calendar rows until it replaces those backups: within the hour once the removal is done, while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it.",
       { label }
     )
   }
   // The core asks for the revocation only with the grant's three secrets: without them only the user can end the grant at Google.
   if (signsIn(source)) {
     return t(
-      "Remove {label}? Kuroko erases its calendar rows at once and drops its credential from this Mac. It cannot ask Google to end Kuroko's access, since it holds no credential for this account right now: remove Kuroko under your Google Account's third-party access. A backup of the database that Kuroko made before an update can still hold calendar rows until newer backups replace it. To remove them there too, delete the files in the backups folder of Kuroko's data folder.",
+      "Remove {label}? Kuroko erases its calendar rows at once and drops its credential from this Mac. It cannot ask Google to end Kuroko's access, since it holds no credential for this account right now: remove Kuroko under your Google Account's third-party access. Kuroko's backups made before now still hold calendar rows until it replaces those backups: within the hour once the removal is done, while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it.",
       { label }
     )
   }
   // A folder's account keeps no credential, and the folder's files are the user's own.
   if (isFolderSource(source)) {
     return t(
-      "Remove {label}? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. A backup of the database that Kuroko made before an update can still hold what was read until newer backups replace it. To remove it there too, delete the files in the backups folder of Kuroko's data folder. Nothing changes in the folder.",
+      "Remove {label}? What Kuroko read from it leaves search at once and is removed from Kuroko's database in the background, and an answer that quoted it loses those words as that happens, moments later. Kuroko's backups made before now still hold what was read until it replaces those backups: within the hour once the removal is done, while it runs and no meeting is live, and in a second backup folder, if you named one, the next time Kuroko can reach it. Nothing changes in the folder.",
       { label }
     )
   }

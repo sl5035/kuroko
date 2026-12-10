@@ -72,10 +72,16 @@ describe("the switch that asks macOS to start Kuroko at login", () => {
     for (const place of ["System Settings", "General", "Login Items & Extensions"]) {
       expect(loginItemInWords("requires-approval")).toContain(place)
     }
+    expect(loginItemInWords("requires-approval")).toBe(
+      "macOS waits for you to allow it: open System Settings → General → Login Items & Extensions, and switch Kuroko on there."
+    )
   })
 
   it("says where to look when macOS could not find Kuroko's login item", () => {
     for (const place of ["System Settings", "Login Items & Extensions"]) expect(loginItemInWords("not-found")).toContain(place)
+    expect(loginItemInWords("not-found")).toBe(
+      "macOS could not find Kuroko's login item, so Kuroko does not start at login. Check System Settings → General → Login Items & Extensions."
+    )
   })
 
   // An item that waits for the user's approval is one the switch asked for: it shows on, and the words say where to allow it.

@@ -13,6 +13,8 @@
     "./events": "./src/connectors/contract.ts",
     "./linear-stand-in": "./src/testing/linearStandIn.ts",
     "./process": "./src/bin/core.ts",
+    "./slack-stand-in": "./src/testing/slackStandIn.ts",
+    "./slack-workspace": "./src/testing/slackWorkspace.ts",
     "./testing": "./src/testing/index.ts"
   },
   "scripts": {

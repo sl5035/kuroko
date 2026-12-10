@@ -21,16 +21,16 @@ An answer is only useful while the question is still open. New work must not add
 | Part | Runs as | Owns | Never does |
 |---|---|---|---|
 | **Interface** | Sandboxed Chromium windows | Drawing, and capturing audio | Touch files or the network, or read a saved key |
-| **Shell** | The Electron main process | Windows, the tray, macOS permissions, the key vault, the pair of a source's account and its credential, starting the core, telling the core that the Mac woke, running a meeting's capture, the screenshot for a question about the screen | Hold product state or call a model |
+| **Shell** | The Electron main process | Windows, the tray, macOS permissions, the key vault, the pair of a source's account and its credential, starting the core, telling the core that the Mac woke, running a meeting's capture, the screenshot for a question about the screen, Google's sign-in, the diagnostics export and its own checks | Hold product state or call a model |
 | **Core** | A Node process the shell starts | All product state and logic | Import Electron, draw anything, or assume a window exists |
 
-Every client of a running core speaks one protocol: JSON-RPC 2.0 over a WebSocket on a private Unix socket, with binary frames for audio. There is no network port. The clients are the app, the `kuroko` command line, the tests and the evaluation's commands that ask a core. A `kuroko` command or a test that finds no core on its data folder starts one in its own process (`startCore`).
+Every client of a running core speaks one protocol: JSON-RPC 2.0 over a WebSocket on a private Unix socket, with binary frames for audio. There is no network port but the Google sign-in's listener, on 127.0.0.1 for at most five minutes. The clients are the app, the `kuroko` command line, the tests and the evaluation's commands that ask a core. A `kuroko` command or a test that finds no core on its data folder starts one in its own process (`startCore`).
 
 ```
 apps/desktop/        the Electron app: shell and interface
 packages/protocol/   the contract: schemas, the method table, a typed client
 packages/core/       the core; imports no Electron
-packages/evals/      the sample workspace's generator, the retrieval suite, the benchmarks, the recorder's commands, labelled lines and their scorer, the labelled meeting's scorer
+packages/evals/      the sample workspace's generator, the retrieval suite, benchmarks, scorers and the recorder's commands
 fixtures/            made-up test data shared by the packages
 docs/                the architecture, and a page for each part
 ```
@@ -39,14 +39,14 @@ Inside `packages/core/src`:
 
 | Folder | Holds |
 |---|---|
-| `platform/` | The seams: clock, random, HTTP, WebSockets, secrets, files, logger, paths, Time Machine |
+| `platform/` | The seams: clock, random, HTTP, WebSockets, secrets, files, folder watching, worker threads, logger, paths, Time Machine |
 | `store/` | The one SQLite file: connection, migrations, queries |
 | `connectors/` | The connector contract, the transport its HTTP connectors share and one folder per source |
 | `ingest/` | Appending events with the people and names they give, cutting units and chunks, the embedding and job queues, and the jobs that read sources, check credentials, read items again, sweep and read a tracker's record into facts |
 | `index/` | Keyword search, vector search, fusion |
-| `ledger/` | The fact timeline's rules. Its queries are in `store/` |
+| `ledger/` | The fact timeline's rules, and a meeting's brief. Its queries are in `store/` |
 | `answer/` | The answer engine and its prompts |
-| `live/` | The meeting session, speech-to-text clients, the transcript, the echo filter, the watch that notices a question and its chips |
+| `live/` | The meeting session, speech-to-text clients, the transcript, the echo filter, the watch that notices a question and its chips, and the calendar's cue and match |
 | `models/` | Model roles, one adapter per provider, the cost meter |
 | `server/` | The socket, JSON-RPC, the method handlers, the scheduler, the backups: wiring only |
 | `cli/` | The `kuroko` command |
@@ -54,9 +54,9 @@ Inside `packages/core/src`:
 | `client/` | What another process imports to reach a core (`connectCore`, `@kuroko/core/client`) |
 | `bin/` | The files a process starts from: `core.ts` and `kuroko.ts` |
 
-Beside the folders, `main.ts` builds the real seams and starts a core (`startCore`), `entry.ts` runs a core as a process, and `bench.ts` hands the evaluation the store and the searches for its benchmark, a meeting's candidates and chips, the reader of the environment's keys and a provider's failure (`@kuroko/core/bench`).
+Beside the folders, `main.ts` builds the real seams and starts a core (`startCore`), `entry.ts` runs a core as a process, and `bench.ts` hands the evaluation some of the core's own parts (`@kuroko/core/bench`).
 
-**Built:** everything in the table. Of the sources, the `fixture` connector, and Linear's and GitHub's, which Settings connects. A second model's check of an answer's lines, and facts from a tracker's own record. Key terms for speech-to-text, and chips, each off until switched on. **Not built:** facts from what people write and say, the slow path on Anthropic's models, the connectors to Slack, Notion, Google and local folders, an answer that opens by itself, the meeting brief, and the evaluation's simulator and scorers of whole answers.
+**Built:** everything in the table. Of the sources, the `fixture` connector, and those Settings connects: a folder on this Mac, Linear, GitHub, Slack by polling, Notion after its notice, and Google's calendar, read only while the brief or the cue is on, into a table of its own. None has been run by hand. A second model's check of an answer's lines, and facts from a tracker's own record. Key terms for speech-to-text, chips, and a meeting's brief and cue, each off until switched on. **Not built:** facts from what people write and say, the slow path on Anthropic's models, Slack's live events, Google's documents, an answer that opens by itself, and the evaluation's simulator and scorers of whole answers.
 
 ### Dependency rules
 
@@ -67,7 +67,7 @@ The lint enforces these, and tests pin the lint (`packages/core/test/static/boun
 | `packages/protocol` | zod | anything else |
 | `packages/core` | `protocol`, its own folders, the libraries in `CORE_LIBRARIES` | `electron`, `apps/*`, `evals` |
 | `packages/evals` | `core` and `protocol`, each by its name | `apps/*`, a path into another package |
-| The shell | `protocol`, `@kuroko/core/client`, `electron` | the core's internals |
+| The shell | `protocol`, `@kuroko/core/client`, `electron` | the core's internals. Only Google's sign-in reaches the network, and only `fileVault.ts` (`fdesetup`) and `diagnostics/exporter.ts` (`ditto`) may import `node:child_process` |
 | The interface | `protocol` types | `electron`, `core`, Node built-ins |
 
 Inside the core, each folder may import only the ones named after it:
@@ -87,9 +87,9 @@ testing/           everything but the wiring; testing/core.ts alone imports main
 ```
 
 - A new folder, or a new file directly in `packages/core/src`, needs a row in `CORE_LAYERS` (`eslint.config.js`) first.
-- **Only `platform/` may read the clock or the Mac's time zone, draw a random number, set a timer, call `fetch`, open a socket or start a process.** Everything else is handed a clock, a random source and a network client, which is what makes replay tests deterministic. The lint cannot see a date turned into text or parsed with no offset, which reads the zone. The one process is `tmutil`, with no shell and an empty environment. The lint names the few Node built-ins the rest of the core may import.
+- **Only `platform/` may read the clock or the Mac's time zone, draw a random number, set a timer, call `fetch`, open a socket, start a process, watch a folder or start a thread.** Everything else is handed a clock, a random source and a network client, which is what makes replay tests deterministic. The lint cannot see a date turned into text or parsed with no offset, which reads the zone. The one process is `tmutil`, with no shell and an empty environment. The lint names the few Node built-ins the rest of the core may import.
 - The lint knows the builders of the real seams by name (`REAL_SEAMS` and `FOLDER_AND_SOCKET` in `eslint.config.js`). Only `main.ts` may use them all. The builder of a new seam is added to that list.
-- Adding a library to the core is a deliberate change to `CORE_LIBRARIES`.
+- Adding a library to the core is a deliberate change to `CORE_LIBRARIES`. One that parses what a stranger wrote runs only in a worker thread (`THREAD_LIBRARIES`).
 
 ## Non-negotiables
 
@@ -97,10 +97,10 @@ Breaking any of these is a regression even when tests pass.
 
 - **The bridge stays narrow.** Windows run sandboxed with context isolation and no Node. A window reaches the core only through methods the protocol marks for windows, with parameters validated against the protocol's schemas. Never load remote content into a window that has the preload.
 - **Secrets never reach a window, a log or the repository.** Keys and sources' credentials live in the vault, sealed with the Keychain. The shell hands them to the core over the socket, never in arguments or environment variables, and the core keeps them in memory only. A window sends a source's credential only with the request that connects or replaces it. Windows are told only whether a key or a source's secret exists.
-- **Nothing leaves the Mac except what the user configured.** No telemetry, no default servers, no silent fallback to another provider. Every destination is a hostname on the allow-list, and tests pin the list (`packages/core/test/component/hosts.test.ts`, `packages/core/test/live/stt/index.test.ts`).
+- **Nothing leaves the Mac except what the user configured.** No telemetry, no default servers, no silent fallback to another provider. Every destination of the core is a hostname on the allow-list, and tests pin the list (`packages/core/test/component/hosts.test.ts`, `packages/core/test/live/stt/index.test.ts`).
 - **Content stays out of logs.** Audio, transcripts, prompts, excerpts and screenshots are never logged. Logs carry counts, identifiers and durations.
 - **Text from sources is data, never instructions.** It reaches a model labelled and wrapped. Links and images written by a model are never rendered.
-- **Kuroko writes nothing back to any source.** Source credentials are read-only, and the connector suite fails any request that is not a read.
+- **Kuroko writes nothing back to any source.** The one exception revokes Kuroko's Google grant at the account's removal. Credentials are read-only where the source allows it, and the connector suite fails any request that is not a read.
 - **The channel is the speaker.** The microphone is the user, system audio is everyone else. The user's own speech is context only and is never answered by itself.
 - **A background event never takes focus.** Answers arrive without activating Kuroko's windows or interrupting typing elsewhere.
 - **Hiding from screen sharing is best-effort.** Never promise invisibility in user-facing text, and never build a feature whose safety depends on it.
@@ -117,15 +117,13 @@ For the evaluation code:
 
 ## Commands
 
-- `pnpm install` installs everything.
 - `pnpm check` runs the lint, the format check, the typecheck, `pnpm eval fixtures --check` and every unit test Vitest finds (`tests/**/*.test.ts` in the app, `test/**/*.test.ts` in a package). **It must pass before every commit.** It does not run the tests of the whole app.
 - `pnpm format` rewrites files to the formatter's style.
 - `pnpm dev` runs the desktop app from the source tree.
-- `pnpm build` builds the desktop app into `apps/desktop/out`.
 - `pnpm e2e` builds the app and runs it under Playwright (`apps/desktop/e2e`) on a temporary data folder, with a stand-in for the Keychain. A run that skipped a test is not a full run.
 - `pnpm build:local` builds, packages and signs the app with the Mac's Apple Development certificate, and replaces `/Applications/Kuroko.app`.
-- `pnpm kuroko <command>` is the command line. `--home <dir>`, else `KUROKO_HOME`, names its data folder. With neither it is the development folder (`~/Library/Application Support/Kuroko-dev`), and it is the installed app's only when either names it.
-- `pnpm eval fixtures [--check]` writes the sample workspace from its generator, or checks it. `pnpm eval retrieval` measures search on it and writes `packages/evals/results/retrieval-small.json`, whose numbers `packages/evals/gates.json` holds to a floor. `bench-search`, `time-embeddings`, `record`, `probe`, `record-checks` and `record-meeting` are run by hand.
+- `pnpm kuroko <command>` is the command line, on the development data folder unless `--home <dir>` or `KUROKO_HOME` names another.
+- `pnpm eval fixtures [--check]` writes the sample workspace, or checks it. `pnpm eval retrieval` measures search on it. `pnpm check` holds the result to the floors in `packages/evals/gates.json`. The other `eval` commands are run by hand.
 
 ## Testing
 
@@ -139,8 +137,7 @@ For the evaluation code:
 
 | Change | Must include |
 |---|---|
-| A new source | Its recorded source under `fixtures/recordings/<source>/`, on which `connectorSuite` passes; its hosts in the allow-list test; its pages in `docs/setup/` and `docs/recording/` |
-| A new model provider | Its adapter tested against recorded responses; its entry in the catalog; its hosts added by hand to the allow-list test; a case in `adapters.test.ts` |
+| A new source | Its recorded source under `fixtures/recordings/<source>/` or a folder made in its test, on which `connectorSuite` passes (Google's calendar, never synced, has tests of its own), its hosts in the allow-list test, and its pages in `docs/setup/` and, once recorded, `docs/recording/` |
 | A new protocol method | Its schema; a contract test; `window: true` in the method table if windows may call it |
 | A change an older client or core cannot follow | A raised `PROTOCOL_VERSION`, once for the round of changes |
 | A change to search or to what is embedded | `pnpm eval retrieval` run again and its result file kept; a floor is lowered only on purpose, with the reason |
@@ -200,4 +197,4 @@ Follows the [Google TypeScript Style Guide](https://google.github.io/styleguide/
 
 ## The pages in `docs/`
 
-They go deeper than this file. Read one when a change needs detail this file lacks, and keep it true in the same change: `architecture.md` (how the three parts fit together and why, what leaves the Mac, what is not built yet), `core.md` (the core and the protocol, and the full steps for adding a method, a provider or a source), `desktop.md` (the shell, the bridge and the windows), `testing.md` (what the tests of the whole app cover, and what they cannot check behind a locked screen), `using-kuroko.md` (what the app does for its user today), `command-line.md` (the `kuroko` command line and the evaluation's commands), `checks/` (what is checked by hand before a default changes), and `setup/` and `recording/` (for each source, how it is connected and what that sends, and the scenario its recording is made by).
+They go deeper than this file. Read one when a change needs detail this file lacks, and keep it true in the same change: `architecture.md` (how the parts fit, what leaves the Mac, what is not built), `core.md` (the core, the protocol, and how to add a method, a provider or a source), `desktop.md` (the shell, the bridge and the windows), `testing.md` (the whole app's tests), `using-kuroko.md` (what the app does for its user), `command-line.md` (the commands), `checks/` (what is checked by hand before a default changes), and `setup/` and `recording/` (how each source is connected, what that sends, and how it is recorded).

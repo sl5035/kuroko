@@ -183,6 +183,33 @@ describe("what Diagnostics says a check of the core's found", () => {
     )
   })
 
+  it("words the check of a folder as a folder's, and never as a credential's", () => {
+    const accounts = new Map([[ACCOUNT, "Team notes"]])
+    const folder = (code: string): DoctorCheck => found(`source.${ACCOUNT}`, code, { source: "localfs", missing: 1, error: "schema_drift" })
+    const worded = ["source_ok", "key_restricted", "unavailable", "no_reply", "check_failed"]
+    const shownByCode = ["key_rejected", "rate_limited", "no_credential", "other_identity"]
+
+    expect(said(folder("source_ok"), accounts)).toEqual({ label: "Team notes", sentence: "Kuroko can read Team notes." })
+    expect(said(folder("key_restricted"), accounts).sentence).toBe(
+      "macOS does not let Kuroko read Team notes. Allow Kuroko in System Settings → Privacy & Security → Files & Folders."
+    )
+    expect(said(folder("unavailable"), accounts).sentence).toBe(
+      "Kuroko could not find Team notes where it was added, or could not look at it."
+    )
+    expect(said(folder("no_reply"), accounts).sentence).toBe("The check of Team notes did not end within 10 seconds.")
+    expect(said(folder("check_failed"), accounts).sentence).toBe("The check of Team notes failed (schema_drift).")
+    for (const code of worded) {
+      const { sentence } = said(folder(code), accounts)
+      expect(sentence).not.toBe(code)
+      expect(sentence).not.toMatch(/credential/i)
+    }
+    for (const code of shownByCode) expect(said(folder(code), accounts).sentence).toBe(code)
+    expect([...worded, ...shownByCode].sort()).toEqual([...DOCTOR_CODES.source].sort())
+    expect(said(found(`source.${OTHER_ACCOUNT}`, "key_restricted", { source: "github", missing: 1 }), accounts).sentence).toBe(
+      "GitHub refuses part of what Kuroko reads with this credential. Permissions it names as missing: 1."
+    )
+  })
+
   // A newer core's: the protocol takes any id and any code of their forms, so that an older window can show them.
   it("shows a check it has no words for by its id and its code", () => {
     expect(said(found("backups.daily", "backup_unread", { missing: 1 }))).toEqual({ label: "backups.daily", sentence: "backup_unread" })
@@ -211,7 +238,7 @@ describe("what Diagnostics says a check of the shell's found", () => {
 
   it.each([
     ["on", "FileVault is on."],
-    ["off", "FileVault is off, so what Kuroko keeps is not encrypted on disk. Turn it on in System Settings, Privacy & Security."],
+    ["off", "FileVault is off, so what Kuroko keeps is not encrypted on disk. Turn it on in System Settings → Privacy & Security."],
     ["unknown", "Kuroko could not tell whether FileVault is on."]
   ])("says of FileVault, for the code %s, whether what Kuroko keeps is encrypted and where to turn it on", (code, sentence) => {
     expect(said(found("filevault", code))).toEqual({ label: "FileVault", sentence })
@@ -237,7 +264,7 @@ describe("what Diagnostics says a check of the shell's found", () => {
   it.each([
     ["granted", "Kuroko may use the microphone."],
     ["not_determined", "macOS has not been asked yet whether Kuroko may use the microphone. It asks at the first meeting."],
-    ["denied", "macOS does not let Kuroko use the microphone. Allow Kuroko in System Settings, Privacy & Security, Microphone."],
+    ["denied", "macOS does not let Kuroko use the microphone. Allow Kuroko in System Settings → Privacy & Security → Microphone."],
     ["restricted", "This Mac's settings do not let Kuroko use a microphone."],
     ["unknown", "macOS did not say whether Kuroko may use the microphone."]
   ])("says of the microphone, for the code %s, what macOS lets Kuroko do and where to change it", (code, sentence) => {
@@ -253,7 +280,7 @@ describe("what Diagnostics says a check of the shell's found", () => {
     ],
     [
       "denied",
-      "macOS does not let Kuroko capture the screen for a question about your screen. Allow Kuroko in System Settings, Privacy & Security, Screen & System Audio Recording, then quit and open Kuroko again: macOS tells a running app only after a restart."
+      "macOS does not let Kuroko capture the screen for a question about your screen. Allow Kuroko in System Settings → Privacy & Security → Screen & System Audio Recording, then quit and open Kuroko again: macOS tells a running app only after a restart."
     ],
     ["restricted", "This Mac's settings do not let Kuroko capture the screen for a question about your screen."],
     ["unknown", "macOS did not say whether Kuroko may capture the screen."]
@@ -271,7 +298,7 @@ describe("what Diagnostics says a check of the shell's found", () => {
     ["heard", "The last meeting that listened to system audio since Kuroko started heard sound from it."],
     [
       "silent",
-      "The last meeting that listened to system audio heard only silence from it. If a call was going on, macOS may not let Kuroko record it: check Screen & System Audio Recording in System Settings."
+      "The last meeting that listened to system audio heard only silence from it. If a call was going on, macOS may not let Kuroko record it: check System Settings → Privacy & Security → Screen & System Audio Recording."
     ],
     ["refused", "macOS refused system audio to the last meeting."],
     ["failed", "System audio failed to open in the last meeting."],

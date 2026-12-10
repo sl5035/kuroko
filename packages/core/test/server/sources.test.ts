@@ -3096,13 +3096,15 @@ describe("an account of Google", () => {
   const MAYA_AT_GOOGLE: AccountIdentity = { ref: "google:user:104912385077395625517", name: "maya.okafor@example.com" }
   /** What Google's check answers of a grant it takes, with the calendar's scope: nothing is wrong, and nothing can be chosen. */
   const GRANTED: CheckAnswer = { problem: null, missing: [], containers: [], expiresAt: null }
-  // The methods that choose what an account reads, rest it, read it now or offer another credential for it, each with a call
-  // that an account of Linear standing as the Google one does is answered for.
+  // The methods that choose what an account reads, rest it, read or sweep it now, let a held sweep go on or offer another credential
+  // for it, each with a call that an account of Linear standing as the Google one does is answered for, but for the confirmation.
   const STEERING: [method: MethodName, params: (source: "google" | "linear") => unknown][] = [
     ["sources.configure", () => ({ accountId: OWN, containers: [], since: null })],
     ["sources.pause", () => ({ accountId: OWN })],
     ["sources.resume", () => ({ accountId: OWN })],
     ["sources.syncNow", () => ({ accountId: OWN })],
+    ["sources.sweepNow", () => ({ accountId: OWN })],
+    ["sources.confirmSweep", () => ({ accountId: OWN, stream: "issues", at: afterMs(0) })],
     [
       "sources.replaceCredential",
       (source) => ({ accountId: OWN, secrets: source === "google" ? { refreshToken: OTHER_TOKEN } : { apiKey: OTHER_TOKEN } })
@@ -3149,7 +3151,7 @@ describe("an account of Google", () => {
     }
   )
 
-  test.each(STEERING)(
+  test.each(STEERING.filter(([method]) => method !== "sources.confirmSweep"))(
     "%s is answered for an account of Linear that stands as the Google one does once marked set up",
     async (method, params) => {
       const { peer, wiring } = await servingAccountOf("linear", { setUp: true })
@@ -3162,6 +3164,16 @@ describe("an account of Google", () => {
       expect(wiring().map(([what]) => what)).toEqual(method === "sources.resume" ? [] : (TOLD_BY[method] ?? []))
     }
   )
+
+  test("sources.confirmSweep is refused for that account of Linear because no sweep of it waits, not for its source", async () => {
+    const { peer, told, wakes } = await servingAccountOf("linear", { setUp: true })
+
+    const refusal = await peer.request(1, "sources.confirmSweep", { accountId: OWN, stream: "issues", at: afterMs(0) })
+
+    // So the Google account's refusal is its source's, and not that of a sweep it reads no stream for.
+    expect(refusal).toEqual(errorOf(1, "conflict", NO_SWEEP_WAITS))
+    expect([await told(), wakes()]).toEqual([[], 0])
+  })
 })
 
 describe("a call whose writes cannot be committed", () => {

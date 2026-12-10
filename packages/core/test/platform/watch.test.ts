@@ -5,6 +5,9 @@ import { errorFields } from "../../src/platform/logger"
 import { nodeFolderWatch, type StopWatching, type WatchHandlers } from "../../src/platform/watch"
 import { ownTempHome } from "./support"
 
+// macOS starts each watch a moment late, and seconds late while its file-event daemon is busy: these wait on its real events.
+const REAL_EVENTS = { timeout: 60_000 }
+
 /** What one watch was told: what each change was handed, and the code of each end. */
 interface Told {
   changes: unknown[][]
@@ -38,7 +41,7 @@ async function writeUntilTold(file: string, told: Told): Promise<void> {
 }
 
 describe("nodeFolderWatch", () => {
-  test("tells of a file written in a folder under the one watched, and names nothing", async () => {
+  test("tells of a file written in a folder under the one watched, and names nothing", REAL_EVENTS, async () => {
     const { home } = ownTempHome()
     const notes = path.join(home, "watched", "notes", "2026")
     fs.mkdirSync(notes, { recursive: true })
@@ -53,7 +56,7 @@ describe("nodeFolderWatch", () => {
     expect(told.errors).toEqual([])
   })
 
-  test("tells nothing once the watch is stopped", async () => {
+  test("tells nothing once the watch is stopped", REAL_EVENTS, async () => {
     const { home } = ownTempHome()
     const first = path.join(home, "first")
     const second = path.join(home, "second")
