@@ -325,7 +325,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       return {}
     },
     "sources.sweepNow"({ accountId }) {
-      const { account, state } = own(accountId)
+      const { account, state } = ownSteered(accountId)
       if (!state.configured) throw new RpcError("conflict", NOT_SET_UP)
       if (account.status === "paused") throw new RpcError("conflict", PAUSED)
       // Nothing the listing says of the account changes by this, so nobody is told.
@@ -334,7 +334,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       return {}
     },
     "sources.confirmSweep"({ accountId, stream, at }, context) {
-      const { account, state } = own(accountId)
+      const { account, state } = ownSteered(accountId)
       if (!state.configured) throw new RpcError("conflict", NOT_SET_UP)
       if (account.status === "paused") throw new RpcError("conflict", PAUSED)
       const now = clock.now()
