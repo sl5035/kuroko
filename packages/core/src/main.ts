@@ -387,7 +387,7 @@ function prepareMeetings(
 ) {
   const { clock, logger, random, secrets, allowList, sockets } = platform
   const stt = chooseStt({ db, clock, logger, secrets, allowList, sockets, providers: sttProviders })
-  const keyterms = createKeytermSource({ db, clock, logger })
+  const keyterms = createKeytermSource({ db, clock, logger, attendees: () => meetingCalendar.attendeeNames() })
   const suggestions = createCoreSuggestions({
     db,
     clock,

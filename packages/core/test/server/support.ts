@@ -401,7 +401,7 @@ export function liveParts({
   const sessionService = createSessionService({
     ...bench,
     sttProvider: stt.provider,
-    keyterms: createKeytermSource(bench),
+    keyterms: createKeytermSource({ ...bench, attendees: () => [] }),
     meetingLog,
     questions: createCoreQuestionWatch({
       ...bench,
