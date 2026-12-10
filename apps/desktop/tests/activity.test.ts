@@ -258,18 +258,19 @@ describe("what Activity says was sent from this Mac", () => {
     expect(sentRows(sent([]), holding(), OWN_ADDRESSES, NOW)).toEqual([])
   })
 
-  it("notes on each row of a provider whose requests go to an address set in its stead that address's host, never its path", () => {
+  // The core records no address with a call or a stream, and the settings may have named another when those of a row went.
+  it("notes on each row of a provider the host the settings now send its requests to, never its path, nor that those counted went there", () => {
     const settings = addresses(
       { openai: "https://llm-proxy.example.com/v1/openai", anthropic: "http://localhost:4000/anthropic" },
       { deepgram: "wss://stt-proxy.example.com/deepgram/stream" }
     )
-    const sends = sent([calls({ role: "answer.fast" }), calls({ role: "embed" })], [streams({ keyterms: 1 })])
+    const sends = sent([calls({ role: "answer.fast", lastAt: at(2, 10) }), calls({ role: "embed" })], [streams({ keyterms: 1 })])
     const notes = sentRows(sends, holding("anthropic.apiKey"), settings, NOW).map(({ note }) => note)
     expect(notes).toEqual([
-      "Its requests go to the address set in Kuroko's settings, llm-proxy.example.com, not to OpenAI's own.",
-      "Its requests go to the address set in Kuroko's settings, llm-proxy.example.com, not to OpenAI's own.",
-      "1 of these streams was also sent names to listen for, from your own terms and your sources. Its requests go to the address set in Kuroko's settings, stt-proxy.example.com, not to Deepgram's own.",
-      "Its requests go to the address set in Kuroko's settings, localhost:4000, not to Anthropic's own."
+      "Kuroko's settings now send its requests to llm-proxy.example.com, not to OpenAI's own address. Those counted here may have gone to either.",
+      "Kuroko's settings now send its requests to llm-proxy.example.com, not to OpenAI's own address. Those counted here may have gone to either.",
+      "1 of these streams was also sent names to listen for, from your own terms and your sources. Kuroko's settings now send its requests to stt-proxy.example.com, not to Deepgram's own address. Those counted here may have gone to either.",
+      "Kuroko's settings now send its requests to localhost:4000, not to Anthropic's own address."
     ])
     expect(notes.join("\n")).not.toMatch(/\/v1|\/openai|\/anthropic|\/deepgram|\/stream/)
   })

@@ -50,7 +50,7 @@ export interface SentRow {
   count: string | null
   /** When the last was sent; null where nothing was sent. */
   last: string | null
-  /** That streams were also sent names to listen for, and where an address set in the settings took the requests. */
+  /** That streams were also sent names to listen for, and where the settings now send the provider's requests in its stead. */
   note: string | null
 }
 
@@ -176,14 +176,18 @@ function keytermsNote(keyterms: number): string | null {
   })
 }
 
-/** That the settings send a provider's requests to an address of their own, named by its host alone; null where they do not. */
-function addressNote(provider: string, endpoints: Readonly<Record<string, string | undefined>>): string | null {
+/** That the settings now send a provider's requests to an address of their own, named by its host alone; null where they do not. */
+function addressNote(provider: string, endpoints: Readonly<Record<string, string | undefined>>, counted: boolean): string | null {
   const address = Object.hasOwn(endpoints, provider) ? endpoints[provider] : undefined
   if (address === undefined) return null
-  return t("Its requests go to the address set in Kuroko's settings, {host}, not to {provider}'s own.", {
-    host: new URL(address).host,
-    provider: providerInWords(provider)
-  })
+  const words = { host: new URL(address).host, provider: providerInWords(provider) }
+  // The core records no address with a call or a stream, and the settings may have named another when those of a row went.
+  return counted
+    ? t(
+        "Kuroko's settings now send its requests to {host}, not to {provider}'s own address. Those counted here may have gone to either.",
+        words
+      )
+    : t("Kuroko's settings now send its requests to {host}, not to {provider}'s own address.", words)
 }
 
 /** Notes as one, each a sentence of its own; null where there is none. */
@@ -207,14 +211,14 @@ export function sentRows(
     what: isCallRole(sent.role) ? CALL_WORDS[sent.role] : sent.role,
     count: callsInWords(sent),
     last: lastInWords(sent.lastAt, now),
-    note: addressNote(sent.provider, settings["models.endpoints"])
+    note: addressNote(sent.provider, settings["models.endpoints"], true)
   }))
   const streams = sends.speech.map((sent) => ({
     to: providerInWords(sent.provider),
     what: AUDIO_WORDS[sent.channel](durationInDigits(sent.audioMs)),
     count: streamsInWords(sent.streams),
     last: lastInWords(sent.lastAt, now),
-    note: together(keytermsNote(sent.keyterms), addressNote(sent.provider, settings["stt.endpoints"]))
+    note: together(keytermsNote(sent.keyterms), addressNote(sent.provider, settings["stt.endpoints"], true))
   }))
   const held = new Set(keys.filter(({ set }) => set).map(({ name }) => name))
   const sentTo = new Set([...sends.models, ...sends.speech].map(({ provider }) => provider))
@@ -226,7 +230,7 @@ export function sentRows(
     what: t("Nothing sent in the last seven days."),
     count: null,
     last: null,
-    note: addressNote(provider, settings[PROVIDERS[provider].endpoints])
+    note: addressNote(provider, settings[PROVIDERS[provider].endpoints], false)
   }))
   return [...calls, ...streams, ...nothing]
 }
