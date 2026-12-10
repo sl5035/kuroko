@@ -193,9 +193,8 @@ function together(...notes: Array<string | null>): string | null {
 }
 
 /**
- * A row for each provider and kind of thing sent, in the order the core lists them: the model calls by provider and
- * role, then the streams by provider and channel. After them a row for each provider whose key is saved and that was
- * sent nothing, so that every provider that can be sent anything is listed. Each time by this Mac's clock, as seen from `now`.
+ * A row for each provider and kind of thing sent, then one for each provider with a saved key that was sent nothing, so
+ * that every provider that can be sent anything is listed. Each time is read by this Mac's clock, as seen from `now`.
  */
 export function sentRows(
   sends: MethodResult<"audit.sends">,

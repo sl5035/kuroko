@@ -34,7 +34,7 @@ export interface DoctorDependencies extends ConnectorSeams {
   providers: Pick<ProviderRegistry, "get">
   /** The speech-to-text provider a meeting would use, whose key is tried there. */
   stt: SttChoice
-  /** Where the meeting session stands: while a meeting is in session no table is checked and no key is tried. */
+  /** Where the meeting session stands: while a meeting is in session no table is checked and no speech-to-text stream is opened. */
   sessionService: Pick<SessionService, "standing">
 }
 

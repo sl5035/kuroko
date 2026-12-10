@@ -33,9 +33,8 @@ interface DoctorOptions {
 }
 
 /**
- * The doctor's methods as a core builds them over a bench: with the models a bench builds, the session a core runs on the
- * bench and its speech-to-text provider, for which it holds no key, the real connectors, of which it runs no account (the
- * bench's own is a loaded workspace's), and what the options name.
+ * The doctor's methods as a core builds them over a bench, holding no speech-to-text key and running no account of a source
+ * (the bench's own is a loaded workspace's), with what the options name.
  */
 function doctorOn(bench: Bench, { keys = [], db = bench.db, http = unreplied(bench) }: DoctorOptions = {}) {
   const { stt, sessionService, secrets, sockets } = liveParts({ bench })

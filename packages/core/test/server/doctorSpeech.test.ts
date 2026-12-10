@@ -35,9 +35,8 @@ function failing(code: number, text: string): string {
 }
 
 /**
- * The doctor's methods as a core builds them over a bench whose core holds the speech-to-text keys given, with the real
- * providers on scripted sockets, and runs no account of a source. `run` has the doctor run its checks once, for a caller
- * whose connection closes when `signal` aborts.
+ * The doctor over a bench whose core holds the speech-to-text keys given, with the real providers on scripted sockets, and
+ * runs no account of a source. `run` runs the checks once, for a caller whose connection closes when `signal` aborts.
  */
 function doctorHolding(keys: Record<string, string>, bench: Bench = openBench()) {
   const { stt, sessionService, sockets, secrets } = liveParts({ bench, secrets: keys })

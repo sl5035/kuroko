@@ -42,9 +42,8 @@ interface DoctorParts {
 }
 
 /**
- * The doctor's methods as a core builds them over a bench, for a core that holds `secrets` and builds its providers' clients
- * with `providers`, and that holds no speech-to-text key and runs no account of a source. What it answers has the doctor run
- * its checks once, for a caller whose connection closes when `signal` aborts.
+ * The doctor over a bench, for a core that holds no speech-to-text key and runs no account of a source: what it answers runs
+ * the checks once, for a caller whose connection closes when `signal` aborts.
  */
 function doctorOn(bench: Bench, { secrets, providers, http = unreplied(bench) }: DoctorParts) {
   const { stt, sessionService, sockets } = liveParts({ bench })

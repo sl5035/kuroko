@@ -141,10 +141,8 @@ function failure(code: string): Error {
 }
 
 /**
- * An exporter on a data folder of the test's own, its shell's log beside the core's, with a clock and timers the test sets, a
- * made-up user on a made-up Mac with a microphone chosen, a core that answers at once with an address set in a provider's
- * stead, and an archive that keeps what it was handed and writes the zip as ditto does, for every user of the Mac to read;
- * what was shown in Finder, and what was logged.
+ * An exporter on a data folder of the test's own, with a core that answers at once and an archive that keeps what it was
+ * handed and writes the zip as ditto does, for every user of the Mac to read, which the export then makes the user's alone.
  */
 function exporterOn(overrides: Partial<ExporterDeps> = {}) {
   const { home, paths } = ownTempHome()
