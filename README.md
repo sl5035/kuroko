@@ -13,7 +13,7 @@ What works today:
 - **Your data.** A daily backup, made anew soon after a deletion and kept out of Time Machine, and a cap of $5 in any 24 hours on what Kuroko spends by itself.
 - **Sources.** The meetings you keep. A folder of Markdown, text and PDF files (not yet tried in the installed app), Linear, GitHub, Slack, Notion and Google's calendar, connected in Settings. For development, a made-up sample workspace.
 
-Not built yet: Slack's live events, Google's documents, facts from what people write and say, and searching further on Anthropic's models.
+Not built yet: Slack's live events, Google's documents, and searching further on Anthropic's models.
 
 Only OpenAI's answers and embeddings and Deepgram's speech-to-text have been run by hand against the real services. Anthropic, AssemblyAI and the connectors to services are written from their documentation, and none has been run against its service: [docs/setup](docs/setup) has a page for each source.
 
