@@ -41,6 +41,8 @@ export interface SessionSeams {
   questions: QuestionWatch
   /** The chips, told of the user's words, which hold a chip back, and of the session's states. */
   suggestions: Pick<Suggestions, "userSpoke" | "sessionChanged">
+  /** The meeting calendar, told as the session ends. */
+  calendar: Pick<MeetingCalendar, "changed">
   /** Sends an event to every connection subscribed to it. */
   publish<E extends EventName>(event: E, params: EventParams<E>): void
 }
@@ -53,7 +55,15 @@ type SessionHandlers = Pick<
 const IDLE: SessionStanding = { state: "idle", meetingId: null }
 
 /** Builds the session of a core: what it tells goes out as the protocol's events, and the lines it keeps go into the event log. */
-export function createSessionService({ sttProvider, keyterms, meetingLog, suggestions, publish, ...seams }: SessionSeams): SessionService {
+export function createSessionService({
+  sttProvider,
+  keyterms,
+  meetingLog,
+  suggestions,
+  calendar,
+  publish,
+  ...seams
+}: SessionSeams): SessionService {
   let standing = IDLE
 
   function emit(event: LiveEvent): void {
@@ -73,6 +83,8 @@ export function createSessionService({ sttProvider, keyterms, meetingLog, sugges
       publish("session.state", { state, meetingId, reason })
       // Between these the meeting's row was written: it began, changed its status, ended or was erased.
       if (state === "live" || state === "paused" || state === "idle") publish("meetings.changed", { meetingId })
+      // The match and the meetings to choose from end with the session, and windows hear of it now; this never throws.
+      if (state === "idle") calendar.changed()
       // Told last: what the chips throw, which the session logs, keeps no client from hearing of the change.
       suggestions.sessionChanged(meetingId, state)
     }

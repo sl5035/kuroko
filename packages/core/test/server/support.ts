@@ -413,6 +413,7 @@ export function liveParts({
       userSpoke: (meetingId) => void chipsTold.push(`userSpoke ${meetingId}`),
       sessionChanged: (meetingId, state) => void chipsTold.push(`sessionChanged ${meetingId} ${state}`)
     },
+    calendar: { changed: () => {} },
     publish(event, params) {
       published.push({ event, params })
       relay.publish(event, params)

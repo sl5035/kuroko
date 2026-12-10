@@ -408,6 +408,7 @@ function prepareMeetings(
     meetingLog,
     questions,
     suggestions,
+    calendar: { changed: () => meetingCalendar.changed() },
     publish
   })
   const meetingCalendar = createMeetingCalendar({ db, clock, logger, standing: sessionService.standing, publish })

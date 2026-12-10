@@ -132,6 +132,30 @@ describe("the cue of a meeting on the calendar, in a core", () => {
   })
 })
 
+describe("the match of a meeting in session, in a core", () => {
+  test("is told to windows as the meeting starts with its cue clicked and as it ends, and at no other moment of the hour", async () => {
+    const testCore = await wokenCore()
+    const { client, heard } = testCore
+    await at(testCore, 60_000)
+    await at(testCore, 120_000)
+
+    await client.call("session.start", { source: "transcript", event: { accountId: GOOGLE_ACCOUNT, eventId: MEETING.eventId } })
+    const started = await client.call("calendar.events", {})
+    await at(testCore, 180_000)
+    await client.call("session.finish", {})
+    const ended = await client.call("calendar.events", {})
+    await at(testCore, HOUR)
+
+    expect(started).toEqual({ cue: null, match: SHOWN, candidates: [] })
+    expect(ended).toEqual({ cue: null, match: null, candidates: [] })
+    expect(heard.filter(({ event }) => event === "calendar.changed")).toEqual([
+      { event: "calendar.changed", at: 60_000 },
+      { event: "calendar.changed", at: 120_000 },
+      { event: "calendar.changed", at: 180_000 }
+    ])
+  })
+})
+
 describe("the brief of a meeting matched to its calendar event, in a core", () => {
   const KEY = "made-up-openai-key-0123456789"
   // Its words are in the workspace and its answer is not: the search finds chunks, and only the model can say they do not answer.
