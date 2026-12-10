@@ -102,6 +102,14 @@ export function deleteAliasesReadFrom(db: Db, { accountId, source, objectId }: O
   ).changes
 }
 
+/** Deletes, before those claims go, the names a model proposed from the claims of the readings named, and returns how many. */
+export function deleteAliasesReadFromRuns(db: Db, derivationIds: readonly string[]): number {
+  return db.run(
+    "DELETE FROM alias WHERE claim_id IN (SELECT id FROM claim WHERE derivation_id IN (SELECT value FROM json_each(?)))",
+    JSON.stringify(derivationIds)
+  ).changes
+}
+
 /** Deletes, before the subject goes, the names a model proposed from the claims about it, whoever made them, and returns how many. */
 export function deleteAliasesReadAbout(db: Db, subjectId: string): number {
   return db.run("DELETE FROM alias WHERE claim_id IN (SELECT id FROM claim WHERE subject_id = ?)", subjectId).changes

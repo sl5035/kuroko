@@ -1,7 +1,14 @@
 import { describe, expect, test } from "vitest"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
-import { MEETINGS_ACCOUNT } from "../../src/server/meetingLog"
-import { appendMeetingLine, insertMeeting, meetingLines, readMeeting, setMeetingStatus, type Db } from "../../src/store/index"
+import {
+  appendMeetingLine,
+  insertMeeting,
+  meetingLines,
+  MEETINGS_ACCOUNT,
+  readMeeting,
+  setMeetingStatus,
+  type Db
+} from "../../src/store/index"
 import type { MemoryLogger } from "../../src/testing/index"
 import { assertIndexInStep, at, deriveQueued, search, storedEvents } from "../ingest/support"
 import { errorOf, eventOf, greetedPeer, listeningPeer, type Peer, serveLive, successOf } from "./support"

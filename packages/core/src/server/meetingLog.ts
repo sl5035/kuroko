@@ -14,10 +14,8 @@ import { answersAskedIn } from "../store/answers"
 import type { Db } from "../store/database"
 import { liveTranscriptLines, type LiveMember } from "../store/events"
 import { deleteJobs } from "../store/jobs"
-import { meetingLines, readMeeting, type MeetingLine } from "../store/meetings"
+import { meetingLines, MEETINGS_ACCOUNT, readMeeting, type MeetingLine } from "../store/meetings"
 
-/** The account the user's own meetings are kept under: a source like any other, made when its first line is kept. */
-export const MEETINGS_ACCOUNT = "meetings"
 /** The kind of the jobs that append the lines of a meeting which the log did not take when they were stored. */
 export const CATCH_UP_JOB = "meeting_catch_up"
 /** How long such a job waits each time: after the append that failed, and after each try of its own that fails. */

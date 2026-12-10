@@ -1,15 +1,21 @@
 import { describe, expect, test } from "vitest"
 import { insertAccount, setAccountStatus } from "../../src/store/accounts"
 import {
+  accountSpeakers,
+  deleteDerivationClaims,
   deleteObjectClaims,
+  deleteObjectKeys,
+  derivationSpeakers,
   insertClaim,
   keyClaims,
   liveObjectsWithoutClaims,
   objectClaims,
   objectDerivations,
+  objectKeys,
   type NewClaim
 } from "../../src/store/claims"
 import type { Db } from "../../src/store/database"
+import type { ObjectRef } from "../../src/store/events"
 import { insert } from "./migrations/support"
 import { planOf } from "./support"
 import { ACCOUNT, CHANGED, CREATED, ISSUE, timelineDatabase } from "./timelineTables/support"
@@ -46,6 +52,28 @@ const CLAIM: NewClaim = {
 
 function storedIds(db: Db): string[] {
   return db.all<{ id: string }>("SELECT id FROM claim ORDER BY id").map((claim) => claim.id)
+}
+
+/** A second workspace of the tracker. */
+const OTHER = "acct-other"
+/** A subject of no account, which sorts after the issue. */
+const TOPIC = "topic-billing"
+// A step that reads a table whole: the list of ids a statement is handed is walked whole, and is no table.
+const SCAN_OF_A_TABLE = /SCAN (?!json_each)/
+
+/** The database with the second workspace and the topic in it. */
+function withOtherAndTopic(): Db {
+  const db = timelineDatabase()
+  insertAccount(db, {
+    id: OTHER,
+    source: "linear",
+    label: "Another made-up workspace",
+    config: {},
+    status: "connected",
+    createdAt: CREATED
+  })
+  insert(db, "entity", { id: TOPIC, type: "topic", label: "Billing migration", created_at: CREATED })
+  return db
 }
 
 describe("insertClaim", () => {
@@ -206,6 +234,44 @@ describe("deleteObjectClaims", () => {
   })
 })
 
+describe("deleteDerivationClaims", () => {
+  test("deletes every claim of the readings named, from whatever object, and names each key they spoke of once, by subject and then predicate", () => {
+    const db = withOtherAndTopic()
+    // Two readings of four claims, two of one key from two objects, and a third reading whose claims stay.
+    insertClaim(db, { ...CLAIM, id: "claim-1", predicate: "status", derivationId: "derivation-1" })
+    insertClaim(db, { ...CLAIM, id: "claim-2", subjectId: TOPIC, derivationId: "derivation-1" })
+    insertClaim(db, { ...CLAIM, id: "claim-3", derivationId: "derivation-2" })
+    insertClaim(db, { ...CLAIM, id: "claim-4", objectId: "issue:ENG-102", derivationId: "derivation-2" })
+    insertClaim(db, { ...CLAIM, id: "claim-5", accountId: OTHER, predicate: "due_date", derivationId: "derivation-3" })
+    insertClaim(db, { ...CLAIM, id: "claim-6", derivationId: "derivation-3" })
+
+    const keys = deleteDerivationClaims(db, ["derivation-2", "derivation-1"])
+
+    expect(keys).toEqual([
+      { subjectId: ISSUE, predicate: "owner" },
+      { subjectId: ISSUE, predicate: "status" },
+      { subjectId: TOPIC, predicate: "owner" }
+    ])
+    expect(storedIds(db)).toEqual(["claim-5", "claim-6"])
+  })
+
+  test("names no key and deletes nothing for no reading, or for readings that stored no claim", () => {
+    const db = timelineDatabase()
+    insertClaim(db, CLAIM)
+
+    expect(deleteDerivationClaims(db, [])).toEqual([])
+    expect(deleteDerivationClaims(db, ["derivation-2"])).toEqual([])
+    expect(storedIds(db)).toEqual(["claim-1"])
+  })
+
+  test("finds a reading's claims through the index of their derivations", () => {
+    const steps = planOf(timelineDatabase(), (noting) => deleteDerivationClaims(noting, ["derivation-1", "derivation-2"]))
+
+    expect(steps).toContain("claim_derivation (derivation_id=?)")
+    expect(steps).not.toMatch(SCAN_OF_A_TABLE)
+  })
+})
+
 describe("objectClaims", () => {
   const OBJECT = { accountId: ACCOUNT, source: "linear", objectId: "issue:ENG-101" }
   // That the issue is due on a day, as a model read it: stored after the tracker's claim, and its id sorts before that one's.
@@ -302,6 +368,101 @@ describe("objectDerivations", () => {
 
     expect(steps).toContain("SEARCH claim USING INDEX claim_object (account_id=? AND source=? AND object_id=?)")
     expect(steps).not.toContain("SCAN")
+  })
+})
+
+describe("derivationSpeakers", () => {
+  test("gives each object the claims of the readings named were read from once, by account, source and id, and none of another reading", () => {
+    const db = withOtherAndTopic()
+    const from = (accountId: string, source: string, objectId: string): ObjectRef => ({ accountId, source, objectId })
+    // Stored in another order than they are given in: one message made two claims of one reading and one of the other.
+    insertClaim(db, { ...CLAIM, id: "claim-1", ...from(ACCOUNT, "slack", "message:2"), derivationId: "derivation-1" })
+    insertClaim(db, { ...CLAIM, id: "claim-2", ...from(OTHER, "linear", "comment:c-1"), derivationId: "derivation-1" })
+    insertClaim(db, { ...CLAIM, id: "claim-3", ...from(ACCOUNT, "slack", "message:2"), subjectId: TOPIC, derivationId: "derivation-1" })
+    insertClaim(db, { ...CLAIM, id: "claim-4", ...from(ACCOUNT, "slack", "message:2"), predicate: "status", derivationId: "derivation-2" })
+    insertClaim(db, { ...CLAIM, id: "claim-5", ...from(ACCOUNT, "slack", "message:1"), derivationId: "derivation-2" })
+    insertClaim(db, { ...CLAIM, id: "claim-6", ...from(ACCOUNT, "linear", "issue:ENG-101"), derivationId: "derivation-2" })
+    insertClaim(db, { ...CLAIM, id: "claim-7", ...from(ACCOUNT, "github", "pull_request:7"), derivationId: "derivation-3" })
+
+    expect(derivationSpeakers(db, ["derivation-2", "derivation-1"])).toEqual([
+      from(OTHER, "linear", "comment:c-1"),
+      from(ACCOUNT, "linear", "issue:ENG-101"),
+      from(ACCOUNT, "slack", "message:1"),
+      from(ACCOUNT, "slack", "message:2")
+    ])
+    expect(derivationSpeakers(db, ["derivation-3"])).toEqual([from(ACCOUNT, "github", "pull_request:7")])
+    expect(derivationSpeakers(db, ["derivation-4"])).toEqual([])
+    expect(derivationSpeakers(db, [])).toEqual([])
+  })
+
+  test("finds a reading's claims through the index of their derivations", () => {
+    const steps = planOf(timelineDatabase(), (noting) => derivationSpeakers(noting, ["derivation-1", "derivation-2"]))
+
+    expect(steps).toContain("SEARCH claim USING INDEX claim_derivation (derivation_id=?)")
+    expect(steps).not.toMatch(SCAN_OF_A_TABLE)
+  })
+})
+
+describe("objectKeys", () => {
+  const OBJECT = { accountId: ACCOUNT, source: "linear", objectId: "issue:ENG-101" }
+
+  test("gives each key the object's claims spoke of once, by subject and then predicate, a key it spoke of only before it was read again too", () => {
+    const db = withOtherAndTopic()
+    // The first reading speaks of the issue's status, of its owner twice, and of the topic's owner.
+    insertClaim(db, { ...CLAIM, id: "claim-1", subjectId: TOPIC })
+    insertClaim(db, { ...CLAIM, id: "claim-2", predicate: "status" })
+    insertClaim(db, { ...CLAIM, id: "claim-3" })
+    insertClaim(db, { ...CLAIM, id: "claim-4", effectiveFrom: CREATED })
+    deleteObjectClaims(db, OBJECT)
+    // The second speaks of its owner alone.
+    insertClaim(db, { ...CLAIM, id: "claim-5", derivationId: "derivation-2" })
+    // Each of these three is read from another object: under another id, under another source, in another account.
+    insertClaim(db, { ...CLAIM, id: "claim-6", objectId: "issue:ENG-102", predicate: "due_date" })
+    insertClaim(db, { ...CLAIM, id: "claim-7", source: "slack", predicate: "due_date" })
+    insertClaim(db, { ...CLAIM, id: "claim-8", accountId: OTHER, predicate: "due_date" })
+
+    expect(objectKeys(db, OBJECT)).toEqual([
+      { subjectId: ISSUE, predicate: "owner" },
+      { subjectId: ISSUE, predicate: "status" },
+      { subjectId: TOPIC, predicate: "owner" }
+    ])
+    expect(objectKeys(db, { ...OBJECT, objectId: "issue:ENG-103" })).toEqual([])
+  })
+
+  test("finds an object's keys through the table's own key, in its order", () => {
+    const steps = planOf(timelineDatabase(), (noting) => objectKeys(noting, OBJECT))
+
+    expect(steps).toBe("SEARCH object_key USING PRIMARY KEY (account_id=? AND source=? AND object_id=?)")
+  })
+})
+
+describe("deleteObjectKeys", () => {
+  const OBJECT = { accountId: ACCOUNT, source: "linear", objectId: "issue:ENG-101" }
+
+  test("forgets every key of the object and says how many, and leaves its claims and the keys of every other object", () => {
+    const db = withOtherAndTopic()
+    insertClaim(db, { ...CLAIM, id: "claim-1" })
+    insertClaim(db, { ...CLAIM, id: "claim-2", predicate: "status" })
+    insertClaim(db, { ...CLAIM, id: "claim-3", subjectId: TOPIC })
+    insertClaim(db, { ...CLAIM, id: "claim-4", objectId: "issue:ENG-102" })
+    insertClaim(db, { ...CLAIM, id: "claim-5", source: "slack" })
+    insertClaim(db, { ...CLAIM, id: "claim-6", accountId: OTHER })
+
+    expect(deleteObjectKeys(db, OBJECT)).toBe(3)
+
+    expect(objectKeys(db, OBJECT)).toEqual([])
+    expect(storedIds(db)).toEqual(["claim-1", "claim-2", "claim-3", "claim-4", "claim-5", "claim-6"])
+    const owner = [{ subjectId: ISSUE, predicate: "owner" }]
+    expect(objectKeys(db, { ...OBJECT, objectId: "issue:ENG-102" })).toEqual(owner)
+    expect(objectKeys(db, { ...OBJECT, source: "slack" })).toEqual(owner)
+    expect(objectKeys(db, { ...OBJECT, accountId: OTHER })).toEqual(owner)
+    expect(deleteObjectKeys(db, OBJECT)).toBe(0)
+  })
+
+  test("finds an object's keys through the table's own key", () => {
+    const steps = planOf(timelineDatabase(), (noting) => deleteObjectKeys(noting, OBJECT))
+
+    expect(steps).toBe("SEARCH object_key USING PRIMARY KEY (account_id=? AND source=? AND object_id=?)")
   })
 })
 
@@ -410,5 +571,38 @@ describe("liveObjectsWithoutClaims", () => {
     expect(steps.replaceAll("SCAN source_account", "")).not.toContain("SCAN")
     // The index holds no head without a key: of the two documents, the one that has none is not found.
     expect(liveObjectsWithoutClaims(db, ["document"])).toEqual([{ accountId: ACCOUNT, source: "gdrive", objectId: "doc:1" }])
+  })
+})
+
+describe("accountSpeakers", () => {
+  test("lists the objects of an account that spoke of a key, each once, by source and then id, so many at most, and none of another account", () => {
+    const db = withOtherAndTopic()
+    const from = (accountId: string, source: string, objectId: string): ObjectRef => ({ accountId, source, objectId })
+    // Five claims of four objects, stored in another order than they are listed in. One message made two of them, and the
+    // pull request, which is first by its source, would be last by its id.
+    insertClaim(db, { ...CLAIM, id: "claim-1", ...from(ACCOUNT, "slack", "message:2") })
+    insertClaim(db, { ...CLAIM, id: "claim-2", ...from(ACCOUNT, "slack", "message:2"), subjectId: TOPIC })
+    insertClaim(db, { ...CLAIM, id: "claim-3", ...from(ACCOUNT, "slack", "message:1") })
+    insertClaim(db, { ...CLAIM, id: "claim-4", ...from(ACCOUNT, "github", "pull_request:7") })
+    insertClaim(db, { ...CLAIM, id: "claim-5", ...from(OTHER, "linear", "issue:ENG-7") })
+    // The first message spoke of the key only before it was read again.
+    deleteObjectClaims(db, from(ACCOUNT, "slack", "message:1"))
+
+    const first = accountSpeakers(db, ACCOUNT, 2)
+    for (const object of first) deleteObjectKeys(db, object)
+    const second = accountSpeakers(db, ACCOUNT, 2)
+    for (const object of second) deleteObjectKeys(db, object)
+
+    expect(first).toEqual([from(ACCOUNT, "github", "pull_request:7"), from(ACCOUNT, "slack", "message:1")])
+    expect(second).toEqual([from(ACCOUNT, "slack", "message:2")])
+    expect(accountSpeakers(db, ACCOUNT, 2)).toEqual([])
+    expect(accountSpeakers(db, OTHER, 2)).toEqual([from(OTHER, "linear", "issue:ENG-7")])
+    expect(accountSpeakers(db, "acct-nobody", 2)).toEqual([])
+  })
+
+  test("finds an account's objects through the table's own key, in its order", () => {
+    const steps = planOf(timelineDatabase(), (noting) => accountSpeakers(noting, ACCOUNT, 2))
+
+    expect(steps).toBe("SEARCH object_key USING PRIMARY KEY (account_id=?)")
   })
 })

@@ -2,12 +2,13 @@ import { describe, expect, test } from "vitest"
 import { MAX_JOB_ATTEMPTS, runDue } from "../../src/ingest/jobs"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
 import { recomputeKey } from "../../src/ledger/facts"
-import { CATCH_UP_JOB, CATCH_UP_WAIT_MS, MEETINGS_ACCOUNT, type MeetingLog } from "../../src/server/meetingLog"
+import { CATCH_UP_JOB, CATCH_UP_WAIT_MS, type MeetingLog } from "../../src/server/meetingLog"
 import {
   appendMeetingLine,
   insertClaim,
   insertMeeting,
   meetingLines,
+  MEETINGS_ACCOUNT,
   readAccount,
   readHead,
   readStream,
