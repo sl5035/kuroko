@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test"
 import fs from "node:fs"
 import { builtinModules } from "node:module"
 import path from "node:path"
+import { modulesLoaded } from "./support/modulesLoaded"
 
 const BUILT_CORE = path.resolve(__dirname, "../out/main/core.js")
 const BUILT_INTERFACE = path.resolve(__dirname, "../out/renderer")
@@ -11,7 +12,7 @@ test("the core's process is built into one file beside the shell's, with none of
   const built = fs.readFileSync(BUILT_CORE, "utf8")
   // The bundler marks where each source file begins, with the file's path from the app's folder.
   const sources = [...built.matchAll(/^\/\/#region (.+)$/gm)].map(([, file]) => file)
-  const loaded = [...built.matchAll(/\b(?:require|import)\(\s*["'`]([^"'`]+)["'`]\s*\)/g)].map(([, name]) => name)
+  const loaded = modulesLoaded(built)
 
   expect(sources).toContain("../../packages/core/src/bin/core.ts")
   expect(sources).toContain("../../packages/core/src/main.ts")
