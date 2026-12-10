@@ -328,12 +328,6 @@ test("a Slack account added in Settings is checked against a stand-in, with the 
     )
   }
 
-  // Every request the stand-in answered carried the token, and none read what is said in a conversation.
-  const requested = slack.requests()
-  expect(requested.length).toBeGreaterThan(0)
-  expect(requested.filter(({ authorization }) => authorization !== `Bearer ${SLACK_TOKEN}`)).toEqual([])
-  expect(requested.filter(({ path }) => READS_A_CONVERSATION.test(path))).toEqual([])
-
   // Removing asks first, in the row. Once it is gone, the core lists nothing and the vault holds nothing of it.
   await account.getByRole("button", { name: "Remove…", exact: true }).click()
   await account.getByRole("button", { name: "Remove Slack", exact: true }).click()
@@ -349,6 +343,13 @@ test("a Slack account added in Settings is checked against a stand-in, with the 
   expect(filesHolding(home, SLACK_TOKEN)).toEqual([])
   expect(shellLogged(home, "[sources] file vault not on")).toEqual(warned)
   expect(loggedOf(home, [PRIVATE_CHANNEL, SLACK_SELF, "Maya Okafor"])).toEqual([])
+
+  // Read once the app has quit, so that every request its core sent is among them, also one queued when the account was made:
+  // each carried the token, and none read what is said in a conversation.
+  const requested = slack.requests()
+  expect(requested.length).toBeGreaterThan(0)
+  expect(requested.filter(({ authorization }) => authorization !== `Bearer ${SLACK_TOKEN}`)).toEqual([])
+  expect(requested.filter(({ path }) => READS_A_CONVERSATION.test(path))).toEqual([])
 })
 
 test("removing one of two accounts leaves the other's open form as it was, and the kept meetings' row has no control", async ({
