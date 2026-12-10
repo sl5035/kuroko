@@ -51,6 +51,10 @@ interface EventRow extends Omit<StoredCalendarEvent, "organizer" | "attendees"> 
   attendeesJson: string
 }
 
+// What a row of the table, under the name `e`, holds as EventRow names it.
+const EVENT_COLUMNS = `e.account_id AS accountId, e.event_id AS eventId, e.starts_at AS startsAt, e.ends_at AS endsAt, e.title,
+  e.description, e.organizer_json AS organizerJson, e.attendees_json AS attendeesJson, e.conference_url AS conferenceUrl, e.link,
+  e.updated_at AS updatedAt, e.fetched_at AS fetchedAt`
 const PERSON_SCHEMA = z.strictObject({ email: z.string(), name: z.string().nullable(), self: z.boolean() })
 const ATTENDEES_SCHEMA = z.array(
   PERSON_SCHEMA.extend({
@@ -120,20 +124,24 @@ export function deleteAllCalendar(db: Db): number {
 export function readCalendarEvents(db: Db, between: { from: string; to: string }): StoredCalendarEvent[] {
   return db
     .all<EventRow>(
-      `SELECT e.account_id AS accountId, e.event_id AS eventId, e.starts_at AS startsAt, e.ends_at AS endsAt, e.title, e.description,
-         e.organizer_json AS organizerJson, e.attendees_json AS attendeesJson, e.conference_url AS conferenceUrl, e.link,
-         e.updated_at AS updatedAt, e.fetched_at AS fetchedAt
-       FROM calendar_event e JOIN source_account a ON a.id = e.account_id
+      `SELECT ${EVENT_COLUMNS} FROM calendar_event e JOIN source_account a ON a.id = e.account_id
        WHERE e.starts_at < ? AND e.ends_at > ? AND a.status <> 'disconnected'
        ORDER BY e.starts_at, e.event_id, e.account_id`,
       between.to,
       between.from
     )
-    .map(({ organizerJson, attendeesJson, ...event }) => ({
-      ...event,
-      organizer: organizerJson === null ? null : PERSON_SCHEMA.parse(JSON.parse(organizerJson)),
-      attendees: ATTENDEES_SCHEMA.parse(JSON.parse(attendeesJson))
-    }))
+    .map(storedEvent)
+}
+
+/** One event's row, unless its account is being removed. */
+export function readCalendarEvent(db: Db, accountId: string, eventId: string): StoredCalendarEvent | undefined {
+  const row = db.get<EventRow>(
+    `SELECT ${EVENT_COLUMNS} FROM calendar_event e JOIN source_account a ON a.id = e.account_id
+     WHERE e.account_id = ? AND e.event_id = ? AND a.status <> 'disconnected'`,
+    accountId,
+    eventId
+  )
+  return row === undefined ? undefined : storedEvent(row)
 }
 
 /**
@@ -160,6 +168,14 @@ export function readCalendarReads(db: Db): CalendarRead[] {
      FROM calendar_read r JOIN source_account a ON a.id = r.account_id
      WHERE a.status <> 'disconnected' ORDER BY r.account_id`
   )
+}
+
+function storedEvent({ organizerJson, attendeesJson, ...event }: EventRow): StoredCalendarEvent {
+  return {
+    ...event,
+    organizer: organizerJson === null ? null : PERSON_SCHEMA.parse(JSON.parse(organizerJson)),
+    attendees: ATTENDEES_SCHEMA.parse(JSON.parse(attendeesJson))
+  }
 }
 
 /** Writes one row a read brought, and says whether it overwrote other content than the read's. */

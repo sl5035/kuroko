@@ -152,6 +152,12 @@ export function peopleWithEmail(db: Db, identityId: string, emailNorm: string): 
   return people(db, "i.email_norm = ?2", identityId, emailNorm)
 }
 
+/** The people one of whose identities, in an account that is in use, has this address: lower case, as the calendar's rows hold it. */
+export function peopleWithAddress(db: Db, emailNorm: string): string[] {
+  // No identity's id is empty, so no identity is left out.
+  return people(db, "i.email_norm = ?2", "", emailNorm)
+}
+
 /** The people who have another identity of a source under this id of the source's own, in an account that is in use. */
 export function peopleWithExternalId(db: Db, identityId: string, source: string, externalId: string): string[] {
   return people(db, "i.source = ?2 AND i.external_id = ?3", identityId, source, externalId)

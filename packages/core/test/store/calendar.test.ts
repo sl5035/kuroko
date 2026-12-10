@@ -11,6 +11,7 @@ import {
   migrate,
   MIGRATIONS,
   openDatabase,
+  readCalendarEvent,
   readCalendarEvents,
   readCalendarReads,
   replaceCalendarWindow,
@@ -21,7 +22,7 @@ import {
   type Db
 } from "../../src/store/index"
 import { MemoryLogger } from "../../src/testing/index"
-import { closing, tempDir } from "./support"
+import { closing, planOf, tempDir } from "./support"
 
 // Made up: every event, person and address.
 
@@ -405,6 +406,39 @@ describe("readCalendarEvents", () => {
     expect(readCalendarEvents(db, WINDOW).map((event) => event.accountId)).toEqual([ACCOUNT])
     expect(readCalendarReads(db).map((read) => read.accountId)).toEqual([ACCOUNT])
     expect(held(db)).toHaveLength(2)
+  })
+})
+
+describe("readCalendarEvent", () => {
+  test("reads one event's row as readCalendarEvents reads it, its organizer and its attendees whole", () => {
+    const db = filled()
+
+    const read = readCalendarEvent(db, OTHER_ACCOUNT, "made-up-review")
+
+    expect(read).toEqual({ ...meeting("made-up-review"), accountId: OTHER_ACCOUNT, fetchedAt: NOW })
+    expect(read).toEqual(
+      readCalendarEvents(db, WINDOW).find((event) => event.accountId === OTHER_ACCOUNT && event.eventId === "made-up-review")
+    )
+  })
+
+  test("reads no row of an event its account does not hold, and none of an account whose removal was asked for", () => {
+    const db = database()
+    keep(db, ACCOUNT, [meeting("made-up-review")], NOW)
+    keep(db, GONE, [meeting("made-up-removed")], NOW)
+
+    expect(readCalendarEvent(db, ACCOUNT, "made-up-review")?.eventId).toBe("made-up-review")
+    expect(readCalendarEvent(db, OTHER_ACCOUNT, "made-up-review")).toBeUndefined()
+    expect(readCalendarEvent(db, ACCOUNT, "made-up-removed")).toBeUndefined()
+    expect(readCalendarEvent(db, GONE, "made-up-removed")).toBeUndefined()
+    expect(held(db)).toHaveLength(2)
+  })
+
+  test("reads the row by the table's key and its account by its id, and no table whole", () => {
+    const steps = planOf(filled(), (noting) => readCalendarEvent(noting, ACCOUNT, "made-up-review"))
+
+    expect(steps).toContain("SEARCH e USING INDEX sqlite_autoindex_calendar_event_1 (account_id=? AND event_id=?)")
+    expect(steps).toContain("SEARCH a USING INDEX sqlite_autoindex_source_account_1 (id=?)")
+    expect(steps).not.toContain("SCAN")
   })
 })
 

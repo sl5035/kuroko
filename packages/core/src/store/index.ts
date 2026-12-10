@@ -122,6 +122,7 @@ export {
   type TakeBackupOptions
 } from "./backup"
 export { markErased, markRewritten, readBackupState, settleOwed, startBackupState, type BackupState } from "./backupState"
+export { itemsInRepository, repositoryHoldsLiveItem } from "./brief"
 export {
   ASK_KINDS,
   CANDIDATE_OUTCOMES,
@@ -149,6 +150,7 @@ export {
   deleteCalendarEventsOf,
   deleteCalendarOf,
   deleteStaleCalendarEvents,
+  readCalendarEvent,
   readCalendarEvents,
   readCalendarReads,
   replaceCalendarWindow,
@@ -270,7 +272,7 @@ export {
   type Job,
   type JobStatus
 } from "./jobs"
-export { issuePrefixes, openProjectNames, peopleNamedSince, repositoryNames } from "./keyterms"
+export { issuePrefixes, openProjectNames, peopleNamedSince, repositoryNames, spokenName } from "./keyterms"
 export {
   appendMeetingLine,
   deleteMeeting,
@@ -315,6 +317,7 @@ export {
   insertIdentity,
   joinPerson,
   markSeen,
+  peopleWithAddress,
   peopleWithEmail,
   peopleWithExternalId,
   peopleWithHandle,

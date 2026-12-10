@@ -16,6 +16,8 @@ import {
 import { onTestFinished } from "vitest"
 import { z } from "zod"
 import { isoTimeSchema } from "../../src/connectors/contract"
+import { createFixtureConnector } from "../../src/connectors/fixture/index"
+import { syncStream } from "../../src/ingest/sync"
 import type { CandidateListener } from "../../src/live/questions/watch"
 import { STT_PROVIDERS } from "../../src/live/stt/index"
 import type { SttProvider } from "../../src/live/stt/types"
@@ -38,6 +40,7 @@ import { createSessionService, sessionHandlers, type SessionSeams } from "../../
 import { chooseStt, type SttProviderTable } from "../../src/server/stt"
 import { readSettings } from "../../src/store/index"
 import {
+  createTestPlatform,
   FakeClock,
   MemoryLogger,
   RecordedHttp,
@@ -48,7 +51,7 @@ import {
   type TestCore,
   type TestCoreOptions
 } from "../../src/testing/index"
-import { openBench, type Bench } from "../ingest/support"
+import { ACCOUNT, NEVER, openBench, type Bench } from "../ingest/support"
 import { ownTempHome, stoppedAfterTest } from "../platform/support"
 
 export type Frame = string | Uint8Array
@@ -304,6 +307,14 @@ export function recordedSession(): RecordedEvent[] {
 export function clockAfter(workspace: string, zone?: string): FakeClock {
   const { end } = WORKSPACE_SCHEMA.parse(JSON.parse(fs.readFileSync(path.join(workspace, "workspace.json"), "utf8")))
   return new FakeClock(Date.parse(end) + 1, zone)
+}
+
+/** A bench that holds the small workspace, read through the fixture connector, with the clock just after its last moment. */
+export async function sampleBench(): Promise<Bench> {
+  const bench = openBench(clockAfter(SMALL_WORKSPACE))
+  const connector = createFixtureConnector({ files: createTestPlatform().files(SMALL_WORKSPACE) })
+  for (const stream of await connector.streams()) await syncStream(bench, { account: { id: ACCOUNT }, connector, stream, signal: NEVER })
+  return bench
 }
 
 /** Lets everything that is ready to run do so: one turn of the event loop, taken without a timer. */
