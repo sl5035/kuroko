@@ -398,20 +398,56 @@ describe("eraseTimelineOf", () => {
     expect(db.all("SELECT object_id FROM claim")).toEqual([{ object_id: "issue:ENG-101" }])
   })
 
+  test("deletes every version of a key under a name the table no longer has and folds it no more, and folds the object's other keys again", () => {
+    const db = withTopic()
+    const reviewer: FactKey = { subjectId: TOPIC, predicate: "reviewer" }
+    insertClaim(db, said(decided("5", CREATED, message("A"))))
+    insertClaim(db, said(decided("3", CHANGED, message("B"))))
+    insertClaim(db, said(decided("maya", CREATED, message("B"), reviewer)))
+    insertClaim(db, said(decided("theo", CHANGED, message("C"), reviewer)))
+    recomputeKey(db, DECISION, RECORDED)
+    // A version the key was given while its name was in the table.
+    insert(db, "fact", {
+      episode_id: "reviewer-maya",
+      subject_id: TOPIC,
+      predicate: "reviewer",
+      single: 1,
+      value_kind: "text",
+      value_key: "maya",
+      value_text: "maya",
+      valid_from: CREATED,
+      status: "asserted",
+      tier: 2,
+      recorded_at: CREATED
+    })
+    expect(believedOf(db, DECISION)).toBe("5[10-01T09:30,10-10T10:05) 3[10-10T10:05,open)")
+
+    expect(eraseTimelineOf(db, message("B"), AFTER)).toEqual([TOPIC])
+
+    expect(count(db, "claim WHERE object_id = ?", message("B").objectId)).toBe(0)
+    expect(count(db, "fact WHERE predicate = 'reviewer'")).toBe(0)
+    expect(believedOf(db, DECISION)).toBe("5[10-01T09:30,open)")
+    expect(db.all("SELECT DISTINCT recorded_at AS recorded FROM fact")).toEqual([{ recorded: AFTER }])
+    // Another message's claim under that name is no word of the deleted one: it waits for the migration that takes the name.
+    expect(db.all("SELECT object_id AS objectId FROM claim WHERE predicate = 'reviewer'")).toEqual([{ objectId: message("C").objectId }])
+  })
+
   test("stores nothing of what it did when a statement of it fails", () => {
     const db = withTopic()
     const decision = said(decided("5", CREATED, message("A")))
     insertClaim(db, decision)
     name(db, "entity", TOPIC, "the cap", decision.id)
-    // The message's second claim is under a predicate the fold refuses, and its key comes after the decision's.
     insertClaim(db, said(decided("x", CREATED, message("A"), { subjectId: TOPIC, predicate: "reviewer" })))
     recomputeKey(db, DECISION, RECORDED)
+    // The table refuses to give up a version, which it is asked to once the names and the claims of the message are gone.
+    db.exec("CREATE TRIGGER refuse_fact BEFORE DELETE ON fact BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
 
-    expect(() => eraseTimelineOf(db, message("A"), AFTER)).toThrow(/^predicate = reviewer is not one of owner, status, due_date, decision$/)
+    expect(() => eraseTimelineOf(db, message("A"), AFTER)).toThrow("refused by the test")
 
     expect(count(db, "claim")).toBe(2)
     expect(names(db)).toEqual(["the cap"])
     expect(believedOf(db, DECISION)).toBe("5[10-01T09:30,open)")
+    db.exec("DROP TRIGGER refuse_fact")
   })
 })
 

@@ -1,18 +1,23 @@
 import { describe, expect, test } from "vitest"
 import { MAX_JOB_ATTEMPTS, runDue } from "../../src/ingest/jobs"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
+import { recomputeKey } from "../../src/ledger/facts"
 import { CATCH_UP_JOB, CATCH_UP_WAIT_MS, MEETINGS_ACCOUNT, type MeetingLog } from "../../src/server/meetingLog"
 import {
   appendMeetingLine,
+  insertClaim,
   insertMeeting,
   meetingLines,
   readAccount,
   readHead,
   readStream,
+  type FactKey,
   type MeetingLine,
   type NewMeetingLine
 } from "../../src/store/index"
 import { assertIndexInStep, at, deriveQueued, openBench, search, storedChunks, storedEvents, type Bench } from "../ingest/support"
+import { said as claimOf } from "../ledger/support"
+import { insert } from "../store/migrations/support"
 import { thrownBy } from "../store/support"
 import { liveParts } from "./support"
 
@@ -429,6 +434,27 @@ describe("erasing a meeting", () => {
       { kind: TRUNCATE_LOG_JOB, key: TRUNCATE_LOG_JOB, status: "pending", runAt: at(1, 2) }
     ])
     expect(counts.wakes).toBeGreaterThan(wakesBefore)
+  })
+
+  test("goes through a line that said something under a name the table no longer has, and leaves no line, claim or fact of it", async () => {
+    const { bench, meetingLog } = await twoMeetings()
+    const line = { accountId: MEETINGS_ACCOUNT, source: "meeting", objectId: "transcript_segment:meeting-1/1" }
+    const decision: FactKey = { subjectId: "topic-census", predicate: "decision" }
+    const reviewer: FactKey = { ...decision, predicate: "reviewer" }
+    insert(bench.db, "entity", { id: "topic-census", type: "topic", label: "Who is on call?", created_at: at(0) })
+    insertClaim(bench.db, claimOf({ key: decision, kind: "text", tier: 3, value: "okapi", at: at(0, 5), object: line }))
+    insertClaim(bench.db, claimOf({ key: reviewer, kind: "text", tier: 3, value: "heron", at: at(0, 5), object: line }))
+    recomputeKey(bench.db, decision, at(0, 10))
+    const factsBefore = bench.db.all("SELECT id FROM fact").length
+
+    expect(meetingLog.erase("meeting-1")).toEqual([])
+
+    expect(factsBefore).toBe(1)
+    expect(storedEvents(bench.db).flatMap((event) => (event.payload === null ? [] : [event.objectId]))).toEqual([
+      "transcript_segment:meeting-2/1"
+    ])
+    expect(search(bench.db, "heron")).toEqual([])
+    expect([bench.db.all("SELECT id FROM claim"), bench.db.all("SELECT id FROM fact")]).toEqual([[], []])
   })
 
   test("erases nothing twice: a meeting that was erased has no line left to remove", async () => {

@@ -396,6 +396,24 @@ describe("removeTimelineStep", () => {
     expect(db.all("SELECT id FROM entity")).toEqual([{ id: ISSUE }])
   })
 
+  test("goes past an object that said something under a name the table no longer has, step by step, and the last leaves nothing of the account", () => {
+    const db = withTopic()
+    insertClaim(db, said(decided("5", CREATED, message("1"))))
+    insertClaim(db, said(decided("sam", CREATED, message("1"), { subjectId: TOPIC, predicate: "reviewer" })))
+    recomputeKey(db, DECISION, RECORDED)
+    person(db, "wren", "Wren Okafor")
+    identity(db, "wren-chat", CHAT, "wren", "Wren Okafor")
+    extractionRun(db, CHAT, "m1")
+    setAccountStatus(db, CHAT, "disconnected")
+
+    const steps = [1, 2, 3, 4].map(() => removeTimelineStep(db, CHAT, AFTER))
+
+    expect(steps).toEqual([{ taken: true, subjectIds: [TOPIC] }, { taken: true, subjectIds: [] }, { taken: true, subjectIds: [] }, NOTHING])
+    expect(JSON.stringify(rowsOf(db, TIMELINE_TABLES))).not.toContain(CHAT)
+    expect(held(db)).toEqual([0, 0, 0, 0])
+    expect(db.all("SELECT id FROM entity")).toEqual([{ id: ISSUE }])
+  })
+
   test("takes nothing of another account, and gives nothing for an account the timeline holds nothing of", () => {
     const db = withTopic()
     // Everything here is the tracker's: an issue with its name and its owner, a person, and the note of an extraction.

@@ -257,6 +257,18 @@ describe("a deletion and the timeline", () => {
     expect(believedOf(bench.db, DECISION)).toBe("5[10-10T09:01,open)")
   })
 
+  test("is stored also when the object said something under a name the table no longer has, and takes that too", () => {
+    const bench = withFacts()
+    const reviewer: FactKey = { subjectId: TOPIC, predicate: "reviewer" }
+    insertClaim(bench.db, said({ key: reviewer, kind: "text", tier: 2, value: "theo", at: at(2), object: object("slack", "m2") }))
+
+    const deleted = append(bench, [removal("tombstone", message("m2"), at(5))])
+
+    expect(deleted).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [TOPIC] })
+    expect(count(bench, "claim WHERE object_id = 'm2'")).toBe(0)
+    expect(believedOf(bench.db, DECISION)).toBe("5[10-10T09:01,open)")
+  })
+
   test("leaves the timeline's part of an object of the same id in another account alone", () => {
     const bench = withFacts()
     connect(bench.db, OTHER_ACCOUNT)
@@ -317,6 +329,20 @@ describe("appendReading and the timeline", () => {
     expect(between).toEqual([1, 1, 1, 2])
     expect(stored.changedSubjects).toEqual([bench.issueId])
     expect(kept()).toEqual([0, 0, 0, 0])
+  })
+
+  test("a deletion that a reading reports is stored also when the object said something under a name the table no longer has", () => {
+    const bench = withFacts()
+    append(bench, [issue("issue-1")])
+    const reviewer: FactKey = { subjectId: TOPIC, predicate: "reviewer" }
+    insertClaim(bench.db, said({ key: reviewer, kind: "text", tier: 2, value: "theo", at: at(1), object: object("linear", "issue-1") }))
+    bench.clock.advance(7 * MINUTE)
+
+    const stored = readGone(bench, "deleted", at(7))
+
+    expect(stored).toEqual({ inserted: 1, duplicates: 0, failures: 0, erasedAnswers: [], changedSubjects: [bench.issueId, TOPIC] })
+    expect(leftOfTheIssue(bench)).toEqual([0, 0, 0])
+    expect(count(bench, "claim WHERE predicate = 'reviewer'")).toBe(0)
   })
 
   test("a deletion that a reading reports is not stored either when its erasure of the timeline's part throws, and erases when it is read again", () => {
