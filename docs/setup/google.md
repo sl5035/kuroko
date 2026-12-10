@@ -29,7 +29,7 @@ Kuroko asks Google for your account's address (`openid` and `email`), which name
 
 ## What Kuroko reads
 
-- **Only while the meeting brief or the cue is on.** Both are off, and the app has no control for either yet. While both are off, Kuroko reads none of your calendar and keeps no row of it.
+- **Only while the meeting brief or the cue is on.** Both are off until you switch one on in Settings, Calendar. While both are off, Kuroko reads none of your calendar and keeps no row of it.
 - **Your primary calendar's events from 30 minutes ago to 18 hours ahead,** every 5 minutes, and at once when Kuroko starts, when your Mac wakes and when the account is connected. A window that Google needs more than four pages of 250 events to give is not stored.
 - **Of each event:** its title, its times, its description as plain text, its organizer, the address, name and answer of each person invited, the address of its video call and its link in Google Calendar. Rooms are left out. A link in the description keeps its address as text, which nothing draws as a link.
 - **Left out, and erased here if it was read before:** a cancelled event, an all-day event, one you declined, one with nobody invited and no call, which is a block of your own time, and a recurring meeting that Google gives as its series rather than as the day's meeting.
@@ -42,7 +42,9 @@ Kuroko asks Google for your account's address (`openid` and `email`), which name
 - **To Google, as you connect:** the client's ID and secret, the code your sign-in brought back and a one-time secret that goes with it, in one request from the app to `https://oauth2.googleapis.com/token`. Your browser shows Google's own page, and brings Google's answer back to the app on `127.0.0.1`, where the app listens for five minutes at most.
 - **To Google, at each check, and about once an hour while the brief or the cue is on:** the client's ID and secret and Kuroko's grant, for an access. With each read: the access, the times of the window and the version of Kuroko.
 - **To Google, when you remove the account:** Kuroko's grant, to end it.
-- **To your model providers:** nothing. The calendar's rows are never cut into chunks, embedded or searched.
+- **To your answer model's provider, while the brief is on:** with each answer of a meeting matched to an event, its brief: the event's title, the names of the people invited and the keys and titles of what the invitation names. The description is read on this Mac for keys and addresses, and never sent.
+- **To your speech-to-text provider, while the brief and key terms are on:** the names of the people invited to a matched meeting.
+- **To your other model providers:** nothing. The calendar's rows are never cut into chunks, embedded or searched.
 
 ## What is not read, or read late
 

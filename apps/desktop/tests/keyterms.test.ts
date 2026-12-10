@@ -133,8 +133,8 @@ describe("the page of the check of key terms", () => {
     const page = fs.readFileSync(path.resolve(here, "../../../docs/checks/key-terms.md"), "utf8")
     const listed = JSON.parse(fs.readFileSync(path.resolve(here, "../src/shared/i18n/locales/en.json"), "utf8")) as string[]
 
-    for (const section of ["Key terms", "Meetings"]) expect(page).toContain(`under ${section}`)
-    for (const control of ["Send key terms", "Your own terms"]) expect(page).toContain(control)
-    expect(listed).toEqual(expect.arrayContaining(["Key terms", "Meetings", "Send key terms", "Your own terms"]))
+    for (const section of ["Key terms", "Meetings", "Calendar"]) expect(page).toContain(`under ${section}`)
+    for (const control of ["Send key terms", "Your own terms", "Brief"]) expect(page).toContain(control)
+    expect(listed).toEqual(expect.arrayContaining(["Key terms", "Meetings", "Calendar", "Send key terms", "Your own terms", "Brief"]))
   })
 })
