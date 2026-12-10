@@ -159,7 +159,6 @@ function changedAt(at: number): Told {
 /**
  * A bench on a clock at `now`, with a Google account whose calendar a read that ended well at READ_AT stored as `rows`, the switches
  * written as given, and the meeting calendar over them, whose session stands as `session.standing` says: a meeting is in session.
- * `told` is every event it published.
  */
 function calendarBench(now: number, rows: readonly CalendarRow[], switches: { brief: boolean; cue: boolean }) {
   return calendarOn(openBench(new FakeClock(now)), rows, switches)

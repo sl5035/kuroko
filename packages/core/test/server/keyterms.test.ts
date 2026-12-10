@@ -1,10 +1,8 @@
 import { AUDIO_CHANNEL_MICROPHONE, AUDIO_CHANNEL_SYSTEM, AUDIO_SAMPLE_RATE_HZ, type AudioChannel, type AudioFrame } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { personRef, type Reading } from "../../src/connectors/contract"
-import { createFixtureConnector } from "../../src/connectors/fixture/index"
 import { appendReading } from "../../src/ingest/append"
 import { isoTime } from "../../src/ingest/encoding"
-import { syncStream } from "../../src/ingest/sync"
 import { reconnectDelayMs } from "../../src/live/session"
 import type { SttProviderName } from "../../src/live/stt/types"
 import { memorySecrets } from "../../src/platform/secrets"
@@ -18,12 +16,12 @@ import {
   writeSettings,
   type CalendarRow
 } from "../../src/store/index"
-import { createTestPlatform, FakeClock, ScriptedStt, type ScriptedSocket } from "../../src/testing/index"
+import { FakeClock, ScriptedStt, type ScriptedSocket } from "../../src/testing/index"
 import { ownConnection } from "../component/support"
-import { ACCOUNT, append, issue, NEVER, openBench, person, removal, type Bench } from "../ingest/support"
+import { ACCOUNT, append, issue, openBench, person, removal, type Bench } from "../ingest/support"
 import { textsOf } from "../live/stt/support"
 import { planOf } from "../store/support"
-import { clockAfter, liveParts, ownTestCore, SMALL_WORKSPACE, STT_KEYS } from "./support"
+import { liveParts, ownTestCore, sampleBench, STT_KEYS } from "./support"
 
 // What the sample workspace gives, in the order the terms are chosen in, with the clock just after its last moment.
 const FROM_SAMPLE = [
@@ -45,14 +43,6 @@ const numbered = (count: number): string[] => Array.from({ length: count }, (_va
 
 /** The people invited while no meeting in session has a brief. */
 const NOBODY = (): string[] => []
-
-/** A bench that holds the sample workspace, with the clock just after its last moment: 2026-11-07T00:00:00.000Z. */
-async function sampleBench(): Promise<Bench> {
-  const bench = openBench(clockAfter(SMALL_WORKSPACE))
-  const connector = createFixtureConnector({ files: createTestPlatform().files(SMALL_WORKSPACE) })
-  for (const stream of await connector.streams()) await syncStream(bench, { account: { id: ACCOUNT }, connector, stream, signal: NEVER })
-  return bench
-}
 
 /** The engine's steps for each statement that one call for the provider runs, one entry a statement, less the reads of a setting. */
 function storeReadsOfACall(bench: Bench, provider: SttProviderName): string[] {
