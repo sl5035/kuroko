@@ -46,7 +46,9 @@ describe("the testing entry", () => {
         "EXAMPLE_HOSTS",
         "createExampleConnector",
         "LINEAR_WORKSPACE",
-        "answerLinear"
+        "answerLinear",
+        "SLACK_WORKSPACE",
+        "answerSlack"
       ])
     )
   })

@@ -1,7 +1,7 @@
 import * as z from "zod"
 
 /** The sources a connector exists for. `fixture` reads a folder of made-up events. */
-export const SOURCE_NAMES = ["fixture", "linear", "github"] as const
+export const SOURCE_NAMES = ["fixture", "linear", "github", "slack"] as const
 
 export type SourceName = (typeof SOURCE_NAMES)[number]
 
@@ -14,7 +14,8 @@ export const DEVELOPMENT_SOURCE_NAMES: readonly SourceName[] = ["fixture"]
 export const SOURCE_SECRET_SLOTS = {
   fixture: ["token"],
   linear: ["apiKey"],
-  github: ["token"]
+  github: ["token"],
+  slack: ["userToken"]
 } as const satisfies Record<SourceName, readonly string[]>
 
 /** A slot of one source's secrets; with no source named, a slot of any. */

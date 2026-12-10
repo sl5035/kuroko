@@ -15,6 +15,7 @@ import type { CoreState } from "../../shared/types"
 import { errorLabel, type Logger } from "../services/logger"
 import type { Supervisor } from "../supervisor/supervisor"
 import { VaultError, type Vault, type VaultName } from "../vault/vault"
+import { ENCRYPTED_DISK_SOURCES, fileVaultNotice, type FileVaultState } from "./fileVault"
 import { accountsWithoutCredential, orphanedSecrets, secretsOf, type ListedAccount } from "./reconcile"
 
 export interface SourceAccountsDeps {
@@ -24,6 +25,8 @@ export interface SourceAccountsDeps {
   /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
   setTimer(fn: () => void, ms: number): () => void
   logger: Pick<Logger, "info" | "warn" | "error">
+  /** Whether FileVault is on: asked before the core is asked to make an account of a source of ENCRYPTED_DISK_SOURCES. */
+  fileVaultState(): Promise<FileVaultState>
 }
 
 /**
@@ -31,7 +34,10 @@ export interface SourceAccountsDeps {
  * for it, made, replaced and removed together. No answer of these holds a credential.
  */
 export interface SourceAccounts {
-  /** Has the core make an account, and seals its credential. A credential that cannot be sealed leaves no account. */
+  /**
+   * Has the core make an account, and seals its credential. A credential that cannot be sealed leaves no account. One of a source
+   * of ENCRYPTED_DISK_SOURCES is made whatever FileVault's state, and comes with words that say so where FileVault is not known to be on.
+   */
   connect(request: { source: SourceName; label?: string; secrets: SourceSecrets }): Promise<SourceConnectReply>
   /** Offers the core a credential in place of an account's own, and seals it only once the core uses it. */
   replaceCredential(request: { accountId: string; secrets: SourceSecrets }): Promise<SourceCredentialReply>
@@ -93,7 +99,7 @@ function listedSlots({ secrets }: Pick<ListedAccount, "secrets">): SourceSecretS
  * Runs the accounts of sources through the core, and keeps the vault and the core's accounts in step: a credential the
  * vault holds for an account the core lists no more is dropped, and an account that never had one is removed.
  */
-export function sourceAccounts({ vault, core, setTimer, logger }: SourceAccountsDeps): SourceAccounts {
+export function sourceAccounts({ vault, core, setTimer, logger, fileVaultState }: SourceAccountsDeps): SourceAccounts {
   // The accounts being connected here: made in the core, their credential not sealed yet.
   const connecting = new Set<string>()
   // The accounts whose credential is being replaced here, from the request until its seal has ended: one at a time for each.
@@ -310,6 +316,8 @@ export function sourceAccounts({ vault, core, setTimer, logger }: SourceAccounts
     async connect({ source, label, secrets }) {
       const offered = inSlots(secrets, SOURCE_SECRET_SLOTS[source])
       if (offered === null) return refused("invalid_params")
+      // Asked before the core is, and refusing nothing: what macOS answers changes only the words an account that was made comes with.
+      const fileVault = ENCRYPTED_DISK_SOURCES.includes(source) ? await fileVaultState() : "on"
       const client = core.client
       if (client === null) return refused("unavailable")
       // The window is told that a connection which was given up did not happen, so an account it leads to after all is removed.
@@ -334,7 +342,9 @@ export function sourceAccounts({ vault, core, setTimer, logger }: SourceAccounts
         connecting.delete(accountId)
       }
       logger.info(SCOPE, "account connected", { accountId, source })
-      return { ok: true, accountId }
+      if (fileVault === "on") return { ok: true, accountId }
+      logger.warn(SCOPE, "file vault not on", { source, state: fileVault })
+      return { ok: true, accountId, notice: fileVaultNotice(fileVault) }
     },
 
     async replaceCredential({ accountId, secrets }) {

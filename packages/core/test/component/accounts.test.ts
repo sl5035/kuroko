@@ -5,7 +5,7 @@ import type { CheckResult } from "../../src/connectors/contract"
 import { SecretNotHeldError } from "../../src/connectors/errors"
 import { type BuildOptions, CONNECTORS, type ConnectorRegistry } from "../../src/connectors/registry"
 import { openDatabase, type Db } from "../../src/store/index"
-import { ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
+import { type RecordedExchange, ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
 import { filesHolding, ownTempHome } from "../platform/support"
 import { checkEnded, clockAfter, ownTestCore, SMALL_WORKSPACE } from "../server/support"
 
@@ -13,6 +13,9 @@ type Listed = MethodResult<"sources.list">["accounts"][number]
 
 const TOKEN = "made-up-quoll-token"
 const OTHER_TOKEN = "made-up-numbat-token"
+// Of the form of a user token of Slack's, the one kind its connector sends.
+const USER_TOKEN = `xoxp-${TOKEN}`
+const OTHER_USER_TOKEN = `xoxp-${OTHER_TOKEN}`
 const NOT_THE_CORES = "no account of that id is the core's to change"
 // The id of an account a core connects: 26 characters of Crockford's base 32.
 const ACCOUNT_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/
@@ -63,6 +66,51 @@ function ownConnection({ core, platform }: TestCore): Db {
   const db = openDatabase({ file: core.paths.dbFile, vecExtensionPath: null, logger: platform.logger })
   onTestFinished(() => db.close())
   return db
+}
+
+/**
+ * What Slack answers a check of a user token, written from its reference as it stood on 2026-12-06 and not recorded: who
+ * the token acts as and the five scopes of channels it holds, then the one channel it may read, the made-up `ledger`.
+ */
+function slackCheckReplies(): RecordedExchange[] {
+  const me = {
+    ok: true,
+    url: "https://tallybrook.slack.com/",
+    team: "Tallybrook",
+    user: "mokafor",
+    team_id: "T0123ABCD",
+    user_id: "U0123ABCD"
+  }
+  const ledger = {
+    id: "C0123ABCD",
+    name: "ledger",
+    is_channel: true,
+    is_im: false,
+    is_mpim: false,
+    is_private: true,
+    is_archived: false,
+    is_ext_shared: false
+  }
+  return [
+    {
+      request: { method: "POST", url: "https://slack.com/api/auth.test" },
+      response: {
+        status: 200,
+        headers: { "x-oauth-scopes": "channels:history,groups:history,channels:read,groups:read,users:read" },
+        body: JSON.stringify(me)
+      }
+    },
+    {
+      request: {
+        method: "GET",
+        url: "https://slack.com/api/users.conversations?types=public_channel%2Cprivate_channel&exclude_archived=true&limit=200"
+      },
+      response: {
+        status: 200,
+        body: JSON.stringify({ ok: true, channels: [ledger], response_metadata: { next_cursor: "" } })
+      }
+    }
+  ]
 }
 
 /** The records a core's log holds of its accounts. */
@@ -539,6 +587,49 @@ describe("a core that checks an account and is told what it reads", () => {
     ])
     platform.logger.assertNoContent([TOKEN, "quoll", "mokafor", "tallybrook"])
   })
+
+  // Slack is no source for development alone either: the installed app's core connects it, and allows its host once it holds a token.
+  test("connects an account of Slack on a core that serves no development methods, and checks its user token", async () => {
+    const recordings = slackCheckReplies()
+    const testCore = await ownTestCore({ recordings })
+    const { client, platform } = testCore
+    await hearing(client)
+    const connected = (accountId: string): Listed => ({
+      ...asConnected(accountId, "slack"),
+      source: "slack",
+      secrets: [{ slot: "userToken", held: false }]
+    })
+
+    const { accountId } = await client.call("sources.connect", { source: "slack" })
+    const atFirst = [await listed(client, accountId), platform.http.requests.length, platform.allowList.hosts()]
+    await client.call("sources.setSecret", { accountId, slot: "userToken", value: USER_TOKEN })
+    const ended = checkEnded(client, accountId)
+    await client.call("sources.check", { accountId })
+    const checked = await ended
+
+    // An account is there before the core holds its token: connecting it asks Slack nothing, and allows no host.
+    expect(atFirst).toEqual([connected(accountId), 0, []])
+    expect(checked).toEqual({
+      ...connected(accountId),
+      secrets: [{ slot: "userToken", held: true }],
+      identity: { ref: "slack:user:U0123ABCD", name: "mokafor" },
+      check: {
+        at: "2025-01-01T00:00:00.000Z",
+        error: null,
+        answer: { problem: null, missing: [], containers: [{ id: "C0123ABCD", name: "ledger", visibility: "private" }], expiresAt: null }
+      }
+    })
+    expect(platform.allowList.hosts()).toEqual(["slack.com"])
+    expect(platform.http.requests.map(({ method, url, headers }) => [method, url, headers.authorization])).toEqual(
+      recordings.map(({ request }) => [request.method, request.url, `Bearer ${USER_TOKEN}`])
+    )
+    expect(accountRecords(testCore)).toEqual([
+      { level: "info", scope: "sources", event: "connected", fields: { accountId, source: "slack" } },
+      { level: "info", scope: "sources", event: "secret_set", fields: { accountId, slot: "userToken" } },
+      { level: "info", scope: "sources", event: "checked", fields: { accountId, candidate: false, problem: null, containers: 1 } }
+    ])
+    platform.logger.assertNoContent([USER_TOKEN, "quoll", "mokafor", "tallybrook"])
+  })
 })
 
 describe("a core that is asked to remove an account", () => {
@@ -839,6 +930,36 @@ describe("a core that is offered a credential in an account's place", () => {
       { accountId, candidate: true, problem: null, containers: 1 }
     ])
     platform.logger.assertNoContent([TOKEN, OTHER_TOKEN, "quoll", "numbat", "Lindqvist", "Engineering"])
+  })
+
+  // Slack's one slot is the last the protocol names.
+  test("takes a credential offered for an account of Slack into use, on a core that serves no development methods", async () => {
+    const testCore = await ownTestCore({ recordings: [...slackCheckReplies(), ...slackCheckReplies()] })
+    const { client, platform } = testCore
+    await client.subscribe(["sources.changed"])
+    const { accountId } = await client.call("sources.connect", { source: "slack" })
+    await client.call("sources.setSecret", { accountId, slot: "userToken", value: USER_TOKEN })
+    const ended = checkEnded(client, accountId)
+    await client.call("sources.check", { accountId })
+    const checked = await ended
+    const settled = checkEnded(client, accountId)
+
+    const { offerId } = await client.call("sources.replaceCredential", { accountId, secrets: { userToken: OTHER_USER_TOKEN } })
+    const accepted = await settled
+
+    expect(checked).toMatchObject({ identity: { ref: "slack:user:U0123ABCD", name: "mokafor" }, candidate: null })
+    expect(accepted).toEqual({ ...checked, candidate: { offerId, state: "accepted", problem: null } })
+    // The offered token is the account's own from here on, and no offer is held any more.
+    expect(held(testCore)).toEqual([[`source.${accountId}.userToken`, OTHER_USER_TOKEN]])
+    // Each check showed Slack the token it was about, at both of its requests: the account's own, then the one offered in its place.
+    expect(platform.http.requests.map(({ headers }) => headers.authorization)).toEqual(
+      [USER_TOKEN, USER_TOKEN, OTHER_USER_TOKEN, OTHER_USER_TOKEN].map((token) => `Bearer ${token}`)
+    )
+    expect(checks(testCore)).toEqual([
+      { accountId, candidate: false, problem: null, containers: 1 },
+      { accountId, candidate: true, problem: null, containers: 1 }
+    ])
+    platform.logger.assertNoContent([USER_TOKEN, OTHER_USER_TOKEN, "quoll", "numbat", "mokafor", "tallybrook"])
   })
 
   test("answers at once, says checking meanwhile, and refuses a second offer", async () => {

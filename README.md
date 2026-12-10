@@ -13,9 +13,9 @@ What works today:
 - **Your data.** A daily backup, made anew soon after a deletion and kept out of Time Machine, and a cap of $5 in any 24 hours on what Kuroko spends by itself.
 - **Sources.** The meetings you keep; Linear and GitHub, connected in Settings, Sources, with a key or token that can only read; and, for development, a made-up sample workspace.
 
-Not built yet: the connectors to Slack and documents, facts from what people write and say, and answers that take several searches on Anthropic's models.
+Not built yet: the connectors to documents, Slack's live events, facts from what people write and say, and answers that take several searches on Anthropic's models.
 
-Only OpenAI's answers and embeddings and Deepgram's speech-to-text have been run by hand against the real services. Anthropic, AssemblyAI and the connectors to [Linear](docs/setup/linear.md) and [GitHub](docs/setup/github.md) are written from the services' documentation, and neither connector has read a real workspace or repository.
+Only OpenAI's answers and embeddings and Deepgram's speech-to-text have been run by hand against the real services. Anthropic, AssemblyAI and the connectors to [Linear](docs/setup/linear.md) and [GitHub](docs/setup/github.md) are written from the services' documentation, and neither connector has read a real workspace or repository. Slack's connector polls the conversations chosen, and has read no real workspace either ([docs/setup/slack.md](docs/setup/slack.md)).
 
 ## How it works
 

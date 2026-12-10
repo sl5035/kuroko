@@ -1,4 +1,4 @@
-import { DEVELOPMENT_SOURCE_NAMES, RpcError, sourceSecretName, type MethodResult } from "@kuroko/protocol"
+import { DEVELOPMENT_SOURCE_NAMES, isSourceName, RpcError, sourceSecretName, type MethodResult } from "@kuroko/protocol"
 import { accountConfigSchema } from "../connectors/registry"
 import {
   candidateSecretName,
@@ -227,7 +227,14 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
         // The streams were asked for meanwhile: the account is read again, since it may have been removed, paused or set up anew.
         const now = own(accountId)
         const before = accountConfigSchema.parse(now.account.config)
-        const earlier = now.state.configured && before.since !== null && (since === null || since < before.since)
+        // A source that reads no further back than the old time let it would read nothing more, and its cursors may hold what
+        // its deletions are found by: they stay.
+        const historyMs = isSourceName(account.source) ? dependencies.connectors[account.source].historyMs : undefined
+        const earlier =
+          now.state.configured &&
+          before.since !== null &&
+          (since === null || since < before.since) &&
+          (historyMs === undefined || Date.parse(before.since) > clock.now() - historyMs)
         saveAccountConfig(db, accountId, config, streams)
         deleteAccountJobs(
           db,

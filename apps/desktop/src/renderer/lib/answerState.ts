@@ -30,7 +30,7 @@ export function isAnswerEvent(said: CoreEvent): said is AnswerEvent {
 export type AnswerVerdict = NonNullable<StoredAnswer["verdict"]>
 
 /** What the core says a cited piece of text is, as much of it as a window keeps: its address stays with the shell. */
-export type SourceFacts = Pick<AnswerSource, "title" | "ts" | "linked">
+export type SourceFacts = Pick<AnswerSource, "title" | "ts" | "linked" | "visibility">
 
 /** A source an answer cites. A window names it to the shell by its number, and keeps no address of it. */
 export interface AnswerSource {
@@ -45,6 +45,8 @@ export interface AnswerSource {
   ts: string | null
   /** Whether it has an address to open, or null when the core has not said. */
   linked: boolean | null
+  /** Where it was said: a private channel and a direct message are marked; null while the core has not said. */
+  visibility: "public" | "private" | "dm" | null
 }
 
 /** An answer as a window holds it: what the core said of it as it was worked out, or what the core has stored of it. */
@@ -205,13 +207,14 @@ function said(answer: AnswerView, { event, params }: AnswerEvent): AnswerView {
       if (!running(answer)) return answer
       return { ...answer, lines: answer.lines.map((line) => (line.n === params.n ? checked(line, params) : line)) }
     case "answer.citations": {
-      const told = params.citations.map(({ n, chunkId, source, title, url, ts }): AnswerSource => ({
+      const told = params.citations.map(({ n, chunkId, source, title, url, ts, visibility }): AnswerSource => ({
         n,
         chunkId,
         source,
         title,
         ts,
-        linked: url !== null
+        linked: url !== null,
+        visibility
       }))
       const numbers = new Set(told.map(({ n }) => n))
       return { ...answer, sources: [...answer.sources.filter(({ n }) => !numbers.has(n)), ...told].sort((a, b) => a.n - b.n) }
@@ -233,7 +236,7 @@ function read(answer: AnswerView, stored: StoredAnswer): AnswerView {
   const sources = citations.map(({ n, chunkId, source }): AnswerSource => {
     // What the core told of the same piece as the answer ran is kept: its store names the piece and its kind alone.
     const told = known.find((kept) => kept.n === n && kept.chunkId === chunkId)
-    return told ?? { n, chunkId, source, title: null, ts: null, linked: null }
+    return told ?? { n, chunkId, source, title: null, ts: null, linked: null, visibility: null }
   })
   return { ...answer, question, state, reason, error, lines, sources, trail, verdict, stored: true }
 }
@@ -249,6 +252,11 @@ function amended(answers: AnswerView[], answerId: string, change: (answer: Answe
  */
 export function namesSources({ lines }: Pick<AnswerView, "lines">): boolean {
   return lines.length > 0
+}
+
+/** What a window keeps of what `search.open` says a cited piece is: whether it has an address, and not the address. */
+export function openedFacts({ title, ts, url, visibility }: MethodResult<"search.open">): SourceFacts {
+  return { title, ts, linked: url !== null, visibility }
 }
 
 /**

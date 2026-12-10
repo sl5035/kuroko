@@ -125,7 +125,10 @@ export async function syncAll({ db, accountId, clock, random }: Bench, subject: 
   return { inserted, incremental: connector.capabilities.incremental, read }
 }
 
-/** Stores the first batches of one stream and then abandons the connector's iterator, as a process that dies there would. */
+/**
+ * Syncs every other stream whole, then stores the first batches of one and abandons the connector's iterator, as a process
+ * that dies there would: a core reads each stream apart, so one cut short delays no other's read.
+ */
 export async function syncPart(
   { db, accountId, clock, random }: Bench,
   subject: ConnectorSubject,
@@ -134,6 +137,15 @@ export async function syncPart(
 ): Promise<void> {
   const { platform, connector } = fresh(subject, { clock, random })
   const windowEnd = isoTime(clock.now())
+  for (const other of await connector.streams()) {
+    if (other === stream) continue
+    await located(platform, syncOf({ db, accountId }, other), () =>
+      syncStream(
+        { db, clock, random, logger: platform.logger },
+        { account: { id: accountId }, connector, stream: other, signal: unaborted() }
+      )
+    )
+  }
   let stored = 0
   await located(platform, syncFrom(stream, null), async () => {
     for await (const batch of connector.sync(stream, null, { end: windowEnd }, unaborted())) {

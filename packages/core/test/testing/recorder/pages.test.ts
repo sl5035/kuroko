@@ -17,6 +17,12 @@ const COMMAND = /^\s*pnpm eval (?:record|probe) /
 const MOMENT = "2026-10-10T09:04:00.000Z"
 // With no source to build, a command line the recorder takes ends at the source's secret, or where its connector is looked for.
 const NO_SOURCE = {} as ConnectorRegistry
+// What every command of a page types, since its recording fails without it: the path a connector posts its reads to, and a
+// header its check reads. The recorder takes a command as readily without them.
+const EVERY_COMMAND_CARRIES = {
+  "linear.md": ["--reads /graphql"],
+  "slack.md": ["--reads /api/auth.test", "--header x-oauth-scopes"]
+}
 
 /** What a command line came to: its exit status, and what it wrote to each of its streams. */
 interface Ended {
@@ -77,9 +83,16 @@ describe("the pages that give the scenario a source's recording is made by", () 
     }
   })
 
-  test("finds the commands of both pages", () => {
-    expect(PAGES).toEqual(expect.arrayContaining(["github.md", "linear.md"]))
-    for (const page of ["github.md", "linear.md"]) {
+  test.each(Object.entries(EVERY_COMMAND_CARRIES))("every command %s types carries what its recording needs: %j", (page, flags) => {
+    for (const command of commandsOf(page)) {
+      const words = ` ${argvOf(command).join(" ")} `
+      expect({ command, lacks: flags.filter((flag) => !words.includes(` ${flag} `)) }).toEqual({ command, lacks: [] })
+    }
+  })
+
+  test("finds the commands of each page", () => {
+    expect(PAGES).toEqual(expect.arrayContaining(["github.md", "linear.md", "slack.md"]))
+    for (const page of ["github.md", "linear.md", "slack.md"]) {
       const commands = commandsOf(page).map(argvOf)
       expect(commands.length).toBeGreaterThanOrEqual(3)
       expect(commands.map(([command]) => command)).toContain("record")

@@ -8,10 +8,11 @@ import {
   ANSWER_LINE_STATES,
   ANSWER_OUTCOMES,
   LEG_STATUS_SCHEMA,
-  TRAIL_TOOLS
+  TRAIL_TOOLS,
+  VISIBILITY_SCHEMA
 } from "@kuroko/protocol"
 import { describe, expect, it } from "vitest"
-import type { AnswerLine, AnswerView } from "../src/renderer/lib/answerState"
+import type { AnswerLine, AnswerSource, AnswerView } from "../src/renderer/lib/answerState"
 import {
   askerInWords,
   checkInWords,
@@ -25,7 +26,8 @@ import {
   sourceOrigin,
   sourceTitle,
   standingInWords,
-  trailStepInWords
+  trailStepInWords,
+  visibilityInWords
 } from "../src/renderer/lib/answerText"
 import { screenQuestion } from "../src/shared/answers"
 import { interfaceSource } from "./shellSource"
@@ -36,6 +38,7 @@ type LegStatus = NonNullable<AnswerView["legs"]>["vector"]
 type LineState = AnswerLine["state"]
 type LineReason = NonNullable<AnswerLine["reason"]>
 type TrailStep = AnswerView["trail"][number]
+type Visibility = NonNullable<AnswerSource["visibility"]>
 
 const REASONS = ABSTAIN_REASON_SCHEMA.options
 const ERRORS = ANSWER_ERROR_SCHEMA.options
@@ -142,6 +145,12 @@ const BY_KEYWORD_ALONE: Record<LegStatus, string | null> = {
   off: "Keyword search only: search by meaning is not set up.",
   timed_out: "Keyword search only: search by meaning was too slow this time.",
   failed: "Keyword search only: search by meaning failed this time."
+}
+/** The mark beside a source's title for where it was said: none where anyone at the source can read it. */
+const MARKS: Record<Visibility, string | null> = {
+  public: null,
+  private: "Private",
+  dm: "Direct message"
 }
 
 /** How an answer ended, as much of it as the words for its end are made of. */
@@ -297,6 +306,13 @@ describe("what is drawn of a source", () => {
     expect(sourceOrigin({ source: "linear", ts }, now)).toBe("linear · Tuesday, November 3")
     expect(sourceOrigin({ source: "meeting", ts: new Date(2026, 10, 5, 9).toISOString() }, now)).toBe("meeting · Today")
     expect(sourceOrigin({ source: "linear", ts: null }, now)).toBe("linear")
+  })
+
+  // What only some people at a source can read may not be safe to read aloud in a meeting, so the row says so.
+  it("is marked where it was said in private or in a direct message, and not where it is public or the core has not said", () => {
+    expect(Object.keys(MARKS).sort()).toEqual([...VISIBILITY_SCHEMA.options].sort())
+    for (const visibility of VISIBILITY_SCHEMA.options) expect(visibilityInWords(visibility)).toBe(MARKS[visibility])
+    expect(visibilityInWords(null)).toBeNull()
   })
 })
 
@@ -458,6 +474,7 @@ describe("every one of those texts", () => {
       ...Object.values(WHY_NOT_RECORDED),
       ...Object.values(WHAT_FAILED),
       ...Object.values(BY_KEYWORD_ALONE).filter((words) => words !== null),
+      ...Object.values(MARKS).filter((words) => words !== null),
       endInWords(ended({ state: "conflicting" })),
       endInWords(ended({ state: "partial" })),
       endInWords(ended({ state: "partial", lines: [OF_THE_SCREEN] })),

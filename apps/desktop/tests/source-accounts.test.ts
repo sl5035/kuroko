@@ -13,6 +13,7 @@ import {
 import { describe, expect, it, onTestFinished } from "vitest"
 import { sourceRequests } from "../src/main/bridge/sources"
 import { sourceAccounts } from "../src/main/sources/accounts"
+import { fileVaultNotice, type FileVaultState } from "../src/main/sources/fileVault"
 import { handOverKeys } from "../src/main/vault/handOver"
 import { keychainBox } from "../src/main/vault/secretBox"
 import { Vault, VaultError } from "../src/main/vault/vault"
@@ -73,18 +74,21 @@ function collectingLogger() {
   return { logged, logger: { info: line("info"), warn: line("warn"), error: line("error") } }
 }
 
+/** FileVault as macOS tells it on a Mac where it is on. */
+const fileVaultOn = (): Promise<FileVaultState> => Promise.resolve("on")
+
 /**
  * The shell's part in the accounts of sources, set up in the shell's own order: a vault on a file of the test's own, the
  * hand-over of what it holds, and the accounts. `handOver: false` leaves the hand-over out: a core is then handed nothing.
  */
-function shell({ handOver = true, supervisor = supervised() } = {}) {
+function shell({ handOver = true, supervisor = supervised(), fileVaultState = fileVaultOn } = {}) {
   const storage = standInStorage()
   const { logged, logger } = collectingLogger()
   const file = path.join(ownTempHome().home, "vault.json")
   const vault = new Vault(file, { box: keychainBox(storage), logger })
   const timers = manualTimers()
   if (handOver) handOverKeys({ vault, core: supervisor.core, logger })
-  const accounts = sourceAccounts({ vault, core: supervisor.core, setTimer: timers.setTimer, logger })
+  const accounts = sourceAccounts({ vault, core: supervisor.core, setTimer: timers.setTimer, logger, fileVaultState })
   return { ...supervisor, accounts, vault, file, storage, logged, timers }
 }
 
@@ -234,9 +238,9 @@ async function emptyCore() {
 }
 
 /** That core with the shell beside it, whose connection to it was made ready and has nothing more under way. */
-async function readyShell() {
+async function readyShell({ fileVaultState = fileVaultOn } = {}) {
   const { client, home } = await emptyCore()
-  const made = shell()
+  const made = shell({ fileVaultState })
   const connection = await connectionTo(home)
   made.ready(connection.client)
   await connection.quiet()
@@ -670,7 +674,7 @@ describe("the shell, keeping the vault and the core's accounts in step", () => {
       removeAccount: (): string[] => [],
       set: (): Promise<void> => Promise.resolve()
     }
-    sourceAccounts({ vault, core: supervisor.core, setTimer: manualTimers().setTimer, logger })
+    sourceAccounts({ vault, core: supervisor.core, setTimer: manualTimers().setTimer, logger, fileVaultState: fileVaultOn })
     const connection = await connectionTo(home)
     supervisor.ready(connection.client)
     await connection.quiet()
@@ -1356,7 +1360,13 @@ describe("an account of a source that the shell connects", () => {
         return Promise.reject(new VaultError("made-up words of the vault"))
       }
     }
-    const accounts = sourceAccounts({ vault, core: supervisor.core, setTimer: manualTimers().setTimer, logger })
+    const accounts = sourceAccounts({
+      vault,
+      core: supervisor.core,
+      setTimer: manualTimers().setTimer,
+      logger,
+      fileVaultState: fileVaultOn
+    })
     const real = await connectedAgain(home)
     const connection = noting({
       ...real,
@@ -1394,7 +1404,13 @@ describe("an account of a source that the shell connects", () => {
       removeAccount: (): string[] => [],
       set: (): Promise<void> => Promise.reject(failure)
     }
-    const accounts = sourceAccounts({ vault, core: supervisor.core, setTimer: manualTimers().setTimer, logger })
+    const accounts = sourceAccounts({
+      vault,
+      core: supervisor.core,
+      setTimer: manualTimers().setTimer,
+      logger,
+      fileVaultState: fileVaultOn
+    })
     const connection = await connectionTo(home)
     supervisor.ready(connection.client)
     await connection.quiet()
@@ -1514,6 +1530,122 @@ describe("an account of a source that the shell connects", () => {
     await connection.quiet()
     expect(await vault.open(sourceSecretName(accountId, "token"))).toBe(TOKEN)
     expect(everythingSaid(reply, logged, file)).not.toContain(TOKEN)
+  })
+})
+
+// What Kuroko reads from Slack should stay on a disk FileVault encrypts. The shell asks macOS before it asks the core anything,
+// makes the account whatever the answer, and has the window told in words when FileVault is not known to be on.
+describe("an account of Slack that the shell connects", () => {
+  const USER_TOKEN = "xoxp-made-up-user-token-of-a-workspace"
+
+  /** FileVault as macOS tells it, and how often it was asked. Each answer of one `held` waits until the test lets it go. */
+  function fileVault(state: FileVaultState, { held = false } = {}) {
+    let asked = 0
+    let letGo = (): void => {}
+    const gate = held
+      ? new Promise<void>((resolve) => {
+          letGo = resolve
+        })
+      : Promise.resolve()
+    return {
+      fileVaultState: async (): Promise<FileVaultState> => {
+        asked += 1
+        await gate
+        return state
+      },
+      asked: (): number => asked,
+      answer: (): void => letGo()
+    }
+  }
+
+  it("asks macOS about FileVault before it asks the core anything, and with FileVault off makes the account and says so", async () => {
+    const macOS = fileVault("off", { held: true })
+    const { client, accounts, vault, file, logged, connection } = await readyShell({ fileVaultState: macOS.fileVaultState })
+    const before = connection.calls.length
+
+    const connecting = accounts.connect({ source: "slack", secrets: { userToken: USER_TOKEN } })
+    await turn()
+    const askedFirst = asked(connection, before)
+    macOS.answer()
+    const reply = await connecting
+
+    expect(askedFirst).toStrictEqual([])
+    const [{ accountId }] = await accountsOf(client)
+    expect(reply).toStrictEqual({ ok: true, accountId, notice: fileVaultNotice("off") })
+    expect(asked(connection, before)).toStrictEqual([
+      ["sources.connect", { source: "slack" }],
+      ["sources.setSecret", { accountId, slot: "userToken", value: USER_TOKEN }]
+    ])
+    expect(macOS.asked()).toBe(1)
+    await connection.quiet()
+    expect(await vault.open(sourceSecretName(accountId, "userToken"))).toBe(USER_TOKEN)
+    expect(logged).toEqual([
+      ["info", "sources", "account connected", { accountId, source: "slack" }],
+      ["warn", "sources", "file vault not on", { source: "slack", state: "off" }]
+    ])
+    expect(everythingSaid(reply, logged, file)).not.toContain(USER_TOKEN)
+  })
+
+  it("makes the account where macOS could not say whether FileVault is on, and says that in words of its own", async () => {
+    const macOS = fileVault("unknown")
+    const { client, accounts, logged } = await readyShell({ fileVaultState: macOS.fileVaultState })
+
+    const reply = await accounts.connect({ source: "slack", secrets: { userToken: USER_TOKEN } })
+
+    const [{ accountId }] = await accountsOf(client)
+    expect(reply).toStrictEqual({ ok: true, accountId, notice: fileVaultNotice("unknown") })
+    expect(fileVaultNotice("unknown")).not.toBe(fileVaultNotice("off"))
+    expect(logged).toEqual([
+      ["info", "sources", "account connected", { accountId, source: "slack" }],
+      ["warn", "sources", "file vault not on", { source: "slack", state: "unknown" }]
+    ])
+  })
+
+  it("makes the account as it makes any other while FileVault is on, with no words beside it", async () => {
+    const macOS = fileVault("on")
+    const { client, accounts, logged } = await readyShell({ fileVaultState: macOS.fileVaultState })
+
+    const reply = await accounts.connect({ source: "slack", secrets: { userToken: USER_TOKEN } })
+
+    const [{ accountId }] = await accountsOf(client)
+    expect(reply).toStrictEqual({ ok: true, accountId })
+    expect(macOS.asked()).toBe(1)
+    expect(logged).toEqual([["info", "sources", "account connected", { accountId, source: "slack" }]])
+  })
+
+  it("has no words of FileVault in an answer that made no account: the core refused it, or its credential was not sealed", async () => {
+    const { client, home } = await emptyCore()
+    const macOS = fileVault("off")
+    const { ready, accounts, storage, logged } = shell({ fileVaultState: macOS.fileVaultState })
+    const core = refusing(await connectedAgain(home))
+    const connection = noting(core.client)
+    ready(connection.client)
+    await connection.quiet()
+    core.refuse("sources.connect", new RpcError("unavailable", QUOTING))
+
+    const refused = await accounts.connect({ source: "slack", secrets: { userToken: USER_TOKEN } })
+    storage.seals = false
+    const notSealed = await accounts.connect({ source: "slack", secrets: { userToken: USER_TOKEN } })
+
+    expect(refused).toStrictEqual({ ok: false, error: { code: "unavailable" } })
+    expect(notSealed).toStrictEqual({ ok: false, message: expect.stringMatching(NOT_SEALED) })
+    expect(macOS.asked()).toBe(2)
+    await connection.quiet()
+    expect(await accountsOf(client)).toEqual([])
+    expect(logged.filter(([, , line]) => line === "file vault not on")).toEqual([])
+  })
+
+  // Only a source whose content should stay on a disk FileVault encrypts has macOS asked about it.
+  it("leaves FileVault unasked for Linear, which connects with no words beside it while FileVault is off", async () => {
+    const macOS = fileVault("off")
+    const { client, accounts, logged } = await readyShell({ fileVaultState: macOS.fileVaultState })
+
+    const reply = await accounts.connect({ source: "linear", secrets: { apiKey: TOKEN } })
+
+    const [{ accountId }] = await accountsOf(client)
+    expect(reply).toStrictEqual({ ok: true, accountId })
+    expect(macOS.asked()).toBe(0)
+    expect(logged).toEqual([["info", "sources", "account connected", { accountId, source: "linear" }]])
   })
 })
 
@@ -2144,7 +2276,13 @@ describe("a credential that replaces an account's own", () => {
       removeAccount: (): string[] => [],
       set: (): Promise<void> => Promise.reject(failure)
     }
-    const accounts = sourceAccounts({ vault, core: supervisor.core, setTimer: manualTimers().setTimer, logger })
+    const accounts = sourceAccounts({
+      vault,
+      core: supervisor.core,
+      setTimer: manualTimers().setTimer,
+      logger,
+      fileVaultState: fileVaultOn
+    })
     const connection = await connectionTo(home)
     supervisor.ready(connection.client)
     await connection.quiet()

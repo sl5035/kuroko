@@ -756,9 +756,18 @@ describe("what the relay notes of the answers the app asks for", () => {
         source: "linear",
         title: "ENG-101",
         url: "https://linear.example/issue/ENG-101",
-        ts: "2026-11-03T10:00:00.000Z"
+        ts: "2026-11-03T10:00:00.000Z",
+        visibility: "public"
       },
-      { n: 2, chunkId: "c2", source: "meeting", title: "Cutover check-in", url: null, ts: "2026-11-04T10:00:00.000Z" }
+      {
+        n: 2,
+        chunkId: "c2",
+        source: "meeting",
+        title: "Cutover check-in",
+        url: null,
+        ts: "2026-11-04T10:00:00.000Z",
+        visibility: "private"
+      }
     ]
   }
   /** That answer as the core has it stored once it has ended: a line that cites its first source, and one that cites its second. */

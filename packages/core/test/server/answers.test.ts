@@ -20,11 +20,14 @@ import {
   type Db,
   type MeetingChannel
 } from "../../src/store/index"
-import { confirming, isLineCheck, type ReplyStep } from "../../src/testing/index"
+import { confirming, FakeClock, isLineCheck, type ReplyStep } from "../../src/testing/index"
 import {
   chunkTitled,
+  DESIGN_DOCUMENT,
   DESIGN_TITLE,
+  KICKOFF_MESSAGE,
   KICKOFF_TITLE,
+  NOW,
   OWNER_ISSUE,
   OWNER_TITLE,
   QUESTION,
@@ -33,7 +36,7 @@ import {
   upToDateOn,
   verdict
 } from "../answer/support"
-import { ACCOUNT, append, type Bench, removal } from "../ingest/support"
+import { ACCOUNT, append, type Bench, deriveQueued, openBench, removal } from "../ingest/support"
 import { OPEN_STANDING } from "../live/questions/support"
 import {
   errorOf,
@@ -74,11 +77,11 @@ interface Adoption {
 }
 
 /**
- * The answer and settings methods on a socket, hearing every answer event, over a made-up billing migration, the scripted stand-in
+ * The answer and settings methods on a socket, hearing every answer event, over `held` or a made-up billing migration, a scripted stand-in
  * answering while the core holds its key. With `followUp`, an answer the fast path could not give follows up, its model taking tools.
  */
-async function answering(keys: ProviderName[] = ["openai"], { followUp = false }: { followUp?: boolean } = {}) {
-  const bench = await seededBench()
+async function answering(keys: ProviderName[] = ["openai"], { followUp = false, held }: { followUp?: boolean; held?: Bench } = {}) {
+  const bench = held ?? (await seededBench())
   const { models, providers } = modelsOver(bench, keys)
   const retrieve = createRetriever({ ...bench, models })
   // The server is made of the handlers, and the handlers of what publishes on the server.
@@ -198,7 +201,8 @@ describe("answer.ask", () => {
               source: "linear",
               title: OWNER_TITLE,
               url: "https://tracker.example.test/issue/issue-101",
-              ts: "2026-11-03T16:20:00.000Z"
+              ts: "2026-11-03T16:20:00.000Z",
+              visibility: "public"
             }
           ]
         }
@@ -213,6 +217,27 @@ describe("answer.ask", () => {
     expect(answerId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/)
     // The question was put once, and each of the two lines to the checker.
     expect(llm.requests.map(isLineCheck)).toEqual([false, true, true])
+  })
+
+  // A private channel's excerpt and a direct message's are marked where an answer shows its sources.
+  test("tells with each excerpt who can see it at its source: the kick-off of a private channel as private, the ticket as public", async () => {
+    const bench = openBench(new FakeClock(NOW))
+    append(bench, [OWNER_ISSUE, { ...KICKOFF_MESSAGE, visibility: "private" }, DESIGN_DOCUMENT])
+    await deriveQueued(bench)
+    const { llm, peer } = await answering(["openai"], { held: bench })
+    llm.reply((request) => [
+      `${HEADLINE} [E${excerptTitled(request, OWNER_TITLE)}]\n`,
+      `- Maya Okafor is leading it [E${excerptTitled(request, KICKOFF_TITLE)}]\n`
+    ])
+
+    await ask(peer)
+    const told = await toldUntilDone(peer)
+
+    const cited = [
+      { n: numberOf(llm, OWNER_TITLE), title: OWNER_TITLE, visibility: "public" },
+      { n: numberOf(llm, KICKOFF_TITLE), title: KICKOFF_TITLE, visibility: "private" }
+    ].sort((a, b) => a.n - b.n)
+    expect(told.filter((event) => event.method === "answer.citations").at(-1)).toMatchObject({ params: { citations: cited } })
   })
 
   test("tells that the answer waits for its lines' checks when the reply has ended before them, and then what each check came to, before the end", async () => {
@@ -971,7 +996,8 @@ describe("createAnswers, for an answer prepared before anyone asked", () => {
               source: "linear",
               title: OWNER_TITLE,
               url: "https://tracker.example.test/issue/issue-101",
-              ts: "2026-11-03T16:20:00.000Z"
+              ts: "2026-11-03T16:20:00.000Z",
+              visibility: "public"
             }
           ]
         }

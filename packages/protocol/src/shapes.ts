@@ -3,6 +3,9 @@ import * as z from "zod"
 /** UTC time in the fixed form YYYY-MM-DDTHH:MM:SS.sssZ, which plain string comparison orders. */
 export const TIME_SCHEMA = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
 
+/** Who can see a piece of text at its source, so the user knows what is safe to read aloud. */
+export const VISIBILITY_SCHEMA = z.enum(["public", "private", "dm"])
+
 /** The legs of a search: what the question names by its key, the words it holds, and what it means. */
 export const SEARCH_LEGS = ["exact", "keyword", "vector"] as const
 
@@ -112,7 +115,8 @@ export const ANSWER_CITATION_SCHEMA = z.strictObject({
   source: z.string(),
   title: z.string(),
   url: z.string().nullable(),
-  ts: TIME_SCHEMA
+  ts: TIME_SCHEMA,
+  visibility: VISIBILITY_SCHEMA
 })
 
 /** The tools a deeper search calls, as its trail names them. */

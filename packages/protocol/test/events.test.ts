@@ -25,7 +25,8 @@ const CITATION = {
   source: "slack",
   title: "#launch: The rollout starts on Monday.",
   url: "https://chat.example.test/launch/m1",
-  ts: "2026-03-02T09:00:00.000Z"
+  ts: "2026-03-02T09:00:00.000Z",
+  visibility: "public" as const
 }
 // A chip as a window is shown it: what the other side was heard to say, and the answer that waits for it, never its text.
 const CHIP = { answerId: "01JE0ANSWER", meetingId: "made-up-meeting", heard: "So are we still good for the 21st?" }
@@ -409,6 +410,16 @@ describe("the event table", () => {
     expect(EVENTS["answer.citations"].params.parse(params)).toStrictEqual(params)
   })
 
+  // A private channel's excerpt and a direct message's are marked where an answer shows its sources.
+  it("answer.citations carries who can see each excerpt where it was said: public, private, or a direct message", () => {
+    const params = {
+      answerId: "01JE0ANSWER",
+      citations: [CITATION, { ...CITATION, n: 2, visibility: "private" }, { ...CITATION, n: 3, visibility: "dm" }]
+    }
+
+    expect(EVENTS["answer.citations"].params.parse(params)).toStrictEqual(params)
+  })
+
   it.each([
     ["no excerpt: the event is sent when there is one to tell of", []],
     ["an excerpt numbered 0", [{ ...CITATION, n: 0 }]],
@@ -416,7 +427,9 @@ describe("the event table", () => {
     ["an excerpt without its title", [{ ...CITATION, title: undefined }]],
     ["an excerpt whose link is left out", [{ ...CITATION, url: undefined }]],
     ["an excerpt whose time is not in the fixed form", [{ ...CITATION, ts: "2026-03-02" }]],
-    ["an excerpt that carries its text", [{ ...CITATION, text: "The rollout starts on Monday." }]]
+    ["an excerpt that carries its text", [{ ...CITATION, text: "The rollout starts on Monday." }]],
+    ["an excerpt that does not say who can see it at its source", [{ ...CITATION, visibility: undefined }]],
+    ["an excerpt whose visibility the protocol has no word for", [{ ...CITATION, visibility: "team" }]]
   ])("answer.citations rejects %s", (_label, citations) => {
     expect(EVENTS["answer.citations"].params.safeParse({ answerId: "01JE0ANSWER", citations }).success).toBe(false)
   })
@@ -623,6 +636,7 @@ describe("the event table", () => {
       title: string
       url: string | null
       ts: string
+      visibility: "public" | "private" | "dm"
     }>()
     expectTypeOf<EventParams<"answer.done">>().toEqualTypeOf<{
       answerId: string

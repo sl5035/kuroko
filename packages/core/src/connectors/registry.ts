@@ -11,6 +11,9 @@ import { GITHUB_HOSTS, GITHUB_RATE_PROFILE } from "./github/client"
 import { createGithubConnector, githubOptionsSchema } from "./github/index"
 import { LINEAR_HOSTS, LINEAR_RATE_PROFILE } from "./linear/client"
 import { createLinearConnector, linearOptionsSchema } from "./linear/index"
+import { SLACK_HOSTS, SLACK_RATE_PROFILE } from "./slack/client"
+import { HISTORY_MS } from "./slack/cursor"
+import { createSlackConnector, slackOptionsSchema } from "./slack/index"
 
 /** What an account is set to read. Every source takes an empty list of containers, which is "nothing chosen yet". */
 export const accountConfigSchema = z.strictObject({
@@ -50,6 +53,8 @@ export interface ConnectorEntry<S extends SourceName = SourceName> {
   rateProfile: RateProfile | null
   /** The schema of the `options` in an account's configuration. */
   optionsSchema: z.ZodType
+  /** How far back before its own time a read reaches at most, in milliseconds, whatever `since` says; none for no bound. */
+  historyMs?: number
   /** Builds the connector. `options.config.options` has passed `optionsSchema`. */
   build(options: BuildOptions<S>): Connector
 }
@@ -99,6 +104,26 @@ export const CONNECTORS: ConnectorRegistry = {
         token: () => secret("token"),
         repositories: config.containers,
         since: config.since,
+        pageSize,
+        baseUrl
+      })
+    }
+  },
+  slack: {
+    hosts: SLACK_HOSTS,
+    rateProfile: SLACK_RATE_PROFILE,
+    optionsSchema: slackOptionsSchema,
+    historyMs: HISTORY_MS,
+    build({ http, clock, logger, secret, config, baseUrl }) {
+      const { directMessages = false, pageSize } = slackOptionsSchema.parse(config.options)
+      return createSlackConnector({
+        http,
+        clock,
+        logger,
+        userToken: () => secret("userToken"),
+        conversations: config.containers,
+        since: config.since,
+        directMessages,
         pageSize,
         baseUrl
       })

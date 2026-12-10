@@ -354,7 +354,8 @@ describe("record", () => {
     expect(await pass()).toBe(true)
 
     const moments = fileAt(file).exchanges?.map(({ request }) => new URL(request.url).searchParams.get("now"))
-    expect(moments).toHaveLength(23)
+    // No stream's first page is asked a minute after the pass's moment: the suite reads the others whole before it stops one.
+    expect(moments).toHaveLength(21)
     // The moment inside the scenario, the pass's own, and one and two minutes after it.
     expect([...new Set(moments)].sort()).toEqual([DURING, AT, "2026-10-10T10:01:00.000Z", "2026-10-10T10:02:00.000Z"])
     // Such a connector is answered only by a response to the very address it asks: the file holds one for every read of the suite.
@@ -1044,7 +1045,8 @@ describe("record, once the scenario's removals are made", () => {
     // Off the record too: who the account is at the first pass's moment, and each object at the moment the suite asks for it.
     expect([...new Set(checkedAt)]).toEqual([Date.parse(AT)])
     expect([...new Set(askedByIdAt)]).toEqual([Date.parse(DURING)])
-    expect(first + asked.length).toBe(38)
+    // The first pass asks no stream's first page a minute after its moment: the suite reads the others whole before it stops one.
+    expect(first + asked.length).toBe(36)
     expect(await replayed(root, namingItsMoment)).toEqual(allPassed(...CHECKS, LISTING, ANSWERS_BY_ID))
   })
 })

@@ -15,7 +15,8 @@ import {
   sourceOrigin,
   sourceTitle,
   standingInWords,
-  trailStepInWords
+  trailStepInWords,
+  visibilityInWords
 } from "@/lib/answerText"
 import { plainError } from "@/lib/errors"
 import { cn } from "@/lib/utils"
@@ -180,9 +181,13 @@ function SourceChip({ n, open, onToggle }: { n: number; open: boolean; onToggle:
   )
 }
 
-/** A source an answer cites: its number and its title, and once it is opened where it is from, its day and the way to it. */
+/**
+ * A source an answer cites: its number, its title and a mark where not everyone at its source can read it, and once it is
+ * opened where it is from, its day and the way to it.
+ */
 function SourceRow(props: { source: AnswerSource; open: boolean; onToggle: () => void; onOpen: () => void }) {
   const { source, open, onToggle, onOpen } = props
+  const mark = visibilityInWords(source.visibility)
   return (
     <li className="text-ui text-fg-3">
       <button
@@ -193,6 +198,7 @@ function SourceRow(props: { source: AnswerSource; open: boolean; onToggle: () =>
       >
         <span className={cn(CHIP, "mx-0 shrink-0", open ? "bg-white/25 text-white" : "bg-white/[0.12] text-fg-2")}>{source.n}</span>
         <span className={cn("min-w-0 flex-1", open ? "text-fg-2" : "truncate")}>{sourceTitle(source)}</span>
+        {mark && <span className={cn(CHIP, "mx-0 shrink-0 bg-white/[0.06] text-fg-3")}>{mark}</span>}
       </button>
       {open && (
         <div className="mt-1 flex animate-fade-in items-center gap-2 pl-[22px]">

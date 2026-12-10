@@ -17,7 +17,7 @@ import {
   type LineCheckState,
   type TrailStep
 } from "../store/answers"
-import type { ObjectRef } from "../store/events"
+import type { ObjectRef, Visibility } from "../store/events"
 import { readMeeting } from "../store/meetings"
 import type { BudgetClass } from "../store/modelCalls"
 import { CLAIM_UNAVAILABLE } from "./claimCheck"
@@ -83,6 +83,7 @@ export interface CitedExcerpt extends AnswerCitation {
   url: string | null
   /** When the newest version the excerpt was cut from happened. */
   ts: string
+  visibility: Visibility
 }
 
 /** The end of an answer: how it ended and why, how long it took, and how each leg of its search ended, or null if the search never did. */
@@ -400,9 +401,9 @@ function citedExcerpts(lines: readonly ReplyLine[], pack: EvidencePack | null): 
   const cited = new Set(lines.flatMap((line) => line.excerpts))
   const excerpts = pack?.excerpts.filter((excerpt) => cited.has(excerpt.n)) ?? []
   return excerpts.map(({ n, chunk }) => {
-    const { id: chunkId, source, title, url, ts } = chunk
+    const { id: chunkId, source, title, url, ts, visibility } = chunk
     const [first] = chunk.spans
-    return { n, chunkId, source, objectId: first?.objectId ?? null, eventSeq: first?.eventSeq ?? null, title, url, ts }
+    return { n, chunkId, source, objectId: first?.objectId ?? null, eventSeq: first?.eventSeq ?? null, title, url, ts, visibility }
   })
 }
 

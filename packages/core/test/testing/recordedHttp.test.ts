@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest"
 import { KurokoError } from "../../src/platform/errors"
 import { createAllowList, HostNotAllowedError, type RateProfile } from "../../src/platform/http"
 import {
+  createTestPlatform,
   FakeClock,
   MemoryLogger,
   RecordedHttp,
@@ -53,7 +54,7 @@ function standingIn(response: RecordedResponse | undefined): { standIn: StandIn;
 }
 
 /** The double with the same hosts allowed, which hands what no unused recording answers to the stand-in. */
-function behind(standIn: StandIn, exchanges: RecordedExchange[] = [], clock = new FakeClock()): RecordedHttp {
+function behind(standIn: StandIn, exchanges: Array<RecordedExchange | UnreachableExchange> = [], clock = new FakeClock()): RecordedHttp {
   return new RecordedHttp(exchanges, { allowList: createAllowList(ALLOWED), clock, logger: new MemoryLogger(), standIn })
 }
 
@@ -666,5 +667,103 @@ describe("RecordedHttp with a stand-in", () => {
 
     expect(before).toEqual({ remaining: null, resetAt: null, retryAt: null })
     expect(http.rateLimit("api.example.com", "core")).toEqual({ remaining: 4999, resetAt: 1_796_542_102_000, retryAt: null })
+  })
+
+  test("asks the stand-in only for a request that no unused recording answers, whatever was asked before", async () => {
+    const { standIn, handed } = standingIn({ status: 200, body: "answered" })
+    const unreachable: UnreachableExchange = { request: { method: "GET", url: `${ITEMS}/9` }, response: "unreachable" }
+    const http = behind(standIn, [get(ITEMS, "recorded"), get(`${ITEMS}/2`, "recorded too"), unreachable])
+
+    expect(await (await http.fetch(`${ITEMS}?page=2`)).text()).toBe("answered")
+    expect(await (await http.fetch(ITEMS)).text()).toBe("recorded")
+    expect(await (await http.fetch(ITEMS)).text()).toBe("answered")
+    expect(await (await http.fetch(`${ITEMS}/2`)).text()).toBe("recorded too")
+    expect(await failureOf(http.fetch(`${ITEMS}/9`))).toMatchObject({ name: "TypeError", message: "fetch failed" })
+    expect(handed.map(({ url }) => url)).toEqual([`${ITEMS}?page=2`, ITEMS])
+    expect(() => http.assertAllUsed()).not.toThrow()
+  })
+
+  test("hands the stand-in the method, the address and the body of a request as it is sent", async () => {
+    const { standIn, handed } = standingIn({ status: 200, body: "answered" })
+    const http = behind(standIn)
+
+    await http.fetch("https://API.example.com:443/v1/items?b=2&a=1", {
+      method: "post",
+      headers: { authorization: "Bearer made-up" },
+      body: '{"query":"owners"}'
+    })
+    await http.fetch(new Request(`${ITEMS}/7`, { method: "PUT", body: "payload" }))
+    await http.fetch(ITEMS)
+
+    expect(handed.map(({ method, url, body }) => ({ method, url, body }))).toStrictEqual([
+      { method: "POST", url: `${ITEMS}?b=2&a=1`, body: '{"query":"owners"}' },
+      { method: "PUT", url: `${ITEMS}/7`, body: "payload" },
+      { method: "GET", url: ITEMS, body: "" }
+    ])
+  })
+
+  test("fails as unrecorded where the stand-in answers nothing, naming the method and the host alone, and keeps the request", async () => {
+    const http = behind(() => undefined, [get(ITEMS, "recorded")])
+
+    const failure = await failureOf(http.fetch(`${ITEMS}/secret-path?token=abc123`, { method: "post", body: "the launch" }))
+
+    expect(failure).toBeInstanceOf(UnrecordedRequestError)
+    expect(failure).toMatchObject({ message: "no unused recording answers POST api.example.com" })
+    expect(http.requests.map(({ method, url }) => [method, url])).toEqual([["POST", `${ITEMS}/secret-path?token=abc123`]])
+    expect(() => http.assertAllUsed()).toThrow("1 recordings were never requested: GET api.example.com")
+  })
+
+  test("never hands the stand-in a request that the allow-list refuses", async () => {
+    const { standIn, handed } = standingIn({ status: 200, body: "answered" })
+    const http = behind(standIn)
+
+    await expect(http.fetch("https://unlisted.example.invalid/v1/items")).rejects.toThrow(HostNotAllowedError)
+    await expect(http.fetch("http://api.example.com/v1/items")).rejects.toThrow(HostNotAllowedError)
+
+    expect(handed).toEqual([])
+    expect(http.requests).toEqual([])
+  })
+
+  test("plays the stand-in's answer back as it plays a recording: late on its clock, and with the limit it tells", async () => {
+    const clock = new FakeClock(1_796_540_000_000)
+    const http = behind(() => ({ status: 429, headers: { "retry-after": "30" }, body: "slow down", afterMs: 2_500 }), [], clock)
+    let arrived = false
+
+    const asking = http.fetch(ITEMS).then((response) => {
+      arrived = true
+      return response.text()
+    })
+    await clock.turn()
+    clock.advance(2_499)
+    await clock.turn()
+    const justBefore = arrived
+    clock.advance(1)
+
+    expect(await asking).toBe("slow down")
+    expect([justBefore, arrived]).toEqual([false, true])
+    expect(http.rateLimit("api.example.com")).toEqual({ remaining: null, resetAt: null, retryAt: 1_796_540_032_500 })
+  })
+
+  test.each([
+    ["a 304 with a text", { status: 304, body: "unchanged" }],
+    ["a header no response can carry", { status: 200, headers: { "made up": "planted phrase" } }]
+  ])("refuses an answer of %s as it refuses such a recording, by the request and the status alone", async (_label, response) => {
+    const http = behind(() => response)
+
+    const failure = await failureOf(http.fetch(ITEMS))
+
+    expect(failure).toBeInstanceOf(KurokoError)
+    expect(failure).toMatchObject({ message: `the answer for GET api.example.com cannot be played back: status ${response.status}` })
+  })
+
+  test("is what a test platform's HTTP double asks, after the platform's recordings", async () => {
+    const platform = createTestPlatform({
+      allowList: createAllowList(["api.example.com"]),
+      recordings: [get(ITEMS, "recorded")],
+      standIn: () => ({ status: 200, body: "answered" })
+    })
+
+    expect(await (await platform.http.fetch(ITEMS)).text()).toBe("recorded")
+    expect(await (await platform.http.fetch(ITEMS)).text()).toBe("answered")
   })
 })

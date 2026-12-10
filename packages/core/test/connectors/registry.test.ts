@@ -14,10 +14,11 @@ import {
   type ConnectorOptions,
   type ConnectorRegistry
 } from "../../src/connectors/registry"
+import { SLACK_RATE_PROFILE } from "../../src/connectors/slack/client"
 import { replyError, send } from "../../src/connectors/transport"
 import type { Files } from "../../src/platform/files"
 import { createAllowList, HostNotAllowedError, type RateProfile } from "../../src/platform/http"
-import { createTestPlatform, FakeClock, type TestPlatform } from "../../src/testing/index"
+import { createTestPlatform, FakeClock, type RecordedExchange, type RecordedResponse, type TestPlatform } from "../../src/testing/index"
 import { ownTempHome } from "../platform/support"
 import {
   askedOf,
@@ -33,6 +34,7 @@ import {
   UNCHANGED,
   UNTIL
 } from "./linear/scripted"
+import * as slack from "./slack/scripted"
 
 const WINDOW = { end: "9999-12-31T23:59:59.999Z" }
 /** A signal nothing aborts. */
@@ -102,11 +104,70 @@ function heldOn({ files, http, sockets, clock, logger }: TestPlatform, config: u
   return { config, files, http, sockets, clock, logger, secret: () => Promise.resolve(KEY) }
 }
 
+// Slack's replies, written from its reference as it stood on 2026-12-06 and not recorded: the private channel `ledger` of the
+// made-up workspace at tallybrook.slack.com, read by Maya Okafor's token from ten days before the tests' clock.
+const SLACK_LEDGER = "C0123ABCD"
+const SLACK_SINCE = "2024-11-26T12:00:00.000Z"
+const SLACK_SINCE_TS = "1732622400.000000"
+/** The scopes an app made from the manifest without direct messages holds, as Slack's header lists them. */
+const SLACK_CHANNEL_SCOPES = "channels:history,groups:history,channels:read,groups:read,users:read"
+/** The first page of conversations a check asks for, of channels alone. */
+const SLACK_CHANNELS = "users.conversations?types=public_channel%2Cprivate_channel&exclude_archived=true&limit=200"
+
+/** What auth.test answers for Maya's token, which holds the scopes of channels. */
+function slackMe(): RecordedResponse {
+  const me = {
+    ok: true,
+    url: "https://tallybrook.slack.com/",
+    team: "Tallybrook",
+    user: "mokafor",
+    team_id: "T0123ABCD",
+    user_id: "U0123ABCD"
+  }
+  return slack.json(me, 200, { "x-oauth-scopes": SLACK_CHANNEL_SCOPES })
+}
+
+/** What a walk of `ledger` asks first: who the token acts as and where, and what the channel is. */
+function slackLookUp(): RecordedExchange[] {
+  const flags = { is_channel: true, is_im: false, is_mpim: false, is_private: true, is_archived: false, is_ext_shared: false }
+  return [
+    slack.authTest(slackMe()),
+    slack.get(
+      `conversations.info?channel=${SLACK_LEDGER}`,
+      slack.json({ ok: true, channel: { id: SLACK_LEDGER, name: "ledger", ...flags } })
+    )
+  ]
+}
+
+/** The address of `ledger`'s first page of history after `/api/`, from `oldest` to 5,000 ms before the tests' clock. */
+function slackHistory(limit: number, oldest: string): string {
+  return `conversations.history?channel=${SLACK_LEDGER}&limit=${limit}&oldest=${oldest}&latest=1733486395.000000&inclusive=false`
+}
+
+/** A page of history that holds nothing and is the last. */
+function slackNothingMore(): RecordedResponse {
+  return slack.json({ ok: true, messages: [], has_more: false, response_metadata: { next_cursor: "" } })
+}
+
+/** What a check of Maya's token asks, and Slack's answers: the five scopes of channels, and no conversation to offer. */
+function slackCheck(api?: string): RecordedExchange[] {
+  return [
+    slack.authTest(slackMe(), api),
+    slack.get(SLACK_CHANNELS, slack.json({ ok: true, channels: [], response_metadata: { next_cursor: "" } }), api)
+  ]
+}
+
+/** What a Slack connector is built from: a platform's seams, and a core that holds a user token of Slack's form for the account. */
+function slackHeldOn({ files, http, sockets, clock, logger }: TestPlatform, config: unknown): ConnectorOptions {
+  return { config, files, http, sockets, clock, logger, secret: () => Promise.resolve(slack.TOKEN) }
+}
+
 /** A configuration each source's connector can be built from. The compiler asks for one with every new source. */
 const BUILDABLE: Record<SourceName, () => unknown> = {
   fixture: () => configOf({ path: workspace() }),
   linear: () => configOf({}, []),
-  github: () => configOf({}, [])
+  github: () => configOf({}, []),
+  slack: () => configOf({}, [])
 }
 
 async function collect(batches: AsyncIterable<Batch>): Promise<Batch[]> {
@@ -145,6 +206,8 @@ describe("CONNECTORS", () => {
     expectTypeOf<Parameters<ConnectorOptions<"linear">["secret"]>[0]>().toEqualTypeOf<"apiKey">()
     expectTypeOf<Parameters<BuildOptions<"github">["secret"]>[0]>().toEqualTypeOf<"token">()
     expectTypeOf<Parameters<ConnectorOptions<"github">["secret"]>[0]>().toEqualTypeOf<"token">()
+    expectTypeOf<Parameters<BuildOptions<"slack">["secret"]>[0]>().toEqualTypeOf<"userToken">()
+    expectTypeOf<Parameters<ConnectorOptions<"slack">["secret"]>[0]>().toEqualTypeOf<"userToken">()
   })
 
   // The fixture reads a folder: it makes no request, so no response of its source tells of a rate limit.
@@ -155,6 +218,20 @@ describe("CONNECTORS", () => {
   // Whoever allows Linear's host allows it with the entry's profile: with none, a reply that limits would name no time to wait until.
   test("declares for Linear the rate profile its replies are read by", () => {
     expect(CONNECTORS.linear.rateProfile).toBe(LINEAR_RATE_PROFILE)
+  })
+
+  // Slack's replies tell of no budget: a 429 alone limits, and it is read by the profile Slack's host is allowed with.
+  test("declares for Slack the rate profile its replies are read by", () => {
+    expect(CONNECTORS.slack.rateProfile).toBe(SLACK_RATE_PROFILE)
+  })
+
+  // An earlier `since` restarts no stream of a source that would read nothing older for it.
+  test("declares how far back a read reaches at most for Slack alone: 90 days, whatever `since` says", () => {
+    const bounded = Object.entries(CONNECTORS).flatMap(([source, entry]) =>
+      entry.historyMs === undefined ? [] : [[source, entry.historyMs]]
+    )
+
+    expect(bounded).toEqual([["slack", 7_776_000_000]])
   })
 })
 
@@ -265,6 +342,84 @@ describe("createConnector", () => {
     expect(refusal).toMatchObject({ code: "invalid_params", message: `the linear connector's config is invalid: ${fault}` })
   })
 
+  test("builds the Slack connector with nothing chosen: it has no stream", async () => {
+    const connector = createConnector(CONNECTORS, "slack", optionsWith(notedFiles().files, configOf({}, [])))
+
+    expect(await connector.streams()).toEqual([])
+  })
+
+  test("hands the Slack connector its conversations, its since, its page size and its user token", async () => {
+    const config = { containers: [SLACK_LEDGER, "C0456EFGH"], since: SLACK_SINCE, options: { pageSize: 3 } }
+    const platform = slack.platformOn([...slackLookUp(), slack.get(slackHistory(3, SLACK_SINCE_TS), slackNothingMore()), ...slackCheck()])
+    const slots: string[] = []
+    const secret: ConnectorOptions<"slack">["secret"] = (slot) => {
+      slots.push(slot)
+      return Promise.resolve(slack.TOKEN)
+    }
+
+    const connector = createConnector(CONNECTORS, "slack", { ...slackHeldOn(platform, config), secret })
+    const read = await ended(connector.sync(SLACK_LEDGER, null, { end: new Date(platform.clock.now()).toISOString() }, NEVER))
+    const check = await connector.check(NEVER)
+
+    expect(await connector.streams()).toEqual(["people", SLACK_LEDGER, "C0456EFGH"])
+    expect([read.failure, check.problem]).toEqual([undefined, null])
+    // The first walk reaches back to the account's since, and a check offers no direct message where the options do not say so.
+    expect(slack.askedOf(platform)).toEqual([
+      "auth.test",
+      `conversations.info?channel=${SLACK_LEDGER}`,
+      slackHistory(3, SLACK_SINCE_TS),
+      "auth.test",
+      SLACK_CHANNELS
+    ])
+    // The token is asked for anew before each request, under the one slot Slack's accounts have, and sent as a bearer.
+    expect(slots).toEqual(Array.from({ length: 5 }, () => "userToken"))
+    expect(platform.http.requests.map(({ headers }) => headers.authorization)).toEqual(
+      Array.from({ length: 5 }, () => `Bearer ${slack.TOKEN}`)
+    )
+  })
+
+  test("hands the Slack connector that the account reads direct messages where its options say so", async () => {
+    const platform = slack.platformOn([slack.authTest(slackMe())])
+
+    const connector = createConnector(CONNECTORS, "slack", slackHeldOn(platform, configOf({ directMessages: true }, [])))
+    const check = await connector.check(NEVER)
+
+    // The token was made without the scopes that reading direct messages adds: those are what it lacks.
+    expect(check).toMatchObject({ problem: "forbidden", missing: ["im:history", "mpim:history", "im:read", "mpim:read"] })
+    expect(slack.askedOf(platform)).toEqual(["auth.test"])
+  })
+
+  test("has the Slack connector ask at the address that replaces Slack's own", async () => {
+    const api = `${STAND_IN}/api`
+    const platform = slack.platformOn(slackCheck(api), STAND_IN)
+
+    const connector = createConnector(CONNECTORS, "slack", { ...slackHeldOn(platform, configOf({}, [])), baseUrl: STAND_IN })
+    const check = await connector.check(NEVER)
+
+    expect(check.problem).toBeNull()
+    expect(platform.http.requests.map(({ url }) => url)).toEqual([`${api}/auth.test`, `${api}/${SLACK_CHANNELS}`])
+  })
+
+  test("takes a page size of 1 and of 200, whether direct messages are read, and no option at all for the Slack connector", () => {
+    const refusals = [{}, { pageSize: 1 }, { pageSize: 200 }, { directMessages: true }, { directMessages: false, pageSize: 2 }].map(
+      (options) => refusalOf("slack", configOf(options, []), notedFiles().files)
+    )
+
+    expect(refusals).toEqual([undefined, undefined, undefined, undefined, undefined])
+  })
+
+  test.each([
+    [{ pageSize: 0 }, "options.pageSize: too_small"],
+    [{ pageSize: 201 }, "options.pageSize: too_big"],
+    [{ directMessages: "yes" }, "options.directMessages: invalid_type"],
+    [{ channel: "C1" }, "options: unrecognized_keys"]
+  ])("refuses the Slack options %j: a page size is a whole number from 1 to 200, and no option names a conversation", (options, fault) => {
+    const refusal = refusalOf("slack", configOf(options, []), notedFiles().files)
+
+    expect(refusal).toBeInstanceOf(RpcError)
+    expect(refusal).toMatchObject({ code: "invalid_params", message: `the slack connector's config is invalid: ${fault}` })
+  })
+
   test("hands a source's builder every seam it was handed, the checked configuration, and the address that replaces the source's own", () => {
     const folder = workspace()
     const handed: BuildOptions[] = []
@@ -297,7 +452,7 @@ describe("createConnector", () => {
     expect(atItsOwn?.baseUrl).toBeUndefined()
   })
 
-  test.each(["slack", "Fixture", "fixture ", "", "constructor", "toString", "__proto__", "what a client typed"])(
+  test.each(["jira", "Slack", "Fixture", "fixture ", "", "constructor", "toString", "__proto__", "what a client typed"])(
     "refuses the source %j, for which no connector exists, without repeating its name",
     (source) => {
       const { files, opened } = notedFiles()
@@ -307,7 +462,7 @@ describe("createConnector", () => {
       expect(refusal).toBeInstanceOf(RpcError)
       expect(refusal).toMatchObject({
         code: "not_found",
-        message: "no connector exists for that source; the sources are: fixture, linear, github"
+        message: "no connector exists for that source; the sources are: fixture, linear, github, slack"
       })
       expect(opened).toEqual([])
     }

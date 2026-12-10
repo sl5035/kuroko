@@ -1602,6 +1602,32 @@ describe("sources.configure", () => {
     expect(reads(bench)).toEqual([])
   })
 
+  // A source that never reads further back than its reach keeps its cursors, which may hold what its deletions are found by.
+  test("a since that moves earlier restarts nothing of a source that reads no further back than the time it moves from", async () => {
+    const reachMs = 7_776_000_000
+    const { bench, peer } = await servingChecked({}, { entry: (tracker) => ({ ...tracker.entry, historyMs: reachMs }) })
+    bench.clock.advance(10 * MINUTE)
+    const reach = new Date(bench.clock.now() - reachMs).toISOString()
+    const inside = new Date(bench.clock.now() - reachMs + 1).toISOString()
+    await choose(peer, ["issues", "comments"], reach)
+    markRead(bench, "issues", "comments")
+
+    await choose(peer, ["issues", "comments"], JANUARY)
+    const fromTheReach = streamRows(bench)
+    await choose(peer, ["issues", "comments"], inside)
+    await choose(peer, ["issues", "comments"], null)
+
+    expect(fromTheReach).toEqual([
+      { stream: "comments", ...READ },
+      { stream: "issues", ...READ }
+    ])
+    // A millisecond inside the reach, the time kept the source from something it reads: its streams are read again from their start.
+    expect(streamRows(bench)).toEqual([
+      { stream: "comments", ...READ, cursorJson: null, reconcile: 1, updatedAt: at(10) },
+      { stream: "issues", ...READ, cursorJson: null, reconcile: 1, updatedAt: at(10) }
+    ])
+  })
+
   test("leaves a stream that was never read without a row", async () => {
     const { bench, peer, listed } = await servingChecked()
 
