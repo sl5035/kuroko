@@ -1,10 +1,16 @@
 import { describe, expect, test } from "vitest"
 import { paragraphsOf as paragraphsTheEvaluationNumbers } from "../../src/bench"
-import { personRef, type SourceEvent } from "../../src/connectors/contract"
+import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
 import { eventIdOf } from "../../src/ingest/append"
 import { extractContext, paragraphsOf, type ExtractContext, type ExtractLine } from "../../src/ingest/extractContext"
-import { identityIdOf } from "../../src/ledger/ids"
+import { bringFactsUpToDate } from "../../src/ingest/facts"
+import { entityIdOf, identityIdOf, principalIdOf } from "../../src/ledger/ids"
+import { mergePeople, mergesInForce, undoMerge } from "../../src/ledger/merges"
+import { subjectTimeline } from "../../src/ledger/timeline"
+import { setAccountStatus } from "../../src/store/accounts"
+import { resolveName } from "../../src/store/aliases"
 import type { UnitRef } from "../../src/store/chunks"
+import type { ObjectRef } from "../../src/store/events"
 import { readIdentity } from "../../src/store/people"
 import { FakeClock } from "../../src/testing/index"
 import {
@@ -12,6 +18,7 @@ import {
   append,
   at,
   comment,
+  connect,
   document,
   issue,
   line,
@@ -19,6 +26,8 @@ import {
   numberFourteen,
   NUMBER_FOURTEEN,
   openBench,
+  OTHER_ACCOUNT,
+  person,
   removal,
   START,
   storedEvents,
@@ -79,6 +88,51 @@ function linesFrom(from: number, to: number): SourceEvent[] {
 /** Who `line` says spoke the line it numbers `seq`: the microphone on the even ones. */
 function speakerOf(seq: number): "You" | "Them" {
   return seq % 2 === 0 ? "You" : "Them"
+}
+
+// The ids the made-up chat gives Maya Okafor and the made-up tracker Theo Brandt.
+const MAYA = personRef("slack", "U-maya")
+const THEO = personRef("linear", "u-theo")
+
+/** Maya Okafor as the chat's own event has her, and Theo Brandt as the tracker's has him, neither with an address. */
+const MAYA_IN_CHAT = person("U-maya", { displayName: "Maya Okafor", handle: "maya.o", email: null }, { source: "slack" })
+const THEO_IN_TRACKER = person("u-theo", { displayName: "Theo Brandt", handle: "theo.b", email: null })
+
+/** The tracker's issue numbered `n` in the bench's account. */
+function ticketOf(n: number, accountId = ACCOUNT): ObjectRef {
+  return { accountId, source: "linear", objectId: `issue-${n}` }
+}
+
+/** The tracker's issue ENG-`n`: Theo Brandt's, in review and due on 2026-11-21, each person and state with its id. */
+function ticket(n: number, payload: Partial<PayloadOf<"issue">> = {}, occurredAt?: string): SourceEvent {
+  const whole: Partial<PayloadOf<"issue">> = {
+    key: `ENG-${n}`,
+    fields: { status: "In Review", assignee: "Theo Brandt", dueDate: "2026-11-21" },
+    refs: { assignee: [THEO], status: "s-review" },
+    statusCategory: "started",
+    ...payload
+  }
+  return issue(`issue-${n}`, whole, occurredAt === undefined ? {} : { occurredAt })
+}
+
+/** The person an identity of a source in an account was made for, which it stays with unless it is joined to another. */
+function ownPerson(ref: string, source: string, accountId = ACCOUNT): string {
+  return principalIdOf(identityIdOf(accountId, source, ref))
+}
+
+/**
+ * What a unit gives the extraction model once each item it tells of is brought up to date from the bench's own log, as a core
+ * hands it the seam, and the subjects the seam was asked for, in order.
+ */
+function readUpToDate(bench: Bench, unit: UnitRef): { context: ExtractContext; broughtUpToDate: string[] } {
+  const broughtUpToDate: string[] = []
+  const bringUpToDate = (subjectId: string) => {
+    broughtUpToDate.push(subjectId)
+    bringFactsUpToDate(bench, subjectId)
+  }
+  const context = extractContext({ db: bench.db, timeZone: bench.clock.timeZone(), bringUpToDate }, unit)
+  if ("unread" in context) throw new Error(`the unit was left unread as ${context.unread}`)
+  return { context, broughtUpToDate }
 }
 
 describe("extractContext", () => {
@@ -476,6 +530,331 @@ describe("extractContext", () => {
       [earlierTime, "2026-10-10"],
       [laterTime, "2026-10-10"]
     ])
+  })
+})
+
+describe("the people, items and open facts a unit tells of", () => {
+  test("tells of the writers, the items the lines name with their open facts and those facts' owners, and sends each one's objects", () => {
+    const bench = openBench()
+    append(bench, [MAYA_IN_CHAT, THEO_IN_TRACKER, ticket(101, { title: "Migrate billing to the new ledger service" })])
+    append(bench, [message("m1", { text: "Is ENG-101 still in review?" }, { actorRef: MAYA })])
+
+    const { context } = readUpToDate(bench, WINDOW_UNIT)
+
+    expect(context.people).toEqual([
+      { id: "P1", principalId: ownPerson(MAYA, "slack"), name: "Maya Okafor", names: ["Maya Okafor", "Maya", "maya.o"] },
+      { id: "P2", principalId: ownPerson(THEO, "linear"), name: "Theo Brandt", names: ["Theo Brandt", "Theo", "theo.b"] }
+    ])
+    expect(context.items).toEqual([
+      {
+        id: "S1",
+        entityId: entityIdOf(ticketOf(101)),
+        type: "issue",
+        key: "ENG-101",
+        title: "Migrate billing to the new ledger service",
+        object: ticketOf(101)
+      }
+    ])
+    expect(context.facts).toEqual([
+      { id: "F1", item: "S1", predicate: "owner", text: "Theo Brandt", since: "2026-10-10" },
+      { id: "F2", item: "S1", predicate: "status", text: "In Review", since: "2026-10-10" },
+      { id: "F3", item: "S1", predicate: "due_date", text: "2026-11-21", since: "2026-10-10" }
+    ])
+    expect(context.sent).toEqual([
+      ...objectsOf("slack", "m1"),
+      ticketOf(101),
+      { accountId: ACCOUNT, source: "slack", objectId: MAYA },
+      { accountId: ACCOUNT, source: "linear", objectId: THEO }
+    ])
+  })
+
+  test("tells of at most twelve items, each once, the first twelve the lines name", () => {
+    const bench = openBench()
+    append(
+      bench,
+      Array.from({ length: 13 }, (_, index) => ticket(index + 1))
+    )
+    const named = [13, 2, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    append(bench, [
+      message("m1", { text: "ENG-13 waits on ENG-2." }),
+      message("m2", {
+        parentId: "m1",
+        createdAt: at(1),
+        text: `ENG-13, ENG-1, ${named
+          .slice(3)
+          .map((n) => `ENG-${n}`)
+          .join(", ")} and then ENG-12.`
+      })
+    ])
+    append(bench, [message("m3", { parentId: "m1", createdAt: at(2), text: "ENG-2 again." })])
+
+    const { context } = readUpToDate(bench, THREAD_UNIT)
+
+    expect(context.items.map((item) => [item.id, item.key])).toEqual(named.map((n, index) => [`S${index + 1}`, `ENG-${n}`]))
+  })
+
+  test("tells of at most twenty-four open facts, item by item and in each the owner, the status and the due date", () => {
+    const bench = openBench()
+    // Eight items hold three open facts each, and the ninth one more: twenty-five.
+    append(bench, [
+      ...Array.from({ length: 8 }, (_, index) => ticket(index + 1)),
+      ticket(9, { fields: { status: "Todo" }, refs: { status: "s-todo" } })
+    ])
+    append(bench, [message("m1", { text: "ENG-1 ENG-2 ENG-3 ENG-4 ENG-5 ENG-6 ENG-7 ENG-8 ENG-9" })])
+
+    const { context } = readUpToDate(bench, WINDOW_UNIT)
+
+    expect(context.items.map((item) => item.key)).toEqual(Array.from({ length: 9 }, (_, index) => `ENG-${index + 1}`))
+    expect(subjectTimeline(bench.db, entityIdOf(ticketOf(9)))?.keys.map((key) => key.current.map((fact) => fact.text))).toEqual([["Todo"]])
+    expect(context.facts.map((fact) => [fact.id, fact.item, fact.predicate])).toEqual(
+      Array.from({ length: 24 }, (_, index) => [
+        `F${index + 1}`,
+        `S${Math.floor(index / 3) + 1}`,
+        ["owner", "status", "due_date"][index % 3]
+      ])
+    )
+  })
+
+  test("tells of at most thirty people, the writers first, and sends the objects of an owner an open fact names who found no room", () => {
+    const bench = openBench()
+    const writers = Array.from({ length: 30 }, (_, index) => `U-${index + 1}`)
+    append(bench, [
+      THEO_IN_TRACKER,
+      ticket(101),
+      ...writers.map((id, index) => person(id, { displayName: `Writer${index + 1}`, handle: null, email: null }, { source: "slack" }))
+    ])
+    const lines = writers.map((id, index) =>
+      message(
+        `m${index + 1}`,
+        { parentId: index === 0 ? null : "m1", createdAt: at(0, index), text: index === 0 ? "ENG-101 slips a week." : "Noted." },
+        { actorRef: personRef("slack", id) }
+      )
+    )
+    append(bench, lines)
+
+    const { context } = readUpToDate(bench, THREAD_UNIT)
+
+    expect(context.people.map((told) => [told.id, told.name])).toEqual(writers.map((_, index) => [`P${index + 1}`, `Writer${index + 1}`]))
+    expect(context.facts[0]).toMatchObject({ predicate: "owner", text: "Theo Brandt" })
+    expect(context.sent).toEqual([
+      ...objectsOf("slack", ...lines.map((written) => written.objectId)),
+      ticketOf(101),
+      ...objectsOf("slack", ...writers.map((id) => personRef("slack", id))),
+      { accountId: ACCOUNT, source: "linear", objectId: THEO }
+    ])
+  })
+
+  test("tells of the items a meeting's stretch names in the order they were said, those said just before it first", () => {
+    const bench = openBench()
+    append(bench, [ticket(101), ticket(7)])
+    append(bench, [...linesFrom(0, 7), line(7, { text: "ENG-7 is blocked." }), line(8, { text: "ENG-101 waits for ENG-7." })])
+
+    const { context } = readUpToDate(bench, stretch(1))
+
+    expect(context.items.map((item) => [item.id, item.key])).toEqual([
+      ["S1", "ENG-7"],
+      ["S2", "ENG-101"]
+    ])
+  })
+
+  test("tells of no item for a key that names two, as #214 does in two repositories", () => {
+    const bench = openBench()
+    const numbered = (objectId: string, repository: string) =>
+      issue(objectId, { key: "#214", title: "Retry the webhooks", containerId: repository }, { source: "github" })
+    append(bench, [numbered("7001#214", "tallybrook/ledger-service"), numbered("7002#214", "tallybrook/web-app"), ticket(101)])
+    append(bench, [message("m1", { text: "#214 lands after ENG-101." })])
+
+    const { context } = readUpToDate(bench, WINDOW_UNIT)
+
+    expect(resolveName(bench.db, "#214")).toHaveLength(2)
+    expect(context.items.map((item) => item.key)).toEqual(["ENG-101"])
+    // No event of his own names Theo Brandt, so he is not told of; his identity's object is sent all the same.
+    expect(context.people).toEqual([])
+    expect(context.sent).toEqual([...objectsOf("slack", "m1"), ticketOf(101), { accountId: ACCOUNT, source: "linear", objectId: THEO }])
+    expect(JSON.stringify(context)).not.toMatch(/Retry the webhooks|#214"/)
+  })
+
+  test("tells of no item for a project's name, though it is written as a key is", () => {
+    const bench = openBench()
+    append(bench, [document("project:atlas", { title: "Atlas-2" }, { source: "linear" })])
+    append(bench, [message("m1", { text: "Atlas-2 ships on Friday." })])
+
+    const { context } = readUpToDate(bench, WINDOW_UNIT)
+
+    expect(resolveName(bench.db, "Atlas-2")).toMatchObject([{ kind: "entity", type: "project" }])
+    expect([context.items, context.facts]).toEqual([[], []])
+    expect(context.sent).toEqual(objectsOf("slack", "m1"))
+  })
+
+  test("tells of the item a comment was made on first, though no line names it, then of those its lines name", () => {
+    const bench = openBench()
+    append(bench, [ticket(101), ticket(7), comment("c1", { parentId: "issue-101", text: "ENG-7 has to go before ENG-101." })])
+
+    const { context } = readUpToDate(bench, COMMENT_UNIT)
+
+    expect(context.items.map((item) => [item.id, item.key, item.object])).toEqual([
+      ["S1", "ENG-101", ticketOf(101)],
+      ["S2", "ENG-7", ticketOf(7)]
+    ])
+    expect(context.facts.map((fact) => fact.item)).toEqual(["S1", "S1", "S1", "S2", "S2", "S2"])
+  })
+
+  test("tells of no item a comment was made on that is stored as absent, and sends no word of it", () => {
+    const bench = openBench()
+    const parent = ticket(101)
+    append(bench, [THEO_IN_TRACKER, parent, comment("c1", { parentId: "issue-101" })])
+    bringFactsUpToDate(bench, entityIdOf(ticketOf(101)))
+    append(bench, [removal("absent", parent, at(5))])
+
+    const { context, broughtUpToDate } = readUpToDate(bench, COMMENT_UNIT)
+
+    expect([context.people, context.items, context.facts, broughtUpToDate]).toEqual([[], [], [], []])
+    expect(context.sent).toEqual(objectsOf("linear", "c1"))
+    expect(JSON.stringify(context)).not.toMatch(/ENG-101|signing keys|Theo|Review|2026-11-21/)
+  })
+
+  test("tells of no item whose absence is stored before its facts are read again, and of none of the facts it held", () => {
+    const bench = openBench()
+    const item = ticket(101)
+    append(bench, [THEO_IN_TRACKER, item])
+    bringFactsUpToDate(bench, entityIdOf(ticketOf(101)))
+    append(bench, [removal("absent", item, at(5))])
+    append(bench, [message("m1", { text: "ENG-101 is done." })])
+
+    const { context, broughtUpToDate } = readUpToDate(bench, WINDOW_UNIT)
+
+    // No job has read the item again since its absence: the timeline still believes what it held.
+    expect(subjectTimeline(bench.db, entityIdOf(ticketOf(101)))?.keys).toHaveLength(3)
+    expect([context.people, context.items, context.facts, broughtUpToDate]).toEqual([[], [], [], []])
+    expect(context.sent).toEqual(objectsOf("slack", "m1"))
+  })
+
+  test("brings an item up to date before its facts are read: a status stored a moment ago is the one told", () => {
+    const bench = openBench()
+    append(bench, [ticket(101)])
+    bringFactsUpToDate(bench, entityIdOf(ticketOf(101)))
+    const done = {
+      fields: { status: "Done", assignee: "Theo Brandt", dueDate: "2026-11-21" },
+      refs: { assignee: [THEO], status: "s-done" }
+    }
+    append(bench, [ticket(101, done, at(30))])
+    append(bench, [message("m1", { text: "ENG-101 is done." })])
+    const statusOf = (context: ExtractContext) => context.facts.filter((fact) => fact.predicate === "status").map((fact) => fact.text)
+
+    // With nothing brought up to date, the facts are those read before the new version.
+    expect(statusOf(read(bench, WINDOW_UNIT))).toEqual(["In Review"])
+    expect(statusOf(readUpToDate(bench, WINDOW_UNIT).context)).toEqual(["Done"])
+  })
+
+  test("tells of no item and no fact for a key a line names of an item out of sight, which the key still names", () => {
+    const bench = openBench()
+    const item = ticket(101)
+    append(bench, [THEO_IN_TRACKER, item])
+    append(bench, [removal("absent", item, at(5))])
+    bringFactsUpToDate(bench, entityIdOf(ticketOf(101)))
+    append(bench, [message("m1", { text: "Is ENG-101 back?" })])
+
+    const { context } = readUpToDate(bench, WINDOW_UNIT)
+
+    expect(resolveName(bench.db, "ENG-101")).toEqual([{ kind: "entity", entityId: entityIdOf(ticketOf(101)), type: "issue" }])
+    expect([context.people, context.items, context.facts]).toEqual([[], [], []])
+    expect(context.sent).toEqual(objectsOf("slack", "m1"))
+  })
+
+  test("brings each item up to date once, however often and however it is named, and reads its facts after", () => {
+    const bench = openBench()
+    append(bench, [ticket(1), ticket(2)])
+    append(bench, [
+      message("m1", { text: "ENG-2 before ENG-1." }),
+      message("m2", { parentId: "m1", createdAt: at(1), text: "eng-1 and Eng-2, then ENG-404." })
+    ])
+
+    const { context, broughtUpToDate } = readUpToDate(bench, THREAD_UNIT)
+
+    expect(broughtUpToDate).toEqual([entityIdOf(ticketOf(2)), entityIdOf(ticketOf(1))])
+    // No job read either item: what is told was read once each was brought up to date.
+    expect(context.facts.map((fact) => [fact.item, fact.text])).toEqual([
+      ["S1", "Theo Brandt"],
+      ["S1", "In Review"],
+      ["S1", "2026-11-21"],
+      ["S2", "Theo Brandt"],
+      ["S2", "In Review"],
+      ["S2", "2026-11-21"]
+    ])
+  })
+
+  test("neither tells of nor sends an item of an account on its way out, nor its owner", () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [THEO_IN_TRACKER, ticket(101)], { accountId: OTHER_ACCOUNT })
+    append(bench, [message("m1", { text: "ENG-101 slips a week." })])
+    const before = readUpToDate(bench, WINDOW_UNIT).context
+
+    setAccountStatus(bench.db, OTHER_ACCOUNT, "disconnected")
+
+    const { context, broughtUpToDate } = readUpToDate(bench, WINDOW_UNIT)
+    expect([before.items.map((item) => item.key), before.people.map((told) => told.name)]).toEqual([["ENG-101"], ["Theo Brandt"]])
+    expect([context.people, context.items, context.facts, broughtUpToDate]).toEqual([[], [], [], []])
+    expect(context.sent).toEqual(objectsOf("slack", "m1"))
+  })
+
+  test("sends the objects of each identity a person has in an account in use, and tells their names", () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [person("U-maya", { displayName: "Maya Okafor", handle: "maya.o", email: "maya@example.test" }, { source: "slack" })])
+    // The same address joins the tracker's identity, seen later, to the person the chat's was made for.
+    const tracked = person("u-maya", { displayName: "Maya Okafor", handle: "mokafor", email: "maya@example.test", createdAt: at(5) })
+    append(bench, [tracked], { accountId: OTHER_ACCOUNT })
+    append(bench, [message("m1", { text: "I'll take the rotation." }, { actorRef: MAYA })])
+    const tracker = { accountId: OTHER_ACCOUNT, source: "linear", objectId: personRef("linear", "u-maya") }
+    const both = readUpToDate(bench, WINDOW_UNIT).context
+
+    setAccountStatus(bench.db, OTHER_ACCOUNT, "disconnected")
+
+    const { context } = readUpToDate(bench, WINDOW_UNIT)
+    expect(both.people).toEqual([
+      { id: "P1", principalId: ownPerson(MAYA, "slack"), name: "Maya Okafor", names: ["Maya Okafor", "Maya", "maya.o", "mokafor"] }
+    ])
+    expect(both.sent).toEqual([...objectsOf("slack", "m1"), { accountId: ACCOUNT, source: "slack", objectId: MAYA }, tracker])
+    expect(context.people.map((told) => told.names)).toEqual([["Maya Okafor", "Maya", "maya.o"]])
+    expect(context.sent).toEqual([...objectsOf("slack", "m1"), { accountId: ACCOUNT, source: "slack", objectId: MAYA }])
+  })
+
+  test("tells of two people the user merged as one, with both accounts' names, and as two again once the merge is undone", () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [MAYA_IN_CHAT, message("m1", { text: "ENG-101 is mine now." }, { actorRef: MAYA })])
+    const mo = personRef("linear", "u-mo")
+    // The tracker sees her later, so the chat's name stays the one she is called by once the two are one.
+    const later = { createdAt: at(5) }
+    const owned = { fields: { status: "In Review", assignee: "Mo Okafor" }, refs: { assignee: [mo], status: "s-review" }, ...later }
+    append(bench, [person("u-mo", { displayName: "Mo Okafor", handle: "mokafor", email: null, ...later }), ticket(101, owned)], {
+      accountId: OTHER_ACCOUNT
+    })
+    const told = () => readUpToDate(bench, WINDOW_UNIT).context.people.map(({ id, name, names }) => [id, name, names])
+    const apart = told()
+
+    mergePeople(bench.db, ownPerson(mo, "linear", OTHER_ACCOUNT), ownPerson(MAYA, "slack"), at(10))
+    const merged = told()
+    expect(undoMerge(bench.db, mergesInForce(bench.db)[0]?.seq ?? -1, at(20))).toBe("undone")
+
+    expect(apart).toEqual([
+      ["P1", "Maya Okafor", ["Maya Okafor", "Maya", "maya.o"]],
+      ["P2", "Mo Okafor", ["Mo Okafor", "Mo", "mokafor"]]
+    ])
+    expect(merged).toEqual([["P1", "Maya Okafor", ["Maya Okafor", "Maya", "maya.o", "Mo Okafor", "Mo", "mokafor"]]])
+    expect(told()).toEqual(apart)
+  })
+
+  test("gives the day an open fact holds from on the clock's calendar: 16:30 in UTC is the next day in Tokyo", () => {
+    const daysIn = (zone: string) => {
+      const bench = openBench(new FakeClock(START, zone))
+      append(bench, [ticket(101, { createdAt: "2026-10-09T16:30:00.000Z" }), message("m1", { text: "ENG-101?" })])
+      return readUpToDate(bench, WINDOW_UNIT).context.facts.map((fact) => fact.since)
+    }
+
+    expect(daysIn("Asia/Tokyo")).toEqual(["2026-10-10", "2026-10-10", "2026-10-10"])
+    expect(daysIn("UTC")).toEqual(["2026-10-09", "2026-10-09", "2026-10-09"])
   })
 })
 

@@ -48,6 +48,18 @@ const RESOLVE = `
   WHERE a.alias_norm = ?1 AND a.target_kind = 'entity' AND CASE WHEN e.account_id IS NULL THEN ${TOPIC_READ} ELSE s.${IN_USE} END
     AND (a.claim_id IS NULL OR NOT EXISTS (SELECT 1 FROM claim c WHERE c.id = a.claim_id AND ${CLAIM_GOING}))
   ORDER BY 1 DESC, 2`
+// A person's names: their identities' in accounts in use, first seen first, then the user's while such an account knows them.
+const NAMES_OF_PERSON = `
+  SELECT 0 AS arm, i.first_seen_at AS seen, i.id AS target, a.rowid AS written, a.alias, a.alias_norm AS folded
+  FROM identity i JOIN source_account s ON s.id = i.account_id JOIN alias a ON a.target_kind = 'identity' AND a.target_id = i.id
+  WHERE i.principal_id = ?1 AND s.${IN_USE}
+  UNION ALL
+  SELECT 1, '', '', a.rowid, a.alias, a.alias_norm
+  FROM alias a
+  WHERE a.target_kind = 'principal' AND a.target_id = ?1 AND EXISTS (
+    SELECT 1 FROM identity i JOIN source_account s ON s.id = i.account_id WHERE i.principal_id = ?1 AND s.${IN_USE}
+  )
+  ORDER BY 1, 2, 3, 4`
 
 /**
  * A name as it is compared: in lower case, without accents, and with one space for every run of anything that is no letter,
@@ -125,4 +137,13 @@ export function resolveName(db: Db, name: string): NameMatch[] {
   return db
     .all<MatchRow>(RESOLVE, folded)
     .map(({ kind, id, type }) => (kind === "entity" && type !== null ? { kind, entityId: id, type } : { kind: "person", principalId: id }))
+}
+
+/** Every name a person goes by in the accounts in use, as written: their identities' names and the names the user gave, each once. */
+export function personNames(db: Db, principalId: string): string[] {
+  const names = new Map<string, string>()
+  for (const { alias, folded } of db.all<{ alias: string; folded: string }>(NAMES_OF_PERSON, principalId)) {
+    if (!names.has(folded)) names.set(folded, alias)
+  }
+  return [...names.values()]
 }
