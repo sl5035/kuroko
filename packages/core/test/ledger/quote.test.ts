@@ -84,6 +84,23 @@ describe("locateQuote", () => {
     expect(locateQuote("the planning doc, then the plan", "the plan")).toEqual({ found: "once", start: 23, end: 31 })
   })
 
+  test("finds no quote cut inside a time, a date or a range written in digits, and finds one that ends where the number does", () => {
+    expect(locateQuote("move standup to 10:30 from Monday", "move standup to 10")).toEqual(NONE)
+    expect(locateQuote("move standup to 10:30 from Monday", "30 from Monday")).toEqual(NONE)
+    expect(locateQuote("ship it by 11/13/2026, not later", "ship it by 11/13")).toEqual(NONE)
+    expect(locateQuote("ship it by 11/13/2026, not later", "13/2026, not later")).toEqual(NONE)
+    expect(locateQuote("ENG-101 is due 2026-11-13", "ENG-101 is due 2026-11")).toEqual(NONE)
+    expect(locateQuote("ENG-101 is due 2026-11-13", "11-13")).toEqual(NONE)
+    expect(locateQuote("the fix takes 3-5 days", "the fix takes 3")).toEqual(NONE)
+    expect(locateQuote("the fix takes 3\u20135 days", "5 days")).toEqual(NONE)
+    expect(locateQuote("move standup to 10:30 from Monday", "move standup to 10:30")).toEqual({ found: "once", start: 0, end: 21 })
+    expect(locateQuote("ENG-101 is due 2026-11-13", "is due 2026-11-13")).toEqual({ found: "once", start: 8, end: 25 })
+    expect(locateQuote("the fix takes 3\u20135 days", "takes 3-5")).toEqual({ found: "once", start: 8, end: 17 })
+    // A mark with no digit on one side stays an edge.
+    expect(locateQuote("ENG-101 is due 2026-11-13", "ENG")).toEqual({ found: "once", start: 0, end: 3 })
+    expect(locateQuote("standup at 10: ask Maya", "standup at 10")).toEqual({ found: "once", start: 0, end: 13 })
+  })
+
   test("finds no quote that begins or ends inside one character of the text, such as the 1 of a half", () => {
     expect(locateQuote("costs \u00BD a day", "costs 1")).toEqual(NONE)
     expect(locateQuote("ship \u00BD the features by Friday", "2 the features by Friday")).toEqual(NONE)

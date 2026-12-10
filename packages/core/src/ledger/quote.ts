@@ -77,8 +77,8 @@ function edge({ folded: text, origin }: { folded: string; origin: number[] }, at
   const after = at < text.length ? String.fromCodePoint(text.codePointAt(at) ?? 0) : undefined
   if (before === undefined || after === undefined) return true
   if (WORDLIKE.test(before) && WORDLIKE.test(after)) return UNSPACED.test(before) || UNSPACED.test(after)
-  // A point or a comma between two digits is inside a number.
-  if (DIGIT.test(before) && /^[.,]$/.test(after)) return !DIGIT.test(text[at + 1] ?? "")
-  if (/^[.,]$/.test(before) && DIGIT.test(after)) return !DIGIT.test(text[at - 2] ?? "")
+  // A point, a comma, a colon, a slash or a hyphen between two digits is inside a number: 3.5, 1,500, 10:30, 2/3, 2026-11-13.
+  if (DIGIT.test(before) && /^[.,:/-]$/.test(after)) return !DIGIT.test(text[at + 1] ?? "")
+  if (/^[.,:/-]$/.test(before) && DIGIT.test(after)) return !DIGIT.test(text[at - 2] ?? "")
   return true
 }
