@@ -334,6 +334,8 @@ test("a Slack account added in Settings is checked against a stand-in, with the 
   await expect(account).toHaveCount(0)
   await expect(settings.getByText(NO_SOURCE, { exact: true })).toBeVisible()
   expect(await client.call("sources.list", {})).toEqual({ accounts: [] })
+  // The listing drops the account once it is marked. Its row, which holds the check's answer, goes only as the removal ends.
+  await expect.poll(async () => (await client.call("diagnostics.report", {})).accounts, { timeout: CORE_READY_MS }).toEqual([])
   await expect.poll(() => vaultNames(home).filter((name) => name.startsWith(`source.${accountId}.`))).toEqual([])
   client.close()
 
