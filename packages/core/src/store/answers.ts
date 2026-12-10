@@ -1,9 +1,8 @@
 import { TRAIL_STEP_SCHEMA } from "@kuroko/protocol"
 import { z } from "zod"
 import { KurokoError } from "../platform/errors"
-import { readAccount } from "./accounts"
 import type { Db } from "./database"
-import { readHead, type ObjectRef } from "./events"
+import { deletionReceivedSince, isErased, type ObjectRef } from "./events"
 
 export type AnswerTrigger = "typed" | "manual" | "auto" | "suggested"
 export type AnswerState = "running" | "cited" | "partial" | "conflicting" | "not_recorded" | "failed" | "cancelled"
@@ -169,8 +168,10 @@ export function followUpsSince(db: Db, since: string): number {
  */
 export function finishAnswer(db: Db, id: string, end: AnswerEnd): void {
   db.transaction(() => {
+    const asked = db.get<{ askedAt: string }>("SELECT asked_at AS askedAt FROM answer WHERE id = ?", id)
+    if (asked === undefined) return
     // A source that was deleted while the answer was worked out is erased already: what was copied from it is not stored after it.
-    const erased = end.objects.some((object) => isErased(db, object) || deletedSinceAsked(db, id, object))
+    const erased = end.objects.some((object) => isErased(db, object) || deletionReceivedSince(db, object, asked.askedAt))
     const text = erased ? null : end.text
     // Such an answer stays as a record with no line: what the checks of its lines came to goes with what they said.
     const lines = erased ? null : end.lines
@@ -224,30 +225,6 @@ export function answerHasErasedObject(db: Db, answerId: string): boolean {
     answerId
   )
   return sent.some((object) => isErased(db, object))
-}
-
-/** Whether what an object said is kept no longer: its source deleted it, or its account is removed or on its way out. */
-function isErased(db: Db, object: ObjectRef): boolean {
-  const account = readAccount(db, object.accountId)
-  return account === undefined || account.status === "disconnected" || readHead(db, object)?.op === "tombstone"
-}
-
-/**
- * Whether the log received a deletion of an object since an answer was asked. Written anew, or deleted behind a newer version, the
- * object is live again by the answer's end: its newest version does not tell that the one the answer read has lost its content.
- */
-function deletedSinceAsked(db: Db, answerId: string, { accountId, source, objectId }: ObjectRef): boolean {
-  // At or after the question: of a deletion and a question of one millisecond, nothing says which came first.
-  const deletion = db.get(
-    `SELECT 1 AS found FROM source_event
-     WHERE account_id = ? AND source = ? AND object_id = ? AND op = 'tombstone'
-       AND received_at >= (SELECT asked_at FROM answer WHERE id = ?) LIMIT 1`,
-    accountId,
-    source,
-    objectId,
-    answerId
-  )
-  return deletion !== undefined
 }
 
 /**

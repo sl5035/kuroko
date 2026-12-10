@@ -1,15 +1,20 @@
 import { describe, expect, test } from "vitest"
-import { ITEM_KINDS } from "../../src/connectors/contract"
+import { ITEM_KINDS, type SourceEvent } from "../../src/connectors/contract"
+import { disconnectAccount } from "../../src/ingest/disconnect"
+import { deleteAccount } from "../../src/store/accounts"
 import { readChunk } from "../../src/store/chunks"
-import { eventTimes, objectsOfKinds } from "../../src/store/events"
+import { deletionReceivedSince, eventTimes, isErased, objectsOfKinds, readHead } from "../../src/store/events"
+import { FakeClock } from "../../src/testing/index"
 import {
   ACCOUNT,
+  afterMs,
   append,
   at,
   comment,
   connect,
   deriveQueued,
   document,
+  HOUR,
   issue,
   message,
   NUMBER_FOURTEEN,
@@ -17,6 +22,7 @@ import {
   openBench,
   OTHER_ACCOUNT,
   removal,
+  START,
   storedEvents,
   type Bench
 } from "../ingest/support"
@@ -153,5 +159,95 @@ describe("objectsOfKinds", () => {
       "SEARCH object_head USING INDEX sqlite_autoindex_object_head_1 ((account_id,source,object_id)>(?,?,?))",
       "SEARCH object_head USING INDEX sqlite_autoindex_object_head_1 ((account_id,source,object_id)>(?,?,?))"
     ])
+  })
+})
+
+describe("the deletions of an object", () => {
+  const REPLY = { accountId: ACCOUNT, source: "slack", objectId: "m-reply" }
+  const REPLY_DELETED = removal("tombstone", message("m-reply"), at(5))
+  const REPLY_ANEW = message("m-reply", { text: "The rollout starts on Tuesday." }, { occurredAt: at(6) })
+
+  /** A bench an hour after the start, whose log holds the reply and then receives `later`, as the clock stands at that hour. */
+  function benchReceiving(later: SourceEvent[]): Bench {
+    const bench = openBench(new FakeClock(START + HOUR))
+    append(bench, [message("m-reply")])
+    if (later.length > 0) append(bench, later)
+    return bench
+  }
+
+  test("are received since a moment when the log received one at that moment or after it, and not when it received one a millisecond before: when the source dates it does not count", () => {
+    const { db } = benchReceiving([REPLY_DELETED])
+
+    expect([afterMs(HOUR - 1), afterMs(HOUR), afterMs(HOUR + 1)].map((since) => deletionReceivedSince(db, REPLY, since))).toEqual([
+      true,
+      true,
+      false
+    ])
+    expect(isErased(db, REPLY)).toBe(true)
+  })
+
+  test.each([
+    ["deleted and then written anew under its id", [REPLY_DELETED, REPLY_ANEW]],
+    ["written anew and its deletion stored behind that version", [REPLY_ANEW, REPLY_DELETED]]
+  ])("are received since a moment when the object was %s, though it is live again and its newest version is not one", (_how, later) => {
+    const { db } = benchReceiving(later)
+
+    expect(readHead(db, REPLY)).toMatchObject({ op: "upsert", occurredAt: at(6) })
+    expect(isErased(db, REPLY)).toBe(false)
+    expect(deletionReceivedSince(db, REPLY, afterMs(HOUR))).toBe(true)
+  })
+
+  test.each([
+    ["only changed", [REPLY_ANEW]],
+    ["only went out of sight", [removal("absent", message("m-reply"), at(5))]],
+    ["not changed", []]
+  ])("are none when the object %s since, and it is not erased", (_how, later) => {
+    const { db } = benchReceiving(later)
+
+    expect(deletionReceivedSince(db, REPLY, at(0))).toBe(false)
+    expect(isErased(db, REPLY)).toBe(false)
+  })
+
+  test("are told apart by account, by source and by object: a deletion of an object of the same id elsewhere, or of another, is none of its own", () => {
+    const bench = benchReceiving([])
+    connect(bench.db, OTHER_ACCOUNT)
+    const others = [message("m-other"), issue("m-reply")]
+    append(bench, others)
+    append(bench, [message("m-reply")], { accountId: OTHER_ACCOUNT })
+    append(
+      bench,
+      others.map((other) => removal("tombstone", other, at(5)))
+    )
+    append(bench, [REPLY_DELETED], { accountId: OTHER_ACCOUNT })
+
+    expect(deletionReceivedSince(bench.db, REPLY, at(0))).toBe(false)
+    expect(isErased(bench.db, REPLY)).toBe(false)
+    expect(deletionReceivedSince(bench.db, { ...REPLY, accountId: OTHER_ACCOUNT }, at(0))).toBe(true)
+  })
+
+  test("are looked for through the index of the log by object: no version of another object is read", () => {
+    const { db } = benchReceiving([REPLY_DELETED])
+
+    expect(planOf(db, (noting) => deletionReceivedSince(noting, REPLY, at(0)))).toBe(
+      "SEARCH source_event USING INDEX source_event_object (account_id=? AND source=? AND object_id=?)"
+    )
+  })
+})
+
+describe("isErased", () => {
+  test("is true for every object of an account that is marked for removal, live or not, and for one of an account that is gone", () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [message("m-reply")], { accountId: OTHER_ACCOUNT })
+    const live = { accountId: OTHER_ACCOUNT, source: "slack", objectId: "m-reply" }
+    const before = isErased(bench.db, live)
+
+    disconnectAccount(bench, OTHER_ACCOUNT)
+    const marked = [isErased(bench.db, live), isErased(bench.db, { ...live, objectId: "m-never-read" })]
+    connect(bench.db, "acct-gone")
+    deleteAccount(bench.db, "acct-gone")
+
+    expect([before, ...marked]).toEqual([false, true, true])
+    expect(isErased(bench.db, { accountId: "acct-gone", source: "slack", objectId: "m-reply" })).toBe(true)
   })
 })

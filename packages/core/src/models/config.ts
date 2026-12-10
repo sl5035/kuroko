@@ -62,6 +62,21 @@ export function resolveRole(role: TextRole, settings: Pick<Settings, "models.rol
   return { provider, ...catalog[provider].roles[role] }
 }
 
+/** The provider, model and effort that serve a role now, or null while no provider with a key serves it; any other refusal is thrown. */
+export function servingModel(
+  role: TextRole,
+  settings: Pick<Settings, "models.roles">,
+  secrets: Secrets,
+  catalog: ModelCatalog
+): RoleModel | null {
+  try {
+    return resolveRole(role, settings, secrets, catalog)
+  } catch (err) {
+    if (err instanceof RpcError && err.code === "not_configured") return null
+    throw err
+  }
+}
+
 /**
  * The embedding model in use: the one the settings name, or else the catalog's for the first provider that has both an
  * embedding model and a key. Null when there is none to use, as when the provider the settings name lacks either.

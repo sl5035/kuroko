@@ -25,7 +25,7 @@ import { createAnthropicProvider } from "./models/anthropic"
 import { createBudget, type Budget } from "./models/budget"
 import { withCassette, type Cassette } from "./models/cassette"
 import { CATALOG, costOf } from "./models/catalog"
-import { resolveRole } from "./models/config"
+import { servingModel } from "./models/config"
 import { createOpenAiProvider } from "./models/openai"
 import { createProviderRegistry, type ProviderAdapters } from "./models/registry"
 import { createModelRunner } from "./models/run"
@@ -568,13 +568,9 @@ async function serve(parts: Parts): Promise<Core> {
     followUp: {
       embedQueries: createQueryEmbedder({ db, clock, logger, models }),
       deepTakesTools() {
-        try {
-          return TAKES_TOOLS.has(resolveRole("answer.deep", settings(), secrets, CATALOG).provider)
-        } catch (err) {
-          // No key serves deep answers: no deeper search can be asked of them, which the answer then says.
-          if (err instanceof RpcError && err.code === "not_configured") return false
-          throw err
-        }
+        const deep = servingModel("answer.deep", settings(), secrets, CATALOG)
+        // No key serves deep answers: no deeper search can be asked of them, which the answer then says.
+        return deep !== null && TAKES_TOOLS.has(deep.provider)
       },
       budget
     }
