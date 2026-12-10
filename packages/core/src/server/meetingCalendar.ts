@@ -58,8 +58,8 @@ export interface MeetingCalendar {
   /** The names of the people the brief of the meeting in session names, in its order; none without a brief. */
   attendeeNames(): string[]
   /**
-   * Told after a calendar read ended, a setting changed, the Mac woke or the session ended: makes a match that waits, tells windows
-   * when what calendar.events answers changed, and times the next change. Never throws.
+   * Told after a calendar read ended, a setting changed, the Mac woke, the session ended or an account was removed: makes a match that
+   * waits, tells windows when what calendar.events answers changed, and times the next change. Never throws.
    */
   changed(): void
   /** Cancels the timer, as the core stops and before its store closes. */

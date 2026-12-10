@@ -634,7 +634,11 @@ async function serve(parts: Parts): Promise<Core> {
     stopReads: (accountId) => stops.stop(accountId),
     stopChecks: (accountId) => leaving.stop(accountId),
     credentialsMayHaveChanged: () => sourceHosts.mayHaveChanged(),
-    releaseGrant: (account) => releaseGoogleGrant({ http: platform.http, clock, logger, secrets, tokens, settings }, account),
+    releaseGrant(account) {
+      releaseGoogleGrant({ http: platform.http, clock, logger, secrets, tokens, settings }, account)
+      // The removal took the account's calendar rows: windows stop showing its meetings now, not at the next edge of a cue.
+      meetings.meetingCalendar.changed()
+    },
     foldersMayHaveChanged: () => void watches.mayHaveChanged(),
     secretSet(accountId) {
       sourceHosts.mayHaveChanged()
