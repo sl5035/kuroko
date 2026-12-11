@@ -339,6 +339,14 @@ describe("a rebuild of the timeline on a core that read the facts of the workspa
     return { requests: requests.length, extractions: extractRequests.length, embeddings: embedRequests.length, calls }
   }
 
+  /** Has the core rebuild the timeline, and returns its answer once the queue ran what it left: a reading put off still asks a model. */
+  async function rebuiltAndCaughtUp(testCore: TestCore, db: Db): Promise<MethodResult<"facts.rebuild">> {
+    const rebuilt = await testCore.client.call("facts.rebuild", {})
+    await caughtUp(testCore, db)
+    expect((await testCore.client.call("health", {})).jobs).toEqual({ pending: 0, running: 0, failed: 0 })
+    return rebuilt
+  }
+
   /** Every link of a version to a claim a model read that bears it out. */
   const modelCorroborations = `SELECT fact_claim.fact_id AS factId, fact_claim.claim_id AS claimId, fact_claim.role
     FROM fact_claim JOIN claim ON claim.id = fact_claim.claim_id
@@ -354,7 +362,7 @@ describe("a rebuild of the timeline on a core that read the facts of the workspa
     const before = timelineRows(db)
     const trafficBefore = modelTraffic(testCore, db)
 
-    const rebuilt = await client.call("facts.rebuild", {})
+    const rebuilt = await rebuiltAndCaughtUp(testCore, db)
 
     // The seven keys of the trackers, and the keys of the topics the model's decisions found: it speaks of no other.
     expect(rebuilt).toEqual({
@@ -384,7 +392,7 @@ describe("a rebuild of the timeline on a core that read the facts of the workspa
     ).toBe(1)
     const trafficBefore = modelTraffic(testCore, db)
 
-    const rebuilt = await testCore.client.call("facts.rebuild", {})
+    const rebuilt = await rebuiltAndCaughtUp(testCore, db)
 
     expect(rebuilt).toEqual({
       items: 3,
