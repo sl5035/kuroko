@@ -3,7 +3,8 @@ import { accountClaimObjects } from "../store/claims"
 import type { Db } from "../store/database"
 import { accountEntityIds } from "../store/entities"
 import { deleteAccountExtractionRuns } from "../store/extractionRuns"
-import { accountIdentities, deleteIdentity, deletePrincipal, hasIdentity, renamePrincipal, type IdentityRef } from "../store/people"
+import { deleteIdentityDecisions } from "../store/identityDecisions"
+import { accountIdentities, deleteIdentity, settlePerson, type IdentityRef } from "../store/people"
 import { eraseEntity, eraseTimelineOf } from "./erasure"
 
 /**
@@ -40,13 +41,11 @@ export function removeTimelineStep(db: Db, accountId: string, at: string): Timel
   })
 }
 
-/** Takes an identity away with its names, and the person with it when no source knows them any more. */
+/** Takes an identity away with its names and what the user decided of it, and the person with it when no source knows them any more. */
 function removeIdentity(db: Db, { id, principalId }: IdentityRef): void {
   deleteAliases(db, "identity", id)
+  deleteIdentityDecisions(db, id)
   deleteIdentity(db, id)
   // A person who is still known is named again from the identities that are left: the name was a copy, and said not whose.
-  if (hasIdentity(db, principalId)) return renamePrincipal(db, principalId)
-  // The names the user gave them have no reference to the person, so they go first.
-  deleteAliases(db, "principal", principalId)
-  deletePrincipal(db, principalId)
+  settlePerson(db, principalId)
 }
