@@ -339,6 +339,9 @@ describe("a rebuild of the timeline on a core that read the facts of the workspa
     return { requests: requests.length, extractions: extractRequests.length, embeddings: embedRequests.length, calls }
   }
 
+  /** Every note of a unit a model read: a unit that loses its note is owed again, and a start puts it to the model once more. */
+  const readingNotes = (db: Db): unknown[] => db.all("SELECT * FROM extraction_run ORDER BY derivation_id")
+
   /** Has the core rebuild the timeline, and returns its answer once the queue ran what it left: a reading put off still asks a model. */
   async function rebuiltAndCaughtUp(testCore: TestCore, db: Db): Promise<MethodResult<"facts.rebuild">> {
     const rebuilt = await testCore.client.call("facts.rebuild", {})
@@ -361,6 +364,8 @@ describe("a rebuild of the timeline on a core that read the facts of the workspa
     const held = await client.call("facts.get", { key: "ENG-101" })
     const before = timelineRows(db)
     const trafficBefore = modelTraffic(testCore, db)
+    const notesBefore = readingNotes(db)
+    expect(notesBefore).toHaveLength(SMALL_REPLIES.length)
 
     const rebuilt = await rebuiltAndCaughtUp(testCore, db)
 
@@ -380,6 +385,7 @@ describe("a rebuild of the timeline on a core that read the facts of the workspa
     expect(timelineRows(db)).toEqual(before)
     expect(await client.call("facts.get", { key: "ENG-101" })).toEqual(held)
     expect(modelTraffic(testCore, db)).toEqual(trafficBefore)
+    expect(readingNotes(db)).toEqual(notesBefore)
   })
 
   test("links again the evidence a model's claim gave once it was lost, and asks no model", async () => {
@@ -391,6 +397,8 @@ describe("a rebuild of the timeline on a core that read the facts of the workspa
       db.run("DELETE FROM fact_claim WHERE fact_id = ? AND claim_id = ? AND role = ?", lost.factId, lost.claimId, lost.role).changes
     ).toBe(1)
     const trafficBefore = modelTraffic(testCore, db)
+    const notesBefore = readingNotes(db)
+    expect(notesBefore).toHaveLength(SMALL_REPLIES.length)
 
     const rebuilt = await rebuiltAndCaughtUp(testCore, db)
 
@@ -408,6 +416,7 @@ describe("a rebuild of the timeline on a core that read the facts of the workspa
     })
     expect(timelineRows(db)).toEqual(before)
     expect(modelTraffic(testCore, db)).toEqual(trafficBefore)
+    expect(readingNotes(db)).toEqual(notesBefore)
   })
 })
 
