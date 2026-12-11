@@ -388,4 +388,23 @@ describe("restsOnSuperseded", () => {
   ])("is false for a line that %s", (_what, written) => {
     expect(restsOnSuperseded(lineOf(written), MARKED)).toBe(false)
   })
+
+  test.each<[string, string, number, string]>([
+    [
+      "the item's key, which only the record's label line names",
+      "Theo Brandt owns ENG-142 (since 2026-12-01; was Maya Okafor) [E1][E5]",
+      5,
+      "ENG-142"
+    ],
+    [
+      "a date only an unmarked chunk's label line holds",
+      "Maya Okafor is rotating the signing keys before the audit on 2026-11-28 [E1][E3]",
+      3,
+      "2026-11-28"
+    ]
+  ])("is false for a line beside a marked excerpt that takes %s", (_what, written, n, word) => {
+    const unmarked = MARKED.excerpts[n - 1]
+    expect([unmarked?.superseded, unmarked?.label.includes(word), unmarked?.text.includes(word)]).toEqual([undefined, true, false])
+    expect(restsOnSuperseded(lineOf(written), MARKED)).toBe(false)
+  })
 })
