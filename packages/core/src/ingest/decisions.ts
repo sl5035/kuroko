@@ -149,9 +149,9 @@ const GROUPING = /(?<=[0-9]),(?=[0-9]{3}(?![0-9]))/g
 // What may open or close a word without being part of it: quote marks, brackets, and the stops after it.
 const AROUND_WORD = /^[("'“‘[]+|[)"'”’\].,;:!?]+$/gu
 const QUOTED_RUN = /"([^"]*)"|“([^”]*)”|`([^`]*)`/g
-const DOUBLE_MARK = /["“”]/g
-const STARTS_A_WORD = /^[\p{L}\p{N}]/u
-const ENDS_A_WORD = /[\p{L}\p{N}]$/u
+// The double quote mark the quote locator takes off either edge of a span, with the stop it takes off before a closing one.
+const MARK_BEFORE = /^["“”]$/u
+const MARK_AFTER = /^\.?["“”]/u
 const MOST_CHOICE_WORDS = 6
 // What code compares as a value: a sentence's key compares only as the same words.
 const TYPED_KEY = /^(?:number|choice):/
@@ -167,7 +167,7 @@ export function decisionKey(text: string): { key: string; typed: boolean } {
   const [number] = numbers
   const value = number === undefined || numbers.length > 1 || qualified ? undefined : bareValue(text, number)
   if (value !== undefined) return { key: `number:${value}`, typed: true }
-  const runs = Array.from(closedAtEdge(text).matchAll(QUOTED_RUN), (match) => match[1] ?? match[2] ?? match[3] ?? "")
+  const runs = Array.from(text.matchAll(QUOTED_RUN), (match) => match[1] ?? match[2] ?? match[3] ?? "")
   const [run] = runs
   const runWords = run?.match(WORD)?.length ?? 0
   if (run !== undefined && runs.length === 1 && numbers.length === 0 && !qualified && runWords >= 1 && runWords <= MOST_CHOICE_WORDS) {
@@ -176,20 +176,10 @@ export function decisionKey(text: string): { key: string; typed: boolean } {
   return { key: decisionSentenceKeyOf(text), typed: false }
 }
 
-/**
- * The text with the double quote mark put back that the quote locator takes off an edge of what it stores, where one mark is left: a
- * closing one after a mark that opens a word, and an opening one before a mark that closes one.
- */
-function closedAtEdge(text: string): string {
-  const marks = Array.from(text.matchAll(DOUBLE_MARK), (match) => ({ mark: match[0], at: match.index }))
-  const [only] = marks
-  if (only === undefined || marks.length > 1) return text
-  const before = text.slice(0, only.at)
-  const after = text.slice(only.at + 1)
-  const straight = only.mark === '"'
-  if (only.mark === "“" || (straight && STARTS_A_WORD.test(after) && !ENDS_A_WORD.test(before))) return `${text}${straight ? '"' : "”"}`
-  if (only.mark === "”" || (straight && /\S$/u.test(before) && !STARTS_A_WORD.test(after))) return `${straight ? '"' : "“"}${text}`
-  return text
+/** The words of a line a decision's key is read from: its quote, with each double quote mark the locator took off its edges. */
+function keyedWords(line: string, { start, end }: { start: number; end: number }): string {
+  const from = MARK_BEFORE.test(line[start - 1] ?? "") ? start - 1 : start
+  return line.slice(from, end + (MARK_AFTER.exec(line.slice(end))?.[0].length ?? 0))
 }
 
 /**
@@ -364,7 +354,7 @@ function readDecision(
     own,
     quote,
     question: keptQuestion(db, statement.subject.question, quote),
-    key: decisionKey(quote).key,
+    key: decisionKey(keyedWords(line.text, statement.quote)).key,
     effectiveFrom: line.spoken ? line.at : (stated.get(own) ?? line.at)
   }
 }

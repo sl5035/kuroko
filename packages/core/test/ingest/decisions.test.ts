@@ -135,6 +135,7 @@ describe("decisionKey", () => {
     ['we don\'t go with "Postgres"', "a negation beside a quoted run"],
     ['we go with "the managed queue of the cloud vendor"', "a quoted run of seven words"],
     ['we go with "Postgres" over "MySQL"', "two quoted runs"],
+    ['we go with "Postgres', "a quote mark left open"],
     ['we go with Post"gres', "a quote mark inside a word"],
     ['we go with " Postgres', "a quote mark that opens and closes no word"],
     ['we go with "the managed queue of the cloud vendor', "a run of seven words its quote mark leaves open to the end"],
@@ -144,20 +145,6 @@ describe("decisionKey", () => {
     ["set the offset to -3", "a number with a sign before it"]
   ])("reads %j as a sentence: %s", (text) => {
     expect(decisionKey(text)).toEqual({ key: decisionSentenceKeyOf(text), typed: false })
-  })
-
-  test.each([
-    ['We go with "Postgres".', 'go with "Postgres"'],
-    ["We go with “Postgres”.", "go with “Postgres”"],
-    ['"Postgres" it is, from today.', '"Postgres" it is'],
-    ["“Postgres” it is, from today.", "“Postgres” it is"]
-  ])("reads the choice of %j quoted as %j, stored without the quote mark at its edge, as that choice", (line, quote) => {
-    const found = locateQuote(line, quote)
-    const stored = found.found === "once" ? line.slice(found.start, found.end) : ""
-
-    expect(decisionKey(quote)).toEqual({ key: "choice:postgres", typed: true })
-    expect(stored.length).toBe(quote.length - 1)
-    expect(decisionKey(stored)).toEqual({ key: "choice:postgres", typed: true })
   })
 
   test("holds the eleven words that make a decision more than its value", () => {
@@ -823,6 +810,32 @@ describe("planDecisions: which decisions a reading stores", () => {
 
     expect(plan.questions.map(({ question }) => question)).toEqual([QUESTION])
     expect(topicsNamed(bench.db, QUESTION)).toEqual([`topic ${topicAt(thread.cap, THREE)}`])
+  })
+
+  test.each([
+    ['We go with "Postgres".', 'go with "Postgres"', 'go with "Postgres'],
+    ["We go with “Postgres”.", "go with “Postgres”", "go with “Postgres"],
+    ['We go with "Postgres."', 'go with "Postgres."', 'go with "Postgres'],
+    ['"Postgres" it is, from today.', '"Postgres" it is', 'Postgres" it is'],
+    ["“Postgres” it is, from today.", "“Postgres” it is", "Postgres” it is"],
+    ['We go with "Postgres".', '"Postgres"', "Postgres"]
+  ])("keys %j quoted as %j by the choice its line quotes, though the quote it stores is %j", async (line, quote, kept) => {
+    const bench = readingBench()
+
+    await readUnit(bench, threadUnit(stored(bench.db, THREAD_MESSAGE, line, THREAD_AT)), [{ line: 1, quote }])
+
+    expect(onlyDecision(bench.db, THREAD_MESSAGE)).toMatchObject({ valueText: kept, valueKey: "choice:postgres" })
+  })
+
+  test.each([
+    ['We go with "Postgres for the jobs queue" from next sprint on.', 'go with "Postgres for the jobs', "a quote that ends inside the run"],
+    ['Okay, we keep "both regions for now.', 'we keep "both regions for now', "a quote mark the line never closes"]
+  ])("keys %j quoted as %j as a sentence: %s", async (line, quote) => {
+    const bench = readingBench()
+
+    await readUnit(bench, threadUnit(stored(bench.db, THREAD_MESSAGE, line, THREAD_AT)), [{ line: 1, quote }])
+
+    expect(onlyDecision(bench.db, THREAD_MESSAGE)).toMatchObject({ valueText: quote, valueKey: decisionSentenceKeyOf(quote) })
   })
 
   test("founds a topic of a written states too, dated from its version", async () => {
