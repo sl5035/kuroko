@@ -1,10 +1,10 @@
 import { DECISION_VERDICTS } from "@kuroko/protocol"
 import { z } from "zod"
-import { UNSEEN } from "../index/words"
 import type { TextRole } from "../models/config"
 import { providerSchema } from "../models/schema"
 import type { Effort, RoleRequest } from "../models/types"
 import type { BudgetClass } from "../store/modelCalls"
+import { quoted, withWeekday } from "./extractPrompt"
 
 /** The role whose model gives the verdict. Moved to another role, the reading's jobs must also wait on that role's cap. */
 export const VERDICT_ROLE = "extract" as const satisfies TextRole
@@ -70,9 +70,6 @@ export interface DecisionPair {
 
 // Made once, as the module loads: a schema a provider would refuse fails the first test that imports it.
 const REPLY_SCHEMA = { name: VERDICT_PROMPT.name, schema: providerSchema(VERDICT_SCHEMA) }
-// The start of anything that reads as a marker of the material, however it is spaced or cased.
-const MARKER = /<(?=\s*\/?\s*material)/gi
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const
 
 /** The request that puts a pair to the verdict's model, counted under `budget`. */
 export function verdictRequest(pair: DecisionPair, budget: BudgetClass, signal?: AbortSignal): RoleRequest {
@@ -108,16 +105,9 @@ function verdictMessage({ question, older, newer }: DecisionPair): string {
   return ["<material>", "QUESTION", quoted(question), ...sideLines("OLD", older), ...sideLines("NEW", newer), "</material>"].join("\n")
 }
 
-// A side carries its day and no time: what its line says of "Friday" counts from the day it was written. That day is already
-// the Mac's, so its weekday is read at its UTC midnight, never in a zone.
+// A side carries its day and no time: what its line says of "Friday" counts from the day it was written.
 function sideLines(name: "OLD" | "NEW", { line, day }: DecisionSide): readonly string[] {
-  return [`${name}, written on ${WEEKDAYS[new Date(Date.parse(`${day}T00:00:00.000Z`)).getUTCDay()]} ${day}`, quoted(line)]
-}
-
-// What cannot be seen goes first: a marker with such a mark inside reads as one and matches as none, and one such mark counts as a
-// blank. The quote's locator folds both alike, so a quote copied from the line is found in the stored text.
-function quoted(text: string): string {
-  return text.replace(UNSEEN, "").replace(/\s+/g, " ").trim().replace(MARKER, "&lt;")
+  return [`${name}, written on ${withWeekday(day)}`, quoted(line)]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

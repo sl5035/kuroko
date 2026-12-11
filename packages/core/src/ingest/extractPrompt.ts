@@ -161,12 +161,19 @@ function factLine({ id, item, predicate, text, since }: FactEntry): string {
 
 // A line carries its own day and no time: what it says of "tomorrow" or "Friday" counts from its writer's day, never from today.
 function lineText({ day, by, text }: ExtractLine): string {
-  return `${WEEKDAYS[new Date(Date.parse(`${day}T00:00:00.000Z`)).getUTCDay()]} ${day} | ${quoted(by)} | ${quoted(text)}`
+  return `${withWeekday(day)} | ${quoted(by)} | ${quoted(text)}`
 }
 
-// What cannot be seen goes first: a marker with such a mark inside reads as one and matches as none, and one such mark counts as a
-// blank. The quote's locator folds both alike, so a quote copied from the line is found in the stored text.
-function quoted(text: string): string {
+/** A day of the Mac's calendar, YYYY-MM-DD, after its weekday, as a model's material writes it. */
+export function withWeekday(day: string): string {
+  // The day is already the Mac's, so its weekday is read at its UTC midnight, never in a zone.
+  return `${WEEKDAYS[new Date(Date.parse(`${day}T00:00:00.000Z`)).getUTCDay()]} ${day}`
+}
+
+/** A source's text as a model's material holds it: on one line, with nothing that reads as a marker of the material. */
+export function quoted(text: string): string {
+  // What cannot be seen goes first: a marker with such a mark inside reads as one and matches as none, and one such mark counts as a
+  // blank. The quote's locator folds both alike, so a quote copied from the line is found in the stored text.
   return text.replace(UNSEEN, "").replace(/\s+/g, " ").trim().replace(MARKER, "&lt;")
 }
 
