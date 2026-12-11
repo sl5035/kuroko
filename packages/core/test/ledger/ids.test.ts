@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest"
 import {
   claimIdOf,
+  decisionSentenceKeyOf,
   entityIdOf,
   episodeIdOf,
   extractedClaimIdOf,
@@ -185,5 +186,28 @@ describe("a derived id", () => {
 
   test("of a topic is never the id of the entity its statement's object is", () => {
     expect(topicIdOf(PLACE)).not.toBe(entityIdOf(MESSAGE))
+  })
+})
+
+describe("decisionSentenceKeyOf", () => {
+  const SENTENCE = "We keep the old billing path readable until the cutover"
+
+  test("is a sentence's key: the word, a colon and the digest, in 64 hex characters, of the text folded as names are", () => {
+    expect(decisionSentenceKeyOf(SENTENCE)).toBe("sentence:130a323bf7b6820457fedd7cdfb0deb74b20ccd806800c891c20d2bc21138173")
+    expect(decisionSentenceKeyOf(SENTENCE)).toMatch(/^sentence:[0-9a-f]{64}$/)
+  })
+
+  test("is the same for one text in other capitals and spacing, and another for other words", () => {
+    const key = decisionSentenceKeyOf(SENTENCE)
+
+    expect(decisionSentenceKeyOf("we keep THE old billing path   readable until the cutover.")).toBe(key)
+    expect(decisionSentenceKeyOf(" We keep the old\tbilling path readable\nuntil the cutover ")).toBe(key)
+    expect(decisionSentenceKeyOf("We keep the new billing path readable until the cutover")).not.toBe(key)
+  })
+
+  test("holds no word of the text it is made of", () => {
+    const key = decisionSentenceKeyOf(SENTENCE)
+
+    for (const word of SENTENCE.toLowerCase().split(" ")) expect(key, word).not.toContain(word)
   })
 })

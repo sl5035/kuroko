@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { foldName } from "../store/aliases"
 import type { FactKey, NewClaim } from "../store/claims"
 import type { ObjectRef } from "../store/events"
 
@@ -97,6 +98,11 @@ export interface StatementPlace extends ObjectRef {
 /** The id of the topic a statement founds: made of where the statement stands and of nothing it says, so an erasure may hand it out. */
 export function topicIdOf({ accountId, source, objectId, eventSeq, quoteStart, quoteEnd }: StatementPlace): string {
   return hashOf(["topic", accountId, source, objectId, eventSeq, quoteStart, quoteEnd])
+}
+
+/** What code compares of a decision whose words hold no bare value: a hash of the words folded, never the words. */
+export function decisionSentenceKeyOf(text: string): string {
+  return `sentence:${hashOf(["decision", foldName(text)])}`
 }
 
 /** The id of one stretch of a key's timeline: a value, and when it began to hold. It is the same through every version of the stretch. */

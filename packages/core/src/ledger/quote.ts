@@ -23,19 +23,26 @@ const DIGIT = /^\p{Nd}$/u
  * that take no room) and standing only on the edges of words and numbers, as a span of the text as it is, [start, end) in UTF-16 units.
  */
 export function locateQuote(text: string, quote: string): QuoteSpan {
+  return quoteFinder(text)(quote)
+}
+
+/** Folds a text once for many quotes: `quoteFinder(text)(quote)` is `locateQuote(text, quote)`. */
+export function quoteFinder(text: string): (quote: string) => QuoteSpan {
   const source = folded(text)
-  const wanted = folded(quote).folded.replace(AROUND, "")
-  if (wanted.length === 0) return { found: "none" }
-  const found: number[] = []
-  for (let at = source.folded.indexOf(wanted); at !== -1 && found.length < 2; at = source.folded.indexOf(wanted, at + 1)) {
-    if (edge(source, at) && edge(source, at + wanted.length)) found.push(at)
+  return (quote) => {
+    const wanted = folded(quote).folded.replace(AROUND, "")
+    if (wanted.length === 0) return { found: "none" }
+    const found: number[] = []
+    for (let at = source.folded.indexOf(wanted); at !== -1 && found.length < 2; at = source.folded.indexOf(wanted, at + 1)) {
+      if (edge(source, at) && edge(source, at + wanted.length)) found.push(at)
+    }
+    const [at] = found
+    if (at === undefined) return { found: "none" }
+    if (found.length > 1) return { found: "twice" }
+    const start = source.origin[at] ?? 0
+    const last = source.origin[at + wanted.length - 1] ?? start
+    return { found: "once", start, end: last + String.fromCodePoint(text.codePointAt(last) ?? 0).length }
   }
-  const [at] = found
-  if (at === undefined) return { found: "none" }
-  if (found.length > 1) return { found: "twice" }
-  const start = source.origin[at] ?? 0
-  const last = source.origin[at + wanted.length - 1] ?? start
-  return { found: "once", start, end: last + String.fromCodePoint(text.codePointAt(last) ?? 0).length }
 }
 
 /** The text folded, with the place in the text that each unit of the folded one came from. */
