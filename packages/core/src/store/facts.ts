@@ -1,6 +1,7 @@
 import { KurokoError } from "../platform/errors"
+import type { ChunkRow } from "./chunks"
 import type { EffectiveBasis, FactKey, ValueKind } from "./claims"
-import type { Db } from "./database"
+import type { Db, SqlValue } from "./database"
 import type { ObjectRef } from "./events"
 
 export type FactStatus = "asserted" | "proposed" | "disputed"
@@ -70,6 +71,24 @@ export interface FactEvidence extends ObjectRef {
   assertedAt: string
 }
 
+/** A chunk as a read of what its objects state is handed it: its account and source, and the objects it was cut from. */
+export type StatingChunk = Pick<ChunkRow, "accountId" | "source" | "spans">
+
+/**
+ * A key whose value a chunk's objects state, in writing or in speech, in an asserted stretch that a later stretch has closed, where that
+ * value does not hold now and no claim read from those objects supports the asserted stretch that holds now.
+ */
+export interface SupersededKey extends FactKey {
+  /** What the subject is called now: an issue's or a pull request's key. */
+  label: string
+  /** The subject as an object of its source. */
+  object: ObjectRef
+  /** When the stretch the chunk states ended: when the stretch that closed it began. */
+  endedAt: string
+  /** How the closing stretch's beginning is known: only `recorded` dates a change its source recorded. */
+  endedBasis: EffectiveBasis
+}
+
 interface BelievedRow {
   id: number
   episodeId: string
@@ -87,10 +106,18 @@ interface StoredFact extends Omit<Fact, "single"> {
   single: number
 }
 
+interface SupersededRow extends FactKey, ObjectRef {
+  label: string
+  endedAt: string
+  endedBasis: EffectiveBasis
+}
+
 const FACT_COLUMNS = `subject_id AS subjectId, predicate, episode_id AS episodeId, single, value_kind AS valueKind, value_key AS valueKey,
   value_text AS valueText, value_category AS valueCategory, valid_from AS validFrom, valid_to AS validTo, closed_by AS closedBy,
   status, tier, recorded_at AS recordedAt, retracted_at AS retractedAt, retract_reason AS retractReason`
 const BEING_REMOVED = "(SELECT id FROM source_account WHERE status = 'disconnected')"
+// What a chunk's objects state, never a tracker's own word: an item's own chunk holds a claim of every stretch the item had.
+const STATED = "c.effective_basis IN ('stated', 'said') AND c.predicate IN (SELECT value FROM json_each(?4))"
 
 // The condition that a key is still read: neither its subject nor any claim about it is of an account on its way out. The
 // whole key, since a version can hold such a claim's time, or a hash of its value, without resting on it.
@@ -304,6 +331,68 @@ export function timelineKeys(db: Db, page: { after?: FactKey; limit: number }): 
     page.after?.predicate ?? "",
     page.limit
   )
+}
+
+/**
+ * The subjects whose value of a predicate named the chunk's objects state in writing or in speech, each once and sorted, which a reader
+ * brings up to date before `supersededKeys`; none while the chunk's account is on its way out.
+ */
+export function statedSubjects(db: Db, chunk: StatingChunk, predicates: readonly string[]): string[] {
+  return db
+    .all<{ subjectId: string }>(
+      `SELECT DISTINCT c.subject_id AS subjectId
+       FROM json_each(?1) AS part
+       CROSS JOIN claim AS c ON c.account_id = ?2 AND c.source = ?3 AND c.object_id = part.value
+       WHERE ${STATED} AND ?2 NOT IN ${BEING_REMOVED}
+       ORDER BY c.subject_id`,
+      ...statingParams(chunk, predicates)
+    )
+    .map((row) => row.subjectId)
+}
+
+/**
+ * The keys of the predicates named that the chunk's objects state a replaced value of, a row for each closed stretch they state, by
+ * label, subject and predicate and the latest end first; none of a key that is not read while an account is on its way out.
+ */
+export function supersededKeys(db: Db, chunk: StatingChunk, predicates: readonly string[]): SupersededKey[] {
+  // A value back where it was holds now. An object of the chunk that supports what holds now speaks of now, but a proposal does not:
+  // while one is open the record says nothing of the field.
+  return db
+    .all<SupersededRow>(
+      `SELECT DISTINCT old.subject_id AS subjectId, old.predicate AS predicate, subject.label AS label, subject.account_id AS accountId,
+         subject.source AS source, subject.object_id AS objectId, old.valid_to AS endedAt,
+         (SELECT opener.effective_basis FROM fact_claim AS opened CROSS JOIN claim AS opener ON opener.id = opened.claim_id
+          WHERE opened.fact_id = later.id AND opened.role = 'basis') AS endedBasis
+       FROM json_each(?1) AS part
+       CROSS JOIN claim AS c ON c.account_id = ?2 AND c.source = ?3 AND c.object_id = part.value
+       CROSS JOIN fact_claim AS link ON link.claim_id = c.id
+       CROSS JOIN fact AS old ON old.id = link.fact_id
+       CROSS JOIN fact AS later ON later.episode_id = old.closed_by
+       CROSS JOIN entity AS subject ON subject.id = old.subject_id
+       WHERE ${STATED} AND link.role IN ('basis', 'corroborates')
+         AND old.retracted_at IS NULL AND old.status = 'asserted' AND old.valid_to IS NOT NULL
+         AND later.retracted_at IS NULL AND subject.object_id IS NOT NULL
+         AND ${stillRead("old.subject_id", "old.predicate")}
+         AND NOT EXISTS (
+           SELECT 1 FROM fact AS now
+           WHERE now.subject_id = old.subject_id AND now.predicate = old.predicate AND now.single = 1 AND now.status = 'asserted'
+             AND now.valid_to IS NULL AND now.retracted_at IS NULL AND now.value_key = c.value_key)
+         AND NOT EXISTS (
+           SELECT 1 FROM json_each(?1) AS mine
+           CROSS JOIN claim AS c2 ON c2.account_id = ?2 AND c2.source = ?3 AND c2.object_id = mine.value
+           CROSS JOIN fact_claim AS link2 ON link2.claim_id = c2.id
+           CROSS JOIN fact AS holding ON holding.id = link2.fact_id
+           WHERE c2.subject_id = old.subject_id AND c2.predicate = old.predicate AND link2.role IN ('basis', 'corroborates')
+             AND holding.retracted_at IS NULL AND holding.valid_to IS NULL AND holding.status = 'asserted')
+       ORDER BY subject.label, old.subject_id, old.predicate, old.valid_to DESC`,
+      ...statingParams(chunk, predicates)
+    )
+    .map(({ accountId, source, objectId, ...key }) => ({ ...key, object: { accountId, source, objectId } }))
+}
+
+// The reads join from these objects in the order CROSS JOIN forces: in one SQLite chose, two chunks took a third of a second.
+function statingParams({ accountId, source, spans }: StatingChunk, predicates: readonly string[]): SqlValue[] {
+  return [JSON.stringify([...new Set(spans.map((span) => span.objectId))]), accountId, source, JSON.stringify(predicates)]
 }
 
 function toFact(row: StoredFact): Fact {
