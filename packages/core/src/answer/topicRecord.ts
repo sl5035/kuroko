@@ -1,7 +1,7 @@
 import { cutFromLive, versionChunks, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
 import { readEntity } from "../store/entities"
-import { versionVisibilities, type ObjectRef, type Visibility } from "../store/events"
+import { readHead, versionVisibilities, type ObjectRef, type Visibility } from "../store/events"
 import { factEvidence, subjectFacts, type DatedFact, type FactEvidence } from "../store/facts"
 import type { DatedLine, TopicRecord } from "./evidence"
 
@@ -29,6 +29,8 @@ export function topicRecord(db: Db, topicId: string): TopicRecord | undefined {
   const chunk = statingChunk(db, newest.basis, newest.stretch.valueText)
   if (chunk === undefined || !cutFromLive(db, chunk)) return undefined
   const claims = said.flatMap((each) => each.claims)
+  // A claim of a version its source has since hidden or replaced waits to be read again: the source no longer says it.
+  if (!claims.every((claim) => readHead(db, claim)?.latestSeq === claim.eventSeq)) return undefined
   const visibility = narrowest(db, claims)
   if (visibility === undefined) return undefined
   return {

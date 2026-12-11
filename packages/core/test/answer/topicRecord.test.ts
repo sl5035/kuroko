@@ -12,7 +12,19 @@ import { readEntity } from "../../src/store/entities"
 import { readHead, storedVersion, type ObjectRef } from "../../src/store/events"
 import { writeKey, type Stretch } from "../../src/store/facts"
 import { foundTopic, keepQuestions } from "../../src/store/topics"
-import { ACCOUNT, append, connect, deriveQueued, document, line, message, openBench, OTHER_ACCOUNT, type Bench } from "../ingest/support"
+import {
+  ACCOUNT,
+  append,
+  connect,
+  deriveQueued,
+  document,
+  line,
+  message,
+  openBench,
+  OTHER_ACCOUNT,
+  removal,
+  type Bench
+} from "../ingest/support"
 
 /** The question a team decided, and the key of its decisions. */
 const TOPIC = "topic-retry-cap"
@@ -22,6 +34,8 @@ const QUESTION = "What is the webhook retry cap?"
 const STATED = "2026-10-05T14:00:00.000Z"
 const DECISION_TIME = "2026-10-28T14:30:00.000Z"
 const NOTED_TIME = "2026-10-29T09:00:00.000Z"
+/** When a source hides or edits what was decided, before its claims are read again. */
+const AFTER = "2026-10-30T09:00:00.000Z"
 /** When the facts are folded, on this installation's clock. */
 const FOLDED = "2026-11-02T10:00:00.000Z"
 /** The words each decision was written in. */
@@ -255,6 +269,30 @@ describe("topicRecord", () => {
 
     expect(read?.eventSeq).not.toBe(readHead(bench.db, refOf(DECISION))?.latestSeq)
     expect(versionChunks(bench.db, { ...refOf(DECISION), eventSeq: read?.eventSeq ?? 0 })).toEqual([])
+    expect(chunksOf(bench.db, "thread:m-root")[0]?.text).toContain(THREE)
+    expect(topicRecord(bench.db, TOPIC)).toBeUndefined()
+  })
+
+  test.each<[string, SourceEvent]>([
+    ["the replaced decision's document went out of sight", removal("absent", DESIGN, AFTER)],
+    [
+      "the replaced decision's document was edited",
+      document(
+        "d-design",
+        { title: "Billing migration design", createdAt: STATED, text: "# Goal\n\nThe cap is decided.\n" },
+        { occurredAt: AFTER }
+      )
+    ],
+    ["a message that took up the latest decision went out of sight", removal("absent", NOTED, AFTER)]
+  ])("gives none once %s and was cut again, while its claims wait to be read again", async (_what, event) => {
+    const bench = await decidedWorld()
+    const before = topicRecord(bench.db, TOPIC)
+
+    append(bench, [event])
+    await deriveQueued(bench)
+
+    expect(before?.lines.map((each) => each.text)).toEqual([REPLACED_LINE, LATEST_LINE])
+    expect(bench.db.all("SELECT object_id AS objectId FROM claim WHERE subject_id = ?", TOPIC)).toContainEqual({ objectId: event.objectId })
     expect(chunksOf(bench.db, "thread:m-root")[0]?.text).toContain(THREE)
     expect(topicRecord(bench.db, TOPIC)).toBeUndefined()
   })
