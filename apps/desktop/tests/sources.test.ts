@@ -1311,7 +1311,7 @@ describe("what became of a credential handed over in place of an account's own",
 describe("what the form that adds a source says", () => {
   it("says what connecting a source sends, and to whom", () => {
     expect(connectingInWords()).toBe(
-      "Connecting a source sends the title and text of each item it reads to your embedding provider, and excerpts to your answer model when you ask a question. Its comments, messages and documents, but no direct message, also go with their writers' names to the model that serves Extracting, to read facts from."
+      "Connecting a source sends the title and text of each item it reads to your embedding provider, and excerpts to your answer model when you ask a question. Its comments, messages and documents, but no direct message, also go to the model that serves Extracting, to read facts from, with the names of the people who wrote them and the key, title, owner, state and due date of each issue or pull request they name or comment on."
     )
   })
 
