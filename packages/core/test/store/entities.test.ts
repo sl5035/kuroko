@@ -1,9 +1,11 @@
 import { describe, expect, test } from "vitest"
 import { recomputeKey, replaceObjectClaims } from "../../src/ledger/facts"
-import { insertClaim, type FactKey } from "../../src/store/claims"
+import { insertAccount, setAccountStatus } from "../../src/store/accounts"
+import { deleteObjectClaims, insertClaim, type FactKey, type NewClaim } from "../../src/store/claims"
 import type { Db } from "../../src/store/database"
 import { deleteBareTopic, readEntity, upsertEntity, type Entity } from "../../src/store/entities"
 import type { ObjectRef } from "../../src/store/events"
+import { keepQuestions } from "../../src/store/topics"
 import { said } from "../ledger/support"
 import { planOf } from "./support"
 import { ACCOUNT, CHANGED, CREATED, ISSUE, RECORDED, timelineDatabase } from "./timelineTables/support"
@@ -37,6 +39,21 @@ function topic(db: Db, id: string, decided = true): FactKey {
   const key = { subjectId: id, predicate: "decision" }
   if (decided) insertClaim(db, said({ value: "5", at: CHANGED, tier: 2, kind: "text", key, object: messageOf(id) }))
   return key
+}
+
+/** A decision a model read about a topic from a message, stored, and the question it was read with kept unless there is none. */
+function decidedWith(
+  db: Db,
+  question: string | null,
+  claim: { topicId: string; at: string; message: string; accountId?: string; id?: string }
+): NewClaim {
+  const object = { ...messageOf(claim.message), accountId: claim.accountId ?? ACCOUNT }
+  const key = { subjectId: claim.topicId, predicate: "decision" }
+  const read = said({ value: claim.message, at: claim.at, tier: 2, kind: "text", key, object })
+  const stored = { ...read, id: claim.id ?? read.id }
+  insertClaim(db, stored)
+  if (question !== null) keepQuestions(db, [{ claimId: stored.id, question, names: true }])
+  return stored
 }
 
 /** The ids of the entities, in their order. */
@@ -109,8 +126,9 @@ describe("an entity", () => {
     upsertEntity(db, retries)
     upsertEntity(db, cutover)
 
-    expect(readEntity(db, "topic-1")).toEqual(retries)
-    expect(readEntity(db, "topic-2")).toEqual(cutover)
+    // A topic's label is made of the questions its claims were read with, and nothing speaks of either yet.
+    expect(readEntity(db, "topic-1")).toEqual({ ...retries, label: "" })
+    expect(readEntity(db, "topic-2")).toEqual({ ...cutover, label: "" })
   })
 
   test("is the only one of its object: a second id for the same object is refused", () => {
@@ -120,6 +138,83 @@ describe("an entity", () => {
     expect(() => upsertEntity(db, { ...PULL_REQUEST, id: "entity-pr-214-again" })).toThrow(
       /^UNIQUE constraint failed: entity\.account_id, entity\.source, entity\.object_id$/
     )
+  })
+})
+
+describe("the label of a topic", () => {
+  // The row's own label is the one a test once wrote there by hand: it is never read.
+  test("is the question of its earliest decision claim that kept one, by the time each holds from", () => {
+    const db = timelineDatabase()
+    upsertEntity(db, TOPIC)
+    decidedWith(db, null, { topicId: TOPIC.id, at: CREATED, message: "m0" })
+    decidedWith(db, "What do we cap retries at?", { topicId: TOPIC.id, at: RECORDED, message: "m2" })
+    decidedWith(db, "What is the retry cap?", { topicId: TOPIC.id, at: CHANGED, message: "m1" })
+    // A question kept beside a claim of another key is not the topic's.
+    const owner = said({ value: "ines", at: CREATED, tier: 2, key: { subjectId: TOPIC.id, predicate: "owner" }, object: messageOf("m3") })
+    insertClaim(db, owner)
+    keepQuestions(db, [{ claimId: owner.id, question: "Who owns the retries?", names: true }])
+
+    expect(readEntity(db, TOPIC.id)).toEqual({ ...TOPIC, label: "What is the retry cap?" })
+  })
+
+  test("is, of two claims that hold from one instant, the question of the one with the smaller id", () => {
+    const db = timelineDatabase()
+    upsertEntity(db, TOPIC)
+    // Stored first, and of the message that comes first: neither is what orders them.
+    decidedWith(db, "What do we cap retries at?", { topicId: TOPIC.id, at: CHANGED, message: "m1", id: "claim-b" })
+    decidedWith(db, "What is the retry cap?", { topicId: TOPIC.id, at: CHANGED, message: "m2", id: "claim-a" })
+
+    expect(readEntity(db, TOPIC.id)?.label).toBe("What is the retry cap?")
+  })
+
+  test("is empty while nothing speaks of the topic, and while no claim that does kept a question", () => {
+    const db = timelineDatabase()
+    upsertEntity(db, TOPIC)
+    upsertEntity(db, { ...TOPIC, id: "topic-asked-nothing" })
+    decidedWith(db, null, { topicId: "topic-asked-nothing", at: CHANGED, message: "m1" })
+
+    expect(readEntity(db, TOPIC.id)).toEqual({ ...TOPIC, label: "" })
+    expect(readEntity(db, "topic-asked-nothing")?.label).toBe("")
+  })
+
+  test("is the next claim's question while the earliest's account is on its way out, and empty where that was the only question", () => {
+    const db = timelineDatabase()
+    insertAccount(db, { id: "acct-chat", source: "slack", label: "A made-up chat", config: {}, status: "connected", createdAt: CREATED })
+    upsertEntity(db, TOPIC)
+    upsertEntity(db, { ...TOPIC, id: "topic-cutover" })
+    decidedWith(db, "What is the retry cap?", { topicId: TOPIC.id, at: CREATED, message: "m1", accountId: "acct-chat" })
+    decidedWith(db, "What do we cap retries at?", { topicId: TOPIC.id, at: CHANGED, message: "m2" })
+    decidedWith(db, "When is the cutover?", { topicId: "topic-cutover", at: CREATED, message: "m3", accountId: "acct-chat" })
+    decidedWith(db, null, { topicId: "topic-cutover", at: CHANGED, message: "m4" })
+    const labels = (): (string | undefined)[] => [TOPIC.id, "topic-cutover"].map((id) => readEntity(db, id)?.label)
+    const before = labels()
+
+    setAccountStatus(db, "acct-chat", "disconnected")
+
+    expect(before).toEqual(["What is the retry cap?", "When is the cutover?"])
+    // The tracker still speaks of both, so both are read.
+    expect(labels()).toEqual(["What do we cap retries at?", ""])
+    setAccountStatus(db, "acct-chat", "connected")
+    expect(labels()).toEqual(before)
+  })
+
+  test("is the next claim's question once the earliest's claim is deleted", () => {
+    const db = timelineDatabase()
+    upsertEntity(db, TOPIC)
+    decidedWith(db, "What is the retry cap?", { topicId: TOPIC.id, at: CREATED, message: "m1" })
+    decidedWith(db, "What do we cap retries at?", { topicId: TOPIC.id, at: CHANGED, message: "m2" })
+
+    deleteObjectClaims(db, messageOf("m1"))
+
+    expect(readEntity(db, TOPIC.id)?.label).toBe("What do we cap retries at?")
+  })
+
+  test("is no other thing's: an issue keeps its own label whatever question a decision about it kept", () => {
+    const db = timelineDatabase()
+
+    decidedWith(db, "What is the retry cap?", { topicId: ISSUE, at: CREATED, message: "m1" })
+
+    expect(readEntity(db, ISSUE)?.label).toBe("ENG-101")
   })
 })
 

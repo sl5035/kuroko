@@ -681,4 +681,12 @@ describe("the reads of the timeline", () => {
     expect(entity.match(/SEARCH claim USING INDEX claim_key \(subject_id=\?\)/g)).toHaveLength(2)
     expect(butAccounts(entity)).not.toContain("SCAN")
   })
+
+  test("read a topic's label through the index of the topic's decision claims, and each one's question by its claim", () => {
+    const steps = planOf(timelineDatabase(), (noting) => readEntity(noting, "topic-retries"))
+
+    expect(steps).toContain("SEARCH c USING INDEX claim_key (subject_id=? AND predicate=?)")
+    expect(steps).toContain("SEARCH q USING PRIMARY KEY (claim_id=?)")
+    expect(butAccounts(steps)).not.toContain("SCAN")
+  })
 })

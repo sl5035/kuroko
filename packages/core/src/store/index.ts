@@ -424,6 +424,15 @@ export {
   type SweepShown
 } from "./sweeps"
 export {
+  foundTopic,
+  keepQuestions,
+  objectDecisionClaims,
+  topicDecisionClaims,
+  type DecisionClaim,
+  type DecisionQuestion,
+  type NewTopic
+} from "./topics"
+export {
   correctVectorTimes,
   countVectors,
   dueEmbeddings,

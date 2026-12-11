@@ -87,6 +87,18 @@ export function extractionDerivationIdOf(rules: string, promptVersion: string, m
   return hashOf([rules, promptVersion, model, ...eventIds.toSorted()])
 }
 
+/** Where a statement a model read stands: an object, one stored version of it, and a span of that version's text. */
+export interface StatementPlace extends ObjectRef {
+  eventSeq: number
+  quoteStart: number
+  quoteEnd: number
+}
+
+/** The id of the topic a statement founds: made of where the statement stands and of nothing it says, so an erasure may hand it out. */
+export function topicIdOf({ accountId, source, objectId, eventSeq, quoteStart, quoteEnd }: StatementPlace): string {
+  return hashOf(["topic", accountId, source, objectId, eventSeq, quoteStart, quoteEnd])
+}
+
 /** The id of one stretch of a key's timeline: a value, and when it began to hold. It is the same through every version of the stretch. */
 export function episodeIdOf({ subjectId, predicate }: FactKey, valueKey: string, validFrom: string): string {
   return hashOf([subjectId, predicate, valueKey, validFrom])
