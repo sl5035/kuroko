@@ -4367,7 +4367,7 @@ describe("an answer whose model was sent a topic's record", () => {
     const object = { accountId: ACCOUNT, source: event.source, objectId: event.objectId }
     const eventSeq = readHead(bench.db, object)?.latestSeq ?? 0
     const start = storedVersion(bench.db, eventSeq)?.text?.indexOf(words) ?? -1
-    const id = `claim:${event.objectId}`
+    const id = `claim:${event.objectId}:${start}`
     const quote = { speechAct: "decides" as const, start, end: start + words.length }
     const value = { valueKind: "text" as const, valueKey, valueText: words, valueCategory: null, effectiveFrom: at, assertedAt: at, quote }
     const read = { id, eventSeq, ordinal: start, op: "set" as const, effectiveBasis: "stated" as const, method: "llm" as const }
@@ -4456,6 +4456,39 @@ describe("an answer whose model was sent a topic's record", () => {
       [2, thread]
     ])
     expect(objectsOf(bench, id)).toContainEqual({ accountId: ACCOUNT, source: "slack", objectId: "m-leads" })
+  })
+
+  // Neither the document nor the ticket has an excerpt: the record alone sent the one, the mark alone the other.
+  test("names the objects behind the record and the item a mark names, where the excerpt that states the decision is marked", async () => {
+    const decidedAt = "2026-11-25T09:00:00.000Z"
+    const stating = message("m-cap", {
+      containerId: "C-platform",
+      containerName: "platform",
+      createdAt: decidedAt,
+      text: `${THREE}. ${STATED_OWNER}.`
+    })
+    const bench = await statedBench(stating, [DESIGN])
+    foundTopic(bench.db, { id: TOPIC, createdAt: STATED_AT })
+    decide(bench, DESIGN, FIVE, STATED_AT, "number:5")
+    decide(bench, stating, THREE, decidedAt, "number:3")
+    recomputeKey(bench.db, { subjectId: TOPIC, predicate: "decision" }, ASKED_AT)
+    const { engine, runner, told } = engineOver(bench, ["#platform, 2026-11-25 09:00"])
+    runner.reply(said("The cap on webhook retries is 3 (was 5) [E2]\n"), ended())
+
+    const id = engine.ask({ question: CAP_QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    const sent = runner.callsTo("answer.fast")[0]?.request.messages[0]?.text
+    expect(sent).toContain(
+      "[E1] source: slack · title: #platform, 2026-11-25 09:00 · date: 2026-11-25 · visibility: public · superseded: owner of ENG-142 on 2026-12-01\n"
+    )
+    expect(sent).toContain("[E2] record of a decision · visibility: public\n")
+    expect(end).toMatchObject({ outcome: "cited", reason: null })
+    expect(objectsOf(bench, id)).toEqual([
+      { accountId: ACCOUNT, source: "gdrive", objectId: "doc-retries" },
+      { accountId: ACCOUNT, source: "linear", objectId: "issue-142" },
+      { accountId: ACCOUNT, source: "slack", objectId: "m-cap" }
+    ])
   })
 })
 
