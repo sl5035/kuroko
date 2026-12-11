@@ -148,6 +148,8 @@ export type LiveEvent =
   | { type: "notice"; code: LiveNoticeCode; channel: MeetingChannel }
   /** The stored answers that went with a meeting the session erased, or lost their lines to it: told once that is stored. */
   | { type: "answers"; answerIds: string[] }
+  /** The subjects whose facts changed with a meeting the session erased: told once that is stored. */
+  | { type: "facts"; subjectIds: string[] }
 
 export interface StartRequest {
   /** The connection that owns the session: only its audio and its transcript events are taken. */
@@ -189,10 +191,10 @@ export interface LiveSessionDeps {
   /** Hands the rest of the core a stored line of a meeting that is kept; never an echo. */
   onLineStored(line: MeetingLine): void
   /**
-   * Tells the rest of the core of a meeting the session erases, kept or not, in the transaction that deletes its rows and before
-   * they go: whoever took its lines removes what it kept of them, and returns the ids of the answers that go or lose their lines.
+   * Tells whoever took the lines of a meeting the session erases, kept or not, to remove what it kept, in the transaction that deletes
+   * its rows and before they go; returns the ids of the answers that go or lose their lines, and of the subjects whose facts changed.
    */
-  onMeetingErased(meetingId: string): string[]
+  onMeetingErased(meetingId: string): { answerIds: string[]; subjectIds: string[] }
   /** Told what the meeting in session says while it is live, and to let go when it pauses or ends; what it throws is logged. */
   questions: QuestionWatch
 }
@@ -411,21 +413,22 @@ export function createLiveSession(deps: LiveSessionDeps): LiveSession {
 
   /**
    * Deletes a meeting with its lines, and has the rest of the core let go of what it holds of it: together or not at all.
-   * Returns the ids of the answers that went with it or lost their lines to it.
+   * Returns the ids of the answers that went with it or lost their lines to it, and of the subjects whose facts changed.
    */
-  function erase(meetingId: string): string[] {
+  function erase(meetingId: string): { answerIds: string[]; subjectIds: string[] } {
     return db.transaction(() => {
       // Asked first: the answers that were asked in the meeting go with its row, and can be named only while it is there.
-      const answerIds = deps.onMeetingErased(meetingId)
+      const changed = deps.onMeetingErased(meetingId)
       deleteMeeting(db, meetingId)
-      return answerIds
+      return changed
     })
   }
 
-  /** Erases the meeting of the session, and tells clients which answers changed with it once that is stored. */
+  /** Erases the meeting of the session, and tells clients which answers and subjects' facts changed with it once that is stored. */
   function eraseAndTell(meetingId: string): void {
-    const answerIds = erase(meetingId)
+    const { answerIds, subjectIds } = erase(meetingId)
     if (answerIds.length > 0) tell({ type: "answers", answerIds })
+    if (subjectIds.length > 0) tell({ type: "facts", subjectIds })
   }
 
   function reportDropped(): void {

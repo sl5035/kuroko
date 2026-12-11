@@ -33,6 +33,11 @@ export function predicateRule(predicate: string): PredicateRule {
   return rule
 }
 
+/** Whether a name is one of the properties the timeline keeps: a key under any other name cannot be folded. */
+export function isPredicate(name: string): name is Predicate {
+  return RULES.has(name)
+}
+
 /** Whether a subject of this source holds one value of the predicate at a time. A topic has no source. */
 export function holdsOneValue(predicate: string, source: string | null): boolean {
   const { many } = predicateRule(predicate)

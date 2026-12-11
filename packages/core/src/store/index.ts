@@ -68,6 +68,7 @@ export {
   deleteAliases,
   deleteAliasesReadAbout,
   deleteAliasesReadFrom,
+  deleteAliasesReadFromRuns,
   foldName,
   hasAliases,
   resolveName,
@@ -178,13 +179,17 @@ export {
   type UnitRef
 } from "./chunks"
 export {
-  accountClaimObjects,
+  accountSpeakers,
+  deleteDerivationClaims,
   deleteObjectClaims,
+  deleteObjectKeys,
+  derivationSpeakers,
   insertClaim,
   keyClaims,
   liveObjectsWithoutClaims,
   objectClaims,
   objectDerivations,
+  objectKeys,
   type ClaimMethod,
   type ClaimOp,
   type ClaimQuote,
@@ -238,7 +243,17 @@ export {
   type VersionRef,
   type Visibility
 } from "./events"
-export { deleteAccountExtractionRuns } from "./extractionRuns"
+export {
+  deleteAccountExtractionRuns,
+  deleteExtractionRuns,
+  hasExtractionRun,
+  insertExtractionRun,
+  runsSentAccount,
+  runsSentObject,
+  unitRuns,
+  unitsOwedExtraction,
+  type ExtractionRun
+} from "./extractionRuns"
 export {
   deleteKeyFacts,
   deleteRetractedBefore,
@@ -287,6 +302,7 @@ export {
   insertMeeting,
   listMeetings,
   meetingLines,
+  MEETINGS_ACCOUNT,
   readMeeting,
   recentMeetingLines,
   setMeetingStatus,

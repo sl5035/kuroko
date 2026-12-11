@@ -1,6 +1,14 @@
 import { describe, expect, test } from "vitest"
 import { insertAccount, setAccountStatus } from "../../src/store/accounts"
-import { addAlias, foldName, hasAliases, resolveName, type NameMatch } from "../../src/store/aliases"
+import {
+  addAlias,
+  deleteAliasesReadFromRuns,
+  foldName,
+  hasAliases,
+  personNames,
+  resolveName,
+  type NameMatch
+} from "../../src/store/aliases"
 import { insertClaim, type NewClaim } from "../../src/store/claims"
 import type { Db } from "../../src/store/database"
 import { readEntity } from "../../src/store/entities"
@@ -338,5 +346,106 @@ describe("looking a name up", () => {
 
     expect(steps.match(/alias_norm \(alias_norm=\?\)/g)).toHaveLength(3)
     expect(steps).not.toContain("SCAN")
+  })
+})
+
+describe("the names a person goes by", () => {
+  test("are their identities' names, given names and handles and the names the user gave, and none of an account on its way out", () => {
+    const db = twoAccounts()
+    person(db, "p-maya", "i-maya-code", CODE)
+    person(db, "p-maya", "i-maya-tracker")
+    person(db, "p-theo", "i-theo")
+    addAlias(db, { targetKind: "identity", targetId: "i-maya-code", alias: "mokafor", kind: "handle" })
+    addAlias(db, { targetKind: "identity", targetId: "i-maya-tracker", alias: "Maya Okafor", kind: "name" })
+    addAlias(db, { targetKind: "identity", targetId: "i-maya-tracker", alias: "Maya", kind: "given" })
+    addAlias(db, { targetKind: "identity", targetId: "i-maya-tracker", alias: "maya.o", kind: "handle" })
+    addAlias(db, { targetKind: "identity", targetId: "i-theo", alias: "Theo Brandt", kind: "name" })
+    nameByUser(db, "p-maya", "Mo")
+    const before = personNames(db, "p-maya")
+
+    setAccountStatus(db, CODE, "disconnected")
+
+    expect(before).toEqual(["mokafor", "Maya Okafor", "Maya", "maya.o", "Mo"])
+    expect(personNames(db, "p-maya")).toEqual(["Maya Okafor", "Maya", "maya.o", "Mo"])
+    // With no account in use that knows her, the name the user gave her goes too, as the lookup of names leaves it out.
+    setAccountStatus(db, ACCOUNT, "disconnected")
+    expect(personNames(db, "p-maya")).toEqual([])
+  })
+
+  test("are each given once, however each identity writes them, as the one seen first writes it", () => {
+    const db = twoAccounts()
+    insert(db, "principal", { id: "p-maya", display_name: null, created_at: CREATED })
+    for (const [identityId, accountId, seen] of [
+      ["i-maya-tracker", ACCOUNT, "2026-10-02T09:00:00.000Z"],
+      ["i-maya-code", CODE, "2026-10-01T09:00:00.000Z"]
+    ] as const) {
+      insert(db, "identity", {
+        id: identityId,
+        account_id: accountId,
+        source: accountId === CODE ? "github" : "linear",
+        external_id: `user:${identityId}`,
+        kind: "person",
+        principal_id: "p-maya",
+        link_method: "alone",
+        first_seen_at: seen,
+        last_seen_at: seen
+      })
+    }
+    addAlias(db, { targetKind: "identity", targetId: "i-maya-tracker", alias: "Maya", kind: "given" })
+    addAlias(db, { targetKind: "identity", targetId: "i-maya-code", alias: "maya", kind: "handle" })
+    nameByUser(db, "p-maya", "MAYA")
+
+    expect(personNames(db, "p-maya")).toEqual(["maya"])
+  })
+
+  test("are found through the index of a person's identities and the one of each target's names, and scan no table", () => {
+    const steps = planOf(timelineDatabase(), (noting) => personNames(noting, "p-maya"))
+
+    expect(steps).toContain("SEARCH i USING INDEX identity_principal (principal_id=?)")
+    expect(steps).not.toContain("SCAN")
+  })
+})
+
+describe("the names a model read from the claims of readings", () => {
+  /** Stores a name of the issue that a model read from a claim: no function writes such a name yet. */
+  function readFrom(db: Db, alias: string, claimId: string): void {
+    insert(db, "alias", {
+      target_kind: "entity",
+      target_id: ISSUE,
+      alias,
+      alias_norm: alias,
+      kind: "phrase",
+      origin: "llm",
+      claim_id: claimId
+    })
+  }
+
+  test("go for the readings named, whatever account their claims were read in, and a name of no claim and one of another reading's stay", () => {
+    const db = twoAccounts()
+    insertClaim(db, { ...decision("claim-1", ACCOUNT, ISSUE), derivationId: "derivation-1" })
+    insertClaim(db, { ...decision("claim-2", CODE, ISSUE), derivationId: "derivation-2" })
+    insertClaim(db, { ...decision("claim-3", ACCOUNT, ISSUE), derivationId: "derivation-3" })
+    readFrom(db, "the cap", "claim-1")
+    readFrom(db, "the limit", "claim-2")
+    readFrom(db, "the retry issue", "claim-3")
+    addAlias(db, { targetKind: "entity", targetId: ISSUE, alias: "ENG-101", kind: "key" })
+
+    expect(deleteAliasesReadFromRuns(db, ["derivation-2", "derivation-1"])).toBe(2)
+
+    expect(db.all<{ alias: string }>("SELECT alias FROM alias ORDER BY alias").map((row) => row.alias)).toEqual([
+      "ENG-101",
+      "the retry issue"
+    ])
+    expect(resolveName(db, "the cap")).toEqual([])
+    expect(deleteAliasesReadFromRuns(db, [])).toBe(0)
+    expect(deleteAliasesReadFromRuns(db, ["derivation-1"])).toBe(0)
+  })
+
+  test("are found through the index of the names read from claims, and the claims through the index of their derivations", () => {
+    const steps = planOf(timelineDatabase(), (noting) => deleteAliasesReadFromRuns(noting, ["derivation-1", "derivation-2"]))
+
+    expect(steps).toContain("SEARCH alias USING COVERING INDEX alias_claim (claim_id=?)")
+    expect(steps).toContain("SEARCH claim USING INDEX claim_derivation (derivation_id=?)")
+    expect(steps).not.toMatch(/SCAN (?!json_each)/)
   })
 })

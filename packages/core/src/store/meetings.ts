@@ -1,6 +1,9 @@
 import { z } from "zod"
 import type { Db } from "./database"
 
+/** The account the user's own meetings are kept under: a source like any other, made when its first line is kept. */
+export const MEETINGS_ACCOUNT = "meetings"
+
 export type MeetingStatus = "live" | "paused" | "finished" | "interrupted"
 
 /** The channel is the speaker: the microphone is the user, system audio is everyone else. */

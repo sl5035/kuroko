@@ -42,13 +42,13 @@ Without user information, every page is still read and nobody is named: a mentio
 ## What leaves your Mac because of it
 
 - **To Notion:** your token, and read requests that name the pages you chose and those under them by their ids, the data sources of their databases, and the people they name. To learn whether a page or a database lies under a page you chose, they also name, by their ids, what lies above it and any page or database that a page shows from elsewhere: pages, blocks and the data sources of databases, wherever in the workspace these lie.
-- **To your model providers:** a page is cut into chunks like any other source's. Its title and text go to the embedding provider, and its excerpts to the answer model when a question finds them ([using-kuroko.md](../using-kuroko.md#what-leaves-your-mac)).
+- **To your model providers:** a page is cut into chunks like any other source's. Its title and text go to the embedding provider and to the model that reads facts, and its excerpts to the answer model when a question finds them ([using-kuroko.md](../using-kuroko.md#what-leaves-your-mac)).
 
 ## The notice
 
 Settings shows this before an account of Notion is added, with a box that reads "I agree that Kuroko reads, keeps and sends what this notice describes.":
 
-> Kuroko copies to this Mac the text of the pages you choose and of every page under them, the names and email addresses of the people they name, and the titles of the pages at the top of what the token can see, so that you can choose. It keeps them until you remove this source. It sends that text to your embedding provider, and excerpts of it to your answer model when you ask. It sends Notion read requests and nothing else: a personal access token could also write, so Kuroko's code allows eight kinds of read and no other request. Notion's developer terms ask Kuroko for your consent before it collects any of this.
+> Kuroko copies to this Mac the text of the pages you choose and of every page under them, the names and email addresses of the people they name, and the titles of the pages at the top of what the token can see, so that you can choose. It keeps them until you remove this source. It sends that text to your embedding provider and, with the names of the people who wrote it, to the model that serves Extracting, and excerpts of it to your answer model when you ask. It sends Notion read requests and nothing else: a personal access token could also write, so Kuroko's code allows eight kinds of read and no other request. Notion's developer terms ask Kuroko for your consent before it collects any of this.
 
 What the notice does not fit is on this page: a row's properties are copied with its text; a page older than the day you give is still read each day for what lies under it; the check asks for one page's content and keeps none of it; and what is hidden stays on this Mac until you remove the account. Nothing records that the box was ticked.
 

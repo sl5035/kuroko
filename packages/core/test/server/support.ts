@@ -238,7 +238,8 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "audit.reads": () => ({ reads: [] }),
   "dev.seed": () => SEEDED,
   "dev.embedQuestion": () => ({ model: "text-embedding-3-small", dimensions: 512, ms: 0 }),
-  "dev.checkLine": () => ({ outcome: "dropped", check: "citation", chunks: ["made-up-chunk"] })
+  "dev.checkLine": () => ({ outcome: "dropped", check: "citation", chunks: ["made-up-chunk"] }),
+  "dev.extractUnit": () => ({ outcome: "skipped", why: "no_model" })
 }
 
 /** The number the evidence a model was sent gives to the excerpt with this title: the number a reply cites it by. */
@@ -383,6 +384,8 @@ export interface LiveOptions {
   suggestions?: SessionSeams["suggestions"]
   /** What a start tells of the meeting it started; a stand-in that does nothing when omitted. */
   calendar?: Pick<MeetingCalendar, "started">
+  /** The model that serves the `extract` role, which the meeting log asks before it queues a stretch's reading; none when omitted. */
+  extractionModel?: () => string | null
 }
 
 /**
@@ -395,7 +398,8 @@ export function liveParts({
   provider,
   modelKeys = [],
   listener = NO_CANDIDATE_LISTENER,
-  suggestions
+  suggestions,
+  extractionModel = () => null
 }: LiveOptions = {}) {
   const secrets = memorySecrets(keys)
   const allowList = createAllowList()
@@ -405,6 +409,7 @@ export function liveParts({
   const counts = { wakes: 0, answersEnded: [] as string[] }
   const meetingLog = createMeetingLog({
     ...bench,
+    extractionModel,
     wake: () => void (counts.wakes += 1),
     endAnswers: (meetingId) => void counts.answersEnded.push(meetingId)
   })

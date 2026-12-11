@@ -56,7 +56,7 @@ Kuroko reads the Markdown, text and PDF files of a folder on this Mac that you a
 ## What leaves your Mac because of it
 
 - **To the folder:** nothing. Kuroko writes nothing to it, moves nothing and opens no file with another app.
-- **To your model providers:** a file is cut into chunks like any other source's item. Its title and text go to the embedding provider, and its excerpts to the answer model when a question finds them ([using-kuroko.md](../using-kuroko.md#what-leaves-your-mac)). Its address, which holds your folder's path, goes to no model and into no log.
+- **To your model providers:** a file is cut into chunks like any other source's item. Its title and text go to the embedding provider and to the model that reads facts, and its excerpts to the answer model when a question finds them ([using-kuroko.md](../using-kuroko.md#what-leaves-your-mac)). Its address, which holds your folder's path, goes to no model and into no log.
 - **To the Finder:** Show in Finder on a cited file shows it, selected in its folder, and opens nothing.
 
 ## What a deletion in the folder does here

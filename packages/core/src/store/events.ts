@@ -1,3 +1,4 @@
+import { readAccount } from "./accounts"
 import type { Db } from "./database"
 
 export type EventOp = "upsert" | "tombstone" | "absent"
@@ -224,6 +225,28 @@ export function hasContentOfAnotherKind(db: Db, { accountId, source, objectId }:
   return other !== undefined
 }
 
+/** Whether what an object said is kept no longer: its source deleted it, or its account is removed or on its way out. */
+export function isErased(db: Db, object: ObjectRef): boolean {
+  const account = readAccount(db, object.accountId)
+  return account === undefined || account.status === "disconnected" || readHead(db, object)?.op === "tombstone"
+}
+
+/**
+ * Whether the log received a deletion of an object at or after `since`: of a deletion and a start of one millisecond, nothing says which
+ * came first. Written anew, or deleted behind a newer version, the object is live again, and its newest version does not tell of it.
+ */
+export function deletionReceivedSince(db: Db, { accountId, source, objectId }: ObjectRef, since: string): boolean {
+  const deletion = db.get(
+    `SELECT 1 AS found FROM source_event
+     WHERE account_id = ? AND source = ? AND object_id = ? AND op = 'tombstone' AND received_at >= ? LIMIT 1`,
+    accountId,
+    source,
+    objectId,
+    since
+  )
+  return deletion !== undefined
+}
+
 /** When each of the events named happened, by its place in the log; an event the log does not hold has no entry. */
 export function eventTimes(db: Db, seqs: readonly number[]): Map<number, string> {
   if (seqs.length === 0) return new Map()
@@ -232,6 +255,16 @@ export function eventTimes(db: Db, seqs: readonly number[]): Map<number, string>
     JSON.stringify([...new Set(seqs)])
   )
   return new Map(rows.map(({ seq, occurredAt }) => [seq, occurredAt]))
+}
+
+/** Who made each stored version, by the id its source gives a person; null where the version names nobody. */
+export function versionActors(db: Db, eventSeqs: readonly number[]): Map<number, string | null> {
+  if (eventSeqs.length === 0) return new Map()
+  const rows = db.all<{ seq: number; actorRef: string | null }>(
+    "SELECT seq, actor_ref AS actorRef FROM source_event WHERE seq IN (SELECT value FROM json_each(?))",
+    JSON.stringify([...new Set(eventSeqs)])
+  )
+  return new Map(rows.map(({ seq, actorRef }) => [seq, actorRef]))
 }
 
 /** The versions of an object whose content the log still holds, oldest first: after a deletion, those newer than it. */

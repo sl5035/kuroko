@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest"
 import { foldMany, foldSingle, LEAD_MS } from "../../src/ledger/fold"
 import { episodeIdOf } from "../../src/ledger/ids"
+import { seededRandom } from "../../src/platform/random"
 import type { FactKey, KeyClaim } from "../../src/store/claims"
 import type { ObjectRef } from "../../src/store/events"
 import type { Stretch } from "../../src/store/facts"
@@ -131,7 +132,7 @@ describe("the timeline of a key that holds one value", () => {
     expect(evidence(foldSingle(OWNER, atOneInstant, 1), atOneInstant)).toEqual(["1:basis 2:corroborates"])
   })
 
-  test("a stretch keeps all it has of the claim that opened it, however another claim of its value joins it", () => {
+  test("a stretch keeps all it has of the claim that opened it, however another claim of its value joins it, but for a proposal's strength", () => {
     const key = { subjectId: ISSUE, predicate: "status" }
     // What the claim that opens the stretch calls the state, and what the claim that joins it calls the same state.
     const opening: Omit<Said, "at"> = { value: "state-2", kind: "category", text: "In Review", category: "started", key }
@@ -431,7 +432,7 @@ describe("the timeline of a key that holds one value", () => {
     expect(evidence(stretches, claims)).toEqual(["1:basis 3:closes", "2:basis 3:closes", "3:basis"])
   })
 
-  test("a proposal is as strong as the claim that opened it: said, then repeated in writing, it is ended by what is said next", () => {
+  test("a proposal is as strong as the strongest claim that supports it: said, then written, it is not ended by what is said next", () => {
     const claims = [
       heard(spoken("ines", CREATED)),
       heard(written("ines", "2026-10-05T00:00:00.000Z")),
@@ -440,9 +441,63 @@ describe("the timeline of a key that holds one value", () => {
 
     const stretches = foldSingle(OWNER, claims, 1)
 
+    expect(shown(stretches)).toBe("ines[10-01T09:30,open):proposed sam[10-10T10:05,open):proposed")
+    expect(stretches[0]?.tier).toBe(2)
+    expect(evidence(stretches, claims)).toEqual(["1:basis 2:corroborates", "3:basis"])
+  })
+
+  test("a proposal said, then written, is ended by what is written next: it is as strong as writing, and no stronger", () => {
+    const claims = [
+      heard(spoken("ines", CREATED)),
+      heard(written("ines", "2026-10-05T00:00:00.000Z")),
+      heard(written("sam", CHANGED, "message:C02/7"))
+    ]
+
+    const stretches = foldSingle(OWNER, claims, 1)
+
     expect(shown(stretches)).toBe("ines[10-01T09:30,10-10T10:05):proposed sam[10-10T10:05,open):proposed")
-    expect(stretches[0]?.tier).toBe(3)
+    expect(stretches.map((stretch) => stretch.tier)).toEqual([2, 2])
+    expect(stretches[0]?.closedBy).toBe(episodeIdOf(OWNER, "sam", CHANGED))
     expect(evidence(stretches, claims)).toEqual(["1:basis 2:corroborates 3:closes", "3:basis"])
+  })
+
+  test("a proposal written, then said, is as strong as writing still: ended by what is written next, and not by what is said", () => {
+    const supported = [heard(written("ines", CREATED)), heard(spoken("ines", "2026-10-05T00:00:00.000Z"))]
+    const writtenNext = [...supported, heard(written("sam", CHANGED, "message:C02/7"))]
+    const saidNext = [...supported, heard(spoken("sam", CHANGED, "transcript_segment:meeting-2/9"))]
+
+    const ended = foldSingle(OWNER, writtenNext, 1)
+
+    expect(shown(ended)).toBe("ines[10-01T09:30,10-10T10:05):proposed sam[10-10T10:05,open):proposed")
+    expect(ended[0]?.tier).toBe(2)
+    expect(evidence(ended, writtenNext)).toEqual(["1:basis 2:corroborates 3:closes", "3:basis"])
+    expect(shown(foldSingle(OWNER, saidNext, 1))).toBe("ines[10-01T09:30,open):proposed sam[10-10T10:05,open):proposed")
+  })
+
+  test("a proposal that a stronger claim supports gives the same stretches whatever order the claims come in", () => {
+    // Beside the tracker's line Ines is said, then written: what is said next ends only what was said, and what is written next ends all.
+    const claims = [
+      heard({ value: "maya", at: CREATED }),
+      heard(spoken("ines", "2026-10-02T08:00:00.000Z")),
+      heard(written("ines", "2026-10-05T00:00:00.000Z")),
+      heard(spoken("sam", CHANGED, "transcript_segment:meeting-2/9")),
+      heard(spoken("theo", "2026-10-20T08:00:00.000Z", "transcript_segment:meeting-3/2")),
+      heard(written("jonas", "2026-11-02T08:00:00.000Z", "message:C02/7"))
+    ]
+    const random = seededRandom(12345)
+
+    const stretches = foldSingle(OWNER, claims, 1)
+
+    expect(shown(stretches)).toBe(
+      "maya[10-01T09:30,open) ines[10-02T08:00,11-02T08:00):proposed sam[10-10T10:05,10-20T08:00):proposed theo[10-20T08:00,11-02T08:00):proposed jonas[11-02T08:00,open):proposed"
+    )
+    expect(stretches.map((stretch) => stretch.tier)).toEqual([1, 2, 3, 3, 2])
+    for (let run = 0; run < 200; run += 1) {
+      const left = [...claims]
+      const arrived: KeyClaim[] = []
+      while (left.length > 0) arrived.push(...left.splice(random.int(left.length), 1))
+      expect(foldSingle(OWNER, arrived, 1), `run ${run}`).toEqual(stretches)
+    }
   })
 
   test("two weaker claims of one value at one instant are one stretch with two pieces of evidence", () => {

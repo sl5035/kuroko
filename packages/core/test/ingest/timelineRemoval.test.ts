@@ -233,7 +233,7 @@ describe("the removal of an account, and the timeline", () => {
     const marked = readAccount(bench.db, ACCOUNT)?.status
     const rest = await drain(bench, handlers)
 
-    expect([TIMELINE_STEP.entities, TIMELINE_STEP.objects, TIMELINE_STEP.identities]).toEqual([2, 2, 4])
+    expect([TIMELINE_STEP.entities, TIMELINE_STEP.readings, TIMELINE_STEP.objects, TIMELINE_STEP.identities]).toEqual([2, 4, 2, 4])
     expect(left).toEqual([
       [3, 5, 2, 1, 1, 1],
       [1, 3, 2, 1, 1, 1],

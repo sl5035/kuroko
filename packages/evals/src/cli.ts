@@ -4,6 +4,7 @@ import { systemClock, type Clock } from "@kuroko/core/clock"
 import { RECORDER_COMMANDS, RECORDER_USAGE, runRecorder } from "@kuroko/core/testing"
 import { BENCH_RESULT_FILE, parseBenchArgs, runSearchBench } from "./bench/command"
 import { ownTimingCore, parseEmbeddingTimesArgs, runEmbeddingTimes, TIME_EMBEDDINGS, type TimingCore } from "./embeddings/command"
+import { recordExtraction } from "./extraction/command"
 import { recordLineChecks, RECORDINGS_DIR, type LineCheckSeams } from "./lines/command"
 import { recordMeeting } from "./meeting/command"
 import { LABELS_FILE, MEETING_FILE } from "./meeting/labels"
@@ -16,27 +17,28 @@ export interface EvalHost {
   stdout: { write(text: string): unknown }
   stderr: { write(text: string): unknown }
   /**
-   * The environment the recorder reads a throwaway account's secret from, and `time-embeddings` and `record-checks` a
-   * model's key; no other command reads it.
+   * The environment the recorder reads a throwaway account's secret from, and `time-embeddings`, `record-checks`, `record-meeting`
+   * and `record-extraction` a model's key; no other command reads it.
    */
   env: Record<string, string | undefined>
 }
 
 /**
- * What a test hands a command in place of the real clock, which a benchmark times its work on, of where a result or a
- * recording is kept, of the real seams and adapters of the core that a recording is made on, and of the meeting it replays.
+ * What a test hands a command in place of the real clock, of where a result or a recording is kept, of the real seams and
+ * adapters of the core that a recording is made on, and of the meeting it replays.
  */
 export interface RunSeams {
+  /** The clock a benchmark times its work on, and the one the core of a recording of the extraction model keeps. */
   clock?: Clock
   /** The file the search benchmark's result is written to. */
   resultFile?: string
-  /** The folder the retrieval suite's result is written into, the score of a recording of the checker, and the meeting's result. */
+  /** The folder the retrieval suite's result is written into, the score of a recording of a model, and the meeting's result. */
   resultDir?: string
   /** What runs `record` and `probe`, in place of the recorder, which asks a source. */
   recorder?: typeof runRecorder
   /** What starts the core `time-embeddings` asks, in place of one of its own, which asks a model provider. */
   timingCore?: () => Promise<TimingCore>
-  /** The folder a recording of the checker or of the labelled meeting is written into. */
+  /** The folder a recording of the checker, of the labelled meeting or of the extraction model is written into. */
   recordingDir?: string
   /** What a recording starts its core with in place of the real seams and adapters. */
   core?: LineCheckSeams["core"]
@@ -59,6 +61,10 @@ const USAGE = `usage: pnpm eval <command>
                      the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, and write its replies to
                      packages/evals/recordings/line-check-<provider>.jsonl and their score to
                      packages/evals/results/line-check-<provider>.json
+  record-extraction  put every labelled unit of what people write and say to the model that reads them for facts, with
+                     the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, print whether that model stays or the role moves up
+                     a tier, and write its replies to packages/evals/recordings/extraction-<provider>.jsonl and their
+                     score to packages/evals/results/extraction-<provider>.json
   record-meeting     replay the labelled meeting fixtures/sessions/migration-standup.jsonl through a core of its own with
                      suggestions on and the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, opening each chip as it appears,
                      and write the model's replies to packages/evals/recordings/meeting-chips-<provider>.jsonl and which
@@ -75,6 +81,7 @@ ${RECORDER_USAGE}`
 const BENCH_SEARCH = "bench-search"
 const RETRIEVAL = "retrieval"
 const RECORD_CHECKS = "record-checks"
+const RECORD_EXTRACTION = "record-extraction"
 const RECORD_MEETING = "record-meeting"
 const EXIT_OK = 0
 const EXIT_DIFFERENT = 1
@@ -107,6 +114,14 @@ export async function run(argv: string[], host: EvalHost, dir: string = SMALL_WO
       workspaceDir: dir,
       recordingDir: seams.recordingDir ?? RECORDINGS_DIR,
       resultDir: seams.resultDir ?? RETRIEVAL_RESULT_DIR,
+      core: seams.core
+    })
+  }
+  if (argv.length === 1 && argv[0] === RECORD_EXTRACTION) {
+    return recordExtraction(host, {
+      recordingDir: seams.recordingDir ?? RECORDINGS_DIR,
+      resultDir: seams.resultDir ?? RETRIEVAL_RESULT_DIR,
+      clock: seams.clock ?? systemClock(),
       core: seams.core
     })
   }

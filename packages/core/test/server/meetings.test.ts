@@ -1,9 +1,20 @@
 import { describe, expect, test } from "vitest"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
-import { MEETINGS_ACCOUNT } from "../../src/server/meetingLog"
-import { appendMeetingLine, insertMeeting, meetingLines, readMeeting, setMeetingStatus, type Db } from "../../src/store/index"
+import { ensureEntity, recomputeKey } from "../../src/ledger/facts"
+import {
+  appendMeetingLine,
+  insertClaim,
+  insertMeeting,
+  meetingLines,
+  MEETINGS_ACCOUNT,
+  readMeeting,
+  setMeetingStatus,
+  type Db,
+  type FactKey
+} from "../../src/store/index"
 import type { MemoryLogger } from "../../src/testing/index"
-import { assertIndexInStep, at, deriveQueued, search, storedEvents } from "../ingest/support"
+import { ACCOUNT, assertIndexInStep, at, deriveQueued, search, storedEvents } from "../ingest/support"
+import { said } from "../ledger/support"
 import { errorOf, eventOf, greetedPeer, listeningPeer, type Peer, serveLive, successOf } from "./support"
 
 const QUESTION = "Who is on call for the heron census?"
@@ -39,6 +50,20 @@ async function held(peer: Peer, title = "Census review"): Promise<string> {
   })
   await peer.request("held", "session.finish", {})
   return (started as { result: { meetingId: string } }).result.meetingId
+}
+
+/** Has a meeting's first line say who owns ENG-101, as a reading of the line would, and returns the issue's id. */
+function ownerSaidIn(db: Db, meetingId: string): string {
+  const issue = ensureEntity(
+    db,
+    { accountId: ACCOUNT, source: "linear", objectId: "issue:ENG-101", type: "issue", label: "ENG-101" },
+    at(0)
+  )
+  const owner: FactKey = { subjectId: issue, predicate: "owner" }
+  const line = { accountId: MEETINGS_ACCOUNT, source: "meeting", objectId: `transcript_segment:${meetingId}/1` }
+  insertClaim(db, said({ key: owner, tier: 3, value: "identity-okapi", at: at(0), object: line }))
+  recomputeKey(db, owner, at(0))
+  return issue
 }
 
 /** What a log holds of the meetings that were deleted. */
@@ -215,6 +240,20 @@ describe("meetings.delete", () => {
     expect(await other.nextJson()).toEqual(eventOf("meetings.changed", { meetingId }))
   })
 
+  test("tells the connection that asked to hear of it which subjects' facts changed with the meeting's lines, once and after its answer", async () => {
+    const { db, socketPath } = await serving()
+    const peer = await listeningPeer(socketPath, ["facts.changed"])
+    const meetingId = await held(peer)
+    const issue = ownerSaidIn(db, meetingId)
+
+    const answer = await peer.request(1, "meetings.delete", { meetingId })
+
+    expect(answer).toEqual(successOf(1, {}))
+    expect(await peer.nextJson()).toEqual(eventOf("facts.changed", { subjectIds: [issue] }))
+    // Had it been told twice, the second would have arrived here before this answer.
+    expect(await peer.request(2, "session.get", {})).toEqual(successOf(2, { state: "idle", meetingId: null }))
+  })
+
   test("logs the deletion by the meeting's id and the number of answers that changed with it", async () => {
     const { bench, peer } = await serving()
     const gone = await held(peer)
@@ -256,6 +295,21 @@ describe("meetings.delete", () => {
     expect(readMeeting(db, meetingId)).toMatchObject({ status: "paused", lines: 1 })
     expect(meetingLines(db, meetingId).map((line) => line.text)).toEqual([QUESTION])
     expect(deletionsIn(bench.logger)).toEqual([])
+  })
+
+  test("tells of no subject when it refuses the meeting in session, whose lines spoke of one", async () => {
+    const { db, socketPath, peer } = await serving()
+    const started = await peer.request(1, "session.start", { source: "transcript" })
+    const { meetingId } = (started as { result: { meetingId: string } }).result
+    await peer.request(2, "session.transcriptEvent", { kind: "final", channel: "system", text: QUESTION, startMs: 5_000, endMs: 9_400 })
+    ownerSaidIn(db, meetingId)
+    const listener = await listeningPeer(socketPath, ["facts.changed"])
+
+    const refused = await peer.request(3, "meetings.delete", { meetingId })
+
+    expect(refused).toEqual(errorOf(3, "conflict", "the meeting is in session: discard the session to erase it"))
+    // Had an event been sent, it would have arrived here before this answer.
+    expect(await listener.request(4, "session.get", {})).toEqual(successOf(4, { state: "live", meetingId }))
   })
 
   test("erases a meeting that was interrupted, which no session will carry on in after that", async () => {

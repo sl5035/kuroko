@@ -1,5 +1,16 @@
 import { describe, expect, test } from "vitest"
-import { claimIdOf, entityIdOf, episodeIdOf, identityIdOf, principalIdOf, recordDerivationIdOf, type ClaimName } from "../../src/ledger/ids"
+import {
+  claimIdOf,
+  entityIdOf,
+  episodeIdOf,
+  extractedClaimIdOf,
+  extractionDerivationIdOf,
+  identityIdOf,
+  principalIdOf,
+  recordDerivationIdOf,
+  type ClaimName,
+  type ExtractedClaimName
+} from "../../src/ledger/ids"
 import type { NewClaim } from "../../src/store/claims"
 import { said } from "./support"
 
@@ -7,6 +18,18 @@ const OBJECT = { accountId: "acct-work", source: "linear", objectId: "issue:ENG-
 const KEY = { subjectId: "entity-eng-101", predicate: "owner" }
 const AT = "2026-10-10T10:05:00.000Z"
 const NAME: ClaimName = { ...OBJECT, ...KEY, op: "set", valueKey: "theo", effectiveFrom: AT, ordinal: 0 }
+// A message of a thread that says who owns the issue, in the words from its 8th character to its 37th.
+const MESSAGE = { accountId: "acct-chat", source: "slack", objectId: "message:m2" }
+const EXTRACTED: ExtractedClaimName = {
+  ...MESSAGE,
+  ...KEY,
+  unitKey: "thread:m1",
+  valueKey: "theo",
+  effectiveFrom: AT,
+  quoteStart: 8,
+  quoteEnd: 37
+}
+const HEX_DIGEST = /^[0-9a-f]{64}$/
 
 describe("a derived id", () => {
   test("is the SHA-256, in 64 hex characters, of what names the thing", () => {
@@ -17,6 +40,10 @@ describe("a derived id", () => {
     expect(claimIdOf(NAME)).toBe("81976d27112c59bcecaa3862d49fc43fcbe0cd8609397fd96cb7d6693b3b3ea9")
     expect(episodeIdOf(KEY, "theo", AT)).toBe("2fc96255d7db20ee7e999a978364107dbd975a6655b22f78cfddeefb4a671751")
     expect(recordDerivationIdOf("rules-1", ["event-b", "event-a"])).toBe("cdc08511b8373368c5cb49afb914ede95bfce60581dff1488d1220951711d0c3")
+    expect(extractedClaimIdOf(EXTRACTED)).toBe("dbe00857dd72c1b09bc569f857567f8588bf27e496555b6610994fc10337f5f8")
+    expect(extractionDerivationIdOf("rules-1", "prompt-1", "model-1", ["event-b", "event-a"])).toBe(
+      "f159674c771861b08408c67dc4fc7dcf05e3460ce4ffd7f5879e0cb54076715d"
+    )
   })
 
   test("of the person made for an identity is the hash of that identity's id, and another than the identity's own", () => {
@@ -83,5 +110,48 @@ describe("a derived id", () => {
     expect(recordDerivationIdOf("rules-1", ["event-a", "event-b", "event-c"])).not.toBe(id)
     expect(recordDerivationIdOf("rules-1", ["event-a"])).not.toBe(id)
     expect(recordDerivationIdOf("rules-1", [])).toMatch(/^[0-9a-f]{64}$/)
+  })
+
+  test.each([
+    ["accountId", "acct-home"],
+    ["source", "notion"],
+    ["unitKey", "window:C1:2026-10-10T10:00:00.000Z"],
+    ["objectId", "message:m3"],
+    ["subjectId", "entity-eng-102"],
+    ["predicate", "status"],
+    ["valueKey", "maya"],
+    ["effectiveFrom", "2026-10-10T10:05:00.001Z"],
+    ["quoteStart", 9],
+    ["quoteEnd", 38]
+  ] as const)("of a claim a model read changes with its %s", (part, other) => {
+    expect(extractedClaimIdOf({ ...EXTRACTED, [part]: other })).not.toBe(extractedClaimIdOf(EXTRACTED))
+  })
+
+  test("of a claim a model read is another than that of a claim code read of the same object, key, value and time", () => {
+    const name: ClaimName = { ...MESSAGE, ...KEY, op: "set", valueKey: "theo", effectiveFrom: AT, ordinal: 8 }
+
+    expect(extractedClaimIdOf(EXTRACTED)).not.toBe(claimIdOf(name))
+  })
+
+  test("of a reading by a model is the same for the same versions in any order, and another for other rules, instructions, model or versions", () => {
+    const id = extractionDerivationIdOf("rules-1", "prompt-1", "model-1", ["event-a", "event-b"])
+
+    expect(extractionDerivationIdOf("rules-1", "prompt-1", "model-1", ["event-b", "event-a"])).toBe(id)
+    expect(extractionDerivationIdOf("rules-2", "prompt-1", "model-1", ["event-a", "event-b"])).not.toBe(id)
+    expect(extractionDerivationIdOf("rules-1", "prompt-2", "model-1", ["event-a", "event-b"])).not.toBe(id)
+    expect(extractionDerivationIdOf("rules-1", "prompt-1", "model-2", ["event-a", "event-b"])).not.toBe(id)
+    // A version more, as when a reply joined the thread, a version fewer, and another version of a member.
+    expect(extractionDerivationIdOf("rules-1", "prompt-1", "model-1", ["event-a", "event-b", "event-c"])).not.toBe(id)
+    expect(extractionDerivationIdOf("rules-1", "prompt-1", "model-1", ["event-a"])).not.toBe(id)
+    expect(extractionDerivationIdOf("rules-1", "prompt-1", "model-1", ["event-a", "event-b2"])).not.toBe(id)
+    // The rules do not run into the instructions, nor the model into the first version.
+    expect(extractionDerivationIdOf("rules-1prompt-1", "", "model-1", ["event-a", "event-b"])).not.toBe(id)
+    expect(extractionDerivationIdOf("rules-1", "prompt-1", "model-1event-a", ["event-b"])).not.toBe(id)
+    expect(id).not.toBe(recordDerivationIdOf("rules-1", ["event-a", "event-b"]))
+  })
+
+  test("of a claim a model read and of the reading are digests of names, which hold no word of what was read", () => {
+    expect(extractedClaimIdOf(EXTRACTED)).toMatch(HEX_DIGEST)
+    expect(extractionDerivationIdOf("rules-1", "prompt-1", "model-1", [])).toMatch(HEX_DIGEST)
   })
 })

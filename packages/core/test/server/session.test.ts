@@ -4,11 +4,12 @@ import { ECHO_HOLD_MS } from "../../src/live/echo"
 import { MAX_STREAM_FAILURES, reconnectDelayMs } from "../../src/live/session"
 import type { SttProvider } from "../../src/live/stt/types"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
+import { ensureEntity, recomputeKey } from "../../src/ledger/facts"
 import { HANDSHAKE_TIMEOUT_MS, HandshakeTimeoutError } from "../../src/platform/websockets"
-import { MEETINGS_ACCOUNT } from "../../src/server/meetingLog"
-import { meetingLines, readAccount, readMeeting } from "../../src/store/index"
+import { insertClaim, meetingLines, MEETINGS_ACCOUNT, readAccount, readMeeting, type FactKey } from "../../src/store/index"
 import { ScriptedStt } from "../../src/testing/index"
-import { at, storedEvents } from "../ingest/support"
+import { ACCOUNT, at, storedEvents } from "../ingest/support"
+import { said } from "../ledger/support"
 import { audioOf } from "../live/stt/support"
 import {
   errorOf,
@@ -453,6 +454,31 @@ describe("session.discard", () => {
       eventOf("meetings.changed", { meetingId })
     ])
     expect(await peer.request(3, "session.get", {})).toEqual(successOf(3, IDLE))
+  })
+
+  test("tells whoever asked to hear of it which subjects' facts changed with the lines of the kept meeting it erased, once", async () => {
+    const { db, socketPath, peer } = await serving()
+    const meetingId = await start(peer)
+    await peer.request(1, "session.transcriptEvent", line(QUESTION, 5_000, 9_400))
+    // Who owns ENG-101, as a reading of the line would have said it.
+    const owner: FactKey = {
+      subjectId: ensureEntity(
+        db,
+        { accountId: ACCOUNT, source: "linear", objectId: "issue:ENG-101", type: "issue", label: "ENG-101" },
+        at(0)
+      ),
+      predicate: "owner"
+    }
+    const segment = { accountId: MEETINGS_ACCOUNT, source: "meeting", objectId: `transcript_segment:${meetingId}/1` }
+    insertClaim(db, said({ key: owner, tier: 3, value: "identity-okapi", at: at(0), object: segment }))
+    recomputeKey(db, owner, at(0))
+    const facts = await listeningPeer(socketPath, ["facts.changed"])
+
+    await peer.request(2, "session.discard", {})
+
+    expect(await facts.nextJson()).toEqual(eventOf("facts.changed", { subjectIds: [owner.subjectId] }))
+    // Had it been told twice, the second would have arrived here before this answer.
+    expect(await facts.request(3, "session.get", {})).toEqual(successOf(3, IDLE))
   })
 
   test("keeps the meeting and its lines when the log cannot take their removal: both go together or not at all", async () => {

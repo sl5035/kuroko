@@ -1,6 +1,6 @@
 import { z } from "zod"
+import { failedWords } from "../index/words"
 import type { RoleRequest } from "../models/types"
-import { failedWords } from "./checks"
 import { escapeWrapper, wrapEvidence } from "./evidence"
 import type { ReplyLine } from "./parse"
 import { CHECK_PROMPT, checkMessage } from "./prompts/check"

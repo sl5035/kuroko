@@ -237,6 +237,17 @@ describe("the backups of a core that keeps them", () => {
   test("wait while an answer is being worked out, and take the backup that is due at the next look once it has ended", async () => {
     const testCore = await backingUpCore({ secrets: memorySecrets({ "openai.apiKey": KEY }) }, overdueFolder())
     const { client, platform, providers } = testCore
+    // On a model whose key the core lacks, so that no reading of the kept meeting is queued: it would wait a minute, past the look.
+    await client.call("settings.set", {
+      changes: {
+        "models.roles": {
+          "answer.fast": null,
+          "answer.deep": null,
+          classify: null,
+          extract: { provider: "anthropic", model: "claude-haiku-5-5", effort: "none" }
+        }
+      }
+    })
     await keptMeeting(testCore)
     // Asked five seconds before the first look and held back for seven, less than the model has to begin its reply: the
     // answer is still under way at the look.

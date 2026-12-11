@@ -11,6 +11,7 @@ import { CHECK_JOB, checkHandlers } from "./ingest/check"
 import { derivationHandlers } from "./ingest/derive"
 import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
 import { isoTime } from "./ingest/encoding"
+import { enqueueExtractionOwed, EXTRACT_JOB, extractionAfterCut, extractionHandlers, servingExtractionModel } from "./ingest/extract"
 import { bringFactsUpToDate, enqueueFactsOwed, factDerivationHandlers } from "./ingest/facts"
 import { createFolderWatches } from "./ingest/folderWatches"
 import { pruneHandlers, queuePruneIfDue, startPruneLooks } from "./ingest/prune"
@@ -25,16 +26,16 @@ import { createAnthropicProvider } from "./models/anthropic"
 import { createBudget, type Budget } from "./models/budget"
 import { withCassette, type Cassette } from "./models/cassette"
 import { CATALOG, costOf } from "./models/catalog"
-import { resolveRole } from "./models/config"
+import { servingModel } from "./models/config"
 import { createOpenAiProvider } from "./models/openai"
 import { createProviderRegistry, type ProviderAdapters } from "./models/registry"
 import { createModelRunner } from "./models/run"
-import { type ModelRunner, TAKES_TOOLS } from "./models/types"
+import { type ModelRole, type ModelRunner, TAKES_TOOLS } from "./models/types"
 import { type Cancel, type Clock, systemClock } from "./platform/clock"
 import { errorCode } from "./platform/errors"
 import { HomeInUseError, type HomeLock, lockHome } from "./platform/homeLock"
 import { createPlatform, type Platform } from "./platform/index"
-import type { Logger } from "./platform/logger"
+import { errorFields, type Logger } from "./platform/logger"
 import { homePaths, prepareHome, type HomePaths } from "./platform/paths"
 import { inertTimeMachine } from "./platform/timeMachine"
 import { clearStaleSocket, listenUnixSocket } from "./platform/unixSocket"
@@ -172,6 +173,11 @@ const INTERRUPTED = "interrupted"
 // How often `withCore` tries while another core takes the folder up or gives it up, and how long it waits between two tries.
 const HANDOVER_TRIES = 50
 const HANDOVER_WAIT_MS = 100
+// Each kind of job that calls a model unasked, with the role whose model it calls. A gone unit's job calls none, and is never held.
+const UNPROMPTED_JOBS = [
+  { kind: EMBED_JOB, role: "embed" },
+  { kind: EXTRACT_JOB, role: "extract" }
+] as const satisfies readonly { kind: string; role: ModelRole }[]
 // A swap that an earlier start made waits for an open to confirm or undo it, which any start does before it serves.
 const RESTORE_CUT_SHORT =
   "a restore that was cut short has to be settled first: start Kuroko or run `kuroko status` once, then restore again"
@@ -453,6 +459,8 @@ async function serve(parts: Parts): Promise<Core> {
   })
   const models = createModelRunner({ ...seams, secrets, settings, catalog: CATALOG, costOf, providers })
   const budget = createBudget({ db, clock, logger, secrets, catalog: CATALOG, costOf })
+  // Asked at every cut, and not through `settings`, which logs every stored setting that no longer fits at each call.
+  const extractionModel = (): string | null => servingExtractionModel(db, secrets, CATALOG)
   const embedding = createEmbeddingWork({ ...seams, models })
   const retrieve = createRetriever({ db, clock, logger, models, backlogPending: embedding.backlogPending })
   const meetingLog = createMeetingLog({
@@ -461,7 +469,8 @@ async function serve(parts: Parts): Promise<Core> {
     random,
     logger,
     wake: () => scheduler.wake(),
-    endAnswers: (meetingId) => answers.cancelAskedIn(meetingId)
+    endAnswers: (meetingId) => answers.cancelAskedIn(meetingId),
+    extractionModel
   })
   const candidates: Candidates = new Map()
   // What an account's connector is built from, and how each credential offered in an account's place stands: the methods
@@ -508,14 +517,25 @@ async function serve(parts: Parts): Promise<Core> {
     first: [CHECK_JOB, DISCONNECT_JOB, TRUNCATE_LOG_JOB],
     // Live alone: a paused meeting hears nothing, and one left paused must not hold a first read to five jobs a second.
     inMeeting: () => meetings.sessionService.standing().state === "live",
-    // The embedding of chunks is the one kind of job that calls a model unasked: it waits while the cap holds such work.
+    // The embedding of chunks and the reading of units for facts are the jobs that call a model unasked: each waits while the cap holds
+    // work on its role's model.
     held() {
-      const { paused, nextLookAt } = budget.standing("embed")
-      return paused === null ? NOTHING_HELD : { kinds: [EMBED_JOB], until: nextLookAt }
+      const held = UNPROMPTED_JOBS.map(({ kind, role }) => ({ kind, ...budget.standing(role) })).filter(({ paused }) => paused !== null)
+      if (held.length === 0) return NOTHING_HELD
+      const ends = held.flatMap(({ nextLookAt }) => (nextLookAt === null ? [] : [nextLookAt]))
+      return { kinds: held.map(({ kind }) => kind), until: ends.length === 0 ? null : Math.min(...ends) }
     },
     handlers: {
-      // A unit that was cut again may hold chunks that wait for their vectors.
-      ...followedBy(derivationHandlers({ db, clock, models }), embedding.chunksMayWait),
+      // A unit that was cut again may hold chunks that wait for their vectors, and text to read for facts.
+      ...followedBy(
+        derivationHandlers({
+          db,
+          clock,
+          models,
+          onCut: (unit, kind) => extractionAfterCut({ db, clock, random, extractionModel }, unit, kind)
+        }),
+        embedding.chunksMayWait
+      ),
       ...factDerivationHandlers({
         db,
         clock,
@@ -550,9 +570,28 @@ async function serve(parts: Parts): Promise<Core> {
         rowsChanged: () => meetings.meetingCalendar.changed()
       }),
       ...embedding.handlers,
+      ...extractionHandlers({
+        db,
+        clock,
+        logger,
+        models,
+        extractionModel,
+        onFactsChanged: (subjectIds) => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
+      }),
       ...meetingLog.handlers
     }
   })
+  /** Queues every unit never read for facts, while a model serves the role: at a start, and after a key or a setting changes. */
+  function queueOwedReadings(): void {
+    if (extractionModel() === null) return
+    // Not awaited: a store of many units is queued a page at a time, and the socket is answered between two.
+    void enqueueExtractionOwed({ db, clock, random }).then(
+      (units) => {
+        if (units > 0) logger.info("ingest", "extract_owed", { units })
+      },
+      (err: unknown) => logger.error("jobs", "owed_failed", errorFields(err))
+    )
+  }
   // An answer is told of on the socket, which is served only once everything here is built.
   const answers = createAnswers({
     ...seams,
@@ -568,13 +607,9 @@ async function serve(parts: Parts): Promise<Core> {
     followUp: {
       embedQueries: createQueryEmbedder({ db, clock, logger, models }),
       deepTakesTools() {
-        try {
-          return TAKES_TOOLS.has(resolveRole("answer.deep", settings(), secrets, CATALOG).provider)
-        } catch (err) {
-          // No key serves deep answers: no deeper search can be asked of them, which the answer then says.
-          if (err instanceof RpcError && err.code === "not_configured") return false
-          throw err
-        }
+        const deep = servingModel("answer.deep", settings(), secrets, CATALOG)
+        // No key serves deep answers: no deeper search can be asked of them, which the answer then says.
+        return deep !== null && TAKES_TOOLS.has(deep.provider)
       },
       budget
     }
@@ -626,6 +661,7 @@ async function serve(parts: Parts): Promise<Core> {
     budget,
     retrieve,
     answers,
+    extractionModel,
     ...accounts,
     devMethods,
     startedAt,
@@ -667,6 +703,7 @@ async function serve(parts: Parts): Promise<Core> {
       embedding.modelMayHaveChanged()
       settleCalendar({ db, clock, random, settings })
       meetings.meetingCalendar.changed()
+      queueOwedReadings()
       scheduler.wake()
     },
     // The shutdown method has nobody to tell of a failed stop: whoever waits on `stopped` hears of it.
@@ -729,6 +766,7 @@ async function serve(parts: Parts): Promise<Core> {
   scheduler.start()
   // Not awaited, and only once the socket listens: a folder on a disk that does not answer never keeps a core from serving.
   void watches.mayHaveChanged()
+  queueOwedReadings()
   endPruneLooks = startPruneLooks({ ...seams, wake: () => scheduler.wake() })
   return { paths, socketPath: paths.socket, stop, stopped }
 }

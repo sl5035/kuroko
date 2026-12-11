@@ -14,14 +14,14 @@ export function recordingHttp(seams: { allowList: AllowList; clock: Clock; logge
   return createHttp({ ...seams, fetch: network })
 }
 
-/** A clock that tells the time of `moment` and waits on `timers`: a read is made at a moment of the recording, and its limits are real. */
-export function standingClock(moment: Pick<Clock, "now">, timers: Clock): Clock {
+/** A clock that tells the time and zone of `moment` and waits on `timers`: a read is made at a moment of a recording, with real limits. */
+export function standingClock(moment: Pick<Clock, "now" | "timeZone">, timers: Clock): Clock {
   return {
     now: () => moment.now(),
     monotonic: () => timers.monotonic(),
     setTimeout: (fn, ms) => timers.setTimeout(fn, ms),
     sleep: (ms, signal) => timers.sleep(ms, signal),
     turn: () => timers.turn(),
-    timeZone: () => timers.timeZone()
+    timeZone: () => moment.timeZone()
   }
 }

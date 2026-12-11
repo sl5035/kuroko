@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { UNSEEN } from "../../src/answer/parse"
+import { UNSEEN } from "../../src/index/words"
 import { locateQuote, type QuoteSpan } from "../../src/ledger/quote"
 
 // A line as its source writes it: an em dash, a curly apostrophe, and two spaces after its first sentence.

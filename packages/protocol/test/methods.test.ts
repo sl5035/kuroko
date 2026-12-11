@@ -13,6 +13,7 @@ import {
 } from "../src/methods"
 import { SECRET_NAMES, type SecretName } from "../src/secrets"
 import { MAX_SESSION_MS, type MeetingChannel, type SessionState } from "../src/session"
+import { EXTRACTION_DROP_REASONS, type ExtractionDropReason } from "../src/shapes"
 import {
   SETTING_KEYS,
   type SettingChanges,
@@ -122,6 +123,17 @@ const MAYA = {
   personId: "made-up-person-maya",
   name: "Maya Okafor",
   identities: [{ identityId: "made-up-identity-maya", source: "linear", name: "Maya Okafor", handle: "maya" }, MOKAFOR]
+}
+// A unit put to the extraction model: a decision passed, an item's due date passed and stored, and two statements dropped.
+const READ_UNIT: Extract<MethodResult<"dev.extractUnit">, { outcome: "read" }> = {
+  outcome: "read",
+  proposed: 4,
+  passed: [
+    { line: 2, speechAct: "decides", subject: null, predicate: "decision", value: "Count the quolls on Mondays." },
+    { line: 3, speechAct: "states", subject: "ENG-101", predicate: "due_date", value: "2026-11-21" }
+  ],
+  stored: 1,
+  dropped: { not_a_line: 0, quote: 1, speech_act: 1, subject: 0, owner: 0, due_date: 0, decision_words: 0, status: 0, duplicate: 0 }
 }
 
 // One valid call of every method; its type makes the compiler ask for a sample whenever a method is added.
@@ -572,6 +584,10 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       pack: [{ source: "slack", objectId: "m1" }]
     },
     result: { outcome: "settled", state: "confirmed", reason: "supported", chunks: ["c0ffee"] }
+  },
+  "dev.extractUnit": {
+    params: { accountId: "fixture-small", source: "slack", objectId: "m-quoll-count" },
+    result: READ_UNIT
   }
 }
 
@@ -651,7 +667,8 @@ describe("the method table", () => {
       "audit.reads",
       "dev.seed",
       "dev.embedQuestion",
-      "dev.checkLine"
+      "dev.checkLine",
+      "dev.extractUnit"
     ])
   })
 
@@ -766,7 +783,7 @@ describe("the method table", () => {
   })
 
   it("marks the development methods, which no window may call", () => {
-    expect(METHOD_NAMES.filter((name) => METHODS[name].dev)).toEqual(["dev.seed", "dev.embedQuestion", "dev.checkLine"])
+    expect(METHOD_NAMES.filter((name) => METHODS[name].dev)).toEqual(["dev.seed", "dev.embedQuestion", "dev.checkLine", "dev.extractUnit"])
     expect(METHOD_NAMES.filter((name) => METHODS[name].dev && METHODS[name].window)).toEqual([])
   })
 
@@ -2626,6 +2643,85 @@ describe("the method table", () => {
     })
   })
 
+  describe("dev.extractUnit", () => {
+    const { params, result } = METHODS["dev.extractUnit"]
+    const asked = SAMPLES["dev.extractUnit"].params
+    const read = READ_UNIT
+    const [decided, dated] = read.passed
+
+    it("takes an account, a source and an object, each named by one character or more", () => {
+      expect(params.parse({ accountId: "a", source: "s", objectId: "o" })).toStrictEqual({ accountId: "a", source: "s", objectId: "o" })
+    })
+
+    it.each([
+      ["no account", { ...asked, accountId: undefined }],
+      ["an empty account id", { ...asked, accountId: "" }],
+      ["no source", { ...asked, source: undefined }],
+      ["an empty source", { ...asked, source: "" }],
+      ["no object", { ...asked, objectId: undefined }],
+      ["an empty object id", { ...asked, objectId: "" }],
+      ["an object id that is not a string", { ...asked, objectId: ["m-quoll-count"] }],
+      ["the unit's key beside the object: a unit is named by an object it holds", { ...asked, unitKey: "thread:m-quoll-count" }],
+      ["a flag to read the unit again: it is read again whatever its state", { ...asked, again: true }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("counts what it dropped under each check made in code, and no other, in the order the checks are made", () => {
+      const [reading] = result.options
+
+      expect(Object.keys(reading.shape.dropped.shape)).toEqual([...EXTRACTION_DROP_REASONS])
+    })
+
+    it("its result takes a reading that passed nothing, and a passed statement of each speech act and predicate a claim is made of", () => {
+      const nothing = { ...read, proposed: 0, passed: [], stored: 0, dropped: { ...read.dropped, quote: 0, speech_act: 0 } }
+      const acts = ["states", "decides", "commits", "reports"].map((speechAct) => ({ ...dated, speechAct }))
+      const predicates = ["owner", "status", "due_date"].map((predicate) => ({ ...dated, predicate }))
+
+      expect(result.parse(nothing)).toStrictEqual(nothing)
+      expect(result.parse({ ...read, passed: [...acts, ...predicates] })).toStrictEqual({ ...read, passed: [...acts, ...predicates] })
+    })
+
+    it("its result takes each way a call can end with nothing read", () => {
+      const ended = [
+        ...["unreadable", "refused", "bad_request"].map((why) => ({ outcome: "unanswered", why })),
+        ...["gone", "not_read", "direct_message", "too_long", "no_model", "being_removed", "superseded"].map((why) => ({
+          outcome: "skipped",
+          why
+        }))
+      ]
+
+      for (const outcome of ended) expect(result.parse(outcome)).toStrictEqual(outcome)
+    })
+
+    it.each([
+      ["no outcome", { ...read, outcome: undefined }],
+      ["an outcome that is none of the three", { ...read, outcome: "stored" }],
+      ["a reading that does not say how many statements the model listed", { ...read, proposed: undefined }],
+      ["a reading that does not say how many claims it stored", { ...read, stored: undefined }],
+      ["a negative count", { ...read, stored: -1 }],
+      ["a reading with the ids of its claims in place of their number", { ...read, stored: ["made-up-claim"] }],
+      ["a reading with no counts of what it dropped", { ...read, dropped: undefined }],
+      ["a reading that does not count one of the checks", { ...read, dropped: { ...read.dropped, duplicate: undefined } }],
+      ["a reading that counts a check there is not", { ...read, dropped: { ...read.dropped, meaning: 0 } }],
+      ["a statement on line 0", { ...read, passed: [{ ...dated, line: 0 }] }],
+      ["a statement on half a line", { ...read, passed: [{ ...dated, line: 1.5 }] }],
+      ["a statement that proposes, which makes no claim", { ...read, passed: [{ ...decided, speechAct: "proposes" }] }],
+      ["a statement of a predicate the timeline does not keep", { ...read, passed: [{ ...dated, predicate: "title" }] }],
+      ["a statement on an item named by nothing", { ...read, passed: [{ ...dated, subject: "" }] }],
+      ["a statement with no subject", { ...read, passed: [{ ...dated, subject: undefined }] }],
+      ["a statement with its quote", { ...read, passed: [{ ...dated, quote: "due on the 21st" }] }],
+      ["a reading that names its derivation", { ...read, derivationId: "made-up-derivation" }],
+      ["an unanswered call with no reason", { outcome: "unanswered" }],
+      ["an unanswered call with a reason that is a skip's", { outcome: "unanswered", why: "no_model" }],
+      ["a skip with no reason", { outcome: "skipped" }],
+      ["a skip of a unit already read, which a call never meets: it reads the unit again", { outcome: "skipped", why: "already_read" }],
+      ["a skip with counts", { outcome: "skipped", why: "gone", proposed: 0 }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
   describe("session.start", () => {
     const { params, result } = METHODS["session.start"]
 
@@ -3074,6 +3170,7 @@ describe("the method table", () => {
       | "dev.seed"
       | "dev.embedQuestion"
       | "dev.checkLine"
+      | "dev.extractUnit"
     >()
     expectTypeOf<MethodParams<"hello">>().toEqualTypeOf<{ client: string; protocolVersion: number }>()
     expectTypeOf<MethodResult<"hello">>().toEqualTypeOf<{
@@ -3583,6 +3680,30 @@ describe("the method table", () => {
           reason:
             "supported" | "not_stated" | "contradicted" | "superseded" | "unordered" | "bad_pointer" | "pointer_mismatch" | "unavailable"
           chunks: string[]
+        }
+    >()
+  })
+
+  it("gives the method that puts a unit to the extraction model its own parameter and result types", () => {
+    expectTypeOf<MethodParams<"dev.extractUnit">>().toEqualTypeOf<{ accountId: string; source: string; objectId: string }>()
+    expectTypeOf<MethodResult<"dev.extractUnit">>().toEqualTypeOf<
+      | {
+          outcome: "read"
+          proposed: number
+          passed: {
+            line: number
+            speechAct: "states" | "decides" | "commits" | "reports"
+            subject: string | null
+            predicate: "owner" | "status" | "due_date" | "decision"
+            value: string
+          }[]
+          stored: number
+          dropped: Record<ExtractionDropReason, number>
+        }
+      | { outcome: "unanswered"; why: "unreadable" | "refused" | "bad_request" }
+      | {
+          outcome: "skipped"
+          why: "gone" | "not_read" | "direct_message" | "too_long" | "no_model" | "being_removed" | "superseded"
         }
     >()
   })

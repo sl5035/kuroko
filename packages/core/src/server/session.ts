@@ -9,6 +9,7 @@ import { errorFields, type Logger } from "../platform/logger"
 import type { Random } from "../platform/random"
 import type { Db } from "../store/database"
 import { tellAnswersChanged } from "./answers"
+import { tellFactsChanged } from "./facts"
 import type { MeetingCalendar } from "./meetingCalendar"
 import type { MeetingLog } from "./meetingLog"
 import type { ServiceHandlers } from "./rpc"
@@ -76,6 +77,8 @@ export function createSessionService({
       publish("session.notice", { code: event.code, channel: event.channel })
     } else if (event.type === "answers") {
       tellAnswersChanged(publish, event.answerIds)
+    } else if (event.type === "facts") {
+      tellFactsChanged(publish, event.subjectIds)
     } else {
       const { state, meetingId, reason } = event
       // Noted before anyone is told, so that whoever asks on hearing of the change is answered with it.
