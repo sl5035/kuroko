@@ -44,6 +44,7 @@ import {
   ACCOUNT,
   append,
   at,
+  connect,
   deriveQueued,
   document,
   issue,
@@ -51,6 +52,7 @@ import {
   NUMBER_FOURTEEN,
   numberFourteen,
   openBench,
+  OTHER_ACCOUNT,
   person,
   removal,
   type Bench
@@ -1509,10 +1511,10 @@ describe("a reply read through the checks on its own, as a later reply of an ans
   /** A made-up message that no seeded chunk holds. */
   const ELSEWHERE = message("m-elsewhere", { containerId: "C-random", containerName: "random", text: "Lunch is at noon." })
 
-  /** A topic's record cited as this chunk that rests on the message above alone: no chunk of a pack then holds its words. */
-  function restingElsewhere(chunk: ChunkRow): TopicRecord {
+  /** A topic's record cited as this chunk that rests on the message above alone, of the account named: no pack's chunk holds its words. */
+  function restingElsewhere(chunk: ChunkRow, accountId = ACCOUNT): TopicRecord {
     const line = { text: "decision (slack), written 2026-10-10, the latest read: Lunch is at noon", at: "2026-10-10", ownTime: true }
-    const elsewhere = { accountId: ACCOUNT, source: ELSEWHERE.source, objectId: ELSEWHERE.objectId }
+    const elsewhere = { accountId, source: ELSEWHERE.source, objectId: ELSEWHERE.objectId }
     return { chunk, lines: [line], topicId: "topic-made-up", objects: [elsewhere], visibility: "public" }
   }
 
@@ -1613,6 +1615,27 @@ describe("a reply read through the checks on its own, as a later reply of an ans
     reply.take([...reader.feed(HELD), ...reader.feed(UNDER_IT), ...reader.end()])
     await whileHeld.reached
     append(bench, [removal("tombstone", ELSEWHERE, "2026-12-04T15:01:00.000Z")])
+    whileHeld.resume()
+    await reply.checked()
+
+    expect(runner.callsTo("classify")).toHaveLength(1)
+    expect(handed).toEqual([])
+    expect(reply.ending(true)).toEqual({ state: "not_recorded", reason: "source_stale" })
+  })
+
+  // The pack holds no chunk of the second account, so only a look at the accounts of the objects behind the record, E4, finds it going.
+  test("sends no check for the line that waited behind a held one once the account of an object behind a topic's record was on its way out during the held line's check", async () => {
+    const { bench, runner, handed, reply, reader } = await checksOfAReply((chunk) =>
+      chunk.title === KICKOFF_TITLE ? [restingElsewhere(chunk, OTHER_ACCOUNT)] : []
+    )
+    const whileHeld = pause()
+    runner.check(whileHeld.step, said(verdict("SUPPORTED", ["E1.3"])), ended())
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [ELSEWHERE], { accountId: OTHER_ACCOUNT })
+
+    reply.take([...reader.feed(HELD), ...reader.feed(UNDER_IT), ...reader.end()])
+    await whileHeld.reached
+    disconnectAccount(bench, OTHER_ACCOUNT)
     whileHeld.resume()
     await reply.checked()
 
