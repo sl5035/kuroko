@@ -3,7 +3,7 @@ import { z } from "zod"
 import { resolveDatePhrase } from "../ledger/dates"
 import { extractionDerivationIdOf } from "../ledger/ids"
 import { TIERS } from "../ledger/predicates"
-import { servingModel, type ModelCatalog } from "../models/config"
+import { servingModel, type ModelCatalog, type TextRole } from "../models/config"
 import { ProviderError, type ModelRunner } from "../models/types"
 import type { Clock } from "../platform/clock"
 import { errorFields, type Logger } from "../platform/logger"
@@ -228,8 +228,13 @@ export async function enqueueExtractionOwed(seams: { db: Db; clock: Clock; rando
  * unlogged: every cut asks this, and each call of the model logs it already.
  */
 export function servingExtractionModel(db: Db, secrets: Secrets, catalog: ModelCatalog): string | null {
+  return servingRoleModel(db, secrets, catalog, "extract")
+}
+
+/** The model that serves `role` now, or null while none does, read as the extraction model is: its setting alone, unlogged. */
+export function servingRoleModel(db: Db, secrets: Secrets, catalog: ModelCatalog, role: TextRole): string | null {
   const roles = readProductSetting(db, "models.roles", SETTINGS["models.roles"]).value
-  return servingModel("extract", { "models.roles": roles }, secrets, catalog)?.model ?? null
+  return servingModel(role, { "models.roles": roles }, secrets, catalog)?.model ?? null
 }
 
 /**

@@ -16,6 +16,7 @@ import {
   MEETING_QUIET_MS,
   OWED_PAGE,
   servingExtractionModel,
+  servingRoleModel,
   type ExtractOptions,
   type ExtractOutcome,
   type ExtractSeams
@@ -1905,5 +1906,17 @@ describe("servingExtractionModel", () => {
     expect(logger.records).toEqual([{ level: "warn", scope: "store", event: "setting_invalid", fields: { key: "models.roles" } }])
     // The store, the keys and the catalog: nothing it could log with.
     expect(servingExtractionModel).toHaveLength(3)
+  })
+
+  test("reads any role it is given as it reads the extract role's: its setting, then the catalog, with nothing to log with", () => {
+    const { db } = openBench()
+    const extract = { provider: "anthropic", model: "claude-sonnet-5-5", effort: "low" }
+    writeSetting(db, "models.roles", { "answer.fast": null, "answer.deep": null, classify: null, extract })
+    const keys = memorySecrets(BOTH_KEYS)
+
+    expect(servingRoleModel(db, keys, SHIPPED_CATALOG, "extract")).toBe("claude-sonnet-5-5")
+    expect(servingRoleModel(db, keys, SHIPPED_CATALOG, "answer.deep")).toBe("gpt-6.2-sol")
+    expect(servingRoleModel(db, memorySecrets(), SHIPPED_CATALOG, "answer.deep")).toBeNull()
+    expect(servingRoleModel).toHaveLength(4)
   })
 })

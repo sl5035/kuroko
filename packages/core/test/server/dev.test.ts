@@ -14,7 +14,7 @@ import { entityIdOf } from "../../src/ledger/ids"
 import { CATALOG } from "../../src/models/catalog"
 import { devHandlers } from "../../src/server/dev"
 import { chunksHolding } from "../../src/store/chunks"
-import { countAccountRows, listAccounts, listStreams, readAccount, readStream } from "../../src/store/index"
+import { countAccountRows, listAccounts, listStreams, readAccount, readStream, writeSetting } from "../../src/store/index"
 import { ProviderError, type ProviderName } from "../../src/models/types"
 import { memorySecrets } from "../../src/platform/secrets"
 import { createTestPlatform, type ReplyStep } from "../../src/testing/index"
@@ -1396,6 +1396,16 @@ describe("dev.judgeDecisions", () => {
 
     expect(llm.verdictRequests).toEqual([])
     expect(db.all("SELECT 1 FROM model_call")).toEqual([])
+  })
+
+  test("asks which model serves the role without logging a stored setting that no longer fits: a call of the model logs it", async () => {
+    const { platform, db, judge } = await judging({ key: false })
+    writeSetting(db, "answer.notes", ["what the okapi typed"])
+    const before = platform.logger.records.length
+
+    expect(await judge(MOVED_PAIR)).toEqual(successOf(1, { outcome: "skipped", why: "no_model" }))
+
+    expect(platform.logger.records.slice(before).filter(({ event }) => event === "setting_invalid")).toEqual([])
   })
 
   test.each([

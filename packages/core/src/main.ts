@@ -11,7 +11,14 @@ import { CHECK_JOB, checkHandlers } from "./ingest/check"
 import { derivationHandlers } from "./ingest/derive"
 import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
 import { isoTime } from "./ingest/encoding"
-import { enqueueExtractionOwed, EXTRACT_JOB, extractionAfterCut, extractionHandlers, servingExtractionModel } from "./ingest/extract"
+import {
+  enqueueExtractionOwed,
+  EXTRACT_JOB,
+  extractionAfterCut,
+  extractionHandlers,
+  servingExtractionModel,
+  servingRoleModel
+} from "./ingest/extract"
 import { bringFactsUpToDate, enqueueFactsOwed, factDerivationHandlers } from "./ingest/facts"
 import { createFolderWatches } from "./ingest/folderWatches"
 import { pruneHandlers, queuePruneIfDue, startPruneLooks } from "./ingest/prune"
@@ -460,9 +467,9 @@ async function serve(parts: Parts): Promise<Core> {
   })
   const models = createModelRunner({ ...seams, secrets, settings, catalog: CATALOG, costOf, providers })
   const budget = createBudget({ db, clock, logger, secrets, catalog: CATALOG, costOf })
-  // Asked at every cut, and not through `settings`, which logs every stored setting that no longer fits at each call.
+  // Asked at every cut and every reading, and not through `settings`, which logs every stored setting that no longer fits at each call.
   const extractionModel = (): string | null => servingExtractionModel(db, secrets, CATALOG)
-  const verdictModel = (): string | null => servingModel(VERDICT_ROLE, settings(), secrets, CATALOG)?.model ?? null
+  const verdictModel = (): string | null => servingRoleModel(db, secrets, CATALOG, VERDICT_ROLE)
   const embedding = createEmbeddingWork({ ...seams, models })
   const retrieve = createRetriever({ db, clock, logger, models, backlogPending: embedding.backlogPending })
   const meetingLog = createMeetingLog({
