@@ -25,16 +25,19 @@ const LINKS: readonly RegExp[] = [
 ]
 
 /**
- * The first check a line fails, or undefined for a line that may be handed on. `screen` says whether an image of the
- * user's screen went to the model: only then may a line cite it. The checks compare words: what a line means, none can see.
+ * The first check a line fails, or undefined for a line that may be handed on. `screen` says whether an image of the user's screen went
+ * to the model, and `conversation` what it was sent of the meeting: only then may a line cite either. General knowledge goes with every
+ * question. The checks compare words: what a line means, none can see.
  */
-export function failedCheck(line: ReplyLine, pack: EvidencePack, screen: boolean): CheckName | undefined {
+export function failedCheck(line: ReplyLine, pack: EvidencePack, screen: boolean, conversation?: string): CheckName | undefined {
   const cited = line.excerpts.flatMap((n) => pack.excerpts[n - 1] ?? [])
-  const citesNothing = line.excerpts.length === 0 && !line.screen
-  if (citesNothing || cited.length < line.excerpts.length || (line.screen && !screen)) return "citation"
-  // Code cannot read the image, so a line that rests on the screen alone has nothing its names and numbers could be held against.
-  if (cited.length > 0) {
-    const sources = cited.map((excerpt) => `${excerpt.label}\n${excerpt.text}`)
+  const citesNothing = line.excerpts.length === 0 && !line.screen && !line.general && !line.meeting
+  const unsent = (line.screen && !screen) || (line.meeting && conversation === undefined)
+  if (citesNothing || cited.length < line.excerpts.length || unsent) return "citation"
+  const said = line.meeting && conversation !== undefined ? [conversation] : []
+  const sources = [...cited.map((excerpt) => `${excerpt.label}\n${excerpt.text}`), ...said]
+  // Code cannot read the image, and general knowledge is no text: a line that rests on either alone has nothing to hold its words against.
+  if (sources.length > 0) {
     const failed = failedWords(line.text, sources)
     if (failed !== undefined) return failed
   }
@@ -42,13 +45,14 @@ export function failedCheck(line: ReplyLine, pack: EvidencePack, screen: boolean
 }
 
 /**
- * Whether a line rests on excerpts that state a value a later change replaced: it cites such an excerpt, and either no other or
- * others that do not hold all its names and numbers.
+ * Whether a line rests on excerpts that state a value a later change replaced: it cites such an excerpt, and either no other source or
+ * others that do not hold all its names and numbers. What was said in the meeting is such a source where the line cites it.
  */
-export function restsOnSuperseded(line: ReplyLine, pack: EvidencePack): boolean {
+export function restsOnSuperseded(line: ReplyLine, pack: EvidencePack, conversation?: string): boolean {
   const cited = line.excerpts.flatMap((n) => pack.excerpts[n - 1] ?? [])
   if (cited.every((excerpt) => excerpt.superseded === undefined)) return false
-  // The screen is no source here either: what an image shows, code cannot hold a line's words to.
-  const sources = cited.filter((excerpt) => excerpt.superseded === undefined).map((excerpt) => `${excerpt.label}\n${excerpt.text}`)
+  // The screen and general knowledge are no source here: neither is a text code can hold a line's words to.
+  const unmarked = cited.filter((excerpt) => excerpt.superseded === undefined).map((excerpt) => `${excerpt.label}\n${excerpt.text}`)
+  const sources = [...unmarked, ...(line.meeting && conversation !== undefined ? [conversation] : [])]
   return sources.length === 0 || failedWords(line.text, sources) !== undefined
 }

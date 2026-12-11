@@ -132,7 +132,7 @@ const USAGE = `usage: kuroko <command> [options]
   search "<query>" [--home <dir>] [--limit <n>] [--source <name>] [--json]
       search what the sources hold; --source may be given more than once
   ask ["<question>"] [--meeting <id>] [--home <dir>] [--json]
-      answer a question from what the sources hold, with the sources each line rests on, or say that it is not recorded;
+      answer a question from the sources, the meeting or general knowledge, with what each line rests on, or say it is not recorded;
       --meeting names the meeting it is asked in, and alone answers what the other side said last in that meeting
   facts <key> [--home <dir>] [--json]
       print what the fact timeline holds of an issue or a pull request, named by its key such as ENG-101: who owns it,
@@ -730,7 +730,7 @@ async function ask(
         const line = lines[at]
         if (line === undefined) return
         // A line that is withdrawn keeps its number and nothing else, as the core hands it back when it is read later.
-        const withdrawn = state === "withdrawn" ? { text: "", citations: [], screenOnly: false } : {}
+        const withdrawn = state === "withdrawn" ? { text: "", citations: [], screenOnly: false, general: false, meeting: false } : {}
         lines[at] = { ...line, ...withdrawn, state, reason, confirmed: state === "confirmed" }
       })
     )

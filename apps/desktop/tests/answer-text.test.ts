@@ -18,7 +18,9 @@ import {
   checkInWords,
   checkReasonInWords,
   endInWords,
+  generalInWords,
   goneInWords,
+  heardInWords,
   needsKey,
   notConfirmedInWords,
   screenOnlyInWords,
@@ -51,6 +53,8 @@ const CITING: AnswerLine = {
   text: "ENG-101 is In Review",
   citations: [1],
   screenOnly: false,
+  general: false,
+  meeting: false,
   state: "checking",
   reason: null,
   confirmed: false
@@ -61,9 +65,31 @@ const OF_THE_SCREEN: AnswerLine = {
   text: "The dialog asks for a token",
   citations: [],
   screenOnly: true,
+  general: false,
+  meeting: false,
   state: "not_confirmed",
   reason: "unavailable",
   confirmed: false
+}
+const OF_GENERAL_KNOWLEDGE: AnswerLine = {
+  n: 1,
+  kind: "headline",
+  text: "N-point jogging teaches a robot where its tool's tip is",
+  citations: [],
+  screenOnly: false,
+  general: true,
+  meeting: false,
+  state: "not_confirmed",
+  reason: "unavailable",
+  confirmed: false
+}
+const OF_THE_MEETING: AnswerLine = {
+  ...OF_GENERAL_KNOWLEDGE,
+  n: 2,
+  kind: "bullet",
+  text: "Ravi tried it on the arm",
+  general: false,
+  meeting: true
 }
 const WITHDRAWN: AnswerLine = {
   n: 3,
@@ -71,6 +97,8 @@ const WITHDRAWN: AnswerLine = {
   text: "",
   citations: [],
   screenOnly: false,
+  general: false,
+  meeting: false,
   state: "withdrawn",
   reason: "contradicted",
   confirmed: false
@@ -239,6 +267,21 @@ describe("how an answer ended, beyond the words for it", () => {
     expect(endInWords(ended({ state: "partial", lines: [OF_THE_SCREEN] }))).toBe(
       "It rests on your screen alone: no source was checked against it."
     )
+    expect(endInWords(ended({ state: "partial", lines: [OF_GENERAL_KNOWLEDGE] }))).toBe(
+      "It comes from general knowledge, not from your sources: nothing checked it."
+    )
+    expect(endInWords(ended({ state: "partial", lines: [OF_THE_MEETING] }))).toBe(
+      "It rests on what was said in this meeting, not on your sources."
+    )
+    expect(endInWords(ended({ state: "partial", lines: [OF_GENERAL_KNOWLEDGE, OF_THE_MEETING] }))).toBe(
+      "It rests on none of your sources: each line says what it rests on."
+    )
+    expect(endInWords(ended({ state: "partial", lines: [CITING, OF_GENERAL_KNOWLEDGE] }))).toBe("Only part of the reply passed its checks.")
+  })
+
+  it("says of a line that rests on general knowledge that nothing checked it, and of one that rests on the meeting that it was heard there", () => {
+    expect(generalInWords()).toBe("This line comes from the model's general knowledge, not from your sources: nothing checked it.")
+    expect(heardInWords()).toBe("This line rests on what was said in this meeting, as speech recognition heard it.")
   })
 
   // A line that was withdrawn keeps its place and says nothing, so it is no line the answer rests on.
@@ -478,6 +521,13 @@ describe("every one of those texts", () => {
       endInWords(ended({ state: "conflicting" })),
       endInWords(ended({ state: "partial" })),
       endInWords(ended({ state: "partial", lines: [OF_THE_SCREEN] })),
+      endInWords(ended({ state: "partial", lines: [OF_GENERAL_KNOWLEDGE] })),
+      endInWords(ended({ state: "partial", lines: [OF_THE_MEETING] })),
+      endInWords(ended({ state: "partial", lines: [OF_GENERAL_KNOWLEDGE, OF_THE_MEETING] })),
+      generalInWords(),
+      heardInWords(),
+      "General knowledge",
+      "This meeting",
       endInWords(ended({ state: "cited", lines: [] })),
       screenOnlyInWords(),
       ...Object.values(CHECKS),

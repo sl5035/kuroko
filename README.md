@@ -1,6 +1,6 @@
 # Kuroko
 
-Kuroko is an open-source meeting copilot for software teams that runs on your own Mac. It listens to a meeting through your Mac's audio. When you ask, and only then, it shows a short answer with its sources, or says the answer isn't recorded. No bot joins the call.
+Kuroko is an open-source meeting copilot for software teams that runs on your own Mac. It listens to a meeting through your Mac's audio. When you ask, and only then, it shows a short answer, each line marked with what it rests on, or says a fact about your team isn't recorded. No bot joins the call.
 
 The name comes from kabuki's kuroko, the black-clad stagehands who help actors in plain sight and are, by convention, invisible.
 
@@ -9,7 +9,7 @@ The name comes from kabuki's kuroko, the black-clad stagehands who help actors i
 What works today:
 
 - **Meetings.** Listen sends your microphone and what your Mac plays to a speech-to-text provider on your own key (Deepgram or AssemblyAI), and shows the transcript. Key terms, off until switched on in Settings, also send it your own terms and your sources' names. A meeting you keep can be searched later, and one you do not is erased when it ends. Suggestions, off until switched on, offer an answer to the other side's question. With Google's calendar connected, a cue marks a meeting a minute before it starts and a brief tells its answers who is in it, each off until switched on.
-- **Answers.** A question you type is answered from what Kuroko's sources hold, on your own model key (OpenAI or Anthropic), each line with its sources. A second, small model marks each line a model wrote from your sources Confirmed or Not confirmed. A plain question about an issue's owner, state or due date is answered from its tracker's record with no model, marked From the record. When the model's first reply falls short, Kuroko searches further on an OpenAI model. While Kuroko listens, the Answer button answers the last thing the other side said. A question about your screen is answered from a picture of it.
+- **Answers.** A question you type is answered from your sources, the meeting or general knowledge, on your own model key (OpenAI or Anthropic). A second, small model marks each line a model wrote from your sources Confirmed or Not confirmed. A plain question about an issue's owner, state or due date is answered from its tracker's record with no model. When the first reply falls short, Kuroko searches further on an OpenAI model. While Kuroko listens, the Answer button answers the last thing the other side said. A question about your screen is answered from a picture of it.
 - **Your data.** A daily backup, made anew soon after a deletion and kept out of Time Machine, and a cap of $5 in any 24 hours on what Kuroko spends by itself.
 - **Sources.** The meetings you keep. A folder of Markdown, text and PDF files (not yet tried in the installed app), Linear, GitHub, Slack, Notion and Google's calendar, connected in Settings. For development, a made-up sample workspace.
 

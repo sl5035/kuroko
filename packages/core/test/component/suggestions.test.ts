@@ -260,6 +260,8 @@ describe("a whole core with chips on and the sample workspace", () => {
         text: STATUS_LINE,
         citations: [1],
         screenOnly: false,
+        general: false,
+        meeting: false,
         state: "confirmed",
         reason: "record",
         confirmed: true

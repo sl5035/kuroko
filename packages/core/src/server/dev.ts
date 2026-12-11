@@ -118,7 +118,7 @@ export function devHandlers({
       if (pack.excerpts.length < chunks.length || pack.excerpts.some((excerpt) => excerpt.cut)) {
         throw new RpcError("invalid_params", "dev.checkLine was given a pack with no room for every excerpt whole")
       }
-      const line: ReplyLine = { kind: "headline", text, excerpts: cites, screen: false }
+      const line: ReplyLine = { kind: "headline", text, excerpts: cites, screen: false, general: false, meeting: false }
       const failed = failedCheck(line, pack, false)
       if (failed !== undefined) return { outcome: "dropped", check: failed, chunks: chunkIds }
       const seqs = chunks.flatMap((chunk) => chunk.spans.map((span) => span.eventSeq))

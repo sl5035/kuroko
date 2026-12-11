@@ -421,6 +421,8 @@ export function lineOf(answerId: string, n: number, state: LineState, cites = [1
     text: `What line ${n} of the answer says`,
     cites,
     screenOnly: false,
+    general: false,
+    meeting: false,
     state,
     reason: reason ?? (state === "checking" ? null : REASON_OF[state]),
     confirmed: state === "confirmed"

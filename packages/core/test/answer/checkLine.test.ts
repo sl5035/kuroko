@@ -24,7 +24,14 @@ import {
   type ReplyStep
 } from "./support"
 
-const HEADLINE: ReplyLine = { kind: "headline", text: "Theo Brandt owns the billing migration", excerpts: [1], screen: false }
+const HEADLINE: ReplyLine = {
+  kind: "headline",
+  text: "Theo Brandt owns the billing migration",
+  excerpts: [1],
+  screen: false,
+  general: false,
+  meeting: false
+}
 
 /**
  * A headline that cites the issue, with its question and the pack of the three made-up sources cut as a checker is sent it.

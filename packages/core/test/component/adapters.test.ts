@@ -149,7 +149,18 @@ describe("a core started with the adapters it ships with", () => {
 
     expect(done).toMatchObject([{ outcome: "cited", legs: { exact: "ok", keyword: "ok", vector: "ok" } }])
     expect(lines).toEqual([
-      { n: 1, kind: "headline", text: HEADLINE, citations: [1], screenOnly: false, state: "checking", reason: null, confirmed: false }
+      {
+        n: 1,
+        kind: "headline",
+        text: HEADLINE,
+        citations: [1],
+        screenOnly: false,
+        general: false,
+        meeting: false,
+        state: "checking",
+        reason: null,
+        confirmed: false
+      }
     ])
     expect(asked(platform)).toEqual([
       { host: "api.openai.com", path: "/v1/embeddings", model: "text-embedding-3-small" },
@@ -190,7 +201,18 @@ describe("a core started with the adapters it ships with", () => {
 
     expect(done).toMatchObject([{ outcome: "cited", legs: { exact: "ok", keyword: "ok", vector: "off" } }])
     expect(lines).toEqual([
-      { n: 1, kind: "headline", text: HEADLINE, citations: [1], screenOnly: false, state: "checking", reason: null, confirmed: false }
+      {
+        n: 1,
+        kind: "headline",
+        text: HEADLINE,
+        citations: [1],
+        screenOnly: false,
+        general: false,
+        meeting: false,
+        state: "checking",
+        reason: null,
+        confirmed: false
+      }
     ])
     expect(asked(platform)).toEqual([
       { host: "api.anthropic.com", path: "/v1/messages", model: "claude-sonnet-5-5" },
@@ -213,7 +235,16 @@ describe("a core started with the adapters it ships with", () => {
     const { answerId } = await client.call("answer.ask", { question: QUESTION })
     await until(platform, () => done.length > 0)
 
-    const shown = { n: 1, kind: "headline", text: HEADLINE, citations: [1], screenOnly: false, confirmed: false }
+    const shown = {
+      n: 1,
+      kind: "headline",
+      text: HEADLINE,
+      citations: [1],
+      screenOnly: false,
+      general: false,
+      meeting: false,
+      confirmed: false
+    }
     expect(done).toMatchObject([{ answerId, outcome: "failed", error: "provider_error" }])
     expect(lines).toEqual([{ ...shown, state: "checking", reason: null }])
     // The refusal ended the answer while its line was checked, so the line is read back as one nothing checked.

@@ -19,6 +19,10 @@ export interface ReplyLine {
   excerpts: number[]
   /** Whether it cites the screen. */
   screen: boolean
+  /** Whether it cites the model's general knowledge, which no source of the team's holds. */
+  general: boolean
+  /** Whether it cites what was said in the meeting the question was asked in. */
+  meeting: boolean
 }
 
 /** What a reader completes: a line of the reply, or one of the words where a line holds it. */
@@ -34,8 +38,8 @@ export interface ReplyReader {
 
 // A headline and two lines under it, or the sides of a conflict: what a reply holds beyond that is not read.
 const MAX_LINES = 3
-// A citation of an excerpt or of the screen, with the blanks before it.
-const MARK = /\s*\[(?:E(\d+)|S)\]/g
+// A citation of an excerpt, the screen, general knowledge or the meeting, with the blanks before it.
+const MARK = /\s*\[(?:E(\d+)|([SGM]))\]/g
 const DASHES = /^(?:-\s+)+/
 const SAYS_SOMETHING = /[\p{L}\p{N}]/u
 // What parts a line into its runs of capital letters and underscores: one of the words is such a run.
@@ -102,17 +106,18 @@ function wordIn(written: string, said: string): ReplyWord | undefined {
  */
 export function lineOf(written: string, kind: LineKind): ReplyLine {
   const excerpts: number[] = []
-  let screen = false
+  const marks = new Set<string>()
   let text = written
   let marked: string
   // Taking a mark out can leave another where it stood, as in [[E1]E3]: the text is read until it holds none.
   do {
     marked = text
-    text = marked.replace(MARK, (_mark: string, digits: string | undefined) => {
-      if (digits === undefined) screen = true
+    text = marked.replace(MARK, (_mark: string, digits: string | undefined, letter: string | undefined) => {
+      if (letter !== undefined) marks.add(letter)
       else if (!excerpts.includes(Number(digits))) excerpts.push(Number(digits))
       return ""
     })
   } while (text !== marked)
-  return { kind, text: text.trim().replace(DASHES, ""), excerpts, screen }
+  const cited = { screen: marks.has("S"), general: marks.has("G"), meeting: marks.has("M") }
+  return { kind, text: text.trim().replace(DASHES, ""), excerpts, ...cited }
 }

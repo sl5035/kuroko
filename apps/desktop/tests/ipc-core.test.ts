@@ -785,6 +785,8 @@ describe("what the relay notes of the answers the app asks for", () => {
         text: "Maya Okafor owns the billing migration",
         citations: [1],
         screenOnly: false,
+        general: false,
+        meeting: false,
         state: "not_confirmed",
         reason: "unavailable",
         confirmed: false
@@ -795,6 +797,8 @@ describe("what the relay notes of the answers the app asks for", () => {
         text: "The cutover is on the tenth",
         citations: [2],
         screenOnly: false,
+        general: false,
+        meeting: false,
         state: "not_confirmed",
         reason: "unavailable",
         confirmed: false

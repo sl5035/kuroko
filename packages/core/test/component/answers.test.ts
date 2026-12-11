@@ -159,6 +159,11 @@ function untilEveryChunkWaits(core: TestCore): Promise<void> {
   })
 }
 
+/** The label lines of the excerpts each request for a reply was sent, by their numbers, in order: none for a question the sources gave nothing on. */
+function sentExcerpts(core: AnsweringCore): string[][] {
+  return core.llm.requests.map((request) => request.messages[0]?.text.match(/^\[E\d+\]/gm) ?? [])
+}
+
 /** Asks a question, with an image of the screen when one is given, and follows its answer to the end. */
 async function ask(core: AnsweringCore, question: string, image?: MethodParams<"answer.ask">["image"]): Promise<Followed> {
   const { answerId } = await core.client.call("answer.ask", image === undefined ? { question } : { question, image })
@@ -453,8 +458,28 @@ describe("a core that holds a key and has loaded the small workspace", () => {
       "answer.done"
     ])
     expect(answer.lines).toEqual([
-      { n: 1, kind: "headline", text: STATUS_HEADLINE, citations: [1], screenOnly: false, ...CHECKING, confirmed: false },
-      { n: 2, kind: "bullet", text: "more on it is in the team's chat", citations: [2], screenOnly: false, ...CHECKING, confirmed: false }
+      {
+        n: 1,
+        kind: "headline",
+        text: STATUS_HEADLINE,
+        citations: [1],
+        screenOnly: false,
+        general: false,
+        meeting: false,
+        ...CHECKING,
+        confirmed: false
+      },
+      {
+        n: 2,
+        kind: "bullet",
+        text: "more on it is in the team's chat",
+        citations: [2],
+        screenOnly: false,
+        general: false,
+        meeting: false,
+        ...CHECKING,
+        confirmed: false
+      }
     ])
     expect(answer.citations.map((citation) => citation.n)).toEqual([1, 2])
     expect(answer.citations[0]).toMatchObject({ source: "linear", title: TICKET_TITLE, url: "https://linear.example/issue/ENG-101" })
@@ -488,7 +513,17 @@ describe("a core that holds a key and has loaded the small workspace", () => {
     const cited = ownerExcerpts(db)
     expect(answer.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
     expect(answer.lines).toEqual([
-      { n: 1, kind: "headline", text: OWNER_HEADLINE, citations: cited, screenOnly: false, ...CHECKING, confirmed: false }
+      {
+        n: 1,
+        kind: "headline",
+        text: OWNER_HEADLINE,
+        citations: cited,
+        screenOnly: false,
+        general: false,
+        meeting: false,
+        ...CHECKING,
+        confirmed: false
+      }
     ])
     expect(answer.citations.map((citation) => citation.n)).toEqual([...cited].sort((a, b) => a - b))
     expect(answer.events).toEqual([
@@ -520,7 +555,17 @@ describe("a core that holds a key and has loaded the small workspace", () => {
     expect(labels[7]).toBe(`[E8] source: linear · record of the issue: ${TICKET_TITLE} · visibility: public`)
     expect(answer.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
     expect(answer.lines).toEqual([
-      { n: 1, kind: "headline", text: REPLACED_OWNER_HEADLINE, citations: kickOff, screenOnly: false, ...CHECKING, confirmed: false }
+      {
+        n: 1,
+        kind: "headline",
+        text: REPLACED_OWNER_HEADLINE,
+        citations: kickOff,
+        screenOnly: false,
+        general: false,
+        meeting: false,
+        ...CHECKING,
+        confirmed: false
+      }
     ])
   })
 
@@ -544,7 +589,7 @@ describe("a core that holds a key and has loaded the small workspace", () => {
       "SELECT n, chunk_id AS chunkId, object_id AS objectId, event_seq AS eventSeq FROM answer_citation WHERE answer_id = ?",
       answer.answerId
     )
-    const line = { n: 1, kind: "headline", text: OWNER_HEADLINE, citations: [8], screenOnly: false }
+    const line = { n: 1, kind: "headline", text: OWNER_HEADLINE, citations: [8], screenOnly: false, general: false, meeting: false }
     expect(sent.slice(sent.indexOf(label), sent.indexOf("</evidence>"))).toEqual([
       label,
       "owner: Maya Okafor, from when it was made until 2026-10-10",
@@ -610,7 +655,15 @@ describe("a core that holds a key and has loaded the small workspace", () => {
 
     const answer = await ask(core, OWNER_QUESTION)
 
-    const line = { n: 1, kind: "headline", text: REPLACED_OWNER_HEADLINE, citations: kickOff(), screenOnly: false }
+    const line = {
+      n: 1,
+      kind: "headline",
+      text: REPLACED_OWNER_HEADLINE,
+      citations: kickOff(),
+      screenOnly: false,
+      general: false,
+      meeting: false
+    }
     const replaced = { state: "not_confirmed", reason: "superseded" }
     expect(answer.lines).toEqual([{ ...line, ...CHECKING, confirmed: false }])
     expect(core.heard.flatMap((event) => (event.name === "answer.check" ? [event.params] : []))).toEqual([
@@ -967,7 +1020,7 @@ describe("a core that has read the kick-off for claims, whose owner and due date
 
     const answer = await ask(core, OWNER_QUESTION)
 
-    const line = { n: 1, kind: "headline", text: OWNER_HEADLINE, citations: [4, 8], screenOnly: false }
+    const line = { n: 1, kind: "headline", text: OWNER_HEADLINE, citations: [4, 8], screenOnly: false, general: false, meeting: false }
     expect(answer.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
     expect(answer.lines).toEqual([{ ...line, ...CHECKING, confirmed: false }])
     expect(stagesOf(core, answer.answerId)).toEqual(["retrieving", "generating", "checking"])
@@ -1006,7 +1059,18 @@ describe("a core asked a plain question about one issue of the small workspace",
 
   /** The one line of an answer composed from the record, as it is told: confirmed by the record, which is its check. */
   function recorded(text: string): Line {
-    return { n: 1, kind: "headline", text, citations: [1], screenOnly: false, state: "confirmed", reason: "record", confirmed: true }
+    return {
+      n: 1,
+      kind: "headline",
+      text,
+      citations: [1],
+      screenOnly: false,
+      general: false,
+      meeting: false,
+      state: "confirmed",
+      reason: "record",
+      confirmed: true
+    }
   }
 
   /** How many requests each provider's stand-in was sent: for answers and their checks, and for embeddings. */
@@ -1119,24 +1183,25 @@ describe("a core asked a plain question about one issue of the small workspace",
 })
 
 describe("a question about something the workspace does not hold, its budget", () => {
-  test("ends as not recorded, nothing found, without the model being called, while no chunk has its vector yet", async () => {
+  test("ends as not recorded, nothing found, while no chunk has its vector yet: the model is sent no excerpt", async () => {
     const core = await answeringCore({ slowEmbedding: true })
+    core.llm.reply(["NOT_RECORDED\n"])
 
     const waiting = (await core.client.call("health", {})).vectors
     const answer = await ask(core, BUDGET_QUESTION)
-    const asked = { model: core.llm.requests.length, embeddings: core.llm.embedRequests.map((request) => request.purpose) }
+    const asked = { model: sentExcerpts(core), embeddings: core.llm.embedRequests.map((request) => request.purpose) }
     core.platform.clock.advance(SLOW_EMBEDDING_MS)
     await untilEmbedded(core)
 
     expect(waiting).toEqual({ embedded: 0, waiting: CHUNKS })
     expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "nothing_found", legs: KEYWORD_LEGS })
-    expect(answer.events).toEqual(["answer.state", "answer.done"])
-    // The stand-in saw no request for a reply, and none for the question's vector: the one it holds is for the chunks.
-    expect(asked).toEqual({ model: 0, embeddings: ["document"] })
+    // The stand-in saw one request for a reply, with no excerpt, and none for the question's vector: the one it holds is for the chunks.
+    expect(asked).toEqual({ model: [[]], embeddings: ["document"] })
   })
 
   test("ends the same way once the chunks have their vectors: what search by meaning alone brings is not asked about", async () => {
     const core = await answeringCore()
+    core.llm.reply(["NOT_RECORDED\n"])
 
     const byWord = await core.client.call("search.query", { query: BUDGET_QUESTION, legs: ["exact", "keyword"] })
     const byMeaning = await core.client.call("search.query", { query: BUDGET_QUESTION, legs: ["vector"] })
@@ -1144,9 +1209,32 @@ describe("a question about something the workspace does not hold, its budget", (
 
     expect([byWord.hits.length, byMeaning.hits.length]).toEqual([0, 10])
     expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "nothing_found", legs: ALL_LEGS_OK })
-    expect(answer.events).toEqual(["answer.state", "answer.done"])
-    expect(core.llm.requests).toEqual([])
+    expect(sentExcerpts(core)).toEqual([[]])
     expect(ownConnection(core).all("SELECT count(*) AS reads FROM read_audit")).toEqual([{ reads: 0 }])
+  })
+
+  test("is answered from general knowledge when it asks what something is, its line told as resting on that and on no source", async () => {
+    const core = await answeringCore()
+    core.llm.reply(["A budget is a plan of what may be spent [G]\n"])
+
+    const answer = await ask(core, "What is a budget?")
+
+    expect(answer.done).toMatchObject({ outcome: "partial" })
+    expect(answer.lines).toEqual([
+      {
+        n: 1,
+        kind: "headline",
+        text: "A budget is a plan of what may be spent",
+        citations: [],
+        screenOnly: false,
+        general: true,
+        meeting: false,
+        state: "not_confirmed",
+        reason: "unavailable",
+        confirmed: false
+      }
+    ])
+    expect(sentExcerpts(core)).toEqual([[]])
   })
 })
 
@@ -1169,16 +1257,27 @@ describe("a core whose chunks have their vectors, asked a question whose own vec
 
       expect(answer.done).toMatchObject({ outcome: "cited", legs: { exact: "ok", keyword: "ok", vector } })
       expect(answer.lines).toEqual([
-        { n: 1, kind: "headline", text: OWNER_HEADLINE, citations: ownerExcerpts(db), screenOnly: false, ...CHECKING, confirmed: false }
+        {
+          n: 1,
+          kind: "headline",
+          text: OWNER_HEADLINE,
+          citations: ownerExcerpts(db),
+          screenOnly: false,
+          general: false,
+          meeting: false,
+          ...CHECKING,
+          confirmed: false
+        }
       ])
       expect(core.llm.embedRequests.at(-1)).toMatchObject({ purpose: "query", texts: [TICKET_OWNER_QUESTION] })
     }
   )
 
   test.each(WITHOUT_THE_VECTOR)(
-    "ends a question that no word of is recorded as it does when the vector comes, though the model %s: nothing found, and no model asked",
+    "ends a question that no word of is recorded as it does when the vector comes, though the model %s: nothing found, and no excerpt sent",
     async (_how, steps, vector) => {
       const core = await answeringCore()
+      core.llm.reply(["NOT_RECORDED\n"]).reply(["NOT_RECORDED\n"])
       const withTheVector = await ask(core, BUDGET_QUESTION)
       core.llm.embedReply(steps)
 
@@ -1190,7 +1289,7 @@ describe("a core whose chunks have their vectors, asked a question whose own vec
         reason: "nothing_found",
         legs: { exact: "ok", keyword: "ok", vector }
       })
-      expect(core.llm.requests).toEqual([])
+      expect(sentExcerpts(core)).toEqual([[], []])
     }
   )
 })
@@ -1221,10 +1320,22 @@ describe("a question that comes with an image of the screen", () => {
         text: STATUS_HEADLINE,
         citations: [excerptTitled(firstRequest(core), TICKET_TITLE)],
         screenOnly: false,
+        general: false,
+        meeting: false,
         ...CHECKING,
         confirmed: false
       },
-      { n: 2, kind: "bullet", text: SCREEN_HEADLINE, citations: [], screenOnly: true, ...UNAVAILABLE, confirmed: false }
+      {
+        n: 2,
+        kind: "bullet",
+        text: SCREEN_HEADLINE,
+        citations: [],
+        screenOnly: true,
+        general: false,
+        meeting: false,
+        ...UNAVAILABLE,
+        confirmed: false
+      }
     ])
   })
 
@@ -1236,7 +1347,17 @@ describe("a question that comes with an image of the screen", () => {
     const served = await core.client.call("answer.get", { answerId: answer.answerId })
 
     const [message] = firstRequest(core).messages
-    const line = { n: 1, kind: "headline", text: SCREEN_HEADLINE, citations: [], screenOnly: true, ...UNAVAILABLE, confirmed: false }
+    const line = {
+      n: 1,
+      kind: "headline",
+      text: SCREEN_HEADLINE,
+      citations: [],
+      screenOnly: true,
+      general: false,
+      meeting: false,
+      ...UNAVAILABLE,
+      confirmed: false
+    }
     expect(core.llm.requests).toHaveLength(1)
     expect(message?.images).toEqual([SCREEN])
     expect(message?.text).toContain(NOTHING_SENT)
@@ -1357,7 +1478,7 @@ describe("a question asked in a meeting that is in session", () => {
       ["system", ON_TRACK],
       ["microphone", LOOKING]
     ])
-    core.llm.reply(["NOT_RECORDED\n", { end: USED }])
+    core.llm.reply(["NOT_RECORDED\n", { end: USED }]).reply(["NOT_RECORDED\n", { end: USED }])
 
     const alone = await ask(core, WHO)
     const inMeeting = await askIn(core, WHO)
@@ -1365,11 +1486,13 @@ describe("a question asked in a meeting that is in session", () => {
     expect(alone.done).toMatchObject({ outcome: "not_recorded", reason: "nothing_found" })
     expect(inMeeting.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so", legs: ALL_LEGS_OK })
     expect(searchedBy(core)).toEqual([[WHO], [`${ON_TRACK} ${WHO}`]])
-    expect(core.llm.requests).toHaveLength(1)
-    const sent = afterTheEvidence(firstRequest(core))
+    expect(sentExcerpts(core).map((labels) => labels.length > 0)).toEqual([false, true])
+    const [, asked] = core.llm.requests
+    if (asked === undefined) throw new Error("the stand-in was sent no request for the question asked in the meeting")
+    const sent = afterTheEvidence(asked)
     expect(sent[0]?.startsWith(NOTICE_OPENS)).toBe(true)
     expect(sent.slice(1)).toEqual(["<conversation>", `Them: ${ON_TRACK}`, `You: ${LOOKING}`, "</conversation>", "", `Question: ${WHO}`])
-    expect(firstRequest(core).messages[0]?.text).toMatch(/<evidence>\n\[E1\] source: /)
+    expect(asked.messages[0]?.text).toMatch(/<evidence>\n\[E1\] source: /)
     expect(firstTold(core, inMeeting.answerId)).toEqual({
       name: "answer.state",
       params: { answerId: inMeeting.answerId, state: "retrieving", question: WHO }
@@ -1431,7 +1554,7 @@ describe("a question asked in a meeting that is in session", () => {
     const STATUS_ASKED = "Quick one before we go: what is the status of ENG-101?"
     const KEPT_SPOKEN = [CHAIRS, WRITTEN, CHAIRED, STATUS_ASKED, "Zanzibar", "Fairweather", "Quick one"]
 
-    test("is not answered from what was just said in it: the user's own words are found by a search, and are no excerpt of this one", async () => {
+    test("is not answered from what was just said in it as from an excerpt: the user's own words are found by a search, and are no excerpt of this one", async () => {
       const core = await coreInMeeting(
         [
           ["microphone", CHAIRS],
@@ -1449,13 +1572,14 @@ describe("a question asked in a meeting that is in session", () => {
       expect(search.hits.map((hit) => hit.source)).toEqual(["meeting"])
       expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "nothing_found", legs: ALL_LEGS_OK })
       expect(answer.lines).toEqual([])
-      expect(core.llm.requests).toEqual([])
+      expect(sentExcerpts(core)).toEqual([[]])
       expect(searchedBy(core)[0]).toEqual([`${WRITTEN} Who chairs it?`])
     })
 
     test("with no question in words ends as it does in a meeting that is not kept: the line that is asked about is no excerpt of its own answer", async () => {
       const core = await coreInMeeting([["system", CHAIRED]])
       onTestFinished(() => core.platform.logger.assertNoContent(KEPT_SPOKEN))
+      core.llm.reply(["NOT_RECORDED\n", { end: USED }]).reply(["NOT_RECORDED\n", { end: USED }])
       const notKept = await askIn(core)
       await core.client.call("session.finish", {})
       const meetingId = await meetingIn(core, [["system", CHAIRED]], true)
@@ -1465,7 +1589,7 @@ describe("a question asked in a meeting that is in session", () => {
       expect(ownChunk(core, meetingId)).toContain(CHAIRED)
       expect(notKept.done).toMatchObject({ outcome: "not_recorded", reason: "nothing_found", legs: ALL_LEGS_OK })
       expect(kept.done).toMatchObject({ outcome: "not_recorded", reason: "nothing_found", legs: ALL_LEGS_OK })
-      expect(core.llm.requests).toEqual([])
+      expect(sentExcerpts(core)).toEqual([[], []])
     })
 
     test("keeps the lines of its answer when someone speaks while the model replies: the meeting's new line changes no excerpt it was sent", async () => {
@@ -2011,19 +2135,30 @@ describe("a core that runs without the vector extension", () => {
     expect(found.hits.flatMap((hit) => hit.legs)).not.toContain("vector")
     expect(answer.done).toMatchObject({ outcome: "cited", legs: KEYWORD_LEGS })
     expect(answer.lines).toEqual([
-      { n: 1, kind: "headline", text: OWNER_HEADLINE, citations: ownerExcerpts(db), screenOnly: false, ...CHECKING, confirmed: false }
+      {
+        n: 1,
+        kind: "headline",
+        text: OWNER_HEADLINE,
+        citations: ownerExcerpts(db),
+        screenOnly: false,
+        general: false,
+        meeting: false,
+        ...CHECKING,
+        confirmed: false
+      }
     ])
     expect(core.llm.embedRequests).toEqual([])
     expect(core.platform.logger.records.filter((record) => record.level === "error")).toEqual([])
   })
 
-  test("ends a question that no word of is recorded as not recorded, nothing found, without calling the model", async () => {
+  test("ends a question that no word of is recorded as not recorded, nothing found, with no excerpt sent to the model", async () => {
     const core = await answeringCore({ vecExtensionPath: null })
+    core.llm.reply(["NOT_RECORDED\n"])
 
     const answer = await ask(core, BUDGET_QUESTION)
 
     expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "nothing_found", legs: KEYWORD_LEGS })
-    expect(core.llm.requests).toEqual([])
+    expect(sentExcerpts(core)).toEqual([[]])
   })
 })
 

@@ -424,6 +424,8 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
           text: "The rollout starts on Monday.",
           citations: [1],
           screenOnly: false,
+          general: false,
+          meeting: false,
           state: "not_confirmed",
           reason: "not_stated",
           confirmed: false
@@ -434,6 +436,8 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
           text: "The deploy follows on Tuesday.",
           citations: [1, 2],
           screenOnly: false,
+          general: false,
+          meeting: false,
           state: "not_confirmed",
           reason: "not_stated",
           confirmed: false
@@ -2210,6 +2214,8 @@ describe("the method table", () => {
           text: "The dashboard shows two failed jobs.",
           citations: [],
           screenOnly: true,
+          general: false,
+          meeting: false,
           state: "not_confirmed",
           reason: "unavailable",
           confirmed: false
@@ -2246,7 +2252,7 @@ describe("the method table", () => {
     it.each([
       ["its text", { text: "The deploy follows on Tuesday." }],
       ["a citation", { citations: [2] }],
-      ["the word that it rests on the screen alone", { screenOnly: true }]
+      ["the word that it rests on the screen alone", { screenOnly: true, general: false, meeting: false }]
     ])("rejects a line that was withdrawn and still has %s", (_what, kept) => {
       const lines = [STORED_ANSWER.lines[0], { ...withdrawn, ...kept }]
 
@@ -3740,6 +3746,8 @@ describe("the method table", () => {
         text: string
         citations: number[]
         screenOnly: boolean
+        general: boolean
+        meeting: boolean
         state: "checking" | "confirmed" | "not_confirmed" | "withdrawn"
         reason:
           | "supported"

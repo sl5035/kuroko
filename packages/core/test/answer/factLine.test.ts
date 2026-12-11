@@ -254,7 +254,14 @@ describe("factLine", () => {
     "composes a line that reads back as itself from the text an answer is stored as: %s",
     (_written, label, predicate, facts, text) => {
       expect(factLine(label, predicate, facts)?.text).toBe(text)
-      expect(lineOf(`${text} [E1]`, "headline")).toEqual({ kind: "headline", text, excerpts: [1], screen: false })
+      expect(lineOf(`${text} [E1]`, "headline")).toEqual({
+        kind: "headline",
+        text,
+        excerpts: [1],
+        screen: false,
+        general: false,
+        meeting: false
+      })
     }
   )
 })

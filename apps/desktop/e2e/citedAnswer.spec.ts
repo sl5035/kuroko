@@ -36,6 +36,12 @@ const RECORD_LINE = "Theo Brandt owns ENG-101 (since 2026-10-10; was Maya Okafor
 const BY_NAME = "Who owns the billing migration now?"
 /** A question none of whose words is in the sample workspace, so the core finds nothing to put before a model. */
 const BUDGET = "What is the budget?"
+/** A question about a general term, which the scripted provider answers from general knowledge, and the line it answers with. */
+const GENERAL_QUESTION = "What is n-point jogging?"
+const GENERAL_LINE = "N-point jogging teaches a robot where its tool's tip is, by jogging the tip to one point from several angles"
+/** What the panel says of an answer that rests on general knowledge alone, and of a line marked as from it. */
+const FROM_GENERAL_KNOWLEDGE = "It comes from general knowledge, not from your sources: nothing checked it."
+const GENERAL_WHY = "This line comes from the model's general knowledge, not from your sources: nothing checked it."
 /** What is said in a meeting of the test's own, which by itself answers who owns the migration. */
 const HAND_OVER = "Theo Brandt owns the billing migration since 2026-10-10, before that it was Maya Okafor"
 const HAND_OVER_QUESTION = "Who owns the billing migration?"
@@ -184,7 +190,19 @@ test("a key typed into Settings has the core answer a question with its source, 
   expect(stored).toMatchObject({
     question: OWNER,
     state: "cited",
-    lines: [{ n: 1, kind: "headline", text: OWNER_LINE, citations: [1], screenOnly: false, state: "confirmed", reason: "supported" }],
+    lines: [
+      {
+        n: 1,
+        kind: "headline",
+        text: OWNER_LINE,
+        citations: [1],
+        screenOnly: false,
+        general: false,
+        meeting: false,
+        state: "confirmed",
+        reason: "supported"
+      }
+    ],
     citations: [{ n: 1, source: "linear" }]
   })
   expect(sentAsText()).toMatchObject([{ question: OWNER, reply: `${OWNER_LINE} [E1]` }])
@@ -198,11 +216,13 @@ test("a key typed into Settings has the core answer a question with its source, 
   await source.getByRole("button", { name: "Open", exact: true }).click()
   await expect.poll(opened).toEqual([issue.url])
 
-  // A question the sources say nothing of is put before no model: the provider is sent it to embed, and nothing else of it.
+  // A question the sources say nothing of is still put to the model, with no excerpt: it may know the answer from elsewhere.
+  // The stand-in does not, and says so.
   await ask(panel, BUDGET)
   await expect(standing(panel, 1)).toHaveText("Not recorded · Nothing in your sources matches the question.")
   expect(sentToEmbed()).toContain(BUDGET)
-  expect(sentAsText()).toHaveLength(1)
+  expect(sentAsText()).toHaveLength(2)
+  expect(sentAsText()[1]).toMatchObject({ question: BUDGET, excerpts: [], reply: "NOT_RECORDED" })
   expect(sentAsChecks()).toHaveLength(1)
 
   // A core that is killed takes the answer it is working out with it, which the panel says of that answer at once.
@@ -736,13 +756,64 @@ test("a plain question about who owns an issue is answered from its record, with
   expect(await core.call("answer.get", { answerId })).toMatchObject({
     question: RECORD_QUESTION,
     state: "cited",
-    lines: [{ n: 1, kind: "headline", text: RECORD_LINE, citations: [1], screenOnly: false, state: "confirmed", reason: "record" }],
+    lines: [
+      {
+        n: 1,
+        kind: "headline",
+        text: RECORD_LINE,
+        citations: [1],
+        screenOnly: false,
+        general: false,
+        meeting: false,
+        state: "confirmed",
+        reason: "record"
+      }
+    ],
     citations: [{ n: 1, source: "linear" }]
   })
   // Nothing was searched, so the provider was sent nothing for it: no question, no check, and not the question to embed.
   expect(models.requests()).toHaveLength(sent)
   core.close()
   expect(loggedOf(home, ["Theo Brandt", "Maya Okafor", "ENG-101"])).toEqual([])
+})
+
+test("a question general knowledge answers is answered so where the sources say nothing of it, its line marked General knowledge and checked by no model", async ({
+  home,
+  launchApp,
+  models
+}) => {
+  const app = await launchApp()
+  const toolbar = await app.firstWindow()
+  await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
+  const core = await answeringCore(home, models)
+  await toolbar.getByTitle("Answers and chat").click()
+  const panel = await windowAt(app, "#/chat")
+  const answer = panel.getByRole("article").first()
+  const sent = models.requests().length
+
+  // The stand-in knows what the term means, and says so citing general knowledge. The panel marks the line as such, says
+  // under it that the answer rests on none of the user's sources, and lists no source.
+  await ask(panel, GENERAL_QUESTION)
+  await expect(standing(panel, 0)).toHaveText(`Partial · ${FROM_GENERAL_KNOWLEDGE}`)
+  await expect(answer.getByText(GENERAL_LINE)).toBeVisible()
+  const marked = answer.getByText("General knowledge", { exact: true })
+  await expect(marked).toBeVisible()
+  await expect(marked).toHaveAttribute("title", GENERAL_WHY)
+  await expect(answer.getByRole("list", { name: "Sources" })).toHaveCount(0)
+  await panel.screenshot({ path: test.info().outputPath("general-knowledge.png"), animations: "disabled" })
+  const [answerId] = await panel.evaluate<string[]>(`window.api.invoke("answers:ids")`)
+  expect(await core.call("answer.get", { answerId })).toMatchObject({
+    question: GENERAL_QUESTION,
+    state: "partial",
+    lines: [{ n: 1, kind: "headline", text: GENERAL_LINE, citations: [], screenOnly: false, general: true, meeting: false }],
+    citations: []
+  })
+  // The question went to the model once, and its line to no check: there is no source it could be held to.
+  const since = models.requests().slice(sent)
+  expect(since.filter(({ kind }) => kind === "text")).toMatchObject([{ question: GENERAL_QUESTION, reply: `${GENERAL_LINE} [G]` }])
+  expect(since.filter(({ kind }) => kind === "check")).toEqual([])
+  core.close()
+  expect(loggedOf(home, [GENERAL_LINE])).toEqual([])
 })
 
 test("the owner question that names no key is answered with the issue's record among the excerpts, with when it changed hands and who had it before, and its line is confirmed", async ({
@@ -783,7 +854,17 @@ test("the owner question that names no key is answered with the issue's record a
     question: BY_NAME,
     state: "cited",
     lines: [
-      { n: 1, kind: "headline", text: OWNER_LINE, citations: [record.n], screenOnly: false, state: "confirmed", reason: "supported" }
+      {
+        n: 1,
+        kind: "headline",
+        text: OWNER_LINE,
+        citations: [record.n],
+        screenOnly: false,
+        general: false,
+        meeting: false,
+        state: "confirmed",
+        reason: "supported"
+      }
     ],
     citations: [{ n: record.n, source: "linear" }]
   })

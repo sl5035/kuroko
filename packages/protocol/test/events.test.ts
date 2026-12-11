@@ -59,6 +59,8 @@ const SAMPLES: { [E in EventName]: EventParams<E> } = {
       text: "The rollout starts on Monday.",
       citations: [1],
       screenOnly: false,
+      general: false,
+      meeting: false,
       state: "checking",
       reason: null,
       confirmed: false
@@ -319,7 +321,7 @@ describe("the event table", () => {
     const { params } = EVENTS["answer.line"]
     const lines = [
       { ...ANSWER_LINE, kind: "bullet", citations: [2, 5] },
-      { ...ANSWER_LINE, citations: [], screenOnly: true, state: "not_confirmed", reason: "unavailable" }
+      { ...ANSWER_LINE, citations: [], screenOnly: true, general: false, meeting: false, state: "not_confirmed", reason: "unavailable" }
     ]
 
     for (const line of lines) expect(params.parse({ answerId: "01JE0ANSWER", line })).toStrictEqual({ answerId: "01JE0ANSWER", line })
@@ -329,7 +331,7 @@ describe("the event table", () => {
     const { params } = EVENTS["answer.line"]
     const lines = [
       ANSWER_LINE,
-      { ...ANSWER_LINE, citations: [], screenOnly: true, state: "not_confirmed", reason: "unavailable" },
+      { ...ANSWER_LINE, citations: [], screenOnly: true, general: false, meeting: false, state: "not_confirmed", reason: "unavailable" },
       { ...ANSWER_LINE, state: "confirmed", reason: "supported", confirmed: true },
       { ...ANSWER_LINE, state: "confirmed", reason: "record", confirmed: true }
     ]
@@ -635,6 +637,8 @@ describe("the event table", () => {
         text: string
         citations: number[]
         screenOnly: boolean
+        general: boolean
+        meeting: boolean
         state: "checking" | "confirmed" | "not_confirmed" | "withdrawn"
         reason: LineReason | null
         confirmed: boolean

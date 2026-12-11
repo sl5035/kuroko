@@ -724,7 +724,7 @@ export const METHODS = {
         // nothing there, the call is refused with `invalid_params` and the message key NO_QUESTION_HEARD.
         question: z.string().min(1).max(2_000).refine(saysSomething).optional(),
         // The meeting the question is asked in. Its last lines go to the model as the conversation so far, which says
-        // what the question is about and is nothing an answer may rest on. The answer goes when the meeting does.
+        // what the question is about, and a line may rest on, as `meeting` says. The answer goes when the meeting does.
         meetingId: MEETING_ID_SCHEMA.optional(),
         // The user's screen as the question is asked, for a question about what it shows. A line of the answer may then
         // rest on the image in place of an excerpt, which the line says as `screenOnly`.
