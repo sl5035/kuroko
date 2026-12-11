@@ -6,11 +6,13 @@ import { personRef, type PayloadOf } from "../../src/connectors/contract"
 import { isoTime } from "../../src/ingest/encoding"
 import { TRUNCATE_QUIET_MS } from "../../src/ingest/truncate"
 import { entityIdOf, identityIdOf } from "../../src/ledger/ids"
+import { memorySecrets } from "../../src/platform/secrets"
 import { openDatabase, readIdentity, readPrincipal, type Db } from "../../src/store/index"
 import { FakeClock, MemoryLogger, ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
 import { at, issue, NUMBER_FOURTEEN, numberFourteen, START } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
 import { clockAfter, eventLoopTurn, ownTestCore, SMALL_WORKSPACE } from "../server/support"
+import { replyText, SMALL_REPLIES } from "./smallReplies"
 import { caughtUp, clockAtStart, withAccount } from "./support"
 
 type Stretch = MethodResult<"facts.get">["facts"][number]["history"][number]
@@ -18,6 +20,7 @@ type Value = Pick<Stretch, "valueKind" | "valueKey" | "text" | "category">
 
 /** The account a load of the sample workspace makes, named after its folder. */
 const SMALL = "fixture-small"
+const KEY = "made-up-openai-key-0123456789"
 /** When the workspace's first issue was made, when it changed hands and when its due date moved, by its tracker's clock. */
 const MADE = "2026-10-01T09:30:00.000Z"
 const HANDED_OVER = "2026-10-10T10:05:00.000Z"
@@ -47,6 +50,16 @@ function ownConnection(dbFile: string): Db {
   const db = openDatabase({ file: dbFile, vecExtensionPath: null, logger: new MemoryLogger() })
   onTestFinished(() => db.close())
   return db
+}
+
+/** Every row of the timeline's three tables, each in the order of its key. */
+function timelineRows(db: Db): unknown[] {
+  return [
+    db.all("SELECT * FROM fact ORDER BY id"),
+    db.all("SELECT * FROM fact_claim ORDER BY fact_id, claim_id, role"),
+    db.all("SELECT * FROM claim ORDER BY id"),
+    db.all("SELECT * FROM decision_question ORDER BY claim_id")
+  ]
 }
 
 /** A whole core that has loaded the sample workspace as far as its clock stands. */
@@ -263,18 +276,13 @@ describe("a rebuild of the timeline on a core that read the facts of the workspa
       await client.call("dev.seed", { path: SMALL_WORKSPACE })
     }
     const db = ownConnection(core.paths.dbFile)
-    const timeline = (): unknown[] => [
-      db.all("SELECT * FROM fact ORDER BY id"),
-      db.all("SELECT * FROM fact_claim ORDER BY fact_id, claim_id, role"),
-      db.all("SELECT * FROM claim ORDER BY id")
-    ]
     // The workspace's one deletion has the log emptied two seconds after a load. Then nothing waits in the queue, and whatever a
     // rebuild found different would be the store's own.
     clock.advance(TRUNCATE_QUIET_MS)
     await client.call("health", {})
     expect((await client.call("health", {})).jobs).toEqual({ pending: 0, running: 0, failed: 0 })
     const held = await client.call("facts.get", { key: "ENG-101" })
-    const before = timeline()
+    const before = timelineRows(db)
 
     const rebuilt = await client.call("facts.rebuild", {})
 
@@ -292,8 +300,106 @@ describe("a rebuild of the timeline on a core that read the facts of the workspa
       failed: 0
     })
     expect(db.all("SELECT id FROM fact WHERE retracted_at IS NOT NULL").length).toBeGreaterThan(0)
-    expect(timeline()).toEqual(before)
+    expect(timelineRows(db)).toEqual(before)
     expect(await client.call("facts.get", { key: "ENG-101" })).toEqual(held)
+  })
+
+  /**
+   * Loads the workspace with a key for the scripted OpenAI on the fifth of October, on the eleventh and after its end, then puts each
+   * unit of what people wrote and said to the model, answered by its reply written by hand; returns once nothing waits in the queue.
+   */
+  async function loadedAndReadByAModel(): Promise<{ testCore: TestCore; db: Db }> {
+    const clock = new FakeClock(Date.parse("2026-10-05T00:00:00.000Z"))
+    const testCore = await ownTestCore({ devMethods: true, clock, secrets: memorySecrets({ "openai.apiKey": KEY }) })
+    const { client, core, providers } = testCore
+    await client.call("dev.seed", { path: SMALL_WORKSPACE })
+    for (const until of [Date.parse("2026-10-11T00:00:00.000Z"), clockAfter(SMALL_WORKSPACE).now()]) {
+      clock.advance(until - clock.now())
+      await client.call("dev.seed", { path: SMALL_WORKSPACE })
+    }
+    const db = ownConnection(core.paths.dbFile)
+    // With a key, what the loads cut waits for its vectors, whose jobs are due at once.
+    await caughtUp(testCore, db)
+    for (const written of SMALL_REPLIES) {
+      providers.openai.extractReply([replyText(written)])
+      const { source, objectId } = written
+      expect(await client.call("dev.extractUnit", { accountId: SMALL, source, objectId })).toMatchObject({ outcome: "read" })
+    }
+    clock.advance(TRUNCATE_QUIET_MS)
+    await caughtUp(testCore, db)
+    expect((await client.call("health", {})).jobs).toEqual({ pending: 0, running: 0, failed: 0 })
+    expect(db.all("SELECT id FROM fact WHERE retracted_at IS NOT NULL").length).toBeGreaterThan(0)
+    return { testCore, db }
+  }
+
+  /** How many requests each kind of call has sent the scripted OpenAI, and how many calls the meter kept. */
+  function asked({ providers }: TestCore, db: Db): unknown {
+    const { requests, extractRequests, embedRequests } = providers.openai
+    const calls = db.get("SELECT count(*) AS calls FROM model_call")
+    return { requests: requests.length, extractions: extractRequests.length, embeddings: embedRequests.length, calls }
+  }
+
+  /** Every link of a version to a claim a model read that bears it out. */
+  const modelCorroborations = `SELECT fact_claim.fact_id AS factId, fact_claim.claim_id AS claimId, fact_claim.role
+    FROM fact_claim JOIN claim ON claim.id = fact_claim.claim_id
+    WHERE claim.method = 'llm' AND fact_claim.role = 'corroborates' ORDER BY fact_claim.fact_id, fact_claim.claim_id`
+
+  test("finds the facts a model read as they were stored and writes nothing, and asks no model", async () => {
+    const { testCore, db } = await loadedAndReadByAModel()
+    const { client } = testCore
+    // The kickoff's owner and due date, the merge of the pull request and the status line: each bears out a tracker's stretch.
+    expect(db.get("SELECT count(*) AS claims FROM claim WHERE method = 'llm'")).toEqual({ claims: 8 })
+    expect(db.all(modelCorroborations)).toHaveLength(4)
+    const held = await client.call("facts.get", { key: "ENG-101" })
+    const before = timelineRows(db)
+    const askedBefore = asked(testCore, db)
+
+    const rebuilt = await client.call("facts.rebuild", {})
+
+    // The seven keys of the trackers, and the keys of the topics the model's decisions found: it speaks of no other.
+    expect(rebuilt).toEqual({
+      items: 3,
+      itemsReplaced: 0,
+      itemsOwed: 0,
+      keysChangedByItems: 0,
+      keys: 10,
+      keysRewritten: 0,
+      versionsRetracted: 0,
+      versionsInserted: 0,
+      versionsRelinked: 0,
+      failed: 0
+    })
+    expect(timelineRows(db)).toEqual(before)
+    expect(await client.call("facts.get", { key: "ENG-101" })).toEqual(held)
+    expect(asked(testCore, db)).toEqual(askedBefore)
+  })
+
+  test("links again the evidence a model's claim gave once it was lost, and asks no model", async () => {
+    const { testCore, db } = await loadedAndReadByAModel()
+    const before = timelineRows(db)
+    const lost = db.get<{ factId: number; claimId: string; role: string }>(modelCorroborations)
+    if (lost === undefined) throw new Error("no version rests on a claim a model read")
+    expect(
+      db.run("DELETE FROM fact_claim WHERE fact_id = ? AND claim_id = ? AND role = ?", lost.factId, lost.claimId, lost.role).changes
+    ).toBe(1)
+    const askedBefore = asked(testCore, db)
+
+    const rebuilt = await testCore.client.call("facts.rebuild", {})
+
+    expect(rebuilt).toEqual({
+      items: 3,
+      itemsReplaced: 0,
+      itemsOwed: 0,
+      keysChangedByItems: 0,
+      keys: 10,
+      keysRewritten: 1,
+      versionsRetracted: 0,
+      versionsInserted: 0,
+      versionsRelinked: 1,
+      failed: 0
+    })
+    expect(timelineRows(db)).toEqual(before)
+    expect(asked(testCore, db)).toEqual(askedBefore)
   })
 })
 
