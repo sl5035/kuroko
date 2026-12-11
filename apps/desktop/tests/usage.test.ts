@@ -435,9 +435,9 @@ describe("what the Usage section has of its calls once the cap's is beside the t
 
 /** What Usage says while nothing is paused, and why something is, each the whole of its line. */
 const NOTHING_PAUSED =
-  "What Kuroko did by itself in the last 24 hours is under the cap. The cap holds that work: embedding new and changed items and reading facts out of them, judging the other side's questions and preparing their suggestions while suggestions are on, and searching further for an answer. None of it runs on a model Kuroko has no price for."
+  "What Kuroko did by itself in the last 24 hours is under the cap. The cap holds that work: embedding new and changed items and reading what people write and say for facts, judging the other side's questions and preparing their suggestions while suggestions are on, and searching further for an answer. None of it runs on a model Kuroko has no price for."
 const PAUSED_OVER_CAP =
-  "Paused: what Kuroko did by itself in the last 24 hours reached the cap, so it is not embedding new or changed items or reading facts out of them, and search finds them by their words alone. Meanwhile no question of the other side is judged, no suggestion is prepared and no answer is searched further. Embedding and the reading of facts go on by themselves as that spending passes out of the last 24 hours. Answers you ask for are still given, with no further search, and listening is never paused."
+  "Paused: what Kuroko did by itself in the last 24 hours reached the cap, so it is not embedding new or changed items or reading what people write and say for facts, and search finds those items by their words alone. Meanwhile no question of the other side is judged, no suggestion is prepared and no answer is searched further. Embedding and the reading of what people write and say go on by themselves as that spending passes out of the last 24 hours. Answers you ask for are still given, with no further search, and listening is never paused."
 const PAUSED_UNPRICED =
   "Paused: Kuroko has no price for the embedding model in use, so the cap could not count what embedding costs, and Kuroko is not embedding new or changed items: search finds them by their words alone. Meanwhile no suggestion is prepared and no answer is searched further. Under Models, choose Default for Embedding, or a model Kuroko has a price for. Answers you ask for are still given, with no further search, and listening is never paused."
 
@@ -490,7 +490,7 @@ describe("what Usage says of the cap on what Kuroko spends by itself", () => {
     expect(budgetWords(standing({ unpromptedUsd: 4.9999 })).paused).toBe(NOTHING_PAUSED)
   })
 
-  it("says, once the cap is reached, that new items are neither embedded nor read for facts, and that both go on by themselves as that spending passes", () => {
+  it("says, once the cap is reached, that new items are not embedded and what people write and say is not read for facts, and that both go on by themselves as that spending passes", () => {
     expect(budgetWords(standing({ unpromptedUsd: 5, paused: "over_cap" })).paused).toBe(PAUSED_OVER_CAP)
   })
 
@@ -499,9 +499,9 @@ describe("what Usage says of the cap on what Kuroko spends by itself", () => {
   })
 
   // Nothing that passes out of the 24 hours ends a pause at a cap of 0: only a raised cap does.
-  it("says, at a cap of 0 and at no other, that nothing new is embedded or read for facts until the cap is raised", () => {
+  it("says, at a cap of 0 and at no other, that nothing new is embedded and nothing people write and say is read for facts until the cap is raised", () => {
     expect(budgetWords(standing({ capUsd: 0, paused: "over_cap" })).paused).toBe(
-      "Paused: the cap is $0.00, so Kuroko embeds nothing new or changed and reads no facts out of it by itself until the cap is raised, and search finds new items by their words alone. Meanwhile no question of the other side is judged, no suggestion is prepared and no answer is searched further. Answers you ask for are still given, with no further search, and listening is never paused."
+      "Paused: the cap is $0.00, so Kuroko embeds nothing new or changed and does not read what people write and say for facts by itself until the cap is raised, and search finds new items by their words alone. Meanwhile no question of the other side is judged, no suggestion is prepared and no answer is searched further. Answers you ask for are still given, with no further search, and listening is never paused."
     )
     expect(budgetWords(standing({ capUsd: 0.0001, unpromptedUsd: 0.0001, paused: "over_cap" })).paused).toBe(PAUSED_OVER_CAP)
   })
@@ -519,7 +519,7 @@ describe("every sentence of what Usage says of the cap", () => {
       "Calls of that work whose cost Kuroko could not tell, and so could not count: {count}.",
       NOTHING_PAUSED,
       PAUSED_OVER_CAP,
-      "Paused: the cap is {cap}, so Kuroko embeds nothing new or changed and reads no facts out of it by itself until the cap is raised, and search finds new items by their words alone. Meanwhile no question of the other side is judged, no suggestion is prepared and no answer is searched further. Answers you ask for are still given, with no further search, and listening is never paused.",
+      "Paused: the cap is {cap}, so Kuroko embeds nothing new or changed and does not read what people write and say for facts by itself until the cap is raised, and search finds new items by their words alone. Meanwhile no question of the other side is judged, no suggestion is prepared and no answer is searched further. Answers you ask for are still given, with no further search, and listening is never paused.",
       PAUSED_UNPRICED
     ]
     for (const sentence of sentences) expect(listed).toContain(sentence)
