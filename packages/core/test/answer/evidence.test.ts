@@ -67,6 +67,18 @@ function messages(...texts: string[]): ChunkRow[] {
   return texts.map((text, index) => chunkRow({ id: `m${index + 1}`, text }))
 }
 
+/** The lines of the pack of the messages "See OPS-1." and "The rollout starts on Monday." with OPS-1's record, written out. */
+const OPS_PACK_LINES = [
+  "[E1] source: slack · title: #launch: The rollout starts on Monday. · date: 2026-10-10 · visibility: public",
+  "See OPS-1.",
+  "",
+  "[E2] source: slack · title: #launch: The rollout starts on Monday. · date: 2026-10-10 · visibility: public",
+  "The rollout starts on Monday.",
+  "",
+  "[E3] source: linear · record of the issue: OPS-1 A made-up issue · visibility: public",
+  "status: Todo, from when it was made, holds today"
+]
+
 // The made-up ticket a mark names, as an object of its tracker, and two of its values that later changes replaced.
 const TICKET = { accountId: "acct-work", source: "linear", objectId: "issue:ENG-142" }
 const OWNER_REPLACED: SupersededValue = { field: "owner", item: "ENG-142", object: TICKET, changedOn: "2026-12-01" }
@@ -784,7 +796,10 @@ describe("buildEvidencePack with topics' records", () => {
     const { recordOf } = recordsOf(recordFor("OPS-1"))
     const { topicsOf, asked } = topicsIn({})
 
-    expect(buildEvidencePack(chunks, recordOf, topicsOf)).toStrictEqual(buildEvidencePack(chunks, recordOf))
+    const pack = buildEvidencePack(chunks, recordOf, topicsOf)
+
+    expect(inside(pack)).toEqual(OPS_PACK_LINES)
+    expect(pack).toStrictEqual(buildEvidencePack(chunks, recordOf))
     expect(asked).toEqual(["m1", "m2"])
   })
 })
@@ -834,6 +849,7 @@ describe("buildEvidencePack with marks of replaced values", () => {
 
     const pack = buildEvidencePack(chunks, recordOf, undefined, supersededOf)
 
+    expect(inside(pack)).toEqual(OPS_PACK_LINES)
     expect(pack).toStrictEqual(buildEvidencePack(chunks, recordOf))
     expect(pack.excerpts.map(({ chunk, record }) => [chunk.id, record === undefined])).toEqual([
       ["m1", true],
