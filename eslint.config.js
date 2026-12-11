@@ -177,7 +177,7 @@ const MODEL_SDKS = [
   { library: "@anthropic-ai/sdk", adapter: `${CORE_SRC}/models/anthropic.ts` }
 ]
 
-// Each library that reads what a stranger wrote, with the one file that may import it: that file runs only in a worker
+// Each library that parses a stranger's file, with the one file that may import it: that file runs only in a worker
 // thread, where a hostile file meets the thread's bounds and not the core's.
 const THREAD_LIBRARIES = [{ library: "unpdf", file: `${CORE_SRC}/connectors/localfs/pdfText.ts` }]
 
