@@ -52,6 +52,7 @@ A test that starts a meeting of the app's own launches the app with `startedOnSt
 
 - At the root of the repository, `.github/workflows/ci.yml` runs `pnpm check` (lint, format, typecheck, the check of the sample workspace's files and unit tests) on Linux, on every pull request and on every push to `dev`, where work is merged, and to `main`, where `dev` goes for a release. It runs none of these tests.
 - At the root of the repository, `.github/workflows/mac.yml` runs `pnpm e2e` on GitHub's `macos-latest` runner, on a pull request that changes `apps/desktop/**`, `packages/**`, `pnpm-lock.yaml` or that workflow file, and on the same pushes. `CI` is set there, so the test of the capture's frames never runs on it.
+- At the root of the repository, `.github/workflows/release.yml` packages the app and publishes it as a GitHub release on every push to `main`, and runs no test ([desktop.md](desktop.md), "Packaging and signing").
 
 ### What no test of the whole app covers
 

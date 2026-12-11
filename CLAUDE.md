@@ -122,6 +122,7 @@ For the evaluation code:
 - `pnpm dev` runs the desktop app from the source tree.
 - `pnpm e2e` builds the app and runs it under Playwright (`apps/desktop/e2e`) on a temporary data folder, with a stand-in for the Keychain. A run that skipped a test is not a full run.
 - `pnpm build:local` builds, packages and signs the app with the Mac's Apple Development certificate, and replaces `/Applications/Kuroko.app`.
+- A push to `main` publishes a release of the app (`.github/workflows/release.yml`).
 - `pnpm kuroko <command>` is the command line, on the development data folder unless `--home <dir>` or `KUROKO_HOME` names another.
 - `pnpm eval fixtures [--check]` writes the sample workspace, or checks it. `pnpm eval retrieval` measures search on it. `pnpm check` holds the result to the floors in `packages/evals/gates.json`. The other `eval` commands are run by hand.
 

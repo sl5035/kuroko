@@ -15,6 +15,7 @@
     "coreBundle.ts",
     "developmentPolicy.ts",
     "playwright.config.ts",
+    "scripts/release-version.mts",
     "vitest.config.mts"
   ]
 }

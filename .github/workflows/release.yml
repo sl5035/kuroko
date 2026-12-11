@@ -1,0 +1,53 @@
+name: Release
+
+# Every push to main is released: the app is packaged as a disk image for an Apple Silicon Mac, and a GitHub release
+# holds it under the tag v<version>, made only once the image is built. The version is the next patch after the latest
+# release, or the app's package.json version when that is later (apps/desktop/scripts/release-version.mts).
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+# A push made while a release runs waits for it, so that the two cannot take the same version.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Every tag, for the version.
+          fetch-depth: 0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Nothing when the commit has a release already, as when this run is made again.
+      - id: version
+        run: |
+          version="$(node apps/desktop/scripts/release-version.mts)"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - if: steps.version.outputs.version != ''
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: bash scripts/package-release.sh "$VERSION"
+      - if: steps.version.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          NOTES: >-
+            For a Mac with Apple Silicon. Open the disk image and drag Kuroko to Applications.
+            Apple has not checked this app, so macOS refuses to open it the first time.
+            Then open System Settings, then Privacy & Security, and press Open Anyway beside Kuroko.
+            To macOS each version is a new app: it asks again for the microphone, the screen and the Keychain.
+        run: >-
+          gh release create "v$VERSION" "apps/desktop/release/Kuroko-$VERSION-arm64.dmg"
+          --target "$GITHUB_SHA" --title "Kuroko $VERSION" --notes "$NOTES" --generate-notes
