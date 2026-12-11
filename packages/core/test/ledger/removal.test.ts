@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { extractUnit, type ExtractSeams } from "../../src/ingest/extract"
 import type { ExtractedStatement } from "../../src/ingest/extractPrompt"
+import { VERDICT_ROLE } from "../../src/ingest/verdictPrompt"
 import { ensureEntity, recomputeKey, replaceObjectClaims } from "../../src/ledger/facts"
 import { topicIdOf } from "../../src/ledger/ids"
 import { removeTimelineStep, TIMELINE_STEP, type TimelineStep } from "../../src/ledger/removal"
@@ -645,7 +646,8 @@ function openReadingBench(): ReadingBench {
   for (const accountId of [CHAT, SIDE]) connect(models.db, accountId)
   const bench: Bench = { db: models.db, clock: models.clock, random: seededRandom(1), logger: models.logger }
   const extractionModel = (): string | null => servingModel("extract", models.settings, models.secrets, CATALOG)?.model ?? null
-  return { ...bench, models, seams: { ...bench, models: models.runner, extractionModel } }
+  const verdictModel = (): string | null => servingModel(VERDICT_ROLE, models.settings, models.secrets, CATALOG)?.model ?? null
+  return { ...bench, models, seams: { ...bench, models: models.runner, extractionModel, verdictModel } }
 }
 
 /**

@@ -98,7 +98,13 @@ async function readDecision(bench: Bench, meetingId: string): Promise<string> {
     replaces: ""
   }
   providers.openai.extractReply([JSON.stringify({ claims: [statement] })])
-  const seams: ExtractSeams = { ...bench, models, extractionModel: () => servingExtractionModel(bench.db, secrets, CATALOG) }
+  // A spoken decision is never put to the verdict.
+  const seams: ExtractSeams = {
+    ...bench,
+    models,
+    extractionModel: () => servingExtractionModel(bench.db, secrets, CATALOG),
+    verdictModel: () => null
+  }
   const unit = { accountId: MEETINGS_ACCOUNT, source: "meeting", unitKey: `meeting:${meetingId}:0` }
   expect(await extractUnit(seams, unit, { budget: "unprompted" })).toMatchObject({ outcome: "read", stored: 1 })
   const line = { accountId: MEETINGS_ACCOUNT, source: "meeting", objectId: `transcript_segment:${meetingId}/1` }

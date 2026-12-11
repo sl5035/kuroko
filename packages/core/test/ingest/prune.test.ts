@@ -12,6 +12,7 @@ import {
   RETRACTED_KEPT_MS,
   startPruneLooks
 } from "../../src/ingest/prune"
+import { VERDICT_ROLE } from "../../src/ingest/verdictPrompt"
 import { recomputeKey, replaceObjectClaims, type ObjectClaim } from "../../src/ledger/facts"
 import { topicIdOf } from "../../src/ledger/ids"
 import { subjectTimeline } from "../../src/ledger/timeline"
@@ -290,7 +291,8 @@ describe("the job that prunes the timeline", () => {
     connect(models.db, ACCOUNT)
     const bench: PruneBench = { db: models.db, clock: models.clock, random: seededRandom(1), logger: new MemoryLogger() }
     const extractionModel = (): string | null => servingModel("extract", models.settings, models.secrets, CATALOG)?.model ?? null
-    const seams: ExtractSeams = { ...bench, logger: models.logger, models: models.runner, extractionModel }
+    const verdictModel = (): string | null => servingModel(VERDICT_ROLE, models.settings, models.secrets, CATALOG)?.model ?? null
+    const seams: ExtractSeams = { ...bench, logger: models.logger, models: models.runner, extractionModel, verdictModel }
     const unit = { accountId: ACCOUNT, source: "slack", unitKey: `window:C-launch:${at(30)}` }
     const text = "Decision: cap webhook retries at 3."
     const quote = "cap webhook retries at 3"

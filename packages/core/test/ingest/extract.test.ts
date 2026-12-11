@@ -1,4 +1,4 @@
-import { EXTRACTION_DROP_REASONS } from "@kuroko/protocol"
+import { EXTRACTION_DROP_REASONS, type DecisionVerdict } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
 import { eventIdOf } from "../../src/ingest/append"
@@ -16,6 +16,7 @@ import {
   MEETING_QUIET_MS,
   OWED_PAGE,
   servingExtractionModel,
+  type ExtractOptions,
   type ExtractOutcome,
   type ExtractSeams
 } from "../../src/ingest/extract"
@@ -24,8 +25,11 @@ import { EXTRACT_PROMPT, type ExtractedStatement } from "../../src/ingest/extrac
 import { deriveFacts } from "../../src/ingest/facts"
 import { drain, type RunSummary } from "../../src/ingest/jobs"
 import type { UnitKind } from "../../src/ingest/units"
+import { VERDICT_ROLE, verdictRequest, type VerdictReply } from "../../src/ingest/verdictPrompt"
 import { decisionSentenceKeyOf, entityIdOf, extractionDerivationIdOf, identityIdOf, topicIdOf } from "../../src/ledger/ids"
+import { locateQuote } from "../../src/ledger/quote"
 import { removeTimelineStep } from "../../src/ledger/removal"
+import { subjectTimeline } from "../../src/ledger/timeline"
 import { CATALOG as SHIPPED_CATALOG } from "../../src/models/catalog"
 import { servingModel } from "../../src/models/config"
 import { ProviderError, type ProviderName } from "../../src/models/types"
@@ -37,12 +41,13 @@ import { writeChunk, type ChunkRow, type UnitRef } from "../../src/store/chunks"
 import { insertClaim, type FactKey } from "../../src/store/claims"
 import { openDatabase, type Db } from "../../src/store/database"
 import { readEntity } from "../../src/store/entities"
-import { readHead, type ObjectRef } from "../../src/store/events"
+import { readHead, storedVersion, type ObjectRef } from "../../src/store/events"
 import { insertExtractionRun } from "../../src/store/extractionRuns"
 import { MEETINGS_ACCOUNT } from "../../src/store/meetings"
 import type { BudgetClass } from "../../src/store/modelCalls"
 import { readIdentity, readPrincipal } from "../../src/store/people"
 import { readSettings, writeSetting } from "../../src/store/settings"
+import { topicDecisionClaims } from "../../src/store/topics"
 import { FakeClock, MemoryLogger, type ReplyStep } from "../../src/testing/index"
 import { said } from "../ledger/support"
 import { calls, CATALOG, openModelBench, type ModelBench } from "../models/support"
@@ -205,6 +210,7 @@ function openReadingBench(
     ...bench,
     models: models.runner,
     extractionModel: () => servingModel("extract", models.settings, models.secrets, CATALOG)?.model ?? null,
+    verdictModel: () => servingModel(VERDICT_ROLE, models.settings, models.secrets, CATALOG)?.model ?? null,
     onFactsChanged: (subjectIds) => void told.push(subjectIds)
   }
   return { ...bench, models, seams, told }
@@ -1064,7 +1070,7 @@ describe("extractUnit, of a decision", () => {
     expect([readings(bench), modelClaims(bench), objectsSent(bench), topics(bench), bench.told]).toEqual([[], [], 0, [], []])
   })
 
-  test("founds a later decision's own topic, which takes no name, where it meets one of free text, and asks the model nothing more", async () => {
+  test("founds a later decision's own topic, which takes no name, where it meets one of free text while no model serves the verdict, and asks nothing more", async () => {
     const bench = openReadingBench()
     append(bench, [message("m9", { createdAt: at(30), text: MOVING_TEXT }), message("m10", { createdAt: at(90), text: KEEPING_TEXT })])
     bench.models.openai.extractReply(replying(decision(MOVING_QUOTE, WHERE_QUESTION)))
@@ -1072,7 +1078,7 @@ describe("extractUnit, of a decision", () => {
     const asked = bench.models.openai.extractRequests.length
     bench.models.openai.extractReply(replying(decision(KEEPING_QUOTE, WHERE_QUESTION)))
 
-    const outcome = await read(bench, windowAt(90))
+    const outcome = await extractUnit({ ...bench.seams, verdictModel: () => null }, windowAt(90), { budget: "unprompted" })
 
     const first = topicOf(bench, { accountId: ACCOUNT, source: "slack", objectId: "m9" }, MOVING_TEXT, MOVING_QUOTE)
     const own = topicOf(bench, { accountId: ACCOUNT, source: "slack", objectId: "m10" }, KEEPING_TEXT, KEEPING_QUOTE)
@@ -1176,6 +1182,429 @@ describe("extractUnit, of a decision", () => {
       "search index",
       onItem,
       "review pass",
+      "window:C-launch"
+    ])
+  })
+})
+
+// The two windows' messages on where the search index lives, and what code compares of each decision.
+const MOVING = message("m9", { createdAt: at(30), text: MOVING_TEXT })
+const KEEPING = message("m10", { createdAt: at(90), text: KEEPING_TEXT })
+const MOVED: ObjectRef = { accountId: ACCOUNT, source: "slack", objectId: "m9" }
+const KEPT: ObjectRef = { accountId: ACCOUNT, source: "slack", objectId: "m10" }
+const MOVING_KEY = decisionSentenceKeyOf(MOVING_QUOTE)
+const KEEPING_KEY = decisionSentenceKeyOf(KEEPING_QUOTE)
+// The move written again half an hour later, to another cluster.
+const NEWEST_TEXT = "We move the search index to the newest cluster."
+const NEWEST_QUOTE = "move the search index to the newest cluster"
+// Five services the channel places on the old cluster half an hour in, and on the new one an hour later, each its own question.
+const SERVICES = ["billing service", "search index", "mail relay", "audit store", "build cache"]
+
+/** The topics the two decisions found: the move's, which the question names, and the one the keeping's place founds. */
+interface PairTopics {
+  first: string
+  own: string
+}
+
+/** A bench whose channel holds the move half an hour in and, an hour later, the decision to keep the index where it is. */
+function withPair(store?: (db: Db, id: string) => void): ReadingBench {
+  const bench = openReadingBench(undefined, store)
+  append(bench, [MOVING, KEEPING])
+  return bench
+}
+
+/** Reads the move's window, whose decision founds the topic the question names. */
+async function readMove(bench: ReadingBench): Promise<PairTopics> {
+  bench.models.openai.extractReply(replying(decision(MOVING_QUOTE, WHERE_QUESTION)))
+  await read(bench, windowAt(30))
+  return { first: topicOf(bench, MOVED, MOVING_TEXT, MOVING_QUOTE), own: topicOf(bench, KEPT, KEEPING_TEXT, KEEPING_QUOTE) }
+}
+
+/** Reads the keeping's window as work nobody asked for unless the test says otherwise, the verdict answering with the steps. */
+function readKeeping(bench: ReadingBench, steps: ReplyStep[], options: ExtractOptions = { budget: "unprompted" }): Promise<ExtractOutcome> {
+  bench.models.openai.extractReply(replying(decision(KEEPING_QUOTE, WHERE_QUESTION)))
+  bench.models.openai.verdictReply(steps)
+  return extractUnit(bench.seams, windowAt(90), options)
+}
+
+/** The verdict's reply on a later decision against an earlier one, each quote as its line writes it unless the test says otherwise. */
+function judging(verdict: DecisionVerdict, fields: Partial<VerdictReply> = {}): ReplyStep[] {
+  const reply: VerdictReply = { new_quote: KEEPING_QUOTE, old_quote: MOVING_QUOTE, basis: "One index lives on one cluster.", verdict }
+  return [JSON.stringify({ ...reply, ...fields })]
+}
+
+/** Waits until the reading has put its first pair to the verdict, whose reply then waits on the clock. */
+async function untilJudging(bench: ReadingBench): Promise<void> {
+  for (let turns = 0; bench.models.openai.verdictRequests.length === 0 && turns < 50; turns += 1) await eventLoopTurn()
+  // The reply's pause is set once the call is read from.
+  await eventLoopTurn()
+}
+
+/** Each decision claim stored, the earliest first: its object, topic, value and tier. */
+function decisionsStored({ db }: Bench): { objectId: string; subjectId: string; valueKey: string; tier: number }[] {
+  return db.all(
+    `SELECT object_id AS objectId, subject_id AS subjectId, value_key AS valueKey, tier FROM claim WHERE predicate = 'decision'
+     ORDER BY effective_from, object_id`
+  )
+}
+
+describe("extractUnit, of a decision put to the verdict", () => {
+  test("closes the decision in force at the time of a later one of free text the verdict says replaces it, each quoted where it stands", async () => {
+    const bench = withPair()
+    const { first } = await readMove(bench)
+
+    const outcome = await readKeeping(bench, judging("supersedes"))
+
+    expect(outcome).toMatchObject({ outcome: "read", stored: 1 })
+    expect(decisionsStored(bench)).toEqual([
+      { objectId: "m9", subjectId: first, valueKey: MOVING_KEY, tier: 2 },
+      { objectId: "m10", subjectId: first, valueKey: KEEPING_KEY, tier: 2 }
+    ])
+    expect(decidedOn(bench, first)).toBe(`${MOVING_KEY}[10-10T09:30,10-10T10:30) ${KEEPING_KEY}[10-10T10:30,open)`)
+    // What a look-up of the question is told: the topic it names alone, the keeping now and the move before it.
+    const [key] = subjectTimeline(bench.db, first)?.keys ?? []
+    expect([found(bench, WHERE_QUESTION), key?.current.map(({ valueKey }) => valueKey), key?.replaced?.valueKey]).toEqual([
+      [first],
+      [KEEPING_KEY],
+      MOVING_KEY
+    ])
+    expect(bench.db.all("SELECT speech_act AS act FROM claim WHERE predicate = 'decision'")).toEqual([
+      { act: "decides" },
+      { act: "decides" }
+    ])
+    for (const claim of topicDecisionClaims(bench.db, first)) {
+      const text = storedVersion(bench.db, claim.eventSeq)?.text ?? ""
+      expect(locateQuote(text, claim.valueText)).toEqual({ found: "once", start: claim.quoteStart, end: claim.quoteEnd })
+    }
+    expect(sentTo(bench, readingOf(KEEPING))).toEqual(inOrder([MOVED, KEPT]))
+    expect([bench.models.openai.verdictRequests.length, bench.models.openai.requests.length]).toEqual([1, 0])
+  })
+
+  test("files a later decision the verdict says conflicts with the one in force on its topic one tier weaker: proposed, closing nothing", async () => {
+    const bench = withPair()
+    const { first } = await readMove(bench)
+
+    await readKeeping(bench, judging("conflicts"))
+
+    expect(decisionsStored(bench)).toEqual([
+      { objectId: "m9", subjectId: first, valueKey: MOVING_KEY, tier: 2 },
+      { objectId: "m10", subjectId: first, valueKey: KEEPING_KEY, tier: 3 }
+    ])
+    expect(decidedOn(bench, first)).toBe(`${MOVING_KEY}[10-10T09:30,open) ${KEEPING_KEY}[10-10T10:30,open):proposed`)
+  })
+
+  test("files a later decision the verdict says decides the same with the value of the one in force: one stretch of both claims", async () => {
+    const bench = withPair()
+    const { first } = await readMove(bench)
+
+    await readKeeping(bench, judging("same"))
+
+    expect(decisionsStored(bench)).toEqual([
+      { objectId: "m9", subjectId: first, valueKey: MOVING_KEY, tier: 2 },
+      { objectId: "m10", subjectId: first, valueKey: MOVING_KEY, tier: 2 }
+    ])
+    expect(decidedOn(bench, first)).toBe(`${MOVING_KEY}[10-10T09:30,open)`)
+    const roles = bench.db.all(
+      `SELECT c.object_id AS objectId, fc.role FROM fact f JOIN fact_claim fc ON fc.fact_id = f.id JOIN claim c ON c.id = fc.claim_id
+       WHERE f.subject_id = ? AND f.retracted_at IS NULL ORDER BY fc.role`,
+      first
+    )
+    expect(roles).toEqual([
+      { objectId: "m9", role: "basis" },
+      { objectId: "m10", role: "corroborates" }
+    ])
+  })
+
+  test.each<[string, ReplyStep[]]>([
+    ["scoped", judging("scoped")],
+    ["compatible", judging("compatible")],
+    ["a replacement in words the later line does not hold", judging("supersedes", { new_quote: "keep the index on the old cluster" })],
+    ["a refusal", [{ fail: new ProviderError("openai", "refused", 400) }]]
+  ])("founds a later decision's own topic, which takes no name, where the verdict gives %s", async (_verdict, steps) => {
+    const bench = withPair()
+    const { first, own } = await readMove(bench)
+
+    const outcome = await readKeeping(bench, steps)
+
+    expect(outcome).toMatchObject({ outcome: "read", stored: 1 })
+    expect(decisionsStored(bench)).toEqual([
+      { objectId: "m9", subjectId: first, valueKey: MOVING_KEY, tier: 2 },
+      { objectId: "m10", subjectId: own, valueKey: KEEPING_KEY, tier: 2 }
+    ])
+    expect([decidedOn(bench, first), decidedOn(bench, own)]).toEqual([
+      `${MOVING_KEY}[10-10T09:30,open)`,
+      `${KEEPING_KEY}[10-10T10:30,open)`
+    ])
+    expect([found(bench, WHERE_QUESTION), readEntity(bench.db, own)?.label]).toEqual([[first], WHERE_QUESTION])
+    // The verdict was shown the words of the decision in force, so the reading goes with them.
+    expect(sentTo(bench, readingOf(KEEPING))).toEqual(inOrder([MOVED, KEPT]))
+    expect(bench.models.openai.verdictRequests).toHaveLength(1)
+  })
+
+  test.each([
+    // A wait longer than the runner gives a retry of its own: the failure is the verdict's at once.
+    ["rate_limited", new ProviderError("openai", "rate_limited", 429, 5_000)],
+    ["auth", new ProviderError("openai", "auth", 401)]
+  ])(
+    "stores a reading whose verdict fails with %s, the later decision on its own topic, and does not ask for that reading again",
+    async (_failure, error) => {
+      const bench = withPair()
+      const { first, own } = await readMove(bench)
+      const asked = bench.models.openai.extractRequests.length
+
+      const outcome = await readKeeping(bench, [{ fail: error }])
+      const again = await read(bench, windowAt(90))
+
+      expect([outcome, again]).toMatchObject([
+        { outcome: "read", stored: 1 },
+        { outcome: "skipped", why: "already_read" }
+      ])
+      expect(bench.models.openai.extractRequests.length - asked).toBe(1)
+      expect(decisionsStored(bench)).toEqual([
+        { objectId: "m9", subjectId: first, valueKey: MOVING_KEY, tier: 2 },
+        { objectId: "m10", subjectId: own, valueKey: KEEPING_KEY, tier: 2 }
+      ])
+      expect(sentTo(bench, readingOf(KEEPING))).toEqual([KEPT])
+      expect(bench.logger.records.filter(({ event }) => event === "verdict_failed")).toEqual([
+        {
+          level: "warn",
+          scope: "ingest",
+          event: "verdict_failed",
+          fields: { accountId: ACCOUNT, unit: "window", error: "ProviderError", message: error.message }
+        }
+      ])
+    }
+  )
+
+  test("stores nothing and notes no reading when its job is stopped while the verdict is asked", async () => {
+    const bench = withPair()
+    await readMove(bench)
+    const before = [readings(bench), modelClaims(bench), bench.told]
+    const controller = new AbortController()
+    const reading = readKeeping(bench, [{ pauseMs: 1_000 }, ...judging("supersedes")], { budget: "unprompted", signal: controller.signal })
+    await untilJudging(bench)
+
+    controller.abort()
+
+    await expect(reading).rejects.toMatchObject({ failure: "cancelled" })
+    expect([readings(bench), modelClaims(bench), bench.told]).toEqual(before)
+  })
+
+  test("stores nothing of a reading whose decision in force is deleted while the verdict reads it", async () => {
+    const bench = withPair()
+    await readMove(bench)
+    const reading = readKeeping(bench, [{ pauseMs: 1_000 }, ...judging("supersedes")])
+    await untilJudging(bench)
+
+    append(bench, [removal("tombstone", MOVING, at(100))])
+    bench.clock.advance(1_000)
+
+    expect(await reading).toEqual({ outcome: "skipped", why: "superseded" })
+    expect(bench.models.openai.verdictRequests).toHaveLength(1)
+    expect([readings(bench), modelClaims(bench), objectsSent(bench)]).toEqual([[], [], 0])
+  })
+
+  test.each<[string, ExtractOutcome, (bench: ReadingBench) => void]>([
+    [
+      "its account is marked for removal",
+      { outcome: "skipped", why: "being_removed" },
+      (bench) => setAccountStatus(bench.db, ACCOUNT, "disconnected")
+    ],
+    [
+      "the model of the role is changed in the settings",
+      { outcome: "skipped", why: "superseded" },
+      ({ models }) => {
+        models.settings["models.roles"].extract = { provider: "openai", model: "made-up-quoll-large", effort: "none" }
+      }
+    ],
+    [
+      "a message is added to its window",
+      { outcome: "skipped", why: "superseded" },
+      (bench) => append(bench, [message("m11", { createdAt: at(95), text: FINE_TEXT })])
+    ]
+  ])("stores nothing of a reading during whose verdict %s", async (_what, outcome, meanwhile) => {
+    const bench = withPair()
+    await readMove(bench)
+    const before = [readings(bench), modelClaims(bench)]
+    const reading = readKeeping(bench, [{ pauseMs: 1_000 }, ...judging("supersedes")])
+    await untilJudging(bench)
+
+    meanwhile(bench)
+    bench.clock.advance(1_000)
+
+    expect(await reading).toEqual(outcome)
+    expect([readings(bench), modelClaims(bench)]).toEqual(before)
+  })
+
+  test("stores nothing of a reading whose unit another call reads and stores while its verdict is asked", async () => {
+    const bench = withPair()
+    const { first, own } = await readMove(bench)
+    const reading = readKeeping(bench, [{ pauseMs: 1_000 }, ...judging("supersedes")])
+    await untilJudging(bench)
+
+    const meanwhile = await readKeeping(bench, judging("compatible"))
+    bench.clock.advance(1_000)
+
+    expect([meanwhile, await reading]).toMatchObject([
+      { outcome: "read", stored: 1 },
+      { outcome: "skipped", why: "already_read" }
+    ])
+    expect(decisionsStored(bench)).toEqual([
+      { objectId: "m9", subjectId: first, valueKey: MOVING_KEY, tier: 2 },
+      { objectId: "m10", subjectId: own, valueKey: KEEPING_KEY, tier: 2 }
+    ])
+  })
+
+  test("founds a later decision's own topic where another decision comes into force while the verdict reads the one it was asked against", async () => {
+    const bench = withPair()
+    const { first, own } = await readMove(bench)
+    const reading = readKeeping(bench, [{ pauseMs: 1_000 }, ...judging("supersedes")])
+    await untilJudging(bench)
+
+    // The move is written again otherwise and its window read again: the decision in force on the topic is another claim now.
+    append(bench, [message("m9", { createdAt: at(30), text: NEWEST_TEXT }, { occurredAt: at(60) })])
+    bench.models.openai.extractReply(replying(decision(NEWEST_QUOTE, WHERE_QUESTION)))
+    await read(bench, windowAt(30))
+    bench.clock.advance(1_000)
+
+    expect(await reading).toMatchObject({ outcome: "read", stored: 1 })
+    expect(decisionsStored(bench)).toEqual([
+      { objectId: "m9", subjectId: first, valueKey: decisionSentenceKeyOf(NEWEST_QUOTE), tier: 2 },
+      { objectId: "m10", subjectId: own, valueKey: KEEPING_KEY, tier: 2 }
+    ])
+    expect(sentTo(bench, readingOf(KEEPING))).toEqual([KEPT])
+  })
+
+  test("goes with its claims in the transaction that stores a deletion of the decision in force its verdict read, and its unit is owed again", async () => {
+    const bench = withPair(runAccount)
+    const noModel: ExtractSeams = { ...bench.seams, extractionModel: () => null }
+    await cutQueued(bench, noModel)
+    await readMove(bench)
+    await readKeeping(bench, judging("supersedes"))
+    const before = [readings(bench).length, decisionsStored(bench).length, sentTo(bench, readingOf(KEEPING))]
+
+    append(bench, [removal("tombstone", MOVING, at(100))])
+
+    expect(before).toEqual([2, 2, inOrder([MOVED, KEPT])])
+    expect([readings(bench), modelClaims(bench), objectsSent(bench)]).toEqual([[], [], 0])
+    await cutQueued(bench, noModel)
+    expect(await enqueueExtractionOwed(bench)).toBe(1)
+    expect(extractionJobs(bench)).toEqual([queuedJob(EXTRACT_JOB, windowAt(90))])
+  })
+
+  test("puts four pairs of one reading to the verdict and files the fifth on its own topic", async () => {
+    const bench = openReadingBench()
+    const placing = (service: string, cluster: string): string => `run the ${service} on the ${cluster} cluster`
+    const placed = (cluster: string, minutes: number): SourceEvent[] =>
+      SERVICES.map((service, n) => message(`${cluster}-${n}`, { createdAt: at(minutes + n), text: `We ${placing(service, cluster)}.` }))
+    const reply = (cluster: string): ReplyStep[] =>
+      replying(...SERVICES.map((service, n) => decision(placing(service, cluster), `Where does the ${service} run?`, { line: n + 1 })))
+    const topicAt = (cluster: string, n: number, service: string): string =>
+      topicOf(
+        bench,
+        { accountId: ACCOUNT, source: "slack", objectId: `${cluster}-${n}` },
+        `We ${placing(service, cluster)}.`,
+        placing(service, cluster)
+      )
+    append(bench, [...placed("old", 30), ...placed("new", 90)])
+    bench.models.openai.extractReply(reply("old"))
+    await read(bench, windowAt(30))
+    bench.models.openai.extractReply(reply("new"))
+    for (const service of SERVICES) {
+      bench.models.openai.verdictReply(judging("supersedes", { new_quote: placing(service, "new"), old_quote: placing(service, "old") }))
+    }
+
+    await read(bench, windowAt(90))
+
+    expect(bench.models.openai.verdictRequests).toHaveLength(4)
+    expect(decisionsStored(bench).map(({ objectId, subjectId }) => [objectId, subjectId])).toEqual([
+      ...SERVICES.map((service, n) => [`old-${n}`, topicAt("old", n, service)]),
+      ...SERVICES.map((service, n) => [`new-${n}`, topicAt(n < 4 ? "old" : "new", n, service)])
+    ])
+    expect(bench.logger.records.filter(({ event }) => event === "extracted").at(-1)?.fields).toMatchObject({
+      decisions: 5,
+      topics: 1,
+      verdicts: 4,
+      left: 0
+    })
+  })
+
+  test("puts a decision read after a later one is in force to the verdict as the older, and closes it at the later one's time", async () => {
+    const bench = withPair()
+    bench.models.openai.extractReply(replying(decision(KEEPING_QUOTE, WHERE_QUESTION)))
+    await read(bench, windowAt(90))
+    bench.models.openai.extractReply(replying(decision(MOVING_QUOTE, WHERE_QUESTION)))
+    bench.models.openai.verdictReply(judging("supersedes"))
+
+    await read(bench, windowAt(30))
+
+    // Each side is the line it was written in, and its day on the Mac's calendar in New York.
+    const pair = {
+      question: WHERE_QUESTION,
+      older: { line: MOVING_TEXT, day: "2026-10-10" },
+      newer: { line: KEEPING_TEXT, day: "2026-10-10" }
+    }
+    const { budget: _budget, signal: _signal, ...sent } = verdictRequest(pair, "unprompted")
+    expect(bench.models.openai.verdictRequests).toEqual([{ ...sent, model: MODEL, effort: "low", signal: expect.any(AbortSignal) }])
+    const kept = topicOf(bench, KEPT, KEEPING_TEXT, KEEPING_QUOTE)
+    expect(decidedOn(bench, kept)).toBe(`${MOVING_KEY}[10-10T09:30,10-10T10:30) ${KEEPING_KEY}[10-10T10:30,open)`)
+  })
+
+  test.each<[BudgetClass, ExtractOptions]>([
+    ["unprompted", { budget: "unprompted" }],
+    ["asked", { budget: "asked", again: true }]
+  ])(
+    "counts a reading's verdict in the meter under the extract role, the reading's id and the reading's class, %s",
+    async (budget, options) => {
+      const bench = withPair()
+      await readMove(bench)
+
+      await readKeeping(bench, judging("supersedes"), options)
+
+      expect(calls(bench.db)).toMatchObject([
+        { role: "extract", purposeRef: readingOf(MOVING), budget: "unprompted" },
+        { role: "extract", purposeRef: readingOf(KEEPING), budget },
+        { role: "extract", purposeRef: readingOf(KEEPING), budget }
+      ])
+      const { openai } = bench.models
+      expect([openai.extractRequests.length, openai.verdictRequests.length, openai.requests.length]).toEqual([2, 1, 0])
+    }
+  )
+
+  test("logs the verdicts a reading asked among its counts, and no word of either decision, of the question or of the verdict's reply", async () => {
+    const bench = withPair()
+    await readMove(bench)
+
+    await readKeeping(bench, judging("supersedes"))
+
+    expect(bench.logger.records.filter(({ event }) => event === "extracted").at(-1)).toEqual({
+      level: "info",
+      scope: "ingest",
+      event: "extracted",
+      fields: {
+        accountId: ACCOUNT,
+        unit: "window",
+        lines: 1,
+        proposed: 1,
+        passed: 1,
+        stored: 1,
+        dropped: 0,
+        decisions: 1,
+        topics: 0,
+        verdicts: 1,
+        left: 0,
+        durationMs: 0
+      }
+    })
+    bench.logger.assertNoContent([
+      MOVING_TEXT,
+      MOVING_QUOTE,
+      KEEPING_TEXT,
+      KEEPING_QUOTE,
+      WHERE_QUESTION,
+      "One index lives",
+      "search index",
+      "cluster",
       "window:C-launch"
     ])
   })

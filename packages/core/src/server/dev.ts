@@ -136,7 +136,9 @@ export function devHandlers({
       const unit = { accountId, source, unitKey: unitKeyOf(placement) }
       let reading: ExtractOutcome
       try {
-        reading = await extractUnit({ ...seams, models, extractionModel, onFactsChanged }, unit, { budget: "asked", again: true, signal })
+        // Not told which model serves the verdict, a reading here puts no pair to it: each goes to a topic of its own.
+        const reader = { ...seams, models, extractionModel, verdictModel: () => null, onFactsChanged }
+        reading = await extractUnit(reader, unit, { budget: "asked", again: true, signal })
       } catch (err) {
         // Refused with the code an answer that failed so is given, in the provider error's words, which name no text.
         if (err instanceof ProviderError) throw new RpcError(failureCodeOf(err), err.message)

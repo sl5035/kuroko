@@ -3,6 +3,7 @@ import type { SourceEvent } from "../../src/connectors/contract"
 import { extractUnit, type ExtractSeams } from "../../src/ingest/extract"
 import type { ExtractedStatement } from "../../src/ingest/extractPrompt"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
+import { VERDICT_ROLE } from "../../src/ingest/verdictPrompt"
 import { eraseReadings, eraseTimelineOf } from "../../src/ledger/erasure"
 import { ensureEntity, recomputeKey, replaceObjectClaims, replaceReadingClaims, type ObjectClaim } from "../../src/ledger/facts"
 import { episodeIdOf, topicIdOf } from "../../src/ledger/ids"
@@ -799,7 +800,8 @@ function openReadingBench(): ReadingBench {
   connect(models.db, CHAT)
   const bench: Bench = { db: models.db, clock: models.clock, random: seededRandom(1), logger: models.logger }
   const extractionModel = (): string | null => servingModel("extract", models.settings, models.secrets, CATALOG)?.model ?? null
-  return { ...bench, models, seams: { ...bench, models: models.runner, extractionModel } }
+  const verdictModel = (): string | null => servingModel(VERDICT_ROLE, models.settings, models.secrets, CATALOG)?.model ?? null
+  return { ...bench, models, seams: { ...bench, models: models.runner, extractionModel, verdictModel } }
 }
 
 /**

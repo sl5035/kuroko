@@ -21,6 +21,7 @@ import { createSourceHosts } from "./ingest/sourceHosts"
 import { sweepHandlers, sweepNow } from "./ingest/sweep"
 import { createAccountStops, isRead, syncHandlers, type SyncJobSeams } from "./ingest/syncJob"
 import { TRUNCATE_LOG_JOB, truncateLogSoon, truncationHandlers } from "./ingest/truncate"
+import { VERDICT_ROLE } from "./ingest/verdictPrompt"
 import { STT_PROVIDERS } from "./live/stt/index"
 import { createAnthropicProvider } from "./models/anthropic"
 import { createBudget, type Budget } from "./models/budget"
@@ -461,6 +462,7 @@ async function serve(parts: Parts): Promise<Core> {
   const budget = createBudget({ db, clock, logger, secrets, catalog: CATALOG, costOf })
   // Asked at every cut, and not through `settings`, which logs every stored setting that no longer fits at each call.
   const extractionModel = (): string | null => servingExtractionModel(db, secrets, CATALOG)
+  const verdictModel = (): string | null => servingModel(VERDICT_ROLE, settings(), secrets, CATALOG)?.model ?? null
   const embedding = createEmbeddingWork({ ...seams, models })
   const retrieve = createRetriever({ db, clock, logger, models, backlogPending: embedding.backlogPending })
   const meetingLog = createMeetingLog({
@@ -576,6 +578,7 @@ async function serve(parts: Parts): Promise<Core> {
         logger,
         models,
         extractionModel,
+        verdictModel,
         onFactsChanged: (subjectIds) => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
       }),
       ...meetingLog.handlers
