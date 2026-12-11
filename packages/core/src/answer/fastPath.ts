@@ -95,8 +95,8 @@ export interface FastPathProgress {
   /** The numbers of the pack's excerpts only search by meaning found, and of the records only those name; empty while `withdraw` is off. */
   byMeaning: ReadonlySet<number>
   /**
-   * What reading the record took, each item brought up to date first: the question's, and the build of a pack whose excerpts name a key,
-   * state a topic or state an item's value. Null where no key was looked up, no topic was read and no packed excerpt states such a value.
+   * What reading the record took, each item brought up to date first: the question's, and the build of a pack whose excerpts name a key or
+   * state a topic, or that asks of a chunk stating an item's value, packed or not. Null where no key, topic or such chunk was read.
    */
   factsMs: number | null
   retrievalMs: number | null
@@ -328,7 +328,8 @@ function packWithRecords(seams: FastPathSeams, chunks: readonly ChunkRow[], prog
         if (!topics.has(topicId)) topics.set(topicId, topicRecord(seams.db, topicId))
         return topics.get(topicId) ?? []
       })
-    // Called only for an item a packed chunk states a value of: a pack whose chunks state none is timed for its keys and topics alone.
+    // Called only for an item a chunk the pack asks of states a value of, packed or not: a pack none of whose chunks states one is timed
+    // for its keys and topics alone.
     const bringUpToDate: BringUpToDate = (subjectId) => {
       stated = true
       seams.bringUpToDate(subjectId)
