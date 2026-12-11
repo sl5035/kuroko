@@ -61,7 +61,7 @@ function Suggestions() {
     <div className="space-y-4">
       <p className="max-w-prose text-body text-fg-2">
         {t(
-          "With suggestions on, Kuroko listens in a live meeting for a question of the other side that your sources could answer, and prepares the answer before you ask. The panel shows the question and that an answer is ready, never the answer, until you open it."
+          "With suggestions on, Kuroko listens in a live meeting for a question of the other side that your sources could answer, or that asks what a term, a method or a tool is, and prepares the answer before you ask. The panel shows the question and that an answer is ready, never the answer, until you open it."
         )}
       </p>
       <p className="max-w-prose text-body text-fg-2">

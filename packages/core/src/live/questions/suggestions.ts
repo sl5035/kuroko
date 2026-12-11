@@ -1,5 +1,5 @@
 import { RpcError } from "@kuroko/protocol"
-import type { AnswerEvent, CitedExcerpt } from "../../answer/engine"
+import type { AnswerEvent, AnswerLine, CitedExcerpt } from "../../answer/engine"
 import type { LineState } from "../../answer/fastPath"
 import type { PreparedAnswers } from "../../answer/prepared"
 import type { Budget } from "../../models/budget"
@@ -20,7 +20,10 @@ export const PREPARED_WINDOW_MS = 3_600_000
 // The roles a prepared answer calls: its search's embedding, its answer and its lines' checks.
 const PREPARED_ROLES: readonly ModelRole[] = ["answer.fast", "embed", "classify"]
 
-/** Prepares a hidden answer for each ask the watch hands on, offers its chip once its first line is confirmed, and shows it when asked. */
+/**
+ * Prepares a hidden answer for each ask the watch hands on, offers its chip once its first line is confirmed or comes resting on general
+ * knowledge or the meeting alone, and shows it when asked.
+ */
 export interface Suggestions extends CandidateListener {
   /** The microphone said words that are no echo, in progress or finished, in the meeting in session. */
   userSpoke(meetingId: string): void
@@ -152,13 +155,19 @@ export function createSuggestions(deps: SuggestionsDeps): Suggestions {
       entry.citations = event.citations
     } else if (event.type === "line" && event.line.n === 1) {
       entry.cited = objectOf(entry.citations, event.line.cites[0])
-      firstLine(entry, event.answerId, event.line.state)
+      // One that rests on general knowledge or the meeting alone has no check to wait for: it is shown marked as what it rests on.
+      if (restsOnNoSource(event.line)) ready(entry, event.answerId)
+      else firstLine(entry, event.answerId, event.line.state)
     } else if (event.type === "check" && event.n === 1) {
       firstLine(entry, event.answerId, event.state)
     } else if (event.type === "end" && event.outcome !== "cancelled" && !entry.offered) {
       // Whoever cancels sets the code first; an answer cancelled by anything else is ended with its meeting's session.
       settle(entry, "not_confirmed", null)
     }
+  }
+
+  function restsOnNoSource({ cites, general, meeting, state }: AnswerLine): boolean {
+    return cites.length === 0 && (general || meeting) && state !== "withdrawn"
   }
 
   function firstLine(entry: Entry, answerId: string, state: LineState): void {

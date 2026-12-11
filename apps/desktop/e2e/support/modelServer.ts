@@ -138,7 +138,7 @@ const SAID_CLOSING = "\n</conversation>"
 const LABEL_LINE = /^\[E(\d+)\] (.*)$/
 /** How the core names the reply it asks of a checker: a request for that reply is a line check. */
 const CHECK_REPLY = "line_check"
-/** How it names the classifier's, on whether the line heard asks what the records could answer. */
+/** How it names the classifier's, on whether the line heard asks what the records could answer or what something is. */
 const VERDICT_REPLY = "question_verdict"
 /** How it names the list of what a unit of the team's writing or speech states. Any other request is a question. */
 const EXTRACT_REPLY = "extract_claims"

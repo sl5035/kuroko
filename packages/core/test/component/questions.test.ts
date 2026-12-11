@@ -101,7 +101,7 @@ describe("a whole core with the sample workspace and an OpenAI key", () => {
       mark: true,
       names: NAMED.length,
       joined: false,
-      promptVersion: "trigger-1",
+      promptVersion: "trigger-2",
       verdict: "ask",
       kind: "owner",
       outcome: "judged",
