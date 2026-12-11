@@ -261,7 +261,9 @@ export {
   factEvidence,
   factsAsOf,
   oldestRetraction,
+  statedSubjects,
   subjectFacts,
+  supersededKeys,
   timelineKeys,
   writeKey,
   writeKeyCounted,
@@ -273,8 +275,10 @@ export {
   type KeyChange,
   type KeyWrite,
   type RetractReason,
+  type StatingChunk,
   type Stretch,
-  type StretchLink
+  type StretchLink,
+  type SupersededKey
 } from "./facts"
 export {
   countJobs,

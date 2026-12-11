@@ -420,8 +420,8 @@ function citedExcerpts(lines: readonly ReplyLine[], pack: EvidencePack | null): 
 }
 
 /**
- * Every object the model was sent words of, cited or not: each its excerpts' chunks and topics' records hold words of, and its brief was
- * read from, its event's included; or the item a line code composed is cited as. Only a line's names and numbers are held to what it cites.
+ * Every object the model was sent words of, cited or not: each its chunks, topics' records and brief hold words of, its event's included,
+ * and each item a mark names; or the item a line code composed is cited as. Only a line's names and numbers are held to what it cites.
  */
 function sentObjects({ pack, brief }: FastPathProgress): ObjectRef[] {
   const chunks = pack?.excerpts.map((excerpt) => excerpt.chunk) ?? []
@@ -430,7 +430,8 @@ function sentObjects({ pack, brief }: FastPathProgress): ObjectRef[] {
     return objectIds.map((objectId) => ({ accountId, source, objectId }))
   })
   const records = pack?.excerpts.flatMap((excerpt) => excerpt.objects ?? []) ?? []
-  return [...excerpts, ...records, ...(brief?.objects ?? [])]
+  const marked = pack?.excerpts.flatMap((excerpt) => excerpt.superseded ?? []).map((value) => value.object) ?? []
+  return [...excerpts, ...records, ...marked, ...(brief?.objects ?? [])]
 }
 
 /**
@@ -475,7 +476,7 @@ function written({ kind, text, excerpts, screen }: ReplyLine): string {
  * The lines are counted by their checks as they are kept: one whose check the end cut short is among those not confirmed.
  */
 function counts({ progress }: Run, checks: readonly LineCheck[]): LogFields {
-  const { legs, hits, stale, pack, dropped, droppedStale, droppedHeld, droppedWithdrawn } = progress
+  const { legs, hits, stale, pack, dropped, droppedSuperseded, droppedStale, droppedHeld, droppedWithdrawn } = progress
   const inState = (state: LineCheckState): number => checks.filter((line) => line.state === state).length
   return {
     exact: legs?.exact ?? null,
@@ -484,6 +485,7 @@ function counts({ progress }: Run, checks: readonly LineCheck[]): LogFields {
     hits,
     stale,
     excerpts: pack?.excerpts.length ?? 0,
+    superseded: pack?.excerpts.filter((excerpt) => excerpt.superseded !== undefined).length ?? 0,
     lines: checks.length,
     confirmed: inState("confirmed"),
     notConfirmed: inState("not_confirmed"),
@@ -494,6 +496,7 @@ function counts({ progress }: Run, checks: readonly LineCheck[]): LogFields {
     droppedNumber: dropped.number,
     droppedName: dropped.name,
     droppedLink: dropped.link,
+    droppedSuperseded,
     droppedStale,
     droppedHeld,
     droppedWithdrawn

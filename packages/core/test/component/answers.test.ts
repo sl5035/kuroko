@@ -16,6 +16,7 @@ import { confirming, FakeClock, isLineCheck, MemoryLogger, type EmbedStep, type 
 import { issue, message, MINUTE, removal, SECOND, START } from "../ingest/support"
 import { filesHolding, ownTempHome } from "../platform/support"
 import { clockAfter, eventLoopTurn, excerptTitled, ownTestCore, recordTitled, SMALL_WORKSPACE } from "../server/support"
+import { replyText, SMALL_REPLIES } from "./smallReplies"
 
 type AnswerEventName = (typeof ANSWER_EVENTS)[number]
 type Heard = { [E in AnswerEventName]: { name: E; params: EventParams<E> } }[AnswerEventName]
@@ -860,6 +861,136 @@ describe("a core that holds a key and has loaded the small workspace", () => {
       ["timing", "not_recorded", "model_said_so"],
       ["timing", "cited", null]
     ])
+  })
+})
+
+describe("a core that has read the kick-off for claims, whose owner and due date the ticket changed after it", () => {
+  // The kick-off, which names ENG-101 and says who leads it and when it is due: a loaded workspace is read for claims on request alone.
+  const KICK_OFF = { source: "slack", objectId: "message:C01/1790847900.000000" }
+  const KICK_OFF_LABEL = "source: slack · title: #billing-migration, 2026-10-01 09:45 · date: 2026-10-01 · visibility: public"
+  // What the kick-off's label line ends with once it is read: the values it states that the ticket's record has since replaced.
+  const KICK_OFF_MARK = " · superseded: owner of ENG-101 on 2026-10-10, due date of ENG-101 on 2026-11-05"
+  const RECORD_LABEL = `source: linear · record of the issue: ${TICKET_TITLE} · visibility: public`
+  // A section of the design that the owner question's search sends beside the kick-off, and that names no one.
+  const GOAL_TITLE = "Billing migration design › Goal"
+  // The mark's words and the name the kick-off states, none of which the log may hold.
+  const MARK_WORDS = ["Maya", "owner of ENG-101", "due date of ENG-101", "2026-10-10", "2026-11-05"]
+
+  /** A core that has loaded the small workspace and had the kick-off read for claims, answered by the reply written for it. */
+  async function kickOffRead() {
+    const core = await answeringCore()
+    const db = ownConnection(core)
+    const written = SMALL_REPLIES.find(({ source, objectId }) => source === KICK_OFF.source && objectId === KICK_OFF.objectId)
+    const held = db.get<{ accountId: string }>(
+      "SELECT account_id AS accountId FROM object_head WHERE source = ? AND object_id = ?",
+      KICK_OFF.source,
+      KICK_OFF.objectId
+    )
+    if (written === undefined || held === undefined) throw new Error("the small workspace holds no kick-off with a reply written for it")
+    core.llm.extractReply([replyText(written)])
+    const reading = await core.client.call("dev.extractUnit", { accountId: held.accountId, ...KICK_OFF })
+    // Its owner and its due date pass every check, each stored as a claim of what the ticket's record held then.
+    if (reading.outcome !== "read" || reading.stored !== 2) throw new Error("the kick-off was not read for its owner and its due date")
+    return { ...core, db }
+  }
+
+  /** The number of the kick-off's excerpt, among those of the answer that read last. */
+  function kickOffIn(db: Db): number {
+    const [n, ...more] = excerptsCutFrom(db, OWNER_EVIDENCE.previousEvidence)
+    if (n === undefined || more.length > 0) throw new Error("the model was not sent the kick-off as one excerpt")
+    return n
+  }
+
+  /** The label lines of the excerpts a request's first message holds, in their order. */
+  function labelsIn(request: LlmRequest | undefined): string[] {
+    return (request?.messages[0]?.text ?? "").split("\n").filter((line) => /^\[E\d+\] /.test(line))
+  }
+
+  /** The label lines that carry the mark of a replaced value. */
+  function marked(labels: readonly string[]): string[] {
+    return labels.filter((label) => label.includes(" · superseded: "))
+  }
+
+  /** The fields of the one answer's timing line. */
+  function timingOf(core: AnsweringCore): Record<string, unknown> | undefined {
+    return core.platform.logger.records.find((record) => record.event === "timing")?.fields
+  }
+
+  test("marks the kick-off for the model with the owner and the due date the ticket replaced, and drops a reply that repeats its claim, then the deeper search's: the answer ends as unsupported", async () => {
+    const core = await kickOffRead()
+    const repeating = () => [`${REPLACED_OWNER_HEADLINE} [E${kickOffIn(core.db)}]\n`, { end: USED }]
+    // The fast answer's one line is dropped, so a deeper search follows: its model answers at once with the same line.
+    core.llm.reply(repeating).reply(repeating)
+
+    const answer = await ask(core, OWNER_QUESTION)
+
+    const [fast, deep] = core.llm.requests
+    // The kick-off is the fourth excerpt and the record the eighth, as before the kick-off was read: the field moves no number.
+    expect(kickOffIn(core.db)).toBe(4)
+    expect(marked(labelsIn(fast))).toEqual([`[E4] ${KICK_OFF_LABEL}${KICK_OFF_MARK}`])
+    expect(labelsIn(fast)[7]).toBe(`[E8] ${RECORD_LABEL}`)
+    expect(deep?.tools).toBeDefined()
+    expect(marked(labelsIn(deep))).toEqual(marked(labelsIn(fast)))
+    expect(core.llm.requests).toHaveLength(2)
+    expect(stagesOf(core, answer.answerId)).toEqual(["retrieving", "generating", "following_up", "generating"])
+    expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "unsupported" })
+    expect(answer.lines).toEqual([])
+    // Each line held every name of it in the kick-off, so no other check dropped it.
+    expect(timingOf(core)).toMatchObject({ excerpts: 8, superseded: 1, lines: 0, droppedName: 0, droppedSuperseded: 2 })
+    core.platform.logger.assertNoContent([...CONTENT, ...MARK_WORDS])
+  })
+
+  test("drops the same reply cited beside a section of the design that names no one, though the two hold every word of it together", async () => {
+    const core = await kickOffRead()
+    core.llm.reply((request) => [
+      `${REPLACED_OWNER_HEADLINE} [E${kickOffIn(core.db)}][E${excerptTitled(request, GOAL_TITLE)}]\n`,
+      { end: USED }
+    ])
+    // Nothing of the reply held up, so a deeper search follows: its model answers at once that nothing is recorded.
+    core.llm.reply(["NOT_RECORDED\n"])
+
+    const answer = await ask(core, OWNER_QUESTION)
+
+    const request = firstRequest(core)
+    expect(labelsIn(request)[excerptTitled(request, GOAL_TITLE) - 1]).toBe(
+      `[E2] source: gdrive · title: ${GOAL_TITLE} · date: 2026-10-15 · visibility: public`
+    )
+    expect(stagesOf(core, answer.answerId)).toEqual(["retrieving", "generating", "following_up", "generating"])
+    expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
+    expect(answer.lines).toEqual([])
+    expect(timingOf(core)).toMatchObject({ superseded: 1, lines: 0, droppedName: 0, droppedSuperseded: 1 })
+  })
+
+  test("shows a reply that names the owner now, cited beside the kick-off and the ticket's record, which holds every name and date of it", async () => {
+    const core = await kickOffRead()
+    core.llm.reply((request) => [`${OWNER_HEADLINE} [E${kickOffIn(core.db)}][E${recordTitled(request, TICKET_TITLE)}]\n`, { end: USED }])
+
+    const answer = await ask(core, OWNER_QUESTION)
+
+    const line = { n: 1, kind: "headline", text: OWNER_HEADLINE, citations: [4, 8], screenOnly: false }
+    expect(answer.done).toMatchObject({ outcome: "cited", legs: ALL_LEGS_OK })
+    expect(answer.lines).toEqual([{ ...line, ...CHECKING, confirmed: false }])
+    expect(stagesOf(core, answer.answerId)).toEqual(["retrieving", "generating", "checking"])
+    expect(core.llm.requests.filter((request) => !isLineCheck(request))).toHaveLength(1)
+    expect(timingOf(core)).toMatchObject({ superseded: 1, lines: 1, droppedSuperseded: 0 })
+  })
+
+  test("marks neither the ticket's own text nor its record, asked about the ticket by its key, and marks the kick-off the search sends beside them", async () => {
+    const core = await kickOffRead()
+    core.llm.reply(["NOT_RECORDED\n", { end: USED }])
+
+    const answer = await ask(core, TICKET_OWNER_QUESTION)
+
+    const request = firstRequest(core)
+    const labels = labelsIn(request)
+    expect(labels[excerptTitled(request, TICKET_TITLE) - 1]).toBe(
+      `[E1] source: linear · title: ${TICKET_TITLE} · date: 2026-11-05 · visibility: public`
+    )
+    expect(labels[recordTitled(request, TICKET_TITLE) - 1]).toBe(`[E6] ${RECORD_LABEL}`)
+    expect(marked(labels)).toEqual([`[E${kickOffIn(core.db)}] ${KICK_OFF_LABEL}${KICK_OFF_MARK}`])
+    // The model's own word is followed by no deeper search.
+    expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
+    expect(core.llm.requests).toHaveLength(1)
   })
 })
 

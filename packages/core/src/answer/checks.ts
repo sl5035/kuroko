@@ -40,3 +40,15 @@ export function failedCheck(line: ReplyLine, pack: EvidencePack, screen: boolean
   }
   return LINKS.some((pattern) => pattern.test(line.text)) ? "link" : undefined
 }
+
+/**
+ * Whether a line rests on excerpts that state a value a later change replaced: it cites such an excerpt, and either no other or
+ * others that do not hold all its names and numbers.
+ */
+export function restsOnSuperseded(line: ReplyLine, pack: EvidencePack): boolean {
+  const cited = line.excerpts.flatMap((n) => pack.excerpts[n - 1] ?? [])
+  if (cited.every((excerpt) => excerpt.superseded === undefined)) return false
+  // The screen is no source here either: what an image shows, code cannot hold a line's words to.
+  const sources = cited.filter((excerpt) => excerpt.superseded === undefined).map((excerpt) => `${excerpt.label}\n${excerpt.text}`)
+  return sources.length === 0 || failedWords(line.text, sources) !== undefined
+}

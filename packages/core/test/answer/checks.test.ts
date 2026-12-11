@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest"
-import { CHECK_NAMES, failedCheck, type CheckName } from "../../src/answer/checks"
-import { buildEvidencePack, type EvidencePack } from "../../src/answer/evidence"
-import { createReplyReader } from "../../src/answer/parse"
+import { CHECK_NAMES, failedCheck, restsOnSuperseded, type CheckName } from "../../src/answer/checks"
+import { buildEvidencePack, type EvidencePack, type PackedRecord, type SupersededValue } from "../../src/answer/evidence"
+import { createReplyReader, type ReplyLine } from "../../src/answer/parse"
 import { chunkRow } from "./support"
 
 // E1: the issue, last changed on 2026-11-03. Its key is in its title alone.
@@ -249,5 +249,162 @@ describe("a line that cites the screen", () => {
 
   test("and nothing else is still refused a link", () => {
     expect(failed("Open https://tracker.example.test [S]", { image: true })).toBe("link")
+  })
+})
+
+describe("an excerpt marked as stating a value a later change replaced", () => {
+  // A made-up stretch of a channel, marked for the owner of a ticket that changed after it: its text holds neither the day nor the key.
+  const MARK: SupersededValue = {
+    field: "owner",
+    item: "ENG-142",
+    object: { accountId: "acct-work", source: "linear", objectId: "issue:ENG-142" },
+    changedOn: "2026-12-01"
+  }
+  const markedPack = (text: string): EvidencePack =>
+    buildEvidencePack(
+      [chunkRow({ id: "keys", title: "#keys, 2026-11-25 09:00", text, ts: "2026-11-25T09:00:00.000Z" })],
+      undefined,
+      undefined,
+      () => [MARK]
+    )
+
+  test("is no source of the day or the key its mark names: a line that holds the day fails on its number, and one that holds the key on its digits", () => {
+    const pack = markedPack("Maya Okafor is rotating the signing keys.")
+
+    expect(pack.text).toContain(" · superseded: owner of ENG-142 on 2026-12-01\n")
+    expect(failed("Maya Okafor is rotating the signing keys since 2026-12-01. [E1]", { pack })).toBe("number")
+    expect(failed("Maya Okafor is rotating the signing keys for ENG-142. [E1]", { pack })).toBe("number")
+    expect(failed("Maya Okafor is rotating the signing keys. [E1]", { pack })).toBeUndefined()
+  })
+
+  test("is no source of the key its mark names where the key's digits stand in its text for something else: the line fails on the name", () => {
+    const pack = markedPack("Maya Okafor is rotating 142 signing keys.")
+
+    expect(failed("Maya Okafor is rotating 142 signing keys for ENG-142. [E1]", { pack })).toBe("name")
+    expect(failed("Maya Okafor is rotating 142 signing keys. [E1]", { pack })).toBeUndefined()
+  })
+})
+
+describe("restsOnSuperseded", () => {
+  const OWNER_REPLACED: SupersededValue = {
+    field: "owner",
+    item: "ENG-142",
+    object: { accountId: "acct-work", source: "linear", objectId: "issue:ENG-142" },
+    changedOn: "2026-12-01"
+  }
+  // E1 and E2: two made-up stretches of a channel, each marked for the owner of a ticket that changed hands after them. E1 also
+  // states a status that still holds, which its mark does not name.
+  const ROTATING = chunkRow({
+    id: "rotating",
+    title: "#keys, 2026-11-25 09:00",
+    text: "Maya Okafor is rotating the signing keys, tracked in ENG-142. The rotation is In Progress.",
+    ts: "2026-11-25T09:00:00.000Z"
+  })
+  const FINISHING = chunkRow({
+    id: "finishing",
+    title: "#keys, 2026-11-26 09:00",
+    text: "Maya Okafor will finish the rotation this week.",
+    ts: "2026-11-26T09:00:00.000Z"
+  })
+  // E3: an unmarked chunk that says what E1 says of the owner. E4: one that names no one. E5: the ticket's record.
+  const AUDIT = chunkRow({
+    id: "audit",
+    title: "#audit, 2026-11-28 09:00",
+    text: "Maya Okafor is rotating the signing keys before the audit.",
+    ts: "2026-11-28T09:00:00.000Z"
+  })
+  const EXPIRY = chunkRow({
+    id: "expiry",
+    title: "#audit, 2026-11-28 10:00",
+    text: "The signing keys expire at the end of the quarter.",
+    ts: "2026-11-28T10:00:00.000Z"
+  })
+  const RECORD: PackedRecord = {
+    chunk: chunkRow({ id: "ticket", source: "linear", title: "ENG-142 Rotate the signing keys" }),
+    lines: [
+      { text: "owner: Maya Okafor, from when it was made until 2026-12-01", at: "2026-11-20", ownTime: true },
+      { text: "owner: Theo Brandt, from 2026-12-01, holds today", at: "2026-12-01", ownTime: true }
+    ]
+  }
+  const MARKED = buildEvidencePack(
+    [ROTATING, FINISHING, AUDIT, EXPIRY],
+    (key) => (key === "ENG-142" ? RECORD : undefined),
+    undefined,
+    (chunk) => (chunk.id === ROTATING.id || chunk.id === FINISHING.id ? [OWNER_REPLACED] : [])
+  )
+
+  /** A written line as the reply reader reads it. */
+  function lineOf(written: string): ReplyLine {
+    const [part, ...rest] = createReplyReader().feed(`${written}\n`)
+    if (part?.type !== "line" || rest.length > 0) throw new Error("the reply reader does not read this as one line")
+    return part.line
+  }
+
+  test("reads a mark where the pack's reader gave one: on the first two excerpts, and on no other nor on the record", () => {
+    expect(MARKED.excerpts.map(({ n, chunk, superseded }) => [n, chunk.id, superseded !== undefined])).toEqual([
+      [1, ROTATING.id, true],
+      [2, FINISHING.id, true],
+      [3, AUDIT.id, false],
+      [4, EXPIRY.id, false],
+      [5, RECORD.chunk.id, false]
+    ])
+  })
+
+  test.each([
+    ["cites one marked excerpt alone", "Maya Okafor is rotating the signing keys [E1]"],
+    ["holds no name or number and cites one marked excerpt alone", "The signing keys are being rotated [E1]"],
+    ["cites two marked excerpts and nothing else", "Maya Okafor is rotating the signing keys this week [E1][E2]"],
+    [
+      "cites a marked excerpt beside an unmarked one that lacks a name only the marked one holds",
+      "Maya Okafor is rotating the signing keys [E1][E4]"
+    ],
+    [
+      "holds a number only the marked excerpt's label holds, its date, beside an unmarked one",
+      "Maya Okafor is rotating the signing keys since 2026-11-25 [E1][E3]"
+    ],
+    [
+      "says only a status the marked excerpt states that still holds, citing it alone: it is marked, whatever its mark names",
+      "The rotation is In Progress [E1]"
+    ],
+    ["cites a marked excerpt and the screen, which holds nothing code can read", "Maya Okafor is rotating the signing keys [E1][S]"]
+  ])("is true for a line that %s", (_what, written) => {
+    // Each passes the checks before it, which read every excerpt it cites: only this one sets the marked excerpts apart.
+    expect(failedCheck(lineOf(written), MARKED, true)).toBeUndefined()
+    expect(restsOnSuperseded(lineOf(written), MARKED)).toBe(true)
+  })
+
+  test.each([
+    [
+      "cites a marked excerpt beside an unmarked one that holds every name and number it holds",
+      "Maya Okafor is rotating the signing keys [E1][E3]"
+    ],
+    [
+      "cites a marked excerpt beside the record, which holds its names and numbers",
+      "Theo Brandt is rotating the signing keys (since 2026-12-01; was Maya Okafor) [E1][E5]"
+    ],
+    ["holds no name or number and cites a marked and an unmarked excerpt", "The signing keys are being rotated [E1][E4]"],
+    ["cites the screen alone", "The dialog says the keys are being rotated [S]"],
+    ["cites no marked excerpt", "Maya Okafor is rotating the signing keys before the audit [E3]"]
+  ])("is false for a line that %s", (_what, written) => {
+    expect(restsOnSuperseded(lineOf(written), MARKED)).toBe(false)
+  })
+
+  test.each<[string, string, number, string]>([
+    [
+      "the item's key, which only the record's label line names",
+      "Theo Brandt owns ENG-142 (since 2026-12-01; was Maya Okafor) [E1][E5]",
+      5,
+      "ENG-142"
+    ],
+    [
+      "a date only an unmarked chunk's label line holds",
+      "Maya Okafor is rotating the signing keys before the audit on 2026-11-28 [E1][E3]",
+      3,
+      "2026-11-28"
+    ]
+  ])("is false for a line beside a marked excerpt that takes %s", (_what, written, n, word) => {
+    const unmarked = MARKED.excerpts[n - 1]
+    expect([unmarked?.superseded, unmarked?.label.includes(word), unmarked?.text.includes(word)]).toEqual([undefined, true, false])
+    expect(restsOnSuperseded(lineOf(written), MARKED)).toBe(false)
   })
 })

@@ -1,5 +1,12 @@
 import { describe, expect, test } from "vitest"
-import { buildEvidencePack, escapeWrapper, type DatedLine, type EvidencePack, type Excerpt } from "../../src/answer/evidence"
+import {
+  buildEvidencePack,
+  escapeWrapper,
+  type DatedLine,
+  type EvidencePack,
+  type Excerpt,
+  type SupersededValue
+} from "../../src/answer/evidence"
 import {
   isLater,
   MAX_SEGMENT_CHARS,
@@ -117,6 +124,28 @@ describe("renderSegments", () => {
 
   test("writes nothing for no excerpt", () => {
     expect(renderSegments([])).toBe("")
+  })
+
+  test("writes a marked excerpt's label line without the mark: what the excerpt states that later changes replaced is the answer model's alone", () => {
+    const mark: SupersededValue = {
+      field: "owner",
+      item: "ENG-142",
+      object: { accountId: "acct-work", source: "linear", objectId: "issue:ENG-142" },
+      changedOn: "2026-12-01"
+    }
+    const chunk = chunkOf(["Maya Okafor is rotating the signing keys."], {
+      title: "#keys, 2026-11-25 09:00",
+      ts: "2026-11-25T09:00:00.000Z"
+    })
+    const pack = buildEvidencePack([chunk], undefined, undefined, () => [mark])
+
+    const [segmented] = segmentPack(pack, ONE_EVENT)
+
+    expect(pack.text).toContain(" · superseded: owner of ENG-142 on 2026-12-01\n")
+    expect(segmented?.label).toBe("source: slack · title: #keys, 2026-11-25 09:00 · date: 2026-11-25 · visibility: public")
+    expect(renderSegments(segmented === undefined ? [] : [segmented])).toBe(
+      "[E1] source: slack · title: #keys, 2026-11-25 09:00 · date: 2026-11-25 · visibility: public\n[E1.1] Maya Okafor is rotating the signing keys."
+    )
   })
 })
 

@@ -17,7 +17,7 @@ import type { BudgetStanding } from "../../src/models/budget"
 import { ProviderError, type LlmImage, type LlmReplay, type LlmToolCall, type LlmUsage, type ModelRole } from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
 import { insertAccount, readAccount } from "../../src/store/accounts"
-import { readAnswer, type AnswerTrigger, type LineCheck } from "../../src/store/answers"
+import { answerHasErasedObject, readAnswer, type AnswerTrigger, type LineCheck } from "../../src/store/answers"
 import type { StoredCalendarEvent } from "../../src/store/calendar"
 import { ownUnitChunks, readChunk } from "../../src/store/chunks"
 import { insertClaim } from "../../src/store/claims"
@@ -72,6 +72,9 @@ import {
   said,
   ScriptedRunner,
   seededBench,
+  STATED_OWNER,
+  statedBench,
+  STATING_TITLE,
   threw,
   Told,
   TRACKED_LINE,
@@ -80,6 +83,8 @@ import {
   TRACKED_TITLE,
   trackedBench,
   trackedTicket,
+  UNKEYED_MESSAGE,
+  UNKEYED_TITLE,
   upToDateOn,
   verdict,
   type EngineOptions,
@@ -227,7 +232,7 @@ describe("ask", () => {
         text: null,
         lines: null,
         trail: null,
-        promptVersion: "fast-6",
+        promptVersion: "fast-7",
         checkVersion: null,
         timings: null,
         citations: [],
@@ -345,7 +350,7 @@ describe("ask", () => {
         { n: 2, kind: "bullet", state: "not_confirmed", reason: "not_stated" }
       ],
       trail: null,
-      promptVersion: "fast-6",
+      promptVersion: "fast-7",
       checkVersion: "check-1",
       timings: NO_TIMINGS,
       citations: citations(bench).stored,
@@ -406,6 +411,7 @@ describe("ask", () => {
           hits: 3,
           stale: 0,
           excerpts: 4,
+          superseded: 0,
           lines: 1,
           confirmed: 0,
           notConfirmed: 1,
@@ -415,6 +421,7 @@ describe("ask", () => {
           droppedNumber: 1,
           droppedName: 0,
           droppedLink: 0,
+          droppedSuperseded: 0,
           droppedStale: 0,
           droppedHeld: 0,
           droppedWithdrawn: 0,
@@ -3928,7 +3935,7 @@ describe("an answer that code composed from the record", () => {
       lines: [{ n: 1, kind: "headline", state: "confirmed", reason: "record" }],
       trail: null,
       // Written as the question is asked, before anything knows which path answers it.
-      promptVersion: "fast-6",
+      promptVersion: "fast-7",
       checkVersion: null,
       timings: { retrievalMs: null, firstTextMs: null, firstLineMs: 0, firstConfirmedMs: 0, totalMs: 0 },
       citations: [{ n: 1, chunkId: chunkTitled(bench.db, TRACKED_TITLE), source: "linear", objectId: "issue-142", eventSeq: 3 }],
@@ -4048,6 +4055,7 @@ describe("an answer that code composed from the record", () => {
           hits: 0,
           stale: 0,
           excerpts: 1,
+          superseded: 0,
           lines: 1,
           confirmed: 1,
           notConfirmed: 0,
@@ -4057,6 +4065,7 @@ describe("an answer that code composed from the record", () => {
           droppedNumber: 0,
           droppedName: 0,
           droppedLink: 0,
+          droppedSuperseded: 0,
           droppedStale: 0,
           droppedHeld: 0,
           droppedWithdrawn: 0,
@@ -4358,7 +4367,7 @@ describe("an answer whose model was sent a topic's record", () => {
     const object = { accountId: ACCOUNT, source: event.source, objectId: event.objectId }
     const eventSeq = readHead(bench.db, object)?.latestSeq ?? 0
     const start = storedVersion(bench.db, eventSeq)?.text?.indexOf(words) ?? -1
-    const id = `claim:${event.objectId}`
+    const id = `claim:${event.objectId}:${start}`
     const quote = { speechAct: "decides" as const, start, end: start + words.length }
     const value = { valueKind: "text" as const, valueKey, valueText: words, valueCategory: null, effectiveFrom: at, assertedAt: at, quote }
     const read = { id, eventSeq, ordinal: start, op: "set" as const, effectiveBasis: "stated" as const, method: "llm" as const }
@@ -4448,6 +4457,123 @@ describe("an answer whose model was sent a topic's record", () => {
     ])
     expect(objectsOf(bench, id)).toContainEqual({ accountId: ACCOUNT, source: "slack", objectId: "m-leads" })
   })
+
+  // Neither the document nor the ticket has an excerpt: the record alone sent the one, the mark alone the other.
+  test("names the objects behind the record and the item a mark names, where the excerpt that states the decision is marked", async () => {
+    const decidedAt = "2026-11-25T09:00:00.000Z"
+    const stating = message("m-cap", {
+      containerId: "C-platform",
+      containerName: "platform",
+      createdAt: decidedAt,
+      text: `${THREE}. ${STATED_OWNER}.`
+    })
+    const bench = await statedBench(stating, [DESIGN])
+    foundTopic(bench.db, { id: TOPIC, createdAt: STATED_AT })
+    decide(bench, DESIGN, FIVE, STATED_AT, "number:5")
+    decide(bench, stating, THREE, decidedAt, "number:3")
+    recomputeKey(bench.db, { subjectId: TOPIC, predicate: "decision" }, ASKED_AT)
+    const { engine, runner, told } = engineOver(bench, ["#platform, 2026-11-25 09:00"])
+    runner.reply(said("The cap on webhook retries is 3 (was 5) [E2]\n"), ended())
+
+    const id = engine.ask({ question: CAP_QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    const sent = runner.callsTo("answer.fast")[0]?.request.messages[0]?.text
+    expect(sent).toContain(
+      "[E1] source: slack · title: #platform, 2026-11-25 09:00 · date: 2026-11-25 · visibility: public · superseded: owner of ENG-142 on 2026-12-01\n"
+    )
+    expect(sent).toContain("[E2] record of a decision · visibility: public\n")
+    expect(end).toMatchObject({ outcome: "cited", reason: null })
+    expect(objectsOf(bench, id)).toEqual([
+      { accountId: ACCOUNT, source: "gdrive", objectId: "doc-retries" },
+      { accountId: ACCOUNT, source: "linear", objectId: "issue-142" },
+      { accountId: ACCOUNT, source: "slack", objectId: "m-cap" }
+    ])
+  })
+})
+
+describe("an answer whose model was sent an excerpt marked as stating a value a later change replaced", () => {
+  // A message in a channel of its own that the search finds beside the marked one: nothing was read from it, and a line can rest on it.
+  const EXPIRY = message("m-expiry", {
+    authorName: "Jonas Reiter",
+    containerId: "C-audit",
+    containerName: "audit",
+    text: "The signing keys expire at the end of the quarter."
+  })
+  const EXPIRY_TITLE = "#audit, 2026-10-10 09:00"
+  const EXPIRY_LINE = "The signing keys expire at the end of the quarter [E2]"
+  /** The ticket's deletion, dated a minute after the questions here are asked. */
+  const TICKET_DELETED = removal("tombstone", trackedTicket(1), "2026-12-04T15:01:00.000Z")
+
+  /** The objects an answer is stored as cut from. */
+  function objectsOf(bench: Bench, answerId: string): unknown[] {
+    return bench.db.all(
+      "SELECT account_id AS accountId, source, object_id AS objectId FROM answer_object WHERE answer_id = ? ORDER BY source, object_id",
+      answerId
+    )
+  }
+
+  test("counts in its one log line the excerpt marked and the line dropped for resting on it, and logs no word of the mark", async () => {
+    const bench = await statedBench()
+    const { engine, runner, told, logger } = engineOver(bench, [STATING_TITLE])
+    runner.reply(said(`${STATED_OWNER}. [E1]\n`), ended())
+
+    const id = engine.ask({ question: ROTATION, trigger: "typed" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "not_recorded", reason: "unsupported" })
+    expect(runner.calls.map(({ role }) => role)).toEqual(["answer.fast"])
+    expect(logged(logger)).toMatchObject({ excerpts: 2, superseded: 1, droppedSuperseded: 1, droppedName: 0, droppedNumber: 0, lines: 0 })
+    logger.assertNoContent(["ENG-142", "2026-12-01", "owner of", "Maya Okafor", "signing keys"])
+  })
+
+  // No excerpt is the ticket's: the mark alone sent its key, and its deletion would leave what the answer said without it.
+  test.each<[string, AnswerTrigger]>([
+    ["asked and shown", "typed"],
+    ["prepared before anyone asked and never shown", "suggested"]
+  ])("names the item a mark names among its objects, and an answer %s goes with the item", async (_how, trigger) => {
+    const bench = await statedBench(UNKEYED_MESSAGE, [EXPIRY])
+    const { engine, runner, told } = engineOver(bench, [UNKEYED_TITLE, EXPIRY_TITLE])
+    runner.reply(said(`${EXPIRY_LINE}\n`), ended())
+    const id = engine.ask({ question: ROTATION, trigger })
+    await told.end(id)
+    const before = { text: readAnswer(bench.db, id)?.text, objects: objectsOf(bench, id), erased: answerHasErasedObject(bench.db, id) }
+
+    const deleted = append(bench, [TICKET_DELETED])
+
+    expect(runner.callsTo("answer.fast")[0]?.request.messages[0]?.text).toContain(" · superseded: owner of ENG-142 on 2026-12-01\n")
+    expect(before).toEqual({
+      text: EXPIRY_LINE,
+      objects: [
+        { accountId: ACCOUNT, source: "linear", objectId: "issue-142" },
+        { accountId: ACCOUNT, source: "slack", objectId: "m-expiry" },
+        { accountId: ACCOUNT, source: "slack", objectId: "m-unkeyed" }
+      ],
+      erased: false
+    })
+    expect(deleted.erasedAnswers).toEqual([id])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null, lines: null })
+    // A prepared answer whose objects an erasure took is never shown: the item is one of them.
+    expect(answerHasErasedObject(bench.db, id)).toBe(true)
+  })
+
+  test("keeps no text when the item a mark names is deleted while the answer is worked out, after a line of it was shown", async () => {
+    const bench = await statedBench(UNKEYED_MESSAGE, [EXPIRY])
+    const { engine, runner, told } = engineOver(bench, [UNKEYED_TITLE, EXPIRY_TITLE])
+    const afterTheLine = pause()
+    runner.reply(said(`${EXPIRY_LINE}\n`), afterTheLine.step, ended())
+
+    const id = engine.ask({ question: ROTATION, trigger: "typed" })
+    await afterTheLine.reached
+    append(bench, [removal("tombstone", trackedTicket(1), "2026-12-04T14:59:00.000Z")])
+    afterTheLine.resume()
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "cited", reason: null })
+    expect(told.kinds(id)).toContain("line")
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+    expect(objectsOf(bench, id)).toEqual([])
+  })
 })
 
 describe("an answer whose fast path ended with nothing shown, followed up by a deeper search", () => {
@@ -4506,14 +4632,17 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     takesTools = true,
     held = {},
     standingFails,
+    bench: given,
     ...options
   }: EngineOptions & {
     takesTools?: boolean
     held?: Partial<Record<ModelRole, BudgetStanding["paused"]>>
     /** Thrown by every read of the cap when set. */
     standingFails?: Error
+    /** The bench to answer over, which holds the three made-up sources; a bench of them alone when omitted. */
+    bench?: Bench
   } = {}) {
-    const bench = await seededBench()
+    const bench = given ?? (await seededBench())
     const { embedQueries, requests } = embedderOf()
     const asked: { takesTools: number; standing: ModelRole[] } = { takesTools: 0, standing: [] }
     const followUp: FollowUpSeams = {
@@ -4594,13 +4723,13 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
         text: SLOW_LINE,
         lines: [{ n: 1, kind: "headline", ...NOT_STATED }],
         trail: TRAIL,
-        promptVersion: "fast-6",
+        promptVersion: "fast-7",
         checkVersion: "check-1",
         timings: NO_TIMINGS,
         citations: [{ ...stored, n: 2 }],
         verdict: null
       })
-      expect(followUpOf(bench, id)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-3" })
+      expect(followUpOf(bench, id)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-4" })
       // The fast path's call is the user's; the deeper search, which started by itself, is Kuroko's, its line's check among it.
       expect(runner.calls.map((call) => [call.role, call.purposeRef, call.request.toolChoice, call.request.budget])).toEqual([
         ["answer.fast", id, undefined, "asked"],
@@ -4780,10 +4909,10 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
       ["answer.deep", fourth.answerId]
     ])
     expect([first, second.answerId, third.answerId, fourth.answerId].map((id) => followUpOf(bench, id))).toEqual([
-      { followUpAt: ASKED_AT, followUpVersion: "slow-3" },
+      { followUpAt: ASKED_AT, followUpVersion: "slow-4" },
       { followUpAt: null, followUpVersion: null },
       { followUpAt: null, followUpVersion: null },
-      { followUpAt: ASKED_AT, followUpVersion: "slow-3" }
+      { followUpAt: ASKED_AT, followUpVersion: "slow-4" }
     ])
   })
 
@@ -4807,7 +4936,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     expect(justBefore).toMatchObject({ outcome: "not_recorded", reason: "needs_deep_search" })
     expect(followUpOf(bench, justBefore.answerId)).toEqual({ followUpAt: null, followUpVersion: null })
     expect(aDayLater).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
-    expect(followUpOf(bench, aDayLater.answerId)).toEqual({ followUpAt: "2026-12-05T15:00:00.000Z", followUpVersion: "slow-3" })
+    expect(followUpOf(bench, aDayLater.answerId)).toEqual({ followUpAt: "2026-12-05T15:00:00.000Z", followUpVersion: "slow-4" })
     expect(runner.callsTo("answer.deep")).toHaveLength(21)
   })
 
@@ -4844,6 +4973,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
           hits: 1,
           stale: 0,
           excerpts: 3,
+          superseded: 0,
           lines: 1,
           confirmed: 0,
           notConfirmed: 1,
@@ -4853,6 +4983,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
           droppedNumber: 1,
           droppedName: 1,
           droppedLink: 0,
+          droppedSuperseded: 0,
           droppedStale: 0,
           droppedHeld: 0,
           droppedWithdrawn: 0,
@@ -4878,6 +5009,52 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
       "Sam Whitlock",
       "2026-11-28"
     ])
+  })
+
+  test("names among its objects the item a chunk its search showed is marked for, goes with that item, trail and all, and logs the mark's count", async () => {
+    // Words that find the message that states the ticket's owner and names no key: no excerpt is of the ticket.
+    const rotationWords = "who rotates the keys"
+    const bench = await statedBench(UNKEYED_MESSAGE, [OWNER_ISSUE, KICKOFF_MESSAGE, DESIGN_DOCUMENT])
+    const { engine, runner, told, logger } = await followingUp({
+      bench,
+      byQuery: { [rotationWords]: [chunkTitled(bench.db, UNKEYED_TITLE)] }
+    })
+    runner.reply(...NEEDS_DEEP)
+    runner.reply(...asking([searchCall("call-1", rotationWords)]))
+    runner.reply(said(`Maya Okafor is leading the billing migration [E1]\n- ${STATED_OWNER} [E2]\n`), ended())
+
+    const id = engine.ask({ question: ROTATION, trigger: "typed" })
+    const end = await told.end(id)
+    const answer = readAnswer(bench.db, id)
+    const before = {
+      text: answer?.text,
+      trail: answer?.trail,
+      objects: bench.db.all(
+        "SELECT account_id AS accountId, source, object_id AS objectId FROM answer_object WHERE answer_id = ? ORDER BY source, object_id",
+        id
+      )
+    }
+    const deleted = append(bench, [removal("tombstone", trackedTicket(1), "2026-12-04T15:01:00.000Z")])
+
+    expect(end).toMatchObject({ outcome: "cited", reason: null })
+    expect(runner.callsTo("answer.deep")[1]?.request.toolRounds?.[0]?.results[0]?.text).toContain(
+      " · superseded: owner of ENG-142 on 2026-12-01\n"
+    )
+    expect(before).toEqual({
+      text: "Maya Okafor is leading the billing migration [E1]",
+      trail: [{ round: 1, tool: "search", say: rotationWords, found: 1 }],
+      objects: [
+        { accountId: ACCOUNT, source: "linear", objectId: "issue-142" },
+        { accountId: ACCOUNT, source: "slack", objectId: "m-kickoff" },
+        { accountId: ACCOUNT, source: "slack", objectId: "m-unkeyed" }
+      ]
+    })
+    // The deeper search's reads of what its chunks state are not timed, as its look-ups are not.
+    expect(logged(logger)).toMatchObject({ factsMs: null, excerpts: 2, superseded: 1, lines: 1, droppedSuperseded: 1, rounds: 1 })
+    logger.assertNoContent([ROTATION, rotationWords, "ENG-142", "2026-12-01", "owner of", "Maya Okafor", "signing keys"])
+    expect(deleted.erasedAnswers).toEqual([id])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null, lines: null, trail: null })
+    expect(bench.db.get("SELECT trail_json AS trailJson FROM answer WHERE id = ?", id)).toEqual({ trailJson: null })
   })
 
   test("keeps the steps it took when the answer is cancelled while it searches, and tells nothing more once the answer has ended", async () => {
@@ -4923,7 +5100,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
       trail: [{ round: 1, tool: "search", say: ISSUE_WORDS, found: 1 }]
     })
     expect(next).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
-    expect(followUpOf(bench, next.answerId)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-3" })
+    expect(followUpOf(bench, next.answerId)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-4" })
     expect(logger.records.map((record) => [record.level, record.event, record.fields.reason])).toEqual([
       ["warn", "failed", "provider_error"],
       ["info", "timing", "provider_error"],
@@ -4943,7 +5120,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     expect(stagesTold(told, id)).toEqual(["retrieving", "generating", "following_up", "generating"])
     expect(readAnswer(bench.db, id)).toMatchObject({ text: null, trail: null })
     expect(bench.db.get("SELECT trail_json AS trailJson FROM answer WHERE id = ?", id)).toEqual({ trailJson: null })
-    expect(followUpOf(bench, id)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-3" })
+    expect(followUpOf(bench, id)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-4" })
   })
 
   test("notes that it started before it tells so, and sends nothing for an answer that whoever is told cancels as it is told", async () => {
@@ -4966,7 +5143,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     const end = await told.end(id)
     await eventLoopTurn()
 
-    expect(notedAsTold).toEqual([{ followUpAt: ASKED_AT, followUpVersion: "slow-3" }])
+    expect(notedAsTold).toEqual([{ followUpAt: ASKED_AT, followUpVersion: "slow-4" }])
     expect(end).toMatchObject({ outcome: "cancelled", reason: null })
     expect(told.kinds(id).at(-1)).toBe("end")
     expect(runner.calls.map((call) => call.role)).toEqual(["answer.fast"])
