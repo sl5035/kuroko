@@ -14,6 +14,7 @@ import { insertAccount, markStreamOk, readAccount } from "../store/accounts"
 import { answersAskedIn } from "../store/answers"
 import type { Db } from "../store/database"
 import { liveTranscriptLines, type LiveMember } from "../store/events"
+import { deleteExtractionRuns, unitRuns } from "../store/extractionRuns"
 import { deleteJobs } from "../store/jobs"
 import { meetingLines, MEETINGS_ACCOUNT, readMeeting, type MeetingLine } from "../store/meetings"
 
@@ -132,11 +133,12 @@ export function createMeetingLog({ db, clock, random, logger, wake, endAnswers, 
         // Named while they are there: the answers asked in the meeting are deleted with its row, by whoever called.
         const asked = answersAskedIn(db, meetingId)
         const { erasedAnswers, changedSubjects } = store(lines.map((line) => removalOf(line, now)))
-        // Every chunk of the meeting went as its lines' removals were stored: the cuts those asked for would find nothing to do, and a
-        // reading nothing to read.
+        // Every chunk of the meeting and every reading sent a line of it went as its lines' removals were stored. The cuts those asked
+        // for would find each stretch gone and take only the note of one left unread for its length, which was sent nothing: taken here.
         for (const unitKey of new Set(lines.map((line) => unitKeyOf(line)))) {
           deleteJobs(db, DERIVE_JOB, unitJobKey(unitKey))
           deleteJobs(db, EXTRACT_JOB, unitJobKey(unitKey))
+          deleteExtractionRuns(db, unitRuns(db, { accountId: MEETINGS_ACCOUNT, source: SOURCE, unitKey }))
         }
         // The meeting's own rows are deleted with this, and the database's log file holds them until it is emptied.
         truncateLogSoon({ db, clock, random })

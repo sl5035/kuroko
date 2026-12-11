@@ -690,6 +690,27 @@ describe("reading a kept meeting's stretches", () => {
     expect(openai.extractRequests).toHaveLength(1)
     expect(bench.db.all("SELECT unit_key AS unitKey FROM extraction_run")).toEqual([{ unitKey: "meeting:meeting-2:0" }])
   })
+
+  test("takes with an erased meeting the note of a stretch left unread for its length, which no line's deletion reaches", async () => {
+    const { bench, meetingLog, openai, runReadings } = reading()
+    meeting(bench, "meeting-1")
+    meeting(bench, "meeting-2", "Budget review")
+    meetingLog.append(said(bench, "meeting-1", "h".repeat(16_001)))
+    meetingLog.append(said(bench, "meeting-2", "w".repeat(16_001)))
+    bench.clock.advance(MEETING_QUIET_MS)
+    const ran = await runReadings()
+    const notes = () => bench.db.all("SELECT unit_key AS unitKey, kept FROM extraction_run ORDER BY unit_key")
+    const noted = notes()
+
+    meetingLog.erase("meeting-1")
+
+    expect([ran, openai.extractRequests.length]).toEqual([{ done: 2, failed: 0 }, 0])
+    expect(noted).toEqual([
+      { unitKey: "meeting:meeting-1:0", kept: 0 },
+      { unitKey: "meeting:meeting-2:0", kept: 0 }
+    ])
+    expect(notes()).toEqual([{ unitKey: "meeting:meeting-2:0", kept: 0 }])
+  })
 })
 
 describe("the meeting log", () => {
