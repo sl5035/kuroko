@@ -9,6 +9,7 @@ import { recordLineChecks, RECORDINGS_DIR, type LineCheckSeams } from "./lines/c
 import { recordMeeting } from "./meeting/command"
 import { LABELS_FILE, MEETING_FILE } from "./meeting/labels"
 import { RETRIEVAL_RESULT_DIR, runRetrieval } from "./retrieval/command"
+import { recordVerdicts } from "./verdicts/command"
 import { workspaceFiles } from "./workspaces/emit"
 import { SMALL_WORLD } from "./workspaces/small"
 
@@ -17,8 +18,8 @@ export interface EvalHost {
   stdout: { write(text: string): unknown }
   stderr: { write(text: string): unknown }
   /**
-   * The environment the recorder reads a throwaway account's secret from, and `time-embeddings`, `record-checks`, `record-meeting`
-   * and `record-extraction` a model's key; no other command reads it.
+   * The environment the recorder reads a throwaway account's secret from, and `time-embeddings`, `record-checks`, `record-meeting`,
+   * `record-extraction` and `record-verdicts` a model's key; no other command reads it.
    */
   env: Record<string, string | undefined>
 }
@@ -38,7 +39,7 @@ export interface RunSeams {
   recorder?: typeof runRecorder
   /** What starts the core `time-embeddings` asks, in place of one of its own, which asks a model provider. */
   timingCore?: () => Promise<TimingCore>
-  /** The folder a recording of the checker, of the labelled meeting or of the extraction model is written into. */
+  /** The folder a recording of the checker, of the labelled meeting, of the extraction model or of the verdict is written into. */
   recordingDir?: string
   /** What a recording starts its core with in place of the real seams and adapters. */
   core?: LineCheckSeams["core"]
@@ -65,6 +66,11 @@ const USAGE = `usage: pnpm eval <command>
                      the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, print whether that model stays or the role moves up
                      a tier, and write its replies to packages/evals/recordings/extraction-<provider>.jsonl and their
                      score to packages/evals/results/extraction-<provider>.json
+  record-verdicts    put every pair of decisions written by hand to the model that judges whether the later replaces
+                     the earlier, with the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, print whether the verdict stays
+                     on that model or moves to the deep one, and write its replies to
+                     packages/evals/recordings/verdict-<provider>.jsonl and their score to
+                     packages/evals/results/verdict-<provider>.json
   record-meeting     replay the labelled meeting fixtures/sessions/migration-standup.jsonl through a core of its own with
                      suggestions on and the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, opening each chip as it appears,
                      and write the model's replies to packages/evals/recordings/meeting-chips-<provider>.jsonl and which
@@ -82,6 +88,7 @@ const BENCH_SEARCH = "bench-search"
 const RETRIEVAL = "retrieval"
 const RECORD_CHECKS = "record-checks"
 const RECORD_EXTRACTION = "record-extraction"
+const RECORD_VERDICTS = "record-verdicts"
 const RECORD_MEETING = "record-meeting"
 const EXIT_OK = 0
 const EXIT_DIFFERENT = 1
@@ -122,6 +129,13 @@ export async function run(argv: string[], host: EvalHost, dir: string = SMALL_WO
       recordingDir: seams.recordingDir ?? RECORDINGS_DIR,
       resultDir: seams.resultDir ?? RETRIEVAL_RESULT_DIR,
       clock: seams.clock ?? systemClock(),
+      core: seams.core
+    })
+  }
+  if (argv.length === 1 && argv[0] === RECORD_VERDICTS) {
+    return recordVerdicts(host, {
+      recordingDir: seams.recordingDir ?? RECORDINGS_DIR,
+      resultDir: seams.resultDir ?? RETRIEVAL_RESULT_DIR,
       core: seams.core
     })
   }
