@@ -2,7 +2,7 @@ import { ANSWER_LINE_REASONS, ANSWER_LINE_STATES } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { CLAIM_REASONS, CLAIM_STATES } from "../../src/answer/claimCheck"
 import type { BringUpToDate, RecordSeams } from "../../src/answer/entityRoute"
-import { buildEvidencePack, type SupersededValue } from "../../src/answer/evidence"
+import { buildEvidencePack, type SupersededValue, type TopicRecord, type TopicsOf } from "../../src/answer/evidence"
 import { recordLines, type FactLine } from "../../src/answer/factLine"
 import {
   checkedReply,
@@ -32,7 +32,7 @@ import { subjectTimeline } from "../../src/ledger/timeline"
 import { ProviderError, type LlmImage } from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
 import { resolveName } from "../../src/store/aliases"
-import { cutFromLive, ownUnitChunks, readChunk, writeChunkSpans } from "../../src/store/chunks"
+import { cutFromLive, ownUnitChunks, readChunk, writeChunkSpans, type ChunkRow } from "../../src/store/chunks"
 import { insertClaim } from "../../src/store/claims"
 import { readHead, storedVersion, type ObjectRef } from "../../src/store/events"
 import { factEvidence, subjectFacts } from "../../src/store/facts"
@@ -1506,12 +1506,21 @@ describe("a reply read through the checks on its own, as a later reply of an ans
   /** A headline that cites the issue alone, excerpt 1, and a line to stand under it that cites the design, excerpt 3. */
   const HELD = "Theo Brandt owns the billing migration [E1]\n"
   const UNDER_IT = "- The cap on webhook retries is 3 [E3]\n"
+  /** A made-up message that no seeded chunk holds. */
+  const ELSEWHERE = message("m-elsewhere", { containerId: "C-random", containerName: "random", text: "Lunch is at noon." })
+
+  /** A topic's record cited as this chunk that rests on the message above alone: no chunk of a pack then holds its words. */
+  function restingElsewhere(chunk: ChunkRow): TopicRecord {
+    const line = { text: "decision (slack), written 2026-10-10, the latest read: Lunch is at noon", at: "2026-10-10", ownTime: true }
+    const elsewhere = { accountId: ACCOUNT, source: ELSEWHERE.source, objectId: ELSEWHERE.objectId }
+    return { chunk, lines: [line], topicId: "topic-made-up", objects: [elsewhere], visibility: "public" }
+  }
 
   /**
-   * The checks of one reply over the three seeded chunks, numbered as a pack numbers them, where a checked line may be withdrawn
-   * and search by meaning alone found the issue. They keep the lines they hand on.
+   * The checks of one reply over the three seeded chunks and the topics' records `topicsOf` gives, numbered as a pack numbers them,
+   * where a checked line may be withdrawn and search by meaning alone found the issue. They keep the lines they hand on.
    */
-  async function checksOfAReply() {
+  async function checksOfAReply(topicsOf?: TopicsOf) {
     const bench = await seededBench()
     const runner = new ScriptedRunner(bench.clock)
     const controller = new AbortController()
@@ -1533,8 +1542,8 @@ describe("a reply read through the checks on its own, as a later reply of an ans
     const hooks: FastPathHooks = { state: () => {}, line: (line) => void handed.push(line), settled: () => {} }
     const askedAt = new Date(bench.clock.now()).toISOString()
     const request: FastPathRequest = { answerId: "answer-1", question: QUESTION, askedAt, budget: "asked", signal: controller.signal }
-    const reply = checkedReply(seams, request, buildEvidencePack(chunks), checking, newProgress(), hooks)
-    return { runner, controller, handed, reply, reader: createReplyReader() }
+    const reply = checkedReply(seams, request, buildEvidencePack(chunks, undefined, topicsOf), checking, newProgress(), hooks)
+    return { bench, runner, controller, handed, reply, reader: createReplyReader() }
   }
 
   test("has a line waiting while the check of a headline found by meaning alone is under way, the line under it waiting behind it, and none once both are handed on", async () => {
@@ -1590,6 +1599,41 @@ describe("a reply read through the checks on its own, as a later reply of an ans
 
     expect(reply.waiting()).toBe(true)
     expect(handed).toEqual([])
+  })
+
+  // The deletion changes no chunk of the pack: only a look at the objects behind the record, E4, as the held line goes on finds it.
+  test("sends no check for the line that waited behind a held one once an object behind a topic's record was deleted during the held line's check", async () => {
+    const { bench, runner, handed, reply, reader } = await checksOfAReply((chunk) =>
+      chunk.title === KICKOFF_TITLE ? [restingElsewhere(chunk)] : []
+    )
+    const whileHeld = pause()
+    runner.check(whileHeld.step, said(verdict("SUPPORTED", ["E1.3"])), ended())
+    append(bench, [ELSEWHERE])
+
+    reply.take([...reader.feed(HELD), ...reader.feed(UNDER_IT), ...reader.end()])
+    await whileHeld.reached
+    append(bench, [removal("tombstone", ELSEWHERE, "2026-12-04T15:01:00.000Z")])
+    whileHeld.resume()
+    await reply.checked()
+
+    expect(runner.callsTo("classify")).toHaveLength(1)
+    expect(handed).toEqual([])
+    expect(reply.ending(true)).toEqual({ state: "not_recorded", reason: "source_stale" })
+  })
+
+  test("hands on and checks its lines when an object the answer was not sent is deleted while it replies", async () => {
+    const { bench, runner, handed, reply, reader } = await checksOfAReply()
+    runner.check(said(verdict("SUPPORTED", ["E1.3"])), ended())
+    append(bench, [ELSEWHERE, removal("tombstone", ELSEWHERE, "2026-12-04T15:01:00.000Z")])
+
+    reply.take([...reader.feed(HELD), ...reader.feed(UNDER_IT), ...reader.end()])
+    await reply.checked()
+
+    expect(handed.map(({ n, kind }) => [n, kind])).toEqual([
+      [1, "headline"],
+      [2, "bullet"]
+    ])
+    expect(runner.callsTo("classify")).toHaveLength(2)
   })
 })
 

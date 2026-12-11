@@ -1073,6 +1073,19 @@ describe("a deeper search when something it was sent is deleted while it runs", 
     }
   }
 
+  /** A topic's record cited as the kick-off's chunk that rests on the design document alone, which no span of that chunk names. */
+  function onTheDesign(kickoff: ChunkRow): TopicRecord {
+    return {
+      chunk: kickoff,
+      lines: [
+        { text: "decision (gdrive), written 2026-10-10, the latest read: The cap on webhook retries is 3", at: "2026-10-10", ownTime: true }
+      ],
+      topicId: "topic-made-up",
+      objects: [DESIGN],
+      visibility: "public"
+    }
+  }
+
   /** The kick-off message deleted at its source, then written there again, both as the bench receives them now. */
   function deleteAndWriteAgain(bench: Bench): void {
     const again = "2026-12-04T14:59:00.000Z"
@@ -1121,17 +1134,7 @@ describe("a deeper search when something it was sent is deleted while it runs", 
   test("ends before its next turn when an object behind a topic's record it was sent is deleted", async () => {
     const bench = await seededBench()
     const kickoff = stored(bench, KICKOFF_TITLE)
-    // Cited as the kick-off's chunk, it rests on the design document alone, which no span of that chunk names.
-    const record: TopicRecord = {
-      chunk: kickoff,
-      lines: [
-        { text: "decision (gdrive), written 2026-10-10, the latest read: The cap on webhook retries is 3", at: "2026-10-10", ownTime: true }
-      ],
-      topicId: "topic-made-up",
-      objects: [DESIGN],
-      visibility: "public"
-    }
-    const first = buildEvidencePack([kickoff], undefined, () => [record])
+    const first = buildEvidencePack([kickoff], undefined, () => [onTheDesign(kickoff)])
     const run = followUpOver(bench, {
       first,
       onCall: atTheFirstTurn(() => append(bench, [removal("tombstone", DESIGN_DOCUMENT, DELETED_AT)]))
@@ -1143,6 +1146,23 @@ describe("a deeper search when something it was sent is deleted while it runs", 
     expect(kickoff.spans.map(({ objectId }) => objectId)).not.toContain(DESIGN.objectId)
     expect(first.excerpts.map(({ objects }) => objects)).toEqual([undefined, [DESIGN]])
     expect(run.turns()).toHaveLength(1)
+  })
+
+  // The turn answers with no call, after the look before it: the line that cites the record is read as the deletion left things.
+  test("puts no line of a turn's reply to its check once an object behind a topic's record it was sent was deleted during the turn", async () => {
+    const bench = await seededBench()
+    const kickoff = stored(bench, KICKOFF_TITLE)
+    const run = followUpOver(bench, {
+      first: buildEvidencePack([kickoff], undefined, () => [onTheDesign(kickoff)]),
+      onCall: atTheFirstTurn(() => append(bench, [removal("tombstone", DESIGN_DOCUMENT, DELETED_AT)]))
+    })
+    run.runner.reply(...replyOf("The cap on webhook retries is 3 [E2]"))
+
+    expect(await run.start()).toEqual(SOURCE_STALE)
+
+    expect(run.runner.callsTo("classify")).toEqual([])
+    expect(run.handed).toEqual([])
+    expect(run.progress.droppedStale).toBe(1)
   })
 
   test("ends before its next turn when an object only its own search showed is deleted", async () => {

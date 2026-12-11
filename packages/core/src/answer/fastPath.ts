@@ -490,7 +490,7 @@ interface Waiting {
  */
 export function checkedReply(
   { db, logger, runner }: FastPathSeams,
-  { answerId, question, image, budget, signal }: FastPathRequest,
+  { answerId, question, askedAt, image, budget, signal }: FastPathRequest,
   pack: EvidencePack,
   { withdraw, byMeaning }: Checking,
   progress: FastPathProgress,
@@ -509,6 +509,14 @@ export function checkedReply(
   const checks = new Set<Promise<void>>()
   const failures: unknown[] = []
   let segments: SegmentedExcerpt[] | undefined
+
+  /**
+   * Whether what the answer was sent still stands. A check is sent every excerpt, a record's quotes of a replaced decision among
+   * them, so once anything the answer was sent is deleted, or its account removed, no line of it is shown or checked.
+   */
+  function current(): boolean {
+    return pack.excerpts.every(({ chunk }) => unchanged(db, chunk)) && !erasedSince(db, sentObjects({ pack, brief: null }), askedAt)
+  }
 
   /** The pack as the checker is sent it, cut once for the answer: every check of the answer is sent the same excerpts. */
   function checkerExcerpts(): SegmentedExcerpt[] {
@@ -575,7 +583,7 @@ export function checkedReply(
         if (settled?.state === "withdrawn") withdrawWith(line)
       }
       // A line that waited is read against its sources again, as one that completes at this moment is.
-      else if (!pack.excerpts.every(({ chunk }) => unchanged(db, chunk))) progress.droppedStale += 1
+      else if (!current()) progress.droppedStale += 1
       else pass(line, settled)
     }
   }
@@ -635,7 +643,7 @@ export function checkedReply(
         // An excerpt marked as stating a replaced value is the older word on it: no line takes its names or numbers from such alone.
         else if (restsOnSuperseded(line, pack)) progress.droppedSuperseded += 1
         // The model can take half a minute to reply. A source that changed meanwhile is answered from no more than one that changed before.
-        else if (!pack.excerpts.every(({ chunk }) => unchanged(db, chunk))) progress.droppedStale += 1
+        else if (!current()) progress.droppedStale += 1
         else {
           admitted += 1
           admit(line)
