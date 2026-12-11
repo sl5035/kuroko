@@ -1,6 +1,6 @@
 import { namedKeys } from "../index/keyword"
 import type { ChunkRow } from "../store/chunks"
-import type { Visibility } from "../store/events"
+import type { ObjectRef, Visibility } from "../store/events"
 import { UNSEEN } from "./parse"
 
 /** A chunk as a model is given it, or a tracker's record of an item, cited as one of the item's chunks. */
@@ -34,6 +34,16 @@ export interface PackedRecord {
   /** The chunk of the item's own text that says every line: the record is cited as that chunk, and as the event it was cut from. */
   chunk: ChunkRow
   lines: readonly DatedLine[]
+}
+
+/** What a topic's record brings to a pack: its latest decision and the one it replaced, cited as the chunk where the latest stands. */
+export interface TopicRecord extends PackedRecord {
+  /** The topic it is the record of: a pack takes each topic once, whatever chunk it is cited as. */
+  topicId: string
+  /** Every object a claim behind its lines was read from: an answer that was sent the record names each, and goes with any. */
+  objects: readonly ObjectRef[]
+  /** The narrowest visibility among those objects. */
+  visibility: Visibility
 }
 
 /** Gives the record of the item a key names, or undefined where none is to join the pack. */

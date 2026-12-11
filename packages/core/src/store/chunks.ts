@@ -119,6 +119,21 @@ export function ownUnitChunks(db: Db, { accountId, source, objectId }: ObjectRef
   return rows.map(chunkOf)
 }
 
+/** The chunks that hold words of one stored version of an object, in the order of unit and ordinal; none of an account on its way out. */
+export function versionChunks(db: Db, { accountId, source, objectId, eventSeq }: ObjectRef & { eventSeq: number }): ChunkRow[] {
+  // The names a chunk holds include the object its title was taken from, which holds no words of the chunk's text.
+  const rows = db.all<StoredChunk>(
+    `SELECT ${CHUNK_COLUMNS} FROM chunk
+     WHERE rowid IN (SELECT chunk_rowid FROM chunk_object WHERE account_id = ?1 AND source = ?2 AND object_id = ?3)
+       AND ?1 NOT IN (SELECT id FROM source_account WHERE status = 'disconnected')
+     ORDER BY unit_key, ordinal`,
+    accountId,
+    source,
+    objectId
+  )
+  return rows.map(chunkOf).filter((chunk) => chunk.spans.some((span) => span.objectId === objectId && span.eventSeq === eventSeq))
+}
+
 /** The chunks of a unit whose places lie within `reach` of `ordinal`, in their order; none of an account that is being removed. */
 export function unitWindow(db: Db, { accountId, source, unitKey }: UnitRef, ordinal: number, reach: number): ChunkRow[] {
   const rows = db.all<StoredChunk>(

@@ -1,4 +1,5 @@
 import { foldName } from "./aliases"
+import type { ChunkRow } from "./chunks"
 import type { KeyClaim } from "./claims"
 import type { Db } from "./database"
 import type { ObjectRef } from "./events"
@@ -90,4 +91,30 @@ export function objectDecisionClaims(db: Db, { accountId, source, objectId }: Ob
 
 function asDecisionClaim({ question, names, ...claim }: DecisionClaimRow): DecisionClaim {
   return { ...claim, question: question === null ? null : { question, names: names === 1 } }
+}
+
+/**
+ * The topics whose decision claims were read from one of the chunk's objects at the version the chunk was cut from, with the claim's
+ * words inside the chunk's text of that object: each once, in the order of the spans, none of an account on its way out.
+ */
+export function chunkTopics(db: Db, chunk: Pick<ChunkRow, "accountId" | "source" | "spans" | "text">): string[] {
+  const read = db.all<{ span: number; subjectId: string; valueText: string }>(
+    `SELECT span.key AS span, c.subject_id AS subjectId, c.value_text AS valueText
+     FROM json_each(?3) AS span
+     CROSS JOIN claim c ON c.account_id = ?1 AND c.source = ?2 AND c.object_id = span.value ->> 'objectId'
+       AND c.event_seq = span.value ->> 'eventSeq'
+     JOIN entity e ON e.id = c.subject_id
+     WHERE c.predicate = 'decision' AND e.type = 'topic' AND ?1 NOT IN ${BEING_REMOVED}
+     ORDER BY span.key, c.quote_start, c.id`,
+    chunk.accountId,
+    chunk.source,
+    JSON.stringify(chunk.spans)
+  )
+  const topics = new Set<string>()
+  for (const { span, subjectId, valueText } of read) {
+    const fragment = chunk.spans[span]
+    // A span counts from the chunk's text and a quote from its version's, so a claim is held to a fragment by its words alone.
+    if (fragment !== undefined && chunk.text.slice(fragment.start, fragment.end).includes(valueText)) topics.add(subjectId)
+  }
+  return [...topics]
 }

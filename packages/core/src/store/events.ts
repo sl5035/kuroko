@@ -280,6 +280,16 @@ export function versionActors(db: Db, eventSeqs: readonly number[]): Map<number,
   return new Map(rows.map(({ seq, actorRef }) => [seq, actorRef]))
 }
 
+/** The visibility of each stored version named, read without its content; a number the log does not hold is left out. */
+export function versionVisibilities(db: Db, eventSeqs: readonly number[]): Map<number, Visibility> {
+  if (eventSeqs.length === 0) return new Map()
+  const rows = db.all<{ seq: number; visibility: Visibility }>(
+    "SELECT seq, visibility FROM source_event WHERE seq IN (SELECT value FROM json_each(?))",
+    JSON.stringify([...new Set(eventSeqs)])
+  )
+  return new Map(rows.map(({ seq, visibility }) => [seq, visibility]))
+}
+
 /** The versions of an object whose content the log still holds, oldest first: after a deletion, those newer than it. */
 export function keptVersions(db: Db, { accountId, source, objectId }: ObjectRef): KeptVersion[] {
   return db.all<KeptVersion>(

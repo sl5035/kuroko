@@ -11,7 +11,8 @@ import {
   objectsOfKinds,
   readHead,
   storedVersion,
-  versionsBefore
+  versionsBefore,
+  versionVisibilities
 } from "../../src/store/events"
 import { FakeClock } from "../../src/testing/index"
 import {
@@ -201,6 +202,72 @@ describe("the stored versions of an object", () => {
     expect(planOf(bench.db, (noting) => versionsBefore(noting, PLAN, named, 100))).toBe(
       "SEARCH source_event USING INDEX source_event_object (account_id=? AND source=? AND object_id=? AND occurred_at<?) | SCALAR SUBQUERY 1 | SEARCH source_event USING INTEGER PRIMARY KEY (rowid=?) | REUSE SUBQUERY 1"
     )
+  })
+})
+
+describe("versionVisibilities", () => {
+  /** A bench whose log holds a public message, a private one, a direct message, and the first edited where only some can see it. */
+  function benchOfVisibilities(): Bench {
+    const bench = openBench()
+    append(bench, [
+      message("m1"),
+      message("m2", { createdAt: at(1) }, { visibility: "private" }),
+      message("m3", { createdAt: at(2) }, { visibility: "dm" })
+    ])
+    append(bench, [message("m1", {}, { occurredAt: at(7), sourceVersion: "edited", visibility: "private" })])
+    return bench
+  }
+
+  test("gives the visibility of each version named, by its place in the log: each version of an edited message has its own", () => {
+    const { db } = benchOfVisibilities()
+
+    expect(storedEvents(db).map((event) => [event.seq, event.objectId])).toEqual([
+      [1, "m1"],
+      [2, "m2"],
+      [3, "m3"],
+      [4, "m1"]
+    ])
+    expect(versionVisibilities(db, [4, 3, 2, 1])).toEqual(
+      new Map([
+        [1, "public"],
+        [2, "private"],
+        [3, "dm"],
+        [4, "private"]
+      ])
+    )
+  })
+
+  test("leaves out a number the log does not hold, and gives a version whose content is erased all the same", () => {
+    const { db } = benchOfVisibilities()
+    erasePayloadsBefore(db, { accountId: ACCOUNT, source: "slack", objectId: "m1" }, { occurredAt: at(7), sourceVersion: "edited" })
+
+    expect(storedVersion(db, 1)).toMatchObject({ text: null })
+    expect(versionVisibilities(db, [99, 1, 0, -1, 1.5, 3, 1])).toEqual(
+      new Map([
+        [1, "public"],
+        [3, "dm"]
+      ])
+    )
+    expect(versionVisibilities(db, [5])).toEqual(new Map())
+  })
+
+  test("gives an empty map for no numbers, and asks nothing of the database for it", () => {
+    const { db } = benchOfVisibilities()
+
+    db.close()
+
+    // A closed database refuses whatever it is asked: for no numbers it is asked nothing.
+    expect(versionVisibilities(db, [])).toEqual(new Map())
+    expect(() => versionVisibilities(db, [1])).toThrow(/not open/)
+  })
+
+  test("reads each version by the log's key, and scans no table of the log", () => {
+    const { db } = benchOfVisibilities()
+
+    const steps = planOf(db, (noting) => versionVisibilities(noting, [1, 3]))
+
+    expect(steps).toContain("SEARCH source_event USING INTEGER PRIMARY KEY (rowid=?)")
+    expect(steps).not.toMatch(/SCAN source_event\b/)
   })
 })
 
