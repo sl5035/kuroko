@@ -13,6 +13,7 @@ import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/dis
 import { isoTime } from "./ingest/encoding"
 import { bringFactsUpToDate, enqueueFactsOwed, factDerivationHandlers } from "./ingest/facts"
 import { createFolderWatches } from "./ingest/folderWatches"
+import { pruneHandlers, queuePruneIfDue, startPruneLooks } from "./ingest/prune"
 import { refetchHandlers } from "./ingest/refetch"
 import { onSchedule, queueDailyCheck, queueReads } from "./ingest/schedule"
 import { createSourceHosts } from "./ingest/sourceHosts"
@@ -29,7 +30,7 @@ import { createOpenAiProvider } from "./models/openai"
 import { createProviderRegistry, type ProviderAdapters } from "./models/registry"
 import { createModelRunner } from "./models/run"
 import { type ModelRunner, TAKES_TOOLS } from "./models/types"
-import { type Clock, systemClock } from "./platform/clock"
+import { type Cancel, type Clock, systemClock } from "./platform/clock"
 import { errorCode } from "./platform/errors"
 import { HomeInUseError, type HomeLock, lockHome } from "./platform/homeLock"
 import { createPlatform, type Platform } from "./platform/index"
@@ -529,6 +530,7 @@ async function serve(parts: Parts): Promise<Core> {
         onFactsChanged: (subjectIds) => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
       }),
       ...truncationHandlers({ db }),
+      ...pruneHandlers(seams),
       ...onSchedule(
         { db, clock, random, leaving, hostsMayHaveChanged: () => sourceHosts.mayHaveChanged() },
         checkHandlers({ ...accounts, db, random, onChanged: tellSourcesChanged })
@@ -589,6 +591,7 @@ async function serve(parts: Parts): Promise<Core> {
   // The calendar is read at a start too while a switch asks for it; with both off, whatever a core left of it goes.
   settleCalendar({ db, clock, random, settings })
   enqueueFactsOwed({ db, clock, random })
+  queuePruneIfDue({ db, clock, random })
   settleWhatADeadCoreLeft(seams)
   const meetings = prepareMeetings(
     { platform, db, sttProviders },
@@ -679,6 +682,9 @@ async function serve(parts: Parts): Promise<Core> {
     await closed
   }
 
+  // Ends the daily looks for history that has come due to be pruned, which begin once the queue has started.
+  let endPruneLooks: Cancel = () => {}
+
   async function release(): Promise<void> {
     rpc.publish("core.status", { status: "stopping" })
     // While the connections are still there to hear of it, and the store is still open to take what the session holds.
@@ -692,6 +698,8 @@ async function serve(parts: Parts): Promise<Core> {
     watches.close()
     await closeSocket()
     try {
+      // No look may queue a job once the queue has stopped, and the timer that waits for the next would hold the process a day.
+      endPruneLooks()
       // The store stays open until the background work has let go of it.
       await scheduler.stop()
       await backups.stop()
@@ -721,6 +729,7 @@ async function serve(parts: Parts): Promise<Core> {
   scheduler.start()
   // Not awaited, and only once the socket listens: a folder on a disk that does not answer never keeps a core from serving.
   void watches.mayHaveChanged()
+  endPruneLooks = startPruneLooks({ ...seams, wake: () => scheduler.wake() })
   return { paths, socketPath: paths.socket, stop, stopped }
 }
 

@@ -5,6 +5,7 @@ type Account = MethodResult<"sources.list">["accounts"][number]
 type Search = MethodResult<"search.query">
 type Seeded = MethodResult<"dev.seed">
 type Rebuilt = MethodResult<"index.rebuild">
+type TimelineRebuilt = MethodResult<"facts.rebuild">
 type Settings = MethodResult<"settings.get">["settings"]
 type SecretStatus = MethodResult<"secrets.status">["secrets"][number]
 type Meeting = MethodResult<"meetings.list">["meetings"][number]
@@ -268,6 +269,26 @@ export function describeNotDerived(failed: number): string {
     : `${failed} units could not be derived and keep the chunks they had: the core's log names their errors`
 }
 
+/** What a rebuild of the timeline read and found, a line for the items and one for the keys. */
+export function describeTimelineRebuild(rebuilt: TimelineRebuilt): string {
+  const { items, itemsReplaced, itemsOwed, keysChangedByItems } = rebuilt
+  const read = `read the records of ${counted(items, "item")} again: ${itemsReplaced} held other claims than the log gives`
+  const anew = `, and ${wasOrWere(itemsReplaced)} read anew, which changed the facts of ${counted(keysChangedByItems, "key")}`
+  const owed = `; ${counted(itemsOwed, "item")} waiting in the queue to be read ${wasOrWere(itemsOwed)} left to it`
+  const { keys, keysRewritten, versionsRetracted, versionsInserted, versionsRelinked } = rebuilt
+  const folded = `folded ${counted(keys, "key")} of the timeline again: ${keysRewritten} ${wasOrWere(keysRewritten)} not as believed`
+  const versions = `${counted(versionsRetracted, "version")} retracted, ${versionsInserted} stored, ${versionsRelinked} linked again`
+  const written = `, and ${wasOrWere(keysRewritten)} written again (${versions})`
+  return lines([`${read}${itemsReplaced > 0 ? anew : ""}${itemsOwed > 0 ? owed : ""}`, `${folded}${keysRewritten > 0 ? written : ""}`])
+}
+
+/** What to tell of the items and keys a rebuild of the timeline could not read. */
+export function describeNotRebuilt(failed: number): string {
+  return failed === 1
+    ? "1 item or key could not be read again and keeps what it had: the core's log names its error"
+    : `${failed} items or keys could not be read again and keep what they had: the core's log names their errors`
+}
+
 /** Each setting on a line of its own. Its value is written as JSON, so a text shows its quotes, and its line breaks as their codes. */
 export function describeSettings(settings: Settings): string {
   return lines(Object.entries(settings).map(([key, value]) => `${key}: ${printable(JSON.stringify(value))}`))
@@ -309,6 +330,11 @@ export function describeRestored(backup: string): string {
 /** "1 event", "2 events". */
 export function counted(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`
+}
+
+/** The verb that agrees with the count before it: "was" after 1, "were" after any other. */
+function wasOrWere(count: number): string {
+  return count === 1 ? "was" : "were"
 }
 
 /** What is wrong with a check, fit to print: undefined for one the source answered, and found nothing wrong with. */

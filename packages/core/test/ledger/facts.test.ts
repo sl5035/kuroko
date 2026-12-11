@@ -1,9 +1,9 @@
 import { describe, expect, test } from "vitest"
-import { ensureEntity, recomputeKey, replaceObjectClaims, type ObjectClaim, type SourceEntity } from "../../src/ledger/facts"
+import { ensureEntity, recomputeKey, refoldKey, replaceObjectClaims, type ObjectClaim, type SourceEntity } from "../../src/ledger/facts"
 import { entityIdOf } from "../../src/ledger/ids"
 import { KurokoError } from "../../src/platform/errors"
 import { seededRandom, type Random } from "../../src/platform/random"
-import { insertAccount } from "../../src/store/accounts"
+import { insertAccount, setAccountStatus } from "../../src/store/accounts"
 import { deleteObjectClaims, insertClaim, type FactKey } from "../../src/store/claims"
 import type { Db } from "../../src/store/database"
 import { readEntity } from "../../src/store/entities"
@@ -89,6 +89,39 @@ function retracted(db: Db): string {
 
 function count(db: Db, table: "claim" | "fact" | "fact_claim"): number {
   return db.get<{ total: number }>(`SELECT count(*) AS total FROM ${table}`)?.total ?? -1
+}
+
+/** How many rows the connection has changed so far, in any table and by any means. */
+function changes(db: Db): number {
+  return db.get<{ total: number }>("SELECT total_changes() AS total")?.total ?? -1
+}
+
+/** Every row of the versions and of their links, all columns. */
+function rows(db: Db): { facts: object[]; links: object[] } {
+  return { facts: db.all("SELECT * FROM fact ORDER BY id"), links: db.all("SELECT * FROM fact_claim ORDER BY fact_id, claim_id, role") }
+}
+
+/** The row of the believed version of a value, where only one is. */
+function believedRow(db: Db, value: string): number {
+  return db.get<{ id: number }>("SELECT id FROM fact WHERE value_key = ? AND retracted_at IS NULL", value)?.id ?? -1
+}
+
+/**
+ * What every believed version of a key rests on, each claim named by what it says rather than by its id, which names its subject:
+ * "…, maya@10-01T09:30 basis maya@10-01T09:30, maya@10-01T09:30 closes theo@10-10T10:05, …".
+ */
+function evidenceOf(db: Db, { subjectId, predicate }: FactKey): string {
+  return db
+    .all<{ value: string; from: string; role: string; claimed: string; at: string }>(
+      `SELECT fact.value_key AS value, fact.valid_from AS "from", link.role, claim.value_key AS claimed, claim.effective_from AS at
+       FROM fact CROSS JOIN fact_claim AS link ON link.fact_id = fact.id CROSS JOIN claim ON claim.id = link.claim_id
+       WHERE fact.subject_id = ? AND fact.predicate = ? AND fact.retracted_at IS NULL`,
+      subjectId,
+      predicate
+    )
+    .map(({ value, from, role, claimed, at }) => `${value}@${from.slice(5, 16)} ${role} ${claimed}@${at.slice(5, 16)}`)
+    .sort()
+    .join(", ")
 }
 
 describe("ensureEntity", () => {
@@ -385,6 +418,131 @@ describe("recomputeKey", () => {
 
     expect(() => recomputeKey(db, reviewer, RECORDED)).toThrow(/^predicate = reviewer is not one of owner, status, due_date, decision$/)
     expect(() => recomputeKey(db, reviewer, RECORDED)).toThrow(KurokoError)
+  })
+})
+
+describe("refoldKey", () => {
+  /** When Sam took the issue over, by its tracker's word, when the key was folded, and the next day. */
+  const TAKEN_OVER = "2026-10-20T08:00:00.000Z"
+  const FOLDED = "2026-10-20T08:01:00.000Z"
+  const AGAIN = "2026-10-21T00:00:00.000Z"
+
+  /** The issue's owner as its tracker recorded it, Maya, then Theo, then Sam, folded once: three believed versions. */
+  function owned(db: Db): void {
+    insertClaim(db, said({ value: "maya", at: CREATED }))
+    insertClaim(db, said({ value: "theo", at: CHANGED }))
+    insertClaim(db, said({ value: "sam", at: TAKEN_OVER }))
+    recomputeKey(db, OWNER, FOLDED)
+  }
+
+  test("finds a sound key as it is: every believed version kept, and nothing retracted, stored or linked again", () => {
+    const db = timelineDatabase()
+    owned(db)
+    const before = changes(db)
+    const sound = rows(db)
+
+    expect(refoldKey(db, OWNER, AGAIN)).toEqual({ retracted: 0, inserted: 0, kept: 3, relinked: 0 })
+
+    expect(changes(db) - before).toBe(0)
+    expect(rows(db)).toEqual(sound)
+  })
+
+  test("stores again a believed version that was deleted, so the key believes what it did, and finds nothing more the next time", () => {
+    const db = timelineDatabase()
+    owned(db)
+    const belief = believedOf(db, OWNER)
+    // Theo's, the middle one: Maya's version names it as what closed hers, so it has to come back under the name it had.
+    db.run("DELETE FROM fact WHERE id = ?", believedRow(db, "theo"))
+
+    expect(refoldKey(db, OWNER, AGAIN)).toEqual({ retracted: 0, inserted: 1, kept: 2, relinked: 0 })
+
+    expect(believedOf(db, OWNER)).toBe(belief)
+    expect(unsound(db, OWNER)).toEqual([])
+    expect(refoldKey(db, OWNER, "2026-10-22T00:00:00.000Z")).toEqual({ retracted: 0, inserted: 0, kept: 3, relinked: 0 })
+  })
+
+  test("stores again the open version that was retracted by hand, and leaves that retraction as history", () => {
+    const db = timelineDatabase()
+    owned(db)
+    const belief = believedOf(db, OWNER)
+    // A retraction is the one update the table takes.
+    db.run("UPDATE fact SET retracted_at = ?, retract_reason = 'gone' WHERE id = ?", FOLDED, believedRow(db, "sam"))
+
+    expect(refoldKey(db, OWNER, AGAIN)).toEqual({ retracted: 0, inserted: 1, kept: 2, relinked: 0 })
+
+    expect(believedOf(db, OWNER)).toBe(belief)
+    expect(retracted(db)).toBe("sam:gone")
+  })
+
+  test("200 orders of arrival leave every believed version resting on what a fold of all the claims gives, the same in each", () => {
+    const db = timelineDatabase()
+    const random = seededRandom(12345)
+    const evidences = new Set<string>()
+
+    for (let run = 0; run < 200; run += 1) {
+      // The orders of the test of recomputeKey: an even run folds as each claim arrives, an odd one once all eight are there.
+      const issue: ObjectRef = { ...ISSUE_OBJECT, objectId: `issue:RUN-${run}` }
+      const key: FactKey = { subjectId: ensureEntity(db, { ...issue, type: "issue", label: `RUN-${run}` }, CREATED), predicate: "owner" }
+      shuffled(HISTORY, random).forEach((claim, arrival) => {
+        insertClaim(db, said({ ...claim, key, object: claim.object ?? issue }))
+        if (run % 2 === 0) recomputeKey(db, key, `2026-11-10T00:0${arrival}:00.000Z`)
+      })
+      recomputeKey(db, key, "2026-11-11T00:00:00.000Z")
+
+      expect(refoldKey(db, key, "2026-11-12T00:00:00.000Z"), `run ${run}`).toEqual({ retracted: 0, inserted: 0, kept: 7, relinked: 0 })
+      evidences.add(evidenceOf(db, key))
+    }
+
+    expect([...evidences]).toHaveLength(1)
+  })
+
+  test("folds no subject that an account on its way out holds, nor one that is gone, and writes nothing", () => {
+    const db = timelineDatabase()
+    owned(db)
+    // A claim the fold would store a version for, were the subject read: Ines after Sam.
+    insertClaim(db, said({ value: "ines", at: "2026-10-20T12:00:00.000Z" }))
+    setAccountStatus(db, ACCOUNT, "disconnected")
+    const before = changes(db)
+    const held = rows(db)
+
+    expect(refoldKey(db, OWNER, AGAIN)).toBeUndefined()
+    expect(refoldKey(db, { subjectId: "entity-nowhere", predicate: "owner" }, AGAIN)).toBeUndefined()
+
+    expect(changes(db) - before).toBe(0)
+    expect(rows(db)).toEqual(held)
+  })
+
+  test("refuses a predicate the table of predicates does not hold, and writes nothing", () => {
+    const db = timelineDatabase()
+    owned(db)
+    const wombat: FactKey = { subjectId: ISSUE, predicate: "wombat" }
+    // As a model's reply could have named it, read from a message.
+    insertClaim(db, said({ ...written("maya", CHANGED), key: wombat }))
+    const before = changes(db)
+    const held = rows(db)
+
+    expect(() => refoldKey(db, wombat, AGAIN)).toThrow(/^predicate = wombat is not one of owner, status, due_date, decision$/)
+    expect(() => refoldKey(db, wombat, AGAIN)).toThrow(KurokoError)
+
+    expect(changes(db) - before).toBe(0)
+    expect(rows(db)).toEqual(held)
+  })
+
+  test("retracts as gone every believed version of a key whose every claim went, and then finds its history as it is", () => {
+    const db = timelineDatabase()
+    owned(db)
+    db.run("DELETE FROM claim WHERE subject_id = ? AND predicate = 'owner'", ISSUE)
+
+    expect(refoldKey(db, OWNER, AGAIN)).toEqual({ retracted: 3, inserted: 0, kept: 0, relinked: 0 })
+
+    expect(believedOf(db, OWNER)).toBe("")
+    expect(retracted(db)).toBe("sam:gone theo:gone maya:gone")
+    // Retracted history alone, with no claim and no believed version: there is nothing to write.
+    const before = changes(db)
+    const held = rows(db)
+    expect(refoldKey(db, OWNER, "2026-10-22T00:00:00.000Z")).toEqual({ retracted: 0, inserted: 0, kept: 0, relinked: 0 })
+    expect(changes(db) - before).toBe(0)
+    expect(rows(db)).toEqual(held)
   })
 })
 

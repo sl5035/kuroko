@@ -1,5 +1,6 @@
 import type { MethodResult } from "@kuroko/protocol"
 import { bringFactsUpToDate } from "../ingest/facts"
+import { rebuildTimeline } from "../ingest/rebuild"
 import { subjectTimeline } from "../ledger/timeline"
 import type { Clock } from "../platform/clock"
 import type { Logger } from "../platform/logger"
@@ -10,8 +11,16 @@ import type { RpcServer, ServiceHandlers } from "./rpc"
 // What a name that names no one thing is answered with.
 const NO_SUBJECT: MethodResult<"facts.get"> = { subject: null, facts: [] }
 
-/** The method that reads what the fact timeline holds of the one thing a name names. */
-export function factsHandlers({ db, clock, logger }: { db: Db; clock: Clock; logger: Logger }): Pick<ServiceHandlers, "facts.get"> {
+/** The methods that read what the fact timeline holds of the one thing a name names, and that rebuild the timeline from the log. */
+export function factsHandlers({
+  db,
+  clock,
+  logger
+}: {
+  db: Db
+  clock: Clock
+  logger: Logger
+}): Pick<ServiceHandlers, "facts.get" | "facts.rebuild"> {
   return {
     "facts.get"({ key }, { publish }) {
       const [named, ...others] = resolveName(db, key)
@@ -25,6 +34,10 @@ export function factsHandlers({ db, clock, logger }: { db: Db; clock: Clock; log
       if (timeline === undefined) return NO_SUBJECT
       const { id, type, label, source } = timeline.subject
       return { subject: { id, type, label, source }, facts: timeline.keys }
+    },
+    "facts.rebuild"(_params, { publish }) {
+      const onFactsChanged = (subjectIds: string[]): void => tellFactsChanged(publish, subjectIds)
+      return rebuildTimeline({ db, clock, logger, onFactsChanged })
     }
   }
 }

@@ -83,6 +83,7 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   "usage.summary": () => ({ since: "2026-10-01T00:00:00.000Z" }),
   "usage.budget": () => ({}),
   "index.rebuild": () => ({}),
+  "facts.rebuild": () => ({}),
   "session.start": () => ({ title: "The okapi-word review", keep: false, source: "transcript" }),
   "session.pause": () => ({}),
   "session.resume": () => ({}),

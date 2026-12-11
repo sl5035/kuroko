@@ -5,6 +5,7 @@ import {
   insertClaim,
   keyClaims,
   liveObjectsWithoutClaims,
+  objectClaims,
   objectDerivations,
   type NewClaim
 } from "../../src/store/claims"
@@ -202,6 +203,61 @@ describe("deleteObjectClaims", () => {
 
     expect(deleteObjectClaims(db, { accountId: ACCOUNT, source: "linear", objectId: "issue:ENG-102" })).toEqual([])
     expect(storedIds(db)).toEqual(["claim-1"])
+  })
+})
+
+describe("objectClaims", () => {
+  const OBJECT = { accountId: ACCOUNT, source: "linear", objectId: "issue:ENG-101" }
+  // That the issue is due on a day, as a model read it: stored after the tracker's claim, and its id sorts before that one's.
+  const QUOTED: NewClaim = {
+    ...CLAIM,
+    id: "claim-0",
+    predicate: "due_date",
+    valueKind: "date",
+    valueKey: "2026-11-14",
+    valueText: "2026-11-14",
+    effectiveBasis: "said",
+    actorIdentityId: null,
+    tier: 2,
+    method: "llm",
+    quote: { speechAct: "states", start: 4, end: 31 },
+    derivationId: "derivation-2"
+  }
+
+  test("gives back every claim read from the object, each column as it was stored, in the order of their ids, and none for an object nothing was read from", () => {
+    const db = timelineDatabase()
+    insertAccount(db, {
+      id: "acct-other",
+      source: "linear",
+      label: "Another made-up workspace",
+      config: {},
+      status: "connected",
+      createdAt: CREATED
+    })
+    insertClaim(db, CLAIM)
+    insertClaim(db, QUOTED)
+    // Each of these three is read from another object: under another id, under another source, in another account.
+    insertClaim(db, { ...CLAIM, id: "claim-4", objectId: "issue:ENG-102" })
+    insertClaim(db, { ...CLAIM, id: "claim-5", source: "slack" })
+    insertClaim(db, { ...CLAIM, id: "claim-6", accountId: "acct-other" })
+
+    expect(objectClaims(db, OBJECT)).toEqual([QUOTED, CLAIM])
+    expect(objectClaims(db, { ...OBJECT, objectId: "issue:ENG-103" })).toEqual([])
+  })
+
+  test("gives them whatever the state of the object's account: a reading asks first whether the account is on its way out", () => {
+    const db = timelineDatabase()
+    insertClaim(db, CLAIM)
+
+    setAccountStatus(db, ACCOUNT, "disconnected")
+
+    expect(objectClaims(db, OBJECT)).toEqual([CLAIM])
+  })
+
+  test("finds an object's claims through the index of an object's claims, and sorts the few it finds by their ids", () => {
+    const steps = planOf(timelineDatabase(), (noting) => objectClaims(noting, OBJECT))
+
+    expect(steps).toBe("SEARCH claim USING INDEX claim_object (account_id=? AND source=? AND object_id=?) | USE TEMP B-TREE FOR ORDER BY")
   })
 })
 

@@ -1,7 +1,26 @@
 import { describe, expect, test } from "vitest"
+import { ITEM_KINDS } from "../../src/connectors/contract"
 import { readChunk } from "../../src/store/chunks"
-import { eventTimes } from "../../src/store/events"
-import { append, at, deriveQueued, message, openBench, storedEvents, type Bench } from "../ingest/support"
+import { eventTimes, objectsOfKinds } from "../../src/store/events"
+import {
+  ACCOUNT,
+  append,
+  at,
+  comment,
+  connect,
+  deriveQueued,
+  document,
+  issue,
+  message,
+  NUMBER_FOURTEEN,
+  numberFourteen,
+  openBench,
+  OTHER_ACCOUNT,
+  removal,
+  storedEvents,
+  type Bench
+} from "../ingest/support"
+import { planOf } from "./support"
 
 /** A bench whose log holds three events: a message, a reply to it, and that reply as it was edited six minutes after it was written. */
 function benchWithAnEdit(): Bench {
@@ -76,5 +95,63 @@ describe("eventTimes", () => {
         [3, at(7)]
       ])
     )
+  })
+})
+
+describe("objectsOfKinds", () => {
+  /** A bench whose log holds the items of two accounts, one deleted and one out of sight, beside objects of three other kinds. */
+  function benchOfItems(): Bench {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    const [deleted, unseen] = [issue("issue-3"), issue("issue-4")]
+    append(bench, [issue("issue-2"), issue("issue-1"), deleted, unseen, numberFourteen("pull_request", 1)])
+    append(bench, [message("m1"), comment("c1"), document("d1")])
+    append(bench, [removal("tombstone", deleted, at(5)), removal("absent", unseen, at(5))])
+    append(bench, [issue("issue-1")], { accountId: OTHER_ACCOUNT })
+    return bench
+  }
+
+  test("gives every object of the kinds asked for, live, out of sight or deleted, by account, source and id, and of no other kind", () => {
+    const { db } = benchOfItems()
+
+    expect(objectsOfKinds(db, ITEM_KINDS, { limit: 100 })).toEqual([
+      { accountId: OTHER_ACCOUNT, source: "linear", objectId: "issue-1" },
+      { accountId: ACCOUNT, source: "github", objectId: NUMBER_FOURTEEN },
+      { accountId: ACCOUNT, source: "linear", objectId: "issue-1" },
+      { accountId: ACCOUNT, source: "linear", objectId: "issue-2" },
+      { accountId: ACCOUNT, source: "linear", objectId: "issue-3" },
+      { accountId: ACCOUNT, source: "linear", objectId: "issue-4" }
+    ])
+    expect(objectsOfKinds(db, ["message", "document"], { limit: 100 })).toEqual([
+      { accountId: ACCOUNT, source: "gdrive", objectId: "d1" },
+      { accountId: ACCOUNT, source: "slack", objectId: "m1" }
+    ])
+  })
+
+  test("gives at most as many as the limit, from the one after the object it is given, and none for no kind", () => {
+    const { db } = benchOfItems()
+    const all = objectsOfKinds(db, ITEM_KINDS, { limit: 100 })
+
+    expect(all).toHaveLength(6)
+    expect(objectsOfKinds(db, ITEM_KINDS, { limit: 2 })).toEqual(all.slice(0, 2))
+    expect(objectsOfKinds(db, ITEM_KINDS, { after: all.at(1), limit: 2 })).toEqual(all.slice(2, 4))
+    expect(objectsOfKinds(db, ITEM_KINDS, { after: all.at(4), limit: 2 })).toEqual(all.slice(5))
+    expect(objectsOfKinds(db, ITEM_KINDS, { after: all.at(5), limit: 2 })).toEqual([])
+    expect(objectsOfKinds(db, [], { limit: 100 })).toEqual([])
+  })
+
+  test("finds a page through the index of the heads' names, from where the page before it ended, and reads no table whole", () => {
+    const { db } = benchOfItems()
+    const [first] = objectsOfKinds(db, ITEM_KINDS, { limit: 1 })
+
+    const steps = [
+      planOf(db, (noting) => objectsOfKinds(noting, ITEM_KINDS, { limit: 200 })),
+      planOf(db, (noting) => objectsOfKinds(noting, ITEM_KINDS, { after: first, limit: 200 }))
+    ]
+
+    expect(steps).toEqual([
+      "SEARCH object_head USING INDEX sqlite_autoindex_object_head_1 ((account_id,source,object_id)>(?,?,?))",
+      "SEARCH object_head USING INDEX sqlite_autoindex_object_head_1 ((account_id,source,object_id)>(?,?,?))"
+    ])
   })
 })

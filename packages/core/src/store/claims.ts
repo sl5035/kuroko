@@ -47,6 +47,12 @@ export interface NewClaim extends ObjectRef, FactKey {
   derivationId: string
 }
 
+interface ClaimRow extends Omit<NewClaim, "quote"> {
+  speechAct: string | null
+  quoteStart: number | null
+  quoteEnd: number | null
+}
+
 /** What the fold reads of a claim. */
 export type KeyClaim = Pick<
   NewClaim,
@@ -107,6 +113,26 @@ export function keyClaims(db: Db, { subjectId, predicate }: FactKey): KeyClaim[]
     subjectId,
     predicate
   )
+}
+
+/** Every claim read from one object, whatever the state of its account, in the order of their ids. */
+export function objectClaims(db: Db, { accountId, source, objectId }: ObjectRef): NewClaim[] {
+  return db
+    .all<ClaimRow>(
+      `SELECT id, account_id AS accountId, source, object_id AS objectId, event_seq AS eventSeq, ordinal, subject_id AS subjectId,
+         predicate, op, value_kind AS valueKind, value_key AS valueKey, value_text AS valueText, value_category AS valueCategory,
+         effective_from AS effectiveFrom, effective_basis AS effectiveBasis, asserted_at AS assertedAt,
+         actor_identity_id AS actorIdentityId, tier, method, speech_act AS speechAct, quote_start AS quoteStart, quote_end AS quoteEnd,
+         derivation_id AS derivationId
+       FROM claim WHERE account_id = ? AND source = ? AND object_id = ? ORDER BY id`,
+      accountId,
+      source,
+      objectId
+    )
+    .map(({ speechAct, quoteStart, quoteEnd, ...claim }) => {
+      const quote = speechAct === null || quoteStart === null || quoteEnd === null ? null : { speechAct, start: quoteStart, end: quoteEnd }
+      return { ...claim, quote }
+    })
 }
 
 /**

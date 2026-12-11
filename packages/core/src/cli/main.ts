@@ -41,6 +41,7 @@ import {
   describeMeeting,
   describeMeetings,
   describeNotDerived,
+  describeNotRebuilt,
   describeQuestion,
   describeRebuild,
   describeRejected,
@@ -52,6 +53,7 @@ import {
   describeSettings,
   describeSources,
   describeStatus,
+  describeTimelineRebuild,
   describeUsage,
   printable
 } from "./print"
@@ -75,7 +77,7 @@ export type Command =
   | { name: "search"; home: string; json: boolean; query: string; limit?: number; sources?: string[] }
   | { name: "ask"; home: string; json: boolean; question?: string; meetingId?: string }
   | { name: "facts"; home: string; json: boolean; key: string }
-  | { name: "rebuild"; home: string }
+  | { name: "rebuild"; home: string; what: "index" | "facts" }
   | { name: "replay"; home: string; file: string; fast: boolean; keep: boolean }
   | { name: "meetings"; home: string; json: boolean; action?: { verb: "show" | "delete"; meetingId: string } }
   | { name: "restore"; home: string; from?: string; force: boolean }
@@ -153,6 +155,9 @@ const USAGE = `usage: kuroko <command> [options]
       what the source then says was deleted is erased, and what it does not show is hidden
   rebuild index [--home <dir>]
       derive the search index again from the event log, in place
+  rebuild facts [--home <dir>]
+      read every issue's and pull request's record again from the event log and fold the fact timeline again, in place,
+      writing only what differs from what is stored
   settings [--home <dir>] [--json]
       print every setting the core keeps
   settings set <key> <value> [--home <dir>] [--json]
@@ -187,7 +192,7 @@ const MOST_HITS = 50
 const MOST_KEY_CHARACTERS = 200
 const ASK_WHAT = "ask needs a question, or --meeting <id> alone to answer what the other side said last in that meeting"
 const FACTS_WHAT = "facts needs the key of an issue or a pull request, such as ENG-101"
-const REBUILD_WHAT = "rebuild needs to be told what to rebuild: index"
+const REBUILD_WHAT = "rebuild needs to be told what to rebuild: index or facts"
 const SET_WHAT = "settings set needs a key and a value"
 const SET_WHICH = `settings set needs the key of a setting: ${SETTING_KEYS.join(", ")}`
 const MEETINGS_A_PAGE = 200
@@ -328,9 +333,8 @@ export function parseCommand(argv: string[], io: Pick<CliIo, "env" | "homedir">)
     }
     case "rebuild": {
       const { flags, argument } = parseFlagsAndArgument(rest, { home: TEXT }, REBUILD_WHAT)
-      // The index is all that is derived from the log so far.
-      if (argument !== "index") throw new UsageError(REBUILD_WHAT)
-      return { name, home: homeOf(flags.home) }
+      if (argument !== "index" && argument !== "facts") throw new UsageError(REBUILD_WHAT)
+      return { name, home: homeOf(flags.home), what: argument }
     }
     case "replay": {
       const { flags, argument } = parseFlagsAndArgument(rest, { home: TEXT, fast: SWITCH, keep: SWITCH }, "replay needs a file")
@@ -504,6 +508,7 @@ async function answer(command: Question, client: Client, means: Means): Promise<
       return { text: command.json ? json(status) : describeSecrets(status.secrets) }
     }
     case "rebuild": {
+      if (command.what === "facts") return rebuildFacts(client)
       const rebuilt = await client.call("index.rebuild", {})
       const text = describeRebuild(rebuilt)
       const failed = rebuilt.accounts.reduce((units, account) => units + account.failed, 0)
@@ -670,6 +675,13 @@ async function seed(folder: string, client: Client): Promise<Answer> {
       "the core running on this data folder does not serve the development methods: stop it, or run it with `kuroko serve --dev`"
     )
   }
+}
+
+async function rebuildFacts(client: Client): Promise<Answer> {
+  const rebuilt = await client.call("facts.rebuild", {})
+  const text = describeTimelineRebuild(rebuilt)
+  // A difference was put right, and is no problem; an item or a key that could not be read again keeps what it had.
+  return rebuilt.failed === 0 ? { text } : { text, problem: describeNotRebuilt(rebuilt.failed) }
 }
 
 /**

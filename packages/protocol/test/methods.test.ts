@@ -465,6 +465,21 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       ]
     }
   },
+  "facts.rebuild": {
+    params: {},
+    result: {
+      items: 3,
+      itemsReplaced: 0,
+      itemsOwed: 0,
+      keysChangedByItems: 0,
+      keys: 7,
+      keysRewritten: 0,
+      versionsRetracted: 0,
+      versionsInserted: 0,
+      versionsRelinked: 0,
+      failed: 0
+    }
+  },
   "session.start": {
     params: {
       title: "Cutover check-in",
@@ -625,6 +640,7 @@ describe("the method table", () => {
       "usage.summary",
       "usage.budget",
       "index.rebuild",
+      "facts.rebuild",
       ...SESSION_METHODS,
       "session.transcriptEvent",
       ...MEETINGS_METHODS,
@@ -741,6 +757,12 @@ describe("the method table", () => {
   // No window shows the timeline, and a method no window needs is none it may call: the command line reads the facts.
   it("keeps the method that reads the fact timeline from windows", () => {
     expect(METHODS["facts.get"].window).toBe(false)
+  })
+
+  // No window shows the timeline, so none may rebuild it. The command line asks any core for a rebuild, one that serves no
+  // development method too, as it asks for index.rebuild.
+  it("keeps the method that rebuilds the fact timeline from windows, and has every core serve it", () => {
+    expect(METHODS["facts.rebuild"]).toMatchObject({ window: false, dev: false })
   })
 
   it("marks the development methods, which no window may call", () => {
@@ -2389,6 +2411,25 @@ describe("the method table", () => {
     })
   })
 
+  describe("facts.rebuild", () => {
+    const { params, result } = METHODS["facts.rebuild"]
+    const REBUILT = SAMPLES["facts.rebuild"].result
+
+    it("takes no parameters: it reads every item and folds every key again, never only those it is told", () => {
+      expect(params.safeParse({ again: true }).success).toBe(false)
+    })
+
+    it.each(Object.keys(REBUILT))("its result rejects %s below 0, between two whole numbers, or left out", (member) => {
+      expect(result.safeParse({ ...REBUILT, [member]: -1 }).success).toBe(false)
+      expect(result.safeParse({ ...REBUILT, [member]: 2.5 }).success).toBe(false)
+      expect(result.safeParse({ ...REBUILT, [member]: undefined }).success).toBe(false)
+    })
+
+    it("its result rejects a count of its own", () => {
+      expect(result.safeParse({ ...REBUILT, keysSkipped: 0 }).success).toBe(false)
+    })
+  })
+
   describe("dev.seed", () => {
     const { params, result } = METHODS["dev.seed"]
 
@@ -3021,6 +3062,7 @@ describe("the method table", () => {
       | "usage.summary"
       | "usage.budget"
       | "index.rebuild"
+      | "facts.rebuild"
       | (typeof SESSION_METHODS)[number]
       | "session.transcriptEvent"
       | (typeof MEETINGS_METHODS)[number]
@@ -3363,6 +3405,19 @@ describe("the method table", () => {
     expectTypeOf<MethodParams<"index.rebuild">>().toEqualTypeOf<Record<string, never>>()
     expectTypeOf<MethodResult<"index.rebuild">>().toEqualTypeOf<{
       accounts: { accountId: string; units: number; chunks: number; failed: number }[]
+    }>()
+    expectTypeOf<MethodParams<"facts.rebuild">>().toEqualTypeOf<Record<string, never>>()
+    expectTypeOf<MethodResult<"facts.rebuild">>().toEqualTypeOf<{
+      items: number
+      itemsReplaced: number
+      itemsOwed: number
+      keysChangedByItems: number
+      keys: number
+      keysRewritten: number
+      versionsRetracted: number
+      versionsInserted: number
+      versionsRelinked: number
+      failed: number
     }>()
     expectTypeOf<MethodParams<"dev.seed">>().toEqualTypeOf<{ path: string }>()
     expectTypeOf<MethodResult<"dev.seed">>().toEqualTypeOf<{

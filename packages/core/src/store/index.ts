@@ -183,6 +183,7 @@ export {
   insertClaim,
   keyClaims,
   liveObjectsWithoutClaims,
+  objectClaims,
   objectDerivations,
   type ClaimMethod,
   type ClaimOp,
@@ -196,6 +197,7 @@ export {
 export { openDatabase, truncateLog, type Db, type OpenDatabaseOptions, type SqlValue } from "./database"
 export {
   accountEntityIds,
+  deleteBareTopic,
   deleteEntity,
   deleteUnspokenTopic,
   objectEntityId,
@@ -218,6 +220,7 @@ export {
   liveThread,
   liveTranscriptLines,
   newestVersion,
+  objectsOfKinds,
   readHead,
   readPlacement,
   sortsAfter,
@@ -238,16 +241,21 @@ export {
 export { deleteAccountExtractionRuns } from "./extractionRuns"
 export {
   deleteKeyFacts,
+  deleteRetractedBefore,
   factEvidence,
   factsAsOf,
+  oldestRetraction,
   subjectFacts,
+  timelineKeys,
   writeKey,
+  writeKeyCounted,
   type DatedFact,
   type EvidenceRole,
   type Fact,
   type FactEvidence,
   type FactStatus,
   type KeyChange,
+  type KeyWrite,
   type RetractReason,
   type Stretch,
   type StretchLink
