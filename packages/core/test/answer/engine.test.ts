@@ -635,10 +635,10 @@ describe("the objects an answer was cut from", () => {
   )
 
   // A deletion takes the chunk cut from a newer version too, and the cut it asks for writes that chunk again as it was: a line
-  // of the reply is held back while the chunk is gone, and passes once it is stored as the model was sent it.
+  // of the reply is held back while the chunk is gone, and after it is stored again, as the log received a deletion since the question.
   test.each([
     ["shows no further line while the chunk is gone", false, 1],
-    ["shows its next line once the chunk is cut again as it was", true, 2]
+    ["shows no further line once the chunk is cut again as it was either", true, 1]
   ])(
     "keep the answer from storing what it said when a deletion of one is stored behind its newest version after a line of it was shown: it %s",
     async (_what, cutAgain, lines) => {
@@ -667,7 +667,7 @@ describe("the objects an answer was cut from", () => {
     }
   )
 
-  test("keep an answer from storing what it said when the log received a deletion of one in the millisecond the answer was asked, and not when it received it 1 ms before", async () => {
+  test("show no line of an answer when the log received a deletion of one in the millisecond the answer was asked, and show and keep its line when it received it 1 ms before", async () => {
     const bench = await seededBench()
     // Written anew and cut again before either question: neither answer is sent a word of the deleted version.
     append(bench, [KICKOFF_DELETED, KICKOFF_ANEW])
@@ -683,7 +683,7 @@ describe("the objects an answer was cut from", () => {
     const aMillisecondLater = engine.ask({ question: QUESTION, trigger: "typed" })
     await told.end(aMillisecondLater)
 
-    expect([inThatMillisecond, aMillisecondLater].map((id) => told.kinds(id).includes("line"))).toEqual([true, true])
+    expect([inThatMillisecond, aMillisecondLater].map((id) => told.kinds(id).includes("line"))).toEqual([false, true])
     expect([inThatMillisecond, aMillisecondLater].map((id) => readAnswer(bench.db, id)?.text)).toEqual([null, line])
   })
 
@@ -781,6 +781,24 @@ describe("the objects an answer was cut from", () => {
       expect(told.kinds(id)).toContain("line")
       expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
       expect(objectsOf(bench)).toEqual([])
+    })
+
+    test("end the answer before its model is sent anything when one its links were read from is deleted while the search runs", async () => {
+      const bench = await seededBench()
+      const brief = reviewBrief(bench)
+      const { engine, runner, told } = engineOver(bench, [KICKOFF_TITLE], {
+        briefFor: () => brief,
+        onSearch: () => append(bench, [removal("tombstone", OWNER_ISSUE, "2026-12-04T15:00:30.000Z")])
+      })
+      runner.reply(said("The plan is to migrate billing to the new ledger service [E1]\n"), ended())
+
+      const id = engine.ask({ question: QUESTION, trigger: "typed", meetingId: meetingIn(bench) })
+      const end = await told.end(id)
+
+      expect(end).toMatchObject({ outcome: "not_recorded", reason: "source_stale" })
+      expect(runner.callsTo("answer.fast")).toEqual([])
+      expect(told.of(id)).not.toContainEqual({ type: "state", state: "generating" })
+      expect(readAnswer(bench.db, id)).toMatchObject({ state: "not_recorded", text: null })
     })
 
     test("are none of the brief's for an answer code composed from the record: no model was sent the brief", async () => {
@@ -4490,6 +4508,27 @@ describe("an answer whose model was sent a topic's record", () => {
       { accountId: ACCOUNT, source: "slack", objectId: "m-cap" }
     ])
   })
+
+  // No chunk of the pack is the document's: the record alone holds its words, and a check of the line would be sent them.
+  test("puts no line to its check once the replaced decision's document was deleted after the question", async () => {
+    const bench = await decidedBench(DESIGN)
+    const thread = bench.db.get<{ id: string }>("SELECT id FROM chunk WHERE instr(text, ?) > 0", THREE)?.id ?? "none"
+    const { engine, runner, told } = engineOver(bench, [], { retrieve: retrieverOf(bench, [thread]).retrieve })
+    const beforeTheLine = pause()
+    runner.reply(beforeTheLine.step, said("The cap on webhook retries is 3 (was 5) [E2]\n"), ended())
+
+    const id = engine.ask({ question: CAP_QUESTION, trigger: "typed" })
+    await beforeTheLine.reached
+    append(bench, [removal("tombstone", DESIGN, "2026-12-04T15:01:00.000Z")])
+    const callsAtTheDeletion = runner.calls.length
+    beforeTheLine.resume()
+    const end = await told.end(id)
+
+    expect(runner.callsTo("answer.fast")[0]?.request.messages[0]?.text).toContain(`[E2] record of a decision · visibility: public\n`)
+    expect(runner.calls.slice(callsAtTheDeletion)).toEqual([])
+    expect(told.kinds(id)).not.toContain("line")
+    expect(end).toMatchObject({ outcome: "not_recorded", reason: "source_stale" })
+  })
 })
 
 describe("an answer whose model was sent an excerpt marked as stating a value a later change replaced", () => {
@@ -4573,6 +4612,25 @@ describe("an answer whose model was sent an excerpt marked as stating a value a 
     expect(told.kinds(id)).toContain("line")
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
     expect(objectsOf(bench, id)).toEqual([])
+  })
+
+  test("shows no line and sends no check once the item a mark names was deleted before the line came", async () => {
+    const bench = await statedBench(UNKEYED_MESSAGE, [EXPIRY])
+    const { engine, runner, told } = engineOver(bench, [UNKEYED_TITLE, EXPIRY_TITLE])
+    const beforeTheLine = pause()
+    runner.reply(beforeTheLine.step, said(`${EXPIRY_LINE}\n`), ended())
+
+    const id = engine.ask({ question: ROTATION, trigger: "typed" })
+    await beforeTheLine.reached
+    append(bench, [TICKET_DELETED])
+    const callsAtTheDeletion = runner.calls.length
+    beforeTheLine.resume()
+    const end = await told.end(id)
+
+    expect(runner.callsTo("answer.fast")[0]?.request.messages[0]?.text).toContain(" · superseded: owner of ENG-142 on 2026-12-01\n")
+    expect(runner.calls.slice(callsAtTheDeletion)).toEqual([])
+    expect(told.kinds(id)).not.toContain("line")
+    expect(end).toMatchObject({ outcome: "not_recorded", reason: "source_stale" })
   })
 })
 
@@ -5055,6 +5113,32 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     expect(deleted.erasedAnswers).toEqual([id])
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null, lines: null, trail: null })
     expect(bench.db.get("SELECT trail_json AS trailJson FROM answer WHERE id = ?", id)).toEqual({ trailJson: null })
+  })
+
+  test("hands the deeper search the moment the question was asked, so a deletion during the fast path ends it before its first turn", async () => {
+    const bench = await seededBench()
+    const again = "2026-12-04T14:59:00.000Z"
+    // Deleted and written again as the fast reply is asked for, the kick-off is live once more when the deeper search starts 1 ms later.
+    const runner = new ScriptedRunner(bench.clock, {
+      onCall(role) {
+        if (role !== "answer.fast") return
+        append(bench, [
+          removal("tombstone", KICKOFF_MESSAGE, "2026-12-04T14:58:00.000Z"),
+          { ...KICKOFF_MESSAGE, sourceVersion: again, occurredAt: again }
+        ])
+        bench.clock.advance(1)
+      }
+    })
+    const { engine, told } = await followingUp({ bench, runner })
+    runner.reply(...NEEDS_DEEP)
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "not_recorded", reason: "source_stale" })
+    expect(stagesTold(told, id)).toEqual(["retrieving", "generating", "following_up"])
+    expect(runner.callsTo("answer.deep")).toEqual([])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "not_recorded", reason: "source_stale", text: null })
   })
 
   test("keeps the steps it took when the answer is cancelled while it searches, and tells nothing more once the answer has ended", async () => {

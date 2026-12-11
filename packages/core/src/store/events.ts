@@ -261,6 +261,11 @@ export function deletionReceivedSince(db: Db, { accountId, source, objectId }: O
   return deletion !== undefined
 }
 
+/** Whether any of the objects is erased now, or the log received a deletion of it at or after `since`: what an answer is erased for. */
+export function erasedSince(db: Db, objects: readonly ObjectRef[], since: string): boolean {
+  return objects.some((object) => isErased(db, object) || deletionReceivedSince(db, object, since))
+}
+
 /** When each of the events named happened, by its place in the log; an event the log does not hold has no entry. */
 export function eventTimes(db: Db, seqs: readonly number[]): Map<number, string> {
   if (seqs.length === 0) return new Map()

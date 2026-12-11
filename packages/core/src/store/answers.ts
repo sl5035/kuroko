@@ -2,7 +2,7 @@ import { TRAIL_STEP_SCHEMA } from "@kuroko/protocol"
 import { z } from "zod"
 import { KurokoError } from "../platform/errors"
 import type { Db } from "./database"
-import { deletionReceivedSince, isErased, type ObjectRef } from "./events"
+import { erasedSince, isErased, type ObjectRef } from "./events"
 
 export type AnswerTrigger = "typed" | "manual" | "auto" | "suggested"
 export type AnswerState = "running" | "cited" | "partial" | "conflicting" | "not_recorded" | "failed" | "cancelled"
@@ -171,7 +171,7 @@ export function finishAnswer(db: Db, id: string, end: AnswerEnd): void {
     const asked = db.get<{ askedAt: string }>("SELECT asked_at AS askedAt FROM answer WHERE id = ?", id)
     if (asked === undefined) return
     // A source that was deleted while the answer was worked out is erased already: what was copied from it is not stored after it.
-    const erased = end.objects.some((object) => isErased(db, object) || deletionReceivedSince(db, object, asked.askedAt))
+    const erased = erasedSince(db, end.objects, asked.askedAt)
     const text = erased ? null : end.text
     // Such an answer stays as a record with no line: what the checks of its lines came to goes with what they said.
     const lines = erased ? null : end.lines

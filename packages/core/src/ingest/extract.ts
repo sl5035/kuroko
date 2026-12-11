@@ -14,7 +14,7 @@ import { resolveName } from "../store/aliases"
 import type { UnitRef } from "../store/chunks"
 import { keyClaims, type FactKey, type NewClaim } from "../store/claims"
 import type { Db } from "../store/database"
-import { deletionReceivedSince, isErased, type ObjectRef } from "../store/events"
+import { erasedSince, type ObjectRef } from "../store/events"
 import { deleteExtractionRuns, hasExtractionRun, insertExtractionRun, unitRuns, unitsOwedExtraction } from "../store/extractionRuns"
 import { MEETINGS_ACCOUNT } from "../store/meetings"
 import type { BudgetClass } from "../store/modelCalls"
@@ -447,7 +447,7 @@ function storeReading(seams: ExtractSeams, started: Started, { reply }: Read, pl
  */
 function changedMeanwhile(db: Db, { context, model, derivationId, startedAt }: Started, judgedFrom: readonly ObjectRef[]): boolean {
   const read = [...context.sent, ...judgedFrom]
-  if (read.some((object) => isErased(db, object) || deletionReceivedSince(db, object, startedAt))) return true
+  if (erasedSince(db, read, startedAt)) return true
   const members = unitMembers(db, context.unit).map((member) => member.eventId)
   return derivationOf(model, members) !== derivationId
 }

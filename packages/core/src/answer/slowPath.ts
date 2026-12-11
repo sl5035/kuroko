@@ -8,7 +8,9 @@ import { CHECK_NAMES } from "./checks"
 import { buildEvidencePack, escapeWrapper } from "./evidence"
 import {
   checkedReply,
+  erasedSince,
   newProgress,
+  sentObjects,
   type CheckedReply,
   type FastPathEnding,
   type FastPathHooks,
@@ -80,6 +82,7 @@ interface Reading {
 
 const FAILED: FastPathEnding = { state: "failed", reason: "provider_error" }
 const LIMIT_REACHED: FastPathEnding = { state: "not_recorded", reason: "limit_reached" }
+const STALE: FastPathEnding = { state: "not_recorded", reason: "source_stale" }
 
 /**
  * Answers a question the fast path could not: from that path's excerpts (`progress.pack`), by at most three rounds of calls
@@ -129,8 +132,12 @@ export async function runSlowPath(
   const asked = { ...request, budget, signal }
   // The one reply the run reads through the checks: that of a turn that answered with no call, or that of the answer turn.
   let reading: Reading | undefined
+  // No turn is sent once anything the answer's models were sent is deleted: the answer ends as the fast path's does on a changed source.
+  // Asked right before each turn and each round's embedding are sent, with no wait between, so no deletion stored in between rides along.
+  const sentWasErased = (): boolean => erasedSince(db, sentObjects(progress), request.askedAt)
   try {
     for (;;) {
+      if (sentWasErased()) return STALE
       const offering: RoleRequest = { ...base, ...(rounds.length === 0 ? {} : { toolRounds: [...rounds] }), cacheTurns: true }
       const turn = await toolTurn(runner, offering, answerId, signal, slow)
       if (turn.stop === "complete") {
@@ -143,6 +150,8 @@ export async function runSlowPath(
       // A turn cut off by its length may have told calls: it never ended, so none of them runs, and nothing could go back with them.
       if (turn.stop !== "tool_calls" || turn.replay === undefined || turn.calls.length === 0) return FAILED
       if (slow.inputTokens >= MAX_RUN_INPUT_TOKENS) return LIMIT_REACHED
+      // A round's search words are the model's, written from what it read: a deletion during the turn keeps them from the embedding model.
+      if (sentWasErased()) return STALE
       let outcome: RoundOutcome
       try {
         outcome = await runRound(turn.calls, slow.rounds + 1, ran, context)
@@ -157,6 +166,7 @@ export async function runSlowPath(
       rounds.push({ replay: turn.replay, results: outcome.results, note: roundNote(question, last ? 0 : MAX_ROUNDS - slow.rounds) })
       if (last) break
     }
+    if (sentWasErased()) return STALE
     hooks.state("generating")
     reading = readingOf(seams, asked, registry, progress, hooks)
     const answering: RoleRequest = { ...base, toolRounds: rounds, toolChoice: "none", cacheTurns: false }
@@ -166,7 +176,7 @@ export async function runSlowPath(
     // Whatever was under way when the time ran out: what the reply under way came to, or with none, the limit.
     if (stop.signal.aborted) return cutShort(reading?.reply)
     // A tool would show what changed since it was cut: as on the fast path, the older word on it is not answered from.
-    if (err instanceof StaleExcerptError) return { state: "not_recorded", reason: "source_stale" }
+    if (err instanceof StaleExcerptError) return STALE
     throw err
   } finally {
     cancelStop()

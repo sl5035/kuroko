@@ -13,6 +13,9 @@ import { PROTOCOL_VERSION } from "../src/version"
 // and answers hidden until shown), no cap and its usage.budget, no backups in health or their folder, and no list of a provider's models.
 // Version 9 had no Slack, Google, Notion or folder source, no visibility on a citation, no secret over 500 characters, no meeting brief or
 // cue (their settings, calendar methods and event, session.start's event), no doctor, no diagnostics report, no record of sends and reads.
-it("speaks protocol version 10", () => {
-  expect(PROTOCOL_VERSION).toBe(10)
+// Version 10 had no people who may be one person, nor the user's merge and its undo (people.list, people.merge, people.undo), no
+// rebuild of the fact timeline from the log (facts.rebuild), and no development method that reads a unit for claims or judges two
+// decisions (dev.extractUnit, dev.judgeDecisions, with the reasons a statement is dropped and the verdicts a judging gives).
+it("speaks protocol version 11", () => {
+  expect(PROTOCOL_VERSION).toBe(11)
 })

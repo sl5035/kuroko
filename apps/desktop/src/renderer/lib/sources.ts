@@ -150,7 +150,7 @@ const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
     ),
     notice: {
       text: t(
-        "Kuroko copies to this Mac the text of the pages you choose and of every page under them, the names and email addresses of the people they name, and the titles of the pages at the top of what the token can see, so that you can choose. It keeps them until you remove this source. It sends that text to your embedding provider and, with the names of the people who wrote it, to the model that serves Extracting, and excerpts of it to your answer model when you ask. It sends Notion read requests and nothing else: a personal access token could also write, so Kuroko's code allows eight kinds of read and no other request. Notion's developer terms ask Kuroko for your consent before it collects any of this."
+        "Kuroko copies to this Mac the text of the pages you choose and of every page under them, the names and email addresses of the people they name, and the titles of the pages at the top of what the token can see, so that you can choose. It keeps them until you remove this source. It sends that text to your embedding provider and, with the names of the people who wrote it, to the model that serves Extracting, and excerpts of it, with the facts and decisions read from it, to your answer model, and to the model that checks its lines, when you ask. It sends Notion read requests and nothing else: a personal access token could also write, so Kuroko's code allows eight kinds of read and no other request. Notion's developer terms ask Kuroko for your consent before it collects any of this."
       ),
       agreement: t("I agree that Kuroko reads, keeps and sends what this notice describes.")
     },
@@ -663,7 +663,7 @@ export function folderRequest(typed: string): { label?: string } {
 /** What the form that adds a source says of what connecting one sends, and to whom. */
 export function connectingInWords(): string {
   return t(
-    "Connecting a source sends the title and text of each item it reads to your embedding provider, and excerpts to your answer model when you ask a question. Its comments, messages and documents, but no direct message, also go to the model that serves Extracting, to read facts from, with the names of the people who wrote them and the key, title, owner, state and due date of each issue or pull request they name or comment on."
+    "Connecting a source sends the title and text of each item it reads to your embedding provider, and excerpts to your answer model, and to the model that checks its lines, when you ask a question. Its comments, messages and documents, but no direct message, also go to the model that serves Extracting, to read facts from, with the names of the people who wrote them and the key, title, owner, state and due date of each issue or pull request they name or comment on."
   )
 }
 

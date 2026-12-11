@@ -1311,7 +1311,7 @@ describe("what became of a credential handed over in place of an account's own",
 describe("what the form that adds a source says", () => {
   it("says what connecting a source sends, and to whom", () => {
     expect(connectingInWords()).toBe(
-      "Connecting a source sends the title and text of each item it reads to your embedding provider, and excerpts to your answer model when you ask a question. Its comments, messages and documents, but no direct message, also go to the model that serves Extracting, to read facts from, with the names of the people who wrote them and the key, title, owner, state and due date of each issue or pull request they name or comment on."
+      "Connecting a source sends the title and text of each item it reads to your embedding provider, and excerpts to your answer model, and to the model that checks its lines, when you ask a question. Its comments, messages and documents, but no direct message, also go to the model that serves Extracting, to read facts from, with the names of the people who wrote them and the key, title, owner, state and due date of each issue or pull request they name or comment on."
     )
   })
 
@@ -1450,7 +1450,7 @@ describe("the consent the form that adds a source asks for", () => {
 
   it("names every model provider Notion's pages go to", () => {
     expect(sourceKind("notion")?.notice?.text).toContain(
-      "It sends that text to your embedding provider and, with the names of the people who wrote it, to the model that serves Extracting, and excerpts of it to your answer model when you ask."
+      "It sends that text to your embedding provider and, with the names of the people who wrote it, to the model that serves Extracting, and excerpts of it, with the facts and decisions read from it, to your answer model, and to the model that checks its lines, when you ask."
     )
   })
 })
