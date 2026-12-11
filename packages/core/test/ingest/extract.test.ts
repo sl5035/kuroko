@@ -24,7 +24,7 @@ import { EXTRACT_PROMPT, type ExtractedStatement } from "../../src/ingest/extrac
 import { deriveFacts } from "../../src/ingest/facts"
 import { drain, type RunSummary } from "../../src/ingest/jobs"
 import type { UnitKind } from "../../src/ingest/units"
-import { entityIdOf, extractionDerivationIdOf, identityIdOf } from "../../src/ledger/ids"
+import { decisionSentenceKeyOf, entityIdOf, extractionDerivationIdOf, identityIdOf, topicIdOf } from "../../src/ledger/ids"
 import { removeTimelineStep } from "../../src/ledger/removal"
 import { CATALOG as SHIPPED_CATALOG } from "../../src/models/catalog"
 import { servingModel } from "../../src/models/config"
@@ -32,9 +32,11 @@ import { ProviderError, type ProviderName } from "../../src/models/types"
 import { seededRandom } from "../../src/platform/random"
 import { memorySecrets } from "../../src/platform/secrets"
 import { insertManagedAccount, setAccountStatus } from "../../src/store/accounts"
+import { resolveName } from "../../src/store/aliases"
 import { writeChunk, type ChunkRow, type UnitRef } from "../../src/store/chunks"
 import { insertClaim, type FactKey } from "../../src/store/claims"
 import { openDatabase, type Db } from "../../src/store/database"
+import { readEntity } from "../../src/store/entities"
 import { readHead, type ObjectRef } from "../../src/store/events"
 import { insertExtractionRun } from "../../src/store/extractionRuns"
 import { MEETINGS_ACCOUNT } from "../../src/store/meetings"
@@ -44,6 +46,7 @@ import { readSettings, writeSetting } from "../../src/store/settings"
 import { FakeClock, MemoryLogger, type ReplyStep } from "../../src/testing/index"
 import { said } from "../ledger/support"
 import { calls, CATALOG, openModelBench, type ModelBench } from "../models/support"
+import { eventLoopTurn } from "../server/support"
 import { closing } from "../store/support"
 import { believedOf } from "../store/timelineTables/support"
 import {
@@ -62,6 +65,7 @@ import {
   removal,
   START,
   TurnCountingClock,
+  TurnHoldingClock,
   type Bench
 } from "./support"
 
@@ -133,6 +137,27 @@ const SLIPS_AGAIN = statement({
   date_iso: "2026-10-12"
 })
 
+// A decision written in the launch channel half an hour in, on a question no item covers, and what the model lists of it.
+const SHARDS_TEXT = "We agreed to keep 4 shards for the search index."
+const SHARDS_QUOTE = "agreed to keep 4 shards"
+const SHARDS_QUESTION = "How many shards does the search index keep?"
+const SHARDS = decision(SHARDS_QUOTE, SHARDS_QUESTION, { value: "We keep 4 shards" })
+// A thread that opens with that decision, and a reply to it.
+const SHARDS_ROOT = message("d1", { createdAt: at(30), text: SHARDS_TEXT })
+const FINE_TEXT = "Fine by me."
+const FINE = message("d2", { parentId: "d1", createdAt: at(31), text: FINE_TEXT })
+const SHARDS_THREAD: UnitRef = { accountId: ACCOUNT, source: "slack", unitKey: "thread:d1" }
+
+/** A written decision as the model lists one, on a new question, on the first line unless the fields say otherwise. */
+function decision(quote: string, question: string, fields: Partial<ExtractedStatement> = {}): ExtractedStatement {
+  return statement({ quote, speech_act: "decides", subject: "new", new_topic: question, predicate: "decision", value: quote, ...fields })
+}
+
+/** The window of the launch channel that opens so many minutes in. */
+function windowAt(minutes: number): UnitRef {
+  return { ...WINDOW, unitKey: `window:C-launch:${at(minutes)}` }
+}
+
 /** A reply that lists the statements. */
 function replying(...statements: ExtractedStatement[]): ReplyStep[] {
   return [JSON.stringify({ claims: statements })]
@@ -165,10 +190,13 @@ function runAccount(db: Db, id: string): void {
 
 /**
  * Opens a bench whose clock is in New York, with the bench's account and a key for OpenAI unless the test names other keys. The
- * account is a loaded one unless the test stores it as one the core runs.
+ * account is a loaded one unless the test stores it as one the core runs, and the clock a fake one unless the test brings its own.
  */
-function openReadingBench(keys?: ProviderName[], store: (db: Db, id: string) => void = connect): ReadingBench {
-  const clock = new FakeClock(START, ZONE)
+function openReadingBench(
+  keys?: ProviderName[],
+  store: (db: Db, id: string) => void = connect,
+  clock: FakeClock = new FakeClock(START, ZONE)
+): ReadingBench {
   const models = openModelBench({ clock, keys })
   store(models.db, ACCOUNT)
   const bench: Bench = { db: models.db, clock, random: seededRandom(1), logger: models.logger }
@@ -314,6 +342,27 @@ function runJobsOf(bench: ReadingBench, kind: string): Promise<RunSummary> {
 function inOrder(objects: ObjectRef[]): ObjectRef[] {
   const key = ({ accountId, source, objectId }: ObjectRef): string => `${accountId}\u0000${source}\u0000${objectId}`
   return objects.toSorted((a, b) => (key(a) < key(b) ? -1 : 1))
+}
+
+/** The topic a decision founds where its quote stands once in the newest stored version of its object, whose text is given. */
+function topicOf({ db }: Bench, object: ObjectRef, text: string, quote: string): string {
+  const quoteStart = text.indexOf(quote)
+  return topicIdOf({ ...object, eventSeq: readHead(db, object)?.latestSeq ?? -1, quoteStart, quoteEnd: quoteStart + quote.length })
+}
+
+/** Every topic stored, with the label its row holds. */
+function topics({ db }: Bench): unknown[] {
+  return db.all("SELECT id, label FROM entity WHERE type = 'topic' ORDER BY id")
+}
+
+/** What a topic's decision is believed to be, in `believedOf`'s form. */
+function decidedOn({ db }: Bench, topicId: string): string {
+  return believedOf(db, { subjectId: topicId, predicate: "decision" })
+}
+
+/** What a name finds, each thing or person by its id. */
+function found({ db }: Bench, name: string): string[] {
+  return resolveName(db, name).map((match) => (match.kind === "entity" ? match.entityId : match.principalId))
 }
 
 // What ENG-101's due date is believed to be while only its tracker says so, and once the thread proposes Friday.
@@ -829,28 +878,31 @@ describe("extractUnit", () => {
     expect(bench.told).toEqual([[ITEM_ID]])
   })
 
-  test("passes a decision and stores nothing of it, which waits for its topic", async () => {
+  test("stores a written decision on the topic its place founds, which its question labels and names, and counts it as stored", async () => {
     const bench = withThread()
-    append(bench, [message("m9", { createdAt: at(30), text: "We agreed to keep 4 shards for the search index." })])
-    const shards = statement({
-      quote: "agreed to keep 4 shards",
-      speech_act: "decides",
-      subject: "new",
-      new_topic: "How many shards does the search index keep?",
-      predicate: "decision",
-      value: "We keep 4 shards"
-    })
-    bench.models.openai.extractReply(replying(shards))
-    const unit = { ...WINDOW, unitKey: `window:C-launch:${at(30)}` }
+    append(bench, [SHARDS_ROOT, FINE])
+    bench.models.openai.extractReply(replying(SHARDS))
 
-    const outcome = await read(bench, unit)
+    const outcome = await read(bench, SHARDS_THREAD)
 
-    expect(outcome).toMatchObject({ outcome: "read", proposed: 1, stored: 0, dropped: NONE_DROPPED })
+    // Named by the rules that store a decision: a unit read under the rules before them is read again.
+    const members = [SHARDS_ROOT, FINE].map((member) => eventIdOf(ACCOUNT, member))
+    const derivationId = extractionDerivationIdOf("extract-rules-2", EXTRACT_PROMPT.version, MODEL, members)
+    const topic = topicOf(bench, { accountId: ACCOUNT, source: "slack", objectId: "d1" }, SHARDS_TEXT, SHARDS_QUOTE)
+    expect(EXTRACTOR_VERSION).toBe("extract-rules-2")
+    expect(outcome).toMatchObject({ outcome: "read", derivationId, proposed: 1, stored: 1, dropped: NONE_DROPPED })
     expect(
       outcome.outcome === "read" ? outcome.passed.map(({ predicate, subject, value }) => [predicate, subject, value.shown]) : []
-    ).toEqual([["decision", { question: "How many shards does the search index keep?" }, "We keep 4 shards"]])
-    expect(readings(bench)).toMatchObject([{ unitKey: unit.unitKey, proposed: 1, kept: 0 }])
-    expect([modelClaims(bench), bench.told]).toEqual([[], []])
+    ).toEqual([["decision", { question: SHARDS_QUESTION }, "We keep 4 shards"]])
+    expect(readings(bench)).toMatchObject([{ derivationId, unitKey: SHARDS_THREAD.unitKey, proposed: 1, kept: 1 }])
+    expect(modelClaims(bench)).toEqual([
+      { objectId: "d1", subjectId: topic, predicate: "decision", valueKey: "number:4", valueText: SHARDS_QUOTE, tier: 2, derivationId }
+    ])
+    expect(decidedOn(bench, topic)).toBe("number:4[10-10T09:30,open)")
+    expect(topics(bench)).toEqual([{ id: topic, label: "" }])
+    expect(readEntity(bench.db, topic)).toMatchObject({ type: "topic", label: SHARDS_QUESTION })
+    expect(found(bench, "how many SHARDS does the search index keep")).toEqual([topic])
+    expect(bench.told).toEqual([[topic]])
   })
 
   test("leaves no word of the name a handle stood for in a claim, a fact or a name once the account that gave the name is removed", async () => {
@@ -910,7 +962,20 @@ describe("extractUnit", () => {
         level: "info",
         scope: "ingest",
         event: "extracted",
-        fields: { accountId: ACCOUNT, unit: "thread", lines: 2, proposed: 2, passed: 1, stored: 1, dropped: 1, durationMs: 1_500 }
+        fields: {
+          accountId: ACCOUNT,
+          unit: "thread",
+          lines: 2,
+          proposed: 2,
+          passed: 1,
+          stored: 1,
+          dropped: 1,
+          decisions: 0,
+          topics: 0,
+          verdicts: 0,
+          left: 0,
+          durationMs: 1_500
+        }
       },
       { level: "warn", scope: "ingest", event: "extract_unanswered", fields: { accountId: ACCOUNT, unit: "thread", why: "unreadable" } },
       {
@@ -939,6 +1004,179 @@ describe("extractUnit", () => {
       "theo.b",
       "Rotate the signing keys",
       "thread:m1"
+    ])
+  })
+})
+
+// A design document saved three times ten minutes apart, from the start, each version stating its decision on the shards.
+const SPEC_TEXT = "We keep 4 shards for the search index."
+const SPEC_NEWEST = `${SPEC_TEXT}\n\nReplicas come later, once the load is known.`
+const SPEC_QUOTE = "keep 4 shards for the search index"
+const SPEC: UnitRef = { accountId: ACCOUNT, source: "gdrive", unitKey: "doc:spec" }
+
+// Two decisions of free text on where the search index lives, an hour apart in two windows of the channel.
+const WHERE_QUESTION = "Where does the search index live?"
+const MOVING_TEXT = "We move the search index to the new cluster."
+const MOVING_QUOTE = "move the search index to the new cluster"
+const KEEPING_TEXT = "We keep the search index on the old cluster."
+const KEEPING_QUOTE = "keep the search index on the old cluster"
+
+/** Stores the design document's three versions. */
+function writeSpec(bench: Bench): void {
+  const versions = [SPEC_TEXT, `${SPEC_TEXT}\n\nReplicas come later.`, SPEC_NEWEST]
+  for (const [n, text] of versions.entries()) append(bench, [document("spec", { text }, { occurredAt: at(n * 10) })])
+}
+
+describe("extractUnit, of a decision", () => {
+  test("dates a document's decision from the first of its stored versions that holds it, and believes it from then", async () => {
+    const bench = openReadingBench()
+    writeSpec(bench)
+    bench.models.openai.extractReply(replying(decision(SPEC_QUOTE, SHARDS_QUESTION, { speech_act: "states" })))
+
+    const outcome = await read(bench, SPEC)
+
+    const topic = topicOf(bench, { accountId: ACCOUNT, source: "gdrive", objectId: "spec" }, SPEC_NEWEST, SPEC_QUOTE)
+    expect(outcome).toMatchObject({ outcome: "read", stored: 1 })
+    expect(
+      bench.db.all(
+        "SELECT subject_id AS subjectId, effective_from AS effectiveFrom, asserted_at AS assertedAt FROM claim WHERE method = 'llm'"
+      )
+    ).toEqual([{ subjectId: topic, effectiveFrom: at(0), assertedAt: at(20) }])
+    expect(decidedOn(bench, topic)).toBe("number:4[10-10T09:00,open)")
+  })
+
+  test("stores nothing and notes no reading when its job is stopped while a decision's earlier versions are read", async () => {
+    const clock = new TurnHoldingClock(START, ZONE)
+    const bench = openReadingBench(undefined, connect, clock)
+    writeSpec(bench)
+    bench.models.openai.extractReply(replying(decision(SPEC_QUOTE, SHARDS_QUESTION, { speech_act: "states" })))
+    const controller = new AbortController()
+
+    const reading = extractUnit(bench.seams, SPEC, { budget: "unprompted", signal: controller.signal })
+    for (let turns = 0; clock.waiting === 0 && turns < 50; turns += 1) await eventLoopTurn()
+    const heldAt = clock.waiting
+    controller.abort()
+    clock.release()
+
+    expect(heldAt).toBe(1)
+    await expect(reading).rejects.toMatchObject({ name: "AbortError" })
+    expect(bench.models.openai.extractRequests).toHaveLength(1)
+    expect([readings(bench), modelClaims(bench), objectsSent(bench), topics(bench), bench.told]).toEqual([[], [], 0, [], []])
+  })
+
+  test("founds a later decision's own topic, which takes no name, where it meets one of free text, and asks the model nothing more", async () => {
+    const bench = openReadingBench()
+    append(bench, [message("m9", { createdAt: at(30), text: MOVING_TEXT }), message("m10", { createdAt: at(90), text: KEEPING_TEXT })])
+    bench.models.openai.extractReply(replying(decision(MOVING_QUOTE, WHERE_QUESTION)))
+    await read(bench, windowAt(30))
+    const asked = bench.models.openai.extractRequests.length
+    bench.models.openai.extractReply(replying(decision(KEEPING_QUOTE, WHERE_QUESTION)))
+
+    const outcome = await read(bench, windowAt(90))
+
+    const first = topicOf(bench, { accountId: ACCOUNT, source: "slack", objectId: "m9" }, MOVING_TEXT, MOVING_QUOTE)
+    const own = topicOf(bench, { accountId: ACCOUNT, source: "slack", objectId: "m10" }, KEEPING_TEXT, KEEPING_QUOTE)
+    expect(outcome).toMatchObject({ outcome: "read", stored: 1 })
+    expect([bench.models.openai.extractRequests.length - asked, bench.models.openai.verdictRequests.length]).toEqual([1, 0])
+    expect(own).not.toBe(first)
+    expect(
+      bench.db.all("SELECT object_id AS objectId, subject_id AS subjectId FROM claim WHERE predicate = 'decision' ORDER BY effective_from")
+    ).toEqual([
+      { objectId: "m9", subjectId: first },
+      { objectId: "m10", subjectId: own }
+    ])
+    expect(decidedOn(bench, first)).toBe(`${decisionSentenceKeyOf(MOVING_QUOTE)}[10-10T09:30,open)`)
+    expect(found(bench, WHERE_QUESTION)).toEqual([first])
+    expect(readEntity(bench.db, own)?.label).toBe(WHERE_QUESTION)
+  })
+
+  test.each<[string, object, (bench: ReadingBench) => void]>([
+    [
+      "goes out of sight",
+      { outcome: "skipped", why: "gone" },
+      (bench) => append(bench, [removal("absent", SHARDS_ROOT, at(40)), removal("absent", FINE, at(40))])
+    ],
+    [
+      "takes a reply past 16,000 characters",
+      { outcome: "skipped", why: "too_long" },
+      (bench) => {
+        const long = "c".repeat(MAX_UNIT_CHARS + 1 - SHARDS_TEXT.length - FINE_TEXT.length)
+        append(bench, [message("d3", { parentId: "d1", createdAt: at(35), text: long })])
+      }
+    ],
+    [
+      "takes a reply and its reading is refused",
+      { outcome: "unanswered", why: "refused" },
+      (bench) => {
+        append(bench, [message("d3", { parentId: "d1", createdAt: at(35), text: "Noted." })])
+        bench.models.openai.extractReply([{ fail: new ProviderError("openai", "refused", 400) }])
+      }
+    ]
+  ])(
+    "leaves the topic of a thread's decision with it retracted, no label and no name once the thread %s",
+    async (_how, outcome, change) => {
+      const bench = openReadingBench()
+      append(bench, [SHARDS_ROOT, FINE])
+      bench.models.openai.extractReply(replying(SHARDS))
+      await read(bench, SHARDS_THREAD)
+      const topic = topicOf(bench, { accountId: ACCOUNT, source: "slack", objectId: "d1" }, SHARDS_TEXT, SHARDS_QUOTE)
+      const named = found(bench, SHARDS_QUESTION)
+      change(bench)
+
+      const changed = await read(bench, SHARDS_THREAD)
+
+      expect(named).toEqual([topic])
+      expect(changed).toMatchObject(outcome)
+      expect(decidedOn(bench, topic)).toBe("")
+      expect(retracted(bench, { subjectId: topic, predicate: "decision" })).toEqual(["number:4"])
+      expect(readEntity(bench.db, topic)).toMatchObject({ type: "topic", label: "" })
+      expect(found(bench, SHARDS_QUESTION)).toEqual([])
+      expect(bench.db.all("SELECT claim_id FROM decision_question")).toEqual([])
+      expect(bench.told).toEqual([[topic], [topic]])
+    }
+  )
+
+  test("logs how many decisions it stored, topics it founded, verdicts it asked and decisions it left, and no word of them", async () => {
+    const bench = withItem()
+    const onItem = "ENG-101 needs another review pass"
+    append(bench, [message("m9", { createdAt: at(30), text: SHARDS_TEXT }), message("m10", { createdAt: at(31), text: `${onItem}.` })])
+    // A decision on a known item is left until it names the question it settles.
+    bench.models.openai.extractReply(
+      replying(SHARDS, statement({ line: 2, quote: onItem, speech_act: "decides", predicate: "decision", value: onItem }))
+    )
+
+    await read(bench, windowAt(30))
+
+    expect(bench.logger.records.filter(({ event }) => event === "extracted")).toEqual([
+      {
+        level: "info",
+        scope: "ingest",
+        event: "extracted",
+        fields: {
+          accountId: ACCOUNT,
+          unit: "window",
+          lines: 2,
+          proposed: 2,
+          passed: 2,
+          stored: 1,
+          dropped: 0,
+          decisions: 1,
+          topics: 1,
+          verdicts: 0,
+          left: 1,
+          durationMs: 0
+        }
+      }
+    ])
+    bench.logger.assertNoContent([
+      SHARDS_TEXT,
+      SHARDS_QUOTE,
+      SHARDS_QUESTION,
+      "shards",
+      "search index",
+      onItem,
+      "review pass",
+      "window:C-launch"
     ])
   })
 })

@@ -117,7 +117,7 @@ export const SMALL_REPLIES: readonly WrittenReply[] = [
         basis: "Jonas settles the cap on webhook retries at 3.",
         speech_act: "decides",
         subject: "new",
-        new_topic: "What are webhook retries capped at?",
+        new_topic: "What is the webhook retry cap?",
         value: "Cap webhook retries at 3."
       })
     ]
@@ -167,9 +167,9 @@ export const SMALL_REPLIES: readonly WrittenReply[] = [
         line: 7,
         quote: "Webhook retries are capped at 5",
         basis: "The design caps webhook retries at 5.",
-        speech_act: "decides",
+        speech_act: "states",
         subject: "new",
-        new_topic: "What are webhook retries capped at?",
+        new_topic: "What is the webhook retry cap?",
         value: "Webhook retries are capped at 5."
       })
     ]

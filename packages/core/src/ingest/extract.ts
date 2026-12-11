@@ -1,7 +1,6 @@
 import { RpcError, SETTINGS, type ExtractionDropReason } from "@kuroko/protocol"
 import { z } from "zod"
 import { resolveDatePhrase } from "../ledger/dates"
-import { replaceReadingClaims } from "../ledger/facts"
 import { extractionDerivationIdOf } from "../ledger/ids"
 import { TIERS } from "../ledger/predicates"
 import { servingModel, type ModelCatalog } from "../models/config"
@@ -21,6 +20,7 @@ import { MEETINGS_ACCOUNT } from "../store/meetings"
 import type { BudgetClass } from "../store/modelCalls"
 import { identitiesInUse, readIdentity, readPrincipal } from "../store/people"
 import { readProductSetting } from "../store/settings"
+import { firstStatedTimes, planDecisions, replaceDecidedReading, writtenDecisionPlaces, type DecisionPlan } from "./decisions"
 import { unitMembers } from "./derive"
 import { isoTime } from "./encoding"
 import {
@@ -42,7 +42,7 @@ export const EXTRACT_JOB = "extract"
 /** The kind of the jobs that take what a unit's readings gave once its cut finds it gone from sight: they put nothing to a model. */
 export const EXTRACT_GONE_JOB = "extract-gone"
 /** Names the code that makes claims of statements; with the prompt's version and the model, it names a reading of a unit. */
-export const EXTRACTOR_VERSION = "extract-rules-1"
+export const EXTRACTOR_VERSION = "extract-rules-2"
 /** How long a stretch of a kept meeting waits after its last line before it is read, and the longest it waits after its first. */
 export const MEETING_QUIET_MS = 60_000
 export const MEETING_LONGEST_WAIT_MS = 600_000
@@ -101,11 +101,21 @@ interface Started {
 /** What the provider gave: the reply's text, or its refusal of this request, which sending it again would meet too. */
 type Answer = { text: string } | { refused: "refused" | "bad_request" }
 
-/** What a reading stored: the reply as read, the statements code kept and dropped, its claims, and the keys whose facts changed. */
+/** What a reply gave before it is stored: the reply as read, and when the objects of its written decisions first stated them. */
+interface Read {
+  reply: ExtractReply | undefined
+  stated: ReadonlyMap<string, string>
+}
+
+/**
+ * What a reading stored: the reply as read, the statements code kept and dropped, its claims, where its decisions went, and the
+ * keys whose facts changed.
+ */
 interface Stored {
   reply: ExtractReply | undefined
   checked: CheckedReply
   claims: number
+  decisions: DecisionPlan
   changed: FactKey[]
 }
 
@@ -199,7 +209,11 @@ export async function extractUnit(seams: ExtractSeams, unit: UnitRef, options: E
   const answer = await ask(seams, started, options)
   // No key serves the role any more: nothing is noted, so the unit is read once one does again.
   if (answer === undefined) return skipped("no_model")
-  const stored = db.transaction(() => storeReading(seams, started, answer, options))
+  const reply = "text" in answer ? readExtractReply(answer.text) : undefined
+  const places = reply === undefined ? [] : writtenDecisionPlaces(reply, started.context)
+  // Outside the store's transaction, with a turn after each version: dating a decision may fold a hundred versions of its object.
+  const stated = await firstStatedTimes({ db, clock }, places, options.signal)
+  const stored = db.transaction(() => storeReading(seams, started, { reply, stated }, options))
   if ("outcome" in stored) return stored
   tellOnce(seams, subjectsOf(stored.changed))
   const { context, derivationId } = started
@@ -210,6 +224,7 @@ export async function extractUnit(seams: ExtractSeams, unit: UnitRef, options: E
     return { outcome: "unanswered", derivationId, why }
   }
   const { passed, dropped } = stored.checked
+  const { decisions } = stored
   const proposed = stored.reply.claims.length
   // Counts and kinds only: a unit's key can be a file's path, and what its lines and the reply say stays out of the log.
   logger.info("ingest", "extracted", {
@@ -220,6 +235,10 @@ export async function extractUnit(seams: ExtractSeams, unit: UnitRef, options: E
     passed: passed.length,
     stored: stored.claims,
     dropped: Object.values(dropped).reduce((sum, count) => sum + count, 0),
+    decisions: decisions.claims.length,
+    topics: decisions.topics.length,
+    verdicts: 0,
+    left: decisions.left,
     durationMs: Math.round(clock.monotonic() - began)
   })
   return { outcome: "read", derivationId, proposed, passed, stored: stored.claims, dropped }
@@ -240,14 +259,14 @@ function startReading(seams: ExtractSeams, unit: UnitRef, { again = false }: Ext
     const at = isoTime(clock.now())
     const context = extractContext({ db, timeZone: clock.timeZone(), bringUpToDate }, unit)
     if ("unread" in context && context.unread !== "too_long") {
-      changed.push(...subjectsOf(replaceReadings(db, unit, [], at)))
+      changed.push(...subjectsOf(replaceReadings(db, unitRuns(db, unit), [], null, at)))
       return skipped(context.unread)
     }
     const model = extractionModel()
     if (model === null) return skipped("no_model")
     const derivationId = derivationOf(model, context.memberEventIds)
     if ("unread" in context) {
-      changed.push(...subjectsOf(replaceReadings(db, unit, [], at)))
+      changed.push(...subjectsOf(replaceReadings(db, unitRuns(db, unit), [], null, at)))
       insertExtractionRun(db, { derivationId, ...unit, model, promptVersion: EXTRACT_PROMPT.version, proposed: 0, kept: 0, at }, [])
       // Its kind and never its key, which can be a file's path.
       logger.info("ingest", "extract_left", { accountId: unit.accountId, unit: kindOf(db, unit), why: "too_long", chars: context.chars })
@@ -283,25 +302,25 @@ async function ask(
  * Stores what code keeps of a reply in place of what the unit's earlier readings gave, unless what the model was sent changed while it
  * read: then nothing a word of it shaped is stored.
  */
-function storeReading(seams: ExtractSeams, started: Started, answer: Answer, { again = false }: ExtractOptions): Skipped | Stored {
+function storeReading(seams: ExtractSeams, started: Started, { reply, stated }: Read, { again = false }: ExtractOptions): Skipped | Stored {
   const { db, clock, extractionModel } = seams
   const { context, model, derivationId } = started
   const { unit } = context
   if (isBeingRemoved(db, unit.accountId)) return skipped("being_removed")
   if (changedMeanwhile(db, started) || extractionModel() !== model) return skipped("superseded")
   if (!again && hasExtractionRun(db, derivationId)) return skipped("already_read")
-  const reply = "text" in answer ? readExtractReply(answer.text) : undefined
-  const checked = checkStatements(reply ?? { claims: [] }, context, lookupsOf(db, clock.timeZone()))
+  const timeZone = clock.timeZone()
+  const checked = checkStatements(reply ?? { claims: [] }, context, lookupsOf(db, timeZone))
   const claims = claimsOf(checked.passed, context, derivationId)
   const at = isoTime(clock.now())
-  const changed = replaceReadings(db, unit, claims, at)
+  const previous = unitRuns(db, unit)
+  const reading = { derivationId, previous, at, timeZone, verdicts: false, stated }
+  const decisions = planDecisions(db, checked.passed, context, reading, new Map())
+  const changed = replaceReadings(db, previous, claims, decisions, at)
   const proposed = reply?.claims.length ?? 0
-  insertExtractionRun(
-    db,
-    { derivationId, ...unit, model, promptVersion: EXTRACT_PROMPT.version, proposed, kept: claims.length, at },
-    context.sent
-  )
-  return { reply, checked, claims: claims.length, changed }
+  const kept = claims.length + decisions.claims.length
+  insertExtractionRun(db, { derivationId, ...unit, model, promptVersion: EXTRACT_PROMPT.version, proposed, kept, at }, context.sent)
+  return { reply, checked, claims: kept, decisions, changed }
 }
 
 /**
@@ -314,11 +333,19 @@ function changedMeanwhile(db: Db, { context, model, derivationId, startedAt }: S
   return derivationOf(model, members) !== derivationId
 }
 
-/** Replaces every claim of a unit's stored readings by `claims` and deletes their notes; returns the keys whose facts changed. */
-function replaceReadings(db: Db, unit: UnitRef, claims: readonly NewClaim[], at: string): FactKey[] {
-  const earlier = unitRuns(db, unit)
-  const changed = replaceReadingClaims(db, earlier, claims, at)
-  deleteExtractionRuns(db, earlier)
+/**
+ * Replaces every claim of a unit's stored readings, `previous`, by `claims` and the decisions a plan files, and deletes their notes;
+ * returns the keys whose facts changed.
+ */
+function replaceReadings(
+  db: Db,
+  previous: readonly string[],
+  claims: readonly NewClaim[],
+  decisions: DecisionPlan | null,
+  at: string
+): FactKey[] {
+  const changed = replaceDecidedReading(db, previous, claims, decisions, at)
+  deleteExtractionRuns(db, previous)
   return changed
 }
 

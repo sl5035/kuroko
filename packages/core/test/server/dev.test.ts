@@ -1078,7 +1078,7 @@ const THREAD_READ = {
   outcome: "read",
   proposed: 5,
   passed: [{ line: 5, speechAct: "decides", subject: null, predicate: "decision", value: DECIDED }],
-  stored: 0,
+  stored: 1,
   dropped: { not_a_line: 1, quote: 1, speech_act: 2, subject: 0, owner: 0, due_date: 0, decision_words: 0, status: 0, duplicate: 0 }
 }
 // The words of the sample workspace's thread and status line, which no line of the log may hold.
@@ -1104,7 +1104,7 @@ function extractionsMetered(db: Bench["db"]): unknown[] {
 }
 
 describe("dev.extractUnit", () => {
-  test("puts the unit that holds the object to the extraction model and answers what code kept of the reply, a decision stored as no claim", async () => {
+  test("puts the unit that holds the object to the extraction model and answers what code kept of the reply, a decision stored on its topic", async () => {
     const { llm, db, extract } = await extracting()
     llm.extractReply([THREAD_REPLY])
 
@@ -1113,7 +1113,11 @@ describe("dev.extractUnit", () => {
     const [request] = llm.extractRequests
     expect(llm.extractRequests).toHaveLength(1)
     expect(JSON.stringify(request?.messages)).toContain("Agreed. Decision: cap webhook retries at 3.")
-    expect(db.all("SELECT 1 FROM claim WHERE method = 'llm'")).toEqual([])
+    expect(
+      db.all(
+        "SELECT e.type, c.predicate, c.value_text AS valueText FROM claim c JOIN entity e ON e.id = c.subject_id WHERE c.method = 'llm'"
+      )
+    ).toEqual([{ type: "topic", predicate: "decision", valueText: "Decision: cap webhook retries at 3" }])
   })
 
   test("has its call metered as one a developer asked for, under the reading's name", async () => {

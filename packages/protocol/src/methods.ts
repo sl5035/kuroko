@@ -1127,7 +1127,7 @@ export const METHODS = {
             value: z.string()
           })
         ),
-        // The claims stored of them: none of a decision, which waits for its topic.
+        // The claims stored of them: a decision's too, on its topic.
         stored: COUNT_SCHEMA,
         // How many statements each check dropped.
         dropped: z.strictObject({

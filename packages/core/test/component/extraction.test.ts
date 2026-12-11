@@ -213,6 +213,14 @@ const PULL_REQUEST_MERGED = "2026-11-02T09:45:00.000Z"
 const TICKET_IN_REVIEW = "2026-11-03T10:00:00.000Z"
 // Words of the small workspace's own text, which no line of the log may hold.
 const SAMPLE_WORDS = ["billing", "webhook", "retries", "ledger", "Maya", "Theo", "ENG-101", "launch"]
+// The question both the design document and the webhook thread settle, and what each says of it, from when.
+const RETRY_CAP = "What is the webhook retry cap?"
+const CAP_OF_FIVE = "Webhook retries are capped at 5"
+const CAP_OF_THREE = "Decision: cap webhook retries at 3"
+const FIVE_WRITTEN = "2026-10-05T14:00:00.000Z"
+const THREE_WRITTEN = "2026-10-28T14:30:00.000Z"
+// How a decision written in a text stands on its topic.
+const WRITTEN_DECISION = { status: "asserted", valueKind: "text", category: null, basis: "stated" }
 const NOTHING_DROPPED = {
   not_a_line: 0,
   quote: 0,
@@ -289,27 +297,35 @@ describe("the small workspace's units, each read on request and answered by a re
       outcome: "read",
       proposed: 3,
       passed: [{ line: 5, speechAct: "decides", subject: null, predicate: "decision", value: "Cap webhook retries at 3." }],
-      stored: 0,
+      stored: 1,
       dropped: { ...NOTHING_DROPPED, speech_act: 2 }
     })
   })
 
-  test("passes the design document's cap of 5 as a decision too, and stores neither decision", async () => {
+  test("passes the design document's cap of 5 as a decision too, and stores both on one topic, 3 now and 5 before it", async () => {
     const testCore = await sampleCore()
 
     const design = (await readEveryUnit(testCore)).get("document:billing-migration-design")
+    const { subject, facts } = await testCore.client.call("facts.get", { key: RETRY_CAP })
 
     expect(design).toEqual({
       outcome: "read",
       proposed: 2,
       passed: [
         { line: 5, speechAct: "decides", subject: null, predicate: "decision", value: "Dual-write runs for two weeks before cutover." },
-        { line: 7, speechAct: "decides", subject: null, predicate: "decision", value: "Webhook retries are capped at 5." }
+        { line: 7, speechAct: "states", subject: null, predicate: "decision", value: "Webhook retries are capped at 5." }
       ],
-      stored: 0,
+      stored: 2,
       dropped: NOTHING_DROPPED
     })
-    expect(testCore.db.all("SELECT 1 FROM claim WHERE predicate = 'decision'")).toEqual([])
+    expect(subject).toMatchObject({ type: "topic", label: RETRY_CAP, source: null })
+    expect(facts.map(({ predicate, current, replaced }) => ({ predicate, current, replaced }))).toEqual([
+      {
+        predicate: "decision",
+        current: [{ ...WRITTEN_DECISION, valueKey: "number:3", text: CAP_OF_THREE, validFrom: THREE_WRITTEN, validTo: null }],
+        replaced: { ...WRITTEN_DECISION, valueKey: "number:5", text: CAP_OF_FIVE, validFrom: FIVE_WRITTEN, validTo: THREE_WRITTEN }
+      }
+    ])
   })
 
   test("stores the kickoff's owner and date, the merge and the status line, which bear out the records and propose nothing", async () => {
@@ -322,7 +338,7 @@ describe("the small workspace's units, each read on request and answered by a re
       `SELECT c.subject_id AS subjectId, c.predicate, c.value_text AS said, fc.role, f.status, f.tier, f.value_text AS held,
          f.valid_from AS heldFrom
        FROM claim c JOIN fact_claim fc ON fc.claim_id = c.id JOIN fact f ON f.id = fc.fact_id
-       WHERE c.method = 'llm' AND f.retracted_at IS NULL ORDER BY c.object_id, c.predicate`
+       WHERE c.method = 'llm' AND c.predicate <> 'decision' AND f.retracted_at IS NULL ORDER BY c.object_id, c.predicate`
     )
     const tracker = { role: "corroborates", status: "asserted", tier: TIERS.tracker }
     expect(borneOut).toEqual([

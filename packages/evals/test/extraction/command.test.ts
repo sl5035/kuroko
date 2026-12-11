@@ -208,10 +208,10 @@ describe("recordExtraction", () => {
     // A unit's reading is what `dev.extractUnit` told of it: the passed statements in their own words, and how many it found.
     const decided = result.perUnit.filter(({ passed }) => passed.length > 0)
     expect(decided.map(({ id, proposed, found, stored }) => ({ id, proposed, found, stored }))).toEqual([
-      { id: "dual-write-longer", proposed: 1, found: 1, stored: 0 },
-      { id: "webhook-retries", proposed: 4, found: 3, stored: 0 },
-      { id: "design", proposed: 4, found: 4, stored: 0 },
-      { id: "billing-sync-opening", proposed: 1, found: 1, stored: 0 }
+      { id: "dual-write-longer", proposed: 1, found: 1, stored: 1 },
+      { id: "webhook-retries", proposed: 4, found: 3, stored: 4 },
+      { id: "design", proposed: 4, found: 4, stored: 4 },
+      { id: "billing-sync-opening", proposed: 1, found: 1, stored: 1 }
     ])
     expect(decided.find(({ id }) => id === "webhook-retries")?.passed[3]).toEqual({
       line: 6,
