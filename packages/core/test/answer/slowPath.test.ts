@@ -10,7 +10,7 @@ import {
   type SupersededValue,
   type TopicRecord
 } from "../../src/answer/evidence"
-import { newProgress, type FastPathRequest, type HandedLine } from "../../src/answer/fastPath"
+import { newProgress, sentObjects, type FastPathRequest, type HandedLine } from "../../src/answer/fastPath"
 import { fastNotes } from "../../src/answer/prompts/fast"
 import { READ_TOOL, roundNote, SEARCH_TOOL, searchSummary, SLOW_PROMPT, slowMessage, TIMELINE_TOOL } from "../../src/answer/prompts/slow"
 import { MAX_SEARCH_EXCERPT_CHARS } from "../../src/answer/registry"
@@ -26,6 +26,7 @@ import {
 } from "../../src/answer/slowPath"
 import { supersededOf } from "../../src/answer/superseded"
 import type { SourceEvent } from "../../src/connectors/contract"
+import type { MeetingBrief } from "../../src/ledger/brief"
 import { entityIdOf } from "../../src/ledger/ids"
 import { ProviderError, type LlmReplay, type LlmToolCall, type LlmUsage } from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
@@ -180,6 +181,8 @@ async function settled(promise: Promise<unknown>): Promise<boolean> {
 interface FollowUpOptions extends SearchOptions {
   /** The excerpts of the first search; the kick-off message alone, as E1, when omitted. */
   first?: EvidencePack
+  /** The brief the fast path's model was given with the question; none when omitted. */
+  brief?: MeetingBrief
   /** Whether `answer.withdraw` was on as the answer began. */
   withdraw?: boolean
   /** The numbers of the first search's excerpts that only search by meaning found. */
@@ -218,6 +221,7 @@ function followUpOver(bench: Bench, options: FollowUpOptions = {}) {
   const progress = newProgress()
   const first = options.first ?? buildEvidencePack([stored(bench, KICKOFF_TITLE)])
   progress.pack = first
+  progress.brief = options.brief ?? null
   progress.withdraw = options.withdraw ?? false
   progress.byMeaning = new Set(options.byMeaning ?? [])
   const slow = newSlowProgress(bench.clock.monotonic())
@@ -1163,6 +1167,29 @@ describe("a deeper search when something it was sent is deleted while it runs", 
     expect(run.runner.callsTo("classify")).toEqual([])
     expect(run.handed).toEqual([])
     expect(run.progress.droppedStale).toBe(1)
+  })
+
+  // No turn of its own is sent the brief, but the answer goes with all the fast path's model was sent: here the issue the brief links.
+  test("ends before its next turn when an object of the meeting's brief the fast path's model was given is deleted", async () => {
+    const bench = await seededBench()
+    const owner = { accountId: ACCOUNT, source: OWNER_ISSUE.source, objectId: OWNER_ISSUE.objectId }
+    const brief: MeetingBrief = {
+      title: "ENG-101 review",
+      people: [],
+      others: 0,
+      links: [{ type: "issue", label: "ENG-101", title: "Migrate billing to the new ledger service" }],
+      objects: [owner]
+    }
+    const run = followUpOver(bench, {
+      brief,
+      onCall: atTheFirstTurn(() => append(bench, [removal("tombstone", OWNER_ISSUE, DELETED_AT)]))
+    })
+    run.runner.reply(...asking([searchCall("call-1", "design")]))
+
+    expect(await run.start()).toEqual(SOURCE_STALE)
+
+    expect(sentObjects({ pack: run.progress.pack, brief: null })).not.toContainEqual(owner)
+    expect(run.turns()).toHaveLength(1)
   })
 
   test("ends before its next turn when an object only its own search showed is deleted", async () => {
