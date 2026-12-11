@@ -655,7 +655,7 @@ test("the Sources section lists a source once the core holds it and keeps it thr
   ).toBeVisible()
   await expect(
     settings.getByText(
-      "What Kuroko did by itself in the last 24 hours is under the cap. The cap holds that work: embedding new and changed items, judging the other side's questions and preparing their suggestions while suggestions are on, and searching further for an answer. None of it runs on a model Kuroko has no price for.",
+      "What Kuroko did by itself in the last 24 hours is under the cap. The cap holds that work: embedding new and changed items and reading facts out of them, judging the other side's questions and preparing their suggestions while suggestions are on, and searching further for an answer. None of it runs on a model Kuroko has no price for.",
       { exact: true }
     )
   ).toBeVisible()
