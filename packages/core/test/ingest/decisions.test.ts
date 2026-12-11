@@ -991,6 +991,28 @@ describe("planDecisions: which decisions a reading stores", () => {
     expect(topicsNamed(db, QUESTION).sort()).toEqual(named.map((topic) => `topic ${topic}`).sort())
   })
 
+  test("keeps the question of a statement read before as naming nothing where a statement before it in the reply founded a topic by it", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const thread = capThread(db)
+    await readUnit(bench, thread.unit, [{ line: 2, quote: THREE, new_topic: "How many webhook retries do we allow?" }])
+    const reply = stored(db, REPLY, "We cap invoice retries at 2.", "2026-10-29T15:00:00.000Z")
+    const unit = { ...thread.unit, versions: [...thread.unit.versions, reply] }
+
+    const { plan } = await readUnit(bench, unit, [
+      { line: 3, quote: "cap invoice retries at 2" },
+      { line: 2, quote: THREE }
+    ])
+
+    const founded = topicAt(reply, "cap invoice retries at 2")
+    expect(plan.claims.map(({ subjectId }) => subjectId)).toEqual([founded, topicAt(thread.cap, THREE)])
+    expect(plan.questions.map(({ question, names }) => [question, names])).toEqual([
+      [QUESTION, true],
+      [QUESTION, false]
+    ])
+    expect(topicsNamed(db, QUESTION)).toEqual([`topic ${founded}`])
+  })
+
   test("skips a claim the plan already holds: the same words listed again under another question", async () => {
     const bench = readingBench()
     const thread = capThread(bench.db)
@@ -1282,6 +1304,51 @@ describe("planDecisions: a statement read again", () => {
     expect(landings).toEqual(["the first topic", "its own"])
   })
 
+  test("does not match a statement across versions where the earlier version holds its sentence twice: it lands by its question", async () => {
+    const twice = `${FIVE_PARAGRAPH}\n\nTo repeat: ${FIVE}.`
+    const other = "How many retries does a webhook get?"
+    const landings = await Promise.all(
+      [QUESTION, other].map(async (question) => {
+        const bench = readingBench()
+        const first = design(bench.db, twice)
+        await readUnit(bench, documentUnit(first), [{ line: 2, quote: FIVE, speech_act: "states" }])
+        const saved = design(bench.db, FIVE_PARAGRAPH, "2026-11-01T09:00:00.000Z")
+        await readUnit(bench, documentUnit(saved), [{ line: 2, quote: FIVE, speech_act: "states", new_topic: question }])
+        const subject = onlyDecision(bench.db, DESIGN).subjectId
+        return subject === topicAt(first, FIVE) ? "the first topic" : subject === topicAt(saved, FIVE) ? "its own" : subject
+      })
+    )
+
+    expect(landings).toEqual(["the first topic", "its own"])
+  })
+
+  test("does not match a statement across versions whose quote is only a part of the earlier claim's: it lands by its question", async () => {
+    const bench = readingBench()
+    const first = design(bench.db, FIVE_PARAGRAPH)
+    await readUnit(bench, documentUnit(first), [{ line: 2, quote: `${FIVE}, with a backoff of 30 seconds`, speech_act: "states" }])
+    const saved = design(bench.db, `${FIVE}.`, "2026-11-01T09:00:00.000Z")
+
+    await readUnit(bench, documentUnit(saved), [
+      { line: 2, quote: FIVE, speech_act: "states", new_topic: "How many retries does a webhook get?" }
+    ])
+
+    expect(onlyDecision(bench.db, DESIGN)).toMatchObject({ subjectId: topicAt(saved, FIVE), valueKey: "number:5" })
+  })
+
+  test("does not match a statement across versions whose quote adds a condition to the earlier claim's: it lands by its question, with its own value", async () => {
+    const longer = `${FIVE} unless a merchant opts out`
+    const bench = readingBench()
+    const first = design(bench.db, FIVE_PARAGRAPH)
+    await readUnit(bench, documentUnit(first), [{ line: 2, quote: FIVE, speech_act: "states" }])
+    const saved = design(bench.db, `${longer}.`, "2026-11-01T09:00:00.000Z")
+
+    await readUnit(bench, documentUnit(saved), [
+      { line: 2, quote: longer, speech_act: "states", new_topic: "How many retries does a webhook get?" }
+    ])
+
+    expect(onlyDecision(bench.db, DESIGN)).toMatchObject({ subjectId: topicAt(saved, longer), valueKey: decisionSentenceKeyOf(longer) })
+  })
+
   test("leaves a topic whose statement a re-read no longer lists with its decision retracted, no label and no name", async () => {
     const bench = readingBench()
     const { db } = bench
@@ -1359,6 +1426,24 @@ describe("planDecisions: a pair only a verdict can tell apart", () => {
     expect(plan.questions.map(({ names }) => names)).toEqual([false])
     expect(onlyDecision(db, JITTER_MESSAGE).subjectId).toBe(own)
     expect(topicsNamed(db, RETRIED)).toEqual([`topic ${topicAt(backoff, FIXED)}`])
+  })
+
+  test("puts an edited message's changed free-text decision to the verdict against its earlier version's, read in another unit, closing nothing yet", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const first = stored(db, BACKOFF_MESSAGE, `Decision: ${BACKOFF}.`, "2026-10-20T15:00:00.000Z")
+    const window: TestUnit = { key: "window:launch:2026-10-20T15:00:00.000Z", kind: "window", versions: [first] }
+    await readUnit(bench, window, [{ line: 1, quote: BACKOFF, new_topic: RETRIED }])
+    const standing = onlyDecision(db, BACKOFF_MESSAGE)
+    const edited = stored(db, BACKOFF_MESSAGE, `Decision: ${JITTER}.`, THREAD_AT)
+
+    const { plan } = await readUnit(bench, threadUnit(edited), [{ line: 1, quote: JITTER, new_topic: RETRIED }], { verdicts: true })
+
+    expect(plan.asks.map(({ standingClaimId, pair }) => [standingClaimId, pair.older.line, pair.newer.line])).toEqual([
+      [standing.id, `Decision: ${BACKOFF}.`, `Decision: ${JITTER}.`]
+    ])
+    expect(plan.claims.map(({ subjectId }) => subjectId)).toEqual([topicAt(edited, JITTER)])
+    expect(decided(db, standing.subjectId)).toBe(`${decisionSentenceKeyOf(BACKOFF)}[10-20T15:00,open)`)
   })
 
   test("puts a message in force to the verdict whole, a blank line in it included, as the newer side where the decision read is older", async () => {
