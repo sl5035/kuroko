@@ -4599,14 +4599,17 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     takesTools = true,
     held = {},
     standingFails,
+    bench: given,
     ...options
   }: EngineOptions & {
     takesTools?: boolean
     held?: Partial<Record<ModelRole, BudgetStanding["paused"]>>
     /** Thrown by every read of the cap when set. */
     standingFails?: Error
+    /** The bench to answer over, which holds the three made-up sources; a bench of them alone when omitted. */
+    bench?: Bench
   } = {}) {
-    const bench = await seededBench()
+    const bench = given ?? (await seededBench())
     const { embedQueries, requests } = embedderOf()
     const asked: { takesTools: number; standing: ModelRole[] } = { takesTools: 0, standing: [] }
     const followUp: FollowUpSeams = {
@@ -4973,6 +4976,52 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
       "Sam Whitlock",
       "2026-11-28"
     ])
+  })
+
+  test("names among its objects the item a chunk its search showed is marked for, goes with that item, trail and all, and logs the mark's count", async () => {
+    // Words that find the message that states the ticket's owner and names no key: no excerpt is of the ticket.
+    const rotationWords = "who rotates the keys"
+    const bench = await statedBench(UNKEYED_MESSAGE, [OWNER_ISSUE, KICKOFF_MESSAGE, DESIGN_DOCUMENT])
+    const { engine, runner, told, logger } = await followingUp({
+      bench,
+      byQuery: { [rotationWords]: [chunkTitled(bench.db, UNKEYED_TITLE)] }
+    })
+    runner.reply(...NEEDS_DEEP)
+    runner.reply(...asking([searchCall("call-1", rotationWords)]))
+    runner.reply(said(`Maya Okafor is leading the billing migration [E1]\n- ${STATED_OWNER} [E2]\n`), ended())
+
+    const id = engine.ask({ question: ROTATION, trigger: "typed" })
+    const end = await told.end(id)
+    const answer = readAnswer(bench.db, id)
+    const before = {
+      text: answer?.text,
+      trail: answer?.trail,
+      objects: bench.db.all(
+        "SELECT account_id AS accountId, source, object_id AS objectId FROM answer_object WHERE answer_id = ? ORDER BY source, object_id",
+        id
+      )
+    }
+    const deleted = append(bench, [removal("tombstone", trackedTicket(1), "2026-12-04T15:01:00.000Z")])
+
+    expect(end).toMatchObject({ outcome: "cited", reason: null })
+    expect(runner.callsTo("answer.deep")[1]?.request.toolRounds?.[0]?.results[0]?.text).toContain(
+      " · superseded: owner of ENG-142 on 2026-12-01\n"
+    )
+    expect(before).toEqual({
+      text: "Maya Okafor is leading the billing migration [E1]",
+      trail: [{ round: 1, tool: "search", say: rotationWords, found: 1 }],
+      objects: [
+        { accountId: ACCOUNT, source: "linear", objectId: "issue-142" },
+        { accountId: ACCOUNT, source: "slack", objectId: "m-kickoff" },
+        { accountId: ACCOUNT, source: "slack", objectId: "m-unkeyed" }
+      ]
+    })
+    // The deeper search's reads of what its chunks state are not timed, as its look-ups are not.
+    expect(logged(logger)).toMatchObject({ factsMs: null, excerpts: 2, superseded: 1, lines: 1, droppedSuperseded: 1, rounds: 1 })
+    logger.assertNoContent([ROTATION, rotationWords, "ENG-142", "2026-12-01", "owner of", "Maya Okafor", "signing keys"])
+    expect(deleted.erasedAnswers).toEqual([id])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null, lines: null, trail: null })
+    expect(bench.db.get("SELECT trail_json AS trailJson FROM answer WHERE id = ?", id)).toEqual({ trailJson: null })
   })
 
   test("keeps the steps it took when the answer is cancelled while it searches, and tells nothing more once the answer has ended", async () => {

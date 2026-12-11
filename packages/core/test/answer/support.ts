@@ -223,8 +223,11 @@ export async function statedBench(stating: SourceEvent = STATING_MESSAGE, others
   return bench
 }
 
-/** Stores the claim a model reads from the live version of the message, that Maya Okafor owns the ticket, and folds it into the facts. */
-function stateOwner(bench: Bench, stating: SourceEvent): void {
+/**
+ * Stores the claim a model reads from the live version of the message, that Maya Okafor owns the ticket, and folds it into the facts;
+ * of a message `statedBench` cut beside its own, before the ticket's later version is read.
+ */
+export function stateOwner(bench: Bench, stating: SourceEvent): void {
   const object = { accountId: ACCOUNT, source: stating.source, objectId: stating.objectId }
   const eventSeq = readHead(bench.db, object)?.latestSeq ?? 0
   const start = storedVersion(bench.db, eventSeq)?.text?.indexOf(STATED_OWNER) ?? -1

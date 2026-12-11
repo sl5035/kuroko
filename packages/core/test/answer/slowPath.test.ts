@@ -23,8 +23,11 @@ import {
   TURN_OUTPUT_TOKENS,
   type SlowPathHooks
 } from "../../src/answer/slowPath"
+import { supersededOf } from "../../src/answer/superseded"
+import type { SourceEvent } from "../../src/connectors/contract"
 import { entityIdOf } from "../../src/ledger/ids"
 import { ProviderError, type LlmReplay, type LlmToolCall, type LlmUsage } from "../../src/models/types"
+import { KurokoError } from "../../src/platform/errors"
 import type { TrailStep } from "../../src/store/answers"
 import { readChunk, type ChunkRow } from "../../src/store/chunks"
 import { writeSetting } from "../../src/store/settings"
@@ -52,8 +55,18 @@ import {
   said,
   ScriptedRunner,
   seededBench,
+  STATED_OWNER,
+  statedBench,
+  STATING_MESSAGE,
+  STATING_TITLE,
+  stateOwner,
+  TRACKED_SUBJECT,
+  TRACKED_TICKET,
   TRACKED_TITLE,
   trackedTicket,
+  UNKEYED_MESSAGE,
+  UNKEYED_TITLE,
+  upToDateAfter,
   upToDateOn,
   verdict,
   type ReplyStep,
@@ -937,6 +950,98 @@ describe("the checks of a deeper search's reply", () => {
     expect(await running).toEqual({ state: "not_recorded", reason: "unsupported" })
     expect(run.told.filter((said) => said.startsWith("line") || said.startsWith("settled"))).toEqual(["line 1", "settled 1 withdrawn"])
     expect(run.progress).toMatchObject({ droppedHeld: 0, droppedWithdrawn: 1 })
+  })
+})
+
+describe("a chunk a deeper search's tools show that states a value a later change replaced", () => {
+  /** What the stated item's mark says: Maya Okafor's ownership ended when Theo Brandt took the ticket over. */
+  const MARK: SupersededValue = { field: "owner", item: "ENG-142", object: TRACKED_TICKET, changedOn: "2026-12-01" }
+  const UNSUPPORTED = { state: "not_recorded", reason: "unsupported" }
+
+  /** The bench of a message that states the ticket's owner, with the three made-up sources a deeper search here may find beside it. */
+  function statingBench(...others: SourceEvent[]): Promise<Bench> {
+    return statedBench(STATING_MESSAGE, [...others, OWNER_ISSUE, KICKOFF_MESSAGE, DESIGN_DOCUMENT])
+  }
+
+  /** A chunk as a search shows it under a number, marked as stating the ticket's replaced owner. */
+  function markedAs(chunk: ChunkRow, n: number): Excerpt {
+    const excerpt = excerptOf(chunk, n, MAX_SEARCH_EXCERPT_CHARS, [MARK])
+    if (excerpt === undefined) throw new Error(`${chunk.title} does not fit a search's room`)
+    return excerpt
+  }
+
+  test("is marked in its call's result, its item brought up to date once a run whichever rounds show such chunks, and a line resting on it alone dropped", async () => {
+    const bench = await statingBench(UNKEYED_MESSAGE)
+    stateOwner(bench, UNKEYED_MESSAGE)
+    const { bringUpToDate, broughtUpToDate } = upToDateAfter(bench)
+    const byQuery = { keys: [chunkTitled(bench.db, STATING_TITLE)], security: [chunkTitled(bench.db, UNKEYED_TITLE)] }
+    const run = followUpOver(bench, { bringUpToDate, byQuery })
+    run.runner.reply(...asking([searchCall("call-1", "keys")]))
+    run.runner.reply(...asking([searchCall("call-2", "security")], NO_NEW_ROUND_FROM_MS))
+    run.runner.reply(...replyOf(`${STATED_OWNER} [E3]`))
+
+    const ending = await run.start()
+
+    const [stating, unkeyed] = [stored(bench, STATING_TITLE), stored(bench, UNKEYED_TITLE)]
+    const answering = run.turns()[2]
+    expect(answering?.toolChoice).toBe("none")
+    expect(answering?.toolRounds?.map(({ results }) => results)).toEqual([
+      [{ callId: "call-1", text: searchResult(markedAs(stating, 2)) }],
+      [{ callId: "call-2", text: searchResult(markedAs(unkeyed, 3)) }]
+    ])
+    expect(answering?.toolRounds?.[0]?.results[0]?.text).toContain(
+      `\n[E2] source: slack · title: ${STATING_TITLE} · date: 2026-11-25 · visibility: public · superseded: owner of ENG-142 on 2026-12-01\n`
+    )
+    expect(run.progress.pack?.excerpts.map(({ n, superseded }) => [n, superseded])).toEqual([
+      [1, undefined],
+      [2, [MARK]],
+      [3, [MARK]]
+    ])
+    expect(broughtUpToDate).toEqual([TRACKED_SUBJECT])
+    expect(run.handed).toEqual([])
+    expect(run.progress.droppedSuperseded).toBe(1)
+    expect(ending).toEqual(UNSUPPORTED)
+  })
+
+  test("is marked in the first message as the first search's pack marked it, and a search that finds it again asks nothing of it", async () => {
+    const bench = await statingBench()
+    const first = buildEvidencePack([stored(bench, STATING_TITLE)], undefined, undefined, supersededOf(upToDateAfter(bench).seams))
+    const { bringUpToDate, broughtUpToDate } = upToDateAfter(bench)
+    const run = followUpOver(bench, { first, bringUpToDate, byQuery: { keys: [chunkTitled(bench.db, STATING_TITLE)] } })
+    run.runner.reply(...asking([searchCall("call-1", "keys")], NO_NEW_ROUND_FROM_MS))
+    run.runner.reply(...replyOf("NOT_RECORDED"))
+
+    expect(await run.start()).toEqual(MODEL_SAID_SO)
+
+    expect(first.excerpts.map(({ superseded }) => superseded)).toEqual([[MARK]])
+    expect(run.turns()[0]?.messages[0]?.text).toContain(
+      `\n[E1] source: slack · title: ${STATING_TITLE} · date: 2026-11-25 · visibility: public · superseded: owner of ENG-142 on 2026-12-01\n`
+    )
+    expect(run.turns()[0]?.messages[0]?.text).toContain(first.text)
+    expect(run.turns()[1]?.toolRounds?.[0]?.results).toEqual([
+      { callId: "call-1", text: `${wrapExcerpts([])}\n${searchSummary({ fresh: 0, again: [1], byWordsOnly: false, full: false })}` }
+    ])
+    expect(run.progress.pack?.excerpts).toStrictEqual(first.excerpts)
+    expect(broughtUpToDate).toEqual([])
+  })
+
+  test("ends the run with what bringing its item up to date throws, and what its call showed before it is among the answer's excerpts", async () => {
+    const bench = await statingBench()
+    const failure = new KurokoError("the store could not be read")
+    const [kickoff, owner] = [chunkTitled(bench.db, KICKOFF_TITLE), chunkTitled(bench.db, OWNER_TITLE)]
+    const run = followUpOver(bench, {
+      bringUpToDate: () => {
+        throw failure
+      },
+      byQuery: { keys: [owner, chunkTitled(bench.db, STATING_TITLE)] }
+    })
+    run.runner.reply(...asking([searchCall("call-1", "keys")]))
+
+    await expect(run.start()).rejects.toBe(failure)
+
+    expect(run.progress.pack?.excerpts.map(({ chunk }) => chunk.id)).toEqual([kickoff, owner])
+    expect(run.turns()).toHaveLength(1)
+    expect(run.handed).toEqual([])
   })
 })
 
