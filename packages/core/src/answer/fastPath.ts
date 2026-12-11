@@ -7,9 +7,9 @@ import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import { errorFields, type Logger } from "../platform/logger"
 import { recordReads } from "../store/answers"
-import { ownUnitChunks, readChunk, type ChunkRow } from "../store/chunks"
+import { cutFromLive, ownUnitChunks, readChunk, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
-import { eventTimes, readHead, type ObjectRef } from "../store/events"
+import { eventTimes, type ObjectRef } from "../store/events"
 import type { DatedFact } from "../store/facts"
 import type { BudgetClass } from "../store/modelCalls"
 import { readSettings } from "../store/settings"
@@ -359,11 +359,6 @@ function currentChunks(db: Db, hits: readonly RetrievedChunk[]): ChunkRow[] {
     const chunk = readChunk(db, hit.chunkId)
     return chunk !== undefined && cutFromLive(db, chunk) ? [chunk] : []
   })
-}
-
-/** Whether a chunk was cut from the version that is its object's live one, for every object in it. */
-export function cutFromLive(db: Db, { accountId, source, spans }: ChunkRow): boolean {
-  return spans.every(({ objectId, eventSeq }) => readHead(db, { accountId, source, objectId })?.latestSeq === eventSeq)
 }
 
 /** Whether a chunk is still stored as it was read, and still says what its objects say now. */

@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { KurokoError } from "../platform/errors"
 import type { Db } from "./database"
-import type { ObjectRef, Visibility } from "./events"
+import { readHead, type ObjectRef, type Visibility } from "./events"
 import { removeVectors, syncChunkVectors } from "./vectors"
 
 /** Names one unit: the thing chunks are cut from. */
@@ -132,6 +132,11 @@ export function versionChunks(db: Db, { accountId, source, objectId, eventSeq }:
     objectId
   )
   return rows.map(chunkOf).filter((chunk) => chunk.spans.some((span) => span.objectId === objectId && span.eventSeq === eventSeq))
+}
+
+/** Whether a chunk was cut from the version that is its object's live one, for every object in it. */
+export function cutFromLive(db: Db, { accountId, source, spans }: ChunkRow): boolean {
+  return spans.every(({ objectId, eventSeq }) => readHead(db, { accountId, source, objectId })?.latestSeq === eventSeq)
 }
 
 /** The chunks of a unit whose places lie within `reach` of `ordinal`, in their order; none of an account that is being removed. */

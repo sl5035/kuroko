@@ -7,7 +7,6 @@ import { recordLines, type FactLine } from "../../src/answer/factLine"
 import {
   checkedReply,
   chunkSays,
-  cutFromLive,
   newProgress,
   packedRecord,
   recordChunk,
@@ -33,7 +32,7 @@ import { subjectTimeline } from "../../src/ledger/timeline"
 import { ProviderError, type LlmImage } from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
 import { resolveName } from "../../src/store/aliases"
-import { ownUnitChunks, readChunk, writeChunkSpans } from "../../src/store/chunks"
+import { cutFromLive, ownUnitChunks, readChunk, writeChunkSpans } from "../../src/store/chunks"
 import { insertClaim } from "../../src/store/claims"
 import { readHead, storedVersion, type ObjectRef } from "../../src/store/events"
 import { factEvidence, subjectFacts } from "../../src/store/facts"

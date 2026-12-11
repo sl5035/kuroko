@@ -1,10 +1,9 @@
-import { versionChunks, type ChunkRow } from "../store/chunks"
+import { cutFromLive, versionChunks, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
 import { readEntity } from "../store/entities"
 import { versionVisibilities, type ObjectRef, type Visibility } from "../store/events"
 import { factEvidence, subjectFacts, type DatedFact, type FactEvidence } from "../store/facts"
 import type { DatedLine, TopicRecord } from "./evidence"
-import { cutFromLive } from "./fastPath"
 
 // No direct message is read, yet a record that held one's words would say so before it said private or public.
 const NARROWEST_FIRST: readonly Visibility[] = ["dm", "private", "public"]

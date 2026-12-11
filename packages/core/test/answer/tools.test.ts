@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest"
 import type { BringUpToDate } from "../../src/answer/entityRoute"
 import { buildEvidencePack, wrapExcerpts, type DatedLine, type Excerpt, type PackedRecord, type RecordOf } from "../../src/answer/evidence"
-import { cutFromLive, packedRecord, unchanged } from "../../src/answer/fastPath"
+import { packedRecord, unchanged } from "../../src/answer/fastPath"
 import { NOT_RUN, READ_TOOL, SEARCH_FAILED, SEARCH_TOOL, TIMELINE_TOOL } from "../../src/answer/prompts/slow"
 import { createExcerptRegistry, type ExcerptRegistry } from "../../src/answer/registry"
 import {
@@ -20,7 +20,7 @@ import type { Retrieval } from "../../src/index/types"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { entityIdOf } from "../../src/ledger/ids"
 import { dayBounds } from "../../src/platform/clock"
-import { ownUnitChunks, readChunk, type ChunkRow } from "../../src/store/chunks"
+import { cutFromLive, ownUnitChunks, readChunk, type ChunkRow } from "../../src/store/chunks"
 import type { ObjectRef } from "../../src/store/events"
 import { FakeClock } from "../../src/testing/index"
 import {
