@@ -573,7 +573,6 @@ async function serve(parts: Parts): Promise<Core> {
       ...extractionHandlers({
         db,
         clock,
-        random,
         logger,
         models,
         extractionModel,

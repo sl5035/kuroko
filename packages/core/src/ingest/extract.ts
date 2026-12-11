@@ -57,7 +57,6 @@ export const OWED_PAGE = 1_000
 export interface ExtractSeams {
   db: Db
   clock: Clock
-  random: Random
   logger: Logger
   models: Pick<ModelRunner, "stream">
   /** The model that serves the `extract` role now, or null while none does: then no unit is put to a model, and nothing new is noted. */

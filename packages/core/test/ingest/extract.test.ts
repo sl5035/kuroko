@@ -299,7 +299,7 @@ function queuedJob(kind: string, unit: UnitRef): { kind: string; key: string; ru
  * test hands others.
  */
 function cutQueued(bench: ReadingBench, seams: ExtractSeams = bench.seams): Promise<RunSummary> {
-  const onCut = (unit: UnitRef, kind: UnitKind | undefined): void => extractionAfterCut(seams, unit, kind)
+  const onCut = (unit: UnitRef, kind: UnitKind | undefined): void => extractionAfterCut({ ...seams, random: bench.random }, unit, kind)
   // No embedding model: the bench's runner is no part of what is cut.
   return drain(bench, derivationHandlers({ db: bench.db, clock: bench.clock, onCut }), { ignoreDelays: true })
 }
@@ -1033,7 +1033,7 @@ describe("extractionAfterCut", () => {
     const noModel: ExtractSeams = { ...bench.seams, extractionModel: () => null }
 
     await cutQueued(bench, noModel)
-    extractionAfterCut(noModel, { accountId: ACCOUNT, source: "slack", unitKey: "thread:m8" }, undefined)
+    extractionAfterCut({ ...noModel, random: bench.random }, { accountId: ACCOUNT, source: "slack", unitKey: "thread:m8" }, undefined)
 
     expect(extractionJobs(bench)).toEqual([queuedJob(EXTRACT_GONE_JOB, THREAD)])
   })
@@ -1123,7 +1123,7 @@ describe("extractionAfterCut", () => {
     const bench = withThread()
     await readThread(bench, SLIPS)
     // As the cut of a thread hidden for a moment would ask; by the time the job runs, the thread is back with a reply more.
-    extractionAfterCut(bench.seams, THREAD, undefined)
+    extractionAfterCut({ ...bench.seams, random: bench.random }, THREAD, undefined)
     append(bench, [CORRECTING])
 
     const ran = await runJobsOf(bench, EXTRACT_GONE_JOB)
