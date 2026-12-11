@@ -164,7 +164,14 @@ function planOver(bench: Bench, chunkIds: readonly string[], options: PlanOption
   const start = (request: Partial<FastPathRequest> = {}) =>
     runFastPath(
       seams,
-      { answerId: "answer-1", question: QUESTION, budget: "asked", signal: controller.signal, ...request },
+      {
+        answerId: "answer-1",
+        question: QUESTION,
+        askedAt: new Date(bench.clock.now()).toISOString(),
+        budget: "asked",
+        signal: controller.signal,
+        ...request
+      },
       progress,
       hooks
     )
@@ -1524,7 +1531,8 @@ describe("a reply read through the checks on its own, as a later reply of an ans
     })
     const checking: Checking = { withdraw: true, byMeaning: new Set([1]) }
     const hooks: FastPathHooks = { state: () => {}, line: (line) => void handed.push(line), settled: () => {} }
-    const request: FastPathRequest = { answerId: "answer-1", question: QUESTION, budget: "asked", signal: controller.signal }
+    const askedAt = new Date(bench.clock.now()).toISOString()
+    const request: FastPathRequest = { answerId: "answer-1", question: QUESTION, askedAt, budget: "asked", signal: controller.signal }
     const reply = checkedReply(seams, request, buildEvidencePack(chunks), checking, newProgress(), hooks)
     return { runner, controller, handed, reply, reader: createReplyReader() }
   }

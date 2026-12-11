@@ -5057,6 +5057,32 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     expect(bench.db.get("SELECT trail_json AS trailJson FROM answer WHERE id = ?", id)).toEqual({ trailJson: null })
   })
 
+  test("hands the deeper search the moment the question was asked, so a deletion during the fast path ends it before its first turn", async () => {
+    const bench = await seededBench()
+    const again = "2026-12-04T14:59:00.000Z"
+    // Deleted and written again as the fast reply is asked for, the kick-off is live once more when the deeper search starts 1 ms later.
+    const runner = new ScriptedRunner(bench.clock, {
+      onCall(role) {
+        if (role !== "answer.fast") return
+        append(bench, [
+          removal("tombstone", KICKOFF_MESSAGE, "2026-12-04T14:58:00.000Z"),
+          { ...KICKOFF_MESSAGE, sourceVersion: again, occurredAt: again }
+        ])
+        bench.clock.advance(1)
+      }
+    })
+    const { engine, told } = await followingUp({ bench, runner })
+    runner.reply(...NEEDS_DEEP)
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "not_recorded", reason: "source_stale" })
+    expect(stagesTold(told, id)).toEqual(["retrieving", "generating", "following_up"])
+    expect(runner.callsTo("answer.deep")).toEqual([])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "not_recorded", reason: "source_stale", text: null })
+  })
+
   test("keeps the steps it took when the answer is cancelled while it searches, and tells nothing more once the answer has ended", async () => {
     const { bench, engine, runner, told } = await followingUp()
     const whileItAsksAgain = pause()

@@ -9,7 +9,7 @@ import { errorFields, type Logger } from "../platform/logger"
 import { recordReads } from "../store/answers"
 import { cutFromLive, ownUnitChunks, readChunk, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
-import { eventTimes, type ObjectRef } from "../store/events"
+import { deletionReceivedSince, eventTimes, isErased, type ObjectRef } from "../store/events"
 import type { DatedFact } from "../store/facts"
 import type { BudgetClass } from "../store/modelCalls"
 import { readSettings } from "../store/settings"
@@ -67,6 +67,8 @@ export interface FastPathRequest {
    * sends back after that. It can still be telling what came back before: whoever is told has to ignore what follows an answer's end.
    */
   signal: AbortSignal
+  /** When the question was asked, as the answer's row holds it: what was deleted since then is sent to no model again. */
+  askedAt: string
 }
 
 /** What a run has found so far. Whoever started it reads this however the run ends, a failure and a cancellation included. */
@@ -376,6 +378,26 @@ function currentChunks(db: Db, hits: readonly RetrievedChunk[]): ChunkRow[] {
 export function unchanged(db: Db, read: ChunkRow): boolean {
   const stored = readChunk(db, read.id)
   return stored !== undefined && stored.textHash === read.textHash && stored.metaHash === read.metaHash && cutFromLive(db, read)
+}
+
+/**
+ * Every object the model was sent words of, cited or not: each its chunks, topics' records and brief hold words of, its event's included,
+ * and each item a mark names; or the item a line code composed is cited as. Only a line's names and numbers are held to what it cites.
+ */
+export function sentObjects({ pack, brief }: Pick<FastPathProgress, "pack" | "brief">): ObjectRef[] {
+  const chunks = pack?.excerpts.map((excerpt) => excerpt.chunk) ?? []
+  const excerpts = chunks.flatMap(({ accountId, source, spans, titleObjectId }) => {
+    const objectIds = spans.map((span) => span.objectId).concat(titleObjectId ?? [])
+    return objectIds.map((objectId) => ({ accountId, source, objectId }))
+  })
+  const records = pack?.excerpts.flatMap((excerpt) => excerpt.objects ?? []) ?? []
+  const marked = pack?.excerpts.flatMap((excerpt) => excerpt.superseded ?? []).map((value) => value.object) ?? []
+  return [...excerpts, ...records, ...marked, ...(brief?.objects ?? [])]
+}
+
+/** Whether any of the objects is erased now, or the log received a deletion of it at or after `askedAt`: what `finishAnswer` erases for. */
+export function erasedSince(db: Db, objects: readonly ObjectRef[], askedAt: string): boolean {
+  return objects.some((object) => isErased(db, object) || deletionReceivedSince(db, object, askedAt))
 }
 
 /** Asks the model once, reads its reply as it arrives, and waits for the checks of its lines. */

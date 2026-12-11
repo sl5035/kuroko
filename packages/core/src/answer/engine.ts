@@ -18,7 +18,7 @@ import {
   type LineCheckState,
   type TrailStep
 } from "../store/answers"
-import type { ObjectRef, Visibility } from "../store/events"
+import type { Visibility } from "../store/events"
 import { readMeeting } from "../store/meetings"
 import type { BudgetClass } from "../store/modelCalls"
 import { CLAIM_UNAVAILABLE } from "./claimCheck"
@@ -27,6 +27,7 @@ import type { EvidencePack } from "./evidence"
 import {
   newProgress,
   runFastPath,
+  sentObjects,
   type AbstainReason,
   type FastPathEnding,
   type FastPathProgress,
@@ -154,6 +155,8 @@ interface Run {
   meetingId: string | undefined
   /** `clock.monotonic()` when the question was asked. */
   startedAt: number
+  /** When the question was asked, as `answer.asked_at` holds it. */
+  askedAt: string
   controller: AbortController
   progress: FastPathProgress
   /** What its deeper search has done, once one started for it. */
@@ -172,7 +175,7 @@ interface Ending {
 }
 
 /** A request as it is answered: the question it came to, and what its meeting adds to the search and for the model. */
-type Understood = Omit<FastPathRequest, "answerId" | "budget" | "signal">
+type Understood = Omit<FastPathRequest, "answerId" | "askedAt" | "budget" | "signal">
 
 const SCOPE = "answer"
 /** Who an answer's calls are for, by what started it: the user, or Kuroko by itself. A new trigger must be named here. */
@@ -279,7 +282,13 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         sink({ type: "step", answerId, step })
       }
     }
-    const request: FastPathRequest = { answerId, ...asked, budget: TRIGGER_BUDGET[run.trigger], signal: run.controller.signal }
+    const request: FastPathRequest = {
+      answerId,
+      ...asked,
+      askedAt: run.askedAt,
+      budget: TRIGGER_BUDGET[run.trigger],
+      signal: run.controller.signal
+    }
     let ending: Ending
     try {
       const fast = await runFastPath(options, request, run.progress, hooks)
@@ -334,10 +343,11 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
       const startedAt = clock.monotonic()
       const asked = understood(options, request)
       const answerId = newId(clock, random)
+      const askedAt = new Date(clock.now()).toISOString()
       insertAnswer(db, {
         id: answerId,
         meetingId: request.meetingId ?? null,
-        askedAt: new Date(clock.now()).toISOString(),
+        askedAt,
         trigger: request.trigger,
         question: asked.question,
         promptVersion: FAST_PROMPT.version
@@ -346,6 +356,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         trigger: request.trigger,
         meetingId: request.meetingId,
         startedAt,
+        askedAt,
         controller: new AbortController(),
         progress: newProgress(),
         lines: [],
@@ -417,21 +428,6 @@ function citedExcerpts(lines: readonly ReplyLine[], pack: EvidencePack | null): 
     // A topic's record can rest on a private channel's words while it is cited as a public one's chunk: it shows the narrower.
     return { n, chunkId, source, objectId: first?.objectId ?? null, eventSeq: first?.eventSeq ?? null, title, url, ts, visibility }
   })
-}
-
-/**
- * Every object the model was sent words of, cited or not: each its chunks, topics' records and brief hold words of, its event's included,
- * and each item a mark names; or the item a line code composed is cited as. Only a line's names and numbers are held to what it cites.
- */
-function sentObjects({ pack, brief }: FastPathProgress): ObjectRef[] {
-  const chunks = pack?.excerpts.map((excerpt) => excerpt.chunk) ?? []
-  const excerpts = chunks.flatMap(({ accountId, source, spans, titleObjectId }) => {
-    const objectIds = spans.map((span) => span.objectId).concat(titleObjectId ?? [])
-    return objectIds.map((objectId) => ({ accountId, source, objectId }))
-  })
-  const records = pack?.excerpts.flatMap((excerpt) => excerpt.objects ?? []) ?? []
-  const marked = pack?.excerpts.flatMap((excerpt) => excerpt.superseded ?? []).map((value) => value.object) ?? []
-  return [...excerpts, ...records, ...marked, ...(brief?.objects ?? [])]
 }
 
 /**
