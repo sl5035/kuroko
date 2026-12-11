@@ -22,7 +22,7 @@ Notion offers no token of this kind that can only read: the Notion API capabilit
 2. On its **Configuration** tab, keep **Read content**, choose **User information without email addresses**, and grant nothing else. Copy its **API token** there.
 3. On its **Content access** tab, select **Edit access** and choose the pages Kuroko may read; or, on a page, **•••**, then **Connections** and **+ Add connection**. Sharing a page shares every page under it.
 
-Without user information, every page is still read and nobody is named: a mention reads `@someone`, a page has no author, and no person is stored. The check of the token does not say so.
+Without user information, every page is still read and nobody is named: a mention reads `@someone`, a page has no author, and no one's name or address is stored. The check of the token does not say so.
 
 ## Give the token to Kuroko
 
@@ -57,7 +57,7 @@ What the notice does not fit is on this page: a row's properties are copied with
 - **A page under one you chose that is put in the trash is erased here,** at the next poll if putting it there moved the time of its last edit, which nobody has seen yet either way, and otherwise within a day, when the daily look asks Notion for it by its id. The pages read under it are erased with it, and a page under a block or a database in the trash by the daily look. A page taken back out of the trash with that time unmoved stays erased until it changes.
 - **A page Notion no longer finds under one you chose, or that moved out from under it,** is hidden within a day: taken out of search and answers, with its text kept in Kuroko's database until you remove the account. Notion answers for a page deleted for good as for one closed to the token, so Kuroko cannot tell the two apart. A page that moved out is read no more from the next poll that shows it, nor is any page under it, and the daily look hides them all.
 - **The daily look changes nothing when many pages look gone at once,** more than 20 that are also more than a fifth of the pages and rows Kuroko holds of the page you chose, as when a large part of it goes to the trash or moves out. Settings then says how many, and they stay in search and answers until you choose Ask about the missing items ([using-kuroko.md](../using-kuroko.md#settings)). While a tag it cannot read stands in a page, the daily look finds nothing gone.
-- **A page you chose that is put in the trash** is erased at the next poll, with everything read under it, and nothing of it is read while it stays there. Taken back out, a page stays erased until it changes.
+- **A page you chose that is put in the trash** is erased at the next poll, with everything read under it, and no poll reads it while it stays there. The daily look still asks for its content and for that of the pages under it, and the check asks for its content where it is the first page you chose, but neither stores what they say. Taken back out, a page stays erased until it changes.
 - **A page you chose that Notion no longer finds,** deleted for good or no longer shared with the token, keeps everything read of it and under it, in search and answers, until you remove the account. Its reads stop with an error until Notion answers for it again.
 - **Removing the account erases everything read through it,** the people included (`sources remove`, [command-line.md](../command-line.md)), though Kuroko's backups made before still hold it until a fresh one replaces them, within the hour ([using-kuroko.md](../using-kuroko.md#settings)).
 

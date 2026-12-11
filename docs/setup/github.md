@@ -47,7 +47,7 @@ For development, the command line connects an account too: `sources connect gith
 - **People as GitHub shows them there:** a login, and no name or email address.
 - **Not read:** code, commits, releases and Discussions.
 - **How often:** each repository's three lists every 2 minutes or less often. Once a day Kuroko also lists what each repository holds, to learn what is gone.
-- **At what pace:** GitHub allows you so many requests in an hour, which on the day below was 5,000 for all your tokens and apps together. Once a reply says that less than half of the hour's requests is left, Kuroko's read stops there and goes on when GitHub's hour is over: a minute later at the earliest, an hour at the latest. So while your other tools have used half of your hour, Kuroko reads next to nothing. A check of your token and the first request of each read are made whatever is left.
+- **At what pace:** GitHub allows you so many requests in an hour, which on the day below was 5,000 for all your tokens and apps together. Once a reply says that less than half of the hour's requests is left, Kuroko's read stops before the next issue or pull request of a list, the next page or the next item it reads again, and goes on when GitHub's hour is over: a minute later at the earliest, an hour at the latest. So while your other tools have used half of your hour, Kuroko reads next to nothing. A check of your token, the first request of each read and the rest of an item it has begun to read are made whatever is left.
 - **From which host:** `api.github.com`, and no other.
 - **What it never does:** write to GitHub, follow a redirect, or fetch what an item links to or attaches.
 
