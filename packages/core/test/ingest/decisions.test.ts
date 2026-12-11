@@ -135,13 +135,29 @@ describe("decisionKey", () => {
     ['we don\'t go with "Postgres"', "a negation beside a quoted run"],
     ['we go with "the managed queue of the cloud vendor"', "a quoted run of seven words"],
     ['we go with "Postgres" over "MySQL"', "two quoted runs"],
-    ['we go with "Postgres', "a quote mark left open"],
+    ['we go with Post"gres', "a quote mark inside a word"],
+    ['we go with " Postgres', "a quote mark that opens and closes no word"],
+    ['we go with "the managed queue of the cloud vendor', "a run of seven words its quote mark leaves open to the end"],
     ["ship the cutover on the 3rd", "a number that is part of a word"],
     ["move ENG-101 to the new queue", "a number that is part of a key"],
     ["raise the budget by 3%", "a number with a sign after it"],
     ["set the offset to -3", "a number with a sign before it"]
   ])("reads %j as a sentence: %s", (text) => {
     expect(decisionKey(text)).toEqual({ key: decisionSentenceKeyOf(text), typed: false })
+  })
+
+  test.each([
+    ['We go with "Postgres".', 'go with "Postgres"'],
+    ["We go with “Postgres”.", "go with “Postgres”"],
+    ['"Postgres" it is, from today.', '"Postgres" it is'],
+    ["“Postgres” it is, from today.", "“Postgres” it is"]
+  ])("reads the choice of %j quoted as %j, stored without the quote mark at its edge, as that choice", (line, quote) => {
+    const found = locateQuote(line, quote)
+    const stored = found.found === "once" ? line.slice(found.start, found.end) : ""
+
+    expect(decisionKey(quote)).toEqual({ key: "choice:postgres", typed: true })
+    expect(stored.length).toBe(quote.length - 1)
+    expect(decisionKey(stored)).toEqual({ key: "choice:postgres", typed: true })
   })
 
   test("holds the eleven words that make a decision more than its value", () => {
