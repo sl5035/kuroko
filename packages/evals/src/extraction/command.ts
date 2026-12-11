@@ -64,11 +64,15 @@ const MOVES_UP = "the extraction role moves up a tier, to the provider's model o
 // Made up: a replay reaches no provider, and its core needs a key only to give the extraction role to that provider's model.
 const REPLAY_KEY = "made-up-key-of-a-replay"
 const NO_ANSWER = "its recording holds no line for what the model is asked now, or the core failed, and the core's log says which"
+// A replay reaches no provider, so a provider's failure is a call the breaker turned away once calls the recording lacks opened it.
+const TURNED_AWAY =
+  "the role's breaker turned its call away, left open by three calls in a row before it that its recording holds no line for"
 // A recording answers a request by the hash of all of it, so whatever shapes a request is what a recording rests on.
 const RESTS_ON = [
   "A recording rests on the extraction's instructions and schema, its cap of output tokens, the catalog's model and effort for the role,",
   "how units are cut and how a unit's lines, their days in UTC, its people, items and open facts are written, the labelled world,",
-  "and the order its units are read in."
+  "the order its units are read in, and, for the verdicts its readings ask, the verdict's instructions and schema, its cap of output",
+  "tokens and its effort, and how a side of a pair is written."
 ].join(" ")
 const WITHOUT_A_KEY = [
   "Without a key, remove the recording and its result in the same change",
@@ -119,7 +123,8 @@ export async function recordExtraction(host: EvalHost, seams: ExtractionSeams): 
 
 /**
  * Puts every labelled unit once to the extraction model of a core that answers from a recording made with a provider, and reaches none.
- * Rejects at the first unit the recording does not answer, naming it and saying what a recording rests on and what to do without a key.
+ * Rejects at the first unit the recording does not answer, or whose call the breaker turned away once the recording failed three in a row,
+ * naming it and saying what a recording rests on and what to do without a key.
  */
 export async function replayExtraction(
   recording: readonly string[],
@@ -214,11 +219,13 @@ function rejectionOf(err: unknown): { rejected: string } {
 
 /**
  * Throws what a replay stops with at a unit whose reading failed. A call the recording has no line for is answered `internal`,
- * as any fault inside the core is: for that the error says what to do. Any other refusal is thrown on as it came.
+ * as any fault inside the core is, and one the breaker turned away `provider_error`: for these the error says what to do. Any other
+ * refusal is thrown on as it came.
  */
 function stopAt(unit: LabelledUnit, err: unknown): never {
-  if (!(err instanceof RpcError) || err.code !== "internal") throw err
-  throw new Error(`the replay stopped at the unit ${unit.id}: ${NO_ANSWER}. ${RESTS_ON} ${WITHOUT_A_KEY}`, { cause: err })
+  if (!(err instanceof RpcError) || (err.code !== "internal" && err.code !== "provider_error")) throw err
+  const why = err.code === "internal" ? NO_ANSWER : TURNED_AWAY
+  throw new Error(`the replay stopped at the unit ${unit.id}: ${why}. ${RESTS_ON} ${WITHOUT_A_KEY}`, { cause: err })
 }
 
 /** The units that were read, with their readings. */

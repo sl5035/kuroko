@@ -29,7 +29,8 @@ const MOVES_UP = "the extraction role moves up a tier, to the provider's model o
 const RESTS_ON = [
   "A recording rests on the extraction's instructions and schema, its cap of output tokens, the catalog's model and effort for the role,",
   "how units are cut and how a unit's lines, their days in UTC, its people, items and open facts are written, the labelled world,",
-  "and the order its units are read in."
+  "the order its units are read in, and, for the verdicts its readings ask, the verdict's instructions and schema, its cap of output",
+  "tokens and its effort, and how a side of a pair is written."
 ].join(" ")
 const WITHOUT_A_KEY = [
   "Without a key, remove the recording and its result in the same change",
@@ -410,6 +411,24 @@ describe("replayExtraction", () => {
     expect(await replayExtraction(recording.toSpliced(verdict, 1), "openai", seams)).toEqual({ score, perUnit })
 
     expect(log.records.filter(({ event }) => event === "verdict_failed")).toHaveLength(1)
+  })
+
+  test("stops at the unit after a reading three of whose verdicts in a row its recording lacks, which leave the role's breaker open: it says so, what a recording rests on and what to do without a key", async () => {
+    const kept = await keptRun()
+    const recording = linesOf(kept.recording)
+    // The thread's reading asks four verdicts: the three that find no line open the breaker, which turns the next unit's call away.
+    const withoutVerdicts = recording.filter((call) => !call.includes("new_quote"))
+    expect(recording.length - withoutVerdicts.length).toBe(VERDICTS)
+
+    await expect(replayExtraction(withoutVerdicts, "openai", unreachable().seams)).rejects.toMatchObject({
+      message: [
+        "the replay stopped at the unit pull-request-merged:",
+        "the role's breaker turned its call away, left open by three calls in a row before it that its recording holds no line for.",
+        RESTS_ON,
+        WITHOUT_A_KEY
+      ].join(" "),
+      cause: { code: "provider_error", message: "openai call failed: unavailable" }
+    })
   })
 
   // Written once the owner has recorded with a key: until then the repository holds no recording, and a test that found none would pass.
