@@ -132,7 +132,7 @@ export async function runSlowPath(
   const asked = { ...request, budget, signal }
   // The one reply the run reads through the checks: that of a turn that answered with no call, or that of the answer turn.
   let reading: Reading | undefined
-  // A turn begun after a deletion of anything it would carry is never sent: the answer ends as the fast path's does on a changed source.
+  // No turn is sent once anything the answer's models were sent is deleted: the answer ends as the fast path's does on a changed source.
   // Asked right before each turn is sent, with no wait between, so that no deletion stored in between rides along.
   const sentWasErased = (): boolean => erasedSince(db, sentObjects(progress), request.askedAt)
   try {
