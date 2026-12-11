@@ -9,7 +9,7 @@ import { errorFields, type Logger } from "../platform/logger"
 import { recordReads } from "../store/answers"
 import { cutFromLive, ownUnitChunks, readChunk, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
-import { deletionReceivedSince, eventTimes, isErased, type ObjectRef } from "../store/events"
+import { erasedSince, eventTimes, type ObjectRef } from "../store/events"
 import type { DatedFact } from "../store/facts"
 import type { BudgetClass } from "../store/modelCalls"
 import { readSettings } from "../store/settings"
@@ -26,6 +26,9 @@ import { FAST_PROMPT, fastBrief, fastMessage, fastNotes } from "./prompts/fast"
 import { segmentPack, type SegmentedExcerpt } from "./segments"
 import { supersededOf } from "./superseded"
 import { topicRecord } from "./topicRecord"
+
+// The answer's looks read what the store erases an answer for, from the one place that says it.
+export { erasedSince }
 
 /** Why an answer says that nothing is recorded. */
 export type AbstainReason =
@@ -397,11 +400,6 @@ export function sentObjects({ pack, brief }: Pick<FastPathProgress, "pack" | "br
   const records = pack?.excerpts.flatMap((excerpt) => excerpt.objects ?? []) ?? []
   const marked = pack?.excerpts.flatMap((excerpt) => excerpt.superseded ?? []).map((value) => value.object) ?? []
   return [...excerpts, ...records, ...marked, ...(brief?.objects ?? [])]
-}
-
-/** Whether any of the objects is erased now, or the log received a deletion of it at or after `askedAt`: what `finishAnswer` erases for. */
-export function erasedSince(db: Db, objects: readonly ObjectRef[], askedAt: string): boolean {
-  return objects.some((object) => isErased(db, object) || deletionReceivedSince(db, object, askedAt))
 }
 
 /** The objects, each once, in the order they are first named. */
