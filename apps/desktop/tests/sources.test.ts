@@ -1450,7 +1450,7 @@ describe("the consent the form that adds a source asks for", () => {
 
   it("names every model provider Notion's pages go to", () => {
     expect(sourceKind("notion")?.notice?.text).toContain(
-      "It sends that text to your embedding provider and, with the names of the people who wrote it, to the model that serves Extracting, and excerpts of it to your answer model when you ask."
+      "It sends that text to your embedding provider and, with the names of the people who wrote it, to the model that serves Extracting, and excerpts of it, with the facts and decisions read from it, to your answer model when you ask."
     )
   })
 })
