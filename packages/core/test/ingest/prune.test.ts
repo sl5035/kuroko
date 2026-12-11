@@ -1,5 +1,7 @@
 import { describe, expect, test } from "vitest"
 import { isoTime } from "../../src/ingest/encoding"
+import { extractUnit, type ExtractSeams } from "../../src/ingest/extract"
+import type { ExtractedStatement } from "../../src/ingest/extractPrompt"
 import { drain, enqueue, runDue, type RunSummary } from "../../src/ingest/jobs"
 import {
   PRUNE_JOB,
@@ -11,13 +13,16 @@ import {
   startPruneLooks
 } from "../../src/ingest/prune"
 import { recomputeKey, replaceObjectClaims, type ObjectClaim } from "../../src/ledger/facts"
+import { topicIdOf } from "../../src/ledger/ids"
 import { subjectTimeline } from "../../src/ledger/timeline"
+import { servingModel } from "../../src/models/config"
 import { seededRandom, type Random } from "../../src/platform/random"
 import { insertClaim, type FactKey } from "../../src/store/claims"
 import type { Db } from "../../src/store/database"
-import type { ObjectRef } from "../../src/store/events"
+import { readHead, type ObjectRef } from "../../src/store/events"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 import { ISSUE_OBJECT, OWNER, said, type Said } from "../ledger/support"
+import { CATALOG, openModelBench } from "../models/support"
 import { insert } from "../store/migrations/support"
 import {
   ACCOUNT,
@@ -30,6 +35,7 @@ import {
   retract,
   timelineDatabase
 } from "../store/timelineTables/support"
+import { append, at, connect, message as messageEvent, START } from "./support"
 
 /** When the store first took the issue in, and a day after it took in the change of owner. */
 const FIRST = "2026-10-01T09:31:00.000Z"
@@ -277,6 +283,69 @@ describe("the job that prunes the timeline", () => {
     expect(() => db.exec(CHECK_INDEX)).not.toThrow()
     expect(bench.logger.records).toEqual([prunedLine(3, 2)])
     bench.logger.assertNoContent(["Who mutes the alerts?", "alert noise", "When does the freeze begin?", "code freeze"])
+  })
+
+  test("takes a topic a message read again left with nothing once its decision is due, its question gone with its claim at the reading", async () => {
+    const models = openModelBench({ clock: new FakeClock(START) })
+    connect(models.db, ACCOUNT)
+    const bench: PruneBench = { db: models.db, clock: models.clock, random: seededRandom(1), logger: new MemoryLogger() }
+    const extractionModel = (): string | null => servingModel("extract", models.settings, models.secrets, CATALOG)?.model ?? null
+    const seams: ExtractSeams = { ...bench, logger: models.logger, models: models.runner, extractionModel }
+    const unit = { accountId: ACCOUNT, source: "slack", unitKey: `window:C-launch:${at(30)}` }
+    const text = "Decision: cap webhook retries at 3."
+    const quote = "cap webhook retries at 3"
+    const statement: ExtractedStatement = {
+      line: 1,
+      quote,
+      basis: "The message settles the cap.",
+      speech_act: "decides",
+      subject: "new",
+      new_topic: "What is the webhook retry cap?",
+      predicate: "decision",
+      value: quote,
+      person: "",
+      date_phrase: "",
+      date_iso: "",
+      since_phrase: "",
+      since_iso: "",
+      replaces: ""
+    }
+    append(bench, [messageEvent("m-cap", { createdAt: at(30), text })], { accountId: ACCOUNT })
+    models.openai.extractReply([JSON.stringify({ claims: [statement] })])
+    const first = await extractUnit(seams, unit, { budget: "unprompted" })
+    const asked = bench.db.all("SELECT question FROM decision_question")
+    const object = { accountId: ACCOUNT, source: "slack", objectId: "m-cap" }
+    const quoteStart = text.indexOf(quote)
+    const topic = topicIdOf({
+      ...object,
+      eventSeq: readHead(bench.db, object)?.latestSeq ?? -1,
+      quoteStart,
+      quoteEnd: quoteStart + quote.length
+    })
+    // The message is edited to settle nothing, and its stretch read again finds no decision in it.
+    append(bench, [messageEvent("m-cap", { createdAt: at(30), text: "Retries are still open." }, { occurredAt: at(40) })], {
+      accountId: ACCOUNT
+    })
+    models.openai.extractReply([JSON.stringify({ claims: [] })])
+    const again = await extractUnit(seams, unit, { budget: "unprompted" })
+    const left = bench.db.all("SELECT question FROM decision_question")
+
+    bench.clock.advance(7_775_999_999)
+    await pruneHandlers(bench)[PRUNE_JOB]?.({})
+    const kept = { topics: topics(bench), retractions: retractions(bench) }
+    bench.clock.advance(1)
+    expect(queuePruneIfDue(bench)).toBe(true)
+    expect(await pruneDue(bench)).toEqual({ done: 1, failed: 0 })
+
+    expect([first, again]).toMatchObject([
+      { outcome: "read", stored: 1 },
+      { outcome: "read", stored: 0 }
+    ])
+    expect([asked, left]).toEqual([[{ question: "What is the webhook retry cap?" }], []])
+    expect(kept).toEqual({ topics: [topic], retractions: [at(0)] })
+    expect([topics(bench), retractions(bench)]).toEqual([[], []])
+    expect(bench.db.all("SELECT id FROM fact WHERE subject_id = ?", topic)).toEqual([])
+    expect(bench.logger.records).toEqual([prunedLine(1, 1)])
   })
 
   test("deletes 200 versions a run, the oldest, and has itself run once more while more are due", async () => {

@@ -1,14 +1,24 @@
 import { describe, expect, test } from "vitest"
+import type { SourceEvent } from "../../src/connectors/contract"
+import { extractUnit, type ExtractSeams } from "../../src/ingest/extract"
+import type { ExtractedStatement } from "../../src/ingest/extractPrompt"
 import { ensureEntity, recomputeKey, replaceObjectClaims } from "../../src/ledger/facts"
+import { topicIdOf } from "../../src/ledger/ids"
 import { removeTimelineStep, TIMELINE_STEP, type TimelineStep } from "../../src/ledger/removal"
+import { servingModel } from "../../src/models/config"
+import { seededRandom } from "../../src/platform/random"
 import { insertAccount, setAccountStatus } from "../../src/store/accounts"
-import type { AliasTarget } from "../../src/store/aliases"
+import { resolveName, type AliasTarget } from "../../src/store/aliases"
 import { insertClaim, type FactKey, type NewClaim } from "../../src/store/claims"
 import type { Db, SqlValue } from "../../src/store/database"
-import type { ObjectRef } from "../../src/store/events"
+import { readEntity } from "../../src/store/entities"
+import { readHead, type ObjectRef } from "../../src/store/events"
 import { insertExtractionRun } from "../../src/store/extractionRuns"
 import { appendIdentityDecision } from "../../src/store/identityDecisions"
 import { readPrincipal } from "../../src/store/people"
+import { FakeClock } from "../../src/testing/index"
+import { append, at, connect, message as messageEvent, START, type Bench } from "../ingest/support"
+import { CATALOG, openModelBench, type ModelBench } from "../models/support"
 import { insert, rowsOf, TIMELINE_TABLES } from "../store/migrations/support"
 import { ACCOUNT, believedOf, CHANGED, CREATED, ISSUE, RECORDED, timelineDatabase } from "../store/timelineTables/support"
 import { ISSUE_OBJECT, OWNER, said, type Said } from "./support"
@@ -611,5 +621,124 @@ describe("removeTimelineStep", () => {
     expect(() => removeTimelineStep(db, CHAT, AFTER)).toThrow("refused by the test")
 
     expect([count(db, "identity"), count(db, "principal"), count(db, "alias")]).toEqual([2, 2, 2])
+  })
+})
+
+// A message of the chat that decides the cap on retries, and one of the second workspace an hour later that decides it again.
+const FIVE_TEXT = "Decision: cap webhook retries at 5."
+const FIVE = "cap webhook retries at 5"
+const SAYS_FIVE = messageEvent("m-five", { createdAt: at(30), text: FIVE_TEXT })
+const THREE = "cap webhook retries at 3"
+const SAYS_THREE = messageEvent("m-three", { createdAt: at(90), text: "Decision: cap webhook retries at 3." })
+// Two questions a model can read those decisions with, which share no word.
+const CEILING = "Which ceiling bounds redelivery attempts?"
+const TRIES = "How many times is a webhook retried?"
+
+/** A model runner over scripted providers on a database of the test's own that holds the chat's account and the second workspace's. */
+interface ReadingBench extends Bench {
+  models: ModelBench
+  seams: ExtractSeams
+}
+
+function openReadingBench(): ReadingBench {
+  const models = openModelBench({ clock: new FakeClock(START) })
+  for (const accountId of [CHAT, SIDE]) connect(models.db, accountId)
+  const bench: Bench = { db: models.db, clock: models.clock, random: seededRandom(1), logger: models.logger }
+  const extractionModel = (): string | null => servingModel("extract", models.settings, models.secrets, CATALOG)?.model ?? null
+  return { ...bench, models, seams: { ...bench, models: models.runner, extractionModel } }
+}
+
+/**
+ * Reads the stretch of an account's launch channel that opens so many minutes in, the model listing the decision its message writes,
+ * on the question given; `again` reads a stretch read before in the state it is in, as a reading someone asked for does.
+ */
+async function readDecision(
+  bench: ReadingBench,
+  accountId: string,
+  minutes: number,
+  quote: string,
+  question: string,
+  again = false
+): Promise<void> {
+  const statement: ExtractedStatement = {
+    line: 1,
+    quote,
+    basis: "The message settles the cap.",
+    speech_act: "decides",
+    subject: "new",
+    new_topic: question,
+    predicate: "decision",
+    value: quote,
+    person: "",
+    date_phrase: "",
+    date_iso: "",
+    since_phrase: "",
+    since_iso: "",
+    replaces: ""
+  }
+  bench.models.openai.extractReply([JSON.stringify({ claims: [statement] })])
+  const unit = { accountId, source: "slack", unitKey: `window:C-launch:${at(minutes)}` }
+  expect(await extractUnit(bench.seams, unit, { budget: "unprompted", again })).toMatchObject({ outcome: "read", stored: 1 })
+}
+
+/** The topic the chat's message founds: made of where its quote stands in the message's newest stored version. */
+function topicFoundedBy({ db }: Bench, event: SourceEvent, text: string, quote: string): string {
+  const object: ObjectRef = { accountId: CHAT, source: event.source, objectId: event.objectId }
+  const quoteStart = text.indexOf(quote)
+  return topicIdOf({ ...object, eventSeq: readHead(db, object)?.latestSeq ?? -1, quoteStart, quoteEnd: quoteStart + quote.length })
+}
+
+/** The ids of what a name finds. */
+function namedBy(db: Db, name: string): string[] {
+  return resolveName(db, name).map((match) => (match.kind === "entity" ? match.entityId : match.principalId))
+}
+
+/** The words of a text, in lower case. */
+function wordsOf(text: string): string[] {
+  return text.toLowerCase().match(/\p{L}+/gu) ?? []
+}
+
+/** Where a word stands: each table of the timeline whose rows hold it, the decisions' questions among them, and the index of name parts. */
+function holding(db: Db, word: string): string[] {
+  const tables = Object.entries(rowsOf(db, [...EVERY_TABLE, "decision_question"]))
+    .filter(([, rows]) => JSON.stringify(rows).toLowerCase().includes(word))
+    .map(([table]) => table)
+  return found(db, word) > 0 ? [...tables, "alias_tri"] : tables
+}
+
+describe("removeTimelineStep, and a topic another account's decision was filed on", () => {
+  test("labels and names the topic by the other account's question while the account is on its way out, and leaves no word of its own once it is gone", async () => {
+    const bench = openReadingBench()
+    const { db } = bench
+    append(bench, [SAYS_FIVE], { accountId: CHAT })
+    append(bench, [SAYS_THREE], { accountId: SIDE })
+    await readDecision(bench, CHAT, 30, FIVE, CEILING)
+    await readDecision(bench, SIDE, 90, THREE, CEILING)
+    // Read again, the second workspace's decision keeps its place on the topic, and goes by the question it is read with now.
+    await readDecision(bench, SIDE, 90, THREE, TRIES, true)
+    const topic = topicFoundedBy(bench, SAYS_FIVE, FIVE_TEXT, FIVE)
+    const words = wordsOf(CEILING)
+    const held = words.flatMap((word) => holding(db, word))
+    const known = () => ({ label: readEntity(db, topic)?.label, ceiling: namedBy(db, CEILING), tries: namedBy(db, TRIES) })
+    const inUse = known()
+    setAccountStatus(db, CHAT, "disconnected")
+
+    const marked = known()
+    const steps: TimelineStep[] = []
+    do steps.push(removeTimelineStep(db, CHAT, AFTER))
+    while (steps.at(-1)?.taken === true && steps.length < 10)
+
+    // The questions share no word, so whatever is left of the one cannot hold a word of the other.
+    expect(wordsOf(TRIES).filter((word) => words.includes(word))).toEqual([])
+    expect(held).toEqual(words.map(() => "decision_question"))
+    // Labelled by the question of its earliest decision while the chat is in use, and by the second workspace's once it is on its way out.
+    expect(inUse).toEqual({ label: CEILING, ceiling: [topic], tries: [topic] })
+    expect(marked).toEqual({ label: TRIES, ceiling: [], tries: [topic] })
+    // The reading goes first, and then the message it read, which still names the key it spoke of.
+    expect(steps).toEqual([{ taken: true, subjectIds: [topic] }, { taken: true, subjectIds: [topic] }, NOTHING])
+    expect(words.flatMap((word) => holding(db, word))).toEqual([])
+    expect(() => db.exec(CHECK_INDEX)).not.toThrow()
+    expect(readEntity(db, topic)).toMatchObject({ type: "topic", label: TRIES })
+    expect(believedOf(db, { subjectId: topic, predicate: "decision" })).toBe("number:3[10-10T10:30,open)")
   })
 })
