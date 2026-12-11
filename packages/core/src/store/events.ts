@@ -133,11 +133,12 @@ const PLACEMENT_COLUMNS = `h.kind, h.object_id AS objectId, h.parent_id AS paren
 const MEMBER_COLUMNS = `${PLACEMENT_COLUMNS}, e.event_id AS eventId, h.latest_seq AS eventSeq, h.occurred_at AS occurredAt,
   e.visibility, e.payload_json AS payloadJson`
 
-const LIVE = `FROM object_head h JOIN source_event e ON e.seq = h.latest_seq WHERE h.account_id = ? AND h.source = ? AND h.op = 'upsert'`
-// The trigger that holds the log to its one kind of update. Before it let a hash go with its content, it refused that too.
 // Every kind of content carries its words under `text`.
 const STORED_VERSION_COLUMNS = `seq AS eventSeq, kind, op, occurred_at AS occurredAt, visibility,
   CASE json_type(payload_json, '$.text') WHEN 'text' THEN payload_json ->> '$.text' END AS text`
+
+const LIVE = `FROM object_head h JOIN source_event e ON e.seq = h.latest_seq WHERE h.account_id = ? AND h.source = ? AND h.op = 'upsert'`
+// The trigger that holds the log to its one kind of update. Before it let a hash go with its content, it refused that too.
 const UPDATE_RULE = "source_event_update_only_erases"
 const HASH_OF_NOTHING = "payload_json IS NULL AND content_hash <> ''"
 

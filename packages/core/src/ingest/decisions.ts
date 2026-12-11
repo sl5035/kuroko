@@ -194,10 +194,8 @@ export function writtenDecisionPlaces(reply: ExtractReply, context: ExtractConte
 }
 
 /**
- * When each place's object first stated what it holds there, by `topicIdOf(place)`: the time of the oldest of its stored versions, in
- * an unbroken run back from the one read, that still holds it, passing over an absence and reading at most MOST_VERSIONS_BACK; the
- * place's own time where none does. Each object's versions are read in two statements and folded once each, newest first, with a turn
- * of the event loop after each, until every place's walk has ended.
+ * When each place's object first stated what it holds there, by `topicIdOf(place)`, so that a document saved again restates no decision
+ * as news: at most MOST_VERSIONS_BACK earlier versions are read.
  */
 export async function firstStatedTimes(
   seams: { db: Db; clock: Pick<Clock, "turn"> },
@@ -249,11 +247,7 @@ async function firstStatedInVersion(
   return walks.map(({ place, oldest }) => [topicIdOf(place), oldest])
 }
 
-/**
- * Where each decision a reading passed goes: the topic it was filed on when read before, the topic its own place founded, the one
- * topic its question names, or one it founds; and the pairs that need a verdict first, unless `judged` holds one against the same
- * decision in force.
- */
+/** Where each decision a reading passed is filed, and the pairs that need a verdict first unless `judged` holds their verdict. */
 export function planDecisions(
   db: Db,
   passed: readonly PassedStatement[],
