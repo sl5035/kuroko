@@ -333,7 +333,7 @@ describe("a rebuild of the timeline on a core that read the facts of the workspa
   }
 
   /** How many requests each kind of call has sent the scripted OpenAI, and how many calls the meter kept. */
-  function asked({ providers }: TestCore, db: Db): unknown {
+  function modelTraffic({ providers }: TestCore, db: Db): unknown {
     const { requests, extractRequests, embedRequests } = providers.openai
     const calls = db.get("SELECT count(*) AS calls FROM model_call")
     return { requests: requests.length, extractions: extractRequests.length, embeddings: embedRequests.length, calls }
@@ -352,7 +352,7 @@ describe("a rebuild of the timeline on a core that read the facts of the workspa
     expect(db.all(modelCorroborations)).toHaveLength(4)
     const held = await client.call("facts.get", { key: "ENG-101" })
     const before = timelineRows(db)
-    const askedBefore = asked(testCore, db)
+    const trafficBefore = modelTraffic(testCore, db)
 
     const rebuilt = await client.call("facts.rebuild", {})
 
@@ -371,7 +371,7 @@ describe("a rebuild of the timeline on a core that read the facts of the workspa
     })
     expect(timelineRows(db)).toEqual(before)
     expect(await client.call("facts.get", { key: "ENG-101" })).toEqual(held)
-    expect(asked(testCore, db)).toEqual(askedBefore)
+    expect(modelTraffic(testCore, db)).toEqual(trafficBefore)
   })
 
   test("links again the evidence a model's claim gave once it was lost, and asks no model", async () => {
@@ -382,7 +382,7 @@ describe("a rebuild of the timeline on a core that read the facts of the workspa
     expect(
       db.run("DELETE FROM fact_claim WHERE fact_id = ? AND claim_id = ? AND role = ?", lost.factId, lost.claimId, lost.role).changes
     ).toBe(1)
-    const askedBefore = asked(testCore, db)
+    const trafficBefore = modelTraffic(testCore, db)
 
     const rebuilt = await testCore.client.call("facts.rebuild", {})
 
@@ -399,7 +399,7 @@ describe("a rebuild of the timeline on a core that read the facts of the workspa
       failed: 0
     })
     expect(timelineRows(db)).toEqual(before)
-    expect(asked(testCore, db)).toEqual(askedBefore)
+    expect(modelTraffic(testCore, db)).toEqual(trafficBefore)
   })
 })
 
