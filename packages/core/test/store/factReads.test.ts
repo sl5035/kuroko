@@ -6,10 +6,19 @@ import { insertClaim, type FactKey, type NewClaim } from "../../src/store/claims
 import type { Db } from "../../src/store/database"
 import { readEntity } from "../../src/store/entities"
 import type { ObjectRef } from "../../src/store/events"
-import { factEvidence, factsAsOf, subjectFacts, type Fact } from "../../src/store/facts"
+import {
+  deleteRetractedBefore,
+  factEvidence,
+  factsAsOf,
+  oldestRetraction,
+  subjectFacts,
+  timelineKeys,
+  type Fact
+} from "../../src/store/facts"
 import { ISSUE_OBJECT, OWNER, said, type Said } from "../ledger/support"
+import { insert } from "./migrations/support"
 import { planOf } from "./support"
-import { ACCOUNT, believedOf, CHANGED, CREATED, ISSUE, RECORDED, timelineDatabase } from "./timelineTables/support"
+import { ACCOUNT, believedOf, CHANGED, CREATED, insertFact, ISSUE, RECORDED, timelineDatabase } from "./timelineTables/support"
 
 /** When the store first took the issue in. */
 const FIRST = "2026-10-01T09:31:00.000Z"
@@ -21,6 +30,12 @@ const MESSAGE: ObjectRef = { accountId: ACCOUNT, source: "slack", objectId: "mes
 const PULL_REQUEST: ObjectRef = { accountId: "acct-code", source: "github", objectId: "pull_request:tallybrook/ledger-service#214" }
 /** What the plan of a statement holds when every row it found is sorted, and not only those that tie on what an index orders. */
 const SORT_OF_EVERY_ROW = "USE TEMP B-TREE FOR ORDER BY"
+/** When the second issue was read again and said nothing more, when Sam took the first issue over, and when that was folded. */
+const READ_AGAIN = "2026-10-15T00:00:00.000Z"
+const SAM_TOOK_OVER = "2026-10-20T08:00:00.000Z"
+const FOLDED_SAM = "2026-10-20T08:01:00.000Z"
+/** A moment after every other a test names: whatever is retracted was retracted before it. */
+const LAST_MOMENT = "9999-12-31T23:59:59.999Z"
 
 /** What a message says: written text, one tier below a tracker's own word. Each message is an object of its own. */
 function written(value: string, at: string, message = MESSAGE.objectId): Said {
@@ -73,6 +88,26 @@ function values(facts: readonly Fact[]): string[] {
 /** The values a key held at a moment, as it is believed now or, with a second moment, as it was believed at that one. */
 function heldAt(db: Db, key: FactKey, at: string, believedAt?: string): string[] {
   return values(factsAsOf(db, key, { at, believedAt }))
+}
+
+/**
+ * Three versions that stopped being believed: the first issue's owner as it stood before each of its two changes, and the
+ * second issue's owner once its record said nothing more. Returns the second issue's owner.
+ */
+function threeRetracted(db: Db): FactKey {
+  changeOwner(db)
+  const secondOwner = neighbours(db)
+  insertClaim(db, said({ value: "sam", at: SAM_TOOK_OVER, text: "Sam Whitlock", ordinal: 1 }))
+  recomputeKey(db, OWNER, FOLDED_SAM)
+  replaceObjectClaims(db, { ...ISSUE_OBJECT, objectId: "issue:ENG-102" }, [], READ_AGAIN)
+  return secondOwner
+}
+
+/** When each retracted version was retracted, oldest first. */
+function retractions(db: Db): string[] {
+  return db
+    .all<{ at: string }>("SELECT retracted_at AS at FROM fact WHERE retracted_at IS NOT NULL ORDER BY retracted_at")
+    .map((row) => row.at)
 }
 
 describe("factsAsOf", () => {
@@ -203,7 +238,7 @@ describe("factsAsOf", () => {
     const about = "2026-10-12T00:00:00.000Z"
     expect(heldAt(db, OWNER, about, "2026-10-31T23:59:59.999Z")).toEqual(["theo"])
 
-    // What an erasure or a rebuild does to a key: every version of it goes, and the key is folded again from its claims.
+    // What an erasure does to a key: every version of it goes, and the key is folded again from its claims.
     db.run("DELETE FROM fact WHERE subject_id = ? AND predicate = 'owner'", ISSUE)
     recomputeKey(db, OWNER, "2026-11-01T00:00:00.000Z")
 
@@ -418,6 +453,183 @@ describe("factEvidence", () => {
   })
 })
 
+describe("timelineKeys", () => {
+  const DUE: FactKey = { subjectId: ISSUE, predicate: "due_date" }
+  /** The owner of a second issue, whose entity is stored by hand so that its id sorts after the first issue's. */
+  const SECOND_OWNER: FactKey = { subjectId: "entity-eng-102", predicate: "owner" }
+
+  /** Keys held each in another way: by claims and versions, by a claim alone, by a believed version alone, by a retracted one alone. */
+  function keysHeldEveryWay(db: Db): void {
+    changeOwner(db)
+    // A claim stored and not folded: no version rests on it.
+    insertClaim(db, said({ value: "state-2", at: CREATED, key: STATUS, kind: "category", text: "In Review", category: "started" }))
+    // A version written by hand with no claim under it.
+    insertFact(db, { episode: "due-1", value: "2026-11-14", from: CREATED, predicate: "due_date", kind: "date" })
+    const secondIssue: ObjectRef = { ...ISSUE_OBJECT, objectId: "issue:ENG-102" }
+    insert(db, "entity", {
+      id: SECOND_OWNER.subjectId,
+      type: "issue",
+      account_id: ACCOUNT,
+      source: "linear",
+      object_id: "issue:ENG-102",
+      label: "ENG-102",
+      created_at: CREATED
+    })
+    insertClaim(db, said({ value: "sam", at: CREATED, key: SECOND_OWNER, object: secondIssue }))
+    recomputeKey(db, SECOND_OWNER, FIRST)
+    // Read again with nothing: its one version stops being believed, and no claim is left of it.
+    replaceObjectClaims(db, secondIssue, [], RECORDED)
+  }
+
+  /** How many claims of a key there are, how many believed versions, and how many retracted. */
+  function heldBy(db: Db, { subjectId, predicate }: FactKey): unknown {
+    return db.get(
+      `SELECT (SELECT count(*) FROM claim WHERE subject_id = ?1 AND predicate = ?2) AS claims,
+         (SELECT count(*) FROM fact WHERE subject_id = ?1 AND predicate = ?2 AND retracted_at IS NULL) AS believed,
+         (SELECT count(*) FROM fact WHERE subject_id = ?1 AND predicate = ?2 AND retracted_at IS NOT NULL) AS retracted`,
+      subjectId,
+      predicate
+    )
+  }
+
+  test("gives each key once, whether claims, believed versions or retracted ones alone hold it, in the order of subject and predicate", () => {
+    const db = timelineDatabase()
+    keysHeldEveryWay(db)
+
+    expect([DUE, OWNER, STATUS, SECOND_OWNER].map((key) => heldBy(db, key))).toEqual([
+      { claims: 0, believed: 1, retracted: 0 },
+      { claims: 2, believed: 2, retracted: 1 },
+      { claims: 1, believed: 0, retracted: 0 },
+      { claims: 0, believed: 0, retracted: 1 }
+    ])
+    expect(timelineKeys(db, { limit: 10 })).toEqual([DUE, OWNER, STATUS, SECOND_OWNER])
+  })
+
+  test("gives at most as many as the limit, from the key after the one it is given, and none after the last", () => {
+    const db = timelineDatabase()
+    keysHeldEveryWay(db)
+
+    expect(timelineKeys(db, { limit: 2 })).toEqual([DUE, OWNER])
+    expect(timelineKeys(db, { after: OWNER, limit: 2 })).toEqual([STATUS, SECOND_OWNER])
+    expect(timelineKeys(db, { after: STATUS, limit: 2 })).toEqual([SECOND_OWNER])
+    expect(timelineKeys(db, { after: SECOND_OWNER, limit: 2 })).toEqual([])
+    expect(timelineKeys(timelineDatabase(), { limit: 2 })).toEqual([])
+  })
+
+  test("merges the keys of the claims and those of the versions as their two indexes give them, from where the page before ended", () => {
+    const db = timelineDatabase()
+    // Each side is read in the order of its index alone, and the two are merged: no row is sorted, and no table read whole.
+    const merged = [
+      "MERGE (UNION)",
+      "LEFT",
+      "SEARCH claim USING COVERING INDEX claim_key ((subject_id,predicate)>(?,?))",
+      "RIGHT",
+      "SEARCH fact USING COVERING INDEX fact_key ((subject_id,predicate)>(?,?))"
+    ].join(" | ")
+
+    const steps = [
+      planOf(db, (noting) => timelineKeys(noting, { limit: 200 })),
+      planOf(db, (noting) => timelineKeys(noting, { after: OWNER, limit: 200 }))
+    ]
+
+    expect(steps).toEqual([merged, merged])
+  })
+})
+
+describe("deleteRetractedBefore", () => {
+  test("deletes the versions retracted at the moment or before it, the oldest first and so many at most, and gives whose each was", () => {
+    const db = timelineDatabase()
+    const secondOwner = threeRetracted(db)
+    expect(retractions(db)).toEqual([RECORDED, READ_AGAIN, FOLDED_SAM])
+
+    expect(deleteRetractedBefore(db, "2026-10-20T08:00:59.999Z", 1)).toEqual([ISSUE])
+    expect(retractions(db)).toEqual([READ_AGAIN, FOLDED_SAM])
+    expect(deleteRetractedBefore(db, "2026-10-20T08:00:59.999Z", 10)).toEqual([secondOwner.subjectId])
+    expect(retractions(db)).toEqual([FOLDED_SAM])
+    expect(deleteRetractedBefore(db, FOLDED_SAM, 10)).toEqual([ISSUE])
+    expect(retractions(db)).toEqual([])
+    expect(deleteRetractedBefore(db, LAST_MOMENT, 10)).toEqual([])
+  })
+
+  test("gives a subject once for each of its versions that went", () => {
+    const db = timelineDatabase()
+    const secondOwner = threeRetracted(db)
+
+    const subjects = deleteRetractedBefore(db, FOLDED_SAM, 10)
+
+    expect(subjects.toSorted()).toEqual([ISSUE, ISSUE, secondOwner.subjectId].toSorted())
+  })
+
+  test("leaves every believed version, open or closed, whatever its age, and every claim; no link names a version it deleted", () => {
+    const db = timelineDatabase()
+    threeRetracted(db)
+    const believed = db.all("SELECT * FROM fact WHERE retracted_at IS NULL ORDER BY id")
+    const claims = db.all("SELECT * FROM claim ORDER BY id")
+    const links = (): unknown[] => db.all("SELECT * FROM fact_claim ORDER BY fact_id, claim_id, role")
+    const linksOfBelieved = db.all(
+      "SELECT * FROM fact_claim WHERE fact_id IN (SELECT id FROM fact WHERE retracted_at IS NULL) ORDER BY fact_id, claim_id, role"
+    )
+    const retractedIds = db.all<{ id: number }>("SELECT id FROM fact WHERE retracted_at IS NOT NULL").map((row) => row.id)
+    const linksOfRetracted = (): number =>
+      db.get<{ links: number }>(
+        `SELECT count(*) AS links FROM fact_claim WHERE fact_id IN (${retractedIds.map(() => "?").join(", ")})`,
+        ...retractedIds
+      )?.links ?? -1
+    // The versions of Maya's and Theo's open stretches still rest on the claims that opened them.
+    expect(linksOfRetracted()).toBe(2)
+    const owners = "maya[10-01T09:30,10-10T10:05) theo[10-10T10:05,10-20T08:00) sam[10-20T08:00,open)"
+    expect(believedOf(db, OWNER)).toBe(owners)
+
+    expect(deleteRetractedBefore(db, LAST_MOMENT, 10)).toHaveLength(3)
+
+    expect(believedOf(db, OWNER)).toBe(owners)
+    expect(db.all("SELECT * FROM fact ORDER BY id")).toEqual(believed)
+    expect(db.all("SELECT * FROM claim ORDER BY id")).toEqual(claims)
+    expect(links()).toEqual(linksOfBelieved)
+    expect(linksOfRetracted()).toBe(0)
+  })
+
+  test("finds the versions that are due through the index of retractions, and the links of each by its own id", () => {
+    const db = timelineDatabase()
+    threeRetracted(db)
+
+    const steps = planOf(db, (noting) => deleteRetractedBefore(noting, FOLDED_SAM, 200))
+
+    expect(steps).toBe(
+      [
+        "SEARCH fact USING INTEGER PRIMARY KEY (rowid=?)",
+        "LIST SUBQUERY 1",
+        "SEARCH fact USING COVERING INDEX fact_retracted (retracted_at>? AND retracted_at<?)",
+        "SEARCH fact_claim USING PRIMARY KEY (fact_id=?)"
+      ].join(" | ")
+    )
+  })
+})
+
+describe("oldestRetraction", () => {
+  test("gives when the version retracted longest ago was retracted, and nothing where no version was", () => {
+    const db = timelineDatabase()
+    expect(oldestRetraction(db)).toBeUndefined()
+    // One believed version, which nothing has replaced yet.
+    insertClaim(db, said({ value: "maya", at: CREATED, text: "Maya Okafor" }))
+    recomputeKey(db, OWNER, FIRST)
+    expect(oldestRetraction(db)).toBeUndefined()
+
+    const other = timelineDatabase()
+    threeRetracted(other)
+    expect(oldestRetraction(other)).toBe(RECORDED)
+    deleteRetractedBefore(other, RECORDED, 10)
+    expect(oldestRetraction(other)).toBe(READ_AGAIN)
+  })
+
+  test("reads it from the index of retractions alone", () => {
+    const db = timelineDatabase()
+    threeRetracted(db)
+
+    expect(planOf(db, (noting) => oldestRetraction(noting))).toBe("SEARCH fact USING COVERING INDEX fact_retracted (retracted_at>?)")
+  })
+})
+
 describe("the reads of the timeline", () => {
   // The list of accounts is the one table every read reads whole, to learn which are on their way out: a handful of rows.
   const butAccounts = (steps: string): string => steps.replaceAll("SCAN source_account", "")
@@ -468,5 +680,13 @@ describe("the reads of the timeline", () => {
     // What speaks of a topic is found by the topic's id, both times the read asks: for an account that stays, and for one that goes.
     expect(entity.match(/SEARCH claim USING INDEX claim_key \(subject_id=\?\)/g)).toHaveLength(2)
     expect(butAccounts(entity)).not.toContain("SCAN")
+  })
+
+  test("read a topic's label through the index of the topic's decision claims, and each one's question by its claim", () => {
+    const steps = planOf(timelineDatabase(), (noting) => readEntity(noting, "topic-retries"))
+
+    expect(steps).toContain("SEARCH c USING INDEX claim_key (subject_id=? AND predicate=?)")
+    expect(steps).toContain("SEARCH q USING PRIMARY KEY (claim_id=?)")
+    expect(butAccounts(steps)).not.toContain("SCAN")
   })
 })

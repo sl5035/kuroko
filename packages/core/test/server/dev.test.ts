@@ -7,14 +7,19 @@ import { buildEvidencePack } from "../../src/answer/evidence"
 import { CHECK_PROMPT } from "../../src/answer/prompts/check"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { disconnectAccount, disconnectHandlers } from "../../src/ingest/disconnect"
+import type { ExtractedStatement } from "../../src/ingest/extractPrompt"
+import { verdictRequest } from "../../src/ingest/verdictPrompt"
 import { drain } from "../../src/ingest/jobs"
+import { entityIdOf } from "../../src/ledger/ids"
 import { CATALOG } from "../../src/models/catalog"
 import { devHandlers } from "../../src/server/dev"
 import { chunksHolding } from "../../src/store/chunks"
-import { countAccountRows, listAccounts, listStreams, readAccount, readStream } from "../../src/store/index"
+import { countAccountRows, listAccounts, listStreams, readAccount, readStream, writeSetting } from "../../src/store/index"
 import { ProviderError, type ProviderName } from "../../src/models/types"
+import { memorySecrets } from "../../src/platform/secrets"
 import { createTestPlatform, type ReplyStep } from "../../src/testing/index"
 import { chunkTitled } from "../answer/support"
+import { ownConnection, until } from "../component/support"
 import { openVectorBench } from "../index/support"
 import {
   ACCOUNT,
@@ -38,7 +43,7 @@ import {
   type Bench
 } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
-import { errorOf, greetedPeer, modelsOver, serveRpc, successOf } from "./support"
+import { clockAfter, errorOf, greetedPeer, modelsOver, ownTestCore, requestOf, serveRpc, SMALL_WORKSPACE, successOf } from "./support"
 
 const NO_FOLDER = "dev.seed was given a path that is no folder"
 const NO_STREAM = "the folder holds no stream to load: a stream is a file named <stream>.jsonl"
@@ -68,7 +73,14 @@ function lines(events: SourceEvent[]): string {
 async function seeding(bench: Bench = openBench(), keys: ProviderName[] = []) {
   const wakes: string[] = []
   const { models } = modelsOver(bench, keys)
-  const handlers = devHandlers({ ...bench, models, files: createTestPlatform().files, wake: () => void wakes.push("wake") })
+  const handlers = devHandlers({
+    ...bench,
+    models,
+    files: createTestPlatform().files,
+    extractionModel: () => null,
+    verdictModel: () => null,
+    wake: () => void wakes.push("wake")
+  })
   const { socketPath, logger } = await serveRpc(handlers, undefined, { devMethods: true })
   const peer = await greetedPeer(socketPath)
   return { bench, wakes, rpcLogger: logger, seed: (folder: string) => peer.request(1, "dev.seed", { path: folder }) }
@@ -611,7 +623,14 @@ async function checking(keys: ProviderName[] = ["openai"], more: SourceEvent[] =
   append(bench, [KICKOFF, MOVED, TICKET, PLAN, ...more])
   await deriveQueued(bench)
   const { models, providers } = modelsOver(bench, keys)
-  const handlers = devHandlers({ ...bench, models, files: createTestPlatform().files, wake: () => {} })
+  const handlers = devHandlers({
+    ...bench,
+    models,
+    files: createTestPlatform().files,
+    extractionModel: () => null,
+    verdictModel: () => null,
+    wake: () => {}
+  })
   const { socketPath, logger } = await serveRpc(handlers, undefined, { devMethods: true })
   const peer = await greetedPeer(socketPath)
   const check = (params: MethodParams<"dev.checkLine">): Promise<unknown> => peer.request(1, "dev.checkLine", params)
@@ -1021,5 +1040,414 @@ describe("dev.checkLine", () => {
       logger.assertNoContent(["rotating", "signing keys", "Theo Brandt", "assigned", "ENG-142", "rollout", "Thursday", "quarter"])
       logger.assertNoContent(["m-moved", "issue-1", "issue-nowhere"])
     }
+  })
+})
+
+// The small workspace's account, named after its folder.
+const SAMPLE_ACCOUNT = "fixture-small"
+// The fifth of the six messages of the thread on webhook retries, which decides the cap.
+const DECIDING = { source: "slack", objectId: "message:C01/1793197800.000000" }
+// The one message of its stretch of the channel, which says what state ENG-101 is in.
+const STATUS_LINE = { source: "slack", objectId: "message:C01/1793700300.000000" }
+const QUESTION = "How many times is a failed webhook retried?"
+const DECIDED = "cap webhook retries at 3"
+
+/** A statement as the model lists one: a decision on the question above, unless the fields say otherwise. */
+function listed(fields: Partial<ExtractedStatement>): ExtractedStatement {
+  return {
+    line: 1,
+    quote: "",
+    basis: "What the line says.",
+    speech_act: "decides",
+    subject: "new",
+    new_topic: QUESTION,
+    predicate: "decision",
+    value: DECIDED,
+    person: "",
+    date_phrase: "",
+    date_iso: "",
+    since_phrase: "",
+    since_iso: "",
+    replaces: "",
+    ...fields
+  }
+}
+
+// What the model lists of the thread: the decision, a proposal and a question, a quote its line does not hold, and a line it does not have.
+const THREAD_REPLY = JSON.stringify({
+  claims: [
+    listed({ line: 5, quote: "Decision: cap webhook retries at 3" }),
+    listed({ line: 4, quote: "I'd go lower", speech_act: "proposes", value: "cap webhook retries below 3" }),
+    listed({ line: 2, quote: "What do the staging numbers say?", speech_act: "asks", value: "retry as staging says" }),
+    listed({ line: 3, quote: "Attempts 4 and 5 always helped", speech_act: "states", value: "retry 5 times" }),
+    listed({ line: 7, quote: "Decision: cap webhook retries at 3" })
+  ]
+})
+const THREAD_READ = {
+  outcome: "read",
+  proposed: 5,
+  passed: [{ line: 5, speechAct: "decides", subject: null, predicate: "decision", value: DECIDED }],
+  stored: 1,
+  dropped: { not_a_line: 1, quote: 1, speech_act: 2, subject: 0, owner: 0, due_date: 0, decision_words: 0, status: 0, duplicate: 0 }
+}
+// The words of the sample workspace's thread and status line, which no line of the log may hold.
+const THREAD_WORDS = ["webhook", "retries", "staging", "I'd go lower", "Jonas", "ENG-101", "in review", "cutover"]
+// The message that says how long dual-write runs now, and the design document whose paragraph said it five minutes before.
+const DUAL_WRITE_MESSAGE = { source: "slack", objectId: "message:C01/1792078500.000000" }
+const DESIGN = { source: "gdrive", objectId: "document:billing-migration-design" }
+const DUAL_WRITE = "How long does dual-write run before cutover?"
+const MESSAGE_TEXT =
+  "Updated the design doc: dual-write now runs for two weeks before cutover. One week would not cover a full invoice cycle."
+const DESIGN_PARAGRAPH =
+  "Every write goes to both the legacy tables and the ledger, behind a feature flag. Dual-write runs for two weeks before cutover."
+// Each decision is free text, which code cannot compare: whether the two are one is the verdict's to say.
+const TWO_WEEKS = "Dual-write runs for two weeks before cutover."
+const MESSAGE_DECIDES = JSON.stringify({
+  claims: [
+    listed({ quote: "dual-write now runs for two weeks before cutover", speech_act: "states", new_topic: DUAL_WRITE, value: TWO_WEEKS })
+  ]
+})
+const DESIGN_DECIDES = JSON.stringify({ claims: [listed({ line: 5, quote: TWO_WEEKS, new_topic: DUAL_WRITE, value: TWO_WEEKS })] })
+const BOTH_THE_SAME = JSON.stringify({
+  new_quote: "dual-write now runs for two weeks before cutover",
+  old_quote: "Dual-write runs for two weeks before cutover",
+  basis: "Both set the same length.",
+  verdict: "same"
+})
+
+/**
+ * A whole core that serves the development methods, with the small workspace loaded and a key for the scripted OpenAI unless told
+ * otherwise. `extract` puts the unit that holds an object to the extraction model, over a connection of the test's own.
+ */
+async function extracting({ key = true } = {}) {
+  const secrets = memorySecrets(key ? { "openai.apiKey": "made-up-openai-key-0123456789" } : {})
+  const testCore = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE), secrets })
+  await testCore.client.call("dev.seed", { path: SMALL_WORKSPACE })
+  const peer = await greetedPeer(testCore.core.socketPath)
+  const extract = (object: { source: string; objectId: string }, id = 1): Promise<unknown> =>
+    peer.request(id, "dev.extractUnit", { accountId: SAMPLE_ACCOUNT, ...object })
+  return { ...testCore, llm: testCore.providers.openai, db: ownConnection(testCore), extract }
+}
+
+/** The meter's rows of the calls of the extraction model, oldest first. */
+function extractionsMetered(db: Bench["db"]): unknown[] {
+  return db.all("SELECT budget, outcome FROM model_call WHERE role = 'extract' ORDER BY rowid")
+}
+
+describe("dev.extractUnit", () => {
+  test("puts the unit that holds the object to the extraction model and answers what code kept of the reply, a decision stored on its topic", async () => {
+    const { llm, db, extract } = await extracting()
+    llm.extractReply([THREAD_REPLY])
+
+    expect(await extract(DECIDING)).toEqual(successOf(1, THREAD_READ))
+
+    const [request] = llm.extractRequests
+    expect(llm.extractRequests).toHaveLength(1)
+    expect(JSON.stringify(request?.messages)).toContain("Agreed. Decision: cap webhook retries at 3.")
+    expect(
+      db.all(
+        "SELECT e.type, c.predicate, c.value_text AS valueText FROM claim c JOIN entity e ON e.id = c.subject_id WHERE c.method = 'llm'"
+      )
+    ).toEqual([{ type: "topic", predicate: "decision", valueText: "Decision: cap webhook retries at 3" }])
+  })
+
+  test("has its call metered as one a developer asked for, under the reading's name", async () => {
+    const { llm, db, extract } = await extracting()
+    llm.extractReply([THREAD_REPLY])
+
+    await extract(DECIDING)
+
+    const [run] = db.all<{ derivationId: string }>("SELECT derivation_id AS derivationId FROM extraction_run")
+    expect(db.all("SELECT role, budget, purpose_ref AS purposeRef FROM model_call WHERE role = 'extract'")).toEqual([
+      { role: "extract", budget: "asked", purposeRef: run?.derivationId }
+    ])
+  })
+
+  test("reads a unit already read in its state again, each time it is asked", async () => {
+    const { llm, db, extract } = await extracting()
+    llm.extractReplyAlways([THREAD_REPLY])
+
+    const first = await extract(DECIDING, 1)
+    const second = await extract(DECIDING, 2)
+
+    expect([first, second]).toEqual([successOf(1, THREAD_READ), successOf(2, THREAD_READ)])
+    expect(llm.extractRequests).toHaveLength(2)
+    expect(extractionsMetered(db)).toEqual([
+      { budget: "asked", outcome: "ok" },
+      { budget: "asked", outcome: "ok" }
+    ])
+  })
+
+  test("names a passed statement's item by the key people name it by, and stores its claim, which the tracker's own record bears out", async () => {
+    const { llm, db, extract } = await extracting()
+    llm.extractReply([
+      JSON.stringify({
+        claims: [
+          listed({
+            quote: "ENG-101 status: in review",
+            speech_act: "states",
+            subject: "S1",
+            new_topic: "",
+            predicate: "status",
+            value: "in review"
+          })
+        ]
+      })
+    ])
+
+    const answer = await extract(STATUS_LINE)
+
+    expect(answer).toEqual(
+      successOf(1, {
+        ...THREAD_READ,
+        proposed: 1,
+        // In Review is a state of the category the tracker calls started.
+        passed: [{ line: 1, speechAct: "states", subject: "ENG-101", predicate: "status", value: "started" }],
+        stored: 1,
+        dropped: { ...THREAD_READ.dropped, not_a_line: 0, quote: 0, speech_act: 0 }
+      })
+    )
+    const issueEntity = entityIdOf({ accountId: SAMPLE_ACCOUNT, source: "linear", objectId: "issue:ENG-101" })
+    expect(db.all("SELECT subject_id AS subjectId, predicate, value_text AS valueText, tier FROM claim WHERE method = 'llm'")).toEqual([
+      { subjectId: issueEntity, predicate: "status", valueText: "In Review", tier: 2 }
+    ])
+  })
+
+  test.each([
+    ["an issue's own object, which code reads", { source: "linear", objectId: "issue:ENG-101" }, "not_read"],
+    ["a person, who is in no unit", { source: "slack", objectId: "slack:user:U01" }, "not_read"],
+    ["a direct message", { source: "slack", objectId: "message:D01/1791886500.000000" }, "direct_message"],
+    ["a message its source has deleted", { source: "slack", objectId: "message:C01/1792587720.000000" }, "gone"],
+    ["an object the account never held", { source: "slack", objectId: "message:C01/1790000000.000000" }, "gone"],
+    ["an object of the account under another source", { source: "github", objectId: DECIDING.objectId }, "gone"]
+  ])("puts nothing to the model for %s, and answers why", async (_what, object, why) => {
+    const { llm, db, platform, extract } = await extracting()
+
+    expect(await extract(object)).toEqual(successOf(1, { outcome: "skipped", why }))
+
+    expect(llm.extractRequests).toEqual([])
+    expect(extractionsMetered(db)).toEqual([])
+    expect(platform.logger.records.filter((record) => record.level === "error")).toEqual([])
+  })
+
+  test("puts nothing to a model while no key serves the role", async () => {
+    const { llm, db, extract } = await extracting({ key: false })
+
+    expect(await extract(DECIDING)).toEqual(successOf(1, { outcome: "skipped", why: "no_model" }))
+
+    expect(llm.extractRequests).toEqual([])
+    expect(extractionsMetered(db)).toEqual([])
+  })
+
+  test("answers a call the provider refused as unanswered, and is not tried again", async () => {
+    const { llm, extract } = await extracting()
+    llm.extractReply([{ fail: new ProviderError("openai", "refused") }])
+
+    expect(await extract(DECIDING)).toEqual(successOf(1, { outcome: "unanswered", why: "refused" }))
+
+    expect(llm.extractRequests).toHaveLength(1)
+  })
+
+  test("is refused with rate_limited when the provider is, in the provider error's words", async () => {
+    const { llm, db, extract } = await extracting()
+    // It asks for a longer wait than a retry waits, so the call is not tried again.
+    llm.extractReply([{ fail: new ProviderError("openai", "rate_limited", 429, 30_000) }])
+
+    expect(await extract(DECIDING)).toEqual(errorOf(1, "rate_limited", "openai call failed: rate_limited (HTTP 429)"))
+
+    expect(llm.extractRequests).toHaveLength(1)
+    expect(db.all("SELECT 1 FROM extraction_run")).toEqual([])
+  })
+
+  test("puts a written decision that meets the one in force on its question, neither of which code can compare, to the verdict as work a developer asked for, under the reading's name, and files it by the verdict", async () => {
+    const { llm, db, extract } = await extracting()
+    llm.extractReply([MESSAGE_DECIDES]).extractReply([DESIGN_DECIDES]).verdictReply([BOTH_THE_SAME])
+
+    await extract(DUAL_WRITE_MESSAGE, 1)
+    const read = await extract(DESIGN, 2)
+
+    expect(read).toMatchObject({ result: { outcome: "read", stored: 1 } })
+    // The design document said it first, so it is the earlier of the two.
+    const pair = {
+      question: DUAL_WRITE,
+      older: { line: DESIGN_PARAGRAPH, day: "2026-10-15" },
+      newer: { line: MESSAGE_TEXT, day: "2026-10-15" }
+    }
+    expect(llm.verdictRequests.map(({ messages }) => messages)).toEqual([verdictRequest(pair, "asked").messages])
+    const [design] = db.all<{ derivationId: string }>("SELECT derivation_id AS derivationId FROM extraction_run WHERE source = 'gdrive'")
+    expect(db.all("SELECT budget, purpose_ref AS purposeRef FROM model_call WHERE role = 'extract' ORDER BY rowid").slice(1)).toEqual([
+      { budget: "asked", purposeRef: design?.derivationId },
+      { budget: "asked", purposeRef: design?.derivationId }
+    ])
+    // The same decision: filed on the topic the message founded, beside it.
+    expect(db.all("SELECT DISTINCT subject_id FROM claim WHERE predicate = 'decision'")).toHaveLength(1)
+  })
+
+  test("writes nothing of the unit or the reply to the log, whether the unit is read, refused or left alone", async () => {
+    const { llm, platform, extract } = await extracting()
+    llm.extractReply([THREAD_REPLY]).extractReply([{ fail: new ProviderError("openai", "refused") }])
+
+    await extract(DECIDING)
+    await extract(DECIDING)
+    await extract({ source: "slack", objectId: "message:D01/1791886500.000000" })
+
+    expect(platform.logger.records.filter(({ event }) => event === "extracted")).toHaveLength(1)
+    platform.logger.assertNoContent([...THREAD_WORDS, QUESTION, DECIDED, "page-break", "1793197800", "1791886500"])
+  })
+})
+
+// Two decisions on one question, written by hand: the later moves the count to another day.
+const MOVED_PAIR: MethodParams<"dev.judgeDecisions"> = {
+  question: "Which day is the quoll count on?",
+  older: { line: "Decided: the quoll count is on Mondays.", day: "2026-10-05" },
+  newer: { line: "From next week the quoll count moves to Thursdays.", day: "2026-10-28" }
+}
+const MOVED_REPLY = {
+  new_quote: "the quoll count moves to Thursdays",
+  old_quote: "the quoll count is on Mondays",
+  basis: "The later decision moves the count to another day.",
+  verdict: "supersedes"
+}
+// The pair's words and the reply's, which no line of the log may hold.
+const PAIR_WORDS = ["quoll", "Mondays", "Thursdays", "Decided", "next week", "another day"]
+
+/**
+ * A whole core that serves the development methods, with a key for the scripted OpenAI unless told otherwise. `judge` puts a pair to the
+ * verdict over a connection of the test's own.
+ */
+async function judging({ key = true } = {}) {
+  const secrets = memorySecrets(key ? { "openai.apiKey": "made-up-openai-key-0123456789" } : {})
+  const testCore = await ownTestCore({ devMethods: true, secrets })
+  const peer = await greetedPeer(testCore.core.socketPath)
+  const judge = (pair: MethodParams<"dev.judgeDecisions">, id = 1): Promise<unknown> => peer.request(id, "dev.judgeDecisions", pair)
+  return { ...testCore, llm: testCore.providers.openai, db: ownConnection(testCore), judge }
+}
+
+/** A verdict's reply, as the model would write it, with the fields given in place of the moved pair's. */
+function replyOf(fields: Partial<typeof MOVED_REPLY> = {}): string {
+  return JSON.stringify({ ...MOVED_REPLY, ...fields })
+}
+
+describe("dev.judgeDecisions", () => {
+  test("puts the pair to the model of the extract role, at effort low, and answers its verdict once both quotes of the reply stand in their lines", async () => {
+    const { llm, judge } = await judging()
+    // A reply arrives in pieces, and is read once it is whole.
+    const reply = replyOf()
+    llm.verdictReply([reply.slice(0, 40), reply.slice(40)])
+
+    expect(await judge(MOVED_PAIR)).toEqual(successOf(1, { outcome: "judged", verdict: "supersedes", quotesFound: true }))
+
+    const { budget: _budget, signal: _signal, ...sent } = verdictRequest(MOVED_PAIR, "asked")
+    expect(llm.verdictRequests).toEqual([
+      { ...sent, model: CATALOG.openai.roles.extract.model, effort: "low", signal: expect.any(AbortSignal) }
+    ])
+    expect([llm.requests, llm.extractRequests]).toEqual([[], []])
+  })
+
+  test("has its call metered as one a developer asked for, for no purpose", async () => {
+    const { llm, db, judge } = await judging()
+    llm.verdictReply([replyOf()])
+
+    await judge(MOVED_PAIR)
+
+    expect(db.all("SELECT role, budget, purpose_ref AS purposeRef, outcome FROM model_call")).toEqual([
+      { role: "extract", budget: "asked", purposeRef: null, outcome: "ok" }
+    ])
+  })
+
+  test.each(["same", "compatible", "scoped", "conflicts"])("answers the verdict %s as the model gave it", async (verdict) => {
+    const { llm, judge } = await judging()
+    llm.verdictReply([replyOf({ verdict })])
+
+    expect(await judge(MOVED_PAIR)).toEqual(successOf(1, { outcome: "judged", verdict, quotesFound: true }))
+  })
+
+  test.each([
+    ["the later decision's quote is not in its line", { new_quote: "the quoll count moves to Fridays" }],
+    ["the earlier decision's quote is in the later's line alone", { old_quote: "the quoll count moves to Thursdays" }],
+    ["a quote is shorter than a statement's quote may be", { old_quote: "Mondays" }]
+  ])("answers compatible, with the quotes not found, where %s", async (_where, fields) => {
+    const { llm, judge } = await judging()
+    llm.verdictReply([replyOf(fields)])
+
+    expect(await judge(MOVED_PAIR)).toEqual(successOf(1, { outcome: "judged", verdict: "compatible", quotesFound: false }))
+  })
+
+  test("answers a call the provider refused as unanswered, and is not tried again", async () => {
+    const { llm, judge } = await judging()
+    llm.verdictReply([{ fail: new ProviderError("openai", "refused") }])
+
+    expect(await judge(MOVED_PAIR)).toEqual(successOf(1, { outcome: "unanswered", why: "refused" }))
+
+    expect(llm.verdictRequests).toHaveLength(1)
+  })
+
+  test("answers a reply code cannot read as unanswered", async () => {
+    const { llm, judge } = await judging()
+    llm.verdictReply(["The later decision replaces the earlier one."])
+
+    expect(await judge(MOVED_PAIR)).toEqual(successOf(1, { outcome: "unanswered", why: "unreadable" }))
+  })
+
+  test("puts nothing to a model while no key serves the role, and answers that it skipped the pair", async () => {
+    const { llm, db, judge } = await judging({ key: false })
+
+    expect(await judge(MOVED_PAIR)).toEqual(successOf(1, { outcome: "skipped", why: "no_model" }))
+
+    expect(llm.verdictRequests).toEqual([])
+    expect(db.all("SELECT 1 FROM model_call")).toEqual([])
+  })
+
+  test("asks which model serves the role without logging a stored setting that no longer fits: a call of the model logs it", async () => {
+    const { platform, db, judge } = await judging({ key: false })
+    writeSetting(db, "answer.notes", ["what the okapi typed"])
+    const before = platform.logger.records.length
+
+    expect(await judge(MOVED_PAIR)).toEqual(successOf(1, { outcome: "skipped", why: "no_model" }))
+
+    expect(platform.logger.records.slice(before).filter(({ event }) => event === "setting_invalid")).toEqual([])
+  })
+
+  test.each([
+    // It asks for a longer wait than a retry waits, so the call is not tried again.
+    ["rate_limited", new ProviderError("openai", "rate_limited", 429, 30_000), "openai call failed: rate_limited (HTTP 429)"],
+    ["auth", new ProviderError("openai", "auth", 401), "openai call failed: auth (HTTP 401)"]
+  ])("is refused with unavailable when the provider fails with %s, in the provider error's words", async (_failure, fail, message) => {
+    const { llm, judge } = await judging()
+    llm.verdictReply([{ fail }])
+
+    expect(await judge(MOVED_PAIR)).toEqual(errorOf(1, "unavailable", message))
+
+    expect(llm.verdictRequests).toHaveLength(1)
+  })
+
+  test("calls the model off when the connection that asked closes before the verdict comes back", async () => {
+    const judged = await judging()
+    const { core, llm } = judged
+    llm.verdictReply([{ pauseMs: 20_000 }, replyOf()])
+    const peer = await greetedPeer(core.socketPath)
+    peer.sendJson(requestOf(1, "dev.judgeDecisions", MOVED_PAIR))
+    await until(judged, () => llm.verdictRequests.length > 0)
+    const [request] = llm.verdictRequests
+    const whileJudged = request?.signal?.aborted
+
+    peer.close()
+    await until(judged, () => request?.signal?.aborted === true)
+
+    expect(whileJudged).toBe(false)
+  })
+
+  test("writes nothing of the question, either line or the reply to the log, whether the pair is judged, refused or fails", async () => {
+    const { llm, platform, judge } = await judging()
+    llm
+      .verdictReply([replyOf()])
+      .verdictReply([{ fail: new ProviderError("openai", "refused") }])
+      .verdictReply([{ fail: new ProviderError("openai", "rate_limited", 429, 30_000) }])
+
+    await judge(MOVED_PAIR, 1)
+    await judge(MOVED_PAIR, 2)
+    await judge(MOVED_PAIR, 3)
+
+    platform.logger.assertNoContent([...PAIR_WORDS, MOVED_PAIR.question])
   })
 })

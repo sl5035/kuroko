@@ -28,6 +28,7 @@ import { type MeetingCalendar, meetingCalendarHandlers } from "./meetingCalendar
 import type { MeetingLog } from "./meetingLog"
 import { meetingsHandlers } from "./meetings"
 import { modelsHandlers } from "./models"
+import { peopleHandlers } from "./people"
 import type { ServiceHandlers } from "./rpc"
 import { searchHandlers } from "./search"
 import { secretsHandlers } from "./secrets"
@@ -173,6 +174,7 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
     ...searchHandlers(dependencies),
     ...sourcesHandlers(dependencies),
     ...factsHandlers(dependencies),
+    ...peopleHandlers(dependencies),
     ...answerHandlers(dependencies),
     ...usageHandlers(dependencies),
     ...indexHandlers(dependencies),

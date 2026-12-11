@@ -18,7 +18,7 @@ import {
   type LineCheckState,
   type TrailStep
 } from "../store/answers"
-import type { ObjectRef, Visibility } from "../store/events"
+import type { Visibility } from "../store/events"
 import { readMeeting } from "../store/meetings"
 import type { BudgetClass } from "../store/modelCalls"
 import { CLAIM_UNAVAILABLE } from "./claimCheck"
@@ -27,6 +27,7 @@ import type { EvidencePack } from "./evidence"
 import {
   newProgress,
   runFastPath,
+  sentObjects,
   type AbstainReason,
   type FastPathEnding,
   type FastPathProgress,
@@ -154,6 +155,8 @@ interface Run {
   meetingId: string | undefined
   /** `clock.monotonic()` when the question was asked. */
   startedAt: number
+  /** When the question was asked, as `answer.asked_at` holds it. */
+  askedAt: string
   controller: AbortController
   progress: FastPathProgress
   /** What its deeper search has done, once one started for it. */
@@ -172,7 +175,7 @@ interface Ending {
 }
 
 /** A request as it is answered: the question it came to, and what its meeting adds to the search and for the model. */
-type Understood = Omit<FastPathRequest, "answerId" | "budget" | "signal">
+type Understood = Omit<FastPathRequest, "answerId" | "askedAt" | "budget" | "signal">
 
 const SCOPE = "answer"
 /** Who an answer's calls are for, by what started it: the user, or Kuroko by itself. A new trigger must be named here. */
@@ -279,7 +282,13 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         sink({ type: "step", answerId, step })
       }
     }
-    const request: FastPathRequest = { answerId, ...asked, budget: TRIGGER_BUDGET[run.trigger], signal: run.controller.signal }
+    const request: FastPathRequest = {
+      answerId,
+      ...asked,
+      askedAt: run.askedAt,
+      budget: TRIGGER_BUDGET[run.trigger],
+      signal: run.controller.signal
+    }
     let ending: Ending
     try {
       const fast = await runFastPath(options, request, run.progress, hooks)
@@ -334,10 +343,11 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
       const startedAt = clock.monotonic()
       const asked = understood(options, request)
       const answerId = newId(clock, random)
+      const askedAt = new Date(clock.now()).toISOString()
       insertAnswer(db, {
         id: answerId,
         meetingId: request.meetingId ?? null,
-        askedAt: new Date(clock.now()).toISOString(),
+        askedAt,
         trigger: request.trigger,
         question: asked.question,
         promptVersion: FAST_PROMPT.version
@@ -346,6 +356,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         trigger: request.trigger,
         meetingId: request.meetingId,
         startedAt,
+        askedAt,
         controller: new AbortController(),
         progress: newProgress(),
         lines: [],
@@ -411,24 +422,12 @@ export function failureCodeOf(err: unknown): FailureCode {
 function citedExcerpts(lines: readonly ReplyLine[], pack: EvidencePack | null): CitedExcerpt[] {
   const cited = new Set(lines.flatMap((line) => line.excerpts))
   const excerpts = pack?.excerpts.filter((excerpt) => cited.has(excerpt.n)) ?? []
-  return excerpts.map(({ n, chunk }) => {
-    const { id: chunkId, source, title, url, ts, visibility } = chunk
+  return excerpts.map(({ n, chunk, visibility = chunk.visibility }) => {
+    const { id: chunkId, source, title, url, ts } = chunk
     const [first] = chunk.spans
+    // A topic's record can rest on a private channel's words while it is cited as a public one's chunk: it shows the narrower.
     return { n, chunkId, source, objectId: first?.objectId ?? null, eventSeq: first?.eventSeq ?? null, title, url, ts, visibility }
   })
-}
-
-/**
- * Every object the model was sent words of, cited or not: each an excerpt was cut from or titled after, each its brief was read from,
- * its event's included; or the item a line code composed is cited as. Only a line's names and numbers are held to what it cites.
- */
-function sentObjects({ pack, brief }: FastPathProgress): ObjectRef[] {
-  const chunks = pack?.excerpts.map((excerpt) => excerpt.chunk) ?? []
-  const excerpts = chunks.flatMap(({ accountId, source, spans, titleObjectId }) => {
-    const objectIds = spans.map((span) => span.objectId).concat(titleObjectId ?? [])
-    return objectIds.map((objectId) => ({ accountId, source, objectId }))
-  })
-  return [...excerpts, ...(brief?.objects ?? [])]
 }
 
 /**
@@ -473,7 +472,7 @@ function written({ kind, text, excerpts, screen }: ReplyLine): string {
  * The lines are counted by their checks as they are kept: one whose check the end cut short is among those not confirmed.
  */
 function counts({ progress }: Run, checks: readonly LineCheck[]): LogFields {
-  const { legs, hits, stale, pack, dropped, droppedStale, droppedHeld, droppedWithdrawn } = progress
+  const { legs, hits, stale, pack, dropped, droppedSuperseded, droppedStale, droppedHeld, droppedWithdrawn } = progress
   const inState = (state: LineCheckState): number => checks.filter((line) => line.state === state).length
   return {
     exact: legs?.exact ?? null,
@@ -482,6 +481,7 @@ function counts({ progress }: Run, checks: readonly LineCheck[]): LogFields {
     hits,
     stale,
     excerpts: pack?.excerpts.length ?? 0,
+    superseded: pack?.excerpts.filter((excerpt) => excerpt.superseded !== undefined).length ?? 0,
     lines: checks.length,
     confirmed: inState("confirmed"),
     notConfirmed: inState("not_confirmed"),
@@ -492,6 +492,7 @@ function counts({ progress }: Run, checks: readonly LineCheck[]): LogFields {
     droppedNumber: dropped.number,
     droppedName: dropped.name,
     droppedLink: dropped.link,
+    droppedSuperseded,
     droppedStale,
     droppedHeld,
     droppedWithdrawn

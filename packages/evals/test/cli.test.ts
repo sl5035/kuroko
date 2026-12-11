@@ -19,6 +19,15 @@ const USAGE = `usage: pnpm eval <command>
                      the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, and write its replies to
                      packages/evals/recordings/line-check-<provider>.jsonl and their score to
                      packages/evals/results/line-check-<provider>.json
+  record-extraction  put every labelled unit of what people write and say to the model that reads them for facts, with
+                     the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, print whether that model stays or the role moves up
+                     a tier, and write its replies to packages/evals/recordings/extraction-<provider>.jsonl and their
+                     score to packages/evals/results/extraction-<provider>.json
+  record-verdicts    put every pair of decisions written by hand to the model that judges whether the later replaces
+                     the earlier, with the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, print whether the verdict stays
+                     on that model or moves to the deep one, and write its replies to
+                     packages/evals/recordings/verdict-<provider>.jsonl and their score to
+                     packages/evals/results/verdict-<provider>.json
   record-meeting     replay the labelled meeting fixtures/sessions/migration-standup.jsonl through a core of its own with
                      suggestions on and the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, opening each chip as it appears,
                      and write the model's replies to packages/evals/recordings/meeting-chips-<provider>.jsonl and which
@@ -223,6 +232,12 @@ describe("a command line that is not understood", () => {
     [["record-checks", "--wombat"]],
     [["record-checks", "openai"]],
     [["Record-checks"]],
+    [["record-extraction", "--wombat"]],
+    [["record-extraction", "openai"]],
+    [["Record-extraction"]],
+    [["record-verdicts", "--wombat"]],
+    [["record-verdicts", "openai"]],
+    [["Record-verdicts"]],
     [["record-meeting", "--wombat"]],
     [["record-meeting", "openai"]],
     [["Record-meeting"]],

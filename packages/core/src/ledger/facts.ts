@@ -1,8 +1,17 @@
-import { deleteObjectClaims, insertClaim, keyClaims, type FactKey, type NewClaim } from "../store/claims"
+import { deleteAliasesReadFrom, deleteAliasesReadFromRuns } from "../store/aliases"
+import {
+  deleteDerivationClaims,
+  deleteObjectClaims,
+  eachKeyOnce,
+  insertClaim,
+  keyClaims,
+  type FactKey,
+  type NewClaim
+} from "../store/claims"
 import type { Db } from "../store/database"
 import { readEntity, upsertEntity, type EntityType } from "../store/entities"
 import type { ObjectRef } from "../store/events"
-import { writeKey, type KeyChange } from "../store/facts"
+import { writeKey, writeKeyCounted, type KeyChange, type KeyWrite, type Stretch } from "../store/facts"
 import { foldMany, foldSingle } from "./fold"
 import { entityIdOf } from "./ids"
 import { holdsOneValue, predicateRule } from "./predicates"
@@ -31,37 +40,74 @@ export function ensureEntity(db: Db, entity: SourceEntity, at: string): string {
 export function recomputeKey(db: Db, key: FactKey, at: string): KeyChange {
   const { authoritativeTier } = predicateRule(key.predicate)
   return db.transaction(() => {
-    const subject = readEntity(db, key.subjectId)
-    // A subject of an account on its way out is folded no more: what it has goes with it.
-    if (subject === undefined) return { retracted: 0, inserted: 0, kept: 0 }
-    const single = holdsOneValue(key.predicate, subject.source)
-    const claims = keyClaims(db, key)
-    const stretches = single ? foldSingle(key, claims, authoritativeTier) : foldMany(key, claims, authoritativeTier)
-    return writeKey(db, key, single, stretches, at)
+    const folded = foldKey(db, key, authoritativeTier)
+    if (folded === undefined) return { retracted: 0, inserted: 0, kept: 0 }
+    return writeKey(db, key, folded.single, folded.stretches, at)
   })
+}
+
+/**
+ * Folds a key again from its claims and writes only what differs from its believed versions, in one transaction at `at`, and says
+ * what that took: undefined for a subject that is gone or that an account on its way out holds. Refuses a predicate not in `PREDICATES`.
+ */
+export function refoldKey(db: Db, key: FactKey, at: string): KeyWrite | undefined {
+  const { authoritativeTier } = predicateRule(key.predicate)
+  return db.transaction(() => {
+    const folded = foldKey(db, key, authoritativeTier)
+    return folded === undefined ? undefined : writeKeyCounted(db, key, folded.single, folded.stretches, at)
+  })
+}
+
+// The one fold of a key, inside its writer's transaction, so that a rebuild finds a key as the jobs would have written it.
+function foldKey(db: Db, key: FactKey, authoritativeTier: number): { single: boolean; stretches: Stretch[] } | undefined {
+  const subject = readEntity(db, key.subjectId)
+  // A subject of an account on its way out is folded no more: what it has goes with it.
+  if (subject === undefined) return undefined
+  const single = holdsOneValue(key.predicate, subject.source)
+  const claims = keyClaims(db, key)
+  return { single, stretches: single ? foldSingle(key, claims, authoritativeTier) : foldMany(key, claims, authoritativeTier) }
 }
 
 /** A claim as whoever read it from an object hands it on: the object itself is named once, for all of them. */
 export type ObjectClaim = Omit<NewClaim, keyof ObjectRef>
 
 /**
- * Replaces every claim read from one object by `claims` and brings every key the old or the new ones speak of up to date,
- * in one transaction. Returns the keys whose facts changed, in the order of subject and predicate.
+ * Replaces every claim read from one object by `claims`, takes the names read from those it replaces, and brings every key the old
+ * or the new ones speak of up to date, in one transaction. Returns the keys whose facts changed, in the order of subject and predicate.
  */
 export function replaceObjectClaims(db: Db, object: ObjectRef, claims: readonly ObjectClaim[], at: string): FactKey[] {
   const { accountId, source, objectId } = object
   return db.transaction(() => {
-    const touched = new Map<string, FactKey>()
-    const touch = (key: FactKey): void => void touched.set(JSON.stringify([key.subjectId, key.predicate]), key)
-    deleteObjectClaims(db, object).forEach(touch)
+    deleteAliasesReadFrom(db, object)
+    const replaced = deleteObjectClaims(db, object)
+    for (const claim of claims) insertClaim(db, { ...claim, accountId, source, objectId })
+    return foldChanged(db, [...replaced, ...claims], at)
+  })
+}
+
+/**
+ * Replaces every claim of the readings `previous` by `claims` in one transaction, taking the names read from each it replaces (even one
+ * stored again) and folding every key either speaks of; returns the keys whose facts changed, in the order of subject and predicate.
+ */
+export function replaceReadingClaims(db: Db, previous: readonly string[], claims: readonly NewClaim[], at: string): FactKey[] {
+  return db.transaction(() => {
+    deleteAliasesReadFromRuns(db, previous)
+    const replaced = deleteDerivationClaims(db, previous)
+    const stored = new Set<string>()
     for (const claim of claims) {
-      insertClaim(db, { ...claim, accountId, source, objectId })
-      touch({ subjectId: claim.subjectId, predicate: claim.predicate })
+      // Two statements of one reply can make one claim: the same words of a line, of the same key and value.
+      if (stored.has(claim.id)) continue
+      stored.add(claim.id)
+      insertClaim(db, claim)
     }
-    const keys = [...touched.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, key]) => key)
-    return keys.filter((key) => {
-      const { retracted, inserted } = recomputeKey(db, key, at)
-      return retracted + inserted > 0
-    })
+    return foldChanged(db, [...replaced, ...claims], at)
+  })
+}
+
+// Each key once, in the order of subject and predicate, so that what is handed on does not hang on the order the claims came in.
+function foldChanged(db: Db, touched: readonly FactKey[], at: string): FactKey[] {
+  return eachKeyOnce(touched).filter((key) => {
+    const { retracted, inserted } = recomputeKey(db, key, at)
+    return retracted + inserted > 0
   })
 }

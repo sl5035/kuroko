@@ -8,8 +8,10 @@ import {
   PROTOCOL_VERSION
 } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import { personRef } from "../../src/connectors/contract"
 import { CONNECTORS } from "../../src/connectors/registry"
 import { isoTime } from "../../src/ingest/encoding"
+import { identityIdOf, principalIdOf } from "../../src/ledger/ids"
 import { MEETING_REST_MS } from "../../src/server/scheduler"
 import { ScriptedSource } from "../../src/testing/index"
 import { ownConnection } from "../component/support"
@@ -31,6 +33,8 @@ interface Loaded {
 
 // The secret the loaded core's account holds. A valid call hands over this very one: another is not always taken.
 const HELD_SECRET = "made-up-quoll-token"
+// The small workspace's two people of GitHub, each known by a login alone, whom nothing joins: one can be merged into the other.
+const GITHUB_PEOPLE = { personId: githubPerson("4101"), intoPersonId: githubPerson("4102") }
 
 // One valid call for every method: adding a method to the protocol's table without adding it here does not compile.
 const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } = {
@@ -69,6 +73,9 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   "sources.remove": ({ accountId }) => ({ accountId }),
   "sources.replaceCredential": ({ accountId }) => ({ accountId, secrets: { token: "made-up-quoll-token-2" } }),
   "facts.get": () => ({ key: "ENG-101" }),
+  "people.list": () => ({}),
+  "people.merge": () => GITHUB_PEOPLE,
+  "people.undo": () => ({ decision: 1 }),
   "answer.ask": ({ meetingId }) => ({ question: "What did the okapi-word team decide about webhook retries?", meetingId }),
   "answer.cancel": ({ answerId }) => ({ answerId }),
   "answer.feedback": ({ answerId }) => ({ answerId, verdict: "right" }),
@@ -76,6 +83,7 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   "usage.summary": () => ({ since: "2026-10-01T00:00:00.000Z" }),
   "usage.budget": () => ({}),
   "index.rebuild": () => ({}),
+  "facts.rebuild": () => ({}),
   "session.start": () => ({ title: "The okapi-word review", keep: false, source: "transcript" }),
   "session.pause": () => ({}),
   "session.resume": () => ({}),
@@ -101,15 +109,24 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
     question: "Who owns the okapi-word migration?",
     line: { text: "The okapi-word team owns it.", cites: [2] },
     pack: [{ source: "linear", objectId: "issue:ENG-101" }]
+  }),
+  // The decision in the loaded workspace's thread on webhook retries: the loaded core holds no key, so no model is asked.
+  "dev.extractUnit": () => ({ accountId: "fixture-small", source: "slack", objectId: "message:C01/1793197800.000000" }),
+  // Two decisions on one question, which the loaded core skips: it holds no key, so no model judges them.
+  "dev.judgeDecisions": () => ({
+    question: "How often is the okapi-word count taken?",
+    older: { line: "The okapi-word count is taken every week.", day: "2026-10-05" },
+    newer: { line: "From now on the okapi-word count is taken every day.", day: "2026-10-28" }
   })
 }
 
 const STARTED: [method: MethodName, params: unknown] = ["session.start", { source: "transcript" }]
 
 // What has to have happened on a connection before a valid call of these can be answered: a session of its own to act on, a key
-// for the model that embeds, or the key of the provider whose models are listed, which the loaded core does not hold.
+// for the model that embeds, the key of the provider whose models are listed, which the loaded core does not hold, or the merge to undo.
 const FIRST: Partial<Record<MethodName, [method: MethodName, params: unknown][]>> = {
   "models.list": [["secrets.set", { name: "openai.apiKey", value: "made-up-quoll-key" }]],
+  "people.undo": [["people.merge", GITHUB_PEOPLE]],
   "session.pause": [STARTED],
   "session.resume": [STARTED, ["session.pause", {}]],
   "session.finish": [STARTED],
@@ -135,6 +152,11 @@ const DEV_METHODS = METHOD_NAMES.filter((method) => METHODS[method].dev)
 /** A connection to a whole core that may call the method: every method but hello needs hello first. */
 async function peerFor(method: MethodName, socketPath: string): Promise<Peer> {
   return method === "hello" ? connectPeer(socketPath) : greetedPeer(socketPath)
+}
+
+/** The person made for one of the small workspace's identities of GitHub, by its id there, in the account a seed of it makes. */
+function githubPerson(id: string): string {
+  return principalIdOf(identityIdOf("fixture-small", "github", personRef("github", id)))
 }
 
 /**
@@ -273,7 +295,7 @@ describe("dev.checkLine, called on a core over its socket with the valid call ab
 
 describe("the protocol's development methods", () => {
   test("are only the ones this file expects, so a new one cannot slip past it unseen", () => {
-    expect(DEV_METHODS).toEqual(["dev.seed", "dev.embedQuestion", "dev.checkLine"])
+    expect(DEV_METHODS).toEqual(["dev.seed", "dev.embedQuestion", "dev.checkLine", "dev.extractUnit", "dev.judgeDecisions"])
   })
 })
 

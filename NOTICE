@@ -7,6 +7,24 @@ fb2baa9a388efd6addf0b310d090e081c7de19cc, licensed under the Apache
 License, Version 2.0. The desktop app in apps/desktop started as that
 code and has been modified since.
 
+The core includes chrono-node (https://github.com/wanasit/chrono),
+version 2.10.3, Copyright (c) 2014, Wanasit Tanakitrungruang, licensed
+under the MIT License, whose text is in the package's LICENSE.txt. It
+reads dates in text, in packages/core/src/ledger/dates.ts alone.
+
+The instructions with which the core asks a model for what a text
+states, in packages/core/src/ingest/extractPrompt.ts, follow in their
+rules on dates those of the extract_edges prompt of Graphiti
+(https://github.com/getzep/graphiti), at tag v0.32.1, licensed under
+the Apache License, Version 2.0.
+
+The instructions with which the core asks a model whether a later
+decision replaces an earlier one, in
+packages/core/src/ingest/verdictPrompt.ts, follow in their rules on
+recency and on progress those of the resolve_edge prompt of Graphiti
+(https://github.com/getzep/graphiti), at tag v0.32.1, licensed under
+the Apache License, Version 2.0.
+
 The tests of packages/core include Linear's published GraphQL schema
 (https://github.com/linear/linear, packages/sdk/src/schema.graphql, as of
 @linear/sdk 104.1.0, fetched 2026-12-06), licensed under the MIT License,

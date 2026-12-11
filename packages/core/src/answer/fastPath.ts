@@ -1,27 +1,34 @@
 import { RpcError, type ANSWER_LINE_REASONS, type ANSWER_LINE_STATES } from "@kuroko/protocol"
 import type { Retrieval, RetrievedChunk, Retrieve } from "../index/types"
+import { valuesAppear } from "../index/words"
 import type { MeetingBrief } from "../ledger/brief"
 import type { LlmEvent, LlmImage, ModelRunner, RoleRequest } from "../models/types"
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import { errorFields, type Logger } from "../platform/logger"
 import { recordReads } from "../store/answers"
-import { ownUnitChunks, readChunk, type ChunkRow } from "../store/chunks"
+import { cutFromLive, ownUnitChunks, readChunk, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
-import { eventTimes, readHead, type ObjectRef } from "../store/events"
+import { erasedSince, eventTimes, type ObjectRef } from "../store/events"
 import type { DatedFact } from "../store/facts"
 import type { BudgetClass } from "../store/modelCalls"
 import { readSettings } from "../store/settings"
+import { chunkTopics } from "../store/topics"
 import { checkLine } from "./checkLine"
-import { failedCheck, valuesAppear, type CheckName } from "./checks"
+import { failedCheck, restsOnSuperseded, type CheckName } from "./checks"
 import { CLAIM_UNAVAILABLE, type ClaimState, type SettledClaim } from "./claimCheck"
 import { itemRecord, recordedLine, type BringUpToDate, type RecordSeams } from "./entityRoute"
-import { buildEvidencePack, escapeWrapper, type EvidencePack, type PackedRecord } from "./evidence"
+import { buildEvidencePack, escapeWrapper, type EvidencePack, type PackedRecord, type TopicRecord } from "./evidence"
 import { recordStretches, type FactLine, type StretchLine } from "./factLine"
 import { factQuestion } from "./factQuestion"
 import { createReplyReader, type ReplyLine, type ReplyPart, type ReplyWord } from "./parse"
 import { FAST_PROMPT, fastBrief, fastMessage, fastNotes } from "./prompts/fast"
 import { segmentPack, type SegmentedExcerpt } from "./segments"
+import { supersededOf } from "./superseded"
+import { topicRecord } from "./topicRecord"
+
+// The answer's looks read what the store erases an answer for, from the one place that says it.
+export { erasedSince }
 
 /** Why an answer says that nothing is recorded. */
 export type AbstainReason =
@@ -63,6 +70,8 @@ export interface FastPathRequest {
    * sends back after that. It can still be telling what came back before: whoever is told has to ignore what follows an answer's end.
    */
   signal: AbortSignal
+  /** When the question was asked, as the answer's row holds it: what was deleted since then is sent to no model again. */
+  askedAt: string
 }
 
 /** What a run has found so far. Whoever started it reads this however the run ends, a failure and a cancellation included. */
@@ -78,6 +87,8 @@ export interface FastPathProgress {
   brief: MeetingBrief | null
   /** Lines of the reply that were not handed on, by the check each failed. */
   dropped: Record<CheckName, number>
+  /** Lines that passed the checks in code and were not handed on: they rest on excerpts that state a value a later change replaced. */
+  droppedSuperseded: number
   /** Lines that passed their checks and were not handed on: an excerpt had changed at its source since the model was asked. */
   droppedStale: number
   /** Lines that cite only excerpts found by meaning and were never shown: their check did not confirm them. */
@@ -89,8 +100,8 @@ export interface FastPathProgress {
   /** The numbers of the pack's excerpts only search by meaning found, and of the records only those name; empty while `withdraw` is off. */
   byMeaning: ReadonlySet<number>
   /**
-   * What reading the record took, each item brought up to date first: the question's, and the build of a pack whose excerpts name a
-   * key. Null where no key was looked up, neither the question's nor one a packed excerpt names.
+   * What reading the record took, each item brought up to date first: the question's, and the build of a pack whose excerpts name a key or
+   * state a topic, or that asks of a chunk stating an item's value, packed or not. Null where no key, topic or such chunk was read.
    */
   factsMs: number | null
   retrievalMs: number | null
@@ -150,6 +161,7 @@ export function newProgress(): FastPathProgress {
     pack: null,
     brief: null,
     dropped: { citation: 0, number: 0, name: 0, link: 0 },
+    droppedSuperseded: 0,
     droppedStale: 0,
     droppedHeld: 0,
     droppedWithdrawn: 0,
@@ -204,6 +216,10 @@ export async function runFastPath(
   // Written before the excerpts leave the Mac: what was read is on record whatever comes of the request.
   const chunkIds = pack.excerpts.map((excerpt) => excerpt.chunk.id)
   recordReads(db, { at: new Date(clock.now()).toISOString(), actor: READ_ACTOR, purposeRef: request.answerId, chunkIds })
+  // The brief was built at the ask and the search awaited since: once anything the request would carry is deleted, it is not sent, and the
+  // answer ends as on a changed source. Nothing awaits between this look and the request, so no deletion stored in between rides along.
+  const erased = erasedSince(db, sentObjects({ pack, brief: request.brief ?? null }), request.askedAt)
+  if (erased) return { state: "not_recorded", reason: "source_stale" }
   hooks.state("generating")
   const checking = { withdraw, byMeaning: withdraw ? byMeaningAlone(retrieval, pack) : new Set<number>() }
   progress.byMeaning = checking.byMeaning
@@ -299,19 +315,37 @@ export function packedRecord(seams: RecordSeams, key: string): PackedRecord | "b
   return { chunk: said.chunk, lines: said.lines.map(({ line: { text, at, ownTime } }) => ({ text, at, ownTime })) }
 }
 
-/** Packs the chunks with the record of each item they name, each brought up to date first: an item whose text is behind gives none. */
+/**
+ * Packs the chunks, each marked with what it states that later changes replaced, with the record of each item they name, each brought up
+ * to date first: an item whose text is behind gives none. Then the record of each topic whose decision they state, each read once a pack.
+ */
 function packWithRecords(seams: FastPathSeams, chunks: readonly ChunkRow[], progress: FastPathProgress): EvidencePack {
   let named = false
+  let stated = false
+  const topics = new Map<string, TopicRecord | undefined>()
   const packedAt = seams.clock.monotonic()
   try {
-    return buildEvidencePack(chunks, (key) => {
+    const recordOf = (key: string): PackedRecord | undefined => {
       named = true
       const record = packedRecord(seams, key)
       // A record adds to an answer and never ends one: the item's own chunk, where the search found it behind, ends it as stale.
       return record === "behind" ? undefined : record
-    })
+    }
+    const topicsOf = (chunk: ChunkRow): TopicRecord[] =>
+      chunkTopics(seams.db, chunk).flatMap((topicId) => {
+        named = true
+        if (!topics.has(topicId)) topics.set(topicId, topicRecord(seams.db, topicId))
+        return topics.get(topicId) ?? []
+      })
+    // Called only for an item a chunk the pack asks of states a value of, packed or not: a pack none of whose chunks states one is timed
+    // for its keys and topics alone.
+    const bringUpToDate: BringUpToDate = (subjectId) => {
+      stated = true
+      seams.bringUpToDate(subjectId)
+    }
+    return buildEvidencePack(chunks, recordOf, topicsOf, supersededOf({ db: seams.db, bringUpToDate }))
   } finally {
-    if (named) progress.factsMs = (progress.factsMs ?? 0) + Math.round(seams.clock.monotonic() - packedAt)
+    if (named || stated) progress.factsMs = (progress.factsMs ?? 0) + Math.round(seams.clock.monotonic() - packedAt)
   }
 }
 
@@ -347,15 +381,32 @@ function currentChunks(db: Db, hits: readonly RetrievedChunk[]): ChunkRow[] {
   })
 }
 
-/** Whether a chunk was cut from the version that is its object's live one, for every object in it. */
-export function cutFromLive(db: Db, { accountId, source, spans }: ChunkRow): boolean {
-  return spans.every(({ objectId, eventSeq }) => readHead(db, { accountId, source, objectId })?.latestSeq === eventSeq)
-}
-
 /** Whether a chunk is still stored as it was read, and still says what its objects say now. */
 export function unchanged(db: Db, read: ChunkRow): boolean {
   const stored = readChunk(db, read.id)
   return stored !== undefined && stored.textHash === read.textHash && stored.metaHash === read.metaHash && cutFromLive(db, read)
+}
+
+/**
+ * Every object the model was sent words of, cited or not: each its chunks, topics' records and brief hold words of, its event's included,
+ * and each item a mark names; or the item a line code composed is cited as. Only a line's names and numbers are held to what it cites.
+ */
+export function sentObjects({ pack, brief }: Pick<FastPathProgress, "pack" | "brief">): ObjectRef[] {
+  const chunks = pack?.excerpts.map((excerpt) => excerpt.chunk) ?? []
+  const excerpts = chunks.flatMap(({ accountId, source, spans, titleObjectId }) => {
+    const objectIds = spans.map((span) => span.objectId).concat(titleObjectId ?? [])
+    return objectIds.map((objectId) => ({ accountId, source, objectId }))
+  })
+  const records = pack?.excerpts.flatMap((excerpt) => excerpt.objects ?? []) ?? []
+  const marked = pack?.excerpts.flatMap((excerpt) => excerpt.superseded ?? []).map((value) => value.object) ?? []
+  return [...excerpts, ...records, ...marked, ...(brief?.objects ?? [])]
+}
+
+/** The objects, each once, in the order they are first named. */
+function eachOnce(objects: readonly ObjectRef[]): ObjectRef[] {
+  const once = new Map<string, ObjectRef>()
+  for (const object of objects) once.set(JSON.stringify([object.accountId, object.source, object.objectId]), object)
+  return [...once.values()]
 }
 
 /** Asks the model once, reads its reply as it arrives, and waits for the checks of its lines. */
@@ -448,7 +499,7 @@ interface Waiting {
  */
 export function checkedReply(
   { db, logger, runner }: FastPathSeams,
-  { answerId, question, image, budget, signal }: FastPathRequest,
+  { answerId, question, askedAt, image, budget, signal }: FastPathRequest,
   pack: EvidencePack,
   { withdraw, byMeaning }: Checking,
   progress: FastPathProgress,
@@ -467,6 +518,16 @@ export function checkedReply(
   const checks = new Set<Promise<void>>()
   const failures: unknown[] = []
   let segments: SegmentedExcerpt[] | undefined
+  // Named once, each object once: the pack stays as it is while the reply is read, and the look before each line reads them all.
+  const sent = eachOnce(sentObjects({ pack, brief: null }))
+
+  /**
+   * Whether what the answer was sent still stands. A check is sent every excerpt, a record's quotes of a replaced decision among
+   * them, so once anything the answer was sent is deleted, or its account removed, no line of it is shown or checked.
+   */
+  function current(): boolean {
+    return pack.excerpts.every(({ chunk }) => unchanged(db, chunk)) && !erasedSince(db, sent, askedAt)
+  }
 
   /** The pack as the checker is sent it, cut once for the answer: every check of the answer is sent the same excerpts. */
   function checkerExcerpts(): SegmentedExcerpt[] {
@@ -533,7 +594,7 @@ export function checkedReply(
         if (settled?.state === "withdrawn") withdrawWith(line)
       }
       // A line that waited is read against its sources again, as one that completes at this moment is.
-      else if (!pack.excerpts.every(({ chunk }) => unchanged(db, chunk))) progress.droppedStale += 1
+      else if (!current()) progress.droppedStale += 1
       else pass(line, settled)
     }
   }
@@ -590,8 +651,10 @@ export function checkedReply(
         const line: ReplyLine = word === "CONFLICT" ? { ...part.line, kind: "side" } : part.line
         const failed = failedCheck(line, pack, screen)
         if (failed !== undefined) progress.dropped[failed] += 1
+        // An excerpt marked as stating a replaced value is the older word on it: no line takes its names or numbers from such alone.
+        else if (restsOnSuperseded(line, pack)) progress.droppedSuperseded += 1
         // The model can take half a minute to reply. A source that changed meanwhile is answered from no more than one that changed before.
-        else if (!pack.excerpts.every(({ chunk }) => unchanged(db, chunk))) progress.droppedStale += 1
+        else if (!current()) progress.droppedStale += 1
         else {
           admitted += 1
           admit(line)

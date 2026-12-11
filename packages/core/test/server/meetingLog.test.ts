@@ -1,20 +1,47 @@
 import { describe, expect, test } from "vitest"
-import { MAX_JOB_ATTEMPTS, runDue } from "../../src/ingest/jobs"
+import {
+  enqueueExtractionOwed,
+  EXTRACT_JOB,
+  extractionHandlers,
+  MEETING_LONGEST_WAIT_MS,
+  MEETING_QUIET_MS,
+  servingExtractionModel
+} from "../../src/ingest/extract"
+import { drain, MAX_JOB_ATTEMPTS, runDue } from "../../src/ingest/jobs"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
-import { CATCH_UP_JOB, CATCH_UP_WAIT_MS, MEETINGS_ACCOUNT, type MeetingLog } from "../../src/server/meetingLog"
+import { ensureEntity, recomputeKey } from "../../src/ledger/facts"
+import { CATALOG } from "../../src/models/catalog"
+import { CATCH_UP_JOB, CATCH_UP_WAIT_MS, type MeetingLog } from "../../src/server/meetingLog"
 import {
   appendMeetingLine,
+  insertAnswer,
+  insertClaim,
   insertMeeting,
   meetingLines,
+  MEETINGS_ACCOUNT,
   readAccount,
   readHead,
   readStream,
+  type FactKey,
   type MeetingLine,
   type NewMeetingLine
 } from "../../src/store/index"
-import { assertIndexInStep, at, deriveQueued, openBench, search, storedChunks, storedEvents, type Bench } from "../ingest/support"
+import {
+  ACCOUNT,
+  afterMs,
+  assertIndexInStep,
+  at,
+  deriveQueued,
+  openBench,
+  search,
+  storedChunks,
+  storedEvents,
+  type Bench
+} from "../ingest/support"
+import { said as claimOf } from "../ledger/support"
+import { insert } from "../store/migrations/support"
 import { thrownBy } from "../store/support"
-import { liveParts } from "./support"
+import { liveParts, modelsOver } from "./support"
 
 const QUESTION = "Who is on call for the heron census?"
 const ANSWER = "The okapi team is, until Friday."
@@ -317,6 +344,36 @@ describe("erasing a meeting", () => {
     expect(counts.answersEnded).toEqual(["meeting-1", "a-meeting-that-was-not-kept"])
   })
 
+  test("returns the answers asked in it beside the subjects whose facts changed with its lines' claims, and no subject for lines that held none", async () => {
+    const { bench, meetingLog } = await twoMeetings()
+    const issue = ensureEntity(
+      bench.db,
+      { accountId: ACCOUNT, source: "linear", objectId: "issue:ENG-101", type: "issue", label: "ENG-101" },
+      at(0)
+    )
+    const owner: FactKey = { subjectId: issue, predicate: "owner" }
+    const line = { accountId: MEETINGS_ACCOUNT, source: "meeting", objectId: "transcript_segment:meeting-1/1" }
+    insertClaim(bench.db, claimOf({ key: owner, tier: 3, value: "identity-okapi", at: at(0, 10), object: line }))
+    recomputeKey(bench.db, owner, at(0, 10))
+    insertAnswer(bench.db, {
+      id: "answer-1",
+      meetingId: "meeting-1",
+      askedAt: at(0, 20),
+      trigger: "typed",
+      question: QUESTION,
+      promptVersion: "p"
+    })
+    const factsOf = (): unknown[] => bench.db.all("SELECT id FROM fact WHERE subject_id = ?", issue)
+    const factsBefore = factsOf().length
+
+    const erased = meetingLog.erase("meeting-1")
+
+    expect(factsBefore).toBe(1)
+    expect(erased).toEqual({ answerIds: ["answer-1"], subjectIds: [issue] })
+    expect(factsOf()).toEqual([])
+    expect(meetingLog.erase("meeting-2")).toEqual({ answerIds: [], subjectIds: [] })
+  })
+
   test("appends a removal for each of its lines, which takes what they said out of the log at once", async () => {
     const { bench, meetingLog } = await twoMeetings()
     bench.clock.advance(60_000)
@@ -431,6 +488,27 @@ describe("erasing a meeting", () => {
     expect(counts.wakes).toBeGreaterThan(wakesBefore)
   })
 
+  test("goes through a line that said something under a name the table no longer has, and leaves no line, claim or fact of it", async () => {
+    const { bench, meetingLog } = await twoMeetings()
+    const line = { accountId: MEETINGS_ACCOUNT, source: "meeting", objectId: "transcript_segment:meeting-1/1" }
+    const decision: FactKey = { subjectId: "topic-census", predicate: "decision" }
+    const reviewer: FactKey = { ...decision, predicate: "reviewer" }
+    insert(bench.db, "entity", { id: "topic-census", type: "topic", label: "Who is on call?", created_at: at(0) })
+    insertClaim(bench.db, claimOf({ key: decision, kind: "text", tier: 3, value: "okapi", at: at(0, 5), object: line }))
+    insertClaim(bench.db, claimOf({ key: reviewer, kind: "text", tier: 3, value: "heron", at: at(0, 5), object: line }))
+    recomputeKey(bench.db, decision, at(0, 10))
+    const factsBefore = bench.db.all("SELECT id FROM fact").length
+
+    expect(meetingLog.erase("meeting-1")).toEqual({ answerIds: [], subjectIds: ["topic-census"] })
+
+    expect(factsBefore).toBe(1)
+    expect(storedEvents(bench.db).flatMap((event) => (event.payload === null ? [] : [event.objectId]))).toEqual([
+      "transcript_segment:meeting-2/1"
+    ])
+    expect(search(bench.db, "heron")).toEqual([])
+    expect([bench.db.all("SELECT id FROM claim"), bench.db.all("SELECT id FROM fact")]).toEqual([[], []])
+  })
+
   test("erases nothing twice: a meeting that was erased has no line left to remove", async () => {
     const { bench, meetingLog } = await twoMeetings()
 
@@ -472,6 +550,167 @@ describe("erasing a meeting", () => {
     expect(search(bench.db, "heron")).toHaveLength(1)
     expect(bench.db.all("SELECT id FROM job")).toEqual([])
     assertIndexInStep(bench.db)
+  })
+})
+
+describe("reading a kept meeting's stretches", () => {
+  /**
+   * The meeting log of a core whose `extract` role the catalog's model for OpenAI serves, over a bench's store, and what runs the
+   * readings it queues as the core does: the scripted OpenAI answers each with no statement.
+   */
+  function reading() {
+    const bench = openBench()
+    const { models, providers, secrets } = modelsOver(bench, ["openai"])
+    const extractionModel = (): string | null => servingExtractionModel(bench.db, secrets, CATALOG)
+    const { meetingLog, sessionService } = liveParts({ bench, extractionModel })
+    // A stretch of a meeting is spoken, and a spoken decision is never put to the verdict.
+    const handlers = extractionHandlers({ ...bench, models, extractionModel, verdictModel: () => null })
+    return { bench, meetingLog, sessionService, openai: providers.openai, runReadings: () => drain(bench, handlers) }
+  }
+
+  /** The stretches whose reading is queued, each with the time it falls due, in the order of their keys. */
+  function readingsQueued({ db }: Bench): { unitKey: string; runAt: string }[] {
+    return db.all(
+      "SELECT json_extract(payload_json, '$.unitKey') AS unitKey, run_at AS runAt FROM job WHERE kind = ? ORDER BY key",
+      EXTRACT_JOB
+    )
+  }
+
+  test("queues none while no model serves the role, though each line reaches the log", () => {
+    const { bench, meetingLog } = logging()
+    meeting(bench, "meeting-1")
+    meetingLog.append(said(bench, "meeting-1", QUESTION))
+    said(bench, "meeting-1", ANSWER, { channel: "microphone" })
+    meetingLog.catchUp("meeting-1")
+
+    expect(objectIds(bench)).toEqual(["upsert transcript_segment:meeting-1/1", "upsert transcript_segment:meeting-1/2"])
+    expect(readingsQueued(bench)).toEqual([])
+  })
+
+  test("has a stretch read a quiet minute after its line: a line stored at 0 makes it due at 60,000 ms and not at 59,999", async () => {
+    const { bench, meetingLog, openai, runReadings } = reading()
+    meeting(bench, "meeting-1")
+
+    meetingLog.append(said(bench, "meeting-1", QUESTION))
+    const queued = readingsQueued(bench)
+    bench.clock.advance(MEETING_QUIET_MS - 1)
+    const early = await runReadings()
+    bench.clock.advance(1)
+    const ran = await runReadings()
+
+    expect(queued).toEqual([{ unitKey: "meeting:meeting-1:0", runAt: afterMs(60_000) }])
+    expect([early, ran]).toEqual([
+      { done: 0, failed: 0 },
+      { done: 1, failed: 0 }
+    ])
+    expect(openai.extractRequests).toHaveLength(1)
+    expect(bench.db.all("SELECT unit_key AS unitKey FROM extraction_run")).toEqual([{ unitKey: "meeting:meeting-1:0" }])
+  })
+
+  test("puts a stretch off a minute past each later line of it: a second line at 30,000 ms makes it due at 90,000", () => {
+    const { bench, meetingLog } = reading()
+    meeting(bench, "meeting-1")
+
+    meetingLog.append(said(bench, "meeting-1", QUESTION))
+    bench.clock.advance(30_000)
+    meetingLog.append(said(bench, "meeting-1", ANSWER, { channel: "microphone" }))
+
+    expect(readingsQueued(bench)).toEqual([{ unitKey: "meeting:meeting-1:0", runAt: afterMs(90_000) }])
+  })
+
+  test("leaves a stretch due a quiet minute after its line when the pass that follows a change of a key or a setting queues it", async () => {
+    const { bench, meetingLog } = reading()
+    meeting(bench, "meeting-1")
+
+    meetingLog.append(said(bench, "meeting-1", QUESTION))
+    await deriveQueued(bench)
+    const owed = await enqueueExtractionOwed(bench)
+
+    expect(owed).toBe(1)
+    expect(readingsQueued(bench)).toEqual([{ unitKey: "meeting:meeting-1:0", runAt: afterMs(60_000) }])
+  })
+
+  test("queues the next stretch for a line of its own, and leaves the stretch before it due when it was", () => {
+    const { bench, meetingLog } = reading()
+    meeting(bench, "meeting-1")
+    // Lines 1 to 7 are the first stretch, of the numbers 0 to 7, and line 8 begins the second.
+    for (let seq = 1; seq <= 7; seq++) meetingLog.append(said(bench, "meeting-1", `The heron count of pond ${seq} stands.`))
+
+    bench.clock.advance(30_000)
+    meetingLog.append(said(bench, "meeting-1", "The heron count of pond 8 stands."))
+
+    expect(readingsQueued(bench)).toEqual([
+      { unitKey: "meeting:meeting-1:0", runAt: afterMs(60_000) },
+      { unitKey: "meeting:meeting-1:1", runAt: afterMs(90_000) }
+    ])
+  })
+
+  test("queues each stretch a catch-up stores, and none for a stretch whose one line is an echo", () => {
+    const { bench, meetingLog } = reading()
+    meeting(bench, "meeting-1")
+    for (let seq = 1; seq <= 7; seq++) said(bench, "meeting-1", `The heron count of pond ${seq} stands.`)
+    said(bench, "meeting-1", "the heron count of pond seven stands", { channel: "microphone", echo: true })
+    bench.clock.advance(10_000)
+
+    meetingLog.catchUp("meeting-1")
+
+    expect(readingsQueued(bench)).toEqual([{ unitKey: "meeting:meeting-1:0", runAt: afterMs(70_000) }])
+  })
+
+  test("queues the stretch of a meeting the session keeps, and nothing of one it does not keep", async () => {
+    const { bench, sessionService } = reading()
+    const { session } = sessionService
+    const started: string[] = []
+
+    for (const keep of [false, true]) {
+      const { meetingId } = session.start({ connectionId: "connection-1", keep, source: "transcript" })
+      session.transcriptEvent("connection-1", { type: "final", channel: "system", text: QUESTION, startMs: 5_000, endMs: 9_400 })
+      await session.finish()
+      started.push(meetingId)
+    }
+
+    expect(readingsQueued(bench)).toEqual([{ unitKey: `meeting:${started[1]}:0`, runAt: afterMs(60_000) }])
+  })
+
+  test("leaves no reading of an erased meeting's stretches queued, and none of them is read", async () => {
+    const { bench, meetingLog, openai, runReadings } = reading()
+    meeting(bench, "meeting-1")
+    meeting(bench, "meeting-2", "Budget review")
+    for (let seq = 1; seq <= 8; seq++) meetingLog.append(said(bench, "meeting-1", `The heron count of pond ${seq} stands.`))
+    meetingLog.append(said(bench, "meeting-2", "The wombat budget is approved."))
+    const queued = readingsQueued(bench).map(({ unitKey }) => unitKey)
+
+    meetingLog.erase("meeting-1")
+    const left = readingsQueued(bench).map(({ unitKey }) => unitKey)
+    bench.clock.advance(MEETING_LONGEST_WAIT_MS)
+    const ran = await runReadings()
+
+    expect(queued).toEqual(["meeting:meeting-1:0", "meeting:meeting-1:1", "meeting:meeting-2:0"])
+    expect(left).toEqual(["meeting:meeting-2:0"])
+    expect(ran).toEqual({ done: 1, failed: 0 })
+    expect(openai.extractRequests).toHaveLength(1)
+    expect(bench.db.all("SELECT unit_key AS unitKey FROM extraction_run")).toEqual([{ unitKey: "meeting:meeting-2:0" }])
+  })
+
+  test("takes with an erased meeting the note of a stretch left unread for its length, which no line's deletion reaches", async () => {
+    const { bench, meetingLog, openai, runReadings } = reading()
+    meeting(bench, "meeting-1")
+    meeting(bench, "meeting-2", "Budget review")
+    meetingLog.append(said(bench, "meeting-1", "h".repeat(16_001)))
+    meetingLog.append(said(bench, "meeting-2", "w".repeat(16_001)))
+    bench.clock.advance(MEETING_QUIET_MS)
+    const ran = await runReadings()
+    const notes = () => bench.db.all("SELECT unit_key AS unitKey, kept FROM extraction_run ORDER BY unit_key")
+    const noted = notes()
+
+    meetingLog.erase("meeting-1")
+
+    expect([ran, openai.extractRequests.length]).toEqual([{ done: 2, failed: 0 }, 0])
+    expect(noted).toEqual([
+      { unitKey: "meeting:meeting-1:0", kept: 0 },
+      { unitKey: "meeting:meeting-2:0", kept: 0 }
+    ])
+    expect(notes()).toEqual([{ unitKey: "meeting:meeting-2:0", kept: 0 }])
   })
 })
 

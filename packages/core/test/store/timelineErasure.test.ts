@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest"
 import { insertAccount, setAccountStatus } from "../../src/store/accounts"
 import { deleteAliases, deleteAliasesReadAbout, deleteAliasesReadFrom, type AliasTarget } from "../../src/store/aliases"
-import { accountClaimObjects, insertClaim, type FactKey } from "../../src/store/claims"
+import { accountSpeakers, insertClaim, type FactKey } from "../../src/store/claims"
 import type { Db } from "../../src/store/database"
 import { accountEntityIds, deleteEntity, deleteUnspokenTopic, objectEntityId, readEntity } from "../../src/store/entities"
 import type { ObjectRef } from "../../src/store/events"
@@ -231,7 +231,7 @@ describe("the versions of a key", () => {
   })
 })
 
-describe("the objects an account's claims were read from", () => {
+describe("the objects of an account that spoke of a key", () => {
   test("are listed for its removal, each once, by source and then id, so many at most, and none of another account", () => {
     const db = withSideAndTopic()
     const from = (accountId: string, source: string, objectId: string): ObjectRef => ({ accountId, source, objectId })
@@ -243,14 +243,14 @@ describe("the objects an account's claims were read from", () => {
     insertClaim(db, said({ value: "ines", at: CREATED, object: from(ACCOUNT, "github", "pull_request:7") }))
     insertClaim(db, said({ value: "wren", at: CREATED, object: from(SIDE, "linear", "issue:ENG-7") }))
 
-    expect(accountClaimObjects(db, ACCOUNT, 50)).toEqual([
+    expect(accountSpeakers(db, ACCOUNT, 50)).toEqual([
       from(ACCOUNT, "github", "pull_request:7"),
       from(ACCOUNT, "slack", "message:1"),
       from(ACCOUNT, "slack", "message:2")
     ])
-    expect(accountClaimObjects(db, ACCOUNT, 2)).toEqual([from(ACCOUNT, "github", "pull_request:7"), from(ACCOUNT, "slack", "message:1")])
-    expect(accountClaimObjects(db, SIDE, 50)).toEqual([from(SIDE, "linear", "issue:ENG-7")])
-    expect(accountClaimObjects(db, "acct-nobody", 50)).toEqual([])
+    expect(accountSpeakers(db, ACCOUNT, 2)).toEqual([from(ACCOUNT, "github", "pull_request:7"), from(ACCOUNT, "slack", "message:1")])
+    expect(accountSpeakers(db, SIDE, 50)).toEqual([from(SIDE, "linear", "issue:ENG-7")])
+    expect(accountSpeakers(db, "acct-nobody", 50)).toEqual([])
   })
 })
 
@@ -347,7 +347,11 @@ describe("the statements of an erasure and of a removal", () => {
     ["an entity's own row", (db) => deleteEntity(db, ISSUE), "sqlite_autoindex_entity_1 (id=?)"],
     ["a topic nothing speaks of", (db) => deleteUnspokenTopic(db, TOPIC), "claim_key (subject_id=?)"],
     ["an account's entities", (db) => accountEntityIds(db, ACCOUNT, 2), "sqlite_autoindex_entity_2 (account_id=?)"],
-    ["the objects of an account's claims", (db) => accountClaimObjects(db, ACCOUNT, 2), "claim_object (account_id=?)"],
+    [
+      "the objects of an account that spoke of a key",
+      (db) => accountSpeakers(db, ACCOUNT, 2),
+      "object_key USING PRIMARY KEY (account_id=?)"
+    ],
     ["an account's identities", (db) => accountIdentities(db, ACCOUNT, 4), "sqlite_autoindex_identity_2 (account_id=?)"],
     ["whether a person is known", (db) => hasIdentity(db, "principal-theo"), "identity_principal (principal_id=?)"],
     ["an identity's own row", (db) => deleteIdentity(db, "identity-theo"), "sqlite_autoindex_identity_1 (id=?)"],

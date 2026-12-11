@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { foldName } from "../store/aliases"
 import type { FactKey, NewClaim } from "../store/claims"
 import type { ObjectRef } from "../store/events"
 
@@ -49,6 +50,59 @@ export function claimIdOf(claim: ClaimName): string {
  */
 export function recordDerivationIdOf(rules: string, eventIds: readonly string[]): string {
   return hashOf([rules, ...eventIds.toSorted()])
+}
+
+/**
+ * What names a claim a model read: the unit it was read in, the object, the span of its version's text the quote stands at, the key,
+ * the value and since when.
+ */
+export type ExtractedClaimName = Pick<
+  NewClaim,
+  "accountId" | "source" | "objectId" | "subjectId" | "predicate" | "valueKey" | "effectiveFrom"
+> & {
+  unitKey: string
+  quoteStart: number
+  quoteEnd: number
+}
+
+/** The id of a claim a model read: a statement read again in a new state of its unit keeps it, and has another in another unit. */
+export function extractedClaimIdOf(claim: ExtractedClaimName): string {
+  return hashOf([
+    "extracted",
+    claim.accountId,
+    claim.source,
+    claim.unitKey,
+    claim.objectId,
+    claim.subjectId,
+    claim.predicate,
+    "set",
+    claim.valueKey,
+    claim.effectiveFrom,
+    claim.quoteStart,
+    claim.quoteEnd
+  ])
+}
+
+/** What names one reading of a unit by a model: the rules, the instructions, the model and the stored versions of its members, in any order. */
+export function extractionDerivationIdOf(rules: string, promptVersion: string, model: string, eventIds: readonly string[]): string {
+  return hashOf([rules, promptVersion, model, ...eventIds.toSorted()])
+}
+
+/** Where a statement a model read stands: an object, one stored version of it, and a span of that version's text. */
+export interface StatementPlace extends ObjectRef {
+  eventSeq: number
+  quoteStart: number
+  quoteEnd: number
+}
+
+/** The id of the topic a statement founds: made of where the statement stands and of nothing it says, so an erasure may hand it out. */
+export function topicIdOf({ accountId, source, objectId, eventSeq, quoteStart, quoteEnd }: StatementPlace): string {
+  return hashOf(["topic", accountId, source, objectId, eventSeq, quoteStart, quoteEnd])
+}
+
+/** What code compares of a decision whose words hold no bare value: a hash of the words folded, never the words. */
+export function decisionSentenceKeyOf(text: string): string {
+  return `sentence:${hashOf(["decision", foldName(text)])}`
 }
 
 /** The id of one stretch of a key's timeline: a value, and when it began to hold. It is the same through every version of the stretch. */

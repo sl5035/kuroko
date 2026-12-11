@@ -7,7 +7,10 @@ import {
   type DatedLine,
   type EvidencePack,
   type Excerpt,
-  type PackedRecord
+  type PackedRecord,
+  type SupersededOf,
+  type SupersededValue,
+  type TopicRecord
 } from "../../src/answer/evidence"
 import {
   createExcerptRegistry,
@@ -401,6 +404,28 @@ describe("the pack of an answer's excerpts", () => {
     expect(named("Ingrid Solberg runs the cutover.")).toBeUndefined()
     expect(named("Maya Okafor runs the cutover.")).toBe("name")
   })
+
+  test("keeps a topic's record of the first search as it was, the objects its lines rest on and its visibility among it, after a tool shows more", () => {
+    const decision: TopicRecord = {
+      chunk: NAMING,
+      lines: [
+        { text: "decision (slack), written 2026-12-01, the latest read: Theo Brandt takes ENG-142", at: "2026-12-01", ownTime: true }
+      ],
+      topicId: "topic-made-up",
+      objects: [
+        { accountId: NAMING.accountId, source: "gdrive", objectId: "doc-rotation" },
+        { accountId: NAMING.accountId, source: "slack", objectId: "naming" }
+      ],
+      visibility: "private"
+    }
+    const first = buildEvidencePack([NAMING, OTHER], undefined, (chunk) => (chunk.id === NAMING.id ? [decision] : []))
+    const registry = createExcerptRegistry(first, new Set())
+
+    registry.show(madeUp("fresh"), BY_WORDS)
+
+    expect(registry.pack().excerpts.slice(0, 3)).toStrictEqual(first.excerpts)
+    expect(registry.excerpt(3)).toMatchObject({ chunk: NAMING, objects: decision.objects, visibility: "private", namedBy: [1] })
+  })
 })
 
 describe("a tracker's record a tool shows", () => {
@@ -566,5 +591,201 @@ describe("a tracker's record a tool shows", () => {
     expect(checked("ENG-142 was handed to Maya Okafor on 2026-11-25", 5)).toBeUndefined()
     // The whole record, whose label names no day, says no such date.
     expect(checked("Maya Okafor owned ENG-142 on 2026-11-25", 4)).toBe("number")
+  })
+})
+
+describe("an excerpt that states a value a later change replaced", () => {
+  // The made-up ticket's owner that a later change replaced, and the field it adds to the label line of a block that states it.
+  const OWNER_REPLACED: SupersededValue = {
+    field: "owner",
+    item: "ENG-142",
+    object: { accountId: "acct-work", source: "linear", objectId: "issue-142" },
+    changedOn: "2026-12-01"
+  }
+  const FIELD = " · superseded: owner of ENG-142 on 2026-12-01"
+
+  /** A stand-in for the reading of what chunks state: it marks the chunks whose ids it is given, and notes each chunk it is asked of. */
+  function marking(...ids: string[]): { supersededOf: SupersededOf; asked: string[] } {
+    const asked: string[] = []
+    const supersededOf: SupersededOf = (chunk) => {
+      asked.push(chunk.id)
+      return ids.includes(chunk.id) ? [OWNER_REPLACED] : []
+    }
+    return { supersededOf, asked }
+  }
+
+  /** A made-up chunk whose block, shown whole and marked under the number `n`, takes `length` characters, its field included. */
+  function markedSized(id: string, n: number, length: number): ChunkRow {
+    return madeUp(id, dots(length - `[E${n}] ${labelOf(id)}${FIELD}\n`.length))
+  }
+
+  test("is marked as the pack marks one when it is shown under a new number, the reader asked once, of that chunk alone", () => {
+    const { supersededOf, asked } = marking("marked")
+    const registry = createExcerptRegistry(firstPack(), new Set(), supersededOf)
+    const marked = madeUp("marked")
+
+    const shown = [registry.show(madeUp("plain"), BY_WORDS), registry.show(marked, BY_MEANING)]
+
+    expect(shown).toEqual([
+      { status: "new", n: 5 },
+      { status: "new", n: 6 }
+    ])
+    expect(issued(registry, 5)).not.toHaveProperty("superseded")
+    expect(issued(registry, 6)).toStrictEqual({
+      n: 6,
+      chunk: marked,
+      label: labelOf("marked"),
+      text: marked.text,
+      cut: false,
+      superseded: [OWNER_REPLACED]
+    })
+    expect(issued(registry, 6)).toStrictEqual({
+      ...buildEvidencePack([marked], undefined, undefined, () => [OWNER_REPLACED]).excerpts[0],
+      n: 6
+    })
+    expect(registry.pack().text).toContain(`\n[E6] ${labelOf("marked")}${FIELD}\n${marked.text}\n`)
+    expect(asked).toEqual(["plain", "marked"])
+  })
+
+  test("keeps the first search's marks under their numbers, and asks nothing of a chunk shown before, which keeps its mark", () => {
+    const first = buildEvidencePack([NAMING, ALSO_NAMING, OTHER], undefined, undefined, () => [OWNER_REPLACED])
+    const { supersededOf, asked } = marking("naming", "also-naming", "other", "fresh")
+    const registry = createExcerptRegistry(first, new Set(), supersededOf)
+    registry.show(madeUp("fresh"), BY_WORDS)
+    const fresh = issued(registry, 4)
+
+    const shown = [
+      registry.show(NAMING, BY_WORDS),
+      registry.show(OTHER, READ),
+      registry.show(madeUp("fresh"), BY_MEANING),
+      registry.show(madeUp("fresh"), READ)
+    ]
+
+    expect(first.excerpts.map(({ superseded }) => superseded)).toEqual([[OWNER_REPLACED], [OWNER_REPLACED], [OWNER_REPLACED]])
+    expect(shown).toEqual([
+      { status: "again", n: 1 },
+      { status: "again", n: 3 },
+      { status: "again", n: 4 },
+      { status: "again", n: 4 }
+    ])
+    expect(registry.pack().excerpts.slice(0, 3)).toStrictEqual(first.excerpts)
+    expect(issued(registry, 4)).toBe(fresh)
+    expect(fresh.superseded).toEqual([OWNER_REPLACED])
+    expect(asked).toEqual(["fresh"])
+  })
+
+  test("that a search showed cut short keeps its mark under its number once a read shows it whole, its reader not asked again", () => {
+    const { supersededOf, asked } = marking("over")
+    const registry = createExcerptRegistry(firstPack(), new Set(), supersededOf)
+    const over = markedSized("over", 5, 1_500)
+    registry.show(over, BY_WORDS)
+    const cut = issued(registry, 5)
+
+    const shown = registry.show(over, READ)
+
+    expect(cut).toMatchObject({ label: `${labelOf("over")} · cut short`, cut: true, superseded: [OWNER_REPLACED] })
+    expect(shown).toEqual({ status: "whole", n: 5 })
+    expect(issued(registry, 5)).toStrictEqual({
+      n: 5,
+      chunk: over,
+      label: labelOf("over"),
+      text: over.text,
+      cut: false,
+      superseded: [OWNER_REPLACED]
+    })
+    expect(excerptBlock(issued(registry, 5))).toHaveLength(1_500)
+    expect(asked).toEqual(["over"])
+  })
+
+  test("is whole for a search up to a block of 1,200 characters, field included, and from 1,201 cut at a line break, field kept", () => {
+    const { supersededOf, asked } = marking("whole", "over")
+    const registry = createExcerptRegistry(firstPack(), new Set(), supersededOf)
+    const whole = markedSized("whole", 5, 1_200)
+    const over = markedSized("over", 6, 1_201)
+
+    const shown = [registry.show(whole, BY_WORDS), registry.show(over, BY_WORDS)]
+
+    const cut = issued(registry, 6)
+    const nextLine = over.text.slice(cut.text.length + 1).split("\n")[0] ?? ""
+    expect(shown).toEqual([
+      { status: "new", n: 5 },
+      { status: "new", n: 6 }
+    ])
+    expect(issued(registry, 5)).toStrictEqual({
+      n: 5,
+      chunk: whole,
+      label: labelOf("whole"),
+      text: whole.text,
+      cut: false,
+      superseded: [OWNER_REPLACED]
+    })
+    expect(excerptBlock(issued(registry, 5))).toHaveLength(1_200)
+    expect(cut).toMatchObject({ n: 6, chunk: over, label: `${labelOf("over")} · cut short`, cut: true, superseded: [OWNER_REPLACED] })
+    expect(excerptBlock(cut).split("\n")[0]).toBe(`[E6] ${labelOf("over")} · cut short${FIELD}`)
+    expect(over.text.startsWith(`${cut.text}\n`)).toBe(true)
+    expect(excerptBlock(cut).length).toBeLessThanOrEqual(1_200)
+    expect(excerptBlock(cut).length + 1 + nextLine.length).toBeGreaterThan(1_200)
+    expect(asked).toEqual(["whole", "over"])
+  })
+
+  test("counts its field in the 48,000 characters: after 46,800, a marked block of 1,200 fills them, none after asked of", () => {
+    const first = firstPack()
+    const { supersededOf, asked } = marking("last")
+    const registry = createExcerptRegistry(first, new Set(), supersededOf)
+    registry.show(sized("read", 5, 46_800 - blocksOf(first.excerpts)), READ)
+
+    const shown = registry.show(markedSized("last", 6, 1_200), BY_WORDS)
+
+    expect(shown).toEqual({ status: "new", n: 6 })
+    expect(issued(registry, 6)).toMatchObject({ label: labelOf("last"), cut: false, superseded: [OWNER_REPLACED] })
+    expect(blocksOf(registry.pack().excerpts)).toBe(48_000)
+    expect(registry.full()).toBe(true)
+    expect([registry.show(madeUp("more"), BY_WORDS), registry.show(madeUp("more"), READ)]).toEqual([{ status: "full" }, { status: "full" }])
+    expect(registry.size()).toBe(6)
+    expect(asked).toEqual(["read", "last"])
+  })
+
+  test("is asked of as the fortieth excerpt and shown marked, and a forty-first chunk is not asked of", () => {
+    const { supersededOf, asked } = marking("c40", "c41")
+    const registry = createExcerptRegistry(firstPack(), new Set(), supersededOf)
+    const ids = Array.from({ length: 35 }, (_, index) => `c${index + 5}`)
+    for (const id of ids) registry.show(madeUp(id), BY_WORDS)
+    const held = registry.size()
+
+    const shown = [registry.show(madeUp("c40"), BY_WORDS), registry.show(madeUp("c41"), BY_WORDS), registry.show(madeUp("c41"), READ)]
+
+    expect(held).toBe(39)
+    expect(shown).toEqual([{ status: "new", n: 40 }, { status: "full" }, { status: "full" }])
+    expect(issued(registry, 40).superseded).toEqual([OWNER_REPLACED])
+    expect(asked).toEqual([...ids, "c40"])
+  })
+
+  test("is not shown, and its reader asked once, when its first line fits a search's room without its field and not beside it", () => {
+    const header = `[E5] ${labelOf("tight")} · cut short\n`.length
+    const tight = madeUp("tight", `${".".repeat(MAX_SEARCH_EXCERPT_CHARS - header)}\n${".".repeat(99)}`)
+    const { supersededOf, asked } = marking("tight")
+    const registry = createExcerptRegistry(firstPack(), new Set(), supersededOf)
+    const unmarked = createExcerptRegistry(firstPack(), new Set())
+
+    const shown = [registry.show(tight, BY_WORDS), unmarked.show(tight, BY_WORDS)]
+
+    expect(shown).toEqual([{ status: "full" }, { status: "new", n: 5 }])
+    expect(excerptBlock(issued(unmarked, 5))).toHaveLength(MAX_SEARCH_EXCERPT_CHARS)
+    expect(issued(unmarked, 5)).toMatchObject({ text: ".".repeat(MAX_SEARCH_EXCERPT_CHARS - header), cut: true })
+    expect(registry.size()).toBe(4)
+    expect(asked).toEqual(["tight"])
+  })
+
+  test("is never a record a tool shows: the record carries no field, and the reader is not asked of its chunk", () => {
+    const { supersededOf, asked } = marking("ticket")
+    const registry = createExcerptRegistry(firstPack(), new Set(), supersededOf)
+
+    const shown = registry.showRecord({ record: RECORD, on: "2026-12-01", namedBy: [1, 2] })
+
+    expect(shown).toEqual({ status: "new", n: 5 })
+    expect(issued(registry, 5)).toMatchObject({ chunk: TICKET, record: RECORD.lines })
+    expect(issued(registry, 5)).not.toHaveProperty("superseded")
+    expect(registry.pack().text).not.toContain("superseded")
+    expect(asked).toEqual([])
   })
 })

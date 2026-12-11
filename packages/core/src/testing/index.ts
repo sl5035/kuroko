@@ -42,7 +42,9 @@ export { scanRecordings } from "./recorder/scan"
 export { shapeOf, shapeProblems, type RecordedShape } from "./recorder/shape"
 export {
   confirming,
+  isExtraction,
   isLineCheck,
+  isVerdict,
   ScriptedLlm,
   UnscriptedCallError,
   type EmbedStep,

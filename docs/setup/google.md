@@ -1,6 +1,6 @@
 # Connecting Google
 
-Kuroko reads your Google calendar through a client that you make in a Google Cloud project of your own, which only your Google account can sign in to. It asks Google only to view your calendar's events. The one other thing it ever asks of Google is to end its access, when you remove the account.
+Kuroko reads your Google calendar through a client that you make in a Google Cloud project of your own, which only your Google account can sign in to. It asks Google for your account's address and for a view of your calendar's events. The one other thing it ever asks of Google is to end its access, when you remove the account.
 
 **What was run.** The sign-in and the calendar's read are written from Google's pages and are tested against answers written from them. They have **not yet been run against Google,** and nobody has clicked through the steps below: their labels are quoted from Google's help pages, and the first real connection has to confirm them. Settings connects Google, and Kuroko reads its calendar for the meeting brief and the cue, each off until you switch it on in Settings, Calendar: while both are off Kuroko reads nothing ([using-kuroko.md](../using-kuroko.md#googles-calendar)).
 

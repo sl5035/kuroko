@@ -1,12 +1,19 @@
 import { describe, expect, onTestFinished, test } from "vitest"
+import type { SourceEvent } from "../../src/connectors/contract"
+import { CONNECTORS } from "../../src/connectors/registry"
+import { isoTime } from "../../src/ingest/encoding"
+import { EXTRACT_JOB } from "../../src/ingest/extract"
 import { ECHO_HOLD_MS } from "../../src/live/echo"
 import { BUDGET_WINDOW_MS } from "../../src/models/budget"
 import type { LlmRequest } from "../../src/models/types"
 import { memorySecrets } from "../../src/platform/secrets"
+import { EMBED_JOB } from "../../src/server/embedding"
 import { MEETING_REST_MS } from "../../src/server/scheduler"
 import { openDatabase, type Db } from "../../src/store/index"
-import { confirming, type ReplyStep, type TestCore } from "../../src/testing/index"
+import { confirming, type ReplyStep, ScriptedSource, type TestCore } from "../../src/testing/index"
+import { at, comment, issue, removal } from "../ingest/support"
 import { clockAfter, eventLoopTurn, excerptTitled, ownTestCore, SMALL_WORKSPACE } from "../server/support"
+import { caughtUp, checkedAccount, clockAtStart } from "./support"
 
 const KEY = "made-up-openai-key-0123456789"
 const CHUNKS = 34
@@ -19,6 +26,39 @@ const STATUS_HEADLINE = "ENG-101 is In Review (since 2026-11-03; was In Progress
 const USED = { inputTokens: 1_000, outputTokens: 50 }
 // A made-up embedding model, which no catalog will ever price.
 const NUMBAT = { provider: "openai", model: "made-up-numbat-embedding", dimensions: 512 } as const
+// Every role on the core's own choice, and the reading of units on a made-up model that no catalog will ever price.
+const DEFAULT_ROLES = { "answer.fast": null, "answer.deep": null, classify: null, extract: null }
+const UNPRICED_EXTRACTION = { ...DEFAULT_ROLES, extract: { provider: "openai", model: "made-up-numbat-mini", effort: "none" } } as const
+// The tracker's issue, due on 2026-11-21, and a comment made on it at 09:00 UTC on Saturday 2026-10-10, whose next Friday is the 16th.
+const TICKET = issue("issue-101", {
+  key: "ENG-101",
+  title: "Migrate billing to the new ledger service",
+  fields: { status: "In Review", assignee: null, dueDate: "2026-11-21" },
+  refs: { status: "s-review" },
+  statusCategory: "started"
+})
+const SLIPPING = comment("c1", { parentId: "issue-101", text: "ENG-101 slips to Friday: the quokka review needs another pass." })
+/** What the model lists of the comment: its first line moves the due date of the item it was made on, the first item it was told of. */
+const SLIPS_REPLY = JSON.stringify({
+  claims: [
+    {
+      line: 1,
+      quote: "ENG-101 slips to Friday",
+      basis: "The comment moves the due date of ENG-101 to the Friday after it.",
+      speech_act: "states",
+      subject: "S1",
+      new_topic: "",
+      predicate: "due_date",
+      value: "Friday",
+      person: "",
+      date_phrase: "Friday",
+      date_iso: "2026-10-16",
+      since_phrase: "",
+      since_iso: "",
+      replaces: ""
+    }
+  ]
+})
 
 /** A whole core with the development methods and a key for OpenAI, its clock just after the small workspace's end. */
 function cappedCore(): Promise<TestCore> {
@@ -36,6 +76,47 @@ async function until({ platform }: TestCore, done: () => boolean | Promise<boole
     await eventLoopTurn()
   }
   throw new Error("what the test waits for did not come about")
+}
+
+/**
+ * A whole core with a key for OpenAI over a tracker whose one stream yields `events` first, with an account of it that the core runs,
+ * checked: what it reads is still to be chosen.
+ */
+async function cappedCoreOver(events: SourceEvent[]) {
+  const tracker = new ScriptedSource({ source: "linear" })
+  tracker.stream("issues").yields(events)
+  const core = await ownTestCore({
+    devMethods: true,
+    clock: clockAtStart(),
+    secrets: memorySecrets({ "openai.apiKey": KEY }),
+    connectors: { ...CONNECTORS, fixture: tracker.entry }
+  })
+  await core.client.subscribe(["sources.changed"])
+  core.providers.openai.extractReply([SLIPS_REPLY])
+  return { core, tracker, db: ownConnection(core), accountId: await checkedAccount(core) }
+}
+
+/** The jobs that read a unit for facts, each as it stands. */
+function readingJobs(db: Db): string[] {
+  return db.all<{ status: string }>("SELECT status FROM job WHERE kind = ?", EXTRACT_JOB).map(({ status }) => status)
+}
+
+/** Whether every job whose time has come has run, but those of the kinds that the cap holds. */
+function onlyHeldLeft({ platform }: TestCore, db: Db): boolean {
+  const due = db.get(
+    `SELECT 1 FROM job WHERE status = 'running' OR (status = 'pending' AND run_at <= ? AND kind NOT IN (?, ?)) LIMIT 1`,
+    isoTime(platform.clock.now()),
+    EMBED_JOB,
+    EXTRACT_JOB
+  )
+  return due === undefined
+}
+
+/** The values of the tracker's item's due date that are believed now, each with how it stands. */
+async function dueDates({ client }: TestCore): Promise<string[]> {
+  const { facts } = await client.call("facts.get", { key: "ENG-101" })
+  const due = facts.find(({ predicate }) => predicate === "due_date")
+  return (due?.history ?? []).map(({ text, status }) => `${text} ${status}`).sort()
 }
 
 /** A connection of the test's own to a core's database, opened the way the core opens its own. */
@@ -102,10 +183,11 @@ describe("the cap on what Kuroko spends by itself, on a whole core", () => {
     const waitingAfterTheAnswer = await vectors()
 
     platform.clock.advance(spentAt + BUDGET_WINDOW_MS - 1 - platform.clock.now())
-    // Every other job that fell due over the day runs first, so that nothing but the held embedding is left to wake the queue.
+    // Every other job that fell due over the day runs first, so that nothing but the held work is left to wake the queue: the
+    // embedding of the meeting's chunk and the reading of its stretch.
     await until(core, async () => {
       const { jobs } = await client.call("health", {})
-      return jobs.pending === 1 && jobs.running === 0
+      return jobs.pending === 2 && jobs.running === 0
     })
     // The pass after the last of them rests on a timer of no length: it runs now, and finds the embedding still held.
     for (let turn = 0; turn < 3; turn++) {
@@ -129,15 +211,16 @@ describe("the cap on what Kuroko spends by itself, on a whole core", () => {
     expect(await vectors()).toEqual({ embedded: CHUNKS + 1, waiting: 0 })
     expect((await client.call("usage.budget", {})).paused).toBeNull()
     expect(jobs.failed).toBe(0)
-    // The hold was aimed at the moment the five dollars left the 24 hours, and ended there.
+    // The hold was aimed at the moment the five dollars left the 24 hours, and ended there. It held every kind of work that calls a
+    // model unasked: the reading of the meeting's stretch for facts waited beside the embedding.
     expect(holds(core)).toEqual([
       {
         level: "info",
         scope: "jobs",
         event: "held",
-        fields: { kinds: "embed", until: new Date(spentAt + BUDGET_WINDOW_MS).toISOString() }
+        fields: { kinds: "embed,extract", until: new Date(spentAt + BUDGET_WINDOW_MS).toISOString() }
       },
-      { level: "info", scope: "jobs", event: "hold_ended", fields: { kinds: "embed" } }
+      { level: "info", scope: "jobs", event: "hold_ended", fields: { kinds: "embed,extract" } }
     ])
   })
 
@@ -189,5 +272,120 @@ describe("the cap on what Kuroko spends by itself, on a whole core", () => {
     expect(embeddedFor(core, "document")).toEqual(["text-embedding-3-small"])
     expect((await client.call("usage.budget", {})).paused).toBeNull()
     expect(holds(core)).toEqual([...holdsWhileHeld, { level: "info", scope: "jobs", event: "hold_ended", fields: { kinds: "embed" } }])
+  })
+})
+
+describe("the cap on the reading of what people write, on a whole core over an account it runs", () => {
+  test("holds the reading of a comment once the work it does by itself has cost five dollars, and reads it 24 hours after that spending began and not a millisecond sooner", async () => {
+    const { core, tracker, db, accountId } = await cappedCoreOver([TICKET])
+    const { client, platform, providers } = core
+    providers.openai.embedReply([{ inputTokens: FIVE_DOLLARS_OF_TOKENS }])
+    // The cap counts a call from its start, and the clock does not move until the item's chunk has its vector.
+    const spentAt = platform.clock.now()
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await until(core, async () => (await client.call("health", {})).vectors.embedded === 1)
+    const pausedByTheItem = (await client.call("usage.budget", {})).paused
+
+    // The comment comes with the account's next read, the cap reached: its reading waits, as its chunk's embedding does.
+    tracker.stream("issues").yields([SLIPPING])
+    await client.call("sources.syncNow", { accountId })
+    await until(core, () => readingJobs(db).length === 1 && onlyHeldLeft(core, db))
+    const atTheCap = { reading: readingJobs(db), asked: providers.openai.extractRequests.length, facts: await dueDates(core) }
+
+    platform.clock.advance(spentAt + BUDGET_WINDOW_MS - 1 - platform.clock.now())
+    // Every other job that fell due over the day runs first, so that nothing but the held work is left to wake the queue.
+    await until(core, () => onlyHeldLeft(core, db))
+    for (let turn = 0; turn < 3; turn++) {
+      platform.clock.advance(0)
+      await client.call("health", {})
+    }
+    const lastMillisecond = { reading: readingJobs(db), asked: providers.openai.extractRequests.length }
+    platform.clock.advance(1)
+    await until(core, () => readingJobs(db).length === 0 && onlyHeldLeft(core, db))
+
+    expect(pausedByTheItem).toBe("over_cap")
+    expect(atTheCap).toEqual({ reading: ["pending"], asked: 0, facts: ["2026-11-21 asserted"] })
+    expect(lastMillisecond).toEqual({ reading: ["pending"], asked: 0 })
+    expect(providers.openai.extractRequests).toHaveLength(1)
+    expect(await dueDates(core)).toEqual(["2026-10-16 proposed", "2026-11-21 asserted"])
+    expect((await client.call("health", {})).jobs.failed).toBe(0)
+    expect(holds(core)).toEqual([
+      {
+        level: "info",
+        scope: "jobs",
+        event: "held",
+        fields: { kinds: "embed,extract", until: new Date(spentAt + BUDGET_WINDOW_MS).toISOString() }
+      },
+      { level: "info", scope: "jobs", event: "hold_ended", fields: { kinds: "embed,extract" } }
+    ])
+  })
+
+  test("holds the reading of every unit while the extraction model in use has no price, embeds meanwhile, and reads once Default is chosen", async () => {
+    const { core, db, accountId } = await cappedCoreOver([TICKET, SLIPPING])
+    const { client, platform, providers } = core
+    await client.call("settings.set", { changes: { "models.roles": UNPRICED_EXTRACTION } })
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+
+    // Five minutes pass, a second at each turn: a hold for want of a price has no end of its own, so no time may end it.
+    for (let turn = 0; turn < 300; turn++) {
+      platform.clock.advance(1_000)
+      await eventLoopTurn()
+      await client.call("health", {})
+    }
+    const held = await client.call("health", {})
+    const whileHeld = {
+      reading: readingJobs(db),
+      asked: providers.openai.extractRequests.length,
+      paused: (await client.call("usage.budget", {})).paused,
+      holds: holds(core)
+    }
+    await client.call("settings.set", { changes: { "models.roles": DEFAULT_ROLES } })
+    await until(core, () => readingJobs(db).length === 0 && onlyHeldLeft(core, db))
+
+    expect([held.vectors, held.jobs.failed]).toEqual([{ embedded: 2, waiting: 0 }, 0])
+    // What Usage says is held is the embedding's, which is not.
+    expect(whileHeld).toEqual({
+      reading: ["pending"],
+      asked: 0,
+      paused: null,
+      holds: [{ level: "info", scope: "jobs", event: "held", fields: { kinds: "extract", until: null } }]
+    })
+    expect(providers.openai.extractRequests.map(({ model }) => model)).toEqual(["gpt-6-luna"])
+    expect(await dueDates(core)).toEqual(["2026-10-16 proposed", "2026-11-21 asserted"])
+    expect(holds(core)).toEqual([...whileHeld.holds, { level: "info", scope: "jobs", event: "hold_ended", fields: { kinds: "extract" } }])
+  })
+
+  test("takes what a comment hidden at its source was read to while the cap holds every reading: its claim is believed no more", async () => {
+    const { core, tracker, db, accountId } = await cappedCoreOver([TICKET, SLIPPING])
+    const { client, platform, providers } = core
+    // The clock stands still: every call the work makes starts now.
+    const spentAt = platform.clock.now()
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await caughtUp(core, db)
+    const read = await dueDates(core)
+
+    // A cap of nothing is reached whatever the work cost.
+    await client.call("settings.set", { changes: { "cost.dailyCapUsd": 0 } })
+    tracker.stream("issues").yields([removal("absent", SLIPPING, at(20))])
+    await client.call("sources.syncNow", { accountId })
+    await until(core, () => db.get("SELECT 1 FROM source_event WHERE object_id = 'c1' AND op = 'absent'") !== undefined)
+    await until(core, () => onlyHeldLeft(core, db))
+
+    expect(read).toEqual(["2026-10-16 proposed", "2026-11-21 asserted"])
+    expect((await client.call("usage.budget", {})).paused).toBe("over_cap")
+    expect(await dueDates(core)).toEqual(["2026-11-21 asserted"])
+    // The reading's note and claim went; the version the claim gave is kept, retracted, and nothing more was asked of the model.
+    expect(db.get("SELECT count(*) AS readings FROM extraction_run")).toEqual({ readings: 0 })
+    expect(db.get("SELECT count(*) AS retracted FROM fact WHERE retracted_at IS NOT NULL")).toEqual({ retracted: 1 })
+    expect(providers.openai.extractRequests).toHaveLength(1)
+    // Held over the cap: every reading of a unit, and never the job that takes what a gone unit gave.
+    expect(holds(core)).toEqual([
+      {
+        level: "info",
+        scope: "jobs",
+        event: "held",
+        fields: { kinds: "embed,extract", until: new Date(spentAt + BUDGET_WINDOW_MS).toISOString() }
+      }
+    ])
   })
 })

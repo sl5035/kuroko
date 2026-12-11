@@ -19,6 +19,7 @@ import {
   ANSWER_OUTCOMES,
   ANSWER_TIMINGS_SCHEMA,
   ANSWER_VERDICT_SCHEMA,
+  DECISION_VERDICTS,
   LEG_STATUSES_SCHEMA,
   SEARCH_LEG_SCHEMA,
   SUGGESTION_STATE_SCHEMA,
@@ -198,6 +199,21 @@ const FACT_SCHEMA = z.strictObject({
   basis: z.enum(["recorded", "created", "observed", "stated", "said"])
 })
 
+const PERSON_ID_SCHEMA = z.string().min(1).max(100)
+/** A person as one source knows them: the source's name, what it calls them and their login there, either of which may be missing. */
+const IDENTITY_SCHEMA = z.strictObject({
+  identityId: z.string().min(1),
+  source: z.string().min(1),
+  name: z.string().nullable(),
+  handle: z.string().nullable()
+})
+/** A person: what the accounts in use call them, null while none has named them, and their identities there, first seen first. */
+const PERSON_SCHEMA = z.strictObject({
+  personId: PERSON_ID_SCHEMA,
+  name: z.string().nullable(),
+  identities: z.array(IDENTITY_SCHEMA).min(1)
+})
+
 const MEETING_ID_SCHEMA = z.string().min(1).max(100)
 
 const MEETING_SCHEMA = z.strictObject({
@@ -328,6 +344,15 @@ export const PLAIN_CODE_SCHEMA = z.string().regex(/^[A-Za-z][A-Za-z0-9_.:-]{0,63
 const DAY_SCHEMA = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 // The middle and the 95th percentile of a set of durations in milliseconds, each a value of the set.
 const SPREAD_SCHEMA = z.strictObject({ p50: COUNT_SCHEMA, p95: COUNT_SCHEMA })
+// One side of a pair of written decisions: the line, on one line, and its day on the Mac's calendar.
+const DECISION_SIDE_SCHEMA = z.strictObject({
+  line: z
+    .string()
+    .min(1)
+    .max(2_000)
+    .regex(/^[^\n\r\f\v\u2028\u2029]*$/),
+  day: z.iso.date()
+})
 
 /** Every method the core serves. A method with no parameters takes an empty object, and no object accepts an unknown key. */
 export const METHODS = {
@@ -664,6 +689,32 @@ export const METHODS = {
     window: false,
     dev: false
   },
+  // Who may be one person by their names alone, each pair once, and the merges an undo can take back now, each list newest
+  // first. Nothing of an account on its way out.
+  "people.list": {
+    params: NOTHING_SCHEMA,
+    result: z.strictObject({
+      // A merge moves `person` into `into`.
+      suggestions: z.array(z.strictObject({ person: PERSON_SCHEMA, into: PERSON_SCHEMA })),
+      // Of each identity a merge of the user's moved, the newest merge no undo took back, while the identity is where it put it.
+      merges: z.array(z.strictObject({ decision: z.int().positive(), at: TIME_SCHEMA, identity: IDENTITY_SCHEMA, into: PERSON_SCHEMA }))
+    }),
+    window: true,
+    dev: false
+  },
+  // Moves every identity a person has in an account in use to another person, as the user decided, and rewrites no fact.
+  // Answers `not_found` for a person no account in use knows.
+  "people.merge": {
+    params: z
+      .strictObject({ personId: PERSON_ID_SCHEMA, intoPersonId: PERSON_ID_SCHEMA })
+      .refine(({ personId, intoPersonId }) => personId !== intoPersonId),
+    result: NOTHING_SCHEMA,
+    window: true,
+    dev: false
+  },
+  // Puts the identity a merge moved back with the person it left, once every later merge of it is undone. Answers `not_found`
+  // for a number no row of an identity in use has, and `conflict` for any other number `people.list` does not list.
+  "people.undo": { params: z.strictObject({ decision: z.int().positive() }), result: NOTHING_SCHEMA, window: true, dev: false },
   // Asks a question, a meeting or both, or an answer to ask again, and answers at once with the answer's id; an unknown id is `not_found`.
   // A meeting alone may get the answer prepared for its line before anyone asked: what that answer told so far comes first, then the rest.
   "answer.ask": {
@@ -811,6 +862,32 @@ export const METHODS = {
           failed: COUNT_SCHEMA
         })
       )
+    }),
+    window: false,
+    dev: false
+  },
+  // Reads every issue's and pull request's own record again from the event log and folds every key of the fact timeline again,
+  // writing only what differs from what is stored, and answers once that is done.
+  "facts.rebuild": {
+    params: NOTHING_SCHEMA,
+    result: z.strictObject({
+      // Items whose record was read again, and of them those whose stored claims were not what the log gives, which were replaced.
+      items: COUNT_SCHEMA,
+      itemsReplaced: COUNT_SCHEMA,
+      // Items not read because a reading of each waited in the queue, which was left to read it.
+      itemsOwed: COUNT_SCHEMA,
+      // Keys whose believed versions changed when the claims of the items replaced were folded.
+      keysChangedByItems: COUNT_SCHEMA,
+      // Keys folded again, and of them those whose believed versions, or their evidence, were not what their claims give, which were
+      // written again.
+      keys: COUNT_SCHEMA,
+      keysRewritten: COUNT_SCHEMA,
+      // What writing those keys again took: versions retracted, versions stored, versions kept whose evidence was linked again.
+      versionsRetracted: COUNT_SCHEMA,
+      versionsInserted: COUNT_SCHEMA,
+      versionsRelinked: COUNT_SCHEMA,
+      // Items and keys that could not be read or folded: each keeps what it had, and the core's log names the error.
+      failed: COUNT_SCHEMA
     }),
     window: false,
     dev: false
@@ -1034,6 +1111,76 @@ export const METHODS = {
         ]),
         chunks: z.array(z.string().min(1)).min(1).max(8)
       })
+    ]),
+    window: false,
+    dev: true
+  },
+  // Puts the unit that holds an object to the extraction model, as the background work would but as asked work, and stores what code
+  // keeps of the reply as it does, also for a unit already read in its state. For measuring extraction on units written by hand.
+  "dev.extractUnit": {
+    params: z.strictObject({ accountId: z.string().min(1), source: z.string().min(1), objectId: z.string().min(1) }),
+    result: z.discriminatedUnion("outcome", [
+      z.strictObject({
+        outcome: z.literal("read"),
+        // The statements the model listed.
+        proposed: COUNT_SCHEMA,
+        // Those that passed every check made in code, in the reply's order, as code read them.
+        passed: z.array(
+          z.strictObject({
+            // The line's number in the unit, from 1.
+            line: z.int().min(1),
+            speechAct: z.enum(["states", "decides", "commits", "reports"]),
+            // An item by the key people name it by, or null for a decision on a question no known item covers.
+            subject: z.string().min(1).nullable(),
+            predicate: z.enum(["owner", "status", "due_date", "decision"]),
+            // The owner's name now, the status's category, the day as YYYY-MM-DD, or the decision's sentence.
+            value: z.string()
+          })
+        ),
+        // The claims stored of them: a decision's too, on its topic.
+        stored: COUNT_SCHEMA,
+        // How many statements each check dropped.
+        dropped: z.strictObject({
+          not_a_line: COUNT_SCHEMA,
+          quote: COUNT_SCHEMA,
+          speech_act: COUNT_SCHEMA,
+          subject: COUNT_SCHEMA,
+          owner: COUNT_SCHEMA,
+          due_date: COUNT_SCHEMA,
+          decision_words: COUNT_SCHEMA,
+          status: COUNT_SCHEMA,
+          duplicate: COUNT_SCHEMA
+        })
+      }),
+      // The model was asked and its reply gave nothing code could read, or the provider refused the request.
+      z.strictObject({ outcome: z.literal("unanswered"), why: z.enum(["unreadable", "refused", "bad_request"]) }),
+      // Nothing was asked: the object or its unit is gone, the object is in no unit (a person) or its unit is an item's own, a direct
+      // message's or too long, no model serves the role, its account is on its way out, or the unit changed while the model read it.
+      z.strictObject({
+        outcome: z.literal("skipped"),
+        why: z.enum(["gone", "not_read", "direct_message", "too_long", "no_model", "being_removed", "superseded"])
+      })
+    ]),
+    window: false,
+    dev: true
+  },
+  // Puts two decisions on one question to the model that judges whether the later replaces the earlier, as the background
+  // reading does, and answers with what code made of its reply. For measuring the verdict on pairs written by hand.
+  "dev.judgeDecisions": {
+    params: z.strictObject({
+      // The question both decide, as a topic is called.
+      question: z.string().min(1).max(300),
+      // The earlier decision, then the later: each the line it was written in, and its day.
+      older: DECISION_SIDE_SCHEMA,
+      newer: DECISION_SIDE_SCHEMA
+    }),
+    result: z.discriminatedUnion("outcome", [
+      // What code keeps of the verdict: compatible wherever a quote of the reply does not stand in its line.
+      z.strictObject({ outcome: z.literal("judged"), verdict: z.enum(DECISION_VERDICTS), quotesFound: z.boolean() }),
+      // The model was asked and its reply gave nothing code could read, or the provider refused the request.
+      z.strictObject({ outcome: z.literal("unanswered"), why: z.enum(["unreadable", "refused", "bad_request"]) }),
+      // Nothing was asked: no model serves the verdict's role.
+      z.strictObject({ outcome: z.literal("skipped"), why: z.literal("no_model") })
     ]),
     window: false,
     dev: true

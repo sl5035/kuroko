@@ -9,11 +9,11 @@ The name comes from kabuki's kuroko, the black-clad stagehands who help actors i
 What works today:
 
 - **Meetings.** Listen sends your microphone and what your Mac plays to a speech-to-text provider on your own key (Deepgram or AssemblyAI), and shows the transcript. Key terms, off until switched on in Settings, also send it your own terms and your sources' names. A meeting you keep can be searched later, and one you do not is erased when it ends. Suggestions, off until switched on, offer an answer to the other side's question. With Google's calendar connected, a cue marks a meeting a minute before it starts and a brief tells its answers who is in it, each off until switched on.
-- **Answers.** A question you type is answered from what Kuroko's sources hold, on your own model key (OpenAI or Anthropic), each line with its sources. A second, small model marks each line a model wrote from your sources Confirmed or Not confirmed. A plain question about an issue's owner, state or due date is answered from its tracker's record with no model, marked From the record. When the first search cannot answer, Kuroko searches further on an OpenAI model. While Kuroko listens, the Answer button answers the last thing the other side said. A question about your screen is answered from a picture of it.
+- **Answers.** A question you type is answered from what Kuroko's sources hold, on your own model key (OpenAI or Anthropic), each line with its sources. A second, small model marks each line a model wrote from your sources Confirmed or Not confirmed. A plain question about an issue's owner, state or due date is answered from its tracker's record with no model, marked From the record. When the model's first reply falls short, Kuroko searches further on an OpenAI model. While Kuroko listens, the Answer button answers the last thing the other side said. A question about your screen is answered from a picture of it.
 - **Your data.** A daily backup, made anew soon after a deletion and kept out of Time Machine, and a cap of $5 in any 24 hours on what Kuroko spends by itself.
 - **Sources.** The meetings you keep. A folder of Markdown, text and PDF files (not yet tried in the installed app), Linear, GitHub, Slack, Notion and Google's calendar, connected in Settings. For development, a made-up sample workspace.
 
-Not built yet: Slack's live events, Google's documents, facts from what people write and say, and searching further on Anthropic's models.
+Not built yet: Slack's live events, Google's documents, and searching further on Anthropic's models.
 
 Only OpenAI's answers and embeddings and Deepgram's speech-to-text have been run by hand against the real services. Anthropic, AssemblyAI and the connectors to services are written from their documentation, and none has been run against its service: [docs/setup](docs/setup) has a page for each source.
 
@@ -65,7 +65,7 @@ Work is branched from `dev` and merged back into it. `dev` goes to `main` only f
 
 ## The research question
 
-When a team's facts change (a task gets a new owner, a decision is reversed), does a timeline that tracks when each fact was true make answers more correct and less stale than hybrid retrieval (RAG) over the same data? It is to be tested on synthetic project histories with known answers. The timeline holds what a tracker's record says, which answers read. Nothing yet compares the two or scores answers.
+When a team's facts change (a task gets a new owner, a decision is reversed), does a timeline that tracks when each fact was true make answers more correct and less stale than hybrid retrieval (RAG) over the same data? It is to be tested on synthetic project histories with known answers. The timeline holds what a tracker's record says and the decisions people write, which answers read. Nothing yet compares the two or scores answers.
 
 The work is a final project for COMS E6998-007 at Columbia University, Fall 2026.
 

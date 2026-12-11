@@ -47,6 +47,12 @@ export interface NewClaim extends ObjectRef, FactKey {
   derivationId: string
 }
 
+interface ClaimRow extends Omit<NewClaim, "quote"> {
+  speechAct: string | null
+  quoteStart: number | null
+  quoteEnd: number | null
+}
+
 /** What the fold reads of a claim. */
 export type KeyClaim = Pick<
   NewClaim,
@@ -94,8 +100,16 @@ export function deleteObjectClaims(db: Db, { accountId, source, objectId }: Obje
     source,
     objectId
   )
-  const keys = new Map(deleted.map((key) => [JSON.stringify([key.subjectId, key.predicate]), key]))
-  return [...keys.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, key]) => key)
+  return eachKeyOnce(deleted)
+}
+
+/** Deletes every claim of the readings named, and returns the keys they spoke of, each once, in the order of subject and predicate. */
+export function deleteDerivationClaims(db: Db, derivationIds: readonly string[]): FactKey[] {
+  const deleted = db.all<FactKey>(
+    "DELETE FROM claim WHERE derivation_id IN (SELECT value FROM json_each(?)) RETURNING subject_id AS subjectId, predicate",
+    JSON.stringify(derivationIds)
+  )
+  return eachKeyOnce(deleted)
 }
 
 /** Every claim about one key, as the fold takes them, in no order: the fold has its own. */
@@ -107,6 +121,26 @@ export function keyClaims(db: Db, { subjectId, predicate }: FactKey): KeyClaim[]
     subjectId,
     predicate
   )
+}
+
+/** Every claim read from one object, whatever the state of its account, in the order of their ids. */
+export function objectClaims(db: Db, { accountId, source, objectId }: ObjectRef): NewClaim[] {
+  return db
+    .all<ClaimRow>(
+      `SELECT id, account_id AS accountId, source, object_id AS objectId, event_seq AS eventSeq, ordinal, subject_id AS subjectId,
+         predicate, op, value_kind AS valueKind, value_key AS valueKey, value_text AS valueText, value_category AS valueCategory,
+         effective_from AS effectiveFrom, effective_basis AS effectiveBasis, asserted_at AS assertedAt,
+         actor_identity_id AS actorIdentityId, tier, method, speech_act AS speechAct, quote_start AS quoteStart, quote_end AS quoteEnd,
+         derivation_id AS derivationId
+       FROM claim WHERE account_id = ? AND source = ? AND object_id = ? ORDER BY id`,
+      accountId,
+      source,
+      objectId
+    )
+    .map(({ speechAct, quoteStart, quoteEnd, ...claim }) => {
+      const quote = speechAct === null || quoteStart === null || quoteEnd === null ? null : { speechAct, start: quoteStart, end: quoteEnd }
+      return { ...claim, quote }
+    })
 }
 
 /**
@@ -122,6 +156,34 @@ export function objectDerivations(db: Db, { accountId, source, objectId }: Objec
       objectId
     )
     .map((row) => row.derivationId)
+}
+
+/** The objects the claims of the readings named were read from, each once, in the order of account, source and id. */
+export function derivationSpeakers(db: Db, derivationIds: readonly string[]): ObjectRef[] {
+  return db.all<ObjectRef>(
+    `SELECT DISTINCT account_id AS accountId, source, object_id AS objectId FROM claim
+     WHERE derivation_id IN (SELECT value FROM json_each(?)) ORDER BY account_id, source, object_id`,
+    JSON.stringify(derivationIds)
+  )
+}
+
+/**
+ * Every key the claims read from an object have spoken of while the object lasted, believed now or only in retracted history,
+ * in the order of subject and predicate.
+ */
+export function objectKeys(db: Db, { accountId, source, objectId }: ObjectRef): FactKey[] {
+  return db.all<FactKey>(
+    `SELECT subject_id AS subjectId, predicate FROM object_key WHERE account_id = ? AND source = ? AND object_id = ?
+     ORDER BY subject_id, predicate`,
+    accountId,
+    source,
+    objectId
+  )
+}
+
+/** Forgets the keys an object spoke of, once an erasure has folded them again; returns how many it forgot. */
+export function deleteObjectKeys(db: Db, { accountId, source, objectId }: ObjectRef): number {
+  return db.run("DELETE FROM object_key WHERE account_id = ? AND source = ? AND object_id = ?", accountId, source, objectId).changes
 }
 
 /**
@@ -142,14 +204,20 @@ export function liveObjectsWithoutClaims(db: Db, kinds: readonly string[]): Obje
 }
 
 /**
- * Some of the objects an account's claims were read from, at most `limit`, in the order of source and id: for a removal,
- * which takes them a few at a time.
+ * Some of the objects of an account that spoke of a key, at most `limit`, in the order of source and id: for a removal, a few
+ * at a time.
  */
-export function accountClaimObjects(db: Db, accountId: string, limit: number): ObjectRef[] {
+export function accountSpeakers(db: Db, accountId: string, limit: number): ObjectRef[] {
   return db.all<ObjectRef>(
-    `SELECT DISTINCT account_id AS accountId, source, object_id AS objectId FROM claim
+    `SELECT DISTINCT account_id AS accountId, source, object_id AS objectId FROM object_key
      WHERE account_id = ? ORDER BY source, object_id LIMIT ?`,
     accountId,
     limit
   )
+}
+
+/** The keys as they come, each once and as no more than its two names, in the order of subject and predicate. */
+export function eachKeyOnce(keys: readonly FactKey[]): FactKey[] {
+  const once = new Map(keys.map(({ subjectId, predicate }) => [JSON.stringify([subjectId, predicate]), { subjectId, predicate }]))
+  return [...once.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, key]) => key)
 }

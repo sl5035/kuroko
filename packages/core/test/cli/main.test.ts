@@ -82,6 +82,9 @@ const USAGE = `usage: kuroko <command> [options]
       what the source then says was deleted is erased, and what it does not show is hidden
   rebuild index [--home <dir>]
       derive the search index again from the event log, in place
+  rebuild facts [--home <dir>]
+      read every issue's and pull request's record again from the event log and fold the fact timeline again, in place,
+      writing only what differs from what is stored
   settings [--home <dir>] [--json]
       print every setting the core keeps
   settings set <key> <value> [--home <dir>] [--json]
@@ -129,7 +132,7 @@ const KEYWORD_LEGS = { exact: "ok", keyword: "ok", vector: "off" }
 const NO_MODELS = ["answer model: not set up", "embedding model: not set up", "vectors: 0 embedded, 0 waiting"]
 const ASK_WHAT = "ask needs a question, or --meeting <id> alone to answer what the other side said last in that meeting"
 const FACTS_WHAT = "facts needs the key of an issue or a pull request, such as ENG-101"
-const REBUILD_WHAT = "rebuild needs to be told what to rebuild: index"
+const REBUILD_WHAT = "rebuild needs to be told what to rebuild: index or facts"
 const SET_WHAT = "settings set needs a key and a value"
 const SET_WHICH = `settings set needs the key of a setting: ${SETTING_KEYS.join(", ").replaceAll(".", "\\.")}`
 // What the settings command prints after the notes: every other setting at its default, a line apiece.
@@ -323,8 +326,17 @@ describe("parseCommand", () => {
   })
 
   test("reads rebuild when it is told to rebuild the index, wherever among the options that stands", () => {
-    expect(parseCommand(["rebuild", "index", "--home", "/data/kuroko"], io)).toEqual({ name: "rebuild", home: "/data/kuroko" })
-    expect(parseCommand(["rebuild", "--home=/data/kuroko", "index"], io)).toEqual({ name: "rebuild", home: "/data/kuroko" })
+    const rebuild = { name: "rebuild", home: "/data/kuroko", what: "index" }
+
+    expect(parseCommand(["rebuild", "index", "--home", "/data/kuroko"], io)).toEqual(rebuild)
+    expect(parseCommand(["rebuild", "--home=/data/kuroko", "index"], io)).toEqual(rebuild)
+  })
+
+  test("reads rebuild when it is told to rebuild the facts, wherever among the options that stands", () => {
+    const rebuild = { name: "rebuild", home: "/data/kuroko", what: "facts" }
+
+    expect(parseCommand(["rebuild", "facts", "--home", "/data/kuroko"], io)).toEqual(rebuild)
+    expect(parseCommand(["rebuild", "--home", "/data/kuroko", "facts"], io)).toEqual(rebuild)
   })
 
   test("reads secrets as it reads status", () => {
@@ -484,6 +496,7 @@ describe("parseCommand", () => {
     expect(parseCommand(["search", "rollout"], io)).toMatchObject({ home: development })
     expect(parseCommand(["facts", "ENG-101"], io)).toMatchObject({ home: development })
     expect(parseCommand(["rebuild", "index"], io)).toMatchObject({ home: development })
+    expect(parseCommand(["rebuild", "facts"], io)).toMatchObject({ home: development })
     expect(parseCommand(["settings"], io)).toMatchObject({ home: development })
     expect(parseCommand(["settings", "set", "answer.notes", "made-up notes"], io)).toMatchObject({ home: development })
     expect(parseCommand(["secrets"], io)).toMatchObject({ home: development })
@@ -575,6 +588,9 @@ describe("parseCommand", () => {
     [["rebuild", "index", "wombat-value"], "unexpected argument"],
     [["rebuild", "index", "--json"], "unknown option"],
     [["rebuild", "index", "--home="], "--home needs a folder"],
+    [["rebuild", "Facts"], REBUILD_WHAT],
+    [["rebuild", "facts", "wombat-value"], "unexpected argument"],
+    [["rebuild", "facts", "--json"], "unknown option"],
     [["secrets", "wombat-value"], "unexpected argument"],
     [["secrets", "set", "openai.apiKey", "wombat-value"], "unexpected argument"],
     [["secrets", "--dev"], "unknown option"],
@@ -2328,6 +2344,149 @@ describe("kuroko rebuild index", () => {
     expect(await runCommand(["rebuild", "index", ...homeFlag(standIn.home)], host)).toBe(1)
 
     expect(host.stdout()).toBe("rebuilt the index of acct-work: 3 units, 4 chunks\nrebuilt the index of acct-side: 1 unit, 1 chunk\n")
+    expect(host.stderr()).toBe(complaint)
+  })
+})
+
+describe("kuroko rebuild facts", () => {
+  /** What a stand-in for a core answers a rebuild of the timeline with, but for the counts a test gives it: nothing read or found. */
+  const NOTHING_READ = {
+    items: 0,
+    itemsReplaced: 0,
+    itemsOwed: 0,
+    keysChangedByItems: 0,
+    keys: 0,
+    keysRewritten: 0,
+    versionsRetracted: 0,
+    versionsInserted: 0,
+    versionsRelinked: 0,
+    failed: 0
+  }
+  /** What the command prints of the small workspace, whose two issues and pull request give seven keys: each as the log gives it. */
+  const AS_THE_LOG_GIVES =
+    "read the records of 3 items again: 0 held other claims than the log gives\nfolded 7 keys of the timeline again: 0 were not as believed\n"
+
+  test("has the core that is running on the data folder read its items and fold its keys again, and prints that nothing differed", async () => {
+    const { home, client, platform } = await loadedCore()
+    const before = await client.call("facts.get", { key: "ENG-101" })
+    const host = ownHost()
+
+    expect(await runCommand(["rebuild", "facts", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout()).toBe(AS_THE_LOG_GIVES)
+    expect(host.stderr()).toBe("")
+    expect(platform.logger.records.filter((record) => record.event === "timeline_rebuilt").map((record) => record.fields)).toEqual([
+      { ...NOTHING_READ, items: 3, keys: 7, durationMs: 0 }
+    ])
+    expect(await client.call("facts.get", { key: "ENG-101" })).toEqual(before)
+  })
+
+  test("starts a core of its own when none is running, and rebuilds the timeline of what an earlier command loaded", async () => {
+    const { home, paths } = ownTempHome()
+    const platform = (): TestPlatform => createTestPlatform({ clock: clockAfter(SMALL_WORKSPACE) })
+    await runCommand(["seed", SMALL_WORKSPACE, ...homeFlag(home)], ownHost(), platform())
+    const host = ownHost()
+
+    expect(await runCommand(["rebuild", "facts", ...homeFlag(home)], host, platform())).toBe(0)
+
+    expect(host.stdout()).toBe(AS_THE_LOG_GIVES)
+    expect(host.stderr()).toBe("")
+    expect(fs.existsSync(paths.socket)).toBe(false)
+  })
+
+  test.each([
+    [
+      "none of anything",
+      {},
+      [
+        "read the records of 0 items again: 0 held other claims than the log gives",
+        "folded 0 keys of the timeline again: 0 were not as believed"
+      ]
+    ],
+    [
+      "one of each count",
+      {
+        items: 1,
+        itemsReplaced: 1,
+        itemsOwed: 1,
+        keysChangedByItems: 1,
+        keys: 1,
+        keysRewritten: 1,
+        versionsRetracted: 1,
+        versionsInserted: 1,
+        versionsRelinked: 1
+      },
+      [
+        "read the records of 1 item again: 1 held other claims than the log gives, and was read anew, which changed the facts of 1 key; 1 item waiting in the queue to be read was left to it",
+        "folded 1 key of the timeline again: 1 was not as believed, and was written again (1 version retracted, 1 stored, 1 linked again)"
+      ]
+    ],
+    [
+      "two of each count",
+      {
+        items: 2,
+        itemsReplaced: 2,
+        itemsOwed: 2,
+        keysChangedByItems: 2,
+        keys: 2,
+        keysRewritten: 2,
+        versionsRetracted: 2,
+        versionsInserted: 2,
+        versionsRelinked: 2
+      },
+      [
+        "read the records of 2 items again: 2 held other claims than the log gives, and were read anew, which changed the facts of 2 keys; 2 items waiting in the queue to be read were left to it",
+        "folded 2 keys of the timeline again: 2 were not as believed, and were written again (2 versions retracted, 2 stored, 2 linked again)"
+      ]
+    ],
+    [
+      "an item read anew that changed no fact, and a key written again that only stored versions",
+      { items: 2, itemsReplaced: 1, keys: 7, keysRewritten: 1, versionsInserted: 2 },
+      [
+        "read the records of 2 items again: 1 held other claims than the log gives, and was read anew, which changed the facts of 0 keys",
+        "folded 7 keys of the timeline again: 1 was not as believed, and was written again (0 versions retracted, 2 stored, 0 linked again)"
+      ]
+    ],
+    [
+      "items left to the queue, and no difference",
+      { items: 1, itemsOwed: 2, keys: 2 },
+      [
+        "read the records of 1 item again: 0 held other claims than the log gives; 2 items waiting in the queue to be read were left to it",
+        "folded 2 keys of the timeline again: 0 were not as believed"
+      ]
+    ],
+    [
+      "one item read anew and two left to the queue, each verb agreeing with its own count",
+      { items: 3, itemsReplaced: 1, itemsOwed: 2, keysChangedByItems: 1, keys: 3 },
+      [
+        "read the records of 3 items again: 1 held other claims than the log gives, and was read anew, which changed the facts of 1 key; 2 items waiting in the queue to be read were left to it",
+        "folded 3 keys of the timeline again: 0 were not as believed"
+      ]
+    ]
+  ])(
+    "asks for the rebuild with no parameters, and prints a line for the items and one for the keys: %s",
+    async (_label, counts, printed) => {
+      const standIn = await answeringCore({ "facts.rebuild": { ...NOTHING_READ, ...counts } })
+      const host = ownHost()
+
+      expect(await runCommand(["rebuild", "facts", ...homeFlag(standIn.home)], host)).toBe(0)
+
+      expect(standIn.calls()).toEqual([{ method: "facts.rebuild", params: {} }])
+      expect(host.stdout()).toBe(printed.map((line) => `${line}\n`).join(""))
+      expect(host.stderr()).toBe("")
+    }
+  )
+
+  test.each([
+    [1, "kuroko: 1 item or key could not be read again and keeps what it had: the core's log names its error\n"],
+    [7, "kuroko: 7 items or keys could not be read again and keep what they had: the core's log names their errors\n"]
+  ])("exits with 1 when items or keys could not be read again, %i of them, having printed what was read", async (failed, complaint) => {
+    const standIn = await answeringCore({ "facts.rebuild": { ...NOTHING_READ, items: 3, keys: 7, failed } })
+    const host = ownHost()
+
+    expect(await runCommand(["rebuild", "facts", ...homeFlag(standIn.home)], host)).toBe(1)
+
+    expect(host.stdout()).toBe(AS_THE_LOG_GIVES)
     expect(host.stderr()).toBe(complaint)
   })
 })

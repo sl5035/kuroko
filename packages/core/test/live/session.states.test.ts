@@ -481,6 +481,23 @@ describe("discard", () => {
     expect(bench.handed).toEqual([])
     expect(bench.events.filter((event) => event.type === "transcript")).toEqual([])
   })
+
+  test("tells which subjects' facts the rest of the core says changed with a kept meeting, once its rows are gone, and of none when none did", () => {
+    const quiet = started()
+    quiet.session.discard()
+    const bench = started()
+    bench.changedSubjects = ["entity-eng-101"]
+    const meetingsWhenTold: number[] = []
+    bench.onEmit = (event) => {
+      if (event.type === "facts") meetingsWhenTold.push(listMeetings(bench.db).length)
+    }
+
+    bench.session.discard()
+
+    expect(quiet.events.filter((event) => event.type === "facts")).toEqual([])
+    expect(bench.events.filter((event) => event.type === "facts")).toEqual([{ type: "facts", subjectIds: ["entity-eng-101"] }])
+    expect(meetingsWhenTold).toEqual([0])
+  })
 })
 
 describe("stop", () => {

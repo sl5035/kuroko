@@ -706,16 +706,14 @@ describe("the objects an answer's excerpts were cut from", () => {
     insertAnswer(bench.db, ASKED)
 
     const plan = planOf(bench.db, (noting) => finishAnswer(noting, "answer-1", { ...CITED, objects: [REPLY] }))
-    const ofTheLog = plan.split(" || ").filter((steps) => steps.includes("source_event"))
+    const statements = plan.split(" || ")
+    const ofTheLog = statements.filter((steps) => steps.includes("source_event"))
 
-    // One statement reads the log: it walks the versions of the object alone, and reads once when its answer was asked.
+    // One statement reads the log: it walks the versions of the object alone. When its answer was asked is read once, before it.
     expect(ofTheLog.map((steps) => steps.split(" | "))).toEqual([
-      [
-        "SEARCH source_event USING INDEX source_event_object (account_id=? AND source=? AND object_id=?)",
-        "SCALAR SUBQUERY 1",
-        "SEARCH answer USING INDEX sqlite_autoindex_answer_1 (id=?)"
-      ]
+      ["SEARCH source_event USING INDEX source_event_object (account_id=? AND source=? AND object_id=?)"]
     ])
+    expect(statements.at(0)).toBe("SEARCH answer USING INDEX sqlite_autoindex_answer_1 (id=?)")
   })
 
   test("are erased for an answer by the rule its end was stored by: once one is deleted, and from the moment the removal of their account is asked", () => {

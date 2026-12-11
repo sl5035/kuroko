@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { holdsOneValue, predicateRule, PREDICATES, TIERS } from "../../src/ledger/predicates"
+import { holdsOneValue, isPredicate, predicateRule, PREDICATES, TIERS } from "../../src/ledger/predicates"
 import { KurokoError } from "../../src/platform/errors"
 
 // What a name outside the table is refused with, word for word. It is held at both ends, because `toThrow` takes a
@@ -39,5 +39,10 @@ describe("the predicates", () => {
     expect(() => predicateRule("toString")).toThrow(refusalOf("toString"))
     expect(() => holdsOneValue("reviewer", "linear")).toThrow(refusalOf("reviewer"))
     expect(() => holdsOneValue("reviewer", null)).toThrow(refusalOf("reviewer"))
+  })
+
+  test("a name is one of them only as the table writes it", () => {
+    expect(["owner", "status", "due_date", "decision"].map((name) => isPredicate(name))).toEqual([true, true, true, true])
+    expect(["reviewer", "", "Owner", "toString"].map((name) => isPredicate(name))).toEqual([false, false, false, false])
   })
 })

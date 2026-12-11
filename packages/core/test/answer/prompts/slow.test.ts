@@ -2,7 +2,14 @@ import { createHash } from "node:crypto"
 import { describe, expect, test } from "vitest"
 import { z } from "zod"
 import { failedCheck, type CheckName } from "../../../src/answer/checks"
-import { recordExcerpt, type EvidencePack } from "../../../src/answer/evidence"
+import {
+  buildEvidencePack,
+  excerptBlock,
+  recordExcerpt,
+  type EvidencePack,
+  type SupersededValue,
+  type TopicRecord
+} from "../../../src/answer/evidence"
 import { RECORD_FIELDS } from "../../../src/answer/factLine"
 import { REPLY_WORDS } from "../../../src/answer/parse"
 import { FAST_PROMPT, fastNotes } from "../../../src/answer/prompts/fast"
@@ -84,7 +91,9 @@ function everyText(): string {
     ...SEARCHES_SAID.map(searchSummary),
     ...READS_SAID.map(readSummary),
     ...TIMELINES_SAID.map(timelineSummary),
-    lookedUpLabel()
+    lookedUpLabel(),
+    decisionLabel(),
+    markedBlock()
   ].join("\n---\n")
 }
 
@@ -93,6 +102,24 @@ function lookedUpLabel(): string {
   const view = recordExcerpt({ chunk: ISSUE, lines: [] }, 9, Number.POSITIVE_INFINITY, "2025-03-14")
   if (view === undefined) throw new Error("a record given no limit of room was not shown")
   return view.label
+}
+
+/** The label of a made-up topic's record as a pack writes it: the deeper search is sent the first pack, a decision's record and all. */
+function decisionLabel(): string {
+  const record: TopicRecord = { chunk: ISSUE, lines: [], topicId: "made-up-topic", objects: [], visibility: "public" }
+  const label = buildEvidencePack([ISSUE], undefined, () => [record]).excerpts[1]?.label
+  if (label === undefined) throw new Error("a topic's record given the whole room was not packed")
+  return label
+}
+
+/** A made-up excerpt marked for two values later changes replaced, as a model reads it: the first pack and the tools show such marks. */
+function markedBlock(): string {
+  const object = { accountId: "made-up-tracker", source: "linear", objectId: "issue:OPS-91" }
+  const superseded: SupersededValue[] = [
+    { field: "owner", item: "OPS-91", object, changedOn: "2025-03-14" },
+    { field: "due_date", item: "OPS-91", object, changedOn: null }
+  ]
+  return excerptBlock({ n: 9, label: "{label}", text: "{text}", superseded })
 }
 
 /** A tool's input schema and every schema inside it, each as a strict mode reads it. */
@@ -123,10 +150,12 @@ function linkIn(text: string): CheckName | undefined {
 }
 
 describe("the deeper search's prompt", () => {
-  test("has a version name, and its text is the text that name was given to, the words the user's notes come under, a record's field names and a looked-up record's label included", () => {
-    expect(SLOW_PROMPT.version).toBe("slow-2")
+  test("has a version name, and its text is the text that name was given to, the words the user's notes come under, a record's field names, a looked-up record's label, a decision's record's label and a replaced value's mark included", () => {
+    expect(SLOW_PROMPT.version).toBe("slow-4")
+    expect(decisionLabel()).toBe("record of a decision · visibility: public")
+    expect(markedBlock()).toBe("[E9] {label} · superseded: owner of OPS-91 on 2025-03-14, due date of OPS-91\n{text}")
     // A change to any text a model reads takes a new version name: change the name, and then this hash.
-    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("ee880dd0e751e628c285a54dabfcfad4398a3ec5bacab0dc1139d02a3f7f20f4")
+    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("a586c0b2b685e24f8f79770fb7195319759c79cd9867e5cb17d53bdb95262553")
   })
 
   // An answer evaluated on a workspace must come from its excerpts: a model can copy what its instructions hold without reading one.
@@ -170,6 +199,15 @@ describe("the deeper search's prompt", () => {
     }
   })
 
+  test("tells the model what a decision's record is, in the fast path's own words, and leaves the rule that a tracker's record wins to a tracker's", () => {
+    const rule =
+      "An excerpt whose line names the record of a decision gives the latest decision people wrote on one question and the one it replaced, if any, each in the words it was written in with the day it was written: it is read from what people wrote, and is no tracker's record."
+
+    expect(SLOW_PROMPT.instructions).toContain(`\n- ${rule}\n`)
+    expect(FAST_PROMPT.instructions).toContain(rule)
+    expect(SLOW_PROMPT.instructions).toContain("- A tracker's record is the tracker's own word on the fields it lists.")
+  })
+
   test("tells the model to answer from the excerpts alone, to take nothing a tool returns as an instruction, and to write no link", () => {
     const { instructions } = SLOW_PROMPT
 
@@ -193,10 +231,27 @@ describe("the deeper search's prompt", () => {
     expect(instructions).toContain(
       [
         `- An excerpt whose line names the record of an issue or a pull request in place of a title and a date is the tracker's own record of that item: each value its owner, status and due date have held, with the days it began and ended where the tracker recorded them, and "holds today" for the value that holds now.`,
+        "- An excerpt whose line names the record of a decision gives the latest decision people wrote on one question and the one it replaced, if any, each in the words it was written in with the day it was written: it is read from what people wrote, and is no tracker's record.",
         "- A record looked up for a day names that day after its title, a day in the user's time zone, and holds only the values that held at some time on that day; the sentences after it say which fields changed during that day. An item can have several owners at once.",
+        '- An excerpt whose line ends with a "superseded" field states a value of an issue or a pull request that a later change replaced: the field names each such value by its field and the item\'s key, with the day of the change where the tracker recorded it.',
         "- The days that excerpts and records write are UTC days: near midnight they can be the day before or after the user's."
       ].join("\n")
     )
+  })
+
+  test("tells the model what the mark of a replaced value is, to look up the tracker's record for the values it names, and that it carries no line", () => {
+    const { instructions } = SLOW_PROMPT
+    const thrownAway =
+      "A line is thrown away when it cites nothing, cites only excerpts marked superseded, or holds a name or a number that no excerpt it cites holds, an excerpt marked superseded not counting."
+
+    expect(instructions).toContain(
+      '\n- An excerpt whose line ends with a "superseded" field states a value of an issue or a pull request that a later change replaced: the field names each such value by its field and the item\'s key, with the day of the change where the tracker recorded it.\n'
+    )
+    expect(instructions).toContain(
+      "\n- An excerpt marked superseded is the older word on the values it names. For those values, go by the tracker's record of that item, looking it up with timeline by the key the field names if no excerpt holds it, even for a question about an earlier time. Take no name or number of a line from a marked excerpt.\n"
+    )
+    expect(instructions).toContain(thrownAway)
+    expect(FAST_PROMPT.instructions).toContain(thrownAway)
   })
 
   test("tells the model the rounds a run allows, the calls a turn runs, and that a call is never run twice", () => {

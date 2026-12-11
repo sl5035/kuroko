@@ -2,13 +2,18 @@ import fs from "node:fs"
 import path from "node:path"
 import { expect, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
+import { servingExtractionModel } from "../../src/ingest/extract"
+import { VERDICT_ROLE } from "../../src/ingest/verdictPrompt"
 import { recomputeKey } from "../../src/ledger/facts"
 import { entityIdOf } from "../../src/ledger/ids"
+import { CATALOG } from "../../src/models/catalog"
+import { servingModel } from "../../src/models/config"
 import { devHandlers } from "../../src/server/dev"
 import { finishAnswer, insertAnswer } from "../../src/store/answers"
 import { insertClaim, type FactKey } from "../../src/store/claims"
+import { readSettings } from "../../src/store/settings"
 import { createTestPlatform } from "../../src/testing/index"
-import { at, issue, message, MINUTE, openBench, removal } from "../ingest/support"
+import { at, comment, issue, message, MINUTE, openBench, removal } from "../ingest/support"
 import { said } from "../ledger/support"
 import { ownTempHome } from "../platform/support"
 import { insert } from "../store/migrations/support"
@@ -30,7 +35,14 @@ test("dev.seed tells whoever asked to hear of it which subjects' facts a deletio
   fs.mkdirSync(folder)
   fs.writeFileSync(path.join(folder, "chat.jsonl"), lines([KICKOFF]))
   const { models } = modelsOver(bench)
-  const handlers = devHandlers({ ...bench, models, files: createTestPlatform().files, wake: () => {} })
+  const handlers = devHandlers({
+    ...bench,
+    models,
+    files: createTestPlatform().files,
+    extractionModel: () => null,
+    verdictModel: () => null,
+    wake: () => {}
+  })
   const { socketPath } = await serveRpc(handlers, undefined, { devMethods: true })
   const peer = await greetedPeer(socketPath)
   // A folder's account is named after the folder.
@@ -65,7 +77,14 @@ test("dev.seed tells of the answers a deletion it loaded erased, and then of the
   fs.mkdirSync(folder)
   fs.writeFileSync(path.join(folder, "chat.jsonl"), lines([KICKOFF]))
   const { models } = modelsOver(bench)
-  const handlers = devHandlers({ ...bench, models, files: createTestPlatform().files, wake: () => {} })
+  const handlers = devHandlers({
+    ...bench,
+    models,
+    files: createTestPlatform().files,
+    extractionModel: () => null,
+    verdictModel: () => null,
+    wake: () => {}
+  })
   const { socketPath } = await serveRpc(handlers, undefined, { devMethods: true })
   const peer = await greetedPeer(socketPath)
   await peer.request(1, "dev.seed", { path: folder })
@@ -108,7 +127,14 @@ test("dev.seed tells whoever asked to hear of it whose facts it read from the it
   fs.mkdirSync(folder)
   fs.writeFileSync(path.join(folder, "tracker.jsonl"), lines([issue("issue-1"), issue("issue-2", { key: "ENG-143" })]))
   const { models } = modelsOver(bench)
-  const handlers = devHandlers({ ...bench, models, files: createTestPlatform().files, wake: () => {} })
+  const handlers = devHandlers({
+    ...bench,
+    models,
+    files: createTestPlatform().files,
+    extractionModel: () => null,
+    verdictModel: () => null,
+    wake: () => {}
+  })
   const { socketPath } = await serveRpc(handlers, undefined, { devMethods: true })
   const peer = await greetedPeer(socketPath)
   const listener = await listeningPeer(socketPath, ["facts.changed"])
@@ -121,5 +147,49 @@ test("dev.seed tells whoever asked to hear of it whose facts it read from the it
   expect(await listener.nextJson()).toEqual(eventOf("facts.changed", { subjectIds: [subjectOf("issue-1")] }))
   expect(await listener.nextJson()).toEqual(eventOf("facts.changed", { subjectIds: [subjectOf("issue-2")] }))
   expect(bench.db.all("SELECT kind FROM job")).toEqual([])
+  expect(peer.unread()).toEqual([])
+})
+
+test("dev.extractUnit tells whoever asked to hear of it whose facts its reading changed, once they are stored", async () => {
+  const bench = openBench()
+  const folder = path.join(ownTempHome().home, "team")
+  fs.mkdirSync(folder)
+  // The comment, made on Saturday 2026-10-10, moves the issue's due date of 2026-11-21 to the Friday after it.
+  const ticket = issue("issue-1", { key: "ENG-101", fields: { status: "In Review", assignee: null, dueDate: "2026-11-21" } })
+  const slipping = comment("c1", { parentId: "issue-1", text: "ENG-101 slips to Friday: the review needs another pass." })
+  fs.writeFileSync(path.join(folder, "tracker.jsonl"), lines([ticket, slipping]))
+  const { models, providers, secrets } = modelsOver(bench, ["openai"])
+  const extractionModel = (): string | null => servingExtractionModel(bench.db, secrets, CATALOG)
+  const verdictModel = (): string | null =>
+    servingModel(VERDICT_ROLE, readSettings(bench.db, bench.logger), secrets, CATALOG)?.model ?? null
+  const handlers = devHandlers({ ...bench, models, files: createTestPlatform().files, extractionModel, verdictModel, wake: () => {} })
+  const { socketPath } = await serveRpc(handlers, undefined, { devMethods: true })
+  const peer = await greetedPeer(socketPath)
+  await peer.request(1, "dev.seed", { path: folder })
+  const listener = await listeningPeer(socketPath, ["facts.changed"])
+  const slips = {
+    line: 1,
+    quote: "ENG-101 slips to Friday",
+    basis: "The comment moves the issue's due date.",
+    speech_act: "states",
+    subject: "S1",
+    new_topic: "",
+    predicate: "due_date",
+    value: "Friday",
+    person: "",
+    date_phrase: "Friday",
+    date_iso: "2026-10-16",
+    since_phrase: "",
+    since_iso: "",
+    replaces: ""
+  }
+  providers.openai.extractReply([JSON.stringify({ claims: [slips] })])
+
+  const read = await peer.request(2, "dev.extractUnit", { accountId: "fixture-team", source: "linear", objectId: "c1" })
+
+  expect(read).toMatchObject({ result: { outcome: "read", stored: 1 } })
+  const subjectId = entityIdOf({ accountId: "fixture-team", source: "linear", objectId: "issue-1" })
+  expect(await listener.nextJson()).toEqual(eventOf("facts.changed", { subjectIds: [subjectId] }))
+  // The connection that asked for the reading did not ask to hear of facts.
   expect(peer.unread()).toEqual([])
 })

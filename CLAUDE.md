@@ -42,8 +42,8 @@ Inside `packages/core/src`:
 | `platform/` | The seams: clock, random, HTTP, WebSockets, secrets, files, folder watching, worker threads, logger, paths, Time Machine |
 | `store/` | The one SQLite file: connection, migrations, queries |
 | `connectors/` | The connector contract, the transport its HTTP connectors share and one folder per source |
-| `ingest/` | Appending events with the people and names they give, cutting units and chunks, the embedding and job queues, and the jobs that read sources, check credentials, read items again, sweep and read a tracker's record into facts |
-| `index/` | Keyword search, vector search, fusion |
+| `ingest/` | Appending events with the people and names they give, cutting units and chunks, the embedding and job queues, and the jobs that read sources, check credentials, read items again, sweep, read a tracker's record into facts and have a model read what people write and say into claims |
+| `index/` | Keyword search, vector search, fusion, and the checks of a text's numbers and names |
 | `ledger/` | The fact timeline's rules, and a meeting's brief. Its queries are in `store/` |
 | `answer/` | The answer engine and its prompts |
 | `live/` | The meeting session, speech-to-text clients, the transcript, the echo filter, the watch that notices a question and its chips, and the calendar's cue and match |
@@ -56,7 +56,7 @@ Inside `packages/core/src`:
 
 Beside the folders, `main.ts` builds the real seams and starts a core (`startCore`), `entry.ts` runs a core as a process, and `bench.ts` hands the evaluation some of the core's own parts (`@kuroko/core/bench`).
 
-**Built:** everything in the table. Of the sources, the `fixture` connector, and those Settings connects: a folder on this Mac, Linear, GitHub, Slack by polling, Notion after its notice, and Google's calendar, read only while the brief or the cue is on, into a table of its own. None has been run by hand. A second model's check of an answer's lines, and facts from a tracker's own record. Key terms for speech-to-text, chips, and a meeting's brief and cue, each off until switched on. **Not built:** facts from what people write and say, the slow path on Anthropic's models, Slack's live events, Google's documents, an answer that opens by itself, and the evaluation's simulator and scorers of whole answers.
+**Built:** everything in the table. Of the sources, the `fixture` connector, and those Settings connects: a folder on this Mac, Linear, GitHub, Slack, Notion, and Google's calendar, read only for the brief and the cue. None has been run by hand. A second model's check of an answer's lines, and facts from a tracker's own record. Key terms for speech-to-text, chips, and a meeting's brief and cue, each off until switched on. **Not built:** the slow path on Anthropic's models, Slack's live events, Google's documents, an answer that opens by itself, and the evaluation's simulator and scorers of whole answers.
 
 ### Dependency rules
 
@@ -89,7 +89,7 @@ testing/           everything but the wiring; testing/core.ts alone imports main
 - A new folder, or a new file directly in `packages/core/src`, needs a row in `CORE_LAYERS` (`eslint.config.js`) first.
 - **Only `platform/` may read the clock or the Mac's time zone, draw a random number, set a timer, call `fetch`, open a socket, start a process, watch a folder or start a thread.** Everything else is handed a clock, a random source and a network client, which is what makes replay tests deterministic. The lint cannot see a date turned into text or parsed with no offset, which reads the zone. The one process is `tmutil`, with no shell and an empty environment. The lint names the few Node built-ins the rest of the core may import.
 - The lint knows the builders of the real seams by name (`REAL_SEAMS` and `FOLDER_AND_SOCKET` in `eslint.config.js`). Only `main.ts` may use them all. The builder of a new seam is added to that list.
-- Adding a library to the core is a deliberate change to `CORE_LIBRARIES`. One that parses what a stranger wrote runs only in a worker thread (`THREAD_LIBRARIES`).
+- Adding a library to the core is a deliberate change to `CORE_LIBRARIES`. One that parses a stranger's file runs only in a worker thread (`THREAD_LIBRARIES`).
 
 ## Non-negotiables
 

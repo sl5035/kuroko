@@ -4,6 +4,7 @@ import {
   keyNameOf,
   resolveEmbedding,
   resolveRole,
+  servingModel,
   type EmbeddingModel,
   type ModelCatalog,
   type RoleModel,
@@ -164,6 +165,55 @@ describe("resolveRole", () => {
     const thrown = thrownBy(() => resolveRole("classify", withRole("classify", "openai"), holding(["anthropic"]), CATALOG))
 
     expect(JSON.stringify([thrown, String(thrown)])).not.toContain("made-up-anthropic-key")
+  })
+})
+
+describe.each(TEXT_ROLES)("servingModel for %s", (role) => {
+  test("with nothing set and no key, is none", () => {
+    expect(servingModel(role, settingsAsNew(), holding([]), CATALOG)).toBeNull()
+  })
+
+  test.each(rows(KEYS.filter((keys) => keys.length > 0)))(
+    "with nothing set and %s, is the catalog's choice for the first provider that has a key, OpenAI before Anthropic",
+    (_label, keys) => {
+      const provider = keys.includes("openai") ? "openai" : "anthropic"
+
+      expect(servingModel(role, settingsAsNew(), holding(keys), CATALOG)).toEqual({ provider, ...CATALOG[provider].roles[role] })
+    }
+  )
+
+  test.each(
+    PROVIDER_NAMES.flatMap((provider) => rows(KEYS.filter((keys) => keys.includes(provider))).map((row) => [provider, ...row] as const))
+  )("set to %s, with %s, is what the settings say", (provider, _label, keys) => {
+    expect(servingModel(role, withRole(role, provider), holding(keys), CATALOG)).toEqual({
+      provider,
+      model: `made-up-${provider}-numbat`,
+      effort: "high"
+    })
+  })
+
+  // Never the other provider's model in its place, whatever keys there are.
+  test.each(
+    PROVIDER_NAMES.flatMap((provider) => rows(KEYS.filter((keys) => !keys.includes(provider))).map((row) => [provider, ...row] as const))
+  )("set to %s, with %s, is none", (provider, _label, keys) => {
+    expect(servingModel(role, withRole(role, provider), holding(keys), CATALOG)).toBeNull()
+  })
+})
+
+describe("servingModel", () => {
+  test.each([
+    ["an error", new Error("the keychain could not be read")],
+    ["a refusal of another kind", new RpcError("unavailable", "the keychain could not be read")]
+  ])("throws %s that asking for a key throws, as it was thrown: only a role no key serves is none", (_what, failure) => {
+    const failing: Secrets = {
+      ...holding(["openai"]),
+      has() {
+        throw failure
+      }
+    }
+
+    expect(thrownBy(() => servingModel("extract", settingsAsNew(), failing, CATALOG))).toBe(failure)
+    expect(thrownBy(() => servingModel("extract", withRole("extract", "anthropic"), failing, CATALOG))).toBe(failure)
   })
 })
 

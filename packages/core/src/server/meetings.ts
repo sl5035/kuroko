@@ -3,6 +3,7 @@ import type { Logger } from "../platform/logger"
 import type { Db } from "../store/database"
 import { deleteMeeting, listMeetings, meetingLines, readMeeting, type MeetingSummary } from "../store/meetings"
 import { tellAnswersChanged } from "./answers"
+import { tellFactsChanged } from "./facts"
 import type { MeetingLog } from "./meetingLog"
 import type { ServiceHandlers } from "./rpc"
 import type { SessionStanding } from "./session"
@@ -40,15 +41,16 @@ export function meetingsHandlers({
         throw new RpcError("conflict", "the meeting is in session: discard the session to erase it")
       }
       // Together or not at all: a meeting that is gone must not leave its lines in the log, nor the other way round.
-      const changedAnswers = db.transaction(() => {
-        const answerIds = meetingLog.erase(meetingId)
-        return deleteMeeting(db, meetingId) ? answerIds : undefined
+      const erased = db.transaction(() => {
+        const changed = meetingLog.erase(meetingId)
+        return deleteMeeting(db, meetingId) ? changed : undefined
       })
-      if (changedAnswers === undefined) throw noSuchMeeting()
-      logger.info("live", "meeting_deleted", { meetingId, answers: changedAnswers.length })
+      if (erased === undefined) throw noSuchMeeting()
+      logger.info("live", "meeting_deleted", { meetingId, answers: erased.answerIds.length })
       afterResponse(() => {
         publish("meetings.changed", { meetingId })
-        tellAnswersChanged(publish, changedAnswers)
+        tellAnswersChanged(publish, erased.answerIds)
+        tellFactsChanged(publish, erased.subjectIds)
       })
       return {}
     }

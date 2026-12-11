@@ -150,7 +150,7 @@ A command that stops says why in one line that begins `kuroko recorder:`, and wr
 - `the credential does not offer 1 of the containers named`: `<team id>` is not an id the first probe printed.
 - `… of the planted texts are in nothing the source said`: `wren-lattice` or `sorrel-anchor` is not in the workspace as the tables give it.
 - `1 of the texts to replace are in nothing the source said`: the line above it names the made-up text whose own was never met. The email address was mistyped: correct it, in both passes' commands.
-- `the recording was not written: it holds …`: something in the workspace has the shape of what no recording may hold, and the finding says what kind. Remove it from the workspace, or add a `--replace` for it, and make the pass again.
+- `the recording was not written: it holds …`: something in the workspace has the shape of what no recording may hold, and the finding says what kind. Remove it from the workspace, or add a `--replace` for it, and make the first pass again. A second pass takes no `--replace` that the first did not have: there, hand the lines on.
 - `the connector asks not to be read again before <time>`: half of the key's budget is spent. Make the pass again after that time.
 - `the first pass was made with other options`, or `the account, or a text to replace, is not the first pass's`: the second command is not the first with the switch added, or the key in the shell is another workspace's. Recall the first command from the shell's history and add the switch.
 - `no first pass of linear is recorded there`: the first pass was not made in this checkout.

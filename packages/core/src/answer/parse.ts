@@ -1,3 +1,8 @@
+import { UNSEEN } from "../index/words"
+
+// live/ takes the marks from here: it may import the answer engine, and never the search layer.
+export { UNSEEN }
+
 /** The words a reply opens with when it holds no answer, or holds the sides of a conflict in place of one. */
 export const REPLY_WORDS = ["NOT_RECORDED", "CONFLICT", "NEEDS_DEEP"] as const
 export type ReplyWord = (typeof REPLY_WORDS)[number]
@@ -33,11 +38,6 @@ const MAX_LINES = 3
 const MARK = /\s*\[(?:E(\d+)|S)\]/g
 const DASHES = /^(?:-\s+)+/
 const SAYS_SOMETHING = /[\p{L}\p{N}]/u
-/**
- * What takes no room on a line: a format character such as a zero-width space, and a control character that is no blank.
- * The zero-width no-break space is a format character too, though JavaScript counts it among the blanks.
- */
-export const UNSEEN = /\p{Cf}|(?!\s)\p{Cc}/gu
 // What parts a line into its runs of capital letters and underscores: one of the words is such a run.
 const NOT_OF_A_WORD = /[^A-Z_]+/
 // The words that say a reply holds no answer: read wherever they stand in a line, a reply can only say less.

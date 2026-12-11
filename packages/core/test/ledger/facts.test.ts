@@ -1,10 +1,19 @@
 import { describe, expect, test } from "vitest"
-import { ensureEntity, recomputeKey, replaceObjectClaims, type ObjectClaim, type SourceEntity } from "../../src/ledger/facts"
+import {
+  ensureEntity,
+  recomputeKey,
+  refoldKey,
+  replaceObjectClaims,
+  replaceReadingClaims,
+  type ObjectClaim,
+  type SourceEntity
+} from "../../src/ledger/facts"
 import { entityIdOf } from "../../src/ledger/ids"
 import { KurokoError } from "../../src/platform/errors"
 import { seededRandom, type Random } from "../../src/platform/random"
-import { insertAccount } from "../../src/store/accounts"
-import { deleteObjectClaims, insertClaim, type FactKey } from "../../src/store/claims"
+import { insertAccount, setAccountStatus } from "../../src/store/accounts"
+import { resolveName, type NameMatch } from "../../src/store/aliases"
+import { deleteObjectClaims, insertClaim, type FactKey, type NewClaim } from "../../src/store/claims"
 import type { Db } from "../../src/store/database"
 import { readEntity } from "../../src/store/entities"
 import type { ObjectRef } from "../../src/store/events"
@@ -17,6 +26,10 @@ const SECOND_ISSUE: ObjectRef = { ...ISSUE_OBJECT, objectId: "issue:ENG-102" }
 /** When the store first took the issue in, and a day after it took in the change of owner. */
 const FIRST = "2026-10-01T09:31:00.000Z"
 const NEXT_DAY = "2026-10-11T00:00:00.000Z"
+/** When a message is read again, a day after that. */
+const LATER = "2026-10-12T00:00:00.000Z"
+/** What a name of the issue gives while it is looked up. */
+const THE_ISSUE: NameMatch[] = [{ kind: "entity", entityId: ISSUE, type: "issue" }]
 /** The issue's state: a second key of the same subject. */
 const STATUS: FactKey = { subjectId: ISSUE, predicate: "status" }
 /** A message of a channel: an object of its own, which a model reads claims from. */
@@ -49,6 +62,24 @@ function written(value: string, at: string, message = MESSAGE.objectId): Said {
 function read(claim: Said): ObjectClaim {
   const { accountId: _accountId, source: _source, objectId: _objectId, ...rest } = said(claim)
   return rest
+}
+
+/** Stores a name of the issue that a model read from a claim: nothing in the core writes such a name yet. */
+function readFrom(db: Db, alias: string, claimId: string): void {
+  insert(db, "alias", {
+    target_kind: "entity",
+    target_id: ISSUE,
+    alias,
+    alias_norm: alias,
+    kind: "phrase",
+    origin: "llm",
+    claim_id: claimId
+  })
+}
+
+/** Every stored name, in the order of the names. */
+function names(db: Db): string[] {
+  return db.all<{ alias: string }>("SELECT alias FROM alias ORDER BY alias").map((row) => row.alias)
 }
 
 /** The list in an order the random source decides. */
@@ -89,6 +120,39 @@ function retracted(db: Db): string {
 
 function count(db: Db, table: "claim" | "fact" | "fact_claim"): number {
   return db.get<{ total: number }>(`SELECT count(*) AS total FROM ${table}`)?.total ?? -1
+}
+
+/** How many rows the connection has changed so far, in any table and by any means. */
+function changes(db: Db): number {
+  return db.get<{ total: number }>("SELECT total_changes() AS total")?.total ?? -1
+}
+
+/** Every row of the versions and of their links, all columns. */
+function rows(db: Db): { facts: object[]; links: object[] } {
+  return { facts: db.all("SELECT * FROM fact ORDER BY id"), links: db.all("SELECT * FROM fact_claim ORDER BY fact_id, claim_id, role") }
+}
+
+/** The row of the believed version of a value, where only one is. */
+function believedRow(db: Db, value: string): number {
+  return db.get<{ id: number }>("SELECT id FROM fact WHERE value_key = ? AND retracted_at IS NULL", value)?.id ?? -1
+}
+
+/**
+ * What every believed version of a key rests on, each claim named by what it says rather than by its id, which names its subject:
+ * "…, maya@10-01T09:30 basis maya@10-01T09:30, maya@10-01T09:30 closes theo@10-10T10:05, …".
+ */
+function evidenceOf(db: Db, { subjectId, predicate }: FactKey): string {
+  return db
+    .all<{ value: string; from: string; role: string; claimed: string; at: string }>(
+      `SELECT fact.value_key AS value, fact.valid_from AS "from", link.role, claim.value_key AS claimed, claim.effective_from AS at
+       FROM fact CROSS JOIN fact_claim AS link ON link.fact_id = fact.id CROSS JOIN claim ON claim.id = link.claim_id
+       WHERE fact.subject_id = ? AND fact.predicate = ? AND fact.retracted_at IS NULL`,
+      subjectId,
+      predicate
+    )
+    .map(({ value, from, role, claimed, at }) => `${value}@${from.slice(5, 16)} ${role} ${claimed}@${at.slice(5, 16)}`)
+    .sort()
+    .join(", ")
 }
 
 describe("ensureEntity", () => {
@@ -388,6 +452,131 @@ describe("recomputeKey", () => {
   })
 })
 
+describe("refoldKey", () => {
+  /** When Sam took the issue over, by its tracker's word, when the key was folded, and the next day. */
+  const TAKEN_OVER = "2026-10-20T08:00:00.000Z"
+  const FOLDED = "2026-10-20T08:01:00.000Z"
+  const AGAIN = "2026-10-21T00:00:00.000Z"
+
+  /** The issue's owner as its tracker recorded it, Maya, then Theo, then Sam, folded once: three believed versions. */
+  function owned(db: Db): void {
+    insertClaim(db, said({ value: "maya", at: CREATED }))
+    insertClaim(db, said({ value: "theo", at: CHANGED }))
+    insertClaim(db, said({ value: "sam", at: TAKEN_OVER }))
+    recomputeKey(db, OWNER, FOLDED)
+  }
+
+  test("finds a sound key as it is: every believed version kept, and nothing retracted, stored or linked again", () => {
+    const db = timelineDatabase()
+    owned(db)
+    const before = changes(db)
+    const sound = rows(db)
+
+    expect(refoldKey(db, OWNER, AGAIN)).toEqual({ retracted: 0, inserted: 0, kept: 3, relinked: 0 })
+
+    expect(changes(db) - before).toBe(0)
+    expect(rows(db)).toEqual(sound)
+  })
+
+  test("stores again a believed version that was deleted, so the key believes what it did, and finds nothing more the next time", () => {
+    const db = timelineDatabase()
+    owned(db)
+    const belief = believedOf(db, OWNER)
+    // Theo's, the middle one: Maya's version names it as what closed hers, so it has to come back under the name it had.
+    db.run("DELETE FROM fact WHERE id = ?", believedRow(db, "theo"))
+
+    expect(refoldKey(db, OWNER, AGAIN)).toEqual({ retracted: 0, inserted: 1, kept: 2, relinked: 0 })
+
+    expect(believedOf(db, OWNER)).toBe(belief)
+    expect(unsound(db, OWNER)).toEqual([])
+    expect(refoldKey(db, OWNER, "2026-10-22T00:00:00.000Z")).toEqual({ retracted: 0, inserted: 0, kept: 3, relinked: 0 })
+  })
+
+  test("stores again the open version that was retracted by hand, and leaves that retraction as history", () => {
+    const db = timelineDatabase()
+    owned(db)
+    const belief = believedOf(db, OWNER)
+    // A retraction is the one update the table takes.
+    db.run("UPDATE fact SET retracted_at = ?, retract_reason = 'gone' WHERE id = ?", FOLDED, believedRow(db, "sam"))
+
+    expect(refoldKey(db, OWNER, AGAIN)).toEqual({ retracted: 0, inserted: 1, kept: 2, relinked: 0 })
+
+    expect(believedOf(db, OWNER)).toBe(belief)
+    expect(retracted(db)).toBe("sam:gone")
+  })
+
+  test("200 orders of arrival leave every believed version resting on what a fold of all the claims gives, the same in each", () => {
+    const db = timelineDatabase()
+    const random = seededRandom(12345)
+    const evidences = new Set<string>()
+
+    for (let run = 0; run < 200; run += 1) {
+      // The orders of the test of recomputeKey: an even run folds as each claim arrives, an odd one once all eight are there.
+      const issue: ObjectRef = { ...ISSUE_OBJECT, objectId: `issue:RUN-${run}` }
+      const key: FactKey = { subjectId: ensureEntity(db, { ...issue, type: "issue", label: `RUN-${run}` }, CREATED), predicate: "owner" }
+      shuffled(HISTORY, random).forEach((claim, arrival) => {
+        insertClaim(db, said({ ...claim, key, object: claim.object ?? issue }))
+        if (run % 2 === 0) recomputeKey(db, key, `2026-11-10T00:0${arrival}:00.000Z`)
+      })
+      recomputeKey(db, key, "2026-11-11T00:00:00.000Z")
+
+      expect(refoldKey(db, key, "2026-11-12T00:00:00.000Z"), `run ${run}`).toEqual({ retracted: 0, inserted: 0, kept: 7, relinked: 0 })
+      evidences.add(evidenceOf(db, key))
+    }
+
+    expect([...evidences]).toHaveLength(1)
+  })
+
+  test("folds no subject that an account on its way out holds, nor one that is gone, and writes nothing", () => {
+    const db = timelineDatabase()
+    owned(db)
+    // A claim the fold would store a version for, were the subject read: Ines after Sam.
+    insertClaim(db, said({ value: "ines", at: "2026-10-20T12:00:00.000Z" }))
+    setAccountStatus(db, ACCOUNT, "disconnected")
+    const before = changes(db)
+    const held = rows(db)
+
+    expect(refoldKey(db, OWNER, AGAIN)).toBeUndefined()
+    expect(refoldKey(db, { subjectId: "entity-nowhere", predicate: "owner" }, AGAIN)).toBeUndefined()
+
+    expect(changes(db) - before).toBe(0)
+    expect(rows(db)).toEqual(held)
+  })
+
+  test("refuses a predicate the table of predicates does not hold, and writes nothing", () => {
+    const db = timelineDatabase()
+    owned(db)
+    const wombat: FactKey = { subjectId: ISSUE, predicate: "wombat" }
+    // As a model's reply could have named it, read from a message.
+    insertClaim(db, said({ ...written("maya", CHANGED), key: wombat }))
+    const before = changes(db)
+    const held = rows(db)
+
+    expect(() => refoldKey(db, wombat, AGAIN)).toThrow(/^predicate = wombat is not one of owner, status, due_date, decision$/)
+    expect(() => refoldKey(db, wombat, AGAIN)).toThrow(KurokoError)
+
+    expect(changes(db) - before).toBe(0)
+    expect(rows(db)).toEqual(held)
+  })
+
+  test("retracts as gone every believed version of a key whose every claim went, and then finds its history as it is", () => {
+    const db = timelineDatabase()
+    owned(db)
+    db.run("DELETE FROM claim WHERE subject_id = ? AND predicate = 'owner'", ISSUE)
+
+    expect(refoldKey(db, OWNER, AGAIN)).toEqual({ retracted: 3, inserted: 0, kept: 0, relinked: 0 })
+
+    expect(believedOf(db, OWNER)).toBe("")
+    expect(retracted(db)).toBe("sam:gone theo:gone maya:gone")
+    // Retracted history alone, with no claim and no believed version: there is nothing to write.
+    const before = changes(db)
+    const held = rows(db)
+    expect(refoldKey(db, OWNER, "2026-10-22T00:00:00.000Z")).toEqual({ retracted: 0, inserted: 0, kept: 0, relinked: 0 })
+    expect(changes(db) - before).toBe(0)
+    expect(rows(db)).toEqual(held)
+  })
+})
+
 describe("replaceObjectClaims", () => {
   // What the issue's own record says: Maya from the start, Theo since the change, and a state that is still to do.
   const maya = read({ value: "maya", at: CREATED })
@@ -531,6 +720,28 @@ describe("replaceObjectClaims", () => {
     ])
   })
 
+  test("takes the names a model read from the claims it replaces, one stored again under its id too, and leaves another object's", () => {
+    const db = timelineDatabase()
+    const sam = read(written("sam", NEXT_DAY))
+    const ines = read(written("ines", "2026-10-15T08:00:00.000Z"))
+    const jonas = written("jonas", "2026-10-20T08:00:00.000Z", "message:C01/2")
+    replaceObjectClaims(db, MESSAGE, [sam, ines], RECORDED)
+    replaceObjectClaims(db, { ...MESSAGE, objectId: "message:C01/2" }, [read(jonas)], RECORDED)
+    readFrom(db, "the ledger work", sam.id)
+    readFrom(db, "the payments work", ines.id)
+    readFrom(db, "the billing work", said(jonas).id)
+    expect(resolveName(db, "the ledger work")).toEqual(THE_ISSUE)
+
+    // The message is read again: it names Sam still, in the same claim, and Ines no more.
+    replaceObjectClaims(db, MESSAGE, [sam], LATER)
+
+    expect(names(db)).toEqual(["the billing work"])
+    expect(resolveName(db, "the ledger work")).toEqual([])
+    expect(resolveName(db, "the payments work")).toEqual([])
+    expect(resolveName(db, "the billing work")).toEqual(THE_ISSUE)
+    expect(db.all("SELECT id FROM claim WHERE object_id = ?", MESSAGE.objectId)).toEqual([{ id: sam.id }])
+  })
+
   test("when one claim is refused, the object keeps the claims and the facts it had", () => {
     const db = timelineDatabase()
     replaceObjectClaims(db, ISSUE_OBJECT, [todo, maya, theo], RECORDED)
@@ -547,5 +758,137 @@ describe("replaceObjectClaims", () => {
     expect(believedOf(db, STATUS)).toBe("state-1[10-01T09:30,open)")
     expect(versions(db)).toEqual(before)
     expect(retracted(db)).toBe("")
+  })
+})
+
+describe("replaceReadingClaims", () => {
+  /** A reply in the message's thread: an object of its own, read in the same unit. */
+  const REPLY = "message:C01/1.1"
+  /** A message of another channel, read in another unit. */
+  const ELSEWHERE = "message:C02/1"
+  // What the thread's first reading gave: its first line proposes Sam for the issue, and its reply says the issue is under way.
+  const sam = (reading: string): NewClaim => readIn(reading, written("sam", NEXT_DAY))
+  const started = (reading: string): NewClaim =>
+    readIn(reading, { ...written("state-2", NEXT_DAY, REPLY), key: STATUS, kind: "category", text: "In Progress", category: "started" })
+  /** What the other channel's reading gave: Ines, a few days later. */
+  const ines = readIn("reading-other", written("ines", "2026-10-15T08:00:00.000Z", ELSEWHERE))
+
+  /** A claim of one reading of a unit, from whichever of its lines. */
+  function readIn(reading: string, claim: Said): NewClaim {
+    return { ...said(claim), derivationId: reading }
+  }
+
+  /** The database with the thread's first reading and the other channel's stored. */
+  function withReadings(): Db {
+    const db = timelineDatabase()
+    replaceReadingClaims(db, [], [sam("reading-1"), started("reading-1")], RECORDED)
+    replaceReadingClaims(db, [], [ines], RECORDED)
+    return db
+  }
+
+  test("stores a first reading's claims from every line, and names the keys whose facts changed, by subject and then predicate", () => {
+    const db = timelineDatabase()
+
+    expect(replaceReadingClaims(db, [], [started("reading-1"), sam("reading-1")], RECORDED)).toEqual([OWNER, STATUS])
+
+    expect(db.all("SELECT derivation_id AS reading, object_id AS objectId, predicate FROM claim ORDER BY 2")).toEqual([
+      { reading: "reading-1", objectId: MESSAGE.objectId, predicate: "owner" },
+      { reading: "reading-1", objectId: REPLY, predicate: "status" }
+    ])
+    expect(believedOf(db, OWNER)).toBe("sam[10-11T00:00,open):proposed")
+    expect(believedOf(db, STATUS)).toBe("state-2[10-11T00:00,open):proposed")
+  })
+
+  test("replaces every claim of the readings named, folds a key only the replaced claims spoke of, and keeps another reading's", () => {
+    const db = withReadings()
+    const topic = "topic-billing"
+    insert(db, "entity", { id: topic, type: "topic", label: "Billing migration", created_at: CREATED })
+    const decision: FactKey = { subjectId: topic, predicate: "decision" }
+    // The thread read again in a new state: its first line says what it said, and its reply now decides on the topic instead.
+    const decided = readIn("reading-2", { ...written("3", LATER, REPLY), kind: "text", key: decision })
+
+    expect(replaceReadingClaims(db, ["reading-1"], [decided, sam("reading-2")], LATER)).toEqual([STATUS, decision])
+
+    expect(db.all("SELECT derivation_id AS reading, object_id AS objectId, predicate FROM claim ORDER BY 1, 2")).toEqual([
+      { reading: "reading-2", objectId: MESSAGE.objectId, predicate: "owner" },
+      { reading: "reading-2", objectId: REPLY, predicate: "decision" },
+      { reading: "reading-other", objectId: ELSEWHERE, predicate: "owner" }
+    ])
+    expect(believedOf(db, OWNER)).toBe("sam[10-11T00:00,10-15T08:00):proposed ines[10-15T08:00,open):proposed")
+    expect(believedOf(db, decision)).toBe("3[10-12T00:00,open)")
+    // The state's version is retracted, not deleted, and the reply is still known to have spoken of it, for a deletion to find.
+    expect(believedOf(db, STATUS)).toBe("")
+    expect(db.all("SELECT value_key AS value, retract_reason AS why, retracted_at AS at FROM fact WHERE predicate = 'status'")).toEqual([
+      { value: "state-2", why: "gone", at: LATER }
+    ])
+    expect(db.all("SELECT predicate FROM object_key WHERE object_id = ? ORDER BY predicate", REPLY)).toEqual([
+      { predicate: "decision" },
+      { predicate: "status" }
+    ])
+
+    // The same lines read once more, under the next reading.
+    expect(
+      replaceReadingClaims(db, ["reading-2"], [{ ...decided, derivationId: "reading-3" }, sam("reading-3")], "2026-10-13T00:00:00.000Z")
+    ).toEqual([])
+  })
+
+  test("a claim stored again under its id keeps the versions it is evidence of, each linked to it again", () => {
+    const db = timelineDatabase()
+    replaceReadingClaims(db, [], [sam("reading-1"), started("reading-1")], RECORDED)
+    const before = rows(db)
+    // The delete of a claim takes its links: they are made again, as they were.
+    expect(before.links).toHaveLength(2)
+
+    expect(replaceReadingClaims(db, ["reading-1"], [sam("reading-2"), started("reading-2")], LATER)).toEqual([])
+
+    expect(rows(db)).toEqual(before)
+    expect(db.all("SELECT DISTINCT derivation_id AS reading FROM claim")).toEqual([{ reading: "reading-2" }])
+  })
+
+  test("stores a claim the reading gives twice once", () => {
+    const db = timelineDatabase()
+
+    expect(replaceReadingClaims(db, [], [sam("reading-1"), started("reading-1"), sam("reading-1")], RECORDED)).toEqual([OWNER, STATUS])
+
+    expect(count(db, "claim")).toBe(2)
+  })
+
+  test("takes the names read from the claims it replaces, one stored again under its id too, and leaves another reading's", () => {
+    const db = withReadings()
+    readFrom(db, "the ledger work", sam("reading-1").id)
+    readFrom(db, "the payments work", started("reading-1").id)
+    readFrom(db, "the billing work", ines.id)
+    expect(resolveName(db, "the ledger work")).toEqual(THE_ISSUE)
+
+    replaceReadingClaims(db, ["reading-1"], [sam("reading-2")], LATER)
+
+    expect(names(db)).toEqual(["the billing work"])
+    expect(resolveName(db, "the ledger work")).toEqual([])
+    expect(resolveName(db, "the payments work")).toEqual([])
+    expect(resolveName(db, "the billing work")).toEqual(THE_ISSUE)
+  })
+
+  test("when one claim is refused, the readings keep the claims, the names and the facts they had", () => {
+    const db = withReadings()
+    readFrom(db, "the ledger work", sam("reading-1").id)
+    const stored = (): object => ({
+      claims: db.all("SELECT * FROM claim ORDER BY id"),
+      keys: db.all("SELECT * FROM object_key ORDER BY object_id, predicate"),
+      ...rows(db)
+    })
+    const before = stored()
+    const reviewer = readIn("reading-2", { ...written("sam", LATER), key: { subjectId: ISSUE, predicate: "reviewer" } })
+
+    // Refused by the store when another reading's claim comes in again, and by the table of predicates half way through the
+    // fold, once the owner's proposal is retracted.
+    expect(() => replaceReadingClaims(db, ["reading-1"], [{ ...ines, derivationId: "reading-2" }], LATER)).toThrow(
+      /^UNIQUE constraint failed: claim\.id$/
+    )
+    expect(() => replaceReadingClaims(db, ["reading-1"], [reviewer], LATER)).toThrow(
+      /^predicate = reviewer is not one of owner, status, due_date, decision$/
+    )
+
+    expect(stored()).toEqual(before)
+    expect(names(db)).toEqual(["the ledger work"])
   })
 })

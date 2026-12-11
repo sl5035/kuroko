@@ -33,10 +33,10 @@ export function fileMode(file: string): string {
 }
 
 /**
- * The steps the engine takes for every statement `work` runs, as one line. The statements are the function's own: it is
- * handed a connection that notes each one with what was bound to it and passes the call on to the real connection.
+ * A connection that notes each statement run on it with what was bound to it, and passes the call on to the real connection:
+ * `ran` can be read after an asynchronous walk has been awaited.
  */
-export function planOf(db: Db, work: (noting: Db) => unknown): string {
+export function notingDb(db: Db): { noting: Db; ran: { sql: string; params: SqlValue[] }[] } {
   const ran: { sql: string; params: SqlValue[] }[] = []
   const noting: Db = {
     ...db,
@@ -53,6 +53,15 @@ export function planOf(db: Db, work: (noting: Db) => unknown): string {
       return db.all<T>(sql, ...params)
     }
   }
+  return { noting, ran }
+}
+
+/**
+ * The steps the engine takes for every statement `work` runs, as one line. The statements are the function's own: it is
+ * handed a connection that notes each one with what was bound to it and passes the call on to the real connection.
+ */
+export function planOf(db: Db, work: (noting: Db) => unknown): string {
+  const { noting, ran } = notingDb(db)
   work(noting)
   return ran
     .map(({ sql, params }) =>

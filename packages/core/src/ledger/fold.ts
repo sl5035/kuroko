@@ -95,6 +95,8 @@ function placeWeaker(key: FactKey, claim: KeyClaim, asserted: readonly Stretch[]
   if (newest === undefined || at >= newest.validFrom) {
     const same = beside.find((stretch) => stretch.valueKey === claim.valueKey && stretch.validTo === null)
     if (same !== undefined) {
+      // A proposal is as strong as the strongest claim behind it: what was said and then written is ended by no speech.
+      same.tier = Math.min(same.tier, claim.tier)
       same.claims.push({ claimId: claim.id, role: "corroborates" })
       return
     }

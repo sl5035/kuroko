@@ -12,6 +12,7 @@ import { openDatabase, type Db, type SqlValue } from "../../src/store/database"
 import { readEntity } from "../../src/store/entities"
 import type { ObjectRef } from "../../src/store/events"
 import { factsAsOf, subjectFacts, type Fact } from "../../src/store/facts"
+import { appendIdentityDecision, type IdentityDecision } from "../../src/store/identityDecisions"
 import { MemoryLogger } from "../../src/testing/index"
 import { said, type Said } from "../ledger/support"
 import { insert, rowsOf, TIMELINE_TABLES } from "../store/migrations/support"
@@ -136,6 +137,14 @@ function held(bench: Bench): number[] {
   )
 }
 
+/** Every row of what the user decided about who is who, oldest first, as the table holds it whatever became of the identity. */
+function decisions({ db }: Bench): IdentityDecision[] {
+  return db.all<IdentityDecision>(
+    `SELECT seq, at, identity_id AS identityId, from_principal AS fromPrincipal, to_principal AS toPrincipal, action
+     FROM identity_decision ORDER BY seq`
+  )
+}
+
 /** The kinds of the jobs in the queue, in the order of the kinds. */
 function jobs({ db }: Bench): string[] {
   return db.all<{ kind: string }>("SELECT kind FROM job ORDER BY kind").map((job) => job.kind)
@@ -224,7 +233,7 @@ describe("the removal of an account, and the timeline", () => {
     const marked = readAccount(bench.db, ACCOUNT)?.status
     const rest = await drain(bench, handlers)
 
-    expect([TIMELINE_STEP.entities, TIMELINE_STEP.objects, TIMELINE_STEP.identities]).toEqual([2, 2, 4])
+    expect([TIMELINE_STEP.entities, TIMELINE_STEP.readings, TIMELINE_STEP.objects, TIMELINE_STEP.identities]).toEqual([2, 4, 2, 4])
     expect(left).toEqual([
       [3, 5, 2, 1, 1, 1],
       [1, 3, 2, 1, 1, 1],
@@ -343,6 +352,33 @@ describe("the removal of an account, and the timeline", () => {
     expect(bench.db.all("SELECT target_id AS target, alias FROM alias")).toEqual([
       { target: `theo-of-${OTHER_ACCOUNT}`, alias: "Theo Brandt" }
     ])
+  })
+
+  test("afterwards no decision of the user's names an identity it had, and those about the other account's identities stay", async () => {
+    const bench = filled()
+    // The user joined Theo, whom both accounts know, to Wren, whom the account alone knows, and parted them again: a merge
+    // and an undo of each of his identities.
+    const theo = [`theo-of-${ACCOUNT}`, `theo-of-${OTHER_ACCOUNT}`]
+    for (const identityId of theo) {
+      appendIdentityDecision(bench.db, { at: at(5), identityId, fromPrincipal: "theo", toPrincipal: "wren", action: "merge" })
+    }
+    for (const identityId of theo) {
+      appendIdentityDecision(bench.db, { at: at(6), identityId, fromPrincipal: "wren", toPrincipal: "theo", action: "undo" })
+    }
+    const itsIdentities = bench.db.all<{ id: string }>("SELECT id FROM identity WHERE account_id = ?", ACCOUNT).map((row) => row.id)
+    const namesIts = (row: IdentityDecision): boolean => itsIdentities.includes(row.identityId)
+    const before = decisions(bench)
+    disconnectAccount(bench, ACCOUNT)
+
+    const ran = await drain(bench, disconnectHandlers(bench))
+
+    expect(itsIdentities.toSorted()).toEqual([`theo-of-${ACCOUNT}`, `wren-of-${ACCOUNT}`])
+    expect(before.filter(namesIts).map((row) => row.seq)).toEqual([1, 3])
+    expect(ran).toMatchObject({ failed: 0 })
+    expect(readAccount(bench.db, ACCOUNT)).toBeUndefined()
+    expect(decisions(bench).filter(namesIts)).toEqual([])
+    // The other account's identity is in use, so what the user decided of it stays, Wren's id and all.
+    expect(decisions(bench)).toEqual(before.filter((row) => !namesIts(row)))
   })
 
   test("a step of the timeline that fails takes nothing, and is tried again", async () => {

@@ -7,6 +7,7 @@ import type { Db } from "../../src/store/database"
 import { readEntity } from "../../src/store/entities"
 import type { ObjectRef } from "../../src/store/events"
 import { factEvidence, factsAsOf, subjectFacts, type Fact } from "../../src/store/facts"
+import { keepQuestions } from "../../src/store/topics"
 import { ISSUE_OBJECT, OWNER, said, type Said } from "../ledger/support"
 import { insert } from "./migrations/support"
 import { ACCOUNT, CHANGED, CREATED, ISSUE, RECORDED, timelineDatabase } from "./timelineTables/support"
@@ -39,9 +40,16 @@ function decided(value: string, at: string, object: ObjectRef, key = DECISION): 
   return { value, at, tier: 2, kind: "text", key, object }
 }
 
-/** Stores a topic, which is of no account. */
+/** Stores a topic, which is of no account, with a label in its row that nothing reads: a topic's is made of its claims' questions. */
 function topic(db: Db, id: string, label: string): void {
   insert(db, "entity", { id, type: "topic", label, created_at: CREATED })
+}
+
+/** Stores what written text decided about a topic, and the question it was read with. */
+function decide(db: Db, question: string, claim: Said): void {
+  const stored = said(claim)
+  insertClaim(db, stored)
+  keepQuestions(db, [{ claimId: stored.id, question, names: true }])
 }
 
 /**
@@ -55,8 +63,8 @@ function twoAccounts(): Db {
   insertClaim(db, said({ value: "maya", at: CREATED }))
   insertClaim(db, said({ value: "ines", at: CHANGED, tier: 2, object: message("1") }))
   insertClaim(db, said({ value: "state-2", at: CREATED, key: STATUS, kind: "category", text: "In Review", category: "started" }))
-  insertClaim(db, said(decided("5", CREATED, message("2"))))
-  insertClaim(db, said(decided("3", CHANGED, comment("c-1"))))
+  decide(db, "What is the cap?", decided("5", CREATED, message("2")))
+  decide(db, "What is the cap?", decided("3", CHANGED, comment("c-1")))
   for (const key of [OWNER, STATUS, DECISION]) recomputeKey(db, key, RECORDED)
   return db
 }
@@ -198,22 +206,23 @@ describe("the reads of the timeline, while an account is on its way out", () => 
     const labels = (): (string | undefined)[] => ["topic-lone", "topic-bare", TOPIC].map((id) => readEntity(db, id)?.label)
     topic(db, "topic-lone", "Who reviews the wombat?")
     topic(db, "topic-bare", "What nobody spoke of")
-    insertClaim(db, said(decided("sam", CREATED, message("5"), lone)))
+    decide(db, "Who reviews the wombat?", decided("sam", CREATED, message("5"), lone))
     recomputeKey(db, lone, RECORDED)
     const before = labels()
 
     setAccountStatus(db, CHAT, "disconnected")
 
-    expect(before).toEqual(["Who reviews the wombat?", "What nobody spoke of", "What is the cap?"])
+    // Nothing speaks of the second, whose row's label is no question any claim was read with.
+    expect(before).toEqual(["Who reviews the wombat?", "", "What is the cap?"])
     // The chat alone spoke of the first. The tracker's comment speaks of the last, whose one key answers nothing all the same.
-    expect(labels()).toEqual([undefined, "What nobody spoke of", "What is the cap?"])
+    expect(labels()).toEqual([undefined, "", "What is the cap?"])
     expect(everyRead(db, lone)).toEqual(threeTimes())
     const written = changes(db)
     expect(recomputeKey(db, lone, "2026-10-20T08:01:00.000Z")).toEqual({ retracted: 0, inserted: 0, kept: 0 })
     expect(changes(db) - written).toBe(0)
     // An account that is paused is in use: once a comment of it speaks of the topic too, the topic is read again.
     setAccountStatus(db, ACCOUNT, "paused")
-    insertClaim(db, said(decided("theo", CHANGED, comment("c-2"), lone)))
+    decide(db, "Who reviews the wombat?", decided("theo", CHANGED, comment("c-2"), lone))
     expect(readEntity(db, "topic-lone")?.label).toBe("Who reviews the wombat?")
   })
 
@@ -255,8 +264,8 @@ describe("the reads of the timeline, while an account is on its way out", () => 
     // which stays, gives its issue, as a tracker's word so that every read gives it, and a topic that it alone decided.
     insertClaim(db, said({ value: "2026-11-14", at: CREATED, kind: "date", key: workDate, object: message("6") }))
     insertClaim(db, said({ value: "2026-11-21", at: CREATED, kind: "date", key: sideDate, object: message("7") }))
-    insertClaim(db, said(decided("theo", CREATED, comment("c-3"), workTopic)))
-    insertClaim(db, said(decided("wren", CREATED, { ...sideIssue, objectId: "comment:c-4" }, sideTopic)))
+    decide(db, "Who reviews?", decided("theo", CREATED, comment("c-3"), workTopic))
+    decide(db, "Who deploys?", decided("wren", CREATED, { ...sideIssue, objectId: "comment:c-4" }, sideTopic))
     const spoken: [key: FactKey, value: string][] = [
       [workDate, "2026-11-14"],
       [sideDate, "2026-11-21"],

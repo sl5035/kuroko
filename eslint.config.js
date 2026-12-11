@@ -177,14 +177,18 @@ const MODEL_SDKS = [
   { library: "@anthropic-ai/sdk", adapter: `${CORE_SRC}/models/anthropic.ts` }
 ]
 
-// Each library that reads what a stranger wrote, with the one file that may import it: that file runs only in a worker
+// Each library that parses a stranger's file, with the one file that may import it: that file runs only in a worker
 // thread, where a hostile file meets the thread's bounds and not the core's.
 const THREAD_LIBRARIES = [{ library: "unpdf", file: `${CORE_SRC}/connectors/localfs/pdfText.ts` }]
+
+// chrono-node reads the clock when it is not handed the day it counts from, which no list of imports can see: one file may import
+// it, and that file always hands it the day.
+const DATE_LIBRARY = { library: "chrono-node/en", file: `${CORE_SRC}/ledger/dates.ts` }
 
 // The libraries the core may import besides Node's own modules. A model SDK or a thread's library joins them only through
 // a table above.
 const CORE_LIBRARIES = [
-  ...["@kuroko/protocol", "sqlite-vec", "ws", "zod"],
+  ...["@kuroko/protocol", "sqlite-vec", "ws", "zod", DATE_LIBRARY.library],
   ...MODEL_SDKS.map(({ library }) => library),
   ...THREAD_LIBRARIES.map(({ library }) => library)
 ]
@@ -221,6 +225,14 @@ function coreImports(file) {
     { target: "^@kuroko/core(/|$)", message: "Code inside the core imports its own files by relative path." },
     ...refuseModelSdks(file),
     ...refuseThreadLibraries(file),
+    ...(file === DATE_LIBRARY.file
+      ? []
+      : [
+          {
+            target: "^chrono-node(/.*)?$",
+            message: `Only ${DATE_LIBRARY.file} may import chrono-node: there it is always handed the day it counts from, so it reads no clock.`
+          }
+        ]),
     {
       // Everything else must be on the list: the core's own source and manifest, a built-in module, or a listed library.
       target: `^(?!${CORE_SRC}(/|$)|packages/core/package\\.json$|node:|(${[...BARE_BUILTINS, ...CORE_LIBRARIES].join("|")})$)`,
@@ -560,6 +572,7 @@ export default tseslint.config(
   // An adapter is refused what every file of the core is, but for the SDK that is its own; so is a thread's library's file.
   ...MODEL_SDKS.map(({ adapter }) => ({ files: [adapter], rules: { "kuroko/package-imports": coreImports(adapter) } })),
   ...THREAD_LIBRARIES.map(({ file }) => ({ files: [file], rules: { "kuroko/package-imports": coreImports(file) } })),
+  { files: [DATE_LIBRARY.file], rules: { "kuroko/package-imports": coreImports(DATE_LIBRARY.file) } },
   {
     // The test harness starts a whole core, so it alone among the test doubles may import main.ts.
     files: [`${CORE_SRC}/testing/core.ts`],

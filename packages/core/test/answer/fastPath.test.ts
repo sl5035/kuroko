@@ -2,12 +2,11 @@ import { ANSWER_LINE_REASONS, ANSWER_LINE_STATES } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { CLAIM_REASONS, CLAIM_STATES } from "../../src/answer/claimCheck"
 import type { BringUpToDate, RecordSeams } from "../../src/answer/entityRoute"
-import { buildEvidencePack } from "../../src/answer/evidence"
+import { buildEvidencePack, type SupersededValue, type TopicRecord, type TopicsOf } from "../../src/answer/evidence"
 import { recordLines, type FactLine } from "../../src/answer/factLine"
 import {
   checkedReply,
   chunkSays,
-  cutFromLive,
   newProgress,
   packedRecord,
   recordChunk,
@@ -23,24 +22,29 @@ import {
 import { createReplyReader, type ReplyLine } from "../../src/answer/parse"
 import { FAST_PROMPT, fastBrief, fastNotes } from "../../src/answer/prompts/fast"
 import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
-import type { Retrieval } from "../../src/index/types"
+import type { Retrieval, RetrievalLeg } from "../../src/index/types"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import type { MeetingBrief } from "../../src/ledger/brief"
+import { recomputeKey } from "../../src/ledger/facts"
 import { entityIdOf } from "../../src/ledger/ids"
+import { TIERS } from "../../src/ledger/predicates"
 import { subjectTimeline } from "../../src/ledger/timeline"
 import { ProviderError, type LlmImage } from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
 import { resolveName } from "../../src/store/aliases"
-import { ownUnitChunks, readChunk, writeChunkSpans } from "../../src/store/chunks"
-import type { ObjectRef } from "../../src/store/events"
+import { cutFromLive, ownUnitChunks, readChunk, writeChunkSpans, type ChunkRow } from "../../src/store/chunks"
+import { insertClaim } from "../../src/store/claims"
+import { readHead, storedVersion, type ObjectRef } from "../../src/store/events"
 import { factEvidence, subjectFacts } from "../../src/store/facts"
 import { BUDGET_CLASSES } from "../../src/store/modelCalls"
 import { writeSetting } from "../../src/store/settings"
+import { foundTopic, keepQuestions } from "../../src/store/topics"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 import {
   ACCOUNT,
   append,
   at,
+  connect,
   deriveQueued,
   document,
   issue,
@@ -48,6 +52,7 @@ import {
   NUMBER_FOURTEEN,
   numberFourteen,
   openBench,
+  OTHER_ACCOUNT,
   person,
   removal,
   type Bench
@@ -73,6 +78,11 @@ import {
   said,
   ScriptedRunner,
   seededBench,
+  STATED_OWNER,
+  statedBench,
+  stateOwner,
+  STATING_MESSAGE,
+  STATING_TITLE,
   threw,
   TRACKED_LINE,
   TRACKED_QUESTION,
@@ -80,6 +90,8 @@ import {
   TRACKED_TITLE,
   trackedBench,
   trackedTicket,
+  UNKEYED_MESSAGE,
+  UNKEYED_TITLE,
   upToDateAfter,
   upToDateOn,
   verdict,
@@ -154,7 +166,14 @@ function planOver(bench: Bench, chunkIds: readonly string[], options: PlanOption
   const start = (request: Partial<FastPathRequest> = {}) =>
     runFastPath(
       seams,
-      { answerId: "answer-1", question: QUESTION, budget: "asked", signal: controller.signal, ...request },
+      {
+        answerId: "answer-1",
+        question: QUESTION,
+        askedAt: new Date(bench.clock.now()).toISOString(),
+        budget: "asked",
+        signal: controller.signal,
+        ...request
+      },
       progress,
       hooks
     )
@@ -1489,12 +1508,21 @@ describe("a reply read through the checks on its own, as a later reply of an ans
   /** A headline that cites the issue alone, excerpt 1, and a line to stand under it that cites the design, excerpt 3. */
   const HELD = "Theo Brandt owns the billing migration [E1]\n"
   const UNDER_IT = "- The cap on webhook retries is 3 [E3]\n"
+  /** A made-up message that no seeded chunk holds. */
+  const ELSEWHERE = message("m-elsewhere", { containerId: "C-random", containerName: "random", text: "Lunch is at noon." })
+
+  /** A topic's record cited as this chunk that rests on the message above alone, of the account named: no pack's chunk holds its words. */
+  function restingElsewhere(chunk: ChunkRow, accountId = ACCOUNT): TopicRecord {
+    const line = { text: "decision (slack), written 2026-10-10, the latest read: Lunch is at noon", at: "2026-10-10", ownTime: true }
+    const elsewhere = { accountId, source: ELSEWHERE.source, objectId: ELSEWHERE.objectId }
+    return { chunk, lines: [line], topicId: "topic-made-up", objects: [elsewhere], visibility: "public" }
+  }
 
   /**
-   * The checks of one reply over the three seeded chunks, numbered as a pack numbers them, where a checked line may be withdrawn
-   * and search by meaning alone found the issue. They keep the lines they hand on.
+   * The checks of one reply over the three seeded chunks and the topics' records `topicsOf` gives, numbered as a pack numbers them,
+   * where a checked line may be withdrawn and search by meaning alone found the issue. They keep the lines they hand on.
    */
-  async function checksOfAReply() {
+  async function checksOfAReply(topicsOf?: TopicsOf) {
     const bench = await seededBench()
     const runner = new ScriptedRunner(bench.clock)
     const controller = new AbortController()
@@ -1514,9 +1542,10 @@ describe("a reply read through the checks on its own, as a later reply of an ans
     })
     const checking: Checking = { withdraw: true, byMeaning: new Set([1]) }
     const hooks: FastPathHooks = { state: () => {}, line: (line) => void handed.push(line), settled: () => {} }
-    const request: FastPathRequest = { answerId: "answer-1", question: QUESTION, budget: "asked", signal: controller.signal }
-    const reply = checkedReply(seams, request, buildEvidencePack(chunks), checking, newProgress(), hooks)
-    return { runner, controller, handed, reply, reader: createReplyReader() }
+    const askedAt = new Date(bench.clock.now()).toISOString()
+    const request: FastPathRequest = { answerId: "answer-1", question: QUESTION, askedAt, budget: "asked", signal: controller.signal }
+    const reply = checkedReply(seams, request, buildEvidencePack(chunks, undefined, topicsOf), checking, newProgress(), hooks)
+    return { bench, runner, controller, handed, reply, reader: createReplyReader() }
   }
 
   test("has a line waiting while the check of a headline found by meaning alone is under way, the line under it waiting behind it, and none once both are handed on", async () => {
@@ -1572,6 +1601,84 @@ describe("a reply read through the checks on its own, as a later reply of an ans
 
     expect(reply.waiting()).toBe(true)
     expect(handed).toEqual([])
+  })
+
+  // The deletion changes no chunk of the pack: only a look at the objects behind the record, E4, as the held line goes on finds it.
+  test("sends no check for the line that waited behind a held one once an object behind a topic's record was deleted during the held line's check", async () => {
+    const { bench, runner, handed, reply, reader } = await checksOfAReply((chunk) =>
+      chunk.title === KICKOFF_TITLE ? [restingElsewhere(chunk)] : []
+    )
+    const whileHeld = pause()
+    runner.check(whileHeld.step, said(verdict("SUPPORTED", ["E1.3"])), ended())
+    append(bench, [ELSEWHERE])
+
+    reply.take([...reader.feed(HELD), ...reader.feed(UNDER_IT), ...reader.end()])
+    await whileHeld.reached
+    append(bench, [removal("tombstone", ELSEWHERE, "2026-12-04T15:01:00.000Z")])
+    whileHeld.resume()
+    await reply.checked()
+
+    expect(runner.callsTo("classify")).toHaveLength(1)
+    expect(handed).toEqual([])
+    expect(reply.ending(true)).toEqual({ state: "not_recorded", reason: "source_stale" })
+  })
+
+  // The pack holds no chunk of the second account, so only a look at the accounts of the objects behind the record, E4, finds it going.
+  test("sends no check for the line that waited behind a held one once the account of an object behind a topic's record was on its way out during the held line's check", async () => {
+    const { bench, runner, handed, reply, reader } = await checksOfAReply((chunk) =>
+      chunk.title === KICKOFF_TITLE ? [restingElsewhere(chunk, OTHER_ACCOUNT)] : []
+    )
+    const whileHeld = pause()
+    runner.check(whileHeld.step, said(verdict("SUPPORTED", ["E1.3"])), ended())
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [ELSEWHERE], { accountId: OTHER_ACCOUNT })
+
+    reply.take([...reader.feed(HELD), ...reader.feed(UNDER_IT), ...reader.end()])
+    await whileHeld.reached
+    disconnectAccount(bench, OTHER_ACCOUNT)
+    whileHeld.resume()
+    await reply.checked()
+
+    expect(runner.callsTo("classify")).toHaveLength(1)
+    expect(handed).toEqual([])
+    expect(reply.ending(true)).toEqual({ state: "not_recorded", reason: "source_stale" })
+  })
+
+  // Out of sight is not deleted: the answer keeps its text for such an object, so a line resting on it is still shown and checked.
+  test("hands on and checks the line that waited behind a held one when an object behind a topic's record went out of sight during the held line's check", async () => {
+    const { bench, runner, handed, reply, reader } = await checksOfAReply((chunk) =>
+      chunk.title === KICKOFF_TITLE ? [restingElsewhere(chunk)] : []
+    )
+    const whileHeld = pause()
+    runner.check(whileHeld.step, said(verdict("SUPPORTED", ["E1.3"])), ended())
+    append(bench, [ELSEWHERE])
+
+    reply.take([...reader.feed(HELD), ...reader.feed(UNDER_IT), ...reader.end()])
+    await whileHeld.reached
+    append(bench, [removal("absent", ELSEWHERE, "2026-12-04T15:01:00.000Z")])
+    whileHeld.resume()
+    await reply.checked()
+
+    expect(handed.map(({ n, kind }) => [n, kind])).toEqual([
+      [1, "headline"],
+      [2, "bullet"]
+    ])
+    expect(runner.callsTo("classify")).toHaveLength(2)
+  })
+
+  test("hands on and checks its lines when an object the answer was not sent is deleted while it replies", async () => {
+    const { bench, runner, handed, reply, reader } = await checksOfAReply()
+    runner.check(said(verdict("SUPPORTED", ["E1.3"])), ended())
+    append(bench, [ELSEWHERE, removal("tombstone", ELSEWHERE, "2026-12-04T15:01:00.000Z")])
+
+    reply.take([...reader.feed(HELD), ...reader.feed(UNDER_IT), ...reader.end()])
+    await reply.checked()
+
+    expect(handed.map(({ n, kind }) => [n, kind])).toEqual([
+      [1, "headline"],
+      [2, "bullet"]
+    ])
+    expect(runner.callsTo("classify")).toHaveLength(2)
   })
 })
 
@@ -2827,5 +2934,409 @@ describe("the record of an item a packed excerpt names by key", () => {
       expect(plan.progress.droppedHeld).toBe(1)
       expect(ending).toEqual({ state: "not_recorded", reason: "unsupported" })
     })
+  })
+})
+
+describe("an excerpt that states a value a later change of its item replaced", () => {
+  /** What the stated item's mark says: Maya Okafor's ownership ended when Theo Brandt took the ticket over. */
+  const MARK: SupersededValue = { field: "owner", item: "ENG-142", object: TICKET, changedOn: "2026-12-01" }
+  /** The message's own words, as a line that takes its name from the message alone. */
+  const STATED_LINE = `${STATED_OWNER}.`
+  // Two messages, in channels of their own, from which nothing was read: one names no one, one names Maya Okafor for something else.
+  const EXPIRY = message("m-expiry", {
+    authorName: "Jonas Reiter",
+    containerId: "C-audit",
+    containerName: "audit",
+    text: "The signing keys expire at the end of the quarter."
+  })
+  const EXPIRY_TITLE = "#audit, 2026-10-10 09:00"
+  const ROOM = message("m-room", {
+    authorName: "Jonas Reiter",
+    containerId: "C-rooms",
+    containerName: "rooms",
+    text: "Maya Okafor booked the room for the audit."
+  })
+  const ROOM_TITLE = "#rooms, 2026-10-10 09:00"
+  const UNSUPPORTED = { state: "not_recorded", reason: "unsupported" }
+
+  test("marks the message's excerpt once the item it states is brought up to date, and neither the item's own chunk nor its record", async () => {
+    const bench = await statedBench()
+    const behind = planOver(bench, idsOf(bench, [STATING_TITLE, TRACKED_TITLE]), { bringUpToDate: () => undefined })
+    const { bringUpToDate, broughtUpToDate } = upToDateAfter(bench, 7)
+    const plan = planOver(bench, idsOf(bench, [STATING_TITLE, TRACKED_TITLE]), { bringUpToDate })
+    for (const each of [behind, plan]) each.runner.reply(said("NOT_RECORDED"), ended())
+
+    await behind.start({ question: ROTATION })
+    await plan.start({ question: ROTATION })
+
+    // Until the version that handed the ticket on is read into its facts, they hold Maya Okafor's stretch open.
+    expect(behind.progress.pack?.excerpts.map(({ superseded }) => superseded)).toEqual([undefined, undefined, undefined])
+    const lines = messageOf(plan.runner).split("\n")
+    expect(lines.filter((line) => line.startsWith("[E"))).toEqual([
+      "[E1] source: slack · title: #keys, 2026-11-25 09:00 · date: 2026-11-25 · visibility: public · superseded: owner of ENG-142 on 2026-12-01",
+      "[E2] source: linear · title: ENG-142 Rotate the signing keys · date: 2026-12-01 · visibility: public",
+      "[E3] source: linear · record of the issue: ENG-142 Rotate the signing keys · visibility: public"
+    ])
+    expect(plan.progress.pack?.excerpts.map(({ n, record, superseded }) => [n, record !== undefined, superseded])).toEqual([
+      [1, false, [MARK]],
+      [2, false, undefined],
+      [3, true, undefined]
+    ])
+    // The mark's read brings the item up to date, then the record's: once a pack each, as a key's record is read once a pack.
+    expect(broughtUpToDate).toEqual([SUBJECT, SUBJECT])
+    expect(plan.progress.factsMs).toBe(14)
+  })
+
+  test("brings an item that two packed messages state up to date once for both marks, and once for its record", async () => {
+    const bench = await statedBench(STATING_MESSAGE, [UNKEYED_MESSAGE])
+    stateOwner(bench, UNKEYED_MESSAGE)
+    const { bringUpToDate, broughtUpToDate } = upToDateAfter(bench, 7)
+    const plan = planOver(bench, idsOf(bench, [STATING_TITLE, UNKEYED_TITLE]), { bringUpToDate })
+    plan.runner.reply(said("NOT_RECORDED"), ended())
+
+    await plan.start({ question: ROTATION })
+
+    expect(plan.progress.pack?.excerpts.map(({ n, record, superseded }) => [n, record !== undefined, superseded])).toEqual([
+      [1, false, [MARK]],
+      [2, false, [MARK]],
+      [3, true, undefined]
+    ])
+    expect(broughtUpToDate).toEqual([SUBJECT, SUBJECT])
+    expect(plan.progress.factsMs).toBe(14)
+  })
+
+  test("drops a line that cites the marked excerpt alone and counts it: nothing is handed on or checked, and the answer is unsupported", async () => {
+    const bench = await statedBench()
+    const plan = planOver(bench, idsOf(bench, [STATING_TITLE]))
+    plan.runner.reply(said(`${STATED_LINE} [E1]\n`), ended())
+
+    const ending = await plan.start({ question: ROTATION })
+
+    expect(plan.handed).toEqual([])
+    expect(plan.progress).toMatchObject({ dropped: { citation: 0, number: 0, name: 0, link: 0 }, droppedSuperseded: 1, droppedStale: 0 })
+    expect(plan.runner.calls.map(({ role }) => role)).toEqual(["answer.fast"])
+    expect(ending).toEqual(UNSUPPORTED)
+  })
+
+  test("counts a line that cites the marked excerpt alone and fails a check of its own under that check", async () => {
+    const bench = await statedBench()
+    const plan = planOver(bench, idsOf(bench, [STATING_TITLE]))
+    plan.runner.reply(said("Maya Okafor is rotating 7 signing keys [E1]\n"), ended())
+
+    const ending = await plan.start({ question: ROTATION })
+
+    expect(plan.progress).toMatchObject({ dropped: { citation: 0, number: 1, name: 0, link: 0 }, droppedSuperseded: 0, droppedStale: 0 })
+    expect(ending).toEqual(UNSUPPORTED)
+  })
+
+  test("counts a line that rests on the marked excerpt alone as such, not as stale, when the ticket changes while the model replies", async () => {
+    const bench = await statedBench()
+    const plan = planOver(bench, idsOf(bench, [STATING_TITLE]))
+    const whileAsked = pause()
+    plan.runner.reply(whileAsked.step, said(`${STATED_LINE} [E1]\n`), ended())
+
+    const run = plan.start({ question: ROTATION })
+    await whileAsked.reached
+    append(bench, [trackedTicket(4)])
+    whileAsked.resume()
+    const ending = await run
+
+    // The record is cut from the ticket: read again, its chunk is behind, so the stale check would drop every line it reached.
+    expect(plan.progress.pack?.excerpts.map(({ n, record }) => [n, record !== undefined])).toEqual([
+      [1, false],
+      [2, true]
+    ])
+    expect(plan.progress).toMatchObject({ dropped: { citation: 0, number: 0, name: 0, link: 0 }, droppedSuperseded: 1, droppedStale: 0 })
+    expect(ending).toEqual(UNSUPPORTED)
+  })
+
+  test.each<[string, string, SourceEvent[], string[], boolean]>([
+    [
+      "hands on a line that cites it beside the record, which holds the line's names and numbers",
+      `${RECORD_HEADLINE} [E1][E2]`,
+      [],
+      [],
+      true
+    ],
+    [
+      "drops a line that cites it beside an unmarked excerpt that lacks a name only it holds",
+      `${STATED_LINE} [E1][E2]`,
+      [EXPIRY],
+      [EXPIRY_TITLE],
+      false
+    ],
+    // Word checks see words: the checker, which reads no mark, is left to judge a line whose name another excerpt holds for another reason.
+    [
+      "hands on a line that cites it beside an unmarked excerpt that names the same person for something else",
+      `${STATED_LINE} [E1][E2]`,
+      [ROOM],
+      [ROOM_TITLE],
+      true
+    ]
+  ])("%s", async (_what, line, others, titles, handedOn) => {
+    const bench = await statedBench(STATING_MESSAGE, others)
+    const plan = planOver(bench, idsOf(bench, [STATING_TITLE, ...titles]))
+    plan.runner.reply(said(`${line}\n`), ended())
+
+    const ending = await plan.start({ question: ROTATION })
+
+    expect(plan.progress.pack?.excerpts.map(({ superseded }) => superseded !== undefined)).toEqual([
+      true,
+      ...titles.map(() => false),
+      false
+    ])
+    expect(plan.lines.map(({ text }) => text)).toEqual(handedOn ? [line.slice(0, line.indexOf(" [E"))] : [])
+    expect(plan.progress.droppedSuperseded).toBe(handedOn ? 0 : 1)
+    expect(ending).toEqual(handedOn ? { state: "cited", reason: null } : UNSUPPORTED)
+  })
+
+  test("drops a line that cites the marked excerpt and the screen, which holds nothing code can hold the line to", async () => {
+    const bench = await statedBench()
+    const plan = planOver(bench, idsOf(bench, [STATING_TITLE]))
+    plan.runner.reply(said(`${STATED_LINE} [E1][S]\n`), ended())
+
+    const ending = await plan.start({ question: ROTATION, image: SCREEN })
+
+    expect(plan.handed).toEqual([])
+    expect(plan.progress.droppedSuperseded).toBe(1)
+    expect(ending).toEqual(UNSUPPORTED)
+  })
+
+  test("ends as a failed call when the reply is cut off after such a line alone: no line passed", async () => {
+    const bench = await statedBench()
+    const plan = planOver(bench, idsOf(bench, [STATING_TITLE]))
+    plan.runner.reply(said(`${STATED_LINE} [E1]\n`), ended("length"))
+
+    const ending = await plan.start({ question: ROTATION })
+
+    expect(plan.handed).toEqual([])
+    expect(plan.progress.droppedSuperseded).toBe(1)
+    expect(ending).toEqual({ state: "failed", reason: "provider_error" })
+  })
+
+  test("shows neither side of a conflict whose second side rests on the marked excerpt alone", async () => {
+    const bench = await statedBench()
+    const plan = planOver(bench, idsOf(bench, [STATING_TITLE]))
+    plan.runner.reply(said(`CONFLICT\n- Theo Brandt is rotating the signing keys [E2]\n- ${STATED_LINE} [E1]\n`), ended())
+
+    const ending = await plan.start({ question: ROTATION })
+
+    expect(plan.handed).toEqual([])
+    expect(plan.progress.droppedSuperseded).toBe(1)
+    expect(ending).toEqual(UNSUPPORTED)
+  })
+
+  test("drops such a line before it is held for its check, where the setting lets a checked line be withdrawn and only meaning found it", async () => {
+    const bench = await statedBench()
+    writeSetting(bench.db, "answer.withdraw", true)
+    const plan = planOver(bench, idsOf(bench, [STATING_TITLE]), { foundBy: [["vector"]] })
+    plan.runner.reply(said(`${STATED_LINE} [E1]\n`), ended())
+
+    const ending = await plan.start({ question: ROTATION })
+
+    expect([...plan.progress.byMeaning]).toEqual([1, 2])
+    expect(plan.progress).toMatchObject({ droppedSuperseded: 1, droppedHeld: 0 })
+    expect(plan.runner.calls.map(({ role }) => role)).toEqual(["answer.fast"])
+    expect(ending).toEqual(UNSUPPORTED)
+  })
+
+  test("marks a message that names no key, with no record joining: its item is brought up to date for the mark alone", async () => {
+    const bench = await statedBench(UNKEYED_MESSAGE)
+    const { bringUpToDate, broughtUpToDate } = upToDateAfter(bench, 7)
+    const plan = planOver(bench, idsOf(bench, [UNKEYED_TITLE]), { bringUpToDate })
+    plan.runner.reply(said("NOT_RECORDED"), ended())
+
+    await plan.start({ question: ROTATION })
+
+    expect(plan.progress.pack?.excerpts.map(({ n, record, superseded }) => [n, record, superseded])).toEqual([[1, undefined, [MARK]]])
+    expect(broughtUpToDate).toEqual([SUBJECT])
+    expect(plan.progress.factsMs).toBe(7)
+  })
+
+  test("lets a throw of bringing the stated item up to date end the run with no model asked, its time counted", async () => {
+    const bench = await statedBench(UNKEYED_MESSAGE)
+    const failure = new KurokoError("the store could not be read")
+    const plan = planOver(bench, idsOf(bench, [UNKEYED_TITLE]), {
+      bringUpToDate: () => {
+        bench.clock.advance(7)
+        throw failure
+      }
+    })
+
+    await expect(plan.start({ question: ROTATION })).rejects.toBe(failure)
+
+    expect(plan.runner.calls).toEqual([])
+    expect(plan.states).toEqual(["retrieving"])
+    expect(plan.progress).toMatchObject({ factsMs: 7, pack: null })
+    expect(reads(bench)).toEqual([])
+  })
+
+  test("reads nothing of a ninth hit after eight chunks packed whole: its item is not brought up to date, and a throw for it ends nothing", async () => {
+    // Each in a channel of its own, named with no digit: a name such as other-1 reads as a key.
+    const channels = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"]
+    const others = channels.map((name) => message(`m-${name}`, { containerId: `C-${name}`, containerName: name }))
+    const bench = await statedBench(UNKEYED_MESSAGE, others)
+    const brought: string[] = []
+    const plan = planOver(bench, idsOf(bench, [...channels.map((name) => `#${name}, 2026-10-10 09:00`), UNKEYED_TITLE]), {
+      bringUpToDate: (subjectId) => {
+        brought.push(subjectId)
+        throw new KurokoError("the store could not be read")
+      }
+    })
+    plan.runner.reply(said("NOT_RECORDED"), ended())
+
+    const ending = await plan.start({ question: ROTATION })
+
+    expect(plan.progress.hits).toBe(9)
+    expect(plan.progress.pack?.excerpts.map(({ superseded }) => superseded)).toEqual(others.map(() => undefined))
+    expect(brought).toEqual([])
+    expect(plan.progress.factsMs).toBeNull()
+    expect(ending).toEqual({ state: "not_recorded", reason: "model_said_so" })
+  })
+})
+
+describe("the record of a topic whose decision a packed excerpt states", () => {
+  const ASKED_AT = "2026-12-04T15:00:00.000Z"
+  const TOPIC = "topic-retry-cap"
+  const STATED = "2026-10-05T14:00:00.000Z"
+  const DECIDED = "2026-10-28T14:30:00.000Z"
+  const FIVE = "Webhook retries are capped at 5"
+  const THREE = "Decision: cap webhook retries at 3"
+  // A made-up design document that states a cap in one of its two sections, and a thread that decides another.
+  const DESIGN = document("doc-retries", {
+    title: "Webhook design",
+    createdAt: STATED,
+    text: `# Goal\n\nMove payment writes to the ledger.\n\n# Webhooks\n\nHandlers are idempotent on the event id. ${FIVE}, with backoff.\n`
+  })
+  const THREAD = { containerName: "billing-migration", parentId: "m-retries" }
+  const ROOT = message("m-retries", { containerName: "billing-migration", createdAt: "2026-10-28T14:00:00.000Z", text: "Webhook retries?" })
+  const DECISION = message("m-decision", { ...THREAD, createdAt: DECIDED, authorName: "Jonas Reiter", text: `Agreed. ${THREE}.` })
+  const REPLACED_LINE = "decision (gdrive), written 2026-10-05, replaced on 2026-10-28: Webhook retries are capped at 5"
+  const LATEST_LINE = "decision (slack), written 2026-10-28, the latest read: Decision: cap webhook retries at 3"
+
+  /** Stores a decision a model read from the live version of the event's object, quoted where its words stand, on the topic. */
+  function decide(bench: Bench, event: SourceEvent, words: string, at: string, valueKey: string): void {
+    const object = { accountId: ACCOUNT, source: event.source, objectId: event.objectId }
+    const eventSeq = readHead(bench.db, object)?.latestSeq ?? 0
+    const start = storedVersion(bench.db, eventSeq)?.text?.indexOf(words) ?? -1
+    const id = `claim:${event.objectId}`
+    const quote = { speechAct: "decides" as const, start, end: start + words.length }
+    const value = { valueKind: "text" as const, valueKey, valueText: words, valueCategory: null, effectiveFrom: at, assertedAt: at, quote }
+    const read = { id, eventSeq, ordinal: start, op: "set" as const, effectiveBasis: "stated" as const, method: "llm" as const }
+    insertClaim(bench.db, {
+      ...object,
+      ...read,
+      ...value,
+      subjectId: TOPIC,
+      predicate: "decision",
+      actorIdentityId: null,
+      tier: TIERS.written,
+      derivationId: id
+    })
+    keepQuestions(bench.db, [{ claimId: id, question: "What is the webhook retry cap?", names: true }])
+  }
+
+  /** The made-up world with the 5 the document stated and the 3 the thread decided, cut into chunks and folded into the topic's facts. */
+  async function decidedBench(): Promise<Bench> {
+    const bench = await cutBench([DESIGN, ROOT, DECISION])
+    foundTopic(bench.db, { id: TOPIC, createdAt: STATED })
+    decide(bench, DESIGN, FIVE, STATED, "number:5")
+    decide(bench, DECISION, THREE, DECIDED, "number:3")
+    recomputeKey(bench.db, { subjectId: TOPIC, predicate: "decision" }, ASKED_AT)
+    return bench
+  }
+
+  /** The id of the one chunk whose text holds the words. */
+  function chunkHolding(bench: Bench, words: string): string {
+    const [chunk, ...more] = bench.db.all<{ id: string }>("SELECT id FROM chunk WHERE instr(text, ?) > 0", words)
+    if (chunk === undefined || more.length > 0) throw new Error(`not one chunk holds "${words}"`)
+    return chunk.id
+  }
+
+  test("joins the pack after the chunks, cited as the chunk where the latest decision stands, which is among the reads", async () => {
+    const bench = await decidedBench()
+    const design = chunkHolding(bench, FIVE)
+    const thread = chunkHolding(bench, THREE)
+    const plan = planOver(bench, [design])
+    plan.runner.reply(said("NOT_RECORDED"), ended())
+
+    await plan.start({ question: "What is the cap on webhook retries?" })
+
+    const lines = messageOf(plan.runner).split("\n")
+    expect(lines.slice(lines.indexOf("<evidence>") + 1, lines.indexOf("</evidence>"))).toEqual([
+      "[E1] source: gdrive · title: Webhook design › Webhooks · date: 2026-10-05 · visibility: public",
+      "# Webhooks",
+      "",
+      `Handlers are idempotent on the event id. ${FIVE}, with backoff.`,
+      "",
+      "[E2] record of a decision · visibility: public",
+      REPLACED_LINE,
+      LATEST_LINE
+    ])
+    expect(plan.progress.pack?.excerpts.map(({ n, chunk, namedBy, objects }) => ({ n, chunkId: chunk.id, namedBy, objects }))).toEqual([
+      { n: 1, chunkId: design, namedBy: undefined, objects: undefined },
+      {
+        n: 2,
+        chunkId: thread,
+        namedBy: [1],
+        objects: [
+          { accountId: ACCOUNT, source: "gdrive", objectId: "doc-retries" },
+          { accountId: ACCOUNT, source: "slack", objectId: "m-decision" }
+        ]
+      }
+    ])
+    expect(reads(bench)).toEqual([design, thread].map((chunkId) => ({ at: ASKED_AT, actor: "answer", purposeRef: "answer-1", chunkId })))
+  })
+
+  test("times the reading of topics' records where a packed chunk states one, and leaves the time null where none does and no key is named", async () => {
+    const bench = await decidedBench()
+    const stating = planOver(bench, [chunkHolding(bench, FIVE)], { searchMs: 35 })
+    const silent = planOver(bench, [chunkHolding(bench, "Move payment writes")], { searchMs: 35 })
+    for (const plan of [stating, silent]) plan.runner.reply(said("NOT_RECORDED"), ended())
+
+    await stating.start({ question: "What is the cap on webhook retries?" })
+    await silent.start({ question: "What is the cap on webhook retries?" })
+
+    expect(stating.progress.pack?.excerpts).toHaveLength(2)
+    expect(stating.progress).toMatchObject({ factsMs: 0, retrievalMs: 35 })
+    expect(silent.progress.pack?.excerpts).toHaveLength(1)
+    expect(silent.progress).toMatchObject({ factsMs: null, retrievalMs: 35 })
+  })
+
+  test.each<[string, RetrievalLeg, number[], HandedLine[]]>([
+    ["holds a line citing it while every excerpt that states its decision was found by meaning alone", "vector", [1, 3], []],
+    [
+      "hands on at once a line citing it when an excerpt found by word states its decision",
+      "keyword",
+      [],
+      [
+        {
+          kind: "headline",
+          text: "The cap on webhook retries is 3 (was 5)",
+          excerpts: [3],
+          screen: false,
+          n: 1,
+          state: "checking",
+          reason: null
+        }
+      ]
+    ]
+  ])("%s, where the setting lets a checked line be withdrawn", async (_what, leg, byMeaning, handed) => {
+    const bench = await decidedBench()
+    writeSetting(bench.db, "answer.withdraw", true)
+    const foundBy: RetrievalLeg[][] = [[leg], ["keyword"]]
+    const plan = planOver(bench, [chunkHolding(bench, FIVE), chunkHolding(bench, "Move payment writes")], { foundBy })
+    plan.runner.reply(said("The cap on webhook retries is 3 (was 5) [E3]\n"), ended())
+    plan.runner.check(said(verdict("NOT_STATED")), ended())
+
+    await plan.start({ question: "What is the cap on webhook retries?" })
+
+    expect(plan.progress.pack?.excerpts.map(({ n, namedBy }) => [n, namedBy])).toEqual([
+      [1, undefined],
+      [2, undefined],
+      [3, [1]]
+    ])
+    expect([...plan.progress.byMeaning]).toEqual(byMeaning)
+    expect(plan.handed).toEqual(handed)
   })
 })

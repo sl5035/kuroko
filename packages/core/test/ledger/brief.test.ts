@@ -15,14 +15,17 @@ import type { SourceEvent } from "../../src/connectors/contract"
 import { entityIdOf } from "../../src/ledger/ids"
 import { addAlias, resolveName } from "../../src/store/aliases"
 import type { CalendarAttendeeRow, StoredCalendarEvent } from "../../src/store/calendar"
+import { insertClaim } from "../../src/store/claims"
 import type { Db } from "../../src/store/database"
 import { upsertEntity, type EntityType } from "../../src/store/entities"
 import type { ObjectRef } from "../../src/store/events"
 import { subjectFacts } from "../../src/store/facts"
 import { peopleWithAddress, readPrincipal } from "../../src/store/people"
+import { foundTopic, keepQuestions } from "../../src/store/topics"
 import { trackedBench, upToDateOn } from "../answer/support"
 import { ACCOUNT, append, at, document, issue, numberFourteen, person, removal } from "../ingest/support"
 import { sampleBench } from "../server/support"
+import { said } from "./support"
 
 // Made up: every event, person, address and title.
 
@@ -91,6 +94,16 @@ function nameAs(db: Db, type: EntityType, label: string): void {
   const object = type === "topic" ? { accountId: null, source: null, objectId: null } : DESIGN_DOCUMENT
   upsertEntity(db, { id, type, ...object, label, createdAt: at(0) })
   addAlias(db, { targetKind: "entity", targetId: id, alias: label, kind: "title" })
+}
+
+/** Founds a topic on a decision a model read from a message, with the question it was read with: the topic's one name. */
+function decidedOn(db: Db, question: string): void {
+  const topic = "topic-decided"
+  foundTopic(db, { id: topic, createdAt: at(0) })
+  const object = { accountId: ACCOUNT, source: "slack", objectId: "message:decided" }
+  const claim = said({ value: "3", at: at(0), tier: 2, kind: "text", key: { subjectId: topic, predicate: "decision" }, object })
+  insertClaim(db, claim)
+  keepQuestions(db, [{ claimId: claim.id, question, names: true }])
 }
 
 /** Words of a title that name nothing, as many as asked. */
@@ -255,6 +268,25 @@ describe("the things a brief links to", () => {
 
     expect(resolveName(db, "Billing migration design")).toEqual([expect.objectContaining({ kind: "entity", type })])
     expect(buildBrief(db, meeting({ title: "Billing migration design review" })).links).toEqual([BILLING_MIGRATION])
+  })
+
+  test("are none for a topic a question of three words names alone", async () => {
+    const { db } = await sampleBench()
+    decidedOn(db, "Webhook retry cap?")
+
+    expect(resolveName(db, "Webhook retry cap")).toEqual([{ kind: "entity", entityId: "topic-decided", type: "topic" }])
+    expect(buildBrief(db, meeting({ title: "Webhook retry cap" })).links).toEqual([])
+  })
+
+  test("are none for a project whose title a topic's question names too: the name names two things", async () => {
+    const { db } = await sampleBench()
+    const before = buildBrief(db, meeting({ title: "Billing migration sync" })).links
+
+    decidedOn(db, "Billing migration?")
+
+    expect(before).toEqual([BILLING_MIGRATION])
+    expect(resolveName(db, "Billing migration")).toHaveLength(2)
+    expect(buildBrief(db, meeting({ title: "Billing migration sync" })).links).toEqual([])
   })
 
   test("are, of a key the description holds, an issue or a pull request alone", async () => {

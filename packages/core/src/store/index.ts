@@ -68,6 +68,7 @@ export {
   deleteAliases,
   deleteAliasesReadAbout,
   deleteAliasesReadFrom,
+  deleteAliasesReadFromRuns,
   foldName,
   hasAliases,
   resolveName,
@@ -178,12 +179,17 @@ export {
   type UnitRef
 } from "./chunks"
 export {
-  accountClaimObjects,
+  accountSpeakers,
+  deleteDerivationClaims,
   deleteObjectClaims,
+  deleteObjectKeys,
+  derivationSpeakers,
   insertClaim,
   keyClaims,
   liveObjectsWithoutClaims,
+  objectClaims,
   objectDerivations,
+  objectKeys,
   type ClaimMethod,
   type ClaimOp,
   type ClaimQuote,
@@ -196,6 +202,7 @@ export {
 export { openDatabase, truncateLog, type Db, type OpenDatabaseOptions, type SqlValue } from "./database"
 export {
   accountEntityIds,
+  deleteBareTopic,
   deleteEntity,
   deleteUnspokenTopic,
   objectEntityId,
@@ -218,6 +225,7 @@ export {
   liveThread,
   liveTranscriptLines,
   newestVersion,
+  objectsOfKinds,
   readHead,
   readPlacement,
   sortsAfter,
@@ -235,22 +243,42 @@ export {
   type VersionRef,
   type Visibility
 } from "./events"
-export { deleteAccountExtractionRuns } from "./extractionRuns"
+export {
+  deleteAccountExtractionRuns,
+  deleteExtractionRuns,
+  hasExtractionRun,
+  insertExtractionRun,
+  objectsSentTo,
+  runsSentAccount,
+  runsSentObject,
+  unitRuns,
+  unitsOwedExtraction,
+  type ExtractionRun
+} from "./extractionRuns"
 export {
   deleteKeyFacts,
+  deleteRetractedBefore,
   factEvidence,
   factsAsOf,
+  oldestRetraction,
+  statedSubjects,
   subjectFacts,
+  supersededKeys,
+  timelineKeys,
   writeKey,
+  writeKeyCounted,
   type DatedFact,
   type EvidenceRole,
   type Fact,
   type FactEvidence,
   type FactStatus,
   type KeyChange,
+  type KeyWrite,
   type RetractReason,
+  type StatingChunk,
   type Stretch,
-  type StretchLink
+  type StretchLink,
+  type SupersededKey
 } from "./facts"
 export {
   countJobs,
@@ -279,6 +307,7 @@ export {
   insertMeeting,
   listMeetings,
   meetingLines,
+  MEETINGS_ACCOUNT,
   readMeeting,
   recentMeetingLines,
   setMeetingStatus,
@@ -399,6 +428,15 @@ export {
   type SweepPhase,
   type SweepShown
 } from "./sweeps"
+export {
+  foundTopic,
+  keepQuestions,
+  objectDecisionClaims,
+  topicDecisionClaims,
+  type DecisionClaim,
+  type DecisionQuestion,
+  type NewTopic
+} from "./topics"
 export {
   correctVectorTimes,
   countVectors,

@@ -1,14 +1,37 @@
 import { describe, expect, test } from "vitest"
+import { extractUnit, servingExtractionModel, type ExtractSeams } from "../../src/ingest/extract"
+import type { ExtractedStatement } from "../../src/ingest/extractPrompt"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
-import { MEETINGS_ACCOUNT } from "../../src/server/meetingLog"
-import { appendMeetingLine, insertMeeting, meetingLines, readMeeting, setMeetingStatus, type Db } from "../../src/store/index"
+import { ensureEntity, recomputeKey } from "../../src/ledger/facts"
+import { topicIdOf } from "../../src/ledger/ids"
+import { CATALOG } from "../../src/models/catalog"
+import {
+  appendMeetingLine,
+  insertClaim,
+  insertMeeting,
+  meetingLines,
+  MEETINGS_ACCOUNT,
+  readEntity,
+  readHead,
+  readMeeting,
+  resolveName,
+  setMeetingStatus,
+  type Db,
+  type FactKey
+} from "../../src/store/index"
 import type { MemoryLogger } from "../../src/testing/index"
-import { assertIndexInStep, at, deriveQueued, search, storedEvents } from "../ingest/support"
-import { errorOf, eventOf, greetedPeer, listeningPeer, type Peer, serveLive, successOf } from "./support"
+import { ACCOUNT, assertIndexInStep, at, deriveQueued, search, storedEvents, type Bench } from "../ingest/support"
+import { said } from "../ledger/support"
+import { believedOf } from "../store/timelineTables/support"
+import { errorOf, eventOf, greetedPeer, listeningPeer, modelsOver, type Peer, serveLive, successOf } from "./support"
 
 const QUESTION = "Who is on call for the heron census?"
 const ANSWER = "The okapi team is, until Friday."
 const NO_SUCH_MEETING = "no meeting has that id"
+// A line of a meeting that decides the cap on a webhook's retries, the words a model quotes of it, and the question it settles.
+const DECIDING = "So we decided to cap webhook retries at 3."
+const DECIDED = "cap webhook retries at 3"
+const CAP = "What is the webhook retry cap?"
 
 /** The session and meetings methods on a socket, with a connection to call them. */
 async function serving() {
@@ -39,6 +62,78 @@ async function held(peer: Peer, title = "Census review"): Promise<string> {
   })
   await peer.request("held", "session.finish", {})
   return (started as { result: { meetingId: string } }).result.meetingId
+}
+
+/** Says a line in a meeting the session holds that decides the cap on retries, and returns its id; finishes it unless told not to. */
+async function decidedIn(peer: Peer, finish = true): Promise<string> {
+  const started = await peer.request("decided", "session.start", { title: "Retry review", source: "transcript" })
+  await peer.request("decided", "session.transcriptEvent", {
+    kind: "final",
+    channel: "system",
+    text: DECIDING,
+    startMs: 5_000,
+    endMs: 9_400
+  })
+  if (finish) await peer.request("decided", "session.finish", {})
+  return (started as { result: { meetingId: string } }).result.meetingId
+}
+
+/** Reads a meeting's first stretch for decisions, the model listing the one its first line says; returns the topic it founds. */
+async function readDecision(bench: Bench, meetingId: string): Promise<string> {
+  const { models, secrets, providers } = modelsOver(bench, ["openai"])
+  const statement: ExtractedStatement = {
+    line: 1,
+    quote: DECIDED,
+    basis: "The meeting settles the cap.",
+    speech_act: "decides",
+    subject: "new",
+    new_topic: CAP,
+    predicate: "decision",
+    value: DECIDED,
+    person: "",
+    date_phrase: "",
+    date_iso: "",
+    since_phrase: "",
+    since_iso: "",
+    replaces: ""
+  }
+  providers.openai.extractReply([JSON.stringify({ claims: [statement] })])
+  // A spoken decision is never put to the verdict.
+  const seams: ExtractSeams = {
+    ...bench,
+    models,
+    extractionModel: () => servingExtractionModel(bench.db, secrets, CATALOG),
+    verdictModel: () => null
+  }
+  const unit = { accountId: MEETINGS_ACCOUNT, source: "meeting", unitKey: `meeting:${meetingId}:0` }
+  expect(await extractUnit(seams, unit, { budget: "unprompted" })).toMatchObject({ outcome: "read", stored: 1 })
+  const line = { accountId: MEETINGS_ACCOUNT, source: "meeting", objectId: `transcript_segment:${meetingId}/1` }
+  const quoteStart = DECIDING.indexOf(DECIDED)
+  return topicIdOf({ ...line, eventSeq: readHead(bench.db, line)?.latestSeq ?? -1, quoteStart, quoteEnd: quoteStart + DECIDED.length })
+}
+
+/** What a topic is known by: its label, what its question finds, the questions kept, and what its decision is believed to be. */
+function knownOf(db: Db, topic: string): unknown {
+  return {
+    label: readEntity(db, topic)?.label,
+    named: resolveName(db, CAP),
+    questions: db.all("SELECT question FROM decision_question"),
+    decided: believedOf(db, { subjectId: topic, predicate: "decision" })
+  }
+}
+
+/** Has a meeting's first line say who owns ENG-101, as a reading of the line would, and returns the issue's id. */
+function ownerSaidIn(db: Db, meetingId: string): string {
+  const issue = ensureEntity(
+    db,
+    { accountId: ACCOUNT, source: "linear", objectId: "issue:ENG-101", type: "issue", label: "ENG-101" },
+    at(0)
+  )
+  const owner: FactKey = { subjectId: issue, predicate: "owner" }
+  const line = { accountId: MEETINGS_ACCOUNT, source: "meeting", objectId: `transcript_segment:${meetingId}/1` }
+  insertClaim(db, said({ key: owner, tier: 3, value: "identity-okapi", at: at(0), object: line }))
+  recomputeKey(db, owner, at(0))
+  return issue
 }
 
 /** What a log holds of the meetings that were deleted. */
@@ -215,6 +310,59 @@ describe("meetings.delete", () => {
     expect(await other.nextJson()).toEqual(eventOf("meetings.changed", { meetingId }))
   })
 
+  test("tells the connection that asked to hear of it which subjects' facts changed with the meeting's lines, once and after its answer", async () => {
+    const { db, socketPath } = await serving()
+    const peer = await listeningPeer(socketPath, ["facts.changed"])
+    const meetingId = await held(peer)
+    const issue = ownerSaidIn(db, meetingId)
+
+    const answer = await peer.request(1, "meetings.delete", { meetingId })
+
+    expect(answer).toEqual(successOf(1, {}))
+    expect(await peer.nextJson()).toEqual(eventOf("facts.changed", { subjectIds: [issue] }))
+    // Had it been told twice, the second would have arrived here before this answer.
+    expect(await peer.request(2, "session.get", {})).toEqual(successOf(2, { state: "idle", meetingId: null }))
+  })
+
+  test("takes the topic a spoken decision of the meeting founded with its question, and tells a connection that asked of it once, after its answer", async () => {
+    const { bench, db, socketPath } = await serving()
+    const peer = await listeningPeer(socketPath, ["facts.changed"])
+    const meetingId = await decidedIn(peer)
+    const topic = await readDecision(bench, meetingId)
+    const known = knownOf(db, topic)
+
+    const answer = await peer.request(1, "meetings.delete", { meetingId })
+
+    expect(known).toEqual({
+      label: CAP,
+      named: [{ kind: "entity", entityId: topic, type: "topic" }],
+      questions: [{ question: CAP }],
+      decided: "number:3[10-10T09:00,open):proposed"
+    })
+    expect(answer).toEqual(successOf(1, {}))
+    expect(await peer.nextJson()).toEqual(eventOf("facts.changed", { subjectIds: [topic] }))
+    // Had it been told twice, the second would have arrived here before this answer.
+    expect(await peer.request(2, "session.get", {})).toEqual(successOf(2, { state: "idle", meetingId: null }))
+    expect(readEntity(db, topic)).toBeUndefined()
+    expect(knownOf(db, topic)).toEqual({ label: undefined, named: [], questions: [], decided: "" })
+  })
+
+  test("tells nothing of the topic a spoken decision of the meeting in session founded when it refuses that meeting, and leaves both", async () => {
+    const { bench, db, socketPath, peer } = await serving()
+    const meetingId = await decidedIn(peer, false)
+    const topic = await readDecision(bench, meetingId)
+    const known = knownOf(db, topic)
+    const listener = await listeningPeer(socketPath, ["facts.changed"])
+
+    const refused = await peer.request(1, "meetings.delete", { meetingId })
+
+    expect(refused).toEqual(errorOf(1, "conflict", "the meeting is in session: discard the session to erase it"))
+    // Had an event been sent, it would have arrived here before this answer.
+    expect(await listener.request(2, "session.get", {})).toEqual(successOf(2, { state: "live", meetingId }))
+    expect(knownOf(db, topic)).toEqual(known)
+    expect(known).toMatchObject({ label: CAP, questions: [{ question: CAP }] })
+  })
+
   test("logs the deletion by the meeting's id and the number of answers that changed with it", async () => {
     const { bench, peer } = await serving()
     const gone = await held(peer)
@@ -256,6 +404,21 @@ describe("meetings.delete", () => {
     expect(readMeeting(db, meetingId)).toMatchObject({ status: "paused", lines: 1 })
     expect(meetingLines(db, meetingId).map((line) => line.text)).toEqual([QUESTION])
     expect(deletionsIn(bench.logger)).toEqual([])
+  })
+
+  test("tells of no subject when it refuses the meeting in session, whose lines spoke of one", async () => {
+    const { db, socketPath, peer } = await serving()
+    const started = await peer.request(1, "session.start", { source: "transcript" })
+    const { meetingId } = (started as { result: { meetingId: string } }).result
+    await peer.request(2, "session.transcriptEvent", { kind: "final", channel: "system", text: QUESTION, startMs: 5_000, endMs: 9_400 })
+    ownerSaidIn(db, meetingId)
+    const listener = await listeningPeer(socketPath, ["facts.changed"])
+
+    const refused = await peer.request(3, "meetings.delete", { meetingId })
+
+    expect(refused).toEqual(errorOf(3, "conflict", "the meeting is in session: discard the session to erase it"))
+    // Had an event been sent, it would have arrived here before this answer.
+    expect(await listener.request(4, "session.get", {})).toEqual(successOf(4, { state: "live", meetingId }))
   })
 
   test("erases a meeting that was interrupted, which no session will carry on in after that", async () => {

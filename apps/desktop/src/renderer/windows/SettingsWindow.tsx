@@ -10,7 +10,8 @@ import {
   NotebookPen,
   ScrollText,
   SlidersHorizontal,
-  SpellCheck
+  SpellCheck,
+  Users
 } from "lucide-react"
 import { t } from "@shared/i18n"
 import type { SettingsSectionName } from "@shared/types"
@@ -26,6 +27,7 @@ import { SettingsKeyterms } from "./SettingsKeyterms"
 import { SettingsMeetings } from "./SettingsMeetings"
 import { SettingsModels } from "./SettingsModels"
 import { SettingsNotes, TypedNotes, useTypedNotes } from "./SettingsNotes"
+import { SettingsPeople } from "./SettingsPeople"
 import { SettingsSidebar, type SettingsSection } from "./SettingsSidebar"
 import { SettingsSources } from "./SettingsSources"
 import { SettingsUsage } from "./SettingsUsage"
@@ -39,6 +41,7 @@ const SECTIONS: SettingsSection[] = [
   { id: "notes", label: t("Notes"), icon: NotebookPen, view: SettingsNotes },
   { id: "keyterms", label: t("Key terms"), icon: SpellCheck, view: SettingsKeyterms },
   { id: "sources", label: t("Sources"), icon: Cable, view: SettingsSources },
+  { id: "people", label: t("People"), icon: Users, view: SettingsPeople },
   { id: "meetings", label: t("Meetings"), icon: Captions, view: SettingsMeetings },
   { id: "calendar", label: t("Calendar"), icon: CalendarDays, view: SettingsCalendar },
   { id: "usage", label: t("Usage"), icon: ChartColumn, view: SettingsUsage },
