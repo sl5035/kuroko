@@ -2921,6 +2921,38 @@ describe("an excerpt that states a value a later change of its item replaced", (
     expect(ending).toEqual(UNSUPPORTED)
   })
 
+  test("counts a line that cites the marked excerpt alone and fails a check of its own under that check", async () => {
+    const bench = await statedBench()
+    const plan = planOver(bench, idsOf(bench, [STATING_TITLE]))
+    plan.runner.reply(said("Maya Okafor is rotating 7 signing keys [E1]\n"), ended())
+
+    const ending = await plan.start({ question: ROTATION })
+
+    expect(plan.progress).toMatchObject({ dropped: { citation: 0, number: 1, name: 0, link: 0 }, droppedSuperseded: 0, droppedStale: 0 })
+    expect(ending).toEqual(UNSUPPORTED)
+  })
+
+  test("counts a line that rests on the marked excerpt alone as such, not as stale, when the ticket changes while the model replies", async () => {
+    const bench = await statedBench()
+    const plan = planOver(bench, idsOf(bench, [STATING_TITLE]))
+    const whileAsked = pause()
+    plan.runner.reply(whileAsked.step, said(`${STATED_LINE} [E1]\n`), ended())
+
+    const run = plan.start({ question: ROTATION })
+    await whileAsked.reached
+    append(bench, [trackedTicket(4)])
+    whileAsked.resume()
+    const ending = await run
+
+    // The record is cut from the ticket: read again, its chunk is behind, so the stale check would drop every line it reached.
+    expect(plan.progress.pack?.excerpts.map(({ n, record }) => [n, record !== undefined])).toEqual([
+      [1, false],
+      [2, true]
+    ])
+    expect(plan.progress).toMatchObject({ dropped: { citation: 0, number: 0, name: 0, link: 0 }, droppedSuperseded: 1, droppedStale: 0 })
+    expect(ending).toEqual(UNSUPPORTED)
+  })
+
   test.each<[string, string, SourceEvent[], string[], boolean]>([
     [
       "hands on a line that cites it beside the record, which holds the line's names and numbers",
