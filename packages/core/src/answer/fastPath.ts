@@ -400,6 +400,13 @@ export function erasedSince(db: Db, objects: readonly ObjectRef[], askedAt: stri
   return objects.some((object) => isErased(db, object) || deletionReceivedSince(db, object, askedAt))
 }
 
+/** The objects, each once, in the order they are first named. */
+function eachOnce(objects: readonly ObjectRef[]): ObjectRef[] {
+  const once = new Map<string, ObjectRef>()
+  for (const object of objects) once.set(JSON.stringify([object.accountId, object.source, object.objectId]), object)
+  return [...once.values()]
+}
+
 /** Asks the model once, reads its reply as it arrives, and waits for the checks of its lines. */
 async function generate(
   seams: FastPathSeams,
@@ -509,13 +516,15 @@ export function checkedReply(
   const checks = new Set<Promise<void>>()
   const failures: unknown[] = []
   let segments: SegmentedExcerpt[] | undefined
+  // Named once, each object once: the pack stays as it is while the reply is read, and the look before each line reads them all.
+  const sent = eachOnce(sentObjects({ pack, brief: null }))
 
   /**
    * Whether what the answer was sent still stands. A check is sent every excerpt, a record's quotes of a replaced decision among
    * them, so once anything the answer was sent is deleted, or its account removed, no line of it is shown or checked.
    */
   function current(): boolean {
-    return pack.excerpts.every(({ chunk }) => unchanged(db, chunk)) && !erasedSince(db, sentObjects({ pack, brief: null }), askedAt)
+    return pack.excerpts.every(({ chunk }) => unchanged(db, chunk)) && !erasedSince(db, sent, askedAt)
   }
 
   /** The pack as the checker is sent it, cut once for the answer: every check of the answer is sent the same excerpts. */
