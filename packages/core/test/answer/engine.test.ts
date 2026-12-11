@@ -17,7 +17,7 @@ import type { BudgetStanding } from "../../src/models/budget"
 import { ProviderError, type LlmImage, type LlmReplay, type LlmToolCall, type LlmUsage, type ModelRole } from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
 import { insertAccount, readAccount } from "../../src/store/accounts"
-import { readAnswer, type AnswerTrigger, type LineCheck } from "../../src/store/answers"
+import { answerHasErasedObject, readAnswer, type AnswerTrigger, type LineCheck } from "../../src/store/answers"
 import type { StoredCalendarEvent } from "../../src/store/calendar"
 import { ownUnitChunks, readChunk } from "../../src/store/chunks"
 import { insertClaim } from "../../src/store/claims"
@@ -72,6 +72,9 @@ import {
   said,
   ScriptedRunner,
   seededBench,
+  STATED_OWNER,
+  statedBench,
+  STATING_TITLE,
   threw,
   Told,
   TRACKED_LINE,
@@ -80,6 +83,8 @@ import {
   TRACKED_TITLE,
   trackedBench,
   trackedTicket,
+  UNKEYED_MESSAGE,
+  UNKEYED_TITLE,
   upToDateOn,
   verdict,
   type EngineOptions,
@@ -406,6 +411,7 @@ describe("ask", () => {
           hits: 3,
           stale: 0,
           excerpts: 4,
+          superseded: 0,
           lines: 1,
           confirmed: 0,
           notConfirmed: 1,
@@ -415,6 +421,7 @@ describe("ask", () => {
           droppedNumber: 1,
           droppedName: 0,
           droppedLink: 0,
+          droppedSuperseded: 0,
           droppedStale: 0,
           droppedHeld: 0,
           droppedWithdrawn: 0,
@@ -4048,6 +4055,7 @@ describe("an answer that code composed from the record", () => {
           hits: 0,
           stale: 0,
           excerpts: 1,
+          superseded: 0,
           lines: 1,
           confirmed: 1,
           notConfirmed: 0,
@@ -4057,6 +4065,7 @@ describe("an answer that code composed from the record", () => {
           droppedNumber: 0,
           droppedName: 0,
           droppedLink: 0,
+          droppedSuperseded: 0,
           droppedStale: 0,
           droppedHeld: 0,
           droppedWithdrawn: 0,
@@ -4447,6 +4456,90 @@ describe("an answer whose model was sent a topic's record", () => {
       [2, thread]
     ])
     expect(objectsOf(bench, id)).toContainEqual({ accountId: ACCOUNT, source: "slack", objectId: "m-leads" })
+  })
+})
+
+describe("an answer whose model was sent an excerpt marked as stating a value a later change replaced", () => {
+  // A message in a channel of its own that the search finds beside the marked one: nothing was read from it, and a line can rest on it.
+  const EXPIRY = message("m-expiry", {
+    authorName: "Jonas Reiter",
+    containerId: "C-audit",
+    containerName: "audit",
+    text: "The signing keys expire at the end of the quarter."
+  })
+  const EXPIRY_TITLE = "#audit, 2026-10-10 09:00"
+  const EXPIRY_LINE = "The signing keys expire at the end of the quarter [E2]"
+  /** The ticket's deletion, dated a minute after the questions here are asked. */
+  const TICKET_DELETED = removal("tombstone", trackedTicket(1), "2026-12-04T15:01:00.000Z")
+
+  /** The objects an answer is stored as cut from. */
+  function objectsOf(bench: Bench, answerId: string): unknown[] {
+    return bench.db.all(
+      "SELECT account_id AS accountId, source, object_id AS objectId FROM answer_object WHERE answer_id = ? ORDER BY source, object_id",
+      answerId
+    )
+  }
+
+  test("counts in its one log line the excerpt marked and the line dropped for resting on it, and logs no word of the mark", async () => {
+    const bench = await statedBench()
+    const { engine, runner, told, logger } = engineOver(bench, [STATING_TITLE])
+    runner.reply(said(`${STATED_OWNER}. [E1]\n`), ended())
+
+    const id = engine.ask({ question: ROTATION, trigger: "typed" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "not_recorded", reason: "unsupported" })
+    expect(runner.calls.map(({ role }) => role)).toEqual(["answer.fast"])
+    expect(logged(logger)).toMatchObject({ excerpts: 2, superseded: 1, droppedSuperseded: 1, droppedName: 0, droppedNumber: 0, lines: 0 })
+    logger.assertNoContent(["ENG-142", "2026-12-01", "owner of", "Maya Okafor", "signing keys"])
+  })
+
+  // No excerpt is the ticket's: the mark alone sent its key, and its deletion would leave what the answer said without it.
+  test.each<[string, AnswerTrigger]>([
+    ["asked and shown", "typed"],
+    ["prepared before anyone asked and never shown", "suggested"]
+  ])("names the item a mark names among its objects, and an answer %s goes with the item", async (_how, trigger) => {
+    const bench = await statedBench(UNKEYED_MESSAGE, [EXPIRY])
+    const { engine, runner, told } = engineOver(bench, [UNKEYED_TITLE, EXPIRY_TITLE])
+    runner.reply(said(`${EXPIRY_LINE}\n`), ended())
+    const id = engine.ask({ question: ROTATION, trigger })
+    await told.end(id)
+    const before = { text: readAnswer(bench.db, id)?.text, objects: objectsOf(bench, id), erased: answerHasErasedObject(bench.db, id) }
+
+    const deleted = append(bench, [TICKET_DELETED])
+
+    expect(runner.callsTo("answer.fast")[0]?.request.messages[0]?.text).toContain(" · superseded: owner of ENG-142 on 2026-12-01\n")
+    expect(before).toEqual({
+      text: EXPIRY_LINE,
+      objects: [
+        { accountId: ACCOUNT, source: "linear", objectId: "issue-142" },
+        { accountId: ACCOUNT, source: "slack", objectId: "m-expiry" },
+        { accountId: ACCOUNT, source: "slack", objectId: "m-unkeyed" }
+      ],
+      erased: false
+    })
+    expect(deleted.erasedAnswers).toEqual([id])
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null, lines: null })
+    // A prepared answer whose objects an erasure took is never shown: the item is one of them.
+    expect(answerHasErasedObject(bench.db, id)).toBe(true)
+  })
+
+  test("keeps no text when the item a mark names is deleted while the answer is worked out, after a line of it was shown", async () => {
+    const bench = await statedBench(UNKEYED_MESSAGE, [EXPIRY])
+    const { engine, runner, told } = engineOver(bench, [UNKEYED_TITLE, EXPIRY_TITLE])
+    const afterTheLine = pause()
+    runner.reply(said(`${EXPIRY_LINE}\n`), afterTheLine.step, ended())
+
+    const id = engine.ask({ question: ROTATION, trigger: "typed" })
+    await afterTheLine.reached
+    append(bench, [removal("tombstone", trackedTicket(1), "2026-12-04T14:59:00.000Z")])
+    afterTheLine.resume()
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "cited", reason: null })
+    expect(told.kinds(id)).toContain("line")
+    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
+    expect(objectsOf(bench, id)).toEqual([])
   })
 })
 
@@ -4844,6 +4937,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
           hits: 1,
           stale: 0,
           excerpts: 3,
+          superseded: 0,
           lines: 1,
           confirmed: 0,
           notConfirmed: 1,
@@ -4853,6 +4947,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
           droppedNumber: 1,
           droppedName: 1,
           droppedLink: 0,
+          droppedSuperseded: 0,
           droppedStale: 0,
           droppedHeld: 0,
           droppedWithdrawn: 0,

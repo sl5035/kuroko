@@ -276,6 +276,7 @@ function addUsage(slow: SlowPathProgress, usage: LlmUsage | null): void {
 /** Adds what the checks of a reply dropped to the answer's counts. */
 function addDropped(progress: FastPathProgress, counts: FastPathProgress): void {
   for (const check of CHECK_NAMES) progress.dropped[check] += counts.dropped[check]
+  progress.droppedSuperseded += counts.droppedSuperseded
   progress.droppedStale += counts.droppedStale
   progress.droppedHeld += counts.droppedHeld
   progress.droppedWithdrawn += counts.droppedWithdrawn

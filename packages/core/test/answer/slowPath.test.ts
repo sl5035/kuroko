@@ -1,6 +1,14 @@
 import { describe, expect, test } from "vitest"
 import type { BringUpToDate } from "../../src/answer/entityRoute"
-import { buildEvidencePack, escapeWrapper, excerptOf, wrapExcerpts, type EvidencePack, type Excerpt } from "../../src/answer/evidence"
+import {
+  buildEvidencePack,
+  escapeWrapper,
+  excerptOf,
+  wrapExcerpts,
+  type EvidencePack,
+  type Excerpt,
+  type SupersededValue
+} from "../../src/answer/evidence"
 import { newProgress, type FastPathRequest, type HandedLine } from "../../src/answer/fastPath"
 import { fastNotes } from "../../src/answer/prompts/fast"
 import { READ_TOOL, roundNote, SEARCH_TOOL, searchSummary, SLOW_PROMPT, slowMessage, TIMELINE_TOOL } from "../../src/answer/prompts/slow"
@@ -852,6 +860,22 @@ describe("the checks of a deeper search's reply", () => {
     expect(await running).toEqual({ state: "not_recorded", reason: "source_stale" })
     expect(run.progress).toMatchObject({ droppedHeld: 1, droppedStale: 1 })
     expect(run.handed).toEqual([])
+  })
+
+  test("drop a line that rests on the first search's excerpt marked as stating a replaced value, and add its count to the answer's", async () => {
+    const bench = await seededBench()
+    const issue = { accountId: ACCOUNT, source: "linear", objectId: "issue-101" }
+    const replaced: SupersededValue = { field: "owner", item: "ENG-101", object: issue, changedOn: "2026-10-10" }
+    // The registry copies the first search's excerpts with their marks, so its reply is held to the same mark the fast path's was.
+    const run = followUpOver(bench, { first: buildEvidencePack([stored(bench, KICKOFF_TITLE)], undefined, undefined, () => [replaced]) })
+    run.runner.reply(...replyOf("Maya Okafor is leading the billing migration [E1]"))
+    const before = run.progress.droppedSuperseded
+
+    expect(await run.start()).toEqual({ state: "not_recorded", reason: "unsupported" })
+
+    expect(run.handed).toEqual([])
+    expect(run.runner.calls.map(({ role }) => role)).toEqual(["answer.deep"])
+    expect({ before, after: run.progress.droppedSuperseded }).toEqual({ before: 0, after: 1 })
   })
 
   // Lines of the issue, E2, and of the kick-off message, E1, with the segments that say what each line says.

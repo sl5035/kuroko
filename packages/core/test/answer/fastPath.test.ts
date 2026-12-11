@@ -2,7 +2,7 @@ import { ANSWER_LINE_REASONS, ANSWER_LINE_STATES } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { CLAIM_REASONS, CLAIM_STATES } from "../../src/answer/claimCheck"
 import type { BringUpToDate, RecordSeams } from "../../src/answer/entityRoute"
-import { buildEvidencePack } from "../../src/answer/evidence"
+import { buildEvidencePack, type SupersededValue } from "../../src/answer/evidence"
 import { recordLines, type FactLine } from "../../src/answer/factLine"
 import {
   checkedReply,
@@ -76,6 +76,10 @@ import {
   said,
   ScriptedRunner,
   seededBench,
+  STATED_OWNER,
+  statedBench,
+  STATING_MESSAGE,
+  STATING_TITLE,
   threw,
   TRACKED_LINE,
   TRACKED_QUESTION,
@@ -83,6 +87,8 @@ import {
   TRACKED_TITLE,
   trackedBench,
   trackedTicket,
+  UNKEYED_MESSAGE,
+  UNKEYED_TITLE,
   upToDateAfter,
   upToDateOn,
   verdict,
@@ -2830,6 +2836,214 @@ describe("the record of an item a packed excerpt names by key", () => {
       expect(plan.progress.droppedHeld).toBe(1)
       expect(ending).toEqual({ state: "not_recorded", reason: "unsupported" })
     })
+  })
+})
+
+describe("an excerpt that states a value a later change of its item replaced", () => {
+  /** What the stated item's mark says: Maya Okafor's ownership ended when Theo Brandt took the ticket over. */
+  const MARK: SupersededValue = { field: "owner", item: "ENG-142", object: TICKET, changedOn: "2026-12-01" }
+  /** The message's own words, as a line that takes its name from the message alone. */
+  const STATED_LINE = `${STATED_OWNER}.`
+  // Two messages, in channels of their own, from which nothing was read: one names no one, one names Maya Okafor for something else.
+  const EXPIRY = message("m-expiry", {
+    authorName: "Jonas Reiter",
+    containerId: "C-audit",
+    containerName: "audit",
+    text: "The signing keys expire at the end of the quarter."
+  })
+  const EXPIRY_TITLE = "#audit, 2026-10-10 09:00"
+  const ROOM = message("m-room", {
+    authorName: "Jonas Reiter",
+    containerId: "C-rooms",
+    containerName: "rooms",
+    text: "Maya Okafor booked the room for the audit."
+  })
+  const ROOM_TITLE = "#rooms, 2026-10-10 09:00"
+  const UNSUPPORTED = { state: "not_recorded", reason: "unsupported" }
+
+  test("marks the message's excerpt once the item it states is brought up to date, and neither the item's own chunk nor its record", async () => {
+    const bench = await statedBench()
+    const behind = planOver(bench, idsOf(bench, [STATING_TITLE, TRACKED_TITLE]), { bringUpToDate: () => undefined })
+    const { bringUpToDate, broughtUpToDate } = upToDateAfter(bench, 7)
+    const plan = planOver(bench, idsOf(bench, [STATING_TITLE, TRACKED_TITLE]), { bringUpToDate })
+    for (const each of [behind, plan]) each.runner.reply(said("NOT_RECORDED"), ended())
+
+    await behind.start({ question: ROTATION })
+    await plan.start({ question: ROTATION })
+
+    // Until the version that handed the ticket on is read into its facts, they hold Maya Okafor's stretch open.
+    expect(behind.progress.pack?.excerpts.map(({ superseded }) => superseded)).toEqual([undefined, undefined, undefined])
+    const lines = messageOf(plan.runner).split("\n")
+    expect(lines.filter((line) => line.startsWith("[E"))).toEqual([
+      "[E1] source: slack · title: #keys, 2026-11-25 09:00 · date: 2026-11-25 · visibility: public · superseded: owner of ENG-142 on 2026-12-01",
+      "[E2] source: linear · title: ENG-142 Rotate the signing keys · date: 2026-12-01 · visibility: public",
+      "[E3] source: linear · record of the issue: ENG-142 Rotate the signing keys · visibility: public"
+    ])
+    expect(plan.progress.pack?.excerpts.map(({ n, record, superseded }) => [n, record !== undefined, superseded])).toEqual([
+      [1, false, [MARK]],
+      [2, false, undefined],
+      [3, true, undefined]
+    ])
+    // The mark's read brings the item up to date, then the record's: once a pack each, as a key's record is read once a pack.
+    expect(broughtUpToDate).toEqual([SUBJECT, SUBJECT])
+    expect(plan.progress.factsMs).toBe(14)
+  })
+
+  test("drops a line that cites the marked excerpt alone and counts it: nothing is handed on or checked, and the answer is unsupported", async () => {
+    const bench = await statedBench()
+    const plan = planOver(bench, idsOf(bench, [STATING_TITLE]))
+    plan.runner.reply(said(`${STATED_LINE} [E1]\n`), ended())
+
+    const ending = await plan.start({ question: ROTATION })
+
+    expect(plan.handed).toEqual([])
+    expect(plan.progress).toMatchObject({ dropped: { citation: 0, number: 0, name: 0, link: 0 }, droppedSuperseded: 1, droppedStale: 0 })
+    expect(plan.runner.calls.map(({ role }) => role)).toEqual(["answer.fast"])
+    expect(ending).toEqual(UNSUPPORTED)
+  })
+
+  test.each<[string, string, SourceEvent[], string[], boolean]>([
+    [
+      "hands on a line that cites it beside the record, which holds the line's names and numbers",
+      `${RECORD_HEADLINE} [E1][E2]`,
+      [],
+      [],
+      true
+    ],
+    [
+      "drops a line that cites it beside an unmarked excerpt that lacks a name only it holds",
+      `${STATED_LINE} [E1][E2]`,
+      [EXPIRY],
+      [EXPIRY_TITLE],
+      false
+    ],
+    // Word checks see words: the checker, which reads no mark, is left to judge a line whose name another excerpt holds for another reason.
+    [
+      "hands on a line that cites it beside an unmarked excerpt that names the same person for something else",
+      `${STATED_LINE} [E1][E2]`,
+      [ROOM],
+      [ROOM_TITLE],
+      true
+    ]
+  ])("%s", async (_what, line, others, titles, handedOn) => {
+    const bench = await statedBench(STATING_MESSAGE, others)
+    const plan = planOver(bench, idsOf(bench, [STATING_TITLE, ...titles]))
+    plan.runner.reply(said(`${line}\n`), ended())
+
+    const ending = await plan.start({ question: ROTATION })
+
+    expect(plan.progress.pack?.excerpts.map(({ superseded }) => superseded !== undefined)).toEqual([
+      true,
+      ...titles.map(() => false),
+      false
+    ])
+    expect(plan.lines.map(({ text }) => text)).toEqual(handedOn ? [line.slice(0, line.indexOf(" [E"))] : [])
+    expect(plan.progress.droppedSuperseded).toBe(handedOn ? 0 : 1)
+    expect(ending).toEqual(handedOn ? { state: "cited", reason: null } : UNSUPPORTED)
+  })
+
+  test("drops a line that cites the marked excerpt and the screen, which holds nothing code can hold the line to", async () => {
+    const bench = await statedBench()
+    const plan = planOver(bench, idsOf(bench, [STATING_TITLE]))
+    plan.runner.reply(said(`${STATED_LINE} [E1][S]\n`), ended())
+
+    const ending = await plan.start({ question: ROTATION, image: SCREEN })
+
+    expect(plan.handed).toEqual([])
+    expect(plan.progress.droppedSuperseded).toBe(1)
+    expect(ending).toEqual(UNSUPPORTED)
+  })
+
+  test("ends as a failed call when the reply is cut off after such a line alone: no line passed", async () => {
+    const bench = await statedBench()
+    const plan = planOver(bench, idsOf(bench, [STATING_TITLE]))
+    plan.runner.reply(said(`${STATED_LINE} [E1]\n`), ended("length"))
+
+    const ending = await plan.start({ question: ROTATION })
+
+    expect(plan.handed).toEqual([])
+    expect(plan.progress.droppedSuperseded).toBe(1)
+    expect(ending).toEqual({ state: "failed", reason: "provider_error" })
+  })
+
+  test("shows neither side of a conflict whose second side rests on the marked excerpt alone", async () => {
+    const bench = await statedBench()
+    const plan = planOver(bench, idsOf(bench, [STATING_TITLE]))
+    plan.runner.reply(said(`CONFLICT\n- Theo Brandt is rotating the signing keys [E2]\n- ${STATED_LINE} [E1]\n`), ended())
+
+    const ending = await plan.start({ question: ROTATION })
+
+    expect(plan.handed).toEqual([])
+    expect(plan.progress.droppedSuperseded).toBe(1)
+    expect(ending).toEqual(UNSUPPORTED)
+  })
+
+  test("drops such a line before it is held for its check, where the setting lets a checked line be withdrawn and only meaning found it", async () => {
+    const bench = await statedBench()
+    writeSetting(bench.db, "answer.withdraw", true)
+    const plan = planOver(bench, idsOf(bench, [STATING_TITLE]), { foundBy: [["vector"]] })
+    plan.runner.reply(said(`${STATED_LINE} [E1]\n`), ended())
+
+    const ending = await plan.start({ question: ROTATION })
+
+    expect([...plan.progress.byMeaning]).toEqual([1, 2])
+    expect(plan.progress).toMatchObject({ droppedSuperseded: 1, droppedHeld: 0 })
+    expect(plan.runner.calls.map(({ role }) => role)).toEqual(["answer.fast"])
+    expect(ending).toEqual(UNSUPPORTED)
+  })
+
+  test("marks a message that names no key, with no record joining: its item is brought up to date for the mark alone", async () => {
+    const bench = await statedBench(UNKEYED_MESSAGE)
+    const { bringUpToDate, broughtUpToDate } = upToDateAfter(bench, 7)
+    const plan = planOver(bench, idsOf(bench, [UNKEYED_TITLE]), { bringUpToDate })
+    plan.runner.reply(said("NOT_RECORDED"), ended())
+
+    await plan.start({ question: ROTATION })
+
+    expect(plan.progress.pack?.excerpts.map(({ n, record, superseded }) => [n, record, superseded])).toEqual([[1, undefined, [MARK]]])
+    expect(broughtUpToDate).toEqual([SUBJECT])
+    expect(plan.progress.factsMs).toBe(7)
+  })
+
+  test("lets a throw of bringing the stated item up to date end the run with no model asked, its time counted", async () => {
+    const bench = await statedBench(UNKEYED_MESSAGE)
+    const failure = new KurokoError("the store could not be read")
+    const plan = planOver(bench, idsOf(bench, [UNKEYED_TITLE]), {
+      bringUpToDate: () => {
+        bench.clock.advance(7)
+        throw failure
+      }
+    })
+
+    await expect(plan.start({ question: ROTATION })).rejects.toBe(failure)
+
+    expect(plan.runner.calls).toEqual([])
+    expect(plan.states).toEqual(["retrieving"])
+    expect(plan.progress).toMatchObject({ factsMs: 7, pack: null })
+    expect(reads(bench)).toEqual([])
+  })
+
+  test("reads nothing of a ninth hit after eight chunks packed whole: its item is not brought up to date, and a throw for it ends nothing", async () => {
+    // Each in a channel of its own, named with no digit: a name such as other-1 reads as a key.
+    const channels = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"]
+    const others = channels.map((name) => message(`m-${name}`, { containerId: `C-${name}`, containerName: name }))
+    const bench = await statedBench(UNKEYED_MESSAGE, others)
+    const brought: string[] = []
+    const plan = planOver(bench, idsOf(bench, [...channels.map((name) => `#${name}, 2026-10-10 09:00`), UNKEYED_TITLE]), {
+      bringUpToDate: (subjectId) => {
+        brought.push(subjectId)
+        throw new KurokoError("the store could not be read")
+      }
+    })
+    plan.runner.reply(said("NOT_RECORDED"), ended())
+
+    const ending = await plan.start({ question: ROTATION })
+
+    expect(plan.progress.hits).toBe(9)
+    expect(plan.progress.pack?.excerpts.map(({ superseded }) => superseded)).toEqual(others.map(() => undefined))
+    expect(brought).toEqual([])
+    expect(plan.progress.factsMs).toBeNull()
+    expect(ending).toEqual({ state: "not_recorded", reason: "model_said_so" })
   })
 })
 

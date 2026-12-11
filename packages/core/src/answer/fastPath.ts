@@ -15,7 +15,7 @@ import type { BudgetClass } from "../store/modelCalls"
 import { readSettings } from "../store/settings"
 import { chunkTopics } from "../store/topics"
 import { checkLine } from "./checkLine"
-import { failedCheck, type CheckName } from "./checks"
+import { failedCheck, restsOnSuperseded, type CheckName } from "./checks"
 import { CLAIM_UNAVAILABLE, type ClaimState, type SettledClaim } from "./claimCheck"
 import { itemRecord, recordedLine, type BringUpToDate, type RecordSeams } from "./entityRoute"
 import { buildEvidencePack, escapeWrapper, type EvidencePack, type PackedRecord, type TopicRecord } from "./evidence"
@@ -24,6 +24,7 @@ import { factQuestion } from "./factQuestion"
 import { createReplyReader, type ReplyLine, type ReplyPart, type ReplyWord } from "./parse"
 import { FAST_PROMPT, fastBrief, fastMessage, fastNotes } from "./prompts/fast"
 import { segmentPack, type SegmentedExcerpt } from "./segments"
+import { supersededOf } from "./superseded"
 import { topicRecord } from "./topicRecord"
 
 /** Why an answer says that nothing is recorded. */
@@ -81,6 +82,8 @@ export interface FastPathProgress {
   brief: MeetingBrief | null
   /** Lines of the reply that were not handed on, by the check each failed. */
   dropped: Record<CheckName, number>
+  /** Lines that passed the checks in code and were not handed on: they rest on excerpts that state a value a later change replaced. */
+  droppedSuperseded: number
   /** Lines that passed their checks and were not handed on: an excerpt had changed at its source since the model was asked. */
   droppedStale: number
   /** Lines that cite only excerpts found by meaning and were never shown: their check did not confirm them. */
@@ -92,8 +95,8 @@ export interface FastPathProgress {
   /** The numbers of the pack's excerpts only search by meaning found, and of the records only those name; empty while `withdraw` is off. */
   byMeaning: ReadonlySet<number>
   /**
-   * What reading the record took, each item brought up to date first: the question's, and the build of a pack whose excerpts name a
-   * key or state a topic. Null where no key was looked up, neither the question's nor one a packed excerpt names, and no topic was read.
+   * What reading the record took, each item brought up to date first: the question's, and the build of a pack whose excerpts name a key,
+   * state a topic or state an item's value. Null where no key was looked up, no topic was read and no packed excerpt states such a value.
    */
   factsMs: number | null
   retrievalMs: number | null
@@ -153,6 +156,7 @@ export function newProgress(): FastPathProgress {
     pack: null,
     brief: null,
     dropped: { citation: 0, number: 0, name: 0, link: 0 },
+    droppedSuperseded: 0,
     droppedStale: 0,
     droppedHeld: 0,
     droppedWithdrawn: 0,
@@ -303,11 +307,12 @@ export function packedRecord(seams: RecordSeams, key: string): PackedRecord | "b
 }
 
 /**
- * Packs the chunks with the record of each item they name, each brought up to date first: an item whose text is behind gives none. Then
- * the record of each topic whose decision they state, each read once a pack.
+ * Packs the chunks, each marked with what it states that later changes replaced, with the record of each item they name, each brought up
+ * to date first: an item whose text is behind gives none. Then the record of each topic whose decision they state, each read once a pack.
  */
 function packWithRecords(seams: FastPathSeams, chunks: readonly ChunkRow[], progress: FastPathProgress): EvidencePack {
   let named = false
+  let stated = false
   const topics = new Map<string, TopicRecord | undefined>()
   const packedAt = seams.clock.monotonic()
   try {
@@ -323,9 +328,14 @@ function packWithRecords(seams: FastPathSeams, chunks: readonly ChunkRow[], prog
         if (!topics.has(topicId)) topics.set(topicId, topicRecord(seams.db, topicId))
         return topics.get(topicId) ?? []
       })
-    return buildEvidencePack(chunks, recordOf, topicsOf)
+    // Called only for an item a packed chunk states a value of: a pack whose chunks state none is timed for its keys and topics alone.
+    const bringUpToDate: BringUpToDate = (subjectId) => {
+      stated = true
+      seams.bringUpToDate(subjectId)
+    }
+    return buildEvidencePack(chunks, recordOf, topicsOf, supersededOf({ db: seams.db, bringUpToDate }))
   } finally {
-    if (named) progress.factsMs = (progress.factsMs ?? 0) + Math.round(seams.clock.monotonic() - packedAt)
+    if (named || stated) progress.factsMs = (progress.factsMs ?? 0) + Math.round(seams.clock.monotonic() - packedAt)
   }
 }
 
@@ -599,6 +609,8 @@ export function checkedReply(
         const line: ReplyLine = word === "CONFLICT" ? { ...part.line, kind: "side" } : part.line
         const failed = failedCheck(line, pack, screen)
         if (failed !== undefined) progress.dropped[failed] += 1
+        // An excerpt marked as stating a replaced value is the older word on it: no line takes its names or numbers from such alone.
+        else if (restsOnSuperseded(line, pack)) progress.droppedSuperseded += 1
         // The model can take half a minute to reply. A source that changed meanwhile is answered from no more than one that changed before.
         else if (!pack.excerpts.every(({ chunk }) => unchanged(db, chunk))) progress.droppedStale += 1
         else {
