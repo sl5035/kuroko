@@ -7,7 +7,7 @@ import { personNames, resolveName } from "../store/aliases"
 import type { UnitRef } from "../store/chunks"
 import type { Db } from "../store/database"
 import { objectEntityId, readEntity } from "../store/entities"
-import { liveName, versionActors, type ObjectRef } from "../store/events"
+import { isErased, liveName, versionActors, type ObjectRef } from "../store/events"
 import { identitiesInUse, readIdentity, readPrincipal } from "../store/people"
 import { unitMembers, unitParent } from "./derive"
 import { buildUnit, type Member, type Unit, type UnitKind } from "./units"
@@ -229,7 +229,9 @@ function peopleTold(db: Db, principalIds: readonly string[]): PersonEntry[] {
 
 /** The objects of a person's identities in accounts in use: each is the object of that identity's own events. */
 function identityObjects(db: Db, principalId: string): ObjectRef[] {
-  return identitiesInUse(db, principalId).map(({ accountId, source, externalId }) => ({ accountId, source, objectId: externalId }))
+  const objects = identitiesInUse(db, principalId).map(({ accountId, source, externalId }) => ({ accountId, source, objectId: externalId }))
+  // Its deletion took the identity's names, so nothing of it is sent: named here, it would stop every reading as changed meanwhile.
+  return objects.filter((object) => !isErased(db, object))
 }
 
 /** Each object once, where it first comes. */

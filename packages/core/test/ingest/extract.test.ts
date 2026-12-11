@@ -595,6 +595,30 @@ describe("extractUnit", () => {
     expect(bench.models.openai.extractRequests).toHaveLength(0)
   })
 
+  test("stores a reading near the owner a source deleted before it, sending nothing of his, and owes the unit nothing after", async () => {
+    const bench = withItem(undefined, runAccount)
+    append(bench, [SLIPPING, AGREEING])
+    // ENG-101's own record still names Theo for its owner once the tracker deletes his person, and his names go.
+    append(bench, [removal("tombstone", THEO_IN_TRACKER, at(2))])
+    await cutQueued(bench, { ...bench.seams, extractionModel: () => null })
+
+    const outcome = await readThread(bench, SLIPS)
+
+    const derivationId = readingOf(SLIPPING, AGREEING)
+    expect(bench.models.openai.extractRequests).toHaveLength(1)
+    expect(outcome).toMatchObject({ outcome: "read", derivationId, stored: 1 })
+    expect(sentTo(bench, derivationId)).toEqual(
+      inOrder([
+        { accountId: ACCOUNT, source: "slack", objectId: "m1" },
+        { accountId: ACCOUNT, source: "slack", objectId: "m2" },
+        ITEM,
+        { accountId: ACCOUNT, source: "slack", objectId: MAYA },
+        { accountId: OTHER_ACCOUNT, source: "linear", objectId: personRef("linear", "u-maya") }
+      ])
+    )
+    expect(await enqueueExtractionOwed(bench)).toBe(0)
+  })
+
   test("loses a comment's reading and claims in the transaction that stores a deletion of the document it was made on", async () => {
     const bench = withThread()
     const plan = document("doc-1", { title: "Launch plan" }, { source: "linear" })

@@ -820,6 +820,21 @@ describe("the people, items and open facts a unit tells of", () => {
     expect(context.sent).toEqual([...objectsOf("slack", "m1"), { accountId: ACCOUNT, source: "slack", objectId: MAYA }])
   })
 
+  test("sends no object of an identity whose person its source deleted, whose names went with it", () => {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [person("U-maya", { displayName: "Maya Okafor", handle: "maya.o", email: "maya@example.test" }, { source: "slack" })])
+    const tracked = person("u-maya", { displayName: "Maya Okafor", handle: "mokafor", email: "maya@example.test", createdAt: at(5) })
+    append(bench, [tracked], { accountId: OTHER_ACCOUNT })
+    append(bench, [message("m1", { text: "I'll take the rotation." }, { actorRef: MAYA })])
+
+    append(bench, [removal("tombstone", tracked, at(6))], { accountId: OTHER_ACCOUNT })
+
+    const { context } = readUpToDate(bench, WINDOW_UNIT)
+    expect(context.people.map((told) => told.names)).toEqual([["Maya Okafor", "Maya", "maya.o"]])
+    expect(context.sent).toEqual([...objectsOf("slack", "m1"), { accountId: ACCOUNT, source: "slack", objectId: MAYA }])
+  })
+
   test("tells of two people the user merged as one, with both accounts' names, and as two again once the merge is undone", () => {
     const bench = openBench()
     connect(bench.db, OTHER_ACCOUNT)
