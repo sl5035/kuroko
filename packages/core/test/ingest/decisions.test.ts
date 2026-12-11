@@ -1,20 +1,43 @@
 import { describe, expect, test } from "vitest"
+import { EXTRACTOR_VERSION } from "../../src/ingest/extract"
+import { checkStatements, claimsOf, type PassedStatement, type StatementLookups } from "../../src/ingest/extractChecks"
+import {
+  paragraphsOf,
+  type ExtractContext,
+  type ExtractedUnitKind,
+  type ExtractLine,
+  type ItemEntry
+} from "../../src/ingest/extractContext"
+import { EXTRACT_PROMPT, type ExtractedStatement } from "../../src/ingest/extractPrompt"
 import {
   decisionKey,
   firstStatedTimes,
   MOST_VERSIONS_BACK,
+  planDecisions,
   QUALIFIERS,
+  replaceDecidedReading,
   writtenDecisionPlaces,
+  type DecisionPlan,
   type StatedPlace
 } from "../../src/ingest/decisions"
-import { paragraphsOf, type ExtractContext, type ExtractLine } from "../../src/ingest/extractContext"
-import type { ExtractedStatement } from "../../src/ingest/extractPrompt"
-import { decisionSentenceKeyOf, topicIdOf } from "../../src/ledger/ids"
+import { resolveDatePhrase } from "../../src/ledger/dates"
+import { decisionSentenceKeyOf, episodeIdOf, extractionDerivationIdOf, topicIdOf, type StatementPlace } from "../../src/ledger/ids"
+import { nameItem, nameProject, type ItemNames } from "../../src/ledger/names"
+import { recordPerson, type PersonVersion } from "../../src/ledger/people"
+import { locateQuote } from "../../src/ledger/quote"
+import { subjectTimeline } from "../../src/ledger/timeline"
+import { resolveName } from "../../src/store/aliases"
+import { insertClaim, objectClaims, type FactKey, type NewClaim } from "../../src/store/claims"
 import type { Db } from "../../src/store/database"
-import { insertEvent, type ObjectRef } from "../../src/store/events"
+import { readEntity } from "../../src/store/entities"
+import { insertEvent, storedVersion, type ObjectRef } from "../../src/store/events"
+import { deleteExtractionRuns, insertExtractionRun, unitRuns } from "../../src/store/extractionRuns"
+import { subjectFacts } from "../../src/store/facts"
+import { foundTopic, keepQuestions } from "../../src/store/topics"
 import { FakeClock } from "../../src/testing/index"
 import { notingDb } from "../store/support"
-import { ACCOUNT, at, openBench, START, TurnCountingClock, TurnHoldingClock } from "./support"
+import { believedOf } from "../store/timelineTables/support"
+import { ACCOUNT, at, MINUTE, openBench, START, TurnCountingClock, TurnHoldingClock, type Bench } from "./support"
 
 /** An object a test writes versions of by hand, with the kind of its versions. */
 interface Written extends ObjectRef {
@@ -32,29 +55,31 @@ const UNSAID = "We cap webhook retries at 5, with backoff."
 // A design document of three paragraphs, whose second and third each state a decision.
 const DESIGN_TEXT = `Webhooks\n\n${SAID}\n\nWe go with "Postgres" for the queue.`
 
-/** Writes versions of an object into the log by hand, each a minute after the one before, and gives their numbers in the log. */
-function writeVersions(db: Db, { kind, ...object }: Written, steps: readonly Step[], firstMinute = 0): number[] {
-  return steps.map((step, index) => {
-    const minute = firstMinute + index
-    const op = step === "absent" || step === "tombstone" ? step : "upsert"
-    const payloadJson = op === "upsert" && step !== null ? JSON.stringify({ text: step }) : null
-    const seq = insertEvent(db, {
-      ...object,
-      eventId: `${object.objectId}@${minute}`,
-      kind,
-      sourceVersion: at(minute),
-      op,
-      via: "poll",
-      occurredAt: at(minute),
-      receivedAt: at(minute),
-      actorRef: null,
-      contentHash: payloadJson === null ? "" : `hash-${minute}`,
-      visibility: "public",
-      payloadJson
-    })
-    if (seq === undefined) throw new Error(`the log already holds ${object.objectId}@${minute}`)
-    return seq
+/** Writes one version of an object into the log by hand at a time, and gives its number in the log. */
+function writeVersion(db: Db, { kind, ...object }: Written, step: Step, occurredAt: string): number {
+  const op = step === "absent" || step === "tombstone" ? step : "upsert"
+  const payloadJson = op === "upsert" && step !== null ? JSON.stringify({ text: step }) : null
+  const seq = insertEvent(db, {
+    ...object,
+    eventId: `${object.objectId}@${occurredAt}`,
+    kind,
+    sourceVersion: occurredAt,
+    op,
+    via: "poll",
+    occurredAt,
+    receivedAt: occurredAt,
+    actorRef: null,
+    contentHash: payloadJson === null ? "" : `hash-${occurredAt}`,
+    visibility: "public",
+    payloadJson
   })
+  if (seq === undefined) throw new Error(`the log already holds ${object.objectId}@${occurredAt}`)
+  return seq
+}
+
+/** Writes versions of an object into the log by hand, each a minute after the one before, and gives their numbers in the log. */
+function writeVersions(db: Db, written: Written, steps: readonly Step[], firstMinute = 0): number[] {
+  return steps.map((step, index) => writeVersion(db, written, step, at(firstMinute + index)))
 }
 
 /** Where a quote stands in a version's text, read at a time. */
@@ -338,5 +363,970 @@ describe("firstStatedTimes", () => {
     expect(heldAt).toBe(1)
     await expect(walking).rejects.toBe(reason)
     expect(clock.waiting).toBe(0)
+  })
+})
+
+// The sample's two statements of the webhook retry cap: the design document's 5, and the thread's 3 three weeks later.
+const QUESTION = "What is the webhook retry cap?"
+const DESIGN_AT = "2026-10-05T14:00:00.000Z"
+const THREAD_AT = "2026-10-28T15:00:00.000Z"
+const FIVE = "Webhook retries are capped at 5"
+const FIVE_PARAGRAPH = `The payment processor sends a webhook for every payment event. ${FIVE}, with a backoff of 30 seconds.`
+const THREE = "Decision: cap webhook retries at 3"
+const CAP_MESSAGE = `Agreed. ${THREE}.`
+// A decision of free text on how webhooks are retried, and another that would replace it.
+const RETRIED = "How are failed webhooks retried?"
+const BACKOFF = "failed webhooks are retried with a fixed backoff"
+const JITTER = "failed webhooks are retried with jitter"
+/** When the readings by hand are stored, a minute apart: after every version a test writes. */
+const READ_FROM = Date.UTC(2026, 10, 30, 12)
+const MODEL = "made-up-quoll-mini"
+
+const ASK: Written = { accountId: ACCOUNT, source: "slack", objectId: "message-ask", kind: "message" }
+const REPLY: Written = { accountId: ACCOUNT, source: "slack", objectId: "message-reply", kind: "message" }
+const BACKOFF_MESSAGE: Written = { accountId: ACCOUNT, source: "slack", objectId: "message-backoff", kind: "message" }
+const JITTER_MESSAGE: Written = { accountId: ACCOUNT, source: "slack", objectId: "message-jitter", kind: "message" }
+const MEETING_LINE: Written = { accountId: ACCOUNT, source: "meeting", objectId: "meeting-1:4", kind: "transcript_segment" }
+// A decision said in a meeting, in free text.
+const SPOKEN = "we cap webhook retries per endpoint"
+const READ_AT = new Date(READ_FROM).toISOString()
+
+// Things the lookup of names can know, each by a name a question could fold to, and a line that names each of them.
+const ISSUE_OBJECT: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "issue:ENG-101" }
+const ENG_101: ItemNames = { key: "ENG-101", earlierKeys: [], containerId: null }
+const PROJECT: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "project:webhooks" }
+const MAYA: PersonVersion = {
+  accountId: ACCOUNT,
+  source: "linear",
+  ref: "user:maya",
+  displayName: "Maya Okafor",
+  handle: null,
+  email: null,
+  bot: false,
+  at: DESIGN_AT,
+  newest: true
+}
+const NAMING = { newest: true, at: DESIGN_AT }
+const NAMES_MESSAGE = "Agreed with Maya Okafor: ENG-101 ships with webhook retries capped at 3."
+const NAMES_QUOTE = "Maya Okafor: ENG-101 ships with webhook retries capped at 3"
+
+/** What a statement of a reply says when nothing in it is the matter of a test: the thread's second line decides the cap. */
+const DECIDES: ExtractedStatement = {
+  line: 2,
+  quote: THREE,
+  basis: "The thread settles the retry cap.",
+  speech_act: "decides",
+  subject: "new",
+  new_topic: QUESTION,
+  predicate: "decision",
+  value: THREE,
+  person: "",
+  date_phrase: "",
+  date_iso: "",
+  since_phrase: "",
+  since_iso: "",
+  replaces: ""
+}
+
+// A decision's checks ask the store nothing: a reading by hand is checked with lookups that know nobody.
+const KNOWS_NOBODY: StatementLookups = {
+  personNamed: () => undefined,
+  personName: () => null,
+  principalOf: () => undefined,
+  identityIn: () => undefined,
+  statesOf: () => [],
+  readDate: (phrase, said) => resolveDatePhrase(phrase, { at: Date.parse(said), timeZone: "UTC", direction: "future" })
+}
+
+/** One stored version of an object, as the lines of a unit are read from it. */
+interface Version {
+  object: Written
+  eventSeq: number
+  text: string
+  at: string
+}
+
+/** A unit as a test reads it: its key and kind, and the versions of its members in the order of its lines. */
+interface TestUnit {
+  key: string
+  kind: ExtractedUnitKind
+  versions: readonly Version[]
+}
+
+/** A statement of a reply: its line and quote, and what else differs from DECIDES; its value is its quote unless it says otherwise. */
+type Stated = Pick<ExtractedStatement, "line" | "quote"> & Partial<ExtractedStatement>
+
+/** What a reading by hand gave, and what it was handed. */
+interface ReadingDone {
+  passed: PassedStatement[]
+  plan: DecisionPlan
+  changed: FactKey[]
+  stated: Map<string, string>
+  readAt: string
+}
+
+/** A bench whose readings are stored from READ_FROM on. */
+function readingBench(): Bench {
+  return openBench(new FakeClock(READ_FROM))
+}
+
+/** Writes a version of an object that holds a text, as a unit's line is read from it. */
+function stored(db: Db, object: Written, text: string, writtenAt: string): Version {
+  return { object, eventSeq: writeVersion(db, object, text, writtenAt), text, at: writtenAt }
+}
+
+/** The design document whose second paragraph is the one given, at a time. */
+function design(db: Db, paragraph: string, writtenAt = DESIGN_AT): Version {
+  return stored(db, DESIGN, `Webhooks\n\n${paragraph}`, writtenAt)
+}
+
+function documentUnit(version: Version): TestUnit {
+  return { key: `doc:${version.object.objectId}`, kind: "document", versions: [version] }
+}
+
+function threadUnit(...versions: Version[]): TestUnit {
+  return { key: `thread:${versions[0]?.object.objectId ?? ""}`, kind: "thread", versions }
+}
+
+/** The thread on the cap: its question at 14:00, and its decision of 3 an hour later. */
+function capThread(db: Db): { ask: Version; cap: Version; unit: TestUnit } {
+  const ask = stored(db, ASK, "What should the webhook retry cap be?", "2026-10-28T14:00:00.000Z")
+  const cap = stored(db, THREAD_MESSAGE, CAP_MESSAGE, THREAD_AT)
+  return { ask, cap, unit: threadUnit(ask, cap) }
+}
+
+/** A reply added to a thread a day after its last line, which states nothing. */
+function withReply(db: Db, unit: TestUnit): TestUnit {
+  return { ...unit, versions: [...unit.versions, stored(db, REPLY, "Sounds good to me.", "2026-10-29T15:00:00.000Z")] }
+}
+
+/** The lines of a unit as the extraction model numbers them: a document's paragraphs, each message whole, a meeting's spoken. */
+function unitContext({ key, kind, versions }: TestUnit, items: readonly ItemEntry[]): ExtractContext {
+  const lines = versions.flatMap(({ object, eventSeq, text, at: writtenAt }) => {
+    const parts = object.kind === "document" ? paragraphsOf(text) : [{ offset: 0, text }]
+    return parts.map((part): Omit<ExtractLine, "n"> => ({
+      objectId: object.objectId,
+      eventSeq,
+      ...part,
+      at: writtenAt,
+      day: writtenAt.slice(0, 10),
+      by: kind === "meeting" ? "Them" : "Someone",
+      authorIdentityId: null,
+      spoken: kind === "meeting"
+    }))
+  })
+  return {
+    unit: { accountId: ACCOUNT, source: versions[0]?.object.source ?? "", unitKey: key },
+    kind,
+    title: key,
+    memberEventIds: versions.map(({ object, eventSeq }) => `${object.objectId}@${eventSeq}`),
+    lines: lines.map((line, index) => ({ ...line, n: index + 1 })),
+    before: [],
+    people: [],
+    items: [...items],
+    facts: [],
+    sent: []
+  }
+}
+
+/**
+ * Reads a unit as a reading does by hand: its reply held to the checks, the first statement of each written decision found before the
+ * store's transaction, then in it the plan of its decisions, stored in place of the unit's earlier readings, and the reading noted.
+ */
+async function readUnit(
+  bench: Bench,
+  unit: TestUnit,
+  statements: readonly Stated[],
+  items: readonly ItemEntry[] = []
+): Promise<ReadingDone> {
+  const { db, clock } = bench
+  const context = unitContext(unit, items)
+  const reply = { claims: statements.map((statement) => ({ ...DECIDES, value: statement.quote, ...statement })) }
+  const { passed } = checkStatements(reply, context, KNOWS_NOBODY)
+  const stated = await firstStatedTimes({ db, clock }, writtenDecisionPlaces(reply, context))
+  clock.advance(MINUTE)
+  const readAt = new Date(clock.now()).toISOString()
+  const derivationId = extractionDerivationIdOf(EXTRACTOR_VERSION, EXTRACT_PROMPT.version, MODEL, context.memberEventIds)
+  return db.transaction(() => {
+    const previous = unitRuns(db, context.unit)
+    const reading = { derivationId, previous, at: readAt, timeZone: "UTC", verdicts: false, stated }
+    const plan = planDecisions(db, passed, context, reading, new Map())
+    const changed = replaceDecidedReading(db, previous, claimsOf(passed, context, derivationId), plan, readAt)
+    deleteExtractionRuns(db, previous)
+    const run = { derivationId, ...context.unit, model: MODEL, promptVersion: EXTRACT_PROMPT.version, proposed: 0, kept: 0, at: readAt }
+    insertExtractionRun(db, run, [])
+    return { passed, plan, changed, stated, readAt }
+  })
+}
+
+/** Where a quote stands in a stored version's text: at its first place there. */
+function placeIn({ object, eventSeq, text }: Version, quote: string): StatementPlace {
+  const quoteStart = text.indexOf(quote)
+  if (quoteStart === -1) throw new Error("the quote is not in the version")
+  const { accountId, source, objectId } = object
+  return { accountId, source, objectId, eventSeq, quoteStart, quoteEnd: quoteStart + quote.length }
+}
+
+/** The topic a statement standing at a quote's first place in a version founds. */
+function topicAt(version: Version, quote: string): string {
+  return topicIdOf(placeIn(version, quote))
+}
+
+/** The believed stretches of a topic's decision, oldest first, in `believedOf`'s form. */
+function decided(db: Db, topicId: string): string {
+  return believedOf(db, { subjectId: topicId, predicate: "decision" })
+}
+
+/** The decision claims read from an object, of any reading, in the order of their ids. */
+function decisionClaims(db: Db, { accountId, source, objectId }: Written): NewClaim[] {
+  return objectClaims(db, { accountId, source, objectId }).filter(({ predicate }) => predicate === "decision")
+}
+
+/** The only decision claim read from an object. */
+function onlyDecision(db: Db, object: Written): NewClaim {
+  const [claim, other] = decisionClaims(db, object)
+  if (claim === undefined || other !== undefined) throw new Error(`${object.objectId} holds no decision claim, or several`)
+  return claim
+}
+
+/** Every question kept beside a decision claim. */
+function keptQuestions(db: Db): { claimId: string; question: string; names: number }[] {
+  return db.all("SELECT claim_id AS claimId, question, names FROM decision_question ORDER BY question, claim_id")
+}
+
+/** What the lookup of names gives for a name, as topics' ids. */
+function topicsNamed(db: Db, name: string): string[] {
+  return resolveName(db, name).map((match) => (match.kind === "entity" ? `${match.type} ${match.entityId}` : match.kind))
+}
+
+/** A due date of 2026-11-14 that a reading took from a message's first ten characters, about a subject. */
+function dueOn(subjectId: string, { object, eventSeq, at: writtenAt }: Version): NewClaim {
+  const { accountId, source, objectId } = object
+  return {
+    id: "claim-due",
+    accountId,
+    source,
+    objectId,
+    eventSeq,
+    ordinal: 0,
+    subjectId,
+    predicate: "due_date",
+    op: "set",
+    valueKind: "date",
+    valueKey: "2026-11-14",
+    valueText: "2026-11-14",
+    valueCategory: null,
+    effectiveFrom: writtenAt,
+    effectiveBasis: "stated",
+    assertedAt: writtenAt,
+    actorIdentityId: null,
+    tier: 2,
+    method: "llm",
+    quote: { speechAct: "states", start: 0, end: 10 },
+    derivationId: "reading-1"
+  }
+}
+
+/** A decision of 5 on a topic that a test writes by hand, as a reading of a version's first ten characters would store it. */
+function decisionOn(topicId: string, version: Version, id: string): NewClaim {
+  return { ...dueOn(topicId, version), id, predicate: "decision", valueKind: "text", valueKey: "number:5", valueText: "capped at 5" }
+}
+
+/** The rows of a topic's facts, believed or retracted, as stored. */
+function factRows(db: Db, topicId: string): unknown[] {
+  return db.all("SELECT * FROM fact WHERE subject_id = ? ORDER BY id", topicId)
+}
+
+describe("planDecisions: which decisions a reading stores", () => {
+  test("leaves and counts a decision on a known item, one said to commit or to report, and a new one whose question names what its quote does not", async () => {
+    const bench = readingBench()
+    const message = `${CAP_MESSAGE} And we drop the flag.`
+    const minutes = stored(bench.db, THREAD_MESSAGE, message, THREAD_AT)
+    const item: ItemEntry = {
+      id: "S1",
+      entityId: "entity-eng-101",
+      type: "issue",
+      key: "ENG-101",
+      title: "Retry failed webhooks",
+      object: ISSUE_OBJECT
+    }
+
+    const { passed, plan } = await readUnit(
+      bench,
+      threadUnit(minutes),
+      [
+        { line: 1, quote: THREE, subject: "S1", new_topic: "" },
+        { line: 1, quote: THREE, speech_act: "commits", new_topic: "What retry cap was promised?" },
+        { line: 1, quote: THREE, speech_act: "reports", new_topic: "What retry cap was reported?" },
+        { line: 1, quote: THREE, new_topic: "Does Ravi cap webhook retries?" },
+        { line: 1, quote: THREE, new_topic: "Will we cap webhook retries?" },
+        { line: 1, quote: "we drop the flag", new_topic: "Can we drop the flag?" },
+        { line: 1, quote: THREE, new_topic: QUESTION }
+      ],
+      [item]
+    )
+
+    expect(passed).toHaveLength(7)
+    expect(plan.left).toBe(6)
+    expect(plan.claims.map(({ subjectId, valueText }) => [subjectId, valueText])).toEqual([[topicAt(minutes, THREE), THREE]])
+    expect(plan.questions.map(({ question, names }) => [question, names])).toEqual([[QUESTION, true]])
+    expect(keptQuestions(bench.db).map(({ question }) => question)).toEqual([QUESTION])
+  })
+
+  test.each([
+    { kind: "an issue's key", question: "ENG-101", name: (db: Db) => void nameItem(db, ISSUE_OBJECT, "issue", ENG_101, NAMING) },
+    { kind: "a project's title", question: "Webhook retries", name: (db: Db) => void nameProject(db, PROJECT, "Webhook retries", NAMING) },
+    { kind: "a person's name", question: "Maya Okafor", name: (db: Db) => void recordPerson(db, MAYA) }
+  ])(
+    "leaves a new decision whose question is $kind the lookup gives already, and keeps it where the lookup gives nothing",
+    async ({ question, name }) => {
+      const unnamed = readingBench()
+      const named = readingBench()
+      name(named.db)
+      const statement = { line: 1, quote: NAMES_QUOTE, new_topic: question }
+
+      const kept = await readUnit(unnamed, threadUnit(stored(unnamed.db, THREAD_MESSAGE, NAMES_MESSAGE, THREAD_AT)), [statement])
+      const left = await readUnit(named, threadUnit(stored(named.db, THREAD_MESSAGE, NAMES_MESSAGE, THREAD_AT)), [statement])
+
+      expect(kept.plan.left).toBe(0)
+      expect(kept.plan.questions.map(({ question: asked, names }) => [asked, names])).toEqual([[question, true]])
+      expect(left.plan).toMatchObject({ left: 1, claims: [], topics: [], questions: [] })
+      expect(keptQuestions(named.db)).toEqual([])
+      expect(resolveName(named.db, question)).toHaveLength(1)
+    }
+  )
+
+  test("founds a topic of a written decides whose id is its place's and whose row holds no word, and stores its quote, value and first statement", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const ask = stored(db, ASK, "What should the webhook retry cap be?", "2026-10-28T14:00:00.000Z")
+    stored(db, THREAD_MESSAGE, CAP_MESSAGE, THREAD_AT)
+    const edited = stored(db, THREAD_MESSAGE, `${CAP_MESSAGE} (edited)`, "2026-10-28T15:05:00.000Z")
+    const topic = topicAt(edited, THREE)
+
+    const { plan, readAt, stated } = await readUnit(bench, threadUnit(ask, edited), [{ line: 2, quote: THREE }])
+
+    expect(stated.get(topic)).toBe(THREAD_AT)
+    expect(plan.topics).toEqual([{ id: topic, createdAt: readAt }])
+    expect(db.get("SELECT type, label, account_id AS accountId, object_id AS objectId FROM entity WHERE id = ?", topic)).toEqual({
+      type: "topic",
+      label: "",
+      accountId: null,
+      objectId: null
+    })
+    expect(readEntity(db, topic)?.label).toBe(QUESTION)
+    expect(topicsNamed(db, "WHAT IS THE WEBHOOK-RETRY CAP")).toEqual([`topic ${topic}`])
+    const claim = onlyDecision(db, THREAD_MESSAGE)
+    expect(claim).toMatchObject({
+      subjectId: topic,
+      predicate: "decision",
+      op: "set",
+      valueKind: "text",
+      valueText: THREE,
+      valueKey: "number:3",
+      valueCategory: null,
+      tier: 2,
+      effectiveBasis: "stated",
+      effectiveFrom: THREAD_AT,
+      assertedAt: edited.at,
+      eventSeq: edited.eventSeq,
+      ordinal: 8,
+      method: "llm",
+      quote: { speechAct: "decides", start: 8, end: 42 }
+    })
+    expect(storedVersion(db, edited.eventSeq)?.text?.slice(8, 42)).toBe(THREE)
+    expect(keptQuestions(db)).toEqual([{ claimId: claim.id, question: QUESTION, names: 1 }])
+    expect(decided(db, topic)).toBe("number:3[10-28T15:00,open)")
+  })
+
+  test("keeps a question on one line, without the marks that take no room", async () => {
+    const bench = readingBench()
+    const thread = capThread(bench.db)
+
+    const { plan } = await readUnit(bench, thread.unit, [
+      { line: 2, quote: THREE, new_topic: " What is the\nwebhook retry\u200b  cap?\u2028" }
+    ])
+
+    expect(plan.questions.map(({ question }) => question)).toEqual([QUESTION])
+    expect(topicsNamed(bench.db, QUESTION)).toEqual([`topic ${topicAt(thread.cap, THREE)}`])
+  })
+
+  test("founds a topic of a written states too, dated from its version", async () => {
+    const bench = readingBench()
+    const version = design(bench.db, FIVE_PARAGRAPH)
+
+    await readUnit(bench, documentUnit(version), [{ line: 2, quote: FIVE, speech_act: "states" }])
+
+    const claim = onlyDecision(bench.db, DESIGN)
+    expect(claim).toMatchObject({ subjectId: topicAt(version, FIVE), valueKey: "number:5", effectiveBasis: "stated", tier: 2 })
+    expect(claim.quote?.speechAct).toBe("states")
+    expect(decided(bench.db, topicAt(version, FIVE))).toBe("number:5[10-05T14:00,open)")
+  })
+
+  test.each([
+    { order: "the design document first", designFirst: true },
+    { order: "the thread first", designFirst: false }
+  ])(
+    "files two typed decisions of one question, read with $order, on one topic: 3 now, and 5 before it until 3 was decided",
+    async ({ designFirst }) => {
+      const bench = readingBench()
+      const { db } = bench
+      const version = design(db, FIVE_PARAGRAPH)
+      const thread = capThread(db)
+      const readDesign = () => readUnit(bench, documentUnit(version), [{ line: 2, quote: FIVE, speech_act: "states" }])
+      const readThread = () => readUnit(bench, thread.unit, [{ line: 2, quote: THREE }])
+
+      await (designFirst ? readDesign() : readThread())
+      await (designFirst ? readThread() : readDesign())
+
+      const topic = designFirst ? topicAt(version, FIVE) : topicAt(thread.cap, THREE)
+      expect([onlyDecision(db, DESIGN).subjectId, onlyDecision(db, THREAD_MESSAGE).subjectId]).toEqual([topic, topic])
+      expect(decided(db, topic)).toBe("number:5[10-05T14:00,10-28T15:00) number:3[10-28T15:00,open)")
+      const [key] = subjectTimeline(db, topic)?.keys ?? []
+      expect(key?.current.map(({ valueKey }) => valueKey)).toEqual(["number:3"])
+      expect(key?.replaced?.valueKey).toBe("number:5")
+      const five = subjectFacts(db, topic).find(({ valueKey }) => valueKey === "number:5")
+      expect(five).toMatchObject({
+        validTo: THREAD_AT,
+        closedBy: episodeIdOf({ subjectId: topic, predicate: "decision" }, "number:3", THREAD_AT)
+      })
+      for (const claim of [onlyDecision(db, DESIGN), onlyDecision(db, THREAD_MESSAGE)]) {
+        const text = storedVersion(db, claim.eventSeq)?.text ?? ""
+        expect(claim.quote).not.toBeNull()
+        expect(locateQuote(text, claim.valueText)).toEqual({ found: "once", start: claim.quote?.start, end: claim.quote?.end })
+      }
+    }
+  )
+
+  test("files a spoken decision on its question's topic as a proposal that closes nothing, though it is free text, and one alone founds a proposed topic", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const version = design(db, FIVE_PARAGRAPH)
+    await readUnit(bench, documentUnit(version), [{ line: 2, quote: FIVE, speech_act: "states" }])
+    await readUnit(bench, capThread(db).unit, [{ line: 2, quote: THREE }])
+    const heard = (into: Db): TestUnit => ({
+      key: "meeting:meeting-1:0",
+      kind: "meeting",
+      versions: [stored(into, MEETING_LINE, `So ${SPOKEN} then.`, "2026-11-02T10:00:00.000Z")]
+    })
+    const alone = readingBench()
+    const meetingAlone = heard(alone.db)
+
+    await readUnit(bench, heard(db), [{ line: 1, quote: SPOKEN }])
+    await readUnit(alone, meetingAlone, [{ line: 1, quote: SPOKEN }])
+
+    const topic = topicAt(version, FIVE)
+    const proposed = `${decisionSentenceKeyOf(SPOKEN)}[11-02T10:00,open):proposed`
+    expect(onlyDecision(db, MEETING_LINE)).toMatchObject({
+      subjectId: topic,
+      tier: 3,
+      effectiveBasis: "said",
+      effectiveFrom: "2026-11-02T10:00:00.000Z"
+    })
+    expect(decided(db, topic)).toBe(`number:5[10-05T14:00,10-28T15:00) number:3[10-28T15:00,open) ${proposed}`)
+    expect(onlyDecision(alone.db, MEETING_LINE).subjectId).toBe(topicAt(meetingAlone.versions[0] ?? version, SPOKEN))
+    expect(decided(alone.db, onlyDecision(alone.db, MEETING_LINE).subjectId)).toBe(proposed)
+  })
+
+  test("makes one stretch with two claims of two decisions of the same value", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const version = design(db, "Webhook retries are capped at 3, with a backoff of 30 seconds.")
+    await readUnit(bench, documentUnit(version), [{ line: 2, quote: "Webhook retries are capped at 3", speech_act: "states" }])
+    await readUnit(bench, capThread(db).unit, [{ line: 2, quote: THREE }])
+
+    const topic = topicAt(version, "Webhook retries are capped at 3")
+    expect(decided(db, topic)).toBe("number:3[10-05T14:00,open)")
+    const roles = db.all<{ claimId: string; role: string }>(
+      `SELECT fc.claim_id AS claimId, fc.role FROM fact f JOIN fact_claim fc ON fc.fact_id = f.id
+       WHERE f.subject_id = ? AND f.retracted_at IS NULL ORDER BY fc.role`,
+      topic
+    )
+    expect(roles).toEqual([
+      { claimId: onlyDecision(db, DESIGN).id, role: "basis" },
+      { claimId: onlyDecision(db, THREAD_MESSAGE).id, role: "corroborates" }
+    ])
+  })
+
+  test("founds a topic of its own, which its question does not name, for a free-text decision on a question whose decision is free text, asking nothing yet", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const version = design(db, `Failed webhooks are retried with a fixed backoff.`)
+    await readUnit(bench, documentUnit(version), [
+      { line: 2, quote: "Failed webhooks are retried with a fixed backoff", speech_act: "states", new_topic: RETRIED }
+    ])
+    const jitter = stored(db, JITTER_MESSAGE, `Decision: ${JITTER}.`, THREAD_AT)
+
+    const { plan } = await readUnit(bench, threadUnit(jitter), [{ line: 1, quote: JITTER, new_topic: RETRIED }])
+
+    const first = topicAt(version, "Failed webhooks are retried with a fixed backoff")
+    const split = topicAt(jitter, JITTER)
+    expect(plan).toMatchObject({ asks: [], sent: [], left: 0, topics: [{ id: split }] })
+    expect(plan.questions.map(({ question, names }) => [question, names])).toEqual([[RETRIED, false]])
+    expect(topicsNamed(db, RETRIED)).toEqual([`topic ${first}`])
+    expect(readEntity(db, split)?.label).toBe(RETRIED)
+    expect(decided(db, first)).toBe(`${decisionSentenceKeyOf(BACKOFF)}[10-05T14:00,open)`)
+    expect(decided(db, split)).toBe(`${decisionSentenceKeyOf(JITTER)}[10-28T15:00,open)`)
+
+    const keep = stored(db, BACKOFF_MESSAGE, `We keep it: ${BACKOFF}.`, "2026-11-02T10:00:00.000Z")
+    await readUnit(bench, threadUnit(keep), [{ line: 1, quote: BACKOFF, new_topic: RETRIED }])
+
+    expect(onlyDecision(db, BACKOFF_MESSAGE).subjectId).toBe(first)
+    expect(decided(db, first)).toBe(`${decisionSentenceKeyOf(BACKOFF)}[10-05T14:00,open)`)
+  })
+
+  test.each([
+    { which: "the one in force is free text and the new one typed", inForce: "Webhook retries are capped per endpoint", said: CAP_MESSAGE },
+    {
+      which: "the one in force is typed and the new one free text",
+      inForce: FIVE,
+      said: "Agreed. Decision: cap webhook retries per endpoint."
+    }
+  ])("founds a topic of its own, which its question does not name, where $which", async ({ inForce, said }) => {
+    const bench = readingBench()
+    const { db } = bench
+    const version = design(db, `${inForce}, with a backoff of 30 seconds.`)
+    await readUnit(bench, documentUnit(version), [{ line: 2, quote: inForce, speech_act: "states" }])
+    const message = stored(db, THREAD_MESSAGE, said, THREAD_AT)
+    const quote = said.slice("Agreed. ".length, -1)
+
+    const { plan, readAt } = await readUnit(bench, threadUnit(message), [{ line: 1, quote }])
+
+    expect(plan.topics).toEqual([{ id: topicAt(message, quote), createdAt: readAt }])
+    expect(plan.questions.map(({ names }) => names)).toEqual([false])
+    expect(topicsNamed(db, QUESTION)).toEqual([`topic ${topicAt(version, inForce)}`])
+  })
+
+  test("founds a topic of its own for a decision of another value at the very instant of the one in force, from another object", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const version = design(db, FIVE_PARAGRAPH, THREAD_AT)
+    await readUnit(bench, documentUnit(version), [{ line: 2, quote: FIVE, speech_act: "states" }])
+    const thread = capThread(db)
+
+    const { plan } = await readUnit(bench, thread.unit, [{ line: 2, quote: THREE }])
+
+    expect(plan.questions.map(({ names }) => names)).toEqual([false])
+    expect(decided(db, topicAt(version, FIVE))).toBe("number:5[10-28T15:00,open)")
+    expect(decided(db, topicAt(thread.cap, THREE))).toBe("number:3[10-28T15:00,open)")
+    expect(topicsNamed(db, QUESTION)).toEqual([`topic ${topicAt(version, FIVE)}`])
+  })
+
+  test("founds a topic of its own, which its question does not name, where the question names two topics", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const thread = capThread(db)
+    const named = ["topic-by-hand-1", "topic-by-hand-2"]
+    for (const [index, topic] of named.entries()) {
+      foundTopic(db, { id: topic, createdAt: READ_AT })
+      insertClaim(db, decisionOn(topic, thread.ask, `claim-by-hand-${index}`))
+    }
+    keepQuestions(db, [
+      { claimId: "claim-by-hand-0", question: QUESTION, names: true },
+      { claimId: "claim-by-hand-1", question: QUESTION, names: true }
+    ])
+
+    const { plan } = await readUnit(bench, thread.unit, [{ line: 2, quote: THREE }])
+
+    expect(plan.claims.map(({ subjectId }) => subjectId)).toEqual([topicAt(thread.cap, THREE)])
+    expect(plan.questions.map(({ names }) => names)).toEqual([false])
+    expect(topicsNamed(db, QUESTION).sort()).toEqual(named.map((topic) => `topic ${topic}`).sort())
+  })
+
+  test("skips a claim the plan already holds: the same words listed again under another question", async () => {
+    const bench = readingBench()
+    const thread = capThread(bench.db)
+
+    const { passed, plan } = await readUnit(bench, thread.unit, [
+      { line: 2, quote: THREE },
+      { line: 2, quote: THREE, new_topic: "How many webhook retries do we allow?" }
+    ])
+
+    expect(passed).toHaveLength(2)
+    expect(plan.claims).toHaveLength(1)
+    expect(plan.questions.map(({ question }) => question)).toEqual([QUESTION])
+    expect(onlyDecision(bench.db, THREAD_MESSAGE).subjectId).toBe(topicAt(thread.cap, THREE))
+  })
+})
+
+describe("planDecisions: a statement read again", () => {
+  test("keeps its claim id, topic, tier, value, time and facts when its thread is read again with a reply", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const thread = capThread(db)
+    await readUnit(bench, thread.unit, [{ line: 2, quote: THREE }])
+    const before = onlyDecision(db, THREAD_MESSAGE)
+    const topic = topicAt(thread.cap, THREE)
+    const facts = factRows(db, topic)
+
+    const { plan } = await readUnit(bench, withReply(db, thread.unit), [{ line: 2, quote: THREE }])
+
+    const after = onlyDecision(db, THREAD_MESSAGE)
+    expect(plan.topics).toEqual([])
+    expect(after.derivationId).not.toBe(before.derivationId)
+    expect({ ...after, derivationId: before.derivationId }).toEqual(before)
+    expect(factRows(db, topic)).toEqual(facts)
+  })
+
+  test("stays where it was read with another question, the decision it closed stays closed, and the topic goes by both questions", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const version = design(db, FIVE_PARAGRAPH)
+    await readUnit(bench, documentUnit(version), [{ line: 2, quote: FIVE, speech_act: "states" }])
+    const thread = capThread(db)
+    await readUnit(bench, thread.unit, [{ line: 2, quote: THREE }])
+    const topic = topicAt(version, FIVE)
+    const other = "How many times is a webhook retried?"
+
+    await readUnit(bench, withReply(db, thread.unit), [{ line: 2, quote: THREE, new_topic: other }])
+
+    expect(onlyDecision(db, THREAD_MESSAGE).subjectId).toBe(topic)
+    expect(decided(db, topic)).toBe("number:5[10-05T14:00,10-28T15:00) number:3[10-28T15:00,open)")
+    expect(topicsNamed(db, QUESTION)).toEqual([`topic ${topic}`])
+    expect(topicsNamed(db, other)).toEqual([`topic ${topic}`])
+  })
+
+  test("stays where it was read with a question that now fails the check of its words, with no question kept", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const thread = capThread(db)
+    await readUnit(bench, thread.unit, [{ line: 2, quote: THREE }])
+    const before = onlyDecision(db, THREAD_MESSAGE)
+
+    const { plan } = await readUnit(bench, withReply(db, thread.unit), [
+      { line: 2, quote: THREE, new_topic: "Will we cap webhook retries?" }
+    ])
+
+    expect(plan.left).toBe(0)
+    expect(onlyDecision(db, THREAD_MESSAGE).id).toBe(before.id)
+    expect(keptQuestions(db)).toEqual([])
+    expect(readEntity(db, topicAt(thread.cap, THREE))?.label).toBe("")
+  })
+
+  test("files a statement on the topic its own place founded before, though its question is not kept now", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const thread = capThread(db)
+    await readUnit(bench, thread.unit, [{ line: 2, quote: THREE }])
+    const replied = withReply(db, thread.unit)
+    await readUnit(bench, replied, [])
+    const topic = topicAt(thread.cap, THREE)
+
+    const { plan } = await readUnit(bench, replied, [{ line: 2, quote: THREE, new_topic: "Will we cap webhook retries?" }])
+
+    expect(plan).toMatchObject({ left: 0, topics: [], questions: [] })
+    expect(onlyDecision(db, THREAD_MESSAGE).subjectId).toBe(topic)
+    expect(decided(db, topic)).toBe("number:3[10-28T15:00,open)")
+  })
+
+  test("tells two decisions of one version of a document apart when it is read again", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const thread = capThread(db)
+    await readUnit(bench, thread.unit, [{ line: 2, quote: THREE }])
+    const version = design(db, "Webhook retries are capped at 3.\n\nFailed webhooks are retried with a fixed backoff.")
+    const capped = { line: 2, quote: "Webhook retries are capped at 3", speech_act: "states" as const }
+    const retried = {
+      line: 3,
+      quote: "Failed webhooks are retried with a fixed backoff",
+      speech_act: "states" as const,
+      new_topic: RETRIED
+    }
+    await readUnit(bench, documentUnit(version), [capped, retried])
+
+    const { plan } = await readUnit(bench, documentUnit(version), [{ ...capped, new_topic: "Will we cap webhook retries?" }, retried])
+
+    expect(plan.left).toBe(0)
+    expect(plan.claims.map(({ subjectId }) => subjectId)).toEqual([
+      topicAt(thread.cap, THREE),
+      topicAt(version, "Failed webhooks are retried with a fixed backoff")
+    ])
+  })
+
+  test("takes the time of the earliest claim of a statement read before", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const thread = capThread(db)
+    const window: TestUnit = { key: `window:launch:${THREAD_AT}`, kind: "window", versions: [thread.cap] }
+    await readUnit(bench, window, [{ line: 1, quote: THREE }])
+    const earlier = "2026-10-27T15:00:00.000Z"
+    insertClaim(db, { ...onlyDecision(db, THREAD_MESSAGE), id: "claim-by-hand", effectiveFrom: earlier, derivationId: "reading-by-hand" })
+
+    const { plan } = await readUnit(bench, thread.unit, [{ line: 2, quote: THREE }])
+
+    expect(plan.claims.map(({ subjectId, effectiveFrom }) => [subjectId, effectiveFrom])).toEqual([[topicAt(thread.cap, THREE), earlier]])
+  })
+
+  test("files a statement whose earlier claims speak of two topics as one not read before: on the topic its own place founded", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const thread = capThread(db)
+    await readUnit(bench, thread.unit, [{ line: 2, quote: THREE }])
+    foundTopic(db, { id: "topic-by-hand", createdAt: READ_AT })
+    const elsewhere = {
+      ...onlyDecision(db, THREAD_MESSAGE),
+      id: "claim-by-hand",
+      subjectId: "topic-by-hand",
+      derivationId: "reading-by-hand"
+    }
+    insertClaim(db, { ...elsewhere, effectiveFrom: "2026-10-27T15:00:00.000Z" })
+
+    const { plan } = await readUnit(bench, withReply(db, thread.unit), [{ line: 2, quote: THREE }])
+
+    expect(plan.claims.map(({ subjectId, effectiveFrom }) => [subjectId, effectiveFrom])).toEqual([[topicAt(thread.cap, THREE), THREAD_AT]])
+  })
+
+  test("joins the topic its question names where the decision in force there is this statement, quoted otherwise in another unit", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const version = design(db, FIVE_PARAGRAPH)
+    await readUnit(bench, documentUnit(version), [{ line: 2, quote: FIVE, speech_act: "states" }])
+    const thread = capThread(db)
+    const window: TestUnit = { key: `window:launch:${THREAD_AT}`, kind: "window", versions: [thread.cap] }
+    await readUnit(bench, window, [{ line: 1, quote: THREE }])
+    foundTopic(db, { id: "topic-by-hand", createdAt: READ_AT })
+    insertClaim(db, {
+      ...onlyDecision(db, THREAD_MESSAGE),
+      id: "claim-by-hand",
+      subjectId: "topic-by-hand",
+      derivationId: "reading-by-hand"
+    })
+    const unvalued = "Agreed. Decision: cap webhook retries"
+
+    const { plan } = await readUnit(bench, thread.unit, [{ line: 2, quote: unvalued }])
+
+    expect(plan.claims.map(({ subjectId, valueKey }) => [subjectId, valueKey])).toEqual([
+      [topicAt(version, FIVE), decisionSentenceKeyOf(unvalued)]
+    ])
+  })
+
+  test("keeps the earlier claim's time where the walk back now finds a later first statement", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const first = design(db, FIVE_PARAGRAPH)
+    await readUnit(bench, documentUnit(first), [{ line: 2, quote: FIVE, speech_act: "states" }])
+    design(db, "The payment processor sends a webhook for every payment event.", "2026-10-12T14:00:00.000Z")
+    const restored = design(db, FIVE_PARAGRAPH, "2026-10-20T14:00:00.000Z")
+
+    const { stated } = await readUnit(bench, documentUnit(restored), [{ line: 2, quote: FIVE, speech_act: "states" }])
+
+    expect(stated.get(topicAt(restored, FIVE))).toBe("2026-10-20T14:00:00.000Z")
+    expect(onlyDecision(db, DESIGN)).toMatchObject({
+      subjectId: topicAt(first, FIVE),
+      effectiveFrom: DESIGN_AT,
+      eventSeq: restored.eventSeq
+    })
+    expect(decided(db, topicAt(first, FIVE))).toBe("number:5[10-05T14:00,open)")
+  })
+
+  test.each([
+    { order: "its window, then its thread", windowFirst: true },
+    { order: "its thread, then its window", windowFirst: false }
+  ])(
+    "files a message read in $order on one topic, which keeps the thread's question once the window no longer states it",
+    async ({ windowFirst }) => {
+      const bench = readingBench()
+      const { db } = bench
+      const thread = capThread(db)
+      const window: TestUnit = { key: `window:launch:${THREAD_AT}`, kind: "window", versions: [thread.cap] }
+      const inThread = "How many webhook retries do we allow?"
+      const readWindow = () => readUnit(bench, window, [{ line: 1, quote: THREE }])
+      const readThread = () => readUnit(bench, thread.unit, [{ line: 2, quote: THREE, new_topic: inThread }])
+
+      await (windowFirst ? readWindow() : readThread())
+      await (windowFirst ? readThread() : readWindow())
+
+      const topic = topicAt(thread.cap, THREE)
+      expect(decisionClaims(db, THREAD_MESSAGE).map(({ subjectId }) => subjectId)).toEqual([topic, topic])
+      expect(decided(db, topic)).toBe("number:3[10-28T15:00,open)")
+      expect(topicsNamed(db, QUESTION)).toEqual([`topic ${topic}`])
+      expect(topicsNamed(db, inThread)).toEqual([`topic ${topic}`])
+
+      await readUnit(bench, window, [])
+
+      expect(readEntity(db, topic)?.label).toBe(inThread)
+      expect(topicsNamed(db, inThread)).toEqual([`topic ${topic}`])
+      expect(topicsNamed(db, QUESTION)).toEqual([])
+    }
+  )
+
+  test("keeps the topic, date and value of a document saved again with its sentence unchanged and its question worded otherwise", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const first = design(db, FIVE_PARAGRAPH)
+    await readUnit(bench, documentUnit(first), [{ line: 2, quote: FIVE, speech_act: "states" }])
+    await readUnit(bench, capThread(db).unit, [{ line: 2, quote: THREE }])
+    const saved = stored(db, DESIGN, `Webhooks\n\nRead this before the cutover.\n\n${FIVE_PARAGRAPH}`, "2026-11-01T09:00:00.000Z")
+    const other = "How many retries does a webhook get?"
+
+    await readUnit(bench, documentUnit(saved), [{ line: 3, quote: FIVE, speech_act: "states", new_topic: other }])
+
+    const topic = topicAt(first, FIVE)
+    expect(onlyDecision(db, DESIGN)).toMatchObject({
+      subjectId: topic,
+      effectiveFrom: DESIGN_AT,
+      valueKey: "number:5",
+      eventSeq: saved.eventSeq
+    })
+    expect(decided(db, topic)).toBe("number:5[10-05T14:00,10-28T15:00) number:3[10-28T15:00,open)")
+    expect(topicsNamed(db, other)).toEqual([`topic ${topic}`])
+  })
+
+  test("files a document's changed sentence on the topic its question names, with no stretch replaced: a known limit", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const first = design(db, FIVE_PARAGRAPH)
+    await readUnit(bench, documentUnit(first), [{ line: 2, quote: FIVE, speech_act: "states" }])
+    const changed = design(db, FIVE_PARAGRAPH.replace("at 5", "at 4"), "2026-10-20T14:00:00.000Z")
+
+    await readUnit(bench, documentUnit(changed), [{ line: 2, quote: "Webhook retries are capped at 4", speech_act: "states" }])
+
+    const topic = topicAt(first, FIVE)
+    expect(onlyDecision(db, DESIGN).subjectId).toBe(topic)
+    expect(decided(db, topic)).toBe("number:4[10-20T14:00,open)")
+    expect(subjectTimeline(db, topic)?.keys[0]?.replaced).toBeNull()
+  })
+
+  test("reads the decision in force without the readings a reading replaces: a document's changed free text joins its topic", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const first = design(db, "Failed webhooks are retried with a fixed backoff.")
+    await readUnit(bench, documentUnit(first), [
+      { line: 2, quote: "Failed webhooks are retried with a fixed backoff", speech_act: "states", new_topic: RETRIED }
+    ])
+    const changed = design(db, "Failed webhooks are retried with jitter.", "2026-10-20T14:00:00.000Z")
+
+    const { plan } = await readUnit(bench, documentUnit(changed), [
+      { line: 2, quote: "Failed webhooks are retried with jitter", speech_act: "states", new_topic: RETRIED }
+    ])
+
+    const topic = topicAt(first, "Failed webhooks are retried with a fixed backoff")
+    expect(plan.topics).toEqual([])
+    expect(onlyDecision(db, DESIGN).subjectId).toBe(topic)
+    expect(decided(db, topic)).toBe(`${decisionSentenceKeyOf(JITTER)}[10-20T14:00,open)`)
+  })
+
+  test("does not match a statement across versions where the new version holds its sentence twice: it lands by its question", async () => {
+    const twice = `${FIVE_PARAGRAPH}\n\nTo repeat: ${FIVE}.`
+    const other = "How many retries does a webhook get?"
+    const landings = await Promise.all(
+      [QUESTION, other].map(async (question) => {
+        const bench = readingBench()
+        const first = design(bench.db, FIVE_PARAGRAPH)
+        await readUnit(bench, documentUnit(first), [{ line: 2, quote: FIVE, speech_act: "states" }])
+        const saved = design(bench.db, twice, "2026-11-01T09:00:00.000Z")
+        await readUnit(bench, documentUnit(saved), [{ line: 2, quote: FIVE, speech_act: "states", new_topic: question }])
+        const subject = onlyDecision(bench.db, DESIGN).subjectId
+        return subject === topicAt(first, FIVE) ? "the first topic" : subject === topicAt(saved, FIVE) ? "its own" : subject
+      })
+    )
+
+    expect(landings).toEqual(["the first topic", "its own"])
+  })
+
+  test("leaves a topic whose statement a re-read no longer lists with its decision retracted, no label and no name", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const thread = capThread(db)
+    await readUnit(bench, thread.unit, [{ line: 2, quote: THREE }])
+    const topic = topicAt(thread.cap, THREE)
+
+    const { changed } = await readUnit(bench, withReply(db, thread.unit), [])
+
+    expect(changed).toEqual([{ subjectId: topic, predicate: "decision" }])
+    expect(db.get("SELECT type FROM entity WHERE id = ?", topic)).toEqual({ type: "topic" })
+    expect(decided(db, topic)).toBe("")
+    expect(db.get("SELECT count(*) AS retracted FROM fact WHERE subject_id = ? AND retracted_at IS NOT NULL", topic)).toEqual({
+      retracted: 1
+    })
+    expect(readEntity(db, topic)?.label).toBe("")
+    expect(topicsNamed(db, QUESTION)).toEqual([])
+  })
+
+  test("files two free-text decisions a thread gives one question on one topic, the later closing the earlier, read once and again", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const backoff = stored(db, BACKOFF_MESSAGE, `Decision: ${BACKOFF}.`, "2026-10-20T15:00:00.000Z")
+    const jitter = stored(db, JITTER_MESSAGE, `Decision: ${JITTER}.`, THREAD_AT)
+    const unit = threadUnit(backoff, jitter)
+    const statements = [
+      { line: 1, quote: BACKOFF, new_topic: RETRIED },
+      { line: 2, quote: JITTER, new_topic: RETRIED }
+    ]
+    const topic = topicAt(backoff, BACKOFF)
+    const both = `${decisionSentenceKeyOf(BACKOFF)}[10-20T15:00,10-28T15:00) ${decisionSentenceKeyOf(JITTER)}[10-28T15:00,open)`
+
+    const once = await readUnit(bench, unit, statements)
+    const facts = factRows(db, topic)
+    const again = await readUnit(bench, withReply(db, unit), statements)
+
+    expect(once.plan.claims.map(({ subjectId }) => subjectId)).toEqual([topic, topic])
+    expect(again.plan.claims.map(({ subjectId }) => subjectId)).toEqual([topic, topic])
+    expect([once.plan.asks, again.plan.asks]).toEqual([[], []])
+    expect(decided(db, topic)).toBe(both)
+    expect(factRows(db, topic)).toEqual(facts)
+  })
+})
+
+describe("replaceDecidedReading", () => {
+  test("stores a plan's topics, then the claims, the reading's own among them, then its questions, and gives the keys that changed", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const thread = capThread(db)
+    const context = unitContext(thread.unit, [])
+    const reply = { claims: [DECIDES] }
+    const { passed } = checkStatements(reply, context, KNOWS_NOBODY)
+    const stated = await firstStatedTimes({ db, clock: bench.clock }, writtenDecisionPlaces(reply, context))
+    const reading = { derivationId: "reading-1", previous: [], at: READ_AT, timeZone: "UTC", verdicts: false, stated }
+    const plan = planDecisions(db, passed, context, reading, new Map())
+    const issue = nameItem(db, ISSUE_OBJECT, "issue", ENG_101, NAMING)
+    const due = dueOn(issue, thread.cap)
+
+    const changed = replaceDecidedReading(db, [], [due], plan, READ_AT)
+
+    const topic = topicAt(thread.cap, THREE)
+    const keys = [
+      { subjectId: issue, predicate: "due_date" },
+      { subjectId: topic, predicate: "decision" }
+    ].sort((a, b) => (a.subjectId < b.subjectId ? -1 : 1))
+    expect(changed).toEqual(keys)
+    expect(
+      objectClaims(db, THREAD_MESSAGE)
+        .map(({ predicate }) => predicate)
+        .sort()
+    ).toEqual(["decision", "due_date"])
+    expect(readEntity(db, topic)?.label).toBe(QUESTION)
+    expect(believedOf(db, { subjectId: issue, predicate: "due_date" })).toBe("2026-11-14[10-28T15:00,open):proposed")
+  })
+
+  test("stores the reading's own claims alone with no plan", () => {
+    const bench = readingBench()
+    const { db } = bench
+    const thread = capThread(db)
+    const issue = nameItem(db, ISSUE_OBJECT, "issue", ENG_101, NAMING)
+
+    const changed = replaceDecidedReading(db, [], [dueOn(issue, thread.cap)], null, READ_AT)
+
+    expect(changed).toEqual([{ subjectId: issue, predicate: "due_date" }])
+    expect(keptQuestions(db)).toEqual([])
+  })
+
+  test("stores nothing of a plan when one of its questions cannot be kept", () => {
+    const bench = readingBench()
+    const { db } = bench
+    const thread = capThread(db)
+    const topic = topicAt(thread.cap, THREE)
+    const plan: DecisionPlan = {
+      claims: [decisionOn(topic, thread.cap, "claim-decided")],
+      topics: [{ id: topic, createdAt: READ_AT }],
+      questions: [{ claimId: "claim-never-stored", question: QUESTION, names: true }],
+      asks: [],
+      sent: [],
+      left: 0
+    }
+
+    expect(() => replaceDecidedReading(db, [], [], plan, READ_AT)).toThrow(/FOREIGN KEY/)
+    expect(db.get("SELECT count(*) AS topics FROM entity WHERE id = ?", topic)).toEqual({ topics: 0 })
+    expect(decisionClaims(db, THREAD_MESSAGE)).toEqual([])
   })
 })
