@@ -79,7 +79,10 @@ test("Answer has the core answer the last thing the other side said, shown as he
   const toolbar = await app.firstWindow()
   await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
   const core = await answeringCore(home, models)
-  const sentAsText = () => models.requests().flatMap((request) => (request.kind === "text" ? [request] : []))
+  // The question asked before the meeting goes to the model with no excerpt, as one the sources say nothing of: it is
+  // held apart here, and those asked in the meeting are counted from none.
+  const sentBefore = () => models.requests().flatMap((request) => (request.kind === "text" && request.question === BUDGET ? [request] : []))
+  const sentAsText = () => models.requests().flatMap((request) => (request.kind === "text" && request.question !== BUDGET ? [request] : []))
   await toolbar.getByTitle("Answers and chat").click()
   const panel = await windowAt(app, "#/chat")
   const answers = panel.getByRole("article")
@@ -89,6 +92,7 @@ test("Answer has the core answer the last thing the other side said, shown as he
   await expect(answerButton(panel)).toHaveCount(0)
   await ask(panel, BUDGET)
   await expect(standing(panel, 0)).toHaveText(NOT_RECORDED)
+  expect(sentBefore()).toMatchObject([{ excerpts: [], said: [] }])
 
   // A meeting that a client of the test's own runs and keeps, so its lines need no audio. The other side asks who owns
   // the migration, and the user says something after it: the microphone's line is stored a second late.
@@ -239,7 +243,10 @@ test("in a meeting started with Listen the user's own speech is never taken as t
   const hearing = await hearingCore(home, stt)
   const core = await answeringCore(home, models)
   await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
-  const sentAsText = () => models.requests().flatMap((request) => (request.kind === "text" ? [request] : []))
+  // The question asked before the meeting goes to the model with no excerpt, as one the sources say nothing of: it is
+  // held apart here, and those asked in the meeting are counted from none.
+  const sentBefore = () => models.requests().flatMap((request) => (request.kind === "text" && request.question === BUDGET ? [request] : []))
+  const sentAsText = () => models.requests().flatMap((request) => (request.kind === "text" && request.question !== BUDGET ? [request] : []))
   await toolbar.getByTitle("Answers and chat").click()
   const panel = await windowAt(app, "#/chat")
   const answers = panel.getByRole("article")
@@ -248,6 +255,7 @@ test("in a meeting started with Listen the user's own speech is never taken as t
   await ask(panel, BUDGET)
   await expect(standing(panel, 0)).toHaveText(NOT_RECORDED)
   await expect(answerButton(panel)).toHaveCount(0)
+  expect(sentBefore()).toMatchObject([{ excerpts: [], said: [] }])
 
   // Listen starts the shell's own meeting, which is not kept. The panel shows its transcript, with the button under it.
   await toolbar.getByRole("switch", { name: "Don't keep this meeting" }).click()

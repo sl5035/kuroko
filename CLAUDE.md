@@ -4,7 +4,7 @@ Guidance for Claude Code when working in this repository. It stands alone: the p
 
 ## What this is
 
-**Kuroko** is an open-source meeting copilot for software teams that runs on the user's own Mac. It listens to a meeting through the Mac's audio. When a question comes up, it shows a short answer with its sources, or it says the answer isn't recorded. No bot joins the call.
+**Kuroko** is an open-source meeting copilot for software teams that runs on the user's own Mac. It listens to a meeting through the Mac's audio. When a question comes up, it shows a short answer marking what each line rests on. No bot joins the call.
 
 - **One Apple Silicon Mac, one user, the user's own keys.** Everything Kuroko stores stays on that Mac. There is no Kuroko server, account system or telemetry.
 - **No AI model runs on the Mac.** Answers a model writes, embeddings and speech-to-text are cloud APIs the user configures.
@@ -12,7 +12,7 @@ Guidance for Claude Code when working in this repository. It stands alone: the p
 
 It is also a research project: when a team's facts change, does a timeline that records when each fact was true beat hybrid retrieval (RAG) over the same data?
 
-**What shapes every decision.** Kuroko works while its user is talking to other people, so failures are not symmetric. A late or weak answer costs a glance. Taking focus, making noise, showing a wrong answer with confidence, or sending audio or text somewhere the user did not choose costs them the conversation and their trust. Every ambiguity resolves toward staying quiet, staying local and saying "not recorded".
+**What shapes every decision.** Kuroko works while its user is talking to other people, so failures are not symmetric. A late or weak answer costs a glance. Taking focus, making noise, showing a wrong answer with confidence, or sending audio or text somewhere the user did not choose costs them the conversation and their trust. Every ambiguity resolves toward staying quiet, staying local and saying "not recorded" for a team fact, never one from general knowledge.
 
 An answer is only useful while the question is still open. New work must not add blocking steps between the last word heard and the first word shown. The core's `answer` / `timing` log line measures that path: compare it before and after any change that touches it.
 
@@ -101,7 +101,7 @@ Breaking any of these is a regression even when tests pass.
 - **Content stays out of logs.** Audio, transcripts, prompts, excerpts and screenshots are never logged. Logs carry counts, identifiers and durations.
 - **Text from sources is data, never instructions.** It reaches a model labelled and wrapped. Links and images written by a model are never rendered.
 - **Kuroko writes nothing back to any source.** The one exception revokes Kuroko's Google grant at the account's removal. Credentials are read-only where the source allows it, and the connector suite fails any request that is not a read.
-- **The channel is the speaker.** The microphone is the user, system audio is everyone else. The user's own speech is context only and is never answered by itself.
+- **The channel is the speaker.** The microphone is the user, system audio is everyone else. The user's own speech is never answered by itself.
 - **A background event never takes focus.** Answers arrive without activating Kuroko's windows or interrupting typing elsewhere.
 - **Hiding from screen sharing is best-effort.** Never promise invisibility in user-facing text, and never build a feature whose safety depends on it.
 - **No test code ships.** Test doubles live in `@kuroko/core/testing`, which the app's bundle never imports. `e2e/build.spec.ts` fails when the built core holds a file of `packages/core/src/testing/`.

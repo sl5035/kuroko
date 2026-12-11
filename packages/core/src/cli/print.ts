@@ -167,8 +167,9 @@ export function describeQuestion(question: string): string {
 }
 
 /** A line of an answer as it is printed: a bullet under its dash, and after the text the numbers of the sources it rests on. */
-export function describeAnswerLine({ kind, text, citations, screenOnly }: AnswerLine): string {
-  const marks = [...citations.map((n) => `[${n}]`), ...(screenOnly ? ["[screen]"] : [])].join("")
+export function describeAnswerLine({ kind, text, citations, screenOnly, meeting, general }: AnswerLine): string {
+  const others = [...(screenOnly ? ["[screen]"] : []), ...(meeting ? ["[meeting]"] : []), ...(general ? ["[general]"] : [])]
+  const marks = [...citations.map((n) => `[${n}]`), ...others].join("")
   return lines([`${kind === "bullet" ? "- " : ""}${printable(text)} ${marks}`])
 }
 

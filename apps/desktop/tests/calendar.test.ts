@@ -55,6 +55,8 @@ const OTHER_EVENTS: CoreEvent[] = [
         text: "Theo owns it.",
         citations: [1],
         screenOnly: false,
+        general: false,
+        meeting: false,
         state: "checking",
         reason: null,
         confirmed: false

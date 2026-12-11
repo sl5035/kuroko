@@ -16,6 +16,7 @@ import { PROTOCOL_VERSION } from "../src/version"
 // Version 10 had no people who may be one person, nor the user's merge and its undo (people.list, people.merge, people.undo), no
 // rebuild of the fact timeline from the log (facts.rebuild), and no development method that reads a unit for claims or judges two
 // decisions (dev.extractUnit, dev.judgeDecisions, with the reasons a statement is dropped and the verdicts a judging gives).
-it("speaks protocol version 11", () => {
-  expect(PROTOCOL_VERSION).toBe(11)
+// Version 11 had no line of an answer that rests on general knowledge or on what was said in the meeting (a line's general and meeting).
+it("speaks protocol version 12", () => {
+  expect(PROTOCOL_VERSION).toBe(12)
 })

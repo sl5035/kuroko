@@ -187,7 +187,7 @@ describe("answer.ask", () => {
     const told = await toldUntilDone(peer)
 
     const n = numberOf(llm, OWNER_TITLE)
-    const line = { citations: [n], screenOnly: false, ...CHECKING, confirmed: false }
+    const line = { citations: [n], screenOnly: false, general: false, meeting: false, ...CHECKING, confirmed: false }
     expect(told).toEqual([
       { method: "answer.state", params: { answerId, state: "retrieving", question: QUESTION } },
       { method: "answer.state", params: { answerId, state: "generating" } },
@@ -283,8 +283,25 @@ describe("answer.ask", () => {
     const read = await peer.request(2, "answer.get", { answerId })
 
     const ticket = numberOf(llm, OWNER_TITLE)
-    const confirmed = { citations: [ticket], screenOnly: false, state: "confirmed", reason: "supported", confirmed: true }
-    const withdrawn = { text: "", citations: [], screenOnly: false, state: "withdrawn", reason: "contradicted", confirmed: false }
+    const confirmed = {
+      citations: [ticket],
+      screenOnly: false,
+      general: false,
+      meeting: false,
+      state: "confirmed",
+      reason: "supported",
+      confirmed: true
+    }
+    const withdrawn = {
+      text: "",
+      citations: [],
+      screenOnly: false,
+      general: false,
+      meeting: false,
+      state: "withdrawn",
+      reason: "contradicted",
+      confirmed: false
+    }
     expect(told.map((event) => event.method)).toEqual([
       "answer.citations",
       "answer.line",
@@ -334,31 +351,53 @@ describe("answer.ask", () => {
 
     const citations = [numberOf(llm, DESIGN_TITLE)]
     expect(told.filter((event) => event.method === "answer.line").map((event) => event.params.line)).toEqual([
-      { n: 1, kind: "bullet", text: "Dual-write runs for two weeks", citations, screenOnly: false, ...CHECKING, confirmed: false },
-      { n: 2, kind: "bullet", text: "The cap on webhook retries is 3", citations, screenOnly: false, ...CHECKING, confirmed: false }
+      {
+        n: 1,
+        kind: "bullet",
+        text: "Dual-write runs for two weeks",
+        citations,
+        screenOnly: false,
+        general: false,
+        meeting: false,
+        ...CHECKING,
+        confirmed: false
+      },
+      {
+        n: 2,
+        kind: "bullet",
+        text: "The cap on webhook retries is 3",
+        citations,
+        screenOnly: false,
+        general: false,
+        meeting: false,
+        ...CHECKING,
+        confirmed: false
+      }
     ])
     expect(told.at(-1)?.params).toMatchObject({ outcome: "conflicting" })
   })
 
-  test("ends as not recorded, with the reason, when nothing in the store matches the question: no model is asked", async () => {
+  test("ends as not recorded, with the reason, when nothing in the store matches the question and the model has no answer either: it is sent no excerpt", async () => {
     const { llm, peer } = await answering()
+    llm.reply(["NOT_RECORDED\n"])
 
     const answerId = await ask(peer, "What is the budget?")
 
     expect(await toldUntilDone(peer)).toEqual([
       { method: "answer.state", params: { answerId, state: "retrieving", question: "What is the budget?" } },
+      { method: "answer.state", params: { answerId, state: "generating" } },
       {
         method: "answer.done",
         params: {
           answerId,
           outcome: "not_recorded",
           reason: "nothing_found",
-          timings: { retrievalMs: 0, firstTextMs: null, firstLineMs: null, firstConfirmedMs: null, totalMs: 0 },
+          timings: { retrievalMs: 0, firstTextMs: 0, firstLineMs: null, firstConfirmedMs: null, totalMs: 0 },
           legs: KEYWORD_LEGS
         }
       }
     ])
-    expect(llm.requests).toEqual([])
+    expect(llm.requests.map((request) => request.messages[0]?.text.match(/^\[E\d+\]/gm) ?? [])).toEqual([[]])
   })
 
   test("ends as not recorded when the model says the evidence does not answer the question", async () => {
@@ -470,9 +509,9 @@ describe("answer.ask with the meeting the question is asked in", () => {
     })
   }
 
-  /** What the one request the stand-in was sent holds after the evidence, line by line, without the notice of the conversation. */
+  /** What the last request the stand-in was sent holds after the evidence, line by line, without the notice of the conversation. */
   function afterTheEvidence(llm: { requests: readonly LlmRequest[] }): string[] {
-    const lines = (llm.requests[0]?.messages[0]?.text ?? "").split("\n")
+    const lines = (llm.requests.at(-1)?.messages[0]?.text ?? "").split("\n")
     return lines.slice(lines.lastIndexOf("</evidence>") + 3)
   }
 
@@ -486,19 +525,18 @@ describe("answer.ask with the meeting the question is asked in", () => {
       ["system", ON_TRACK, 4_000],
       ["microphone", SAYS_SO, 7_000]
     ])
-    llm.reply(["NOT_RECORDED\n"])
+    llm.reply(["NOT_RECORDED\n"]).reply(["NOT_RECORDED\n"])
 
     const alone = await ask(peer, WHO)
     const toldAlone = await toldUntilDone(peer)
     const inMeeting = await askWith(peer, { question: WHO, meetingId: MEETING })
     const toldInMeeting = await toldUntilDone(peer)
 
-    expect(toldAlone.map((event) => event.method)).toEqual(["answer.state", "answer.done"])
     expect(toldAlone.at(-1)?.params).toMatchObject({ answerId: alone, outcome: "not_recorded", reason: "nothing_found" })
     expect(toldInMeeting[0]).toEqual({ method: "answer.state", params: { answerId: inMeeting, state: "retrieving", question: WHO } })
     expect(toldInMeeting.at(-1)?.params).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
-    expect(llm.requests).toHaveLength(1)
-    expect(numberOf(llm, KICKOFF_TITLE)).toBeGreaterThan(0)
+    expect(llm.requests.map((request) => /^\[E\d+\]/m.test(request.messages[0]?.text ?? ""))).toEqual([false, true])
+    expect(numberOf({ requests: llm.requests.slice(1) }, KICKOFF_TITLE)).toBeGreaterThan(0)
     expect(afterTheEvidence(llm)).toEqual([
       "<conversation>",
       `Them: ${ON_TRACK}`,
@@ -757,8 +795,28 @@ describe("answer.get", () => {
         reason: null,
         error: null,
         lines: [
-          { n: 1, kind: "headline", text: HEADLINE, citations: [n], screenOnly: false, ...NOT_STATED, confirmed: false },
-          { n: 2, kind: "bullet", text: BULLET, citations: [n], screenOnly: false, ...NOT_STATED, confirmed: false }
+          {
+            n: 1,
+            kind: "headline",
+            text: HEADLINE,
+            citations: [n],
+            screenOnly: false,
+            general: false,
+            meeting: false,
+            ...NOT_STATED,
+            confirmed: false
+          },
+          {
+            n: 2,
+            kind: "bullet",
+            text: BULLET,
+            citations: [n],
+            screenOnly: false,
+            general: false,
+            meeting: false,
+            ...NOT_STATED,
+            confirmed: false
+          }
         ],
         citations: [{ n, chunkId: chunkTitled(bench.db, OWNER_TITLE), source: "linear" }],
         timings: NO_TIME,
@@ -775,7 +833,15 @@ describe("answer.get", () => {
     await toldUntilDone(peer)
     const n = numberOf(llm, OWNER_TITLE)
 
-    const confirmed = { citations: [n], screenOnly: false, state: "confirmed", reason: "supported", confirmed: true }
+    const confirmed = {
+      citations: [n],
+      screenOnly: false,
+      general: false,
+      meeting: false,
+      state: "confirmed",
+      reason: "supported",
+      confirmed: true
+    }
     expect(await peer.request(2, "answer.get", { answerId })).toMatchObject({
       result: {
         state: "cited",
@@ -789,6 +855,7 @@ describe("answer.get", () => {
 
   test("answers with the reason of an answer that found nothing, and with the error of one that failed", async () => {
     const withKey = await answering()
+    withKey.llm.reply(["NOT_RECORDED\n"])
     const notFound = await ask(withKey.peer, "What is the budget?")
     await toldUntilDone(withKey.peer)
     const withoutKey = await answering([])
@@ -981,7 +1048,7 @@ describe("createAnswers, for an answer prepared before anyone asked", () => {
     const told = await toldUntilDone(peer)
 
     const n = numberOf(llm, OWNER_TITLE)
-    const line = { citations: [n], screenOnly: false, ...CHECKING, confirmed: false }
+    const line = { citations: [n], screenOnly: false, general: false, meeting: false, ...CHECKING, confirmed: false }
     expect(shown).toBe(true)
     expect(told).toEqual([
       { method: "answer.state", params: { answerId, state: "retrieving", question: QUESTION } },

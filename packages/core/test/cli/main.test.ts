@@ -59,7 +59,7 @@ const USAGE = `usage: kuroko <command> [options]
   search "<query>" [--home <dir>] [--limit <n>] [--source <name>] [--json]
       search what the sources hold; --source may be given more than once
   ask ["<question>"] [--meeting <id>] [--home <dir>] [--json]
-      answer a question from what the sources hold, with the sources each line rests on, or say that it is not recorded;
+      answer a question from the sources, the meeting or general knowledge, with what each line rests on, or say it is not recorded;
       --meeting names the meeting it is asked in, and alone answers what the other side said last in that meeting
   facts <key> [--home <dir>] [--json]
       print what the fact timeline holds of an issue or a pull request, named by its key such as ENG-101: who owns it,
@@ -200,6 +200,8 @@ const LINE_TOLD: EventParams<"answer.line">["line"] = {
   text: "The plan is ready.",
   citations: [1],
   screenOnly: false,
+  general: false,
+  meeting: false,
   state: "checking",
   reason: null,
   confirmed: false
@@ -1277,13 +1279,11 @@ describe("what is printed after an answer's lines", () => {
       TIMINGS_PRINTED,
       ""
     ])
-    expect(printed([{ ...LINE_TOLD, citations: [], screenOnly: true, state: "not_confirmed", reason: "unavailable" }])).toEqual([
-      "checks:",
-      "  line 1: not confirmed (unavailable)",
-      NOT_CONFIRMED,
-      TIMINGS_PRINTED,
-      ""
-    ])
+    expect(
+      printed([
+        { ...LINE_TOLD, citations: [], screenOnly: true, general: false, meeting: false, state: "not_confirmed", reason: "unavailable" }
+      ])
+    ).toEqual(["checks:", "  line 1: not confirmed (unavailable)", NOT_CONFIRMED, TIMINGS_PRINTED, ""])
   })
 
   test("says neither sentence when every line was confirmed, and nothing of checks when no line was shown", () => {
@@ -1577,18 +1577,32 @@ describe("kuroko ask", () => {
     expect(host.stderr()).toBe("")
   })
 
-  test("says that nothing was found, and that the search went by keyword alone, when that is so: no model is asked", async () => {
+  test("says that nothing was found, and that the search went by keyword alone, when that is so: the model is sent no excerpt", async () => {
     const { home, llm } = await coreWithModels({ vecExtensionPath: null })
+    llm.reply(["NOT_RECORDED\n"])
     const host = ownHost()
 
     expect(await runCommand(["ask", "What is the budget?", ...homeFlag(home)], host)).toBe(0)
 
     expect(host.stdout()).toBe(
-      ["not recorded: nothing in the sources matches the question", KEYWORD_ONLY.trimEnd(), "timings: search 0 ms, total 0 ms", ""].join(
-        "\n"
-      )
+      [
+        "not recorded: nothing in the sources matches the question",
+        KEYWORD_ONLY.trimEnd(),
+        "timings: search 0 ms, first text 0 ms, total 0 ms",
+        ""
+      ].join("\n")
     )
-    expect(llm.requests).toEqual([])
+    expect(llm.requests.map((request) => /^\[E\d+\]/m.test(request.messages[0]?.text ?? ""))).toEqual([false])
+  })
+
+  test("marks a line that rests on general knowledge after its citations", async () => {
+    const { home, llm } = await coreWithModels({ vecExtensionPath: null })
+    llm.reply(["A budget is a plan of what may be spent [G]\n"])
+    const host = ownHost()
+
+    expect(await runCommand(["ask", "What is a budget?", ...homeFlag(home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n")[0]).toBe("A budget is a plan of what may be spent [general]")
   })
 
   test("exits with 0 for an answer that was stopped, and says that it was", async () => {
@@ -1713,7 +1727,18 @@ describe("kuroko ask", () => {
       answerId: "its-own",
       lines: [
         { ...LINE_TOLD, state: "confirmed", reason: "supported", confirmed: true },
-        { n: 2, kind: "bullet", text: "", citations: [], screenOnly: false, state: "withdrawn", reason: "contradicted", confirmed: false }
+        {
+          n: 2,
+          kind: "bullet",
+          text: "",
+          citations: [],
+          screenOnly: false,
+          general: false,
+          meeting: false,
+          state: "withdrawn",
+          reason: "contradicted",
+          confirmed: false
+        }
       ],
       citations: [SOURCE_TOLD]
     })
@@ -1739,6 +1764,8 @@ describe("kuroko ask", () => {
           text: HEADLINE,
           citations: [1],
           screenOnly: false,
+          general: false,
+          meeting: false,
           state: "not_confirmed",
           reason: "not_stated",
           confirmed: false
@@ -1898,6 +1925,8 @@ describe("kuroko ask", () => {
           text: HEADLINE,
           citations: [1],
           screenOnly: false,
+          general: false,
+          meeting: false,
           state: "not_confirmed",
           reason: "not_stated",
           confirmed: false

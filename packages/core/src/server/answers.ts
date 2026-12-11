@@ -230,8 +230,30 @@ function publishAnswerEvent(publish: RpcServer["publish"], event: AnswerEvent): 
 }
 
 /** A line as the protocol carries it: a side of a conflict is a bullet there, and the outcome says that the bullets disagree. */
-function lineOf({ n, kind, text, cites, screenOnly, state, reason, confirmed }: AnswerLine): MethodResult<"answer.get">["lines"][number] {
-  return { n, kind: kind === "headline" ? "headline" : "bullet", text, citations: cites, screenOnly, state, reason, confirmed }
+function lineOf({
+  n,
+  kind,
+  text,
+  cites,
+  screenOnly,
+  general,
+  meeting,
+  state,
+  reason,
+  confirmed
+}: AnswerLine): MethodResult<"answer.get">["lines"][number] {
+  return {
+    n,
+    kind: kind === "headline" ? "headline" : "bullet",
+    text,
+    citations: cites,
+    screenOnly,
+    general,
+    meeting,
+    state,
+    reason,
+    confirmed
+  }
 }
 
 function endOf({ answerId, outcome, reason, timings, legs }: AnswerEnd): EventParams<"answer.done"> {

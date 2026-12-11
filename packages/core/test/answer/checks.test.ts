@@ -45,11 +45,26 @@ const BACKFILL = chunkRow({
 })
 const COUNTS = buildEvidencePack([BACKFILL])
 
+// The last lines of a made-up meeting, as the model is sent them.
+const CONVERSATION = [
+  "The conversation so far:",
+  "<conversation>",
+  "Them: Ravi Menon jogged the arm through 4 points on Tuesday.",
+  "You: What is n-point jogging?",
+  "</conversation>"
+].join("\n")
+
+interface Sent {
+  image?: boolean
+  pack?: EvidencePack
+  conversation?: string
+}
+
 /** The check a written line fails once the reply reader has read it; undefined for a line that may be handed on. */
-function failed(written: string, { image = false, pack = PACK }: { image?: boolean; pack?: EvidencePack } = {}): CheckName | undefined {
+function failed(written: string, { image = false, pack = PACK, conversation }: Sent = {}): CheckName | undefined {
   const [part, ...rest] = createReplyReader().feed(`${written}\n`)
   if (part?.type !== "line" || rest.length > 0) throw new Error("the reply reader does not read this as one line")
-  return failedCheck(part.line, pack, image)
+  return failedCheck(part.line, pack, image, conversation)
 }
 
 describe("failedCheck", () => {
@@ -82,9 +97,16 @@ describe("the citations of a line", () => {
     ["cites an excerpt numbered nought", "The migration is in review [E0]"],
     ["cites one excerpt of the pack and one that is not in it", "The migration is in review [E1][E9]"],
     ["cites a screen that no image showed", "The migration is in review [S]"],
-    ["cites an excerpt and a screen that no image showed", "The migration is in review [E1][S]"]
+    ["cites an excerpt and a screen that no image showed", "The migration is in review [E1][S]"],
+    ["cites a meeting that no conversation came from", "The migration is in review [M]"],
+    ["cites general knowledge and a meeting that no conversation came from", "The migration is in review [G][M]"]
   ])("fail when the line %s", (_what, written) => {
     expect(failed(written)).toBe("citation")
+  })
+
+  test("pass when the line cites general knowledge, which goes with every question, or the meeting a conversation came from", () => {
+    expect(failed("A migration moves data to a new home [G]")).toBeUndefined()
+    expect(failed("Ravi Menon jogged the arm [M]", { conversation: CONVERSATION })).toBeUndefined()
   })
 })
 
@@ -252,6 +274,44 @@ describe("a line that cites the screen", () => {
   })
 })
 
+describe("a line that cites general knowledge", () => {
+  test("and nothing else passes with names and numbers no source holds", () => {
+    expect(failed("Universal Robots arms are jogged through four points from different angles [G]")).toBeUndefined()
+  })
+
+  test("and an excerpt is held to that excerpt for every name and number", () => {
+    expect(failed("The migration takes four points [G][E1]")).toBe("number")
+    expect(failed("Universal Robots review the migration [G][E1]")).toBe("name")
+    expect(failed("Theo Brandt owns a migration, which moves data to a new home [G][E1]")).toBeUndefined()
+  })
+
+  test("and the meeting is held to what was said for every name and number", () => {
+    expect(failed("Jogging through 4 points finds the tool's tip [G][M]", { conversation: CONVERSATION })).toBeUndefined()
+    expect(failed("Jogging through 6 points finds the tool's tip [G][M]", { conversation: CONVERSATION })).toBe("number")
+  })
+
+  test("and nothing else is still refused a link", () => {
+    expect(failed("See https://robots.example.test for more [G]")).toBe("link")
+  })
+})
+
+describe("a line that cites the meeting", () => {
+  test("is held to what was said there for every name and number", () => {
+    expect(failed("Ravi Menon jogged the arm through 4 points [M]", { conversation: CONVERSATION })).toBeUndefined()
+    expect(failed("Ravi Menon jogged the arm through 5 points [M]", { conversation: CONVERSATION })).toBe("number")
+    expect(failed("Priya Raman jogged the arm [M]", { conversation: CONVERSATION })).toBe("name")
+  })
+
+  test("and an excerpt is held to the two together", () => {
+    expect(failed("Ravi Menon jogged the arm while Theo Brandt owns the migration [M][E1]", { conversation: CONVERSATION })).toBeUndefined()
+    expect(failed("Ravi Menon jogged the arm while Priya Raman owns the migration [M][E1]", { conversation: CONVERSATION })).toBe("name")
+  })
+
+  test("is still refused a link", () => {
+    expect(failed("Ravi Menon posted https://robots.example.test [M]", { conversation: CONVERSATION })).toBe("link")
+  })
+})
+
 describe("an excerpt marked as stating a value a later change replaced", () => {
   // A made-up stretch of a channel, marked for the owner of a ticket that changed after it: its text holds neither the day nor the key.
   const MARK: SupersededValue = {
@@ -366,7 +426,8 @@ describe("restsOnSuperseded", () => {
       "says only a status the marked excerpt states that still holds, citing it alone: it is marked, whatever its mark names",
       "The rotation is In Progress [E1]"
     ],
-    ["cites a marked excerpt and the screen, which holds nothing code can read", "Maya Okafor is rotating the signing keys [E1][S]"]
+    ["cites a marked excerpt and the screen, which holds nothing code can read", "Maya Okafor is rotating the signing keys [E1][S]"],
+    ["cites a marked excerpt and general knowledge, which is no source of the team's", "Maya Okafor is rotating the signing keys [E1][G]"]
   ])("is true for a line that %s", (_what, written) => {
     // Each passes the checks before it, which read every excerpt it cites: only this one sets the marked excerpts apart.
     expect(failedCheck(lineOf(written), MARKED, true)).toBeUndefined()
@@ -387,6 +448,14 @@ describe("restsOnSuperseded", () => {
     ["cites no marked excerpt", "Maya Okafor is rotating the signing keys before the audit [E3]"]
   ])("is false for a line that %s", (_what, written) => {
     expect(restsOnSuperseded(lineOf(written), MARKED)).toBe(false)
+  })
+
+  test("is false for a line that cites a marked excerpt beside the meeting, where what was said holds its names and numbers", () => {
+    const said = "<conversation>\nThem: Maya Okafor is rotating the signing keys.\n</conversation>"
+    const line = lineOf("Maya Okafor is rotating the signing keys [E1][M]")
+
+    expect(restsOnSuperseded(line, MARKED, said)).toBe(false)
+    expect(restsOnSuperseded(line, MARKED)).toBe(true)
   })
 
   test.each<[string, string, number, string]>([

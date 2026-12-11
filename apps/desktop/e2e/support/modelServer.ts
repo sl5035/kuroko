@@ -91,9 +91,10 @@ const NOT_RECORDED = "NOT_RECORDED"
 const NEEDS_DEEP = "NEEDS_DEEP"
 /**
  * The questions the provider has a reply for, each with the `kind` the classifier is told it asks for and one line as the engine reads one,
- * citing the first excerpt that holds all of `holds`, what it takes from a source. A `deep` one's line is written by a deeper search alone.
+ * citing the first excerpt that holds all of `holds`, what it takes from a source. A `deep` one's line is written by a deeper search alone,
+ * and a `general` one's cites general knowledge, whatever the excerpts hold.
  */
-const SCRIPTS: ReadonlyArray<{ asks: RegExp; kind: string; line: string; holds: readonly string[]; deep?: true }> = [
+const SCRIPTS: ReadonlyArray<{ asks: RegExp; kind: string; line: string; holds: readonly string[]; deep?: true; general?: true }> = [
   {
     asks: /\bwho owns\b.*\bbilling migration\b/i,
     kind: "owner",
@@ -118,6 +119,13 @@ const SCRIPTS: ReadonlyArray<{ asks: RegExp; kind: string; line: string; holds: 
     kind: "owner",
     line: "Sam Whitlock owns the invoice PDF export",
     holds: ["Sam Whitlock", "PDF export"]
+  },
+  {
+    asks: /\bwhat is\b.*\bn-point jogging\b/i,
+    kind: "other",
+    line: "N-point jogging teaches a robot where its tool's tip is, by jogging the tip to one point from several angles",
+    holds: [],
+    general: true
   }
 ]
 // How the answer engine writes its one message: the excerpts inside a wrapper, each under a numbered label line, then the question.
@@ -190,6 +198,7 @@ function evidenceOf(message: string): { question: string; excerpts: SentExcerpt[
 function replyTo(question: string, excerpts: readonly SentExcerpt[], deep = false): string {
   const script = SCRIPTS.find(({ asks }) => asks.test(question))
   if (script === undefined) return NOT_RECORDED
+  if (script.general === true) return `${script.line} [G]`
   // Asked before any deeper search, it says that one is needed, whatever the excerpts hold.
   if (script.deep === true && !deep) return NEEDS_DEEP
   const cited = excerpts.find(({ text }) => script.holds.every((said) => text.includes(said)))

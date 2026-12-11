@@ -71,6 +71,10 @@ export interface AnswerLine {
   cites: number[]
   /** Whether it rests on the screen alone: code cannot read the image, so its names and numbers went unchecked. */
   screenOnly: boolean
+  /** Whether it cites general knowledge: what the model knows of the world, which no source of the team's holds. */
+  general: boolean
+  /** Whether it cites what was said in the meeting the question was asked in. */
+  meeting: boolean
   /** Where the check of what it claims stands. */
   state: LineState
   /** Why; null while the check is under way. */
@@ -442,14 +446,16 @@ export function shownLines(text: string | null, checks: readonly LineCheck[] | n
   const standing = written[Symbol.iterator]()
   return checks.flatMap(({ n, kind, state, reason }): AnswerLine[] => {
     const settled = { n, state, reason: ANSWER_LINE_REASON_SCHEMA.parse(reason) }
-    if (state === "withdrawn") return [{ ...settled, kind, text: "", cites: [], screenOnly: false, confirmed: false }]
+    if (state === "withdrawn")
+      return [{ ...settled, kind, text: "", cites: [], screenOnly: false, general: false, meeting: false, confirmed: false }]
     const line = standing.next()
     return line.done === true ? [] : [shown({ ...line.value, ...settled })]
   })
 }
 
-function shown({ n, kind, text, excerpts, screen, state, reason }: HandedLine): AnswerLine {
-  return { n, kind, text, cites: excerpts, screenOnly: screen && excerpts.length === 0, state, reason, confirmed: state === "confirmed" }
+function shown({ n, kind, text, excerpts, screen, general, meeting, state, reason }: HandedLine): AnswerLine {
+  const screenOnly = screen && excerpts.length === 0 && !general && !meeting
+  return { n, kind, text, cites: excerpts, screenOnly, general, meeting, state, reason, confirmed: state === "confirmed" }
 }
 
 /**
@@ -462,8 +468,8 @@ function kept({ n, kind, state, reason }: HandedLine): LineCheck {
 }
 
 /** A line as it is stored: in the shape the model was asked for, so that what was shown can be read back with what it cites. */
-function written({ kind, text, excerpts, screen }: ReplyLine): string {
-  const marks = `${excerpts.map((n) => `[E${n}]`).join("")}${screen ? "[S]" : ""}`
+function written({ kind, text, excerpts, screen, general, meeting }: ReplyLine): string {
+  const marks = `${excerpts.map((n) => `[E${n}]`).join("")}${screen ? "[S]" : ""}${meeting ? "[M]" : ""}${general ? "[G]" : ""}`
   return `${kind === "headline" ? "" : "- "}${text} ${marks}`
 }
 

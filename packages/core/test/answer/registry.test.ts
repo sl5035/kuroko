@@ -393,7 +393,7 @@ describe("the pack of an answer's excerpts", () => {
     for (const id of ["c5", "c6", "c7", "c8", "c9", "c10", "c11"]) registry.show(madeUp(id), BY_WORDS)
     registry.show(madeUp("c12", "Ingrid Solberg runs the cutover on 2026-12-18."), BY_MEANING)
     const named = (text: string): ReturnType<typeof failedCheck> =>
-      failedCheck({ kind: "headline", text, excerpts: [12], screen: false }, registry.pack(), false)
+      failedCheck({ kind: "headline", text, excerpts: [12], screen: false, general: false, meeting: false }, registry.pack(), false)
 
     const pack = registry.pack()
 
@@ -583,7 +583,7 @@ describe("a tracker's record a tool shows", () => {
     const registry = createExcerptRegistry(firstPack(), new Set())
     registry.showRecord(viewOf("2026-11-25", [MAYA_LINE]))
     const checked = (text: string, n: number): ReturnType<typeof failedCheck> =>
-      failedCheck({ kind: "headline", text, excerpts: [n], screen: false }, registry.pack(), false)
+      failedCheck({ kind: "headline", text, excerpts: [n], screen: false, general: false, meeting: false }, registry.pack(), false)
 
     expect(checked("Maya Okafor owned ENG-142 on 2026-11-25", 5)).toBeUndefined()
     expect(checked("Theo Brandt owned ENG-142 on 2026-11-25", 5)).toBe("name")

@@ -55,7 +55,7 @@ export interface FastPathRequest {
   question: string
   /** What the search is asked; the question itself when omitted. */
   query?: string
-  /** The last lines of the meeting the question was asked in, wrapped: context for the model, which no line may cite. */
+  /** The last lines of the meeting the question was asked in, wrapped: a line that rests on them cites the meeting. */
   conversation?: string
   /** The brief of the meeting the question was asked in, when it has one: context for the fast path's model, which no line may cite. */
   brief?: MeetingBrief
@@ -93,7 +93,10 @@ export interface FastPathProgress {
   droppedStale: number
   /** Lines that cite only excerpts found by meaning and were never shown: their check did not confirm them. */
   droppedHeld: number
-  /** Lines that passed their checks and were never shown: the line they stand with was withdrawn, or was held and found against. */
+  /**
+   * Lines that passed their checks and were never shown: the line they stand with was withdrawn, or was held and found against, or they
+   * rest on the meeting or general knowledge alone under a headline that was not shown.
+   */
   droppedWithdrawn: number
   /** Whether `answer.withdraw` was on as the answer began: an answer reads it once, and a deeper search goes by the same. */
   withdraw: boolean
@@ -175,7 +178,7 @@ export function newProgress(): FastPathProgress {
 
 /**
  * Answers a question by a fixed plan with no tools: a plain question on one issue from its record, any other by search and the records of
- * items its hits name, stopping when a hit changed or none can be asked about unless an image came, then one call. Throws what they throw.
+ * items its hits name, with no excerpt when a hit changed or none can be asked about, then one call. Throws what they throw.
  */
 export async function runFastPath(
   seams: FastPathSeams,
@@ -209,8 +212,7 @@ export async function runFastPath(
   const chunks = found && progress.stale === 0 ? current : []
   // Why the sources give nothing to answer from, when they give nothing: what was found has changed since, or nothing was.
   const nothing: AbstainReason | undefined = chunks.length > 0 ? undefined : found ? "source_stale" : "nothing_found"
-  // An image is something to answer from too, and only the model can read it: the question that brings one is still asked.
-  if (nothing !== undefined && request.image === undefined) return { state: "not_recorded", reason: nothing }
+  // The question is asked all the same: the screen, the meeting and general knowledge can answer what the team's sources do not.
   const pack = packWithRecords(seams, chunks, progress)
   progress.pack = pack
   // Written before the excerpts leave the Mac: what was read is on record whatever comes of the request.
@@ -224,8 +226,10 @@ export async function runFastPath(
   const checking = { withdraw, byMeaning: withdraw ? byMeaningAlone(retrieval, pack) : new Set<number>() }
   progress.byMeaning = checking.byMeaning
   const ending = await generate(seams, request, pack, checking, progress, hooks)
-  // When the screen does not answer either, why nothing is recorded is still what the search came to.
-  return nothing !== undefined && ending.state === "not_recorded" ? { state: "not_recorded", reason: nothing } : ending
+  // When the screen, the meeting and general knowledge do not answer either, why nothing is recorded is what the search came to, unless
+  // something the answer was sent was deleted while the model replied.
+  const told = nothing !== undefined && ending.state === "not_recorded" && ending.reason !== "source_stale"
+  return told ? { state: "not_recorded", reason: nothing } : ending
 }
 
 /**
@@ -253,7 +257,17 @@ function answerFromRecord(
     progress.pack = buildEvidencePack([chunk])
     recordReads(db, { at: new Date(clock.now()).toISOString(), actor: READ_ACTOR, purposeRef: answerId, chunkIds: [chunk.id] })
     // No model wrote the line, so none is asked to check it: the record is the check.
-    hooks.line({ kind: "headline", text: recorded.text, excerpts: [1], screen: false, n: 1, state: "confirmed", reason: "record" })
+    hooks.line({
+      kind: "headline",
+      text: recorded.text,
+      excerpts: [1],
+      screen: false,
+      general: false,
+      meeting: false,
+      n: 1,
+      state: "confirmed",
+      reason: "record"
+    })
     return { state: "cited", reason: null }
   } finally {
     progress.factsMs = Math.round(clock.monotonic() - startedAt)
@@ -276,7 +290,7 @@ export function recordChunk(
 
 /** Whether a chunk says every name, number and key of a text, as the checks in code hold a line to an excerpt, and each value. */
 export function chunkSays(chunk: ChunkRow, { text, values }: Pick<FactLine, "text" | "values">): boolean {
-  const line: ReplyLine = { kind: "headline", text, excerpts: [1], screen: false }
+  const line: ReplyLine = { kind: "headline", text, excerpts: [1], screen: false, general: false, meeting: false }
   return failedCheck(line, buildEvidencePack([chunk]), false) === undefined && valuesAppear(values, [chunk.text])
 }
 
@@ -499,7 +513,7 @@ interface Waiting {
  */
 export function checkedReply(
   { db, logger, runner }: FastPathSeams,
-  { answerId, question, askedAt, image, budget, signal }: FastPathRequest,
+  { answerId, question, conversation, brief, askedAt, image, budget, signal }: FastPathRequest,
   pack: EvidencePack,
   { withdraw, byMeaning }: Checking,
   progress: FastPathProgress,
@@ -515,11 +529,14 @@ export function checkedReply(
   const waiting: Waiting[] = []
   /** Whether the headline, or a side of a conflict, was withdrawn: nothing more is shown of such an answer. */
   let closed = false
+  /** Whether the headline failed a check, in code or by a held line's check: a line of the meeting or general knowledge alone adds to nothing. */
+  let headlineFell = false
   const checks = new Set<Promise<void>>()
   const failures: unknown[] = []
   let segments: SegmentedExcerpt[] | undefined
   // Named once, each object once: the pack stays as it is while the reply is read, and the look before each line reads them all.
-  const sent = eachOnce(sentObjects({ pack, brief: null }))
+  // The brief among them: no line may cite it, and still a line of general knowledge can hold its words.
+  const sent = eachOnce(sentObjects({ pack, brief: brief ?? null }))
 
   /**
    * Whether what the answer was sent still stands. A check is sent every excerpt, a record's quotes of a replaced decision among
@@ -590,13 +607,22 @@ export function checkedReply(
       // A held line is shown only once it is confirmed, and as what it then is. After anything else, a late check too, it never is.
       else if (held && settled?.state !== "confirmed") {
         progress.droppedHeld += 1
+        if (line.kind === "headline") headlineFell = true
         // One the check finds against takes along what a shown one would: the same reply and verdict end an answer the same way.
         if (settled?.state === "withdrawn") withdrawWith(line)
-      }
+      } else if (orphaned(line)) progress.droppedWithdrawn += 1
       // A line that waited is read against its sources again, as one that completes at this moment is.
       else if (!current()) progress.droppedStale += 1
       else pass(line, settled)
     }
+  }
+
+  /**
+   * Whether a line under the headline rests on the meeting or general knowledge alone below a headline that is not shown: shown, it would
+   * stand for an answer it only adds to, and take the place of the deeper search that an answer with no line can follow with.
+   */
+  function orphaned(line: ReplyLine): boolean {
+    return headlineFell && line.kind === "bullet" && line.excerpts.length === 0 && (line.general || line.meeting)
   }
 
   /** Keeps a check until it is over. What telling of it throws is thrown once the checks are waited for, never into the background. */
@@ -649,16 +675,19 @@ export function checkedReply(
         }
         // What follows a word that was said below a line that did not pass is read as what follows that word.
         const line: ReplyLine = word === "CONFLICT" ? { ...part.line, kind: "side" } : part.line
-        const failed = failedCheck(line, pack, screen)
+        const failed = failedCheck(line, pack, screen, conversation)
         if (failed !== undefined) progress.dropped[failed] += 1
         // An excerpt marked as stating a replaced value is the older word on it: no line takes its names or numbers from such alone.
-        else if (restsOnSuperseded(line, pack)) progress.droppedSuperseded += 1
+        else if (restsOnSuperseded(line, pack, conversation)) progress.droppedSuperseded += 1
         // The model can take half a minute to reply. A source that changed meanwhile is answered from no more than one that changed before.
         else if (!current()) progress.droppedStale += 1
+        else if (orphaned(line)) progress.droppedWithdrawn += 1
         else {
           admitted += 1
           admit(line)
+          continue
         }
+        if (line.kind === "headline") headlineFell = true
       }
     },
     async checked(): Promise<void> {

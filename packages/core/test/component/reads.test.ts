@@ -6,6 +6,7 @@ import { CONNECTORS } from "../../src/connectors/registry"
 import { enqueueDerivation } from "../../src/ingest/derive"
 import { isoTime } from "../../src/ingest/encoding"
 import { entityIdOf } from "../../src/ledger/ids"
+import type { LlmRequest } from "../../src/models/types"
 import type { RateProfile } from "../../src/platform/http"
 import { memorySecrets } from "../../src/platform/secrets"
 import { finishAnswer, insertAnswer, listStreams, type Db } from "../../src/store/index"
@@ -147,6 +148,12 @@ function checksAsked(tracker: ScriptedSource): number {
 /** The account of that id as a core lists it now. */
 async function listed(client: Client, accountId: string): Promise<Listed | undefined> {
   return (await client.call("sources.list", {})).accounts.find((account) => account.accountId === accountId)
+}
+
+/** The stand-in's reply: that wombat staging is done, citing the comment where the evidence holds it, and that nothing is recorded where it does not. */
+function commentReply(request: LlmRequest): string {
+  const sent = request.messages[0]?.text ?? ""
+  return sent.includes("title: Comment ") ? `Wombat staging is done [E${excerptTitled(request, "Comment")}]\n` : "NOT_RECORDED\n"
 }
 
 describe("a core that checks its accounts each day and queues what they read", () => {
@@ -1766,7 +1773,7 @@ describe("a core that reads of a removal while a meeting is live, behind twenty 
       "openai.apiKey": "made-up-openai-key-0123456789"
     })
     const llm = testCore.providers.openai
-    llm.replyAlways((request) => [`Wombat staging is done [E${excerptTitled(request, "Comment")}]\n`, { end: USED }])
+    llm.replyAlways((request) => [commentReply(request), { end: USED }])
     const naming = (): number => llm.requests.filter((request) => /zebrafinch|OPS-7/i.test(JSON.stringify(request))).length
     const before = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
 
@@ -1777,10 +1784,10 @@ describe("a core that reads of a removal while a meeting is live, behind twenty 
 
     // Before, the comment's excerpt went to the model under the item's key and title, and so did the check of the answer's line.
     expect(before).toEqual({ answer: "cited", requests: 2, naming: 2 })
-    // With the removal stored the search finds nothing, so the model is asked nothing at all.
-    expect(inTheStretch).toEqual({ answer: "nothing_found", requests: 2, naming: 2, cuts: BACKLOG + 2 })
+    // With the removal stored the search finds nothing, so the model is sent no excerpt, and nothing that names the item.
+    expect(inTheStretch).toEqual({ answer: "nothing_found", requests: 3, naming: 2, cuts: BACKLOG + 2 })
     // Cut again, the comment answers under its bare title: the request that carries it names the item no more.
-    expect(afterTheCuts).toEqual({ answer: "cited", requests: 4, naming: 2 })
+    expect(afterTheCuts).toEqual({ answer: "cited", requests: 5, naming: 2 })
     expect(await found(client, "wombat staging")).toEqual(["Comment"])
   })
 
@@ -1790,7 +1797,7 @@ describe("a core that reads of a removal while a meeting is live, behind twenty 
       "openai.apiKey": "made-up-openai-key-0123456789"
     })
     const llm = testCore.providers.openai
-    llm.replyAlways((request) => [`Wombat staging is done [E${excerptTitled(request, "Comment")}]\n`, { end: USED }])
+    llm.replyAlways((request) => [commentReply(request), { end: USED }])
     const naming = (): number => llm.requests.filter((request) => /zebrafinch|OPS-7/i.test(JSON.stringify(request))).length
     const before = { answer: await ask(QUESTION), requests: llm.requests.length, naming: naming() }
 
@@ -1804,12 +1811,12 @@ describe("a core that reads of a removal while a meeting is live, behind twenty 
 
     // Before, the comment's excerpt went to the model under the item's key and title, and so did the check of the answer's line.
     expect(before).toEqual({ answer: "cited", requests: 2, naming: 2 })
-    // With the removal stored the search finds nothing, so the model is asked nothing at all.
-    expect(inTheStretch).toEqual({ answer: "nothing_found", requests: 2, naming: 2, cuts: BACKLOG + 2 })
-    // Cut again, the comment is out of sight with the item: there is still nothing to ask the model about.
-    expect(afterTheCuts).toEqual({ answer: "nothing_found", requests: 2, naming: 2 })
+    // With the removal stored the search finds nothing, so the model is sent no excerpt, and nothing that names the item.
+    expect(inTheStretch).toEqual({ answer: "nothing_found", requests: 3, naming: 2, cuts: BACKLOG + 2 })
+    // Cut again, the comment is out of sight with the item: there is still no excerpt to send the model.
+    expect(afterTheCuts).toEqual({ answer: "nothing_found", requests: 4, naming: 2 })
     // The edit answers under its bare title: the request that carries it names the item no more.
-    expect(afterTheEdit).toEqual({ answer: "cited", requests: 4, naming: 2 })
+    expect(afterTheEdit).toEqual({ answer: "cited", requests: 6, naming: 2 })
     expect(await found(client, "wombat staging")).toEqual(["Comment"])
   })
 
