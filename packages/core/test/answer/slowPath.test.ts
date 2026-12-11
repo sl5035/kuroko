@@ -1232,6 +1232,22 @@ describe("a deeper search when something it was sent is deleted while it runs", 
     expect(run.turns()).toHaveLength(1)
   })
 
+  // Out of sight is not deleted: the answer keeps its text for such an object, so the run asks its next turn.
+  test("goes on when an object behind a topic's record it was sent goes out of sight", async () => {
+    const bench = await seededBench()
+    const kickoff = stored(bench, KICKOFF_TITLE)
+    const run = followUpOver(bench, {
+      first: buildEvidencePack([kickoff], undefined, () => [onTheDesign(kickoff)]),
+      onCall: atTheFirstTurn(() => append(bench, [removal("absent", DESIGN_DOCUMENT, DELETED_AT)]))
+    })
+    run.runner.reply(...asking([searchCall("call-1", "owner")]))
+    run.runner.reply(...replyOf("NOT_RECORDED"))
+
+    expect(await run.start()).toEqual(MODEL_SAID_SO)
+
+    expect(run.turns()).toHaveLength(2)
+  })
+
   test("goes on when the object was deleted and written again one millisecond before the question was asked", async () => {
     const bench = await seededBench()
     deleteAndWriteAgain(bench)

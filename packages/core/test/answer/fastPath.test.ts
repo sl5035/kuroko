@@ -1644,6 +1644,28 @@ describe("a reply read through the checks on its own, as a later reply of an ans
     expect(reply.ending(true)).toEqual({ state: "not_recorded", reason: "source_stale" })
   })
 
+  // Out of sight is not deleted: the answer keeps its text for such an object, so a line resting on it is still shown and checked.
+  test("hands on and checks the line that waited behind a held one when an object behind a topic's record went out of sight during the held line's check", async () => {
+    const { bench, runner, handed, reply, reader } = await checksOfAReply((chunk) =>
+      chunk.title === KICKOFF_TITLE ? [restingElsewhere(chunk)] : []
+    )
+    const whileHeld = pause()
+    runner.check(whileHeld.step, said(verdict("SUPPORTED", ["E1.3"])), ended())
+    append(bench, [ELSEWHERE])
+
+    reply.take([...reader.feed(HELD), ...reader.feed(UNDER_IT), ...reader.end()])
+    await whileHeld.reached
+    append(bench, [removal("absent", ELSEWHERE, "2026-12-04T15:01:00.000Z")])
+    whileHeld.resume()
+    await reply.checked()
+
+    expect(handed.map(({ n, kind }) => [n, kind])).toEqual([
+      [1, "headline"],
+      [2, "bullet"]
+    ])
+    expect(runner.callsTo("classify")).toHaveLength(2)
+  })
+
   test("hands on and checks its lines when an object the answer was not sent is deleted while it replies", async () => {
     const { bench, runner, handed, reply, reader } = await checksOfAReply()
     runner.check(said(verdict("SUPPORTED", ["E1.3"])), ended())
