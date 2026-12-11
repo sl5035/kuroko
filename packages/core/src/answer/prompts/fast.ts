@@ -3,7 +3,8 @@ import { escapeWrapper } from "../evidence"
 
 /**
  * What the fast path tells a model, under a version name stored with every answer. A change to any text here, or to a record's words as
- * `recordLines` and the pack write them, takes a new name: an answer can always be traced to the words it was asked for with.
+ * `recordLines`, `decisionLine` and the pack write them, takes a new name: an answer can always be traced to the words it was asked
+ * for with.
  */
 export const FAST_PROMPT = {
   version: "fast-6",

@@ -32,7 +32,13 @@ export function topicRecord(db: Db, topicId: string): TopicRecord | undefined {
   const claims = said.flatMap((each) => each.claims)
   const visibility = narrowest(db, claims)
   if (visibility === undefined) return undefined
-  return { chunk, lines: said.map(({ stretch, basis }) => lineOf(stretch, basis.source)), topicId, objects: eachOnce(claims), visibility }
+  return {
+    chunk,
+    lines: said.map(({ stretch, basis }) => decisionLine(stretch, basis.source)),
+    topicId,
+    objects: eachOnce(claims),
+    visibility
+  }
 }
 
 /** The first chunk cut from the version a decision was read from whose text of that version holds the decision's words whole. */
@@ -46,7 +52,7 @@ function statingChunk(db: Db, { accountId, source, objectId, eventSeq }: FactEvi
 }
 
 /** A decision as a line of the record: where it was read, the day it was written, and its own words. */
-function lineOf({ valueText, validFrom, validTo }: DatedFact, source: string): DatedLine {
+export function decisionLine({ valueText, validFrom, validTo }: DatedFact, source: string): DatedLine {
   const written = dayOf(validFrom)
   const until = validTo === null ? "the latest read" : `replaced on ${dayOf(validTo)}`
   // A record's lines are told apart by its line breaks, and a quote of a message can hold one.

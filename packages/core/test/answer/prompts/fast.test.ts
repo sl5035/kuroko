@@ -4,6 +4,7 @@ import { buildEvidencePack, type EvidencePack, type PackedRecord, type TopicReco
 import { recordLines } from "../../../src/answer/factLine"
 import { REPLY_WORDS } from "../../../src/answer/parse"
 import { FAST_PROMPT, fastBrief, fastMessage, fastNotes } from "../../../src/answer/prompts/fast"
+import { decisionLine } from "../../../src/answer/topicRecord"
 import { LONGEST_BRIEF_TEXT, MOST_BRIEF_LINKS, MOST_BRIEF_PEOPLE, type BriefLink, type MeetingBrief } from "../../../src/ledger/brief"
 import { chunkRow, stretch } from "../support"
 import { holds, workspaceAnswers } from "./support"
@@ -122,16 +123,29 @@ const SAMPLE: MeetingBrief = {
 }
 
 // A made-up decision on how long the audit log is kept, read from a comment on the issue, and the one it replaced, read from a document.
+const KEPT_60_DAYS = stretch({
+  subjectId: "made-up-topic",
+  predicate: "decision",
+  episodeId: "kept-60-days",
+  valueKind: "text",
+  valueKey: "number:60",
+  valueText: "The audit log is kept for 60 days",
+  validFrom: MADE,
+  validTo: "2025-03-14T10:00:00.000Z",
+  closedBy: "kept-90-days"
+})
+const KEPT_90_DAYS = stretch({
+  subjectId: "made-up-topic",
+  predicate: "decision",
+  episodeId: "kept-90-days",
+  valueKind: "text",
+  valueKey: "number:90",
+  valueText: "We keep the audit log for 90 days",
+  validFrom: "2025-03-14T10:00:00.000Z"
+})
 const DECISION_RECORD: TopicRecord = {
   chunk: ISSUE,
-  lines: [
-    {
-      text: "decision (gdrive), written 2025-03-03, replaced on 2025-03-14: The audit log is kept for 60 days",
-      at: "2025-03-03",
-      ownTime: true
-    },
-    { text: "decision (linear), written 2025-03-14, the latest read: We keep the audit log for 90 days", at: "2025-03-14", ownTime: true }
-  ],
+  lines: [decisionLine(KEPT_60_DAYS, "gdrive"), decisionLine(KEPT_90_DAYS, "linear")],
   topicId: "made-up-topic",
   objects: [
     { accountId: "made-up-drive", source: "gdrive", objectId: "made-up-retention-plan" },
