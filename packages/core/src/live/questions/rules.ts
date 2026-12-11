@@ -2,11 +2,15 @@ import type { CandidateShape } from "../../store/candidates"
 
 /** The fewest words a line of the other side has to hold, after the words that open a sentence, to be a candidate. */
 export const FEWEST_CANDIDATE_WORDS = 4
+/** The fewest words of one that asks what something is and ends in a question mark: "What's Kafka?" is a candidate. */
+export const FEWEST_WHAT_IS_WORDS = 2
 /** The most words of a turn that are judged: its last 60. */
 export const MOST_JUDGED_WORDS = 60
 
 const OPENERS = /^(?:so|and|but|okay|ok|right|well|um+|uh+|hey|also|wait|sorry|quick question|one question|question)[,\s]+/i
 const WH = /^(?:who|whom|whose|what|when|where|which|why|how)(?:'s|'re|'d|s)?\b/i
+// A question of what something is: a term can be one word, so such a line can be short.
+const WHAT_IS = /^what(?:'s| is| are)\s+\S/i
 const AUXILIARY =
   /^(?:is|are|was|were|am|do|does|did|has|have|had|can|could|will|would|should|shall|may|might)(?:n't)?\s+(?:we|you|they|he|she|it|i|I|there|this|that|these|those|the|a|an|any|anyone|anybody|someone|somebody|everyone|our|your|their|my|his|her|[A-Z][a-z]+)\b/
 const EMBEDDED =
@@ -28,6 +32,8 @@ export interface LineFeatures {
   shape: CandidateShape
   /** Whether it asks about the call, a feeling, an opinion or a plan to be made now. */
   social: boolean
+  /** Whether it asks what something is. */
+  asksWhatIs: boolean
 }
 
 /**
@@ -41,12 +47,18 @@ export function readLine(text: string): LineFeatures {
   const wh = WH.test(line) && !WH_STATEMENT.test(line)
   const yesNo = AUXILIARY.test(line) && !AUXILIARY_STATEMENT.test(line)
   const shape: CandidateShape = wh ? "wh" : yesNo ? "yes_no" : EMBEDDED.test(line) ? "embedded" : "none"
-  return { words: line.split(/\s+/).filter((word) => word !== "").length, mark: /\?\s*$/.test(line), shape, social: SOCIAL.test(line) }
+  const words = line.split(/\s+/).filter((word) => word !== "").length
+  return { words, mark: /\?\s*$/.test(line), shape, social: SOCIAL.test(line), asksWhatIs: wh && WHAT_IS.test(line) }
 }
 
-/** Whether a line is a candidate: not social, of 4 words or more, and shaped as a question or ending in a question mark. */
-export function isCandidate({ words, mark, shape, social }: LineFeatures): boolean {
-  return !social && words >= FEWEST_CANDIDATE_WORDS && (shape !== "none" || mark)
+/**
+ * Whether a line is a candidate: not social, and of 4 words or more shaped as a question or ending in a question mark, or of 2
+ * words or more asking what something is and ending in a question mark.
+ */
+export function isCandidate({ words, mark, shape, social, asksWhatIs }: LineFeatures): boolean {
+  if (social) return false
+  if (asksWhatIs && mark && words >= FEWEST_WHAT_IS_WORDS) return true
+  return words >= FEWEST_CANDIDATE_WORDS && (shape !== "none" || mark)
 }
 
 /** A turn's texts joined with one space, and of those the last 60 words. */

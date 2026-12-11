@@ -55,7 +55,7 @@ function candidate(meetingId: string, id: string, outcome: "pending" | "judged")
     mark: true,
     names: 0,
     joined: false,
-    promptVersion: "trigger-1",
+    promptVersion: "trigger-2",
     verdict: judged ? "no" : null,
     kind: null,
     outcome,

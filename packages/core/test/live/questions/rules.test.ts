@@ -102,6 +102,16 @@ const STATEMENTS = [
   "Atlas ships in March.",
   "I have not looked at the pull request yet."
 ]
+/** Questions of what something is or how it works, which general knowledge answers: some of two or three words. */
+const GENERAL = [
+  "What's Kafka?",
+  "What's a monorepo?",
+  "Sorry, what is n-point jogging?",
+  "What are webhooks?",
+  "What is a feature flag, exactly?",
+  "How does consistent hashing work?",
+  "What does idempotent mean here?"
+]
 const QUESTIONS = [...ANSWERABLE, ...UNANSWERABLE]
 
 /** A line as a provider that writes no end marks would give it. */
@@ -142,15 +152,31 @@ describe("the rules over made-up lines of a meeting", () => {
   })
 })
 
+describe("the rules over questions of what something is", () => {
+  test("make a candidate of each, the shortest of two words where it ends in a question mark", () => {
+    expect(GENERAL.filter((line) => !nominated(line))).toEqual([])
+    expect(GENERAL.map((line) => readLine(line).words)).toEqual([2, 3, 4, 3, 6, 5, 5])
+  })
+
+  test("without their end marks leave out those of fewer than 4 words: only the mark says that so short a line asks", () => {
+    expect(GENERAL.filter((line) => !nominated(unmarked(line)))).toEqual(["What's Kafka?", "What's a monorepo?", "What are webhooks?"])
+  })
+
+  test("make no candidate of a short line that asks anything else, or that has no mark: the classifier judges the rest, small talk included", () => {
+    expect(["Who owns ENG-102?", "Why not?", "Who's next?", "What?", "What's up"].filter(nominated)).toEqual([])
+    expect(["What's that?", "What's up?"].map(nominated)).toEqual([true, true])
+  })
+})
+
 describe("the rules' expressions", () => {
-  test("are the seven the rules were measured with, character for character", () => {
+  test("are the eight the rules were measured with, character for character", () => {
     const source = fs.readFileSync(RULES_SOURCE, "utf8")
     const written = [...source.matchAll(/^const [A-Z_]+ =\s+(\/.+\/[a-z]*)$/gm)].map(([, literal]) => literal)
 
-    expect(written).toHaveLength(7)
+    expect(written).toHaveLength(8)
     // Many of their alternatives change nothing on the lines above: a change to any of them is measured again, then this hash changes.
     expect(createHash("sha256").update(written.join("\n")).digest("hex")).toBe(
-      "8c9a009254f48c7dc9b68995e8ad89a15854202511f00f64222cea0e5cbe52e9"
+      "19b49a338a4d4b50ae3bf41d1bc6b802b9bc3c4cb45d7deeaee8d4ed9add601e"
     )
   })
 })
@@ -166,13 +192,13 @@ describe("reading a line", () => {
   test("reads the first letter in either case, and a name after an auxiliary by its capital", () => {
     expect(readLine("Did Priya finish the load test?").shape).toBe("yes_no")
     expect(readLine("did Priya finish the load test?").shape).toBe("yes_no")
-    expect(readLine("did priya finish the load test")).toEqual({ words: 6, mark: false, shape: "none", social: false })
+    expect(readLine("did priya finish the load test")).toEqual({ words: 6, mark: false, shape: "none", social: false, asksWhatIs: false })
   })
 
   test("takes a question mark only at the end: a tag question that a statement follows in the same turn makes no candidate", () => {
     const line = readLine("Okay, that's the ledger, right? Moving on to billing now.")
 
-    expect(line).toEqual({ words: 9, mark: false, shape: "none", social: false })
+    expect(line).toEqual({ words: 9, mark: false, shape: "none", social: false, asksWhatIs: false })
     expect(isCandidate(line)).toBe(false)
   })
 
@@ -184,7 +210,7 @@ describe("reading a line", () => {
   ])("never makes a candidate of a social line, also with a mark and many words: %s", (text, shape, words) => {
     const line = readLine(text)
 
-    expect(line).toEqual({ words, mark: true, shape, social: true })
+    expect(line).toEqual({ words, mark: true, shape, social: true, asksWhatIs: false })
     expect([isCandidate(line), isCandidate({ ...line, social: false })]).toEqual([false, true])
   })
 })

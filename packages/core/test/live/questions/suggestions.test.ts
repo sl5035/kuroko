@@ -548,6 +548,37 @@ describe("suggestions, the chip", () => {
     expect(bench.answers.calls).toEqual(["prepare answer-1 at 0"])
   })
 
+  test.each(["general", "meeting"] as const)(
+    "offers the chip of an answer whose first line rests on %s alone as it comes: no check is asked of such a line, and it is shown as what it rests on",
+    (rests) => {
+      const bench = openSuggestionsBench()
+      ask(bench, 1)
+      const told = lineOf("answer-1", 1, "not_confirmed", [])
+      if (told.type !== "line") throw new Error("lineOf tells a line")
+
+      bench.answers.tell(citationsOf("answer-1"))
+      bench.answers.tell({ ...told, line: { ...told.line, [rests]: true } })
+
+      expect(bench.suggestions.state().chip?.answerId).toBe("answer-1")
+      expect(codes(bench)).toEqual([null])
+    }
+  )
+
+  test("waits for the check of a first line that cites an excerpt beside general knowledge, as of any that cites one", () => {
+    const bench = openSuggestionsBench()
+    ask(bench, 1)
+    const told = lineOf("answer-1", 1, "checking", [1])
+    if (told.type !== "line") throw new Error("lineOf tells a line")
+    bench.answers.tell(citationsOf("answer-1", "issue-1"))
+
+    bench.answers.tell({ ...told, line: { ...told.line, general: true } })
+    const waiting = bench.suggestions.state().chip
+    bench.answers.tell(checkOf("answer-1", 1, "not_confirmed"))
+
+    expect(waiting).toBeNull()
+    expect(codes(bench)).toEqual(["not_confirmed"])
+  })
+
   test("keeps the chip of an answer that ends once its first line is confirmed, to be opened as it stands", () => {
     const bench = openSuggestionsBench()
     ask(bench, 1)
