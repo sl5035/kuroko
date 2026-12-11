@@ -1,6 +1,8 @@
 import { namedKeys } from "../index/keyword"
 import type { ChunkRow } from "../store/chunks"
 import type { ObjectRef, Visibility } from "../store/events"
+import { FIELD_NAMES } from "./factLine"
+import type { AskedPredicate } from "./factQuestion"
 import { UNSEEN } from "./parse"
 
 /** A chunk as a model is given it, or a tracker's record of an item, cited as one of the item's chunks. */
@@ -22,6 +24,19 @@ export interface Excerpt {
   objects?: readonly ObjectRef[]
   /** For a topic's record, the narrowest visibility of those objects: its label and its citation say this, not its chunk's. */
   visibility?: Visibility
+  /** For a chunk's excerpt, what its text states that later changes replaced; absent where it states nothing so, and on a record. */
+  superseded?: readonly SupersededValue[]
+}
+
+/** A value a chunk's text states of an issue or a pull request that a later change of the item replaced. */
+export interface SupersededValue {
+  field: AskedPredicate
+  /** The item's key as it is called now. */
+  item: string
+  /** The item as an object of its source: the answer was sent words of it. */
+  object: ObjectRef
+  /** The UTC day the value stopped holding, YYYY-MM-DD, where the item's source recorded the change; null where it did not. */
+  changedOn: string | null
 }
 
 /** A line of a tracker's record, and when a checker dates it. */
@@ -55,6 +70,9 @@ export type RecordOf = (key: string) => PackedRecord | undefined
 
 /** Gives the records of the topics whose decisions a chunk states, in order. */
 export type TopicsOf = (chunk: ChunkRow) => readonly TopicRecord[]
+
+/** Gives what a chunk states that later changes replaced, in the order to write it: none for a chunk that states nothing so. */
+export type SupersededOf = (chunk: ChunkRow) => readonly SupersededValue[]
 
 /** What an answer may rest on. */
 export interface EvidencePack {
@@ -111,7 +129,8 @@ export function wrapExcerpts(excerpts: readonly Excerpt[]): string {
 export function buildEvidencePack(
   chunks: readonly ChunkRow[],
   recordOf: RecordOf = () => undefined,
-  topicsOf: TopicsOf = () => []
+  topicsOf: TopicsOf = () => [],
+  supersededOf: SupersededOf = () => []
 ): EvidencePack {
   const excerpts: Excerpt[] = []
   const records: JoinedRecord[] = []
@@ -139,7 +158,11 @@ export function buildEvidencePack(
   }
   for (const chunk of chunks) {
     if (full()) break
-    const excerpt = excerptOf(chunk, excerpts.length + 1, room())
+    // Asked once a chunk fits without a mark: reading it brings items up to date, which a chunk the pack never reaches must not cost.
+    const plain = excerptOf(chunk, excerpts.length + 1, room())
+    if (plain === undefined) break
+    const marks = supersededOf(chunk)
+    const excerpt = marks.length === 0 ? plain : excerptOf(chunk, excerpts.length + 1, room(), marks)
     if (excerpt === undefined) break
     excerpts.push(excerpt)
     if (excerpt.cut) break
@@ -171,22 +194,29 @@ function body(excerpts: readonly Excerpt[]): string {
   return excerpts.map(excerptBlock).join(SEPARATOR)
 }
 
-/** An excerpt as a model reads it: its number and label line, then its text. */
-export function excerptBlock({ n, label, text }: Pick<Excerpt, "n" | "label" | "text">): string {
-  return `[E${n}] ${label}\n${text}`
+/** An excerpt as a model reads it: its number and label line, marked with what it states that later changes replaced, then its text. */
+export function excerptBlock({ n, label, text, superseded }: Pick<Excerpt, "n" | "label" | "text" | "superseded">): string {
+  // The mark is the answer model's alone: kept out of `label`, which the checks hold a line's names and numbers to.
+  const mark = superseded === undefined ? "" : `${FIELD_SEPARATOR}superseded: ${superseded.map(markPart).join(", ")}`
+  return `[E${n}] ${label}${mark}\n${text}`
 }
 
-/** The chunk as an excerpt that takes at most `room` characters, or undefined when not even its first line fits. */
-export function excerptOf(chunk: ChunkRow, n: number, room: number): Excerpt | undefined {
+/** The chunk as an excerpt that takes at most `room` characters, its mark included, or undefined when not even its first line fits. */
+export function excerptOf(chunk: ChunkRow, n: number, room: number, superseded: readonly SupersededValue[] = []): Excerpt | undefined {
   // A section of a document ends in blank lines, and the room is not for those. No line of it may read as the next excerpt's label.
   const text = escapeWrapper(chunk.text).replace(PAGE_BREAK, "\n").replace(LABEL_OPENING, "$1&lbrack;").trimEnd()
-  const whole: Excerpt = { n, chunk, label: labelOf(chunk, false), text, cut: false }
+  const marked = superseded.length === 0 ? {} : { superseded }
+  const whole: Excerpt = { n, chunk, label: labelOf(chunk, false), text, cut: false, ...marked }
   if (excerptBlock(whole).length <= room) return whole
   const label = labelOf(chunk, true)
   // Cut at a line break, never inside a line: half a line can say something else, and half a number is another number.
-  const end = text.lastIndexOf("\n", room - excerptBlock({ n, label, text: "" }).length)
+  const end = text.lastIndexOf("\n", room - excerptBlock({ n, label, text: "", ...marked }).length)
   const kept = end <= 0 ? "" : text.slice(0, end).trimEnd()
-  return kept === "" ? undefined : { n, chunk, label, text: kept, cut: true }
+  return kept === "" ? undefined : { n, chunk, label, text: kept, cut: true, ...marked }
+}
+
+function markPart({ field, item, changedOn }: SupersededValue): string {
+  return `${FIELD_NAMES[field]} of ${oneLine(item)}${changedOn === null ? "" : ` on ${changedOn}`}`
 }
 
 /**

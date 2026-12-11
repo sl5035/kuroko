@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto"
 import { describe, expect, test } from "vitest"
-import { buildEvidencePack, type EvidencePack, type PackedRecord, type TopicRecord } from "../../../src/answer/evidence"
+import {
+  buildEvidencePack,
+  type EvidencePack,
+  type PackedRecord,
+  type SupersededValue,
+  type TopicRecord
+} from "../../../src/answer/evidence"
 import { recordLines } from "../../../src/answer/factLine"
 import { REPLY_WORDS } from "../../../src/answer/parse"
 import { FAST_PROMPT, fastBrief, fastMessage, fastNotes } from "../../../src/answer/prompts/fast"
@@ -154,16 +160,33 @@ const DECISION_RECORD: TopicRecord = {
   visibility: "private"
 }
 
-/** The two made-up items packed as the answer model reads them: each item's own chunk, then the tracker's record of each and a topic's. */
+// A made-up message on the issue, written before its owner and its due date changed: the pack marks it for both.
+const MESSAGE = chunkRow({
+  id: "made-up-message",
+  title: "#audit, 2025-03-04 10:00",
+  text: "Pat Quill (2025-03-04 10:00): Ravi Menon is moving the audit log to cold storage, tracked in OPS-91, by 2025-04-02.",
+  ts: "2025-03-04T10:00:00.000Z"
+})
+const ISSUE_OBJECT = { accountId: "made-up-tracker", source: "linear", objectId: "issue:OPS-91" }
+const MESSAGE_MARKS: readonly SupersededValue[] = [
+  { field: "owner", item: "OPS-91", object: ISSUE_OBJECT, changedOn: "2025-03-14" },
+  { field: "due_date", item: "OPS-91", object: ISSUE_OBJECT, changedOn: null }
+]
+
+/**
+ * The two made-up items packed as the answer model reads them: each item's own chunk and a message marked for what it states that
+ * changed since, then the tracker's record of each item and a topic's.
+ */
 function samplePack(): EvidencePack {
   const records = new Map<string, PackedRecord>([
     ["OPS-91", { chunk: ISSUE, lines: recordLines(ISSUE_FACTS) }],
     ["#88", { chunk: PULL_REQUEST, lines: recordLines(PULL_REQUEST_FACTS) }]
   ])
   return buildEvidencePack(
-    [ISSUE, PULL_REQUEST],
+    [ISSUE, PULL_REQUEST, MESSAGE],
     (key) => records.get(key),
-    (chunk) => (chunk.id === ISSUE.id ? [DECISION_RECORD] : [])
+    (chunk) => (chunk.id === ISSUE.id ? [DECISION_RECORD] : []),
+    (chunk) => (chunk.id === MESSAGE.id ? MESSAGE_MARKS : [])
   )
 }
 
@@ -184,22 +207,23 @@ function everyText(): string {
 }
 
 describe("the fast path's prompt", () => {
-  test("has a version name, and its text is the text that name was given to, a record as the pack writes it included", () => {
-    expect(FAST_PROMPT.version).toBe("fast-6")
+  test("has a version name, and its text is the text that name was given to, a record and a mark as the pack writes them included", () => {
+    expect(FAST_PROMPT.version).toBe("fast-7")
     expect(
-      samplePack().excerpts.map(({ n, record, objects }) => [
+      samplePack().excerpts.map(({ n, record, objects, superseded }) => [
         n,
-        record === undefined ? "chunk" : objects === undefined ? "record" : "topic"
+        record === undefined ? (superseded === undefined ? "chunk" : "marked") : objects === undefined ? "record" : "topic"
       ])
     ).toEqual([
       [1, "chunk"],
       [2, "chunk"],
-      [3, "record"],
-      [4, "topic"],
-      [5, "record"]
+      [3, "marked"],
+      [4, "record"],
+      [5, "topic"],
+      [6, "record"]
     ])
     // A change to any text a model reads takes a new version name: change the name, and then this hash.
-    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("d7900be598446ce25d042f7e0030e18762ab4e95fde8483f32f716f4f8442cde")
+    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("16994a3baeab500695a5716fb55877ce204cb15825d0583004d253bd15f56ec2")
   })
 
   test("asks for the shape the reply reader reads: the three words, the dash, the citation marks and the changed-value form", () => {
@@ -253,8 +277,26 @@ describe("the fast path's prompt", () => {
       "An excerpt whose line names the record of a decision gives the latest decision people wrote on one question and the one it replaced, if any, each in the words it was written in with the day it was written: it is read from what people wrote, and is no tracker's record."
     )
     // The words the instructions name such a record by are the words a pack writes.
-    expect(samplePack().text).toContain("[E4] record of a decision · visibility: private\n")
+    expect(samplePack().text).toContain("[E5] record of a decision · visibility: private\n")
     expect(samplePack().text).toContain(", the latest read: We keep the audit log for 90 days")
+  })
+
+  test("tells the model what the mark of a replaced value is, to go by the tracker's record for the values it names, and that it carries no line", () => {
+    const { instructions } = FAST_PROMPT
+
+    expect(instructions).toContain(
+      'An excerpt whose line ends with a "superseded" field states a value of an issue or a pull request that a later change replaced: the field names each such value by its field and the item\'s key, with the day of the change where the tracker recorded it.'
+    )
+    expect(instructions).toContain(
+      "- An excerpt marked superseded is the older word on the values it names. For those values, go by the tracker's record of that item if one is among the excerpts, even for a question about an earlier time. Take no name or number of a line from a marked excerpt."
+    )
+    expect(instructions).toContain(
+      "A line is thrown away when it cites nothing, cites only excerpts marked superseded, or holds a name or a number that no excerpt it cites holds, an excerpt marked superseded not counting."
+    )
+    // The words the instructions name the mark by are the words a pack writes.
+    expect(samplePack().text).toContain(
+      "[E3] source: slack · title: #audit, 2025-03-04 10:00 · date: 2025-03-04 · visibility: public · superseded: owner of OPS-91 on 2025-03-14, due date of OPS-91\n"
+    )
   })
 
   test("tells the model what the conversation block is: who speaks in it, that it only says what the question is about, and that it is no evidence", () => {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
 import { CHECK_NAMES, failedCheck, type CheckName } from "../../src/answer/checks"
-import { buildEvidencePack, type EvidencePack } from "../../src/answer/evidence"
+import { buildEvidencePack, type EvidencePack, type SupersededValue } from "../../src/answer/evidence"
 import { createReplyReader } from "../../src/answer/parse"
 import { chunkRow } from "./support"
 
@@ -249,5 +249,38 @@ describe("a line that cites the screen", () => {
 
   test("and nothing else is still refused a link", () => {
     expect(failed("Open https://tracker.example.test [S]", { image: true })).toBe("link")
+  })
+})
+
+describe("an excerpt marked as stating a value a later change replaced", () => {
+  // A made-up stretch of a channel, marked for the owner of a ticket that changed after it: its text holds neither the day nor the key.
+  const MARK: SupersededValue = {
+    field: "owner",
+    item: "ENG-142",
+    object: { accountId: "acct-work", source: "linear", objectId: "issue:ENG-142" },
+    changedOn: "2026-12-01"
+  }
+  const markedPack = (text: string): EvidencePack =>
+    buildEvidencePack(
+      [chunkRow({ id: "keys", title: "#keys, 2026-11-25 09:00", text, ts: "2026-11-25T09:00:00.000Z" })],
+      undefined,
+      undefined,
+      () => [MARK]
+    )
+
+  test("is no source of the day or the key its mark names: a line that holds the day fails on its number, and one that holds the key on its digits", () => {
+    const pack = markedPack("Maya Okafor is rotating the signing keys.")
+
+    expect(pack.text).toContain(" · superseded: owner of ENG-142 on 2026-12-01\n")
+    expect(failed("Maya Okafor is rotating the signing keys since 2026-12-01. [E1]", { pack })).toBe("number")
+    expect(failed("Maya Okafor is rotating the signing keys for ENG-142. [E1]", { pack })).toBe("number")
+    expect(failed("Maya Okafor is rotating the signing keys. [E1]", { pack })).toBeUndefined()
+  })
+
+  test("is no source of the key its mark names where the key's digits stand in its text for something else: the line fails on the name", () => {
+    const pack = markedPack("Maya Okafor is rotating 142 signing keys.")
+
+    expect(failed("Maya Okafor is rotating 142 signing keys for ENG-142. [E1]", { pack })).toBe("name")
+    expect(failed("Maya Okafor is rotating 142 signing keys. [E1]", { pack })).toBeUndefined()
   })
 })
