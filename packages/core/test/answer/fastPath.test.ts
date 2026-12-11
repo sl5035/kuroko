@@ -78,6 +78,7 @@ import {
   seededBench,
   STATED_OWNER,
   statedBench,
+  stateOwner,
   STATING_MESSAGE,
   STATING_TITLE,
   threw,
@@ -2885,6 +2886,24 @@ describe("an excerpt that states a value a later change of its item replaced", (
       [3, true, undefined]
     ])
     // The mark's read brings the item up to date, then the record's: once a pack each, as a key's record is read once a pack.
+    expect(broughtUpToDate).toEqual([SUBJECT, SUBJECT])
+    expect(plan.progress.factsMs).toBe(14)
+  })
+
+  test("brings an item that two packed messages state up to date once for both marks, and once for its record", async () => {
+    const bench = await statedBench(STATING_MESSAGE, [UNKEYED_MESSAGE])
+    stateOwner(bench, UNKEYED_MESSAGE)
+    const { bringUpToDate, broughtUpToDate } = upToDateAfter(bench, 7)
+    const plan = planOver(bench, idsOf(bench, [STATING_TITLE, UNKEYED_TITLE]), { bringUpToDate })
+    plan.runner.reply(said("NOT_RECORDED"), ended())
+
+    await plan.start({ question: ROTATION })
+
+    expect(plan.progress.pack?.excerpts.map(({ n, record, superseded }) => [n, record !== undefined, superseded])).toEqual([
+      [1, false, [MARK]],
+      [2, false, [MARK]],
+      [3, true, undefined]
+    ])
     expect(broughtUpToDate).toEqual([SUBJECT, SUBJECT])
     expect(plan.progress.factsMs).toBe(14)
   })
