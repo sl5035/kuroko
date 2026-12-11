@@ -111,7 +111,13 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
     pack: [{ source: "linear", objectId: "issue:ENG-101" }]
   }),
   // The decision in the loaded workspace's thread on webhook retries: the loaded core holds no key, so no model is asked.
-  "dev.extractUnit": () => ({ accountId: "fixture-small", source: "slack", objectId: "message:C01/1793197800.000000" })
+  "dev.extractUnit": () => ({ accountId: "fixture-small", source: "slack", objectId: "message:C01/1793197800.000000" }),
+  // Two decisions on one question, which the loaded core skips: it holds no key, so no model judges them.
+  "dev.judgeDecisions": () => ({
+    question: "How often is the okapi-word count taken?",
+    older: { line: "The okapi-word count is taken every week.", day: "2026-10-05" },
+    newer: { line: "From now on the okapi-word count is taken every day.", day: "2026-10-28" }
+  })
 }
 
 const STARTED: [method: MethodName, params: unknown] = ["session.start", { source: "transcript" }]
@@ -289,7 +295,7 @@ describe("dev.checkLine, called on a core over its socket with the valid call ab
 
 describe("the protocol's development methods", () => {
   test("are only the ones this file expects, so a new one cannot slip past it unseen", () => {
-    expect(DEV_METHODS).toEqual(["dev.seed", "dev.embedQuestion", "dev.checkLine", "dev.extractUnit"])
+    expect(DEV_METHODS).toEqual(["dev.seed", "dev.embedQuestion", "dev.checkLine", "dev.extractUnit", "dev.judgeDecisions"])
   })
 })
 

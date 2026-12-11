@@ -31,7 +31,8 @@ const CLAIM_GOING = "EXISTS (SELECT 1 FROM source_account cs WHERE cs.id = c.acc
 // A topic has no account, and is found as it is read: while an account in use speaks of it, or no account on its way out does.
 const TOPIC_READ = `(EXISTS (SELECT 1 FROM claim c WHERE c.subject_id = e.id AND NOT ${CLAIM_GOING})
     OR NOT EXISTS (SELECT 1 FROM claim c WHERE c.subject_id = e.id AND ${CLAIM_GOING}))`
-// One arm for each kind of target, each found through the index on the folded name. A person reached through two identities comes once.
+// One arm for each kind of target, each found through the index on the folded name, and a topic by its claims' questions too. A person
+// reached through two identities comes once. A question's claim of an account in use speaks of its topic, so the topic is read.
 const RESOLVE = `
   SELECT 'person' AS kind, i.principal_id AS id, NULL AS type
   FROM alias a INDEXED BY alias_norm JOIN identity i ON i.id = a.target_id JOIN source_account s ON s.id = i.account_id
@@ -47,6 +48,10 @@ const RESOLVE = `
   FROM alias a INDEXED BY alias_norm JOIN entity e ON e.id = a.target_id LEFT JOIN source_account s ON s.id = e.account_id
   WHERE a.alias_norm = ?1 AND a.target_kind = 'entity' AND CASE WHEN e.account_id IS NULL THEN ${TOPIC_READ} ELSE s.${IN_USE} END
     AND (a.claim_id IS NULL OR NOT EXISTS (SELECT 1 FROM claim c WHERE c.id = a.claim_id AND ${CLAIM_GOING}))
+  UNION
+  SELECT 'entity', e.id, e.type
+  FROM decision_question q INDEXED BY decision_question_name JOIN claim c ON c.id = q.claim_id JOIN entity e ON e.id = c.subject_id
+  WHERE q.question_norm = ?1 AND q.names = 1 AND e.type = 'topic' AND NOT ${CLAIM_GOING}
   ORDER BY 1 DESC, 2`
 // A person's names: their identities' in accounts in use, first seen first, then the user's while such an account knows them.
 const NAMES_OF_PERSON = `

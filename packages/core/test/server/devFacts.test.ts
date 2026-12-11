@@ -3,12 +3,15 @@ import path from "node:path"
 import { expect, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { servingExtractionModel } from "../../src/ingest/extract"
+import { VERDICT_ROLE } from "../../src/ingest/verdictPrompt"
 import { recomputeKey } from "../../src/ledger/facts"
 import { entityIdOf } from "../../src/ledger/ids"
 import { CATALOG } from "../../src/models/catalog"
+import { servingModel } from "../../src/models/config"
 import { devHandlers } from "../../src/server/dev"
 import { finishAnswer, insertAnswer } from "../../src/store/answers"
 import { insertClaim, type FactKey } from "../../src/store/claims"
+import { readSettings } from "../../src/store/settings"
 import { createTestPlatform } from "../../src/testing/index"
 import { at, comment, issue, message, MINUTE, openBench, removal } from "../ingest/support"
 import { said } from "../ledger/support"
@@ -32,7 +35,14 @@ test("dev.seed tells whoever asked to hear of it which subjects' facts a deletio
   fs.mkdirSync(folder)
   fs.writeFileSync(path.join(folder, "chat.jsonl"), lines([KICKOFF]))
   const { models } = modelsOver(bench)
-  const handlers = devHandlers({ ...bench, models, files: createTestPlatform().files, extractionModel: () => null, wake: () => {} })
+  const handlers = devHandlers({
+    ...bench,
+    models,
+    files: createTestPlatform().files,
+    extractionModel: () => null,
+    verdictModel: () => null,
+    wake: () => {}
+  })
   const { socketPath } = await serveRpc(handlers, undefined, { devMethods: true })
   const peer = await greetedPeer(socketPath)
   // A folder's account is named after the folder.
@@ -67,7 +77,14 @@ test("dev.seed tells of the answers a deletion it loaded erased, and then of the
   fs.mkdirSync(folder)
   fs.writeFileSync(path.join(folder, "chat.jsonl"), lines([KICKOFF]))
   const { models } = modelsOver(bench)
-  const handlers = devHandlers({ ...bench, models, files: createTestPlatform().files, extractionModel: () => null, wake: () => {} })
+  const handlers = devHandlers({
+    ...bench,
+    models,
+    files: createTestPlatform().files,
+    extractionModel: () => null,
+    verdictModel: () => null,
+    wake: () => {}
+  })
   const { socketPath } = await serveRpc(handlers, undefined, { devMethods: true })
   const peer = await greetedPeer(socketPath)
   await peer.request(1, "dev.seed", { path: folder })
@@ -110,7 +127,14 @@ test("dev.seed tells whoever asked to hear of it whose facts it read from the it
   fs.mkdirSync(folder)
   fs.writeFileSync(path.join(folder, "tracker.jsonl"), lines([issue("issue-1"), issue("issue-2", { key: "ENG-143" })]))
   const { models } = modelsOver(bench)
-  const handlers = devHandlers({ ...bench, models, files: createTestPlatform().files, extractionModel: () => null, wake: () => {} })
+  const handlers = devHandlers({
+    ...bench,
+    models,
+    files: createTestPlatform().files,
+    extractionModel: () => null,
+    verdictModel: () => null,
+    wake: () => {}
+  })
   const { socketPath } = await serveRpc(handlers, undefined, { devMethods: true })
   const peer = await greetedPeer(socketPath)
   const listener = await listeningPeer(socketPath, ["facts.changed"])
@@ -136,7 +160,9 @@ test("dev.extractUnit tells whoever asked to hear of it whose facts its reading 
   fs.writeFileSync(path.join(folder, "tracker.jsonl"), lines([ticket, slipping]))
   const { models, providers, secrets } = modelsOver(bench, ["openai"])
   const extractionModel = (): string | null => servingExtractionModel(bench.db, secrets, CATALOG)
-  const handlers = devHandlers({ ...bench, models, files: createTestPlatform().files, extractionModel, wake: () => {} })
+  const verdictModel = (): string | null =>
+    servingModel(VERDICT_ROLE, readSettings(bench.db, bench.logger), secrets, CATALOG)?.model ?? null
+  const handlers = devHandlers({ ...bench, models, files: createTestPlatform().files, extractionModel, verdictModel, wake: () => {} })
   const { socketPath } = await serveRpc(handlers, undefined, { devMethods: true })
   const peer = await greetedPeer(socketPath)
   await peer.request(1, "dev.seed", { path: folder })

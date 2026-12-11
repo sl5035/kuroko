@@ -44,6 +44,7 @@ export {
   confirming,
   isExtraction,
   isLineCheck,
+  isVerdict,
   ScriptedLlm,
   UnscriptedCallError,
   type EmbedStep,

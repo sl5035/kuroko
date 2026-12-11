@@ -7,7 +7,8 @@ import {
   type DatedLine,
   type EvidencePack,
   type Excerpt,
-  type PackedRecord
+  type PackedRecord,
+  type TopicRecord
 } from "../../src/answer/evidence"
 import {
   createExcerptRegistry,
@@ -400,6 +401,28 @@ describe("the pack of an answer's excerpts", () => {
     expect(pack.text.match(/^\[E\d+\] /gm)).toHaveLength(12)
     expect(named("Ingrid Solberg runs the cutover.")).toBeUndefined()
     expect(named("Maya Okafor runs the cutover.")).toBe("name")
+  })
+
+  test("keeps a topic's record of the first search as it was, the objects its lines rest on and its visibility among it, after a tool shows more", () => {
+    const decision: TopicRecord = {
+      chunk: NAMING,
+      lines: [
+        { text: "decision (slack), written 2026-12-01, the latest read: Theo Brandt takes ENG-142", at: "2026-12-01", ownTime: true }
+      ],
+      topicId: "topic-made-up",
+      objects: [
+        { accountId: NAMING.accountId, source: "gdrive", objectId: "doc-rotation" },
+        { accountId: NAMING.accountId, source: "slack", objectId: "naming" }
+      ],
+      visibility: "private"
+    }
+    const first = buildEvidencePack([NAMING, OTHER], undefined, (chunk) => (chunk.id === NAMING.id ? [decision] : []))
+    const registry = createExcerptRegistry(first, new Set())
+
+    registry.show(madeUp("fresh"), BY_WORDS)
+
+    expect(registry.pack().excerpts.slice(0, 3)).toStrictEqual(first.excerpts)
+    expect(registry.excerpt(3)).toMatchObject({ chunk: NAMING, objects: decision.objects, visibility: "private", namedBy: [1] })
   })
 })
 

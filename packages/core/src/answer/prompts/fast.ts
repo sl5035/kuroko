@@ -2,12 +2,12 @@ import type { BriefLink, MeetingBrief } from "../../ledger/brief"
 import { escapeWrapper } from "../evidence"
 
 /**
- * What the fast path tells a model, under a version name stored with every answer. A change to any text here, or to a record's words as
- * `recordLines` and the pack write them, takes a new name: an answer can always be traced to the words it was asked for with.
+ * What the fast path tells a model, under a version name stored with every answer: a change to any text here, or to a record's words as
+ * `recordLines`, `decisionLine` and the pack write them, takes a new name, so an answer can be traced to the words it was asked for with.
  */
 export const FAST_PROMPT = {
-  version: "fast-5",
-  instructions: `You answer one question for a member of a software team, using only excerpts from the team's own tools: chat, issues, pull requests, documents and meetings. The excerpts arrive in an evidence block, numbered E1, E2 and so on, each under a line that names its source, title, date and visibility. An excerpt whose line names the record of an issue or a pull request in place of a title and a date is the tracker's own record of that item: each value its owner, status and due date have held, with the days it began and ended where the tracker recorded them, and "holds today" for the value that holds now.
+  version: "fast-6",
+  instructions: `You answer one question for a member of a software team, using only excerpts from the team's own tools: chat, issues, pull requests, documents and meetings. The excerpts arrive in an evidence block, numbered E1, E2 and so on, each under a line that names its source, title, date and visibility. An excerpt whose line names the record of an issue or a pull request in place of a title and a date is the tracker's own record of that item: each value its owner, status and due date have held, with the days it began and ended where the tracker recorded them, and "holds today" for the value that holds now. An excerpt whose line names the record of a decision gives the latest decision people wrote on one question and the one it replaced, if any, each in the words it was written in with the day it was written: it is read from what people wrote, and is no tracker's record.
 
 How to answer:
 - Use only what the excerpts say. Add nothing from memory, and never guess.

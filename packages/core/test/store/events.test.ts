@@ -1,9 +1,19 @@
 import { describe, expect, test } from "vitest"
-import { ITEM_KINDS, type SourceEvent } from "../../src/connectors/contract"
+import { ITEM_KINDS, personRef, type SourceEvent } from "../../src/connectors/contract"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { deleteAccount } from "../../src/store/accounts"
 import { readChunk } from "../../src/store/chunks"
-import { deletionReceivedSince, eventTimes, isErased, objectsOfKinds, readHead } from "../../src/store/events"
+import {
+  deletionReceivedSince,
+  erasePayloadsBefore,
+  eventTimes,
+  isErased,
+  objectsOfKinds,
+  readHead,
+  storedVersion,
+  versionsBefore,
+  versionVisibilities
+} from "../../src/store/events"
 import { FakeClock } from "../../src/testing/index"
 import {
   ACCOUNT,
@@ -21,6 +31,7 @@ import {
   numberFourteen,
   openBench,
   OTHER_ACCOUNT,
+  person,
   removal,
   START,
   storedEvents,
@@ -101,6 +112,162 @@ describe("eventTimes", () => {
         [3, at(7)]
       ])
     )
+  })
+})
+
+describe("the stored versions of an object", () => {
+  const PLAN = { accountId: ACCOUNT, source: "gdrive", objectId: "d-plan" }
+
+  /**
+   * A bench whose log holds five versions of the plan: two drafts whose content is erased, an absence, the private version named,
+   * and one after it; beside them a version of another document and a person's, between the plan's.
+   */
+  function benchOfVersions(): { bench: Bench; seqs: number[] } {
+    const bench = openBench()
+    const draft = document("d-plan", { text: "First draft." }, { occurredAt: at(0) })
+    append(bench, [
+      draft,
+      document("d-plan", { text: "Second draft." }, { occurredAt: at(1) }),
+      document("d-other", {}, { occurredAt: at(1) })
+    ])
+    append(bench, [removal("absent", draft, at(2)), person("u-maya", {}, { occurredAt: at(2) })])
+    append(bench, [document("d-plan", { text: "We cap webhook retries at 3." }, { occurredAt: at(3), visibility: "private" })])
+    append(bench, [document("d-plan", { text: "We cap webhook retries at 5." }, { occurredAt: at(4) })])
+    erasePayloadsBefore(bench.db, PLAN, { occurredAt: at(2), sourceVersion: at(2) })
+    const seqs = storedEvents(bench.db)
+      .filter((event) => event.objectId === "d-plan")
+      .map((event) => event.seq)
+    return { bench, seqs }
+  }
+
+  test("gives one by its number: its kind, operation, time, visibility and text, the text null once its content is erased", () => {
+    const { bench, seqs } = benchOfVersions()
+    const [, second, absence, named] = seqs
+
+    expect(seqs).toHaveLength(5)
+    expect(storedVersion(bench.db, named ?? 0)).toEqual({
+      eventSeq: named,
+      kind: "document",
+      op: "upsert",
+      occurredAt: at(3),
+      visibility: "private",
+      text: "We cap webhook retries at 3."
+    })
+    expect(storedVersion(bench.db, second ?? 0)).toEqual({
+      eventSeq: second,
+      kind: "document",
+      op: "upsert",
+      occurredAt: at(1),
+      visibility: "public",
+      text: null
+    })
+    expect(storedVersion(bench.db, absence ?? 0)).toMatchObject({ op: "absent", text: null })
+  })
+
+  test("gives a text null for a version that holds none, and nothing for a number the log does not hold", () => {
+    const { bench } = benchOfVersions()
+    const [personVersion] = storedEvents(bench.db).filter((event) => event.objectId === personRef("linear", "u-maya"))
+
+    expect(storedVersion(bench.db, personVersion?.seq ?? 0)).toMatchObject({ kind: "person", op: "upsert", text: null })
+    expect(storedVersion(bench.db, 999)).toBeUndefined()
+    expect(storedVersion(bench.db, 0)).toBeUndefined()
+  })
+
+  test("gives the versions before one, newest first and at most the limit: an erased one with its text null, and an absence with its operation", () => {
+    const { bench, seqs } = benchOfVersions()
+    const [first, second, absence, named] = seqs
+
+    expect(versionsBefore(bench.db, PLAN, named ?? 0, 2)).toEqual([
+      { eventSeq: absence, kind: "document", op: "absent", occurredAt: at(2), visibility: "public", text: null },
+      { eventSeq: second, kind: "document", op: "upsert", occurredAt: at(1), visibility: "public", text: null }
+    ])
+    expect(versionsBefore(bench.db, PLAN, named ?? 0, 100).map((version) => version.eventSeq)).toEqual([absence, second, first])
+  })
+
+  test("gives none of a version after the one named, of another object, or before the first, and none for a number the log does not hold", () => {
+    const { bench, seqs } = benchOfVersions()
+    const [first, , , named, last] = seqs
+
+    expect(versionsBefore(bench.db, PLAN, last ?? 0, 100).map((version) => version.eventSeq)).toEqual(seqs.slice(0, 4).reverse())
+    expect(versionsBefore(bench.db, PLAN, named ?? 0, 100).map((version) => version.eventSeq)).not.toContain(last)
+    expect(versionsBefore(bench.db, PLAN, first ?? 0, 100)).toEqual([])
+    expect(versionsBefore(bench.db, PLAN, 999, 100)).toEqual([])
+  })
+
+  test("reads one version by the log's key, and the versions before one through the log's index by object, newest first with no sort", () => {
+    const { bench, seqs } = benchOfVersions()
+    const named = seqs.at(3) ?? 0
+
+    expect(planOf(bench.db, (noting) => storedVersion(noting, named))).toBe("SEARCH source_event USING INTEGER PRIMARY KEY (rowid=?)")
+    expect(planOf(bench.db, (noting) => versionsBefore(noting, PLAN, named, 100))).toBe(
+      "SEARCH source_event USING INDEX source_event_object (account_id=? AND source=? AND object_id=? AND occurred_at<?) | SCALAR SUBQUERY 1 | SEARCH source_event USING INTEGER PRIMARY KEY (rowid=?) | REUSE SUBQUERY 1"
+    )
+  })
+})
+
+describe("versionVisibilities", () => {
+  /** A bench whose log holds a public message, a private one, a direct message, and the first edited where only some can see it. */
+  function benchOfVisibilities(): Bench {
+    const bench = openBench()
+    append(bench, [
+      message("m1"),
+      message("m2", { createdAt: at(1) }, { visibility: "private" }),
+      message("m3", { createdAt: at(2) }, { visibility: "dm" })
+    ])
+    append(bench, [message("m1", {}, { occurredAt: at(7), sourceVersion: "edited", visibility: "private" })])
+    return bench
+  }
+
+  test("gives the visibility of each version named, by its place in the log: each version of an edited message has its own", () => {
+    const { db } = benchOfVisibilities()
+
+    expect(storedEvents(db).map((event) => [event.seq, event.objectId])).toEqual([
+      [1, "m1"],
+      [2, "m2"],
+      [3, "m3"],
+      [4, "m1"]
+    ])
+    expect(versionVisibilities(db, [4, 3, 2, 1])).toEqual(
+      new Map([
+        [1, "public"],
+        [2, "private"],
+        [3, "dm"],
+        [4, "private"]
+      ])
+    )
+  })
+
+  test("leaves out a number the log does not hold, and gives a version whose content is erased all the same", () => {
+    const { db } = benchOfVisibilities()
+    erasePayloadsBefore(db, { accountId: ACCOUNT, source: "slack", objectId: "m1" }, { occurredAt: at(7), sourceVersion: "edited" })
+
+    expect(storedVersion(db, 1)).toMatchObject({ text: null })
+    expect(versionVisibilities(db, [99, 1, 0, -1, 1.5, 3, 1])).toEqual(
+      new Map([
+        [1, "public"],
+        [3, "dm"]
+      ])
+    )
+    expect(versionVisibilities(db, [5])).toEqual(new Map())
+  })
+
+  test("gives an empty map for no numbers, and asks nothing of the database for it", () => {
+    const { db } = benchOfVisibilities()
+
+    db.close()
+
+    // A closed database refuses whatever it is asked: for no numbers it is asked nothing.
+    expect(versionVisibilities(db, [])).toEqual(new Map())
+    expect(() => versionVisibilities(db, [1])).toThrow(/not open/)
+  })
+
+  test("reads each version by the log's key, and scans no table of the log", () => {
+    const { db } = benchOfVisibilities()
+
+    const steps = planOf(db, (noting) => versionVisibilities(noting, [1, 3]))
+
+    expect(steps).toContain("SEARCH source_event USING INTEGER PRIMARY KEY (rowid=?)")
+    expect(steps).not.toMatch(/SCAN source_event\b/)
   })
 })
 

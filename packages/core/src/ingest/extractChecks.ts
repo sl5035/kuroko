@@ -64,7 +64,7 @@ export interface CheckedReply {
   dropped: Record<ExtractionDropReason, number>
 }
 
-/** The predicates whose statements become claims here: a decision waits for its topic. */
+/** The predicates whose statements become claims of the item they name: a decision becomes one of its topic, in `planDecisions`. */
 export const STORED_PREDICATES = ["owner", "status", "due_date"] as const satisfies readonly Predicate[]
 
 type Value = PassedStatement["value"]

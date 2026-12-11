@@ -7,6 +7,7 @@ import {
   deleteExtractionRuns,
   hasExtractionRun,
   insertExtractionRun,
+  objectsSentTo,
   runsSentAccount,
   runsSentObject,
   unitRuns,
@@ -171,6 +172,26 @@ describe("deleteExtractionRuns", () => {
     const steps = planOf(withChat(), (noting) => deleteExtractionRuns(noting, ["derivation-1", "derivation-2"]))
 
     expect(steps).toContain("sqlite_autoindex_extraction_run_1 (derivation_id=?)")
+    expect(steps).toContain("SEARCH extraction_object USING PRIMARY KEY (derivation_id=?)")
+    expect(steps).not.toMatch(SCAN_OF_A_TABLE)
+  })
+})
+
+describe("objectsSentTo", () => {
+  test("gives each object any of the readings named was sent once, in the order of account, source and id, and none of another reading", () => {
+    const db = withChat()
+    stored(db, run("derivation-1"), [REPLY, ITEM])
+    stored(db, run("derivation-2", { ...THREAD, unitKey: "thread:m3" }), [FIRST, REPLY])
+    stored(db, run("derivation-3"), [{ ...FIRST, source: "github" }])
+
+    expect(objectsSentTo(db, ["derivation-2", "derivation-1", "derivation-9"])).toEqual([FIRST, REPLY, ITEM])
+    expect(objectsSentTo(db, ["derivation-3"])).toEqual([{ ...FIRST, source: "github" }])
+    expect(objectsSentTo(db, [])).toEqual([])
+  })
+
+  test("finds what the readings were sent through its own key", () => {
+    const steps = planOf(withChat(), (noting) => objectsSentTo(noting, ["derivation-1", "derivation-2"]))
+
     expect(steps).toContain("SEARCH extraction_object USING PRIMARY KEY (derivation_id=?)")
     expect(steps).not.toMatch(SCAN_OF_A_TABLE)
   })

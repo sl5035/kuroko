@@ -54,7 +54,7 @@ function githubCheck(): RecordedExchange[] {
 
 /**
  * What the model lists of the meeting's line, each statement quoting it: a decision on a question of its own, which passes the checks
- * and waits for its topic, and a status of an item nobody handed out, which the checks drop.
+ * and is stored on the topic it founds, and a status of an item nobody handed out, which the checks drop.
  */
 function plantedReading(): string {
   const quote = `The ${PLANTED.meetingLine} numbers are in`
@@ -203,7 +203,19 @@ describe("a core that has been handed every kind of content: a workspace, keys, 
         expect.objectContaining({ scope: "models", event: "provider_built", provider: "openai", hosts: ENDPOINT_HOST }),
         expect.objectContaining({ scope: "jobs", event: "job_failed", kind: "embed", error: "Error" }),
         expect.objectContaining({ scope: "answer", event: "timing" }),
-        expect.objectContaining({ scope: "ingest", event: "extracted", unit: "meeting", proposed: 2, passed: 1, stored: 0, dropped: 1 })
+        expect.objectContaining({
+          scope: "ingest",
+          event: "extracted",
+          unit: "meeting",
+          proposed: 2,
+          passed: 1,
+          stored: 1,
+          dropped: 1,
+          decisions: 1,
+          topics: 1,
+          verdicts: 0,
+          left: 0
+        })
       ])
     )
     expect(platform.logger.records).toContainEqual({ level: "warn", scope: "http", event: "refused", fields: { host: REFUSED_HOST } })

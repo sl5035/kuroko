@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
 import { UNSEEN } from "../../src/index/words"
-import { locateQuote, type QuoteSpan } from "../../src/ledger/quote"
+import { locateQuote, quoteFinder, type QuoteSpan } from "../../src/ledger/quote"
 
 // A line as its source writes it: an em dash, a curly apostrophe, and two spaces after its first sentence.
 const LINE =
@@ -240,5 +240,141 @@ describe("locateQuote", () => {
 
   test("leaves the minimum length to its caller", () => {
     expect(locateQuote(LINE, "at 3")).toEqual({ found: "once", start: 152, end: 156 })
+  })
+})
+
+// Every text and quote the tests above hand the locator, the code points it drops and the scripts written without spaces among them.
+const CASES: readonly (readonly [string, string])[] = [
+  [LINE, "Maya is leading it, tracked in ENG-101"],
+  [LINE, "maya is  leading it,   tracked in eng-101"],
+  [LINE, "billing migration. maya"],
+  [LINE, "Let's cap retries at 3, not 5"],
+  [LINE, "The target is Nov 14 - ahead of the November invoice run"],
+  [LINE, '"The target is Nov 14."'],
+  [LINE, "\u2018Maya is leading it.\u2019"],
+  [LINE, '" Kicking off the billing migration. "'],
+  [LINE, "...tracked in ENG-101"],
+  [LINE, "\u2026tracked in ENG-101"],
+  ["a 12\u2033 pipe", 'a 12" pipe'],
+  ["a 12\u2032 pipe", "a 12' pipe"],
+  ...["\u2018", "\u2019", "\u201A", "\u2032"].map((mark) => [`Maya${mark}s plan`, "Maya's plan"] as const),
+  ...["\u201C", "\u201D", "\u201E", "\u2033"].map((mark) => [`a 12${mark} pipe`, 'a 12" pipe'] as const),
+  ...["\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2015", "\u2212"].map(
+    (mark) => [`Nov 14 ${mark} ahead`, "Nov 14 - ahead"] as const
+  ),
+  ["wait\u2026 what", "wait... what"],
+  [LINE, "Maya leads the billing migration"],
+  [LINE, "Let's cap retries at 5, not 3"],
+  [LINE, "Maya is leading it. The target is Nov 14"],
+  ["Let\u2019s cap retries at 30, not 50.", "cap retries at 3"],
+  ["The target is Nov 14, ahead", "The target is Nov 1"],
+  ["Tracked in ENG-1012", "tracked in ENG-101"],
+  ["Maya is reassigning it", "Maya is re"],
+  ["retries at 3.5 now", "retries at 3"],
+  ["costs 1,500 a month", "costs 1"],
+  ["Maya is reassigning it", "assigning it"],
+  ["costs 1,500 a month", "500 a month"],
+  ["cafe\u0301 at noon", "cafe"],
+  ["retries at 30 for now, then at 3", "at 3"],
+  ["the planning doc, then the plan", "the plan"],
+  ["move standup to 10:30 from Monday", "move standup to 10"],
+  ["move standup to 10:30 from Monday", "30 from Monday"],
+  ["ship it by 11/13/2026, not later", "ship it by 11/13"],
+  ["ship it by 11/13/2026, not later", "13/2026, not later"],
+  ["ENG-101 is due 2026-11-13", "ENG-101 is due 2026-11"],
+  ["ENG-101 is due 2026-11-13", "11-13"],
+  ["the fix takes 3-5 days", "the fix takes 3"],
+  ["the fix takes 3\u20135 days", "5 days"],
+  ["move standup to 10:30 from Monday", "move standup to 10:30"],
+  ["ENG-101 is due 2026-11-13", "is due 2026-11-13"],
+  ["the fix takes 3\u20135 days", "takes 3-5"],
+  ["ENG-101 is due 2026-11-13", "ENG"],
+  ["standup at 10: ask Maya", "standup at 10"],
+  ["costs \u00BD a day", "costs 1"],
+  ["ship \u00BD the features by Friday", "2 the features by Friday"],
+  ["cut it to \u2153 of the team", "cut it to 1"],
+  ["\u2474 Maya owns ENG-101", "1) Maya owns ENG-101"],
+  ["the \u337F is new", "\u4F1A\u793E is new"],
+  ["costs \u00BD a day", "costs \u00BD a day"],
+  ["costs \u00BD a day", "costs 1\u20442 a day"],
+  ["the \u337F is new", "\u682A\u5F0F\u4F1A\u793E is new"],
+  ["Maya\u2019s plan", "Maya"],
+  ["re-billing run", "billing run"],
+  ["retries at 3. Then more", "retries at 3"],
+  ["\u4F1A\u8B70\u306F\u91D1\u66DC\u65E5\u3067\u3059", "\u91D1\u66DC\u65E5"],
+  ["\u4F1A\u8B70\u306FENG-101\u3067\u3059", "ENG-101"],
+  ["\u91D1\u66DC\u65E5\u4F1A\u8B70", "\u4F1A\u8B70"],
+  ["\u30DF\u30FC\u30C6\u30A3\u30F3\u30B0\u30EA\u30EA\u30FC\u30B9", "\u30EA\u30EA\u30FC\u30B9"],
+  [
+    "\u0E1B\u0E23\u0E30\u0E0A\u0E38\u0E21\u0E27\u0E31\u0E19\u0E28\u0E38\u0E01\u0E23\u0E4C",
+    "\u0E27\u0E31\u0E19\u0E28\u0E38\u0E01\u0E23\u0E4C"
+  ],
+  ["\u0E81\u0EAD\u0E87\u0E9B\u0EB0\u0E8A\u0EB8\u0EA1\u0EA7\u0EB1\u0E99\u0EAA\u0EB8\u0E81", "\u0EA7\u0EB1\u0E99\u0EAA\u0EB8\u0E81"],
+  [
+    "\u1780\u17B6\u179A\u1794\u17D2\u179A\u1787\u17BB\u17C6\u1790\u17D2\u1784\u17C3\u179F\u17BB\u1780\u17D2\u179A",
+    "\u1790\u17D2\u1784\u17C3\u179F\u17BB\u1780\u17D2\u179A"
+  ],
+  [
+    "\u1021\u1005\u100A\u103A\u1038\u1021\u101D\u1031\u1038\u101E\u1031\u102C\u1000\u103C\u102C\u1014\u1031\u1037",
+    "\u101E\u1031\u102C\u1000\u103C\u102C\u1014\u1031\u1037"
+  ],
+  ["the cap is three. later: the cap is three.", "the cap is three"],
+  ["ha ha ha", "ha ha"],
+  ["ship it, ship it, ship it", "ship it"],
+  ["aaa", "aa"],
+  ["cap retries at 3 now, at 30 later", "at 3"],
+  ["the plan, then the planning doc", "the plan"],
+  ["Ines \u{1F469}\u200D\u{1F4BB} takes ENG-101, due Friday", "Ines \u{1F469}\u{1F4BB} takes ENG-101, due Friday"],
+  ["due on Fri\u00ADday", "due on Friday"],
+  ["due\u200B on Friday", "due on Friday"],
+  ["due\u0007 on Friday", "due on Friday"],
+  ...nearPoints().map((point) => [`a${point}b`, "ab"] as const),
+  ["Ship it \u{1F680} by Friday, says Ines Calder", "by friday, says ines calder"],
+  ["Ship it \u{1F680} by Friday, says Ines Calder", "ship it \u{1F680}"],
+  ["the \uFB01nal call", "final call"],
+  ["a \uFE58 b c", "a - b c"],
+  ["Due\u00A0on\tFriday,\nsays Theo", "due on friday, says theo"],
+  [LINE, ""],
+  [LINE, " . "],
+  [LINE, '""'],
+  [LINE, "\u200B\u00AD"],
+  ["at noon", "due Friday at noon"],
+  ["x", `x${".".repeat(100_000)}x`],
+  ["cafe\u0301 at noon", "caf\u00E9 at noon"],
+  [LINE, "at 3"]
+]
+
+/** Every control, format character, mark, separator and blank: the code points the locator's test of what it drops is drawn from. */
+function nearPoints(): string[] {
+  const near = /^[\p{Cc}\p{Cf}\p{M}\p{Z}\s]$/u
+  const points: string[] = []
+  for (let code = 0; code <= 0x10ffff; code += 1) {
+    if (code >= 0xd800 && code <= 0xdfff) continue
+    const point = String.fromCodePoint(code)
+    if (near.test(point)) points.push(point)
+  }
+  return points
+}
+
+describe("quoteFinder", () => {
+  test("gives for each quote what locateQuote gives, with one finder for every quote of a text", () => {
+    const finders = new Map<string, (quote: string) => QuoteSpan>()
+    const found = CASES.map(([text, quote]) => {
+      const find = finders.get(text) ?? quoteFinder(text)
+      finders.set(text, find)
+      return find(quote)
+    })
+
+    expect(found).toEqual(CASES.map(([text, quote]) => locateQuote(text, quote)))
+    expect(finders.size).toBeLessThan(CASES.length)
+  })
+
+  test("answers three quotes of one text from one fold: one that stands once, one that stands twice and one that stands nowhere", () => {
+    const find = quoteFinder("We cap retries at 3. Later, the cap is three. Later still, the cap is three.")
+
+    expect(find("cap retries at 3")).toEqual({ found: "once", start: 3, end: 19 })
+    expect(find("the cap is three")).toEqual(TWICE)
+    expect(find("cap retries at 5")).toEqual(NONE)
+    expect(find("cap retries at 3")).toEqual({ found: "once", start: 3, end: 19 })
   })
 })

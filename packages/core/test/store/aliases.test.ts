@@ -12,6 +12,7 @@ import {
 import { insertClaim, type NewClaim } from "../../src/store/claims"
 import type { Db } from "../../src/store/database"
 import { readEntity } from "../../src/store/entities"
+import { foundTopic, keepQuestions } from "../../src/store/topics"
 import { insert } from "./migrations/support"
 import { planOf } from "./support"
 import { ACCOUNT, CREATED, ISSUE, timelineDatabase } from "./timelineTables/support"
@@ -341,11 +342,102 @@ describe("looking a name up", () => {
     expect(resolveName(db, "ENG-101")).toEqual([ISSUE_MATCH])
   })
 
-  test("searches the index on the folded name in each of its three parts, and scans no table", () => {
+  test("searches the index on the folded name in each of its three parts of names and the index of questions in its fourth, and scans no table", () => {
     const steps = planOf(timelineDatabase(), (noting) => resolveName(noting, "ENG-101"))
 
     expect(steps.match(/alias_norm \(alias_norm=\?\)/g)).toHaveLength(3)
+    // A question's row holds its claim's id, which the claim is then found by.
+    expect(steps).toContain(
+      "SEARCH q USING COVERING INDEX decision_question_name (question_norm=?) | SEARCH c USING INDEX sqlite_autoindex_claim_1 (id=?)"
+    )
     expect(steps).not.toContain("SCAN")
+  })
+})
+
+describe("looking a topic up by the questions its decisions were read with", () => {
+  const TOPIC_MATCH: NameMatch = { kind: "entity", entityId: "topic-1", type: "topic" }
+  const QUESTION = "What is the webhook retry cap?"
+
+  /** A topic, and decisions about it each read with the question given, from messages of the accounts given. */
+  function decidedWith(db: Db, asked: { claimId: string; accountId: string; question: string; names?: boolean }[]): void {
+    foundTopic(db, { id: "topic-1", createdAt: CREATED })
+    for (const { claimId, accountId } of asked) insertClaim(db, decision(claimId, accountId, "topic-1"))
+    keepQuestions(
+      db,
+      asked.map(({ claimId, question, names = true }) => ({ claimId, question, names }))
+    )
+  }
+
+  test("finds the topic by a question in other capitals and marks, once where two claims share it, and not by part of it", () => {
+    const db = timelineDatabase()
+    decidedWith(db, [
+      { claimId: "claim-a", accountId: ACCOUNT, question: QUESTION },
+      { claimId: "claim-b", accountId: ACCOUNT, question: QUESTION }
+    ])
+
+    expect(resolveName(db, QUESTION)).toEqual([TOPIC_MATCH])
+    expect(resolveName(db, "what is the WEBHOOK retry-cap")).toEqual([TOPIC_MATCH])
+    expect(resolveName(db, "webhook retry cap")).toEqual([])
+  })
+
+  test("does not find the topic by a question kept for a claim filed on it while another topic went by that question", () => {
+    const db = timelineDatabase()
+    decidedWith(db, [{ claimId: "claim-a", accountId: ACCOUNT, question: QUESTION, names: false }])
+
+    expect(resolveName(db, QUESTION)).toEqual([])
+  })
+
+  test("leaves out a question while its claim's account is on its way out, and still finds the topic by another account's", () => {
+    const db = twoAccounts()
+    decidedWith(db, [
+      { claimId: "claim-code", accountId: CODE, question: QUESTION },
+      { claimId: "claim-tracker", accountId: ACCOUNT, question: "What do we cap retries at?" }
+    ])
+    const before = resolveName(db, QUESTION)
+
+    setAccountStatus(db, CODE, "disconnected")
+
+    expect(before).toEqual([TOPIC_MATCH])
+    expect(resolveName(db, QUESTION)).toEqual([])
+    expect(resolveName(db, "What do we cap retries at?")).toEqual([TOPIC_MATCH])
+  })
+
+  test("finds no topic by its questions while accounts on their way out alone speak of it, exactly as the read of the topic does", () => {
+    const db = twoAccounts()
+    decidedWith(db, [{ claimId: "claim-code", accountId: CODE, question: QUESTION }])
+    const asked = () => ({ read: readEntity(db, "topic-1")?.id, found: resolveName(db, QUESTION) })
+    const before = asked()
+
+    setAccountStatus(db, CODE, "disconnected")
+
+    expect(before).toEqual({ read: "topic-1", found: [TOPIC_MATCH] })
+    expect(asked()).toEqual({ read: undefined, found: [] })
+    setAccountStatus(db, CODE, "paused")
+    expect(asked()).toEqual({ read: "topic-1", found: [TOPIC_MATCH] })
+  })
+
+  test("finds nothing but a topic by a question, though a decision about another thing kept one", () => {
+    const db = timelineDatabase()
+    insertClaim(db, decision("claim-a", ACCOUNT, ISSUE))
+    keepQuestions(db, [{ claimId: "claim-a", question: QUESTION, names: true }])
+
+    expect(resolveName(db, QUESTION)).toEqual([])
+  })
+
+  test("gives a thing and a topic both where a question folds to the thing's name, which then resolves to neither", () => {
+    const db = timelineDatabase()
+    addAlias(db, { targetKind: "entity", targetId: ISSUE, alias: "ENG-101", kind: "key" })
+    decidedWith(db, [{ claimId: "claim-a", accountId: ACCOUNT, question: "ENG-101?" }])
+
+    expect(resolveName(db, "ENG-101")).toEqual([ISSUE_MATCH, TOPIC_MATCH])
+  })
+
+  test("asks the store nothing for a name of which folding leaves nothing", () => {
+    const db = timelineDatabase()
+    decidedWith(db, [{ claimId: "claim-a", accountId: ACCOUNT, question: QUESTION }])
+
+    expect(resolveName(db, " ?! ")).toEqual([])
+    expect(planOf(db, (noting) => resolveName(noting, " ?! "))).toBe("")
   })
 })
 

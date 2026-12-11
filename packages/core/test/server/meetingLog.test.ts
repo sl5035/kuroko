@@ -563,7 +563,8 @@ describe("reading a kept meeting's stretches", () => {
     const { models, providers, secrets } = modelsOver(bench, ["openai"])
     const extractionModel = (): string | null => servingExtractionModel(bench.db, secrets, CATALOG)
     const { meetingLog, sessionService } = liveParts({ bench, extractionModel })
-    const handlers = extractionHandlers({ ...bench, models, extractionModel })
+    // A stretch of a meeting is spoken, and a spoken decision is never put to the verdict.
+    const handlers = extractionHandlers({ ...bench, models, extractionModel, verdictModel: () => null })
     return { bench, meetingLog, sessionService, openai: providers.openai, runReadings: () => drain(bench, handlers) }
   }
 

@@ -1,5 +1,6 @@
 import { CHECK_PROMPT } from "../answer/prompts/check"
 import { EXTRACT_PROMPT } from "../ingest/extractPrompt"
+import { VERDICT_PROMPT } from "../ingest/verdictPrompt"
 import {
   asksForTools,
   ProviderError,
@@ -49,6 +50,8 @@ const NO_USAGE: LlmUsage = { inputTokens: 0, cachedInputTokens: 0, cacheWriteTok
 const NOTHING_STATED: ReplyStep[] = [JSON.stringify({ support: [], against: [], verdict: "NOT_STATED" })]
 // What a reading of a unit that no test scripted is answered: a stand-in finds no statement in anything by itself.
 const NO_STATEMENT: ReplyStep[] = [JSON.stringify({ claims: [] })]
+// What a verdict that no test scripted is answered: a stand-in finds no two decisions at odds by itself.
+const BOTH_HOLD: ReplyStep[] = [JSON.stringify({ new_quote: "", old_quote: "", basis: "", verdict: "compatible" })]
 
 /** Whether a request puts a line of an answer to the checker: it alone asks for a reply under the checker's schema. */
 export function isLineCheck(request: Pick<LlmRequest, "jsonSchema">): boolean {
@@ -58,6 +61,11 @@ export function isLineCheck(request: Pick<LlmRequest, "jsonSchema">): boolean {
 /** Whether a request puts a unit to the extraction model: it alone asks for a reply under the extraction's schema. */
 export function isExtraction(request: Pick<LlmRequest, "jsonSchema">): boolean {
   return request.jsonSchema?.name === EXTRACT_PROMPT.name
+}
+
+/** Whether a request puts a pair of decisions to the verdict: it alone asks for a reply under the verdict's schema. */
+export function isVerdict(request: Pick<LlmRequest, "jsonSchema">): boolean {
+  return request.jsonSchema?.name === VERDICT_PROMPT.name
 }
 
 /**
@@ -85,11 +93,14 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
   private everyCheckReply: ScriptedReply = NOTHING_STATED
   private readonly extractReplies: ScriptedReply[] = []
   private everyExtractReply: ScriptedReply = NO_STATEMENT
+  private readonly verdictReplies: ScriptedReply[] = []
+  private everyVerdictReply: ScriptedReply = BOTH_HOLD
   private readonly embedSteps: EmbedStep[][] = []
   private listed: ListedModel[] = []
   private listSteps: ModelListStep[] = []
   private readonly seen: LlmRequest[] = []
   private readonly seenExtractions: LlmRequest[] = []
+  private readonly seenVerdicts: LlmRequest[] = []
   private readonly seenEmbeds: EmbedRequest[] = []
   private readonly seenListings: AbortSignal[] = []
 
@@ -100,7 +111,7 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
     this.embedder = new HashEmbedder(name)
   }
 
-  /** Every request `stream` was called with but an extraction, in order, whether or not a reply was scripted for it. */
+  /** Every request `stream` was called with but an extraction or a verdict, in order, whether or not a reply was scripted for it. */
   get requests(): readonly LlmRequest[] {
     return this.seen
   }
@@ -108,6 +119,11 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
   /** Every extraction `stream` was called with, in order; `requests` holds none of them. */
   get extractRequests(): readonly LlmRequest[] {
     return this.seenExtractions
+  }
+
+  /** Every verdict `stream` was called with, in order; `requests` holds none of them. */
+  get verdictRequests(): readonly LlmRequest[] {
+    return this.seenVerdicts
   }
 
   /** Every request `embed` was called with, in order. */
@@ -156,6 +172,18 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
     return this
   }
 
+  /** Scripts the reply to one verdict: the first that has none yet. No reply scripted by `reply` goes to a verdict. */
+  verdictReply(reply: ScriptedReply): this {
+    this.verdictReplies.push(reply)
+    return this
+  }
+
+  /** Scripts the reply to every verdict that no reply of its own is left for; until then one is answered `compatible`. */
+  verdictReplyAlways(reply: ScriptedReply): this {
+    this.everyVerdictReply = reply
+    return this
+  }
+
   /** Scripts what one embedding call does: the first that has nothing scripted yet. */
   embedReply(steps: EmbedStep[]): this {
     this.embedSteps.push(steps)
@@ -174,7 +202,7 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
    * that asks for tools of a provider whose adapter takes none is refused at once instead, as that adapter refuses it, and takes no reply.
    */
   stream(request: LlmRequest): AsyncIterable<LlmEvent> {
-    const seen = isExtraction(request) ? this.seenExtractions : this.seen
+    const seen = isExtraction(request) ? this.seenExtractions : isVerdict(request) ? this.seenVerdicts : this.seen
     seen.push(request)
     if (!TAKES_TOOLS.has(this.name) && asksForTools(request)) throw new ProviderError(this.name, "bad_request")
     return this.play(request, seen.length, this.scriptedFor(request))
@@ -182,6 +210,7 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
 
   private scriptedFor(request: LlmRequest): ScriptedReply | undefined {
     if (isExtraction(request)) return this.extractReplies.shift() ?? this.everyExtractReply
+    if (isVerdict(request)) return this.verdictReplies.shift() ?? this.everyVerdictReply
     if (isLineCheck(request)) return this.checkReplies.shift() ?? this.everyCheckReply
     return this.replies.shift() ?? this.everyReply
   }

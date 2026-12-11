@@ -15,7 +15,6 @@ export interface Entity {
   createdAt: string
 }
 
-const COLUMNS = "id, type, account_id AS accountId, source, object_id AS objectId, label, created_at AS createdAt"
 const BEING_REMOVED = "(SELECT id FROM source_account WHERE status = 'disconnected')"
 
 /** Stores an entity. One whose id is already there keeps its row and its date, and takes the type and the label where either differs. */
@@ -34,12 +33,22 @@ export function upsertEntity(db: Db, entity: Entity): void {
   )
 }
 
-/** The entity with this id, unless an account on its way out is where it comes from: such an entity is read no more. */
+/**
+ * The entity with this id, unless an account on its way out is where it comes from: such an entity is read no more. A topic's
+ * label is the question its earliest decision claim of an account in use was read with, and empty where none kept one.
+ */
 export function readEntity(db: Db, id: string): Entity | undefined {
   // A topic has no account, and its label is made of what was said of it: it goes unread while accounts on their way out
   // alone speak of it. One that nothing speaks of yet is read.
   return db.get<Entity>(
-    `SELECT ${COLUMNS} FROM entity
+    `SELECT id, type, account_id AS accountId, source, object_id AS objectId,
+       CASE WHEN type = 'topic' THEN coalesce((
+         SELECT q.question FROM claim c JOIN decision_question q ON q.claim_id = c.id
+         WHERE c.subject_id = ?1 AND c.predicate = 'decision' AND c.account_id NOT IN ${BEING_REMOVED}
+         ORDER BY c.effective_from, c.id LIMIT 1
+       ), '') ELSE label END AS label,
+       created_at AS createdAt
+     FROM entity
      WHERE id = ?1 AND CASE
        WHEN account_id IS NOT NULL THEN account_id NOT IN ${BEING_REMOVED}
        ELSE EXISTS (SELECT 1 FROM claim WHERE subject_id = ?1 AND account_id NOT IN ${BEING_REMOVED})

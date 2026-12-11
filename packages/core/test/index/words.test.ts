@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { failedWords, valuesAppear } from "../../src/index/words"
+import { failedWords, numbersOf, valuesAppear } from "../../src/index/words"
 
 describe("failedWords", () => {
   test("names the number check for a number that no source writes", () => {
@@ -26,6 +26,17 @@ describe("failedWords", () => {
 
   test("passes a text that holds neither a number nor a name against no source at all", () => {
     expect(failedWords("It is late.", [])).toBeUndefined()
+  })
+})
+
+describe("numbersOf", () => {
+  test("gives a date in digits whole, and a number in words across its hyphen, in lower case with a space between its words", () => {
+    expect(numbersOf("2026-10-10 and twenty-five")).toEqual(["2026-10-10", "twenty five"])
+  })
+
+  test("gives no number for a one that stands alone, and gives a one beside another number word as part of it", () => {
+    expect(numbersOf("we keep one replica")).toEqual([])
+    expect(numbersOf("one hundred")).toEqual(["one hundred"])
   })
 })
 

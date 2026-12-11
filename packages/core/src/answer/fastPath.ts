@@ -7,22 +7,24 @@ import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import { errorFields, type Logger } from "../platform/logger"
 import { recordReads } from "../store/answers"
-import { ownUnitChunks, readChunk, type ChunkRow } from "../store/chunks"
+import { cutFromLive, ownUnitChunks, readChunk, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
-import { eventTimes, readHead, type ObjectRef } from "../store/events"
+import { eventTimes, type ObjectRef } from "../store/events"
 import type { DatedFact } from "../store/facts"
 import type { BudgetClass } from "../store/modelCalls"
 import { readSettings } from "../store/settings"
+import { chunkTopics } from "../store/topics"
 import { checkLine } from "./checkLine"
 import { failedCheck, type CheckName } from "./checks"
 import { CLAIM_UNAVAILABLE, type ClaimState, type SettledClaim } from "./claimCheck"
 import { itemRecord, recordedLine, type BringUpToDate, type RecordSeams } from "./entityRoute"
-import { buildEvidencePack, escapeWrapper, type EvidencePack, type PackedRecord } from "./evidence"
+import { buildEvidencePack, escapeWrapper, type EvidencePack, type PackedRecord, type TopicRecord } from "./evidence"
 import { recordStretches, type FactLine, type StretchLine } from "./factLine"
 import { factQuestion } from "./factQuestion"
 import { createReplyReader, type ReplyLine, type ReplyPart, type ReplyWord } from "./parse"
 import { FAST_PROMPT, fastBrief, fastMessage, fastNotes } from "./prompts/fast"
 import { segmentPack, type SegmentedExcerpt } from "./segments"
+import { topicRecord } from "./topicRecord"
 
 /** Why an answer says that nothing is recorded. */
 export type AbstainReason =
@@ -91,7 +93,7 @@ export interface FastPathProgress {
   byMeaning: ReadonlySet<number>
   /**
    * What reading the record took, each item brought up to date first: the question's, and the build of a pack whose excerpts name a
-   * key. Null where no key was looked up, neither the question's nor one a packed excerpt names.
+   * key or state a topic. Null where no key was looked up, neither the question's nor one a packed excerpt names, and no topic was read.
    */
   factsMs: number | null
   retrievalMs: number | null
@@ -300,17 +302,28 @@ export function packedRecord(seams: RecordSeams, key: string): PackedRecord | "b
   return { chunk: said.chunk, lines: said.lines.map(({ line: { text, at, ownTime } }) => ({ text, at, ownTime })) }
 }
 
-/** Packs the chunks with the record of each item they name, each brought up to date first: an item whose text is behind gives none. */
+/**
+ * Packs the chunks with the record of each item they name, each brought up to date first: an item whose text is behind gives none. Then
+ * the record of each topic whose decision they state, each read once a pack.
+ */
 function packWithRecords(seams: FastPathSeams, chunks: readonly ChunkRow[], progress: FastPathProgress): EvidencePack {
   let named = false
+  const topics = new Map<string, TopicRecord | undefined>()
   const packedAt = seams.clock.monotonic()
   try {
-    return buildEvidencePack(chunks, (key) => {
+    const recordOf = (key: string): PackedRecord | undefined => {
       named = true
       const record = packedRecord(seams, key)
       // A record adds to an answer and never ends one: the item's own chunk, where the search found it behind, ends it as stale.
       return record === "behind" ? undefined : record
-    })
+    }
+    const topicsOf = (chunk: ChunkRow): TopicRecord[] =>
+      chunkTopics(seams.db, chunk).flatMap((topicId) => {
+        named = true
+        if (!topics.has(topicId)) topics.set(topicId, topicRecord(seams.db, topicId))
+        return topics.get(topicId) ?? []
+      })
+    return buildEvidencePack(chunks, recordOf, topicsOf)
   } finally {
     if (named) progress.factsMs = (progress.factsMs ?? 0) + Math.round(seams.clock.monotonic() - packedAt)
   }
@@ -346,11 +359,6 @@ function currentChunks(db: Db, hits: readonly RetrievedChunk[]): ChunkRow[] {
     const chunk = readChunk(db, hit.chunkId)
     return chunk !== undefined && cutFromLive(db, chunk) ? [chunk] : []
   })
-}
-
-/** Whether a chunk was cut from the version that is its object's live one, for every object in it. */
-export function cutFromLive(db: Db, { accountId, source, spans }: ChunkRow): boolean {
-  return spans.every(({ objectId, eventSeq }) => readHead(db, { accountId, source, objectId })?.latestSeq === eventSeq)
 }
 
 /** Whether a chunk is still stored as it was read, and still says what its objects say now. */

@@ -52,15 +52,15 @@ export function failedWords(text: string, sources: readonly string[]): WordCheck
 
 /** Whether every number in the text is a number of one of the sources, written there as the text writes it. */
 function numbersAppear(text: string, sources: readonly string[]): boolean {
-  const written = new Set(sources.flatMap(numbersIn))
-  return numbersIn(text).every((number) => written.has(number))
+  const written = new Set(sources.flatMap(numbersOf))
+  return numbersOf(text).every((number) => written.has(number))
 }
 
 /**
  * The numbers a text writes, each whole: in numerals, and in words across the blank or the hyphen between them. So
  * "twenty-five" is one number, and neither "twenty" nor "five" is a number of a text that writes it.
  */
-function numbersIn(text: string): string[] {
+export function numbersOf(text: string): string[] {
   const counts = (word: string): boolean => word === "one" || NUMBER_WORDS.has(word) || ROMAN.test(word)
   const inWords = runsOf(text, (word) => counts(word.toLowerCase()), [" ", "-"]).filter((run) => run !== "one")
   return [...(text.match(NUMBER) ?? []), ...inWords]

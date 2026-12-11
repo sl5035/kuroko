@@ -1,14 +1,26 @@
 import { describe, expect, test } from "vitest"
+import type { SourceEvent } from "../../src/connectors/contract"
+import { extractUnit, type ExtractSeams } from "../../src/ingest/extract"
+import type { ExtractedStatement } from "../../src/ingest/extractPrompt"
+import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
+import { VERDICT_ROLE } from "../../src/ingest/verdictPrompt"
 import { eraseReadings, eraseTimelineOf } from "../../src/ledger/erasure"
 import { ensureEntity, recomputeKey, replaceObjectClaims, replaceReadingClaims, type ObjectClaim } from "../../src/ledger/facts"
-import { episodeIdOf } from "../../src/ledger/ids"
+import { episodeIdOf, topicIdOf } from "../../src/ledger/ids"
+import { servingModel } from "../../src/models/config"
+import { seededRandom } from "../../src/platform/random"
 import { insertAccount, setAccountStatus } from "../../src/store/accounts"
 import { resolveName, type AliasTarget } from "../../src/store/aliases"
+import { readBackupState } from "../../src/store/backupState"
 import { insertClaim, type FactKey, type NewClaim } from "../../src/store/claims"
 import type { Db, SqlValue } from "../../src/store/database"
-import type { ObjectRef } from "../../src/store/events"
+import { readEntity } from "../../src/store/entities"
+import { readHead, type ObjectRef } from "../../src/store/events"
 import { deleteExtractionRuns, insertExtractionRun } from "../../src/store/extractionRuns"
-import { insert } from "../store/migrations/support"
+import { FakeClock } from "../../src/testing/index"
+import { append, at, connect, message as messageEvent, removal, START, type Bench } from "../ingest/support"
+import { CATALOG, openModelBench, type ModelBench } from "../models/support"
+import { insert, rowsOf } from "../store/migrations/support"
 import { ACCOUNT, believedOf, CHANGED, CREATED, ISSUE, RECORDED, timelineDatabase } from "../store/timelineTables/support"
 import { ISSUE_OBJECT, OWNER, said, type Said } from "./support"
 
@@ -763,5 +775,137 @@ describe("eraseReadings", () => {
     expect([eraseReadings(db, [], AFTER), eraseReadings(db, ["reading-never"], AFTER)]).toEqual([[], []])
 
     expect(changes(db) - written).toBe(0)
+  })
+})
+
+// Two messages of the chat's launch channel an hour apart, each alone in its stretch of the channel, that decide the cap on retries.
+const FIVE_TEXT = "Decision: cap webhook retries at 5."
+const FIVE = "cap webhook retries at 5"
+const SAYS_FIVE = messageEvent("m-five", { createdAt: at(30), text: FIVE_TEXT })
+const THREE_TEXT = "Decision: cap webhook retries at 3."
+const THREE = "cap webhook retries at 3"
+const SAYS_THREE = messageEvent("m-three", { createdAt: at(90), text: THREE_TEXT })
+// Two questions a model can read those decisions with, which share no word.
+const CEILING = "Which ceiling bounds redelivery attempts?"
+const TRIES = "How many times is a webhook retried?"
+
+/** A model runner over scripted providers on a database of the test's own that holds the chat's account, and a reading's seams over it. */
+interface ReadingBench extends Bench {
+  models: ModelBench
+  seams: ExtractSeams
+}
+
+function openReadingBench(): ReadingBench {
+  const models = openModelBench({ clock: new FakeClock(START) })
+  connect(models.db, CHAT)
+  const bench: Bench = { db: models.db, clock: models.clock, random: seededRandom(1), logger: models.logger }
+  const extractionModel = (): string | null => servingModel("extract", models.settings, models.secrets, CATALOG)?.model ?? null
+  const verdictModel = (): string | null => servingModel(VERDICT_ROLE, models.settings, models.secrets, CATALOG)?.model ?? null
+  return { ...bench, models, seams: { ...bench, models: models.runner, extractionModel, verdictModel } }
+}
+
+/**
+ * Reads the stretch of the launch channel that opens so many minutes in, the model listing the decision its message writes, on the
+ * question given; `again` reads a stretch read before in the state it is in, as a reading someone asked for does.
+ */
+async function readDecision(bench: ReadingBench, minutes: number, quote: string, question: string, again = false): Promise<void> {
+  const statement: ExtractedStatement = {
+    line: 1,
+    quote,
+    basis: "The message settles the cap.",
+    speech_act: "decides",
+    subject: "new",
+    new_topic: question,
+    predicate: "decision",
+    value: quote,
+    person: "",
+    date_phrase: "",
+    date_iso: "",
+    since_phrase: "",
+    since_iso: "",
+    replaces: ""
+  }
+  bench.models.openai.extractReply([JSON.stringify({ claims: [statement] })])
+  const unit = { accountId: CHAT, source: "slack", unitKey: `window:C-launch:${at(minutes)}` }
+  expect(await extractUnit(bench.seams, unit, { budget: "unprompted", again })).toMatchObject({ outcome: "read", stored: 1 })
+}
+
+/** The topic a message's decision founds: made of where its quote stands in the message's newest stored version. */
+function topicFoundedBy({ db }: Bench, event: SourceEvent, text: string, quote: string): string {
+  const object: ObjectRef = { accountId: CHAT, source: event.source, objectId: event.objectId }
+  const quoteStart = text.indexOf(quote)
+  return topicIdOf({ ...object, eventSeq: readHead(db, object)?.latestSeq ?? -1, quoteStart, quoteEnd: quoteStart + quote.length })
+}
+
+/** The ids of what a name finds. */
+function namedBy(db: Db, name: string): string[] {
+  return resolveName(db, name).map((match) => (match.kind === "entity" ? match.entityId : match.principalId))
+}
+
+/** The words of a text, in lower case. */
+function wordsOf(text: string): string[] {
+  return text.toLowerCase().match(/\p{L}+/gu) ?? []
+}
+
+/** Where a word stands among what can hold a topic's names and label: each table whose rows hold it, and the index of name parts. */
+function holding(db: Db, word: string): string[] {
+  const tables = Object.entries(rowsOf(db, ["entity", "alias", "decision_question"]))
+    .filter(([, rows]) => JSON.stringify(rows).toLowerCase().includes(word))
+    .map(([table]) => table)
+  return found(db, word) > 0 ? [...tables, "alias_tri"] : tables
+}
+
+describe("a deletion of a decision's message, and the topic it was filed on", () => {
+  test("leaves the topic the question of the decision that is left as its label and name, and no word of the deleted one's question it lacks", async () => {
+    const bench = openReadingBench()
+    const { db } = bench
+    append(bench, [SAYS_FIVE, SAYS_THREE], { accountId: CHAT })
+    await readDecision(bench, 30, FIVE, CEILING)
+    await readDecision(bench, 90, THREE, CEILING)
+    // Read again, the later decision keeps its place on the topic, and goes by the question it is read with now.
+    await readDecision(bench, 90, THREE, TRIES, true)
+    const topic = topicFoundedBy(bench, SAYS_FIVE, FIVE_TEXT, FIVE)
+    const words = wordsOf(CEILING).filter((word) => !wordsOf(TRIES).includes(word))
+    const held = words.flatMap((word) => holding(db, word))
+    const named = { label: readEntity(db, topic)?.label, ceiling: namedBy(db, CEILING), tries: namedBy(db, TRIES) }
+    const erasures = readBackupState(db)?.erasures ?? 0
+    const truncations = count(db, "job WHERE kind = ?", TRUNCATE_LOG_JOB)
+
+    const deleted = append(bench, [removal("tombstone", SAYS_FIVE, at(120))], { accountId: CHAT })
+
+    expect(words).toEqual(["which", "ceiling", "bounds", "redelivery", "attempts"])
+    expect(held).toEqual(words.map(() => "decision_question"))
+    // Until then the topic is labelled by the question of its earliest decision, and found by both.
+    expect(named).toEqual({ label: CEILING, ceiling: [topic], tries: [topic] })
+    expect(deleted.changedSubjects).toEqual([topic])
+    expect(readEntity(db, topic)).toMatchObject({ type: "topic", label: TRIES })
+    expect([namedBy(db, CEILING), namedBy(db, TRIES)]).toEqual([[], [topic]])
+    expect(words.flatMap((word) => holding(db, word))).toEqual([])
+    expect(believedOf(db, { subjectId: topic, predicate: "decision" })).toBe("number:3[10-10T10:30,open)")
+    expect(() => db.exec(CHECK_INDEX)).not.toThrow()
+    // The deletion asked for the database's log file to be emptied, and marked the erasure for the backups.
+    expect([truncations, count(db, "job WHERE kind = ?", TRUNCATE_LOG_JOB)]).toEqual([0, 1])
+    expect(readBackupState(db)?.erasures).toBe(erasures + 1)
+  })
+
+  test("keeps the name and label a question gave where the decision left was read with it too, and takes the topic and its questions with the last", async () => {
+    const bench = openReadingBench()
+    const { db } = bench
+    append(bench, [SAYS_FIVE, SAYS_THREE], { accountId: CHAT })
+    await readDecision(bench, 30, FIVE, CEILING)
+    await readDecision(bench, 90, THREE, CEILING)
+    const topic = topicFoundedBy(bench, SAYS_FIVE, FIVE_TEXT, FIVE)
+    const topics = db.all("SELECT id FROM entity WHERE type = 'topic'")
+
+    const first = append(bench, [removal("tombstone", SAYS_FIVE, at(120))], { accountId: CHAT })
+    const left = { label: readEntity(db, topic)?.label, named: namedBy(db, CEILING), questions: count(db, "decision_question") }
+    const last = append(bench, [removal("tombstone", SAYS_THREE, at(120))], { accountId: CHAT })
+
+    expect(topics).toEqual([{ id: topic }])
+    expect(left).toEqual({ label: CEILING, named: [topic], questions: 1 })
+    expect([first.changedSubjects, last.changedSubjects]).toEqual([[topic], [topic]])
+    expect(readEntity(db, topic)).toBeUndefined()
+    expect([count(db, "entity WHERE type = 'topic'"), count(db, "decision_question"), namedBy(db, CEILING)]).toEqual([0, 0, []])
+    expect(wordsOf(CEILING).flatMap((word) => holding(db, word))).toEqual([])
   })
 })

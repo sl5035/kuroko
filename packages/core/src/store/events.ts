@@ -70,6 +70,16 @@ export interface KeptVersion extends VersionRef {
   payloadJson: string
 }
 
+/** A stored version as a walk over an object's versions reads it: `text` is null where its content is erased or it holds none. */
+export interface StoredVersion {
+  eventSeq: number
+  kind: string
+  op: EventOp
+  occurredAt: string
+  visibility: Visibility
+  text: string | null
+}
+
 /** Where a live object sits among the others: everything that decides which unit it belongs to. */
 export interface Placement {
   kind: string
@@ -122,6 +132,10 @@ const PLACEMENT_COLUMNS = `h.kind, h.object_id AS objectId, h.parent_id AS paren
 
 const MEMBER_COLUMNS = `${PLACEMENT_COLUMNS}, e.event_id AS eventId, h.latest_seq AS eventSeq, h.occurred_at AS occurredAt,
   e.visibility, e.payload_json AS payloadJson`
+
+// Every kind of content carries its words under `text`.
+const STORED_VERSION_COLUMNS = `seq AS eventSeq, kind, op, occurred_at AS occurredAt, visibility,
+  CASE json_type(payload_json, '$.text') WHEN 'text' THEN payload_json ->> '$.text' END AS text`
 
 const LIVE = `FROM object_head h JOIN source_event e ON e.seq = h.latest_seq WHERE h.account_id = ? AND h.source = ? AND h.op = 'upsert'`
 // The trigger that holds the log to its one kind of update. Before it let a hash go with its content, it refused that too.
@@ -267,6 +281,16 @@ export function versionActors(db: Db, eventSeqs: readonly number[]): Map<number,
   return new Map(rows.map(({ seq, actorRef }) => [seq, actorRef]))
 }
 
+/** The visibility of each stored version named, read without its content; a number the log does not hold is left out. */
+export function versionVisibilities(db: Db, eventSeqs: readonly number[]): Map<number, Visibility> {
+  if (eventSeqs.length === 0) return new Map()
+  const rows = db.all<{ seq: number; visibility: Visibility }>(
+    "SELECT seq, visibility FROM source_event WHERE seq IN (SELECT value FROM json_each(?))",
+    JSON.stringify([...new Set(eventSeqs)])
+  )
+  return new Map(rows.map(({ seq, visibility }) => [seq, visibility]))
+}
+
 /** The versions of an object whose content the log still holds, oldest first: after a deletion, those newer than it. */
 export function keptVersions(db: Db, { accountId, source, objectId }: ObjectRef): KeptVersion[] {
   return db.all<KeptVersion>(
@@ -278,6 +302,27 @@ export function keptVersions(db: Db, { accountId, source, objectId }: ObjectRef)
     accountId,
     source,
     objectId
+  )
+}
+
+/** One stored version, by its number in the log; undefined where the log holds none. */
+export function storedVersion(db: Db, eventSeq: number): StoredVersion | undefined {
+  return db.get<StoredVersion>(`SELECT ${STORED_VERSION_COLUMNS} FROM source_event WHERE seq = ?`, eventSeq)
+}
+
+/** The versions of an object stored before the one named, newest first in the log's order of the object, at most `limit`. */
+export function versionsBefore(db: Db, { accountId, source, objectId }: ObjectRef, eventSeq: number, limit: number): StoredVersion[] {
+  return db.all<StoredVersion>(
+    `SELECT ${STORED_VERSION_COLUMNS} FROM source_event
+     WHERE account_id = ? AND source = ? AND object_id = ?
+       AND (occurred_at, source_version) < (SELECT occurred_at, source_version FROM source_event WHERE seq = ?)
+     ORDER BY occurred_at DESC, source_version DESC
+     LIMIT ?`,
+    accountId,
+    source,
+    objectId,
+    eventSeq,
+    limit
   )
 }
 

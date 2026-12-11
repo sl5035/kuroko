@@ -29,7 +29,8 @@ const MOVES_UP = "the extraction role moves up a tier, to the provider's model o
 const RESTS_ON = [
   "A recording rests on the extraction's instructions and schema, its cap of output tokens, the catalog's model and effort for the role,",
   "how units are cut and how a unit's lines, their days in UTC, its people, items and open facts are written, the labelled world,",
-  "and the order its units are read in."
+  "the order its units are read in, and, for the verdicts its readings ask, the verdict's instructions and schema, its cap of output",
+  "tokens and its effort, and how a side of a pair is written."
 ].join(" ")
 const WITHOUT_A_KEY = [
   "Without a key, remove the recording and its result in the same change",
@@ -46,6 +47,9 @@ const NINE_OF_TEN: Record<string, number[]> = {
 }
 // And line 4 of the thread, a suggestion, as a decision too.
 const NINE_OF_ELEVEN: Record<string, number[]> = { ...NINE_OF_TEN, "webhook-retries": [1, 2, 4, 5, 6] }
+// Every decision here is given one question, which the first unit's founds: each written one of the thread and of the design document then
+// meets that one in force, whose words code cannot compare, and is put to the verdict, four a reading at most. The meeting's is spoken.
+const VERDICTS = 8
 
 /** The text of a line as a request writes it. */
 function lineOf(request: Sent, line: number): string {
@@ -192,11 +196,14 @@ describe("recordExtraction", () => {
     const result = JSON.parse(written) as ExtractionResult
     const model = openai.extractRequests[0]?.model
     expect(openai.extractRequests).toHaveLength(UNITS.length)
-    expect([...openai.requests, ...anthropic.requests, ...anthropic.extractRequests]).toEqual([])
-    // One core, without search by meaning: it embeds nothing, so the only calls there are to record are the readings.
+    expect(openai.verdictRequests).toHaveLength(VERDICTS)
+    expect([...openai.requests, ...anthropic.requests, ...anthropic.extractRequests, ...anthropic.verdictRequests]).toEqual([])
+    // One core, without search by meaning: it embeds nothing, so the only calls there are to record are the readings and their verdicts.
     expect(log.records.filter(({ event }) => event === "ready").map(({ fields }) => fields.vectorSearch)).toEqual([false])
     expect([...openai.embedRequests, ...anthropic.embedRequests]).toEqual([])
-    expect(recording.map((call) => [call.kind, call.model, "failure" in call])).toEqual(UNITS.map(() => ["stream", model, false]))
+    expect(recording.map((call) => [call.kind, call.model, "failure" in call])).toEqual(
+      Array.from({ length: UNITS.length + VERDICTS }, () => ["stream", model, false])
+    )
     expect(result).toEqual({
       suite: "extraction",
       workspace: "labelled",
@@ -208,10 +215,10 @@ describe("recordExtraction", () => {
     // A unit's reading is what `dev.extractUnit` told of it: the passed statements in their own words, and how many it found.
     const decided = result.perUnit.filter(({ passed }) => passed.length > 0)
     expect(decided.map(({ id, proposed, found, stored }) => ({ id, proposed, found, stored }))).toEqual([
-      { id: "dual-write-longer", proposed: 1, found: 1, stored: 0 },
-      { id: "webhook-retries", proposed: 4, found: 3, stored: 0 },
-      { id: "design", proposed: 4, found: 4, stored: 0 },
-      { id: "billing-sync-opening", proposed: 1, found: 1, stored: 0 }
+      { id: "dual-write-longer", proposed: 1, found: 1, stored: 1 },
+      { id: "webhook-retries", proposed: 4, found: 3, stored: 4 },
+      { id: "design", proposed: 4, found: 4, stored: 4 },
+      { id: "billing-sync-opening", proposed: 1, found: 1, stored: 1 }
     ])
     expect(decided.find(({ id }) => id === "webhook-retries")?.passed[3]).toEqual({
       line: 6,
@@ -264,7 +271,7 @@ describe("recordExtraction", () => {
 
     expect(MOST_ASKS).toBe(3)
     expect(openai.extractRequests).toHaveLength(UNITS.length + 2)
-    expect(linesOf(filesOf(seams, "openai").recording)).toHaveLength(UNITS.length)
+    expect(linesOf(filesOf(seams, "openai").recording)).toHaveLength(UNITS.length + VERDICTS)
     expect(stdout().split("\n")[1]).toBe(`  precision 0.90, 9 of 10: extraction stays on ${openai.extractRequests[0]?.model}`)
     expect(stderr()).toBe("")
   })
@@ -357,7 +364,7 @@ describe("recordExtraction", () => {
     const { score, perUnit } = resultIn(kept.result)
 
     // The kickoff, said at 09:45 UTC, is 23:45 the day before in Honolulu.
-    expect(linesOf(kept.recording)).toHaveLength(UNITS.length)
+    expect(linesOf(kept.recording)).toHaveLength(UNITS.length + VERDICTS)
     expect(await replayExtraction(linesOf(kept.recording), "openai", unreachable().seams)).toEqual({ score, perUnit })
   })
 })
@@ -390,6 +397,37 @@ describe("replayExtraction", () => {
         WITHOUT_A_KEY
       ].join(" "),
       cause: { code: "internal", message: "dev.extractUnit failed inside the core" }
+    })
+  })
+
+  test("gives the same score and units from a recording that lacks the line of a verdict: that decision goes to a topic of its own", async () => {
+    const kept = await keptRun()
+    const { score, perUnit } = resultIn(kept.result)
+    const recording = linesOf(kept.recording)
+    // The thread's reading asks the first verdict of the run, whose line follows its own.
+    const verdict = UNITS.findIndex(({ id }) => id === "webhook-retries") + 1
+    const { seams, log } = unreachable()
+
+    expect(await replayExtraction(recording.toSpliced(verdict, 1), "openai", seams)).toEqual({ score, perUnit })
+
+    expect(log.records.filter(({ event }) => event === "verdict_failed")).toHaveLength(1)
+  })
+
+  test("stops at the unit after a reading three of whose verdicts in a row its recording lacks, which leave the role's breaker open: it says so, what a recording rests on and what to do without a key", async () => {
+    const kept = await keptRun()
+    const recording = linesOf(kept.recording)
+    // The thread's reading asks four verdicts: the three that find no line open the breaker, which turns the next unit's call away.
+    const withoutVerdicts = recording.filter((call) => !call.includes("new_quote"))
+    expect(recording.length - withoutVerdicts.length).toBe(VERDICTS)
+
+    await expect(replayExtraction(withoutVerdicts, "openai", unreachable().seams)).rejects.toMatchObject({
+      message: [
+        "the replay stopped at the unit pull-request-merged:",
+        "the role's breaker turned its call away, left open by three calls in a row before it that its recording holds no line for.",
+        RESTS_ON,
+        WITHOUT_A_KEY
+      ].join(" "),
+      cause: { code: "provider_error", message: "openai call failed: unavailable" }
     })
   })
 

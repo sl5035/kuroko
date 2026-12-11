@@ -71,6 +71,15 @@ export function deleteExtractionRuns(db: Db, derivationIds: readonly string[]): 
   return db.run("DELETE FROM extraction_run WHERE derivation_id IN (SELECT value FROM json_each(?))", JSON.stringify(derivationIds)).changes
 }
 
+/** The objects any of the readings named was sent, each once, in the order of account, source and id. */
+export function objectsSentTo(db: Db, derivationIds: readonly string[]): ObjectRef[] {
+  return db.all<ObjectRef>(
+    `SELECT DISTINCT account_id AS accountId, source, object_id AS objectId FROM extraction_object
+     WHERE derivation_id IN (SELECT value FROM json_each(?)) ORDER BY account_id, source, object_id`,
+    JSON.stringify(derivationIds)
+  )
+}
+
 /** The readings that were sent an object, each once. */
 export function runsSentObject(db: Db, { accountId, source, objectId }: ObjectRef): string[] {
   return db

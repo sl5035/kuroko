@@ -42,7 +42,7 @@ Without user information, every page is still read and nobody is named: a mentio
 ## What leaves your Mac because of it
 
 - **To Notion:** your token, and read requests that name the pages you chose and those under them by their ids, the data sources of their databases, and the people they name. To learn whether a page or a database lies under a page you chose, they also name, by their ids, what lies above it and any page or database that a page shows from elsewhere: pages, blocks and the data sources of databases, wherever in the workspace these lie.
-- **To your model providers:** a page is cut into chunks like any other source's. Its title and text go to the embedding provider and to the model that reads facts, and its excerpts to the answer model when a question finds them ([using-kuroko.md](../using-kuroko.md#what-leaves-your-mac)).
+- **To your model providers:** a page is cut into chunks like any other source's. Its title and text go to the embedding provider and to the model that reads facts, and its excerpts to the answer model when a question finds them ([using-kuroko.md](../using-kuroko.md#what-leaves-your-mac)). A decision read from it can also go to the answer model in its own words, in the record of the latest decision on its question and the one it replaced, when a question finds an excerpt of any source that states one of the two.
 
 ## The notice
 

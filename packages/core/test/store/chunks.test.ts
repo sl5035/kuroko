@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { chunksHolding, unitWindow } from "../../src/store/chunks"
+import { chunksHolding, unitWindow, versionChunks } from "../../src/store/chunks"
 import {
   chunkedUnits,
   countChunksNaming,
@@ -361,6 +361,118 @@ describe("ownUnitChunks", () => {
     expect(steps).toMatch(/^SEARCH chunk USING INDEX sqlite_autoindex_chunk_2 \(account_id=\? AND source=\? AND unit_key=\?\)/)
     expect(steps).not.toMatch(/\bSCAN chunk\b/)
     expect(steps).not.toContain("TEMP B-TREE")
+  })
+})
+
+describe("versionChunks", () => {
+  const PLAN: ObjectRef = { accountId: ACCOUNT, source: "gdrive", objectId: "doc-1" }
+  const REPLY: ObjectRef = { accountId: ACCOUNT, source: "slack", objectId: "m2" }
+
+  /** The number in the log of each version of an object, oldest first. */
+  function versionsOf(db: Db, { objectId }: ObjectRef): number[] {
+    return db.all<{ seq: number }>("SELECT seq FROM source_event WHERE object_id = ? ORDER BY seq", objectId).map(({ seq }) => seq)
+  }
+
+  /** A bench with the chunks of a thread of two, and of a document with two headings, as its first version says it. */
+  async function derivedBench(): Promise<Bench> {
+    const bench = openBench()
+    append(bench, [
+      message("m1", { text: "When does the rollout start?" }),
+      message("m2", { parentId: "m1", createdAt: at(1), text: "On Monday." }),
+      document("doc-1", { text: "# Goals\n\nWe launch in two steps.\n\n# Steps\n\nRotate the keys, then tell everyone.\n" })
+    ])
+    await deriveQueued(bench)
+    return bench
+  }
+
+  test("gives the chunks that hold words of a version, whole, in their order: both sections of a document, and the thread a reply is in", async () => {
+    const { db } = await derivedBench()
+    const [plan] = versionsOf(db, PLAN)
+    const [reply] = versionsOf(db, REPLY)
+
+    const sections = versionChunks(db, { ...PLAN, eventSeq: plan ?? 0 })
+
+    expect(sections.map((chunk) => [chunk.ordinal, chunk.title])).toEqual([
+      [0, "Launch plan › Goals"],
+      [1, "Launch plan › Steps"]
+    ])
+    expect(sections).toEqual(chunksHolding(db, PLAN))
+    expect(versionChunks(db, { ...REPLY, eventSeq: reply ?? 0 })).toEqual(chunksHolding(db, REPLY))
+    expect(chunksHolding(db, REPLY).map((chunk) => chunk.unitKey)).toEqual(["thread:m1"])
+  })
+
+  test("gives none of another version of the object: once the document is cut again from an edit, only the edit has chunks", async () => {
+    const bench = await derivedBench()
+    append(bench, [
+      document(
+        "doc-1",
+        { text: "# Goals\n\nWe launch in three steps.\n\n# Steps\n\nRotate the keys.\n" },
+        { occurredAt: at(9), sourceVersion: "edited" }
+      )
+    ])
+    await deriveQueued(bench)
+    const [first, edit] = versionsOf(bench.db, PLAN)
+
+    expect(versionChunks(bench.db, { ...PLAN, eventSeq: first ?? 0 })).toEqual([])
+    expect(versionChunks(bench.db, { ...PLAN, eventSeq: edit ?? 0 })).toEqual(chunksHolding(bench.db, PLAN))
+    expect(versionChunks(bench.db, { ...PLAN, eventSeq: edit ?? 0 }).map((chunk) => chunk.spans.map((span) => span.eventSeq))).toEqual([
+      [edit],
+      [edit]
+    ])
+  })
+
+  test("gives no chunk whose title alone names the object: the item a comment was made on holds no words of that comment's chunk", async () => {
+    const bench = openBench()
+    append(bench, [issue("issue-142"), comment("c1", { parentId: "issue-142" })])
+    await deriveQueued(bench)
+    const ticket: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "issue-142" }
+    const [version] = versionsOf(bench.db, ticket)
+
+    const chunks = versionChunks(bench.db, { ...ticket, eventSeq: version ?? 0 })
+
+    expect(chunks.map((chunk) => chunk.unitKey)).toEqual(["object:issue-142"])
+    expect(chunksHolding(bench.db, { source: "linear", objectId: "c1" }).map((chunk) => chunk.titleObjectId)).toEqual(["issue-142"])
+  })
+
+  test("gives them in the order of their units, and of their places in a unit, in whatever order they were written", () => {
+    const { db } = openBench()
+    const written: [id: string, unitKey: string, ordinal: number][] = [
+      ["third", "thread:m9", 0],
+      ["second", "thread:m1", 1],
+      ["first", "thread:m1", 0]
+    ]
+    for (const [id, unitKey, ordinal] of written) writeChunk(db, { ...CHUNK, id, unitKey, ordinal })
+
+    expect(versionChunks(db, { ...REPLY, eventSeq: 9 }).map((chunk) => chunk.id)).toEqual(["first", "second", "third"])
+    expect(versionChunks(db, { ...REPLY, eventSeq: 8 })).toEqual([])
+    expect(versionChunks(db, { ...REPLY, source: "github", eventSeq: 9 })).toEqual([])
+  })
+
+  test("gives none for an account whose removal was asked for, though the chunks are still there", () => {
+    const { db } = openBench()
+    connect(db, OTHER_ACCOUNT)
+    const elsewhere: ChunkRow = { ...CHUNK, id: "elsewhere", accountId: OTHER_ACCOUNT }
+    writeChunk(db, CHUNK)
+    writeChunk(db, elsewhere)
+    const before = versionChunks(db, { ...REPLY, eventSeq: 9 })
+
+    setAccountStatus(db, ACCOUNT, "disconnected")
+
+    expect(before).toEqual([CHUNK])
+    expect(versionChunks(db, { ...REPLY, eventSeq: 9 })).toEqual([])
+    expect(db.all("SELECT id FROM chunk ORDER BY id")).toEqual([{ id: "c0ffee" }, { id: "elsewhere" }])
+    expect(versionChunks(db, { ...REPLY, accountId: OTHER_ACCOUNT, eventSeq: 9 })).toEqual([elsewhere])
+  })
+
+  test("finds the chunks through the index of the objects chunks name, and each chunk by its row: it scans no chunk", () => {
+    const { db } = openBench()
+    writeChunk(db, CHUNK)
+
+    const steps = planOf(db, (noting) => versionChunks(noting, { ...REPLY, eventSeq: 9 }))
+
+    expect(steps).toContain("SEARCH chunk_object USING COVERING INDEX chunk_object_object (account_id=? AND source=? AND object_id=?)")
+    expect(steps).toContain("SEARCH chunk USING INTEGER PRIMARY KEY (rowid=?)")
+    expect(steps).not.toMatch(/\bSCAN chunk(_object)?\b/)
   })
 })
 

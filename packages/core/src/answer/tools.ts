@@ -6,14 +6,14 @@ import { dayBounds, localDay, type Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import { foldName } from "../store/aliases"
 import { recordReads, type TrailStep } from "../store/answers"
-import { readChunk, unitWindow, type ChunkRow } from "../store/chunks"
+import { cutFromLive, readChunk, unitWindow, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
 import type { BudgetClass } from "../store/modelCalls"
 import type { BringUpToDate } from "./entityRoute"
 import { wrapExcerpts, type Excerpt } from "./evidence"
 import { changedDuring, linesDuring, RECORD_FIELDS } from "./factLine"
 import type { AskedPredicate } from "./factQuestion"
-import { cutFromLive, looked, saidRecord, unchanged } from "./fastPath"
+import { looked, saidRecord, unchanged } from "./fastPath"
 import {
   NOT_RUN,
   READ_TOOL,
