@@ -213,6 +213,10 @@ export async function runFastPath(
   // Written before the excerpts leave the Mac: what was read is on record whatever comes of the request.
   const chunkIds = pack.excerpts.map((excerpt) => excerpt.chunk.id)
   recordReads(db, { at: new Date(clock.now()).toISOString(), actor: READ_ACTOR, purposeRef: request.answerId, chunkIds })
+  // The brief was built at the ask and the search awaited since: once anything the request would carry is deleted, it is not sent, and the
+  // answer ends as on a changed source. Nothing awaits between this look and the request, so no deletion stored in between rides along.
+  const erased = erasedSince(db, sentObjects({ pack, brief: request.brief ?? null }), request.askedAt)
+  if (erased) return { state: "not_recorded", reason: "source_stale" }
   hooks.state("generating")
   const checking = { withdraw, byMeaning: withdraw ? byMeaningAlone(retrieval, pack) : new Set<number>() }
   progress.byMeaning = checking.byMeaning

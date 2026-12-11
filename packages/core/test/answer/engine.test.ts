@@ -783,6 +783,24 @@ describe("the objects an answer was cut from", () => {
       expect(objectsOf(bench)).toEqual([])
     })
 
+    test("end the answer before its model is sent anything when one its links were read from is deleted while the search runs", async () => {
+      const bench = await seededBench()
+      const brief = reviewBrief(bench)
+      const { engine, runner, told } = engineOver(bench, [KICKOFF_TITLE], {
+        briefFor: () => brief,
+        onSearch: () => append(bench, [removal("tombstone", OWNER_ISSUE, "2026-12-04T15:00:30.000Z")])
+      })
+      runner.reply(said("The plan is to migrate billing to the new ledger service [E1]\n"), ended())
+
+      const id = engine.ask({ question: QUESTION, trigger: "typed", meetingId: meetingIn(bench) })
+      const end = await told.end(id)
+
+      expect(end).toMatchObject({ outcome: "not_recorded", reason: "source_stale" })
+      expect(runner.callsTo("answer.fast")).toEqual([])
+      expect(told.of(id)).not.toContainEqual({ type: "state", state: "generating" })
+      expect(readAnswer(bench.db, id)).toMatchObject({ state: "not_recorded", text: null })
+    })
+
     test("are none of the brief's for an answer code composed from the record: no model was sent the brief", async () => {
       const bench = await trackedBench()
       append(bench, [OWNER_ISSUE])
