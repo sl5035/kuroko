@@ -122,9 +122,8 @@ export async function recordExtraction(host: EvalHost, seams: ExtractionSeams): 
 }
 
 /**
- * Puts every labelled unit once to the extraction model of a core that answers from a recording made with a provider, and reaches none.
- * Rejects at the first unit the recording does not answer, or whose call the breaker turned away once the recording failed three in a row,
- * naming it and saying what a recording rests on and what to do without a key.
+ * Puts every labelled unit once to the extraction model of a core that answers from a recording made with a provider, and reaches none:
+ * rejects at the first unit the recording does not answer or whose call the breaker turned away, naming it and saying what to do.
  */
 export async function replayExtraction(
   recording: readonly string[],
@@ -218,9 +217,8 @@ function rejectionOf(err: unknown): { rejected: string } {
 }
 
 /**
- * Throws what a replay stops with at a unit whose reading failed. A call the recording has no line for is answered `internal`,
- * as any fault inside the core is, and one the breaker turned away `provider_error`: for these the error says what to do. Any other
- * refusal is thrown on as it came.
+ * Throws what a replay stops with at a unit whose call found no line, answered `internal` as any fault inside the core is, or was turned
+ * away by the breaker, answered `provider_error`, saying what to do; any other refusal is thrown on as it came.
  */
 function stopAt(unit: LabelledUnit, err: unknown): never {
   if (!(err instanceof RpcError) || (err.code !== "internal" && err.code !== "provider_error")) throw err

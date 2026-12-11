@@ -426,9 +426,8 @@ function planReading(
 }
 
 /**
- * Stores what a reading planned in place of what the unit's earlier readings gave, and notes it with every object whose words shaped
- * it: those the model was sent, those of each decision in force a verdict filed one of its decisions against, and those an earlier
- * reading was sent whose filing of a statement it keeps.
+ * Stores what a reading planned in place of what the unit's earlier readings gave, noting it with every object whose words shaped it: those
+ * the model was sent, of each decision in force a verdict filed one of its decisions against, and behind each earlier filing it keeps.
  */
 function storeReading(seams: ExtractSeams, started: Started, { reply }: Read, planned: Planned): Stored {
   const { db } = seams

@@ -2,9 +2,8 @@ import type { BriefLink, MeetingBrief } from "../../ledger/brief"
 import { escapeWrapper } from "../evidence"
 
 /**
- * What the fast path tells a model, under a version name stored with every answer. A change to any text here, or to a record's words as
- * `recordLines`, `decisionLine` and the pack write them, takes a new name: an answer can always be traced to the words it was asked
- * for with.
+ * What the fast path tells a model, under a version name stored with every answer: a change to any text here, or to a record's words as
+ * `recordLines`, `decisionLine` and the pack write them, takes a new name, so an answer can be traced to the words it was asked for with.
  */
 export const FAST_PROMPT = {
   version: "fast-6",
