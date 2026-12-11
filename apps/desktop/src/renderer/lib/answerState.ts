@@ -177,7 +177,7 @@ function changed(answers: AnswerView[], answerId: string, change: (answer: Answe
 
 /** A line as its check left it. One that was withdrawn keeps its number and its kind, and nothing of what it said. */
 function checked(line: AnswerLine, { state, reason }: LineCheck): AnswerLine {
-  const kept = state === "withdrawn" ? { text: "", citations: [], screenOnly: false } : {}
+  const kept = state === "withdrawn" ? { text: "", citations: [], screenOnly: false, general: false, meeting: false } : {}
   return { ...line, ...kept, state, reason, confirmed: state === "confirmed" }
 }
 

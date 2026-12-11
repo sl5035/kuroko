@@ -27,6 +27,8 @@ const HEADLINE: AnswerLine = {
   text: "ENG-101 is In Review",
   citations: [1],
   screenOnly: false,
+  general: false,
+  meeting: false,
   state: "checking",
   reason: null,
   confirmed: false
@@ -37,6 +39,8 @@ const BULLET: AnswerLine = {
   text: "It was In Progress before",
   citations: [1, 2],
   screenOnly: false,
+  general: false,
+  meeting: false,
   state: "checking",
   reason: null,
   confirmed: false
@@ -363,6 +367,8 @@ describe("what the check of a line came to", () => {
     text: "",
     citations: [],
     screenOnly: false,
+    general: false,
+    meeting: false,
     state: "withdrawn",
     reason,
     confirmed: false
@@ -387,11 +393,30 @@ describe("what the check of a line came to", () => {
   })
 
   it("takes a withdrawn line's text, what it cited and its screen mark away, and keeps its number and its kind in its place", () => {
-    const ofTheScreen: AnswerLine = { ...BULLET, citations: [], screenOnly: true, state: "not_confirmed", reason: "unavailable" }
+    const ofTheScreen: AnswerLine = {
+      ...BULLET,
+      citations: [],
+      screenOnly: true,
+      general: false,
+      meeting: false,
+      state: "not_confirmed",
+      reason: "unavailable"
+    }
 
     expect(shown(...both, check("a1", 2, CONTRADICTED))[0].lines).toEqual([
       HEADLINE,
-      { n: 2, kind: "bullet", text: "", citations: [], screenOnly: false, state: "withdrawn", reason: "contradicted", confirmed: false }
+      {
+        n: 2,
+        kind: "bullet",
+        text: "",
+        citations: [],
+        screenOnly: false,
+        general: false,
+        meeting: false,
+        state: "withdrawn",
+        reason: "contradicted",
+        confirmed: false
+      }
     ])
     // A line that had been confirmed goes with its headline all the same, and is confirmed no more.
     const headlineGone = shown(...both, check("a1", 2, SUPPORTED), check("a1", 1, CONTRADICTED), check("a1", 2, WENT_ALONG))[0]

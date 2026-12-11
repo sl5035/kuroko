@@ -111,9 +111,15 @@ export function endInWords({ state, reason, error, lines, stored }: Ended): stri
   if (state === "cited") return null
   // A line that was withdrawn keeps its place and says nothing: what the answer rests on is what its other lines rest on.
   const standing = lines.filter((line) => line.state !== "withdrawn")
-  return standing.length > 0 && standing.every(({ screenOnly }) => screenOnly)
-    ? t("It rests on your screen alone: no source was checked against it.")
-    : t("Only part of the reply passed its checks.")
+  if (standing.length === 0 || standing.some(({ citations }) => citations.length > 0)) return t("Only part of the reply passed its checks.")
+  if (standing.every(({ screenOnly }) => screenOnly)) return t("It rests on your screen alone: no source was checked against it.")
+  if (standing.every(({ general, meeting, screenOnly }) => general && !meeting && !screenOnly)) {
+    return t("It comes from general knowledge, not from your sources: nothing checked it.")
+  }
+  if (standing.every(({ general, meeting, screenOnly }) => meeting && !general && !screenOnly)) {
+    return t("It rests on what was said in this meeting, not on your sources.")
+  }
+  return t("It rests on none of your sources: each line says what it rests on.")
 }
 
 /** Said in the place of an answer the core has no more: an answer asked in a meeting goes when the meeting is erased. */
@@ -162,6 +168,16 @@ export function trailStepInWords({ tool, say, found }: TrailStep): string {
 /** Said of a line that rests on the picture of the screen alone, which the core cannot read. */
 export function screenOnlyInWords(): string {
   return t("This line rests on your screen alone: no source was checked against it.")
+}
+
+/** Said of a line that cites the model's general knowledge, which no source of the user's holds. */
+export function generalInWords(): string {
+  return t("This line comes from the model's general knowledge, not from your sources: nothing checked it.")
+}
+
+/** Said of a line that cites what was said in the meeting the question was asked in. */
+export function heardInWords(): string {
+  return t("This line rests on what was said in this meeting, as speech recognition heard it.")
 }
 
 /** What a source is called in its row: its title, or its kind where the core's store names that alone. */

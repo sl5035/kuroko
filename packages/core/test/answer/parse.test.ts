@@ -9,8 +9,8 @@ function read(...pieces: string[]): ReplyPart[] {
   return [...pieces.flatMap((piece) => reader.feed(piece)), ...reader.end()]
 }
 
-function line(kind: LineKind, text: string, excerpts: number[], screen = false): ReplyPart {
-  return { type: "line", line: { kind, text, excerpts, screen } }
+function line(kind: LineKind, text: string, excerpts: number[], screen = false, general = false, meeting = false): ReplyPart {
+  return { type: "line", line: { kind, text, excerpts, screen, general, meeting } }
 }
 
 function word(replyWord: ReplyWord): ReplyPart {
@@ -126,10 +126,20 @@ describe("the citation marks of a line", () => {
     ])
   })
 
-  test("are only those written exactly as [E1] or [S]: anything else stays in the text and cites nothing", () => {
-    expect(read("One [E1, E3]\n- Two [e1] (E2) [E] [s]\n- Three E1\n")).toEqual([
+  test("may name general knowledge and what was said in the meeting, alone or beside excerpts", () => {
+    expect(
+      read("Jogging moves a robot by hand, a step at a time [G]\n- Ravi tried it on the arm today [M][E2]\n- It needs four points [G][M]\n")
+    ).toEqual([
+      line("headline", "Jogging moves a robot by hand, a step at a time", [], false, true),
+      line("bullet", "Ravi tried it on the arm today", [2], false, false, true),
+      line("bullet", "It needs four points", [], false, true, true)
+    ])
+  })
+
+  test("are only those written exactly as [E1], [S], [G] or [M]: anything else stays in the text and cites nothing", () => {
+    expect(read("One [E1, E3]\n- Two [e1] (E2) [E] [s] [g] [m] [GM]\n- Three E1\n")).toEqual([
       line("headline", "One [E1, E3]", []),
-      line("bullet", "Two [e1] (E2) [E] [s]", []),
+      line("bullet", "Two [e1] (E2) [E] [s] [g] [m] [GM]", []),
       line("bullet", "Three E1", [])
     ])
   })

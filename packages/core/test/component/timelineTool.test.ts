@@ -125,7 +125,18 @@ function viewLabel(n: number, day: string): string {
 
 /** The answer's one line as the store keeps it once its check has confirmed it: a headline that cites one excerpt. */
 function confirmedLine(text: string, n: number): StoredLine {
-  return { n: 1, kind: "headline", text, citations: [n], screenOnly: false, state: "confirmed", reason: "supported", confirmed: true }
+  return {
+    n: 1,
+    kind: "headline",
+    text,
+    citations: [n],
+    screenOnly: false,
+    general: false,
+    meeting: false,
+    state: "confirmed",
+    reason: "supported",
+    confirmed: true
+  }
 }
 
 /** A connection of the test's own to a core's database, opened the way the core opens its own. */

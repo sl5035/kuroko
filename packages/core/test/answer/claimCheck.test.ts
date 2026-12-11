@@ -65,7 +65,7 @@ const EXCERPTS: SegmentedExcerpt[] = [
 const INPUT: ClaimInput = {
   question: "Who is rotating the signing keys?",
   above: ["Ingrid Solberg is rotating the signing keys.", "Ravi Menon had them before her."],
-  line: { kind: "bullet", text: "She took them over on 2025-03-14.", excerpts: [2, 1], screen: false },
+  line: { kind: "bullet", text: "She took them over on 2025-03-14.", excerpts: [2, 1], screen: false, general: false, meeting: false },
   excerpts: EXCERPTS
 }
 
@@ -149,7 +149,7 @@ const SEVEN_CASES: [what: string, text: string, cites: number[], reply: ClaimRep
 
 /** A line of an answer that says this and cites the excerpts of these numbers. */
 function lineOf(text: string, cites: number[]): ReplyLine {
-  return { kind: "headline", text, excerpts: cites, screen: false }
+  return { kind: "headline", text, excerpts: cites, screen: false, general: false, meeting: false }
 }
 
 /** What a reply comes to for such a line over the two excerpts, when a line that is objected to is taken away. */

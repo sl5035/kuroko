@@ -2,7 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test"
 import { homePaths } from "@kuroko/core/client"
 import { connectWhenServed, CORE_READY_MS, loggedOf, SAMPLE_WORKSPACE, test, windowAt } from "./support"
 
-/** A question no source can answer: the core has none yet. No log may hold a word of it. */
+/** A question no source can answer, the core having none yet, that general knowledge could. No log may hold a word of it. */
 const NOWHERE = "do quokkas nest in burrows"
 /** A question that names an issue of the sample workspace, so the core gets as far as its model, for which it has no key. */
 const IN_THE_SOURCES = "is ENG-101 done"
@@ -42,15 +42,15 @@ test("a question typed in the panel is the core's to answer, and a panel that is
   let panel = await windowAt(app, "#/chat")
   await expect(panel.getByRole("textbox", { name: "Question" })).toBeVisible()
 
-  // A core with no source has nothing to search, and says so without asking any model.
+  // A core with no source has nothing to search, and still asks its model, which may know the answer from elsewhere. It
+  // holds no key, and the app has none of its own to fall back on: the answer fails, and says what to do.
   await ask(panel, NOWHERE)
   await expect(answers(panel)).toHaveCount(1)
   await expect(answers(panel).first()).toContainText(NOWHERE)
-  await expect(answers(panel).first()).toContainText("Not recorded")
-  await expect(answers(panel).first()).toContainText("Nothing in your sources matches the question.")
+  await expect(answers(panel).first()).toContainText("Failed")
+  await expect(answers(panel).first()).toContainText("No model is set up to answer, or its provider refused the key.")
 
-  // With a source that names what is asked about, the core gets as far as its model. It holds no key, and the app has
-  // none of its own to fall back on: the answer fails, and says what to do.
+  // With a source that names what is asked about, the core gets as far as its model in the same way.
   const client = await connectWhenServed(homePaths(home).socket)
   await client.call("dev.seed", { path: SAMPLE_WORKSPACE })
   await ask(panel, IN_THE_SOURCES)
@@ -65,8 +65,8 @@ test("a question typed in the panel is the core's to answer, and a panel that is
   expect(ids).toHaveLength(2)
   expect(await client.call("answer.get", { answerId: ids[0] })).toMatchObject({
     question: NOWHERE,
-    state: "not_recorded",
-    reason: "nothing_found"
+    state: "failed",
+    error: "not_configured"
   })
   expect(await client.call("answer.get", { answerId: ids[1] })).toMatchObject({
     question: IN_THE_SOURCES,
@@ -90,7 +90,7 @@ test("a question typed in the panel is the core's to answer, and a panel that is
   panel = await windowAt(app, "#/chat")
   await expect(answers(panel)).toHaveCount(2)
   await expect(answers(panel).first()).toContainText(NOWHERE)
-  await expect(answers(panel).first()).toContainText("Not recorded")
+  await expect(answers(panel).first()).toContainText("Failed")
   await expect(answers(panel).nth(1)).toContainText(IN_THE_SOURCES)
   await expect(answers(panel).nth(1)).toContainText("Failed")
   await panel.screenshot({ path: test.info().outputPath("answers-read-back.png") })

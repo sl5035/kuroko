@@ -28,7 +28,8 @@ export const ANSWER_ID_SCHEMA = z.string().min(1)
 
 /**
  * How an answer can end. It is `cited` when its headline passed and a line of it cites an excerpt, and `partial` when lines
- * passed without that: the headline was dropped, or every line rests on the user's screen alone.
+ * passed without that: the headline was dropped, or no line cites an excerpt, every one resting on the screen, the meeting or
+ * general knowledge.
  */
 export const ANSWER_OUTCOMES = ["cited", "partial", "conflicting", "not_recorded", "failed", "cancelled"] as const
 
@@ -94,9 +95,13 @@ export const ANSWER_LINE_SCHEMA = z
     text: z.string(),
     // The numbers of the excerpts the line rests on; none for a line that was withdrawn.
     citations: z.array(z.int().positive()),
-    // Whether it rests on the image sent with the question alone: the core cannot read an image, so the line's names and
-    // numbers were held against nothing, and nothing checks what it claims.
+    // Whether it rests on the image sent with the question alone, citing no excerpt, the meeting or general knowledge: the core
+    // cannot read an image, so the line's names and numbers were held against nothing, and nothing checks what it claims.
     screenOnly: z.boolean(),
+    // Whether it cites general knowledge: what the model knows of the world, which no source of the team's holds and nothing checks.
+    general: z.boolean(),
+    // Whether it cites what was said in the meeting the question was asked in, which its names and numbers were held to.
+    meeting: z.boolean(),
     state: ANSWER_LINE_STATE_SCHEMA,
     // Why the line is in that state; null while its check is under way, and then only.
     reason: ANSWER_LINE_REASON_SCHEMA.nullable(),
@@ -105,7 +110,10 @@ export const ANSWER_LINE_SCHEMA = z
   })
   .refine(({ state, reason }) => (state === "checking") === (reason === null))
   .refine(({ state, confirmed }) => (state === "confirmed") === confirmed)
-  .refine(({ state, text, citations, screenOnly }) => state !== "withdrawn" || (text === "" && citations.length === 0 && !screenOnly))
+  .refine(
+    ({ state, text, citations, screenOnly, general, meeting }) =>
+      state !== "withdrawn" || (text === "" && citations.length === 0 && !screenOnly && !general && !meeting)
+  )
 
 /** An excerpt an answer cites, with what it takes to show it; search.open opens it by its chunk. */
 export const ANSWER_CITATION_SCHEMA = z.strictObject({

@@ -251,7 +251,18 @@ type SampleCore = Awaited<ReturnType<typeof sampleCore>>
 
 /** The one line of an answer composed from the record, as it is stored: confirmed by the record, which is its check. */
 function recorded(text: string): unknown {
-  return { n: 1, kind: "headline", text, citations: [1], screenOnly: false, state: "confirmed", reason: "record", confirmed: true }
+  return {
+    n: 1,
+    kind: "headline",
+    text,
+    citations: [1],
+    screenOnly: false,
+    general: false,
+    meeting: false,
+    state: "confirmed",
+    reason: "record",
+    confirmed: true
+  }
 }
 
 /** Puts each unit the replies are written for to the model, answered by its own reply; what code kept of each, by the object named. */
@@ -479,6 +490,8 @@ describe("the small workspace's cap on webhook retries, changed in its chat, rea
           text: CAP_LINE,
           citations: [n],
           screenOnly: false,
+          general: false,
+          meeting: false,
           state: "confirmed",
           reason: "supported",
           confirmed: true

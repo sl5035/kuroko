@@ -9,6 +9,8 @@ import {
   checkInWords,
   checkReasonInWords,
   endInWords,
+  generalInWords,
+  heardInWords,
   needsKey,
   notConfirmedInWords,
   screenOnlyInWords,
@@ -123,6 +125,16 @@ export const PanelAnswer = memo(function PanelAnswer({ answer, dim, onOpenSource
             {line.screenOnly && (
               <span title={screenOnlyInWords()} className={cn(CHIP, "bg-white/[0.06] text-fg-3")}>
                 {t("Screen only")}
+              </span>
+            )}
+            {line.meeting && (
+              <span title={heardInWords()} className={cn(CHIP, "bg-white/[0.06] text-fg-3")}>
+                {t("This meeting")}
+              </span>
+            )}
+            {line.general && (
+              <span title={generalInWords()} className={cn(CHIP, "bg-white/[0.06] text-fg-3")}>
+                {t("General knowledge")}
               </span>
             )}
             <span title={checkReasonInWords(line)} className={cn(CHIP, CHECK_CHIP, CHECKS[line.state])}>

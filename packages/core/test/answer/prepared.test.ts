@@ -11,6 +11,8 @@ const LINE: AnswerLine = {
   text: "Theo Brandt owns the billing migration",
   cites: [1],
   screenOnly: false,
+  general: false,
+  meeting: false,
   state: "checking",
   reason: null,
   confirmed: false
