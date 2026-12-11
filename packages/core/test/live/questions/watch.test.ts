@@ -63,7 +63,7 @@ describe("the watch for questions, at a turn's end", () => {
         mark: true,
         names: 0,
         joined: false,
-        promptVersion: "trigger-1",
+        promptVersion: "trigger-2",
         verdict: null,
         kind: null,
         outcome: "pending",
@@ -80,7 +80,7 @@ describe("the watch for questions, at a turn's end", () => {
         firstSeq: 1,
         lastSeq: 1,
         turnEndMs: 3_600,
-        features: { words: 7, mark: true, shape: "wh", social: false },
+        features: { words: 7, mark: true, shape: "wh", social: false, asksWhatIs: false },
         names: [],
         joined: false,
         heardAt: 0,
@@ -133,6 +133,19 @@ describe("the watch for questions, at a turn's end", () => {
 
     expect(heard(bench)).toEqual(["So, who owns ENG-102 now?"])
     expect(records(bench)).toMatchObject([{ firstSeq: 2, words: 4 }])
+  })
+
+  test("makes a candidate of a question of two words that asks what something is and ends in a question mark, and asks of it as of any", async () => {
+    const bench = openWatchBench()
+    bench.models.openai.reply([verdict("ask", "other")])
+
+    turnOf(bench, "What's Kafka.")
+    turnOf(bench, "What's Kafka?")
+    await bench.clock.turn()
+
+    expect(heard(bench)).toEqual(["What's Kafka?"])
+    expect(records(bench)).toMatchObject([{ firstSeq: 2, words: 2, shape: "wh", mark: true, verdict: "ask", kind: "other" }])
+    expect(bench.told).toEqual(["nominated 1 at 0", "asked 1 other at 0"])
   })
 
   test("never makes a candidate of a statement that names a known person, and looks up no name of it", async () => {
@@ -262,7 +275,7 @@ describe("the watch for questions, and the classifier", () => {
     expect(bench.candidates.map(({ text }) => text)).not.toContain("Who owns heron ticket 13 now?")
     expect(records(bench).slice(-2)).toMatchObject([
       { turnEndMs: 59_999, promptVersion: null, verdict: null, kind: null, outcome: "rationed", names: 0, classifyMs: null },
-      { turnEndMs: 60_000, promptVersion: "trigger-1", verdict: "no", outcome: "judged", names: 1 }
+      { turnEndMs: 60_000, promptVersion: "trigger-2", verdict: "no", outcome: "judged", names: 1 }
     ])
     expect(bench.logger.records.at(-2)?.fields).toMatchObject({ outcome: "rationed", classifyMs: null })
   })
