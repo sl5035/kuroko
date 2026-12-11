@@ -51,7 +51,7 @@ describe("judgeDecisions", () => {
 
   test("finds a quote copied from the line as the model was shown it, its blanks run together and its unseen marks gone", async () => {
     const bench = answering(replying())
-    const newer = { ...PAIR.newer, line: "Agreed.\nDecision: keep audit​ logs  for  30 days." }
+    const newer = { ...PAIR.newer, line: "Agreed.\nDecision: keep audit\u200b logs  for\u2028 30 days." }
 
     expect(await judgeOn(bench, { ...PAIR, newer })).toEqual({ outcome: "judged", verdict: "supersedes", quotesFound: true })
   })
