@@ -167,3 +167,7 @@ export const EXTRACTION_DROP_REASONS = [
   "duplicate"
 ] as const
 export type ExtractionDropReason = (typeof EXTRACTION_DROP_REASONS)[number]
+
+/** What a model's verdict says of two decisions on one question, the later against the earlier. */
+export const DECISION_VERDICTS = ["same", "compatible", "scoped", "supersedes", "conflicts"] as const
+export type DecisionVerdict = (typeof DECISION_VERDICTS)[number]
