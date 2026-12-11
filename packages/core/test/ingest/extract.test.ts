@@ -1493,6 +1493,106 @@ describe("extractUnit, of a decision put to the verdict", () => {
     expect(extractionJobs(bench)).toEqual([queuedJob(EXTRACT_JOB, windowAt(90))])
   })
 
+  test.each<[DecisionVerdict, string, number]>([
+    ["same", MOVING_KEY, 2],
+    ["conflicts", KEEPING_KEY, 3]
+  ])(
+    "goes with a decision a %s verdict filed beside the decision in force, read again since with no verdict, when that one is deleted",
+    async (verdict, valueKey, tier) => {
+      const bench = withPair()
+      const { first } = await readMove(bench)
+      await readKeeping(bench, judging(verdict))
+      bench.models.openai.extractReply(replying(decision(KEEPING_QUOTE, WHERE_QUESTION)))
+      await extractUnit(bench.seams, windowAt(90), { budget: "asked", again: true })
+      const again = [decisionsStored(bench), sentTo(bench, readingOf(KEEPING)), bench.models.openai.verdictRequests.length]
+
+      append(bench, [removal("tombstone", MOVING, at(100))])
+
+      expect(again).toEqual([
+        [
+          { objectId: "m9", subjectId: first, valueKey: MOVING_KEY, tier: 2 },
+          { objectId: "m10", subjectId: first, valueKey, tier }
+        ],
+        inOrder([MOVED, KEPT]),
+        1
+      ])
+      expect([readings(bench), modelClaims(bench), objectsSent(bench)]).toEqual([[], [], 0])
+    }
+  )
+
+  test("goes with a decision a same verdict filed beside the decision in force, its message edited and read again since, when that one is deleted", async () => {
+    const bench = withPair()
+    const { first } = await readMove(bench)
+    await readKeeping(bench, judging("same"))
+    const edited = message("m10", { createdAt: at(90), text: `${KEEPING_TEXT} Thanks, all.` }, { occurredAt: at(95) })
+    append(bench, [edited])
+    bench.models.openai.extractReply(replying(decision(KEEPING_QUOTE, WHERE_QUESTION)))
+    const outcome = await read(bench, windowAt(90))
+    const again = [decisionsStored(bench), sentTo(bench, readingOf(edited)), bench.models.openai.verdictRequests.length]
+
+    append(bench, [removal("tombstone", MOVING, at(100))])
+
+    expect(outcome).toMatchObject({ outcome: "read", stored: 1 })
+    expect(again).toEqual([
+      [
+        { objectId: "m9", subjectId: first, valueKey: MOVING_KEY, tier: 2 },
+        { objectId: "m10", subjectId: first, valueKey: MOVING_KEY, tier: 2 }
+      ],
+      inOrder([MOVED, KEPT]),
+      1
+    ])
+    expect([modelClaims(bench), bench.db.all("SELECT value_key AS valueKey FROM fact WHERE subject_id = ?", first)]).toEqual([[], []])
+  })
+
+  test("leaves no word of a deleted decision in force in the value of a decision a same verdict filed beside it, read again since", async () => {
+    const hostingText = 'We host the search index on "cluster blue" from today.'
+    const hostingQuote = 'host the search index on "cluster blue" from today'
+    const stayingQuote = "leave the index where it is, on the blue one"
+    const bench = openReadingBench()
+    const hosting = message("m9", { createdAt: at(30), text: hostingText })
+    append(bench, [hosting, message("m10", { createdAt: at(90), text: "We leave the index where it is, on the blue one." })])
+    bench.models.openai.extractReply(replying(decision(hostingQuote, WHERE_QUESTION)))
+    await read(bench, windowAt(30))
+    bench.models.openai.extractReply(replying(decision(stayingQuote, WHERE_QUESTION)))
+    bench.models.openai.verdictReply(judging("same", { new_quote: stayingQuote, old_quote: hostingQuote }))
+    await read(bench, windowAt(90))
+    bench.models.openai.extractReply(replying(decision(stayingQuote, WHERE_QUESTION)))
+    await extractUnit(bench.seams, windowAt(90), { budget: "asked", again: true })
+    const again = bench.db.all("SELECT object_id AS objectId, value_key AS valueKey FROM claim WHERE predicate = 'decision' ORDER BY 1")
+
+    append(bench, [removal("tombstone", hosting, at(100))])
+
+    expect(again).toEqual([
+      { objectId: "m10", valueKey: "choice:cluster blue" },
+      { objectId: "m9", valueKey: "choice:cluster blue" }
+    ])
+    expect(bench.db.all("SELECT value_key AS valueKey FROM fact WHERE predicate = 'decision' AND retracted_at IS NULL")).toEqual([])
+    expect(modelClaims(bench)).toEqual([])
+  })
+
+  test("goes with a decision a same verdict filed beside the decision in force of another account, read again since, in that account's removal", async () => {
+    const bench = openReadingBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [MOVING], { accountId: OTHER_ACCOUNT })
+    append(bench, [KEEPING])
+    bench.models.openai.extractReply(replying(decision(MOVING_QUOTE, WHERE_QUESTION)))
+    await extractUnit(bench.seams, { ...windowAt(30), accountId: OTHER_ACCOUNT }, { budget: "unprompted" })
+    await readKeeping(bench, judging("same"))
+    bench.models.openai.extractReply(replying(decision(KEEPING_QUOTE, WHERE_QUESTION)))
+    await extractUnit(bench.seams, windowAt(90), { budget: "asked", again: true })
+    const again = decisionsStored(bench).map(({ objectId, valueKey }) => [objectId, valueKey])
+
+    setAccountStatus(bench.db, OTHER_ACCOUNT, "disconnected")
+    let steps = 0
+    while (steps < 50 && removeTimelineStep(bench.db, OTHER_ACCOUNT, at(100)).taken) steps += 1
+
+    expect(again).toEqual([
+      ["m9", MOVING_KEY],
+      ["m10", MOVING_KEY]
+    ])
+    expect(modelClaims(bench)).toEqual([])
+  })
+
   test("puts four pairs of one reading to the verdict and files the fifth on its own topic", async () => {
     const bench = openReadingBench()
     const placing = (service: string, cluster: string): string => `run the ${service} on the ${cluster} cluster`

@@ -248,6 +248,7 @@ export {
   deleteExtractionRuns,
   hasExtractionRun,
   insertExtractionRun,
+  objectsSentTo,
   runsSentAccount,
   runsSentObject,
   unitRuns,

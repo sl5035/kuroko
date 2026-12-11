@@ -10,6 +10,7 @@ import type { FactKey, NewClaim } from "../store/claims"
 import type { Db } from "../store/database"
 import { readEntity } from "../store/entities"
 import { storedVersion, versionsBefore, type ObjectRef } from "../store/events"
+import { objectsSentTo } from "../store/extractionRuns"
 import {
   foundTopic,
   keepQuestions,
@@ -79,6 +80,8 @@ export interface DecisionPlan {
   asks: VerdictAsk[]
   /** The objects of the decisions in force that a pair of this reading was put to the verdict against: the reading was shaped by their words. */
   sent: ObjectRef[]
+  /** The objects sent to each earlier reading whose filing of a statement this one keeps: a filing kept rests on the words that shaped it. */
+  inherited: ObjectRef[]
   /** The decisions the reading passed and does not store: on a known item, said to commit or report, or new with no question kept. */
   left: number
 }
@@ -108,6 +111,8 @@ interface Filing {
   ask?: VerdictAsk
   /** The object of the decision in force that a verdict filed it against. */
   judgedAgainst?: ObjectRef
+  /** The earlier reading whose filing of this statement it keeps. */
+  keptFrom?: string
 }
 
 /** What a plan reads and gathers while it files a reading's decisions in turn. */
@@ -263,8 +268,9 @@ export function planDecisions(
   },
   judged: ReadonlyMap<string, Judged>
 ): DecisionPlan {
-  const plan: DecisionPlan = { claims: [], topics: [], questions: [], asks: [], sent: [], left: 0 }
+  const plan: DecisionPlan = { claims: [], topics: [], questions: [], asks: [], sent: [], inherited: [], left: 0 }
   const named = new Map<string, string>()
+  const keptFrom = new Set<string>()
   const { previous, verdicts, timeZone } = reading
   const planning: Planning = { plan, named, finderOf: versionFinders(db), previous, verdicts, timeZone, judged }
   for (const statement of passed) {
@@ -282,11 +288,13 @@ export function planDecisions(
     if (filing.ask !== undefined) plan.asks.push(filing.ask)
     const against = filing.judgedAgainst
     if (against !== undefined && !plan.sent.some((object) => isOfObject(object, against))) plan.sent.push(against)
+    if (filing.keptFrom !== undefined) keptFrom.add(filing.keptFrom)
     if (read.question === undefined) continue
     const names = topicsNamed(db, read.question, named).every((topic) => topic === filing.topic)
     plan.questions.push({ claimId: claim.id, question: read.question, names })
     if (names) named.set(foldName(read.question), filing.topic)
   }
+  plan.inherited.push(...objectsSentTo(db, [...keptFrom]))
   return plan
 }
 
@@ -370,7 +378,8 @@ function readBefore(db: Db, read: ReadDecision, finderOf: VersionFinder): Filing
   const [earliest] = same.toSorted(earlierFirst)
   if (earliest === undefined || same.some(({ subjectId }) => subjectId !== earliest.subjectId)) return undefined
   const effectiveFrom = earliest.effectiveFrom < read.effectiveFrom ? earliest.effectiveFrom : read.effectiveFrom
-  return { topic: earliest.subjectId, tier: earliest.tier, key: earliest.valueKey, effectiveFrom, founds: false }
+  const keptFrom = earliest.derivationId
+  return { topic: earliest.subjectId, tier: earliest.tier, key: earliest.valueKey, effectiveFrom, founds: false, keptFrom }
 }
 
 /**

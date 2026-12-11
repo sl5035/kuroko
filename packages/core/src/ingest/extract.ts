@@ -423,7 +423,8 @@ function planReading(
 
 /**
  * Stores what a reading planned in place of what the unit's earlier readings gave, and notes it with every object whose words shaped
- * it: those the model was sent, and those of each decision in force a verdict filed one of its decisions against.
+ * it: those the model was sent, those of each decision in force a verdict filed one of its decisions against, and those an earlier
+ * reading was sent whose filing of a statement it keeps.
  */
 function storeReading(seams: ExtractSeams, started: Started, { reply }: Read, planned: Planned): Stored {
   const { db } = seams
@@ -433,7 +434,7 @@ function storeReading(seams: ExtractSeams, started: Started, { reply }: Read, pl
   const proposed = reply?.claims.length ?? 0
   const kept = claims.length + decisions.claims.length
   const run = { derivationId, ...context.unit, model, promptVersion: EXTRACT_PROMPT.version, proposed, kept, at }
-  insertExtractionRun(db, run, [...context.sent, ...decisions.sent])
+  insertExtractionRun(db, run, [...context.sent, ...decisions.sent, ...decisions.inherited])
   return { reply, checked, claims: kept, decisions, changed }
 }
 

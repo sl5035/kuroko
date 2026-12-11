@@ -568,7 +568,7 @@ async function readUnit(
     const changed = replaceDecidedReading(db, previous, claimsOf(passed, context, derivationId), plan, readAt)
     deleteExtractionRuns(db, previous)
     const run = { derivationId, ...context.unit, model: MODEL, promptVersion: EXTRACT_PROMPT.version, proposed: 0, kept: 0, at: readAt }
-    insertExtractionRun(db, run, [])
+    insertExtractionRun(db, run, [...context.sent, ...plan.sent, ...plan.inherited])
     return { passed, plan, changed, stated, readAt }
   })
 }
@@ -1592,6 +1592,24 @@ describe("planDecisions: a pair only a verdict can tell apart", () => {
     expect(decided(db, topicAt(backoff, FIXED))).toBe(`${FIXED_KEY}[10-05T14:00,open)`)
   })
 
+  test("carries what the reading that filed a statement by a verdict was sent to the reading that keeps that filing, asking nothing", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const backoff = design(db, `${FIXED}.`)
+    await readUnit(bench, documentUnit(backoff), [{ line: 2, quote: FIXED, speech_act: "states", new_topic: RETRIED }])
+    const standing = onlyDecision(db, DESIGN)
+    const jitter = stored(db, JITTER_MESSAGE, `Decision: ${JITTER}.`, THREAD_AT)
+    const judged = new Map([[topicAt(jitter, JITTER), { standingClaimId: standing.id, judged: judgedAs("same") }]])
+    const statement = { line: 1, quote: JITTER, new_topic: RETRIED }
+    const first = await readUnit(bench, threadUnit(jitter), [statement], { verdicts: true, judged })
+
+    const { plan } = await readUnit(bench, withReply(db, threadUnit(jitter)), [statement], { verdicts: true })
+
+    expect(first.plan.sent).toEqual([objectOf(standing)])
+    expect(onlyDecision(db, JITTER_MESSAGE)).toMatchObject({ subjectId: standing.subjectId, valueKey: standing.valueKey })
+    expect([plan.asks, plan.sent, plan.inherited]).toEqual([[], [], [objectOf(standing)]])
+  })
+
   test("names the object of the decisions in force once among what the reading was shaped by, however many pairs were judged against it", async () => {
     const bench = readingBench()
     const { db } = bench
@@ -1771,6 +1789,7 @@ describe("replaceDecidedReading", () => {
       questions: [{ claimId: "claim-never-stored", question: QUESTION, names: true }],
       asks: [],
       sent: [],
+      inherited: [],
       left: 0
     }
 
