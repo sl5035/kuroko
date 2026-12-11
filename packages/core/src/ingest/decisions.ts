@@ -2,9 +2,9 @@ import { failedWords, numbersOf, UNSEEN } from "../index/words"
 import { replaceReadingClaims } from "../ledger/facts"
 import { foldSingle } from "../ledger/fold"
 import { decisionSentenceKeyOf, extractedClaimIdOf, topicIdOf, type StatementPlace } from "../ledger/ids"
-import { PREDICATES } from "../ledger/predicates"
+import { PREDICATES, TIERS } from "../ledger/predicates"
 import { locateQuote, quoteFinder, type QuoteSpan } from "../ledger/quote"
-import type { Clock } from "../platform/clock"
+import { localDay, type Clock } from "../platform/clock"
 import { foldName, resolveName } from "../store/aliases"
 import type { FactKey, NewClaim } from "../store/claims"
 import type { Db } from "../store/database"
@@ -20,7 +20,7 @@ import {
   type NewTopic
 } from "../store/topics"
 import type { PassedStatement } from "./extractChecks"
-import type { ExtractContext, ExtractLine } from "./extractContext"
+import { paragraphsOf, type ExtractContext, type ExtractLine } from "./extractContext"
 import type { ExtractReply, SpeechAct } from "./extractPrompt"
 import type { JudgedPair } from "./verdict"
 import type { DecisionPair } from "./verdictPrompt"
@@ -104,6 +104,22 @@ interface Filing {
   key: string
   effectiveFrom: string
   founds: boolean
+  /** The pair a verdict must judge before the decision may leave the topic it founds. */
+  ask?: VerdictAsk
+  /** The object of the decision in force that a verdict filed it against. */
+  judgedAgainst?: ObjectRef
+}
+
+/** What a plan reads and gathers while it files a reading's decisions in turn. */
+interface Planning {
+  plan: DecisionPlan
+  /** The topic each question this plan keeps names, by the question folded: what the lookup gives once the plan is stored. */
+  named: ReadonlyMap<string, string>
+  finderOf: VersionFinder
+  previous: readonly string[]
+  verdicts: boolean
+  timeZone: string
+  judged: ReadonlyMap<string, Judged>
 }
 
 /** A locator of a stored version's whole text; undefined where the version holds no text. */
@@ -251,16 +267,16 @@ export function planDecisions(
     /** `firstStatedTimes` of the reading's written decisions. */
     stated: ReadonlyMap<string, string>
   },
-  _judged: ReadonlyMap<string, Judged>
+  judged: ReadonlyMap<string, Judged>
 ): DecisionPlan {
   const plan: DecisionPlan = { claims: [], topics: [], questions: [], asks: [], sent: [], left: 0 }
-  const finderOf = versionFinders(db)
-  // The topic each question this plan keeps names, by the question folded: what the lookup gives once the plan is stored.
   const named = new Map<string, string>()
+  const { previous, verdicts, timeZone } = reading
+  const planning: Planning = { plan, named, finderOf: versionFinders(db), previous, verdicts, timeZone, judged }
   for (const statement of passed) {
     if (statement.predicate !== "decision") continue
     const read = readDecision(db, statement, context, reading.stated)
-    const filing = read === undefined ? undefined : fileDecision(db, read, { plan, named, finderOf, previous: reading.previous })
+    const filing = read === undefined ? undefined : fileDecision(db, read, planning)
     if (read === undefined || filing === undefined) {
       plan.left += 1
       continue
@@ -269,6 +285,9 @@ export function planDecisions(
     if (plan.claims.some(({ id }) => id === claim.id)) continue
     plan.claims.push(claim)
     if (filing.founds && !plan.topics.some(({ id }) => id === filing.topic)) plan.topics.push({ id: filing.topic, createdAt: reading.at })
+    if (filing.ask !== undefined) plan.asks.push(filing.ask)
+    const against = filing.judgedAgainst
+    if (against !== undefined && !plan.sent.some((object) => isOfObject(object, against))) plan.sent.push(against)
     if (read.question === undefined) continue
     const names = topicsNamed(db, read.question, named).every((topic) => topic === filing.topic)
     plan.questions.push({ claimId: claim.id, question: read.question, names })
@@ -338,20 +357,14 @@ function keptQuestion(db: Db, asked: string, quote: string): string | undefined 
 }
 
 /** The topic a decision is filed on, by the first of the rules that holds; undefined for a new decision with no question kept. */
-function fileDecision(
-  db: Db,
-  read: ReadDecision,
-  planning: { plan: DecisionPlan; named: ReadonlyMap<string, string>; finderOf: VersionFinder; previous: readonly string[] }
-): Filing | undefined {
+function fileDecision(db: Db, read: ReadDecision, planning: Planning): Filing | undefined {
   const again = readBefore(db, read, planning.finderOf)
   if (again !== undefined) return again
-  const { own, statement, key, effectiveFrom } = read
-  if (readEntity(db, own)?.type === "topic" || planning.plan.topics.some(({ id }) => id === own)) {
-    return { topic: own, tier: statement.tier, key, effectiveFrom, founds: false }
-  }
+  const { own } = read
+  if (readEntity(db, own)?.type === "topic" || planning.plan.topics.some(({ id }) => id === own)) return filedOn(own, read)
   if (read.question === undefined) return undefined
   const [topic, other] = topicsNamed(db, read.question, planning.named)
-  return topic === undefined || other !== undefined ? founding(read) : joining(db, read, topic, planning.previous)
+  return topic === undefined || other !== undefined ? founding(read) : joining(db, read, read.question, topic, planning)
 }
 
 /**
@@ -381,18 +394,76 @@ function isSameStatement(claim: DecisionClaim, { place, quote }: ReadDecision, f
 }
 
 /**
- * Files a decision on the topic its question names: beside the decision in force where code can tell how the two stand, else on its own
- * topic. A pair only a verdict could tell apart founds its own topic: a plan asks for none.
+ * Files a decision on the topic its question names: beside the decision in force where code can tell how the two stand, else where a
+ * verdict on the pair says.
  */
-function joining(db: Db, read: ReadDecision, topic: string, previous: readonly string[]): Filing {
-  const filed = { topic, tier: read.statement.tier, key: read.key, effectiveFrom: read.effectiveFrom, founds: false }
-  const standing = decisionInForce(db, topic, previous)
+function joining(db: Db, read: ReadDecision, question: string, topic: string, planning: Planning): Filing {
+  const filed = filedOn(topic, read)
+  const standing = decisionInForce(db, topic, planning.previous)
   if (standing === undefined || read.line.spoken || standing.valueKey === read.key) return filed
   const ofItsObject = isOfObject(standing, read.place)
   if (ofItsObject && standing.eventSeq === read.place.eventSeq && overlaps(standing, read.place)) return filed
   // Two values at one instant from two objects are not ordered: the fold would keep one by where its quote starts and drop the other.
   if (!ofItsObject && standing.effectiveFrom === read.effectiveFrom) return founding(read)
-  return TYPED_KEY.test(standing.valueKey) && TYPED_KEY.test(read.key) ? filed : founding(read)
+  return TYPED_KEY.test(standing.valueKey) && TYPED_KEY.test(read.key) ? filed : judging(db, read, question, standing, planning)
+}
+
+/**
+ * Files a decision only a verdict can tell from the one in force: where the verdict handed back against that decision says, else on its
+ * own topic, with an ask while the reading may still ask.
+ */
+function judging(db: Db, read: ReadDecision, question: string, standing: DecisionClaim, planning: Planning): Filing {
+  const against = { accountId: standing.accountId, source: standing.source, objectId: standing.objectId }
+  const handed = planning.judged.get(read.own)
+  if (handed?.standingClaimId === standing.id) return { ...byVerdict(read, standing, handed.judged), judgedAgainst: against }
+  const asking = planning.verdicts && planning.plan.asks.length < MOST_VERDICTS
+  const pair = asking ? verdictPair(db, question, read, standing, planning.timeZone) : undefined
+  return pair === undefined
+    ? founding(read)
+    : { ...founding(read), ask: { placeId: read.own, standingClaimId: standing.id, pair, standing: against } }
+}
+
+/** Where a verdict files the decision read, whichever of the pair it is: beside the one in force only where the two cannot both hold. */
+function byVerdict(read: ReadDecision, standing: DecisionClaim, judged: JudgedPair): Filing {
+  if (judged.outcome === "unanswered" || !judged.quotesFound) return founding(read)
+  const filed = filedOn(standing.subjectId, read)
+  switch (judged.verdict) {
+    case "supersedes":
+      return filed
+    case "same":
+      return { ...filed, key: standing.valueKey }
+    case "conflicts":
+      // Neither replaces the other: the newer is proposed beside the one in force and closes nothing. An older one there would only
+      // dispute what stood at its own time, so it goes apart.
+      return isLater(read, standing) ? { ...filed, tier: Math.min(filed.tier + 1, TIERS.spoken) } : founding(read)
+    case "compatible":
+    case "scoped":
+      return founding(read)
+  }
+}
+
+/** Whether the decision read is the later of the pair: by time, and at one instant by where each stands, as the fold orders them. */
+function isLater(read: ReadDecision, standing: DecisionClaim): boolean {
+  if (read.effectiveFrom !== standing.effectiveFrom) return read.effectiveFrom > standing.effectiveFrom
+  return read.place.quoteStart > standing.ordinal
+}
+
+/** The pair put to the verdict, the earlier first; undefined where the words of the decision in force are no longer stored. */
+function verdictPair(db: Db, question: string, read: ReadDecision, standing: DecisionClaim, timeZone: string): DecisionPair | undefined {
+  const line = lineOf(db, standing)
+  if (line === undefined) return undefined
+  const ours = { line: read.line.text, day: localDay(Date.parse(read.effectiveFrom), timeZone) }
+  const theirs = { line, day: localDay(Date.parse(standing.effectiveFrom), timeZone) }
+  return isLater(read, standing) ? { question, older: theirs, newer: ours } : { question, older: ours, newer: theirs }
+}
+
+/** The line a reading would show a decision claim's words in: a document's paragraph that holds its quote's start, else its whole text. */
+function lineOf(db: Db, claim: DecisionClaim): string | undefined {
+  const version = storedVersion(db, claim.eventSeq)
+  if (version === undefined || version.text === null) return undefined
+  if (version.kind !== "document") return version.text
+  const { quoteStart } = claim
+  return paragraphsOf(version.text).find(({ offset, text }) => offset <= quoteStart && quoteStart < offset + text.length)?.text
 }
 
 /** The basis of a topic's asserted open stretch, folded from its decision claims less those of the readings being replaced. */
@@ -404,8 +475,12 @@ function decisionInForce(db: Db, topic: string, previous: readonly string[]): De
   return claims.find(({ id }) => id === basis?.claimId)
 }
 
-function founding({ own, statement, key, effectiveFrom }: ReadDecision): Filing {
-  return { topic: own, tier: statement.tier, key, effectiveFrom, founds: true }
+function founding(read: ReadDecision): Filing {
+  return { ...filedOn(read.own, read), founds: true }
+}
+
+function filedOn(topic: string, { statement, key, effectiveFrom }: ReadDecision): Filing {
+  return { topic, tier: statement.tier, key, effectiveFrom, founds: false }
 }
 
 /** The topics a question names: those the lookup gives, and the one a question this plan keeps names, each once. */
