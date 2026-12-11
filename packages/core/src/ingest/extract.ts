@@ -251,7 +251,7 @@ function startReading(seams: ExtractSeams, unit: UnitRef, { again = false }: Ext
       changed.push(...subjectsOf(replaceReadings(db, unit, [], at)))
       insertExtractionRun(db, { derivationId, ...unit, model, promptVersion: EXTRACT_PROMPT.version, proposed: 0, kept: 0, at }, [])
       // Its kind and never its key, which can be a file's path.
-      logger.info("ingest", "extract_left", { accountId: unit.accountId, unit: kindOf(db, unit), why: "too_long" })
+      logger.info("ingest", "extract_left", { accountId: unit.accountId, unit: kindOf(db, unit), why: "too_long", chars: context.chars })
       return skipped("too_long")
     }
     if (!again && hasExtractionRun(db, derivationId)) return skipped("already_read")

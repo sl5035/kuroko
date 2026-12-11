@@ -164,7 +164,7 @@ describe("extractContext", () => {
     const pastIt = benchWith(6_001)
 
     expect(read(atTheLimit.bench, THREAD_UNIT).lines.map((line) => line.text.length)).toEqual([10_000, 6_000])
-    expect(contextOf(pastIt.bench, THREAD_UNIT)).toEqual({ unread: "too_long", memberEventIds: pastIt.eventIds })
+    expect(contextOf(pastIt.bench, THREAD_UNIT)).toEqual({ unread: "too_long", memberEventIds: pastIt.eventIds, chars: 16_001 })
   })
 
   test("gives a thread's lines in the order they were written, the oldest reply standing in for a root that is not there", () => {
@@ -490,7 +490,7 @@ describe("extractContext", () => {
     expect([read16000.before, read16000.lines].map((spoken) => spoken.reduce((chars, { text }) => chars + text.length, 0))).toEqual([
       13_500, 2_500
     ])
-    expect(contextOf(pastIt.bench, stretch(1))).toEqual({ unread: "too_long", memberEventIds: pastIt.eventIds })
+    expect(contextOf(pastIt.bench, stretch(1))).toEqual({ unread: "too_long", memberEventIds: pastIt.eventIds, chars: 16_001 })
   })
 
   test("says 'You' for a line the microphone heard and 'Them' for one of system audio, before the stretch and in it", () => {

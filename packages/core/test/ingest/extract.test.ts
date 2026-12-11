@@ -913,7 +913,12 @@ describe("extractUnit", () => {
         fields: { accountId: ACCOUNT, unit: "thread", lines: 2, proposed: 2, passed: 1, stored: 1, dropped: 1, durationMs: 1_500 }
       },
       { level: "warn", scope: "ingest", event: "extract_unanswered", fields: { accountId: ACCOUNT, unit: "thread", why: "unreadable" } },
-      { level: "info", scope: "ingest", event: "extract_left", fields: { accountId: ACCOUNT, unit: "thread", why: "too_long" } }
+      {
+        level: "info",
+        scope: "ingest",
+        event: "extract_left",
+        fields: { accountId: ACCOUNT, unit: "thread", why: "too_long", chars: 16_330 }
+      }
     ])
     bench.logger.assertNoContent([
       SLIPPING_TEXT,

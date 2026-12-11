@@ -124,7 +124,13 @@ const MEETING_STRETCH = /^(meeting:.+:)(\d+)$/s
 const ITEM_PREDICATES = ["owner", "status", "due_date"] as const satisfies readonly FactEntry["predicate"][]
 
 /** What a unit gives the extraction model, or why it gives nothing. */
-export function extractContext(seams: ContextSeams, ref: UnitRef): ExtractContext | { unread: Unread; memberEventIds: string[] } {
+export function extractContext(
+  seams: ContextSeams,
+  ref: UnitRef
+):
+  | ExtractContext
+  | { unread: Exclude<Unread, "too_long">; memberEventIds: string[] }
+  | { unread: "too_long"; memberEventIds: string[]; chars: number } {
   const { db, timeZone } = seams
   const members = unitMembers(db, ref)
   const memberEventIds = members.map((member) => member.eventId).toSorted()
@@ -137,7 +143,8 @@ export function extractContext(seams: ContextSeams, ref: UnitRef): ExtractContex
   const lines = linesIn(db, ref, timeZone, unit, members).map((line, index) => ({ n: index + 1, ...line }))
   const before = kind === "meeting" ? stretchBefore(db, ref, timeZone).map((line) => ({ n: 0, ...line })) : []
   const said = [...lines, ...before]
-  if (said.reduce((chars, line) => chars + line.text.length, 0) > MAX_UNIT_CHARS) return { unread: "too_long", memberEventIds }
+  const chars = said.reduce((counted, line) => counted + line.text.length, 0)
+  if (chars > MAX_UNIT_CHARS) return { unread: "too_long", memberEventIds, chars }
   const ofUnit = (objectId: string): ObjectRef => ({ accountId: ref.accountId, source: ref.source, objectId })
   const [first] = members
   const commentedOn = parent !== undefined && first?.kind === "comment" ? ofUnit(first.payload.parentId) : undefined
