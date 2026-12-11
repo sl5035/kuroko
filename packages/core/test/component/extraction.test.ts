@@ -7,14 +7,15 @@ import { EXTRACT_JOB } from "../../src/ingest/extract"
 import { EXTRACTED_UNIT_KINDS } from "../../src/ingest/extractContext"
 import { entityIdOf } from "../../src/ledger/ids"
 import { TIERS } from "../../src/ledger/predicates"
+import type { LlmRequest } from "../../src/models/types"
 import { memorySecrets, type Secrets } from "../../src/platform/secrets"
 import type { Db } from "../../src/store/index"
-import { ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
+import { confirming, type ReplyStep, ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
 import { SHORTEST_SAMPLE } from "../../src/testing/memoryLogger"
 import { comment, issue } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
 import { clockAfter, ownTestCore, SMALL_WORKSPACE } from "../server/support"
-import { replyText, SMALL_REPLIES } from "./smallReplies"
+import { replyText, SMALL_REPLIES, type WrittenReply } from "./smallReplies"
 import { callsAfter, caughtUp, checkedAccount, clockAtStart, jobs, ownConnection, stopped, until } from "./support"
 
 const KEY = "made-up-openai-key-0123456789"
@@ -254,9 +255,9 @@ function recorded(text: string): unknown {
 }
 
 /** Puts each unit the replies are written for to the model, answered by its own reply; what code kept of each, by the object named. */
-async function readEveryUnit({ client, providers }: SampleCore): Promise<Map<string, Reading>> {
+async function readEveryUnit({ client, providers }: SampleCore, replies = SMALL_REPLIES): Promise<Map<string, Reading>> {
   const readings = new Map<string, Reading>()
-  for (const written of SMALL_REPLIES) {
+  for (const written of replies) {
     providers.openai.extractReply([replyText(written)])
     const { source, objectId } = written
     readings.set(objectId, await client.call("dev.extractUnit", { accountId: SAMPLE_ACCOUNT, source, objectId }))
@@ -387,4 +388,170 @@ describe("the small workspace's units, each read on request and answered by a re
 
   // Replies written by hand prove only what code does with a reply: what a model makes of these units waits for a recording.
   test.todo("reads each unit as the evaluation's recording extraction-<provider>.jsonl says, once `pnpm eval record-extraction` keeps one")
+})
+
+// The question the sample asks of the cap: the replies file the cap under the world's name for it, which is worded otherwise.
+const CAP_QUESTION = "What is the cap on webhook retries?"
+// What an answer model writes of the cap from the topic's record: the value now, and the one it replaced.
+const CAP_LINE = "The cap on webhook retries is 3 (was 5)"
+const DESIGN = "document:billing-migration-design"
+const DECIDING_MESSAGE = "message:C01/1793197800.000000"
+// The topic's record as the answer model reads it, oldest first: the decision written in the design, then the thread's that replaced it.
+const DECISION_LABEL = "record of a decision · visibility: public"
+const FIVE_REPLACED = `decision (gdrive), written 2026-10-05, replaced on 2026-10-28: ${CAP_OF_FIVE}`
+const THREE_LATEST = `decision (slack), written 2026-10-28, the latest read: ${CAP_OF_THREE}`
+
+/** The replies in the order they are written, the thread's before the design document's, and with the design document's put first. */
+const ORDERS: [order: string, replies: readonly WrittenReply[]][] = [
+  ["the thread first", SMALL_REPLIES],
+  [
+    "the design document first",
+    [...SMALL_REPLIES.filter(({ objectId }) => objectId === DESIGN), ...SMALL_REPLIES.filter(({ objectId }) => objectId !== DESIGN)]
+  ]
+]
+
+/** The record of a decision in the evidence a model was sent: its number, and its lines as the model reads them. */
+function decisionRecordIn(request: LlmRequest | undefined): { n: number; lines: string[] } {
+  const sent = (request?.messages[0]?.text ?? "").split("\n")
+  const at = sent.findIndex((line) => line.endsWith(`] ${DECISION_LABEL}`))
+  const number = /^\[E(\d+)\] /.exec(sent[at] ?? "")?.[1]
+  if (number === undefined) throw new Error("the evidence holds no record of a decision")
+  const after = sent.slice(at + 1)
+  const end = after.findIndex((line) => line === "" || line === "</evidence>")
+  return { n: Number(number), lines: after.slice(0, end) }
+}
+
+/** A reply that writes the cap now and the one it replaced, citing the record of a decision alone. */
+function capReply(request: LlmRequest): ReplyStep[] {
+  return [`${CAP_LINE} [E${decisionRecordIn(request).n}]\n`]
+}
+
+/** The answer to the cap's question as the core stored it once it told of its end, the request that sent its evidence, and its objects. */
+async function capAnswer(testCore: SampleCore) {
+  const { client, db, providers, platform } = testCore
+  const asked = providers.openai.requests.length
+  const { answerId } = await client.call("answer.ask", { question: CAP_QUESTION })
+  await until(testCore, () => testCore.ended.has(answerId))
+  const objects = db.all<{ objectId: string }>("SELECT object_id AS objectId FROM answer_object WHERE answer_id = ?", answerId)
+  return {
+    answer: await client.call("answer.get", { answerId }),
+    request: providers.openai.requests[asked],
+    objects: objects.map(({ objectId }) => objectId),
+    timing: platform.logger.records.find(({ event, fields }) => event === "timing" && fields.answerId === answerId)?.fields
+  }
+}
+
+describe("the small workspace's cap on webhook retries, changed in its chat, read from replies written by hand", () => {
+  describe.each(ORDERS)("read with %s", (_order, replies) => {
+    test("holds the 3 as the topic's decision since the thread wrote it, and the 5 it replaced since the design document did", async () => {
+      const testCore = await sampleCore()
+
+      await readEveryUnit(testCore, replies)
+      const { subject, facts } = await testCore.client.call("facts.get", { key: RETRY_CAP })
+
+      expect(subject).toMatchObject({ type: "topic", label: RETRY_CAP, source: null })
+      expect(facts.map(({ predicate, current, replaced }) => ({ predicate, current, replaced }))).toEqual([
+        {
+          predicate: "decision",
+          current: [{ ...WRITTEN_DECISION, valueKey: "number:3", text: CAP_OF_THREE, validFrom: THREE_WRITTEN, validTo: null }],
+          replaced: { ...WRITTEN_DECISION, valueKey: "number:5", text: CAP_OF_FIVE, validFrom: FIVE_WRITTEN, validTo: THREE_WRITTEN }
+        }
+      ])
+    })
+
+    test("answers the cap with the 3 and the 5 it replaced, citing the topic's record alone, names both decisions' objects, and logs no word of either", async () => {
+      const testCore = await sampleCore()
+      await readEveryUnit(testCore, replies)
+      testCore.providers.openai.reply(capReply).checkReply(confirming)
+
+      const { answer, request, objects } = await capAnswer(testCore)
+
+      const { n, lines } = decisionRecordIn(request)
+      const cited = answer.citations.map(
+        ({ chunkId }) => testCore.db.get<{ text: string }>("SELECT text FROM chunk WHERE id = ?", chunkId)?.text
+      )
+      expect(lines).toEqual([FIVE_REPLACED, THREE_LATEST])
+      expect(answer).toMatchObject({ state: "cited", reason: null, error: null })
+      expect(answer.lines).toEqual([
+        {
+          n: 1,
+          kind: "headline",
+          text: CAP_LINE,
+          citations: [n],
+          screenOnly: false,
+          state: "confirmed",
+          reason: "supported",
+          confirmed: true
+        }
+      ])
+      // Cited as the chunk of the thread where the 3 was written, which is what its reader opens.
+      expect(answer.citations).toEqual([{ n, chunkId: expect.any(String), source: "slack" }])
+      expect(cited).toEqual([expect.stringContaining(CAP_OF_THREE)])
+      expect(objects).toEqual(expect.arrayContaining([DECIDING_MESSAGE, DESIGN]))
+      testCore.platform.logger.assertNoContent(SAMPLE_WORDS)
+    })
+
+    test("answers who owns ENG-101, its state and when it is due with the lines it composes from the tracker's record", async () => {
+      const testCore = await sampleCore()
+      await readEveryUnit(testCore, replies)
+
+      const answered: unknown[][] = []
+      for (const question of [OWNER_OF_TICKET, STATUS_OF_TICKET, DUE_DATE_OF_TICKET]) answered.push(await linesOf(testCore, question))
+
+      expect(answered).toEqual([[recorded(OWNER_LINE)], [recorded(STATUS_LINE)], [recorded(DUE_DATE_LINE)]])
+    })
+
+    test("finds the topic's facts as its claims give them when the timeline is rebuilt, writes nothing, and logs no word of the workspace", async () => {
+      const testCore = await sampleCore()
+      const { client } = testCore
+      await readEveryUnit(testCore, replies)
+      const held = await client.call("facts.get", { key: RETRY_CAP })
+
+      const rebuilt = await client.call("facts.rebuild", {})
+
+      // Two issues and a pull request; ten keys: the items' seven, the cap's topic, and the two topics of the dual-write's free-text
+      // decisions, which the scripted verdict holds compatible.
+      expect(rebuilt).toEqual({
+        items: 3,
+        itemsReplaced: 0,
+        itemsOwed: 0,
+        keysChangedByItems: 0,
+        keys: 10,
+        keysRewritten: 0,
+        versionsRetracted: 0,
+        versionsInserted: 0,
+        versionsRelinked: 0,
+        failed: 0
+      })
+      expect(await client.call("facts.get", { key: RETRY_CAP })).toEqual(held)
+      testCore.platform.logger.assertNoContent(SAMPLE_WORDS)
+    })
+  })
+
+  test("with no decision listed in the design document, sends the 3 alone, and shows no line that says the 5 it replaced", async () => {
+    const testCore = await sampleCore()
+    const noDecisionInDesign = SMALL_REPLIES.map((written) =>
+      written.objectId === DESIGN
+        ? { ...written, statements: written.statements.filter(({ predicate }) => predicate !== "decision") }
+        : written
+    )
+    await readEveryUnit(testCore, noDecisionInDesign)
+    // Nothing of the reply holds up, so a deeper search follows: its model answers at once that nothing is recorded.
+    testCore.providers.openai.reply(capReply).reply(["NOT_RECORDED\n"]).checkReply(confirming)
+
+    const { facts } = await testCore.client.call("facts.get", { key: RETRY_CAP })
+    const { answer, request, timing } = await capAnswer(testCore)
+
+    expect(facts.map(({ current, replaced }) => ({ current: current.map(({ text }) => text), replaced }))).toEqual([
+      { current: [CAP_OF_THREE], replaced: null }
+    ])
+    expect(decisionRecordIn(request).lines).toEqual([THREE_LATEST])
+    expect(answer).toMatchObject({ state: "not_recorded", reason: "model_said_so", lines: [], citations: [] })
+    expect(timing).toMatchObject({ lines: 0, droppedNumber: 1 })
+  })
+
+  // Replies written by hand prove what code makes of a decision a model lists: what a model lists of these units waits for a recording.
+  test.todo(
+    "answers the cap on webhook retries 3 (was 5) on the owner's recording of extraction replayed (packages/evals/recordings/extraction-<provider>.jsonl), once the owner has made one"
+  )
 })
