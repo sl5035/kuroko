@@ -1112,6 +1112,7 @@ describe("a deeper search when something it was sent is deleted while it runs", 
 
     expect(first.excerpts.map(({ superseded }) => superseded?.map(({ object }) => object))).toEqual([[TRACKED_TICKET]])
     expect(run.turns()).toHaveLength(1)
+    expect(run.told).not.toContain("state generating")
   })
 
   test("does not send a turn begun after an excerpt's own object was deleted", async () => {
@@ -1122,6 +1123,7 @@ describe("a deeper search when something it was sent is deleted while it runs", 
     expect(await run.start()).toEqual(SOURCE_STALE)
 
     expect(run.turns()).toHaveLength(1)
+    expect(run.told).not.toContain("state generating")
   })
 
   test("sends no turn at all when an object of the fast path's excerpts was deleted before it starts", async () => {
@@ -1215,6 +1217,7 @@ describe("a deeper search when something it was sent is deleted while it runs", 
 
     expect(run.steps).toEqual([{ round: 1, tool: "search", say: "budget", found: 0 }])
     expect(run.turns()).toHaveLength(1)
+    expect(run.told).not.toContain("state generating")
   })
 
   test("ends before its next turn when an object was deleted and written again at the moment the question was asked", async () => {
