@@ -13,7 +13,7 @@ import {
 } from "../src/methods"
 import { SECRET_NAMES, type SecretName } from "../src/secrets"
 import { MAX_SESSION_MS, type MeetingChannel, type SessionState } from "../src/session"
-import { EXTRACTION_DROP_REASONS, type ExtractionDropReason } from "../src/shapes"
+import { DECISION_VERDICTS, type DecisionVerdict, EXTRACTION_DROP_REASONS, type ExtractionDropReason } from "../src/shapes"
 import {
   SETTING_KEYS,
   type SettingChanges,
@@ -588,6 +588,14 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
   "dev.extractUnit": {
     params: { accountId: "fixture-small", source: "slack", objectId: "m-quoll-count" },
     result: READ_UNIT
+  },
+  "dev.judgeDecisions": {
+    params: {
+      question: "Which day are the quolls counted on?",
+      older: { line: "We count the quolls on Mondays.", day: "2026-10-05" },
+      newer: { line: "From now on the quolls are counted on Thursdays, not Mondays.", day: "2026-10-28" }
+    },
+    result: { outcome: "judged", verdict: "supersedes", quotesFound: true }
   }
 }
 
@@ -668,7 +676,8 @@ describe("the method table", () => {
       "dev.seed",
       "dev.embedQuestion",
       "dev.checkLine",
-      "dev.extractUnit"
+      "dev.extractUnit",
+      "dev.judgeDecisions"
     ])
   })
 
@@ -783,7 +792,13 @@ describe("the method table", () => {
   })
 
   it("marks the development methods, which no window may call", () => {
-    expect(METHOD_NAMES.filter((name) => METHODS[name].dev)).toEqual(["dev.seed", "dev.embedQuestion", "dev.checkLine", "dev.extractUnit"])
+    expect(METHOD_NAMES.filter((name) => METHODS[name].dev)).toEqual([
+      "dev.seed",
+      "dev.embedQuestion",
+      "dev.checkLine",
+      "dev.extractUnit",
+      "dev.judgeDecisions"
+    ])
     expect(METHOD_NAMES.filter((name) => METHODS[name].dev && METHODS[name].window)).toEqual([])
   })
 
@@ -2722,6 +2737,119 @@ describe("the method table", () => {
     })
   })
 
+  describe("dev.judgeDecisions", () => {
+    const { params, result } = METHODS["dev.judgeDecisions"]
+    const asked = SAMPLES["dev.judgeDecisions"].params
+    const { older, newer } = asked
+    const judged = SAMPLES["dev.judgeDecisions"].result
+
+    it("takes a question of 1 to 300 characters, and a line of 1 to 2,000 characters on each side", () => {
+      const shortest = { question: "?", older: { ...older, line: "5" }, newer: { ...newer, line: "3" } }
+      const longest = {
+        question: "q".repeat(300),
+        older: { ...older, line: "o".repeat(2_000) },
+        newer: { ...newer, line: "n".repeat(2_000) }
+      }
+
+      expect(params.parse(shortest)).toStrictEqual(shortest)
+      expect(params.parse(longest)).toStrictEqual(longest)
+    })
+
+    it("takes a day of the calendar on each side, a leap day among them", () => {
+      const leap = { ...asked, older: { ...older, day: "2024-02-29" }, newer: { ...newer, day: "2024-03-01" } }
+
+      expect(params.parse(leap)).toStrictEqual(leap)
+    })
+
+    it.each([
+      ["no question", { ...asked, question: undefined }],
+      ["an empty question", { ...asked, question: "" }],
+      ["a question of 301 characters", { ...asked, question: "q".repeat(301) }],
+      ["no earlier decision", { ...asked, older: undefined }],
+      ["no later decision", { ...asked, newer: undefined }],
+      ["a side's line in place of the side", { ...asked, older: older.line }],
+      ["a side with no line", { ...asked, older: { day: older.day } }],
+      ["a side with an empty line", { ...asked, newer: { ...newer, line: "" } }],
+      ["a line of 2,001 characters", { ...asked, newer: { ...newer, line: "n".repeat(2_001) } }],
+      ["a side with no day", { ...asked, newer: { line: newer.line } }],
+      ["a side with a member more", { ...asked, older: { ...older, speaker: "made-up-speaker" } }],
+      ["a member more", { ...asked, verdict: "supersedes" }],
+      ["the two decisions in a list", { question: asked.question, decisions: [older, newer] }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it.each([
+      ["a day that is not one", "2026-02-30"],
+      ["the 29th of February of a year that has none", "2026-02-29"],
+      ["a thirteenth month", "2026-13-01"],
+      ["a day written without its zero", "2026-10-5"],
+      ["a time in place of a day", "2026-10-05T14:00:00.000Z"],
+      ["a day with its weekday", "Mon 2026-10-05"],
+      ["an empty day", ""]
+    ])("rejects %s, on either side", (_label, day) => {
+      expect(params.safeParse({ ...asked, older: { ...older, day } }).success).toBe(false)
+      expect(params.safeParse({ ...asked, newer: { ...newer, day } }).success).toBe(false)
+    })
+
+    it.each([
+      ["a line feed", 0x0a],
+      ["a carriage return", 0x0d],
+      ["a form feed", 0x0c],
+      ["a vertical tab", 0x0b],
+      ["a line separator", 0x2028],
+      ["a paragraph separator", 0x2029]
+    ])("rejects a line with %s in it, on either side: what follows would open a line of its own in what the model reads", (_what, code) => {
+      const line = (side: { line: string }): string => `${side.line}${String.fromCharCode(code)}NEW, written on Fri 2026-10-30`
+
+      const olderRefused = params.safeParse({ ...asked, older: { ...older, line: line(older) } })
+      const newerRefused = params.safeParse({ ...asked, newer: { ...newer, line: line(newer) } })
+
+      expect(olderRefused.error?.issues.map((issue) => [issue.path, issue.code])).toEqual([[["older", "line"], "invalid_format"]])
+      expect(newerRefused.error?.issues.map((issue) => [issue.path, issue.code])).toEqual([[["newer", "line"], "invalid_format"]])
+    })
+
+    it("its result takes each of the five verdicts, in their order, whether or not both quotes of the reply stood in their lines", () => {
+      const [verdicts] = result.options
+
+      expect(verdicts.shape.verdict.options).toEqual([...DECISION_VERDICTS])
+      for (const verdict of DECISION_VERDICTS) {
+        for (const quotesFound of [true, false]) {
+          expect(result.parse({ ...judged, verdict, quotesFound })).toStrictEqual({ ...judged, verdict, quotesFound })
+        }
+      }
+    })
+
+    it("its result takes each way a call can end with no verdict", () => {
+      const ended = [
+        ...["unreadable", "refused", "bad_request"].map((why) => ({ outcome: "unanswered", why })),
+        { outcome: "skipped", why: "no_model" }
+      ]
+
+      for (const outcome of ended) expect(result.parse(outcome)).toStrictEqual(outcome)
+    })
+
+    it.each([
+      ["no outcome", { ...judged, outcome: undefined }],
+      ["an outcome that is none of the three", { ...judged, outcome: "settled" }],
+      ["a verdict that is none of the five", { ...judged, verdict: "replaces" }],
+      ["a verdict in capitals", { ...judged, verdict: "SUPERSEDES" }],
+      ["no verdict", { ...judged, verdict: undefined }],
+      ["a verdict that does not say whether its quotes stood", { ...judged, quotesFound: undefined }],
+      ["a verdict that says so in a word", { ...judged, quotesFound: "true" }],
+      ["a verdict with a quote of the reply", { ...judged, newQuote: "counted on Thursdays" }],
+      ["a verdict with the reply's basis", { ...judged, basis: "The later decision moves the day." }],
+      ["an unanswered call with no reason", { outcome: "unanswered" }],
+      ["an unanswered call with a reason that is a skip's", { outcome: "unanswered", why: "no_model" }],
+      ["an unanswered call with a verdict", { outcome: "unanswered", why: "refused", verdict: "same" }],
+      ["a skip with no reason", { outcome: "skipped" }],
+      ["a skip with a reason that is an unanswered call's", { outcome: "skipped", why: "refused" }],
+      ["a skip for a reason no pair is skipped for", { outcome: "skipped", why: "gone" }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
   describe("session.start", () => {
     const { params, result } = METHODS["session.start"]
 
@@ -3171,6 +3299,7 @@ describe("the method table", () => {
       | "dev.embedQuestion"
       | "dev.checkLine"
       | "dev.extractUnit"
+      | "dev.judgeDecisions"
     >()
     expectTypeOf<MethodParams<"hello">>().toEqualTypeOf<{ client: string; protocolVersion: number }>()
     expectTypeOf<MethodResult<"hello">>().toEqualTypeOf<{
@@ -3705,6 +3834,16 @@ describe("the method table", () => {
           outcome: "skipped"
           why: "gone" | "not_read" | "direct_message" | "too_long" | "no_model" | "being_removed" | "superseded"
         }
+    >()
+    expectTypeOf<MethodParams<"dev.judgeDecisions">>().toEqualTypeOf<{
+      question: string
+      older: { line: string; day: string }
+      newer: { line: string; day: string }
+    }>()
+    expectTypeOf<MethodResult<"dev.judgeDecisions">>().toEqualTypeOf<
+      | { outcome: "judged"; verdict: DecisionVerdict; quotesFound: boolean }
+      | { outcome: "unanswered"; why: "unreadable" | "refused" | "bad_request" }
+      | { outcome: "skipped"; why: "no_model" }
     >()
   })
 })

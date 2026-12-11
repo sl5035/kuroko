@@ -19,6 +19,7 @@ import {
   ANSWER_OUTCOMES,
   ANSWER_TIMINGS_SCHEMA,
   ANSWER_VERDICT_SCHEMA,
+  DECISION_VERDICTS,
   LEG_STATUSES_SCHEMA,
   SEARCH_LEG_SCHEMA,
   SUGGESTION_STATE_SCHEMA,
@@ -343,6 +344,15 @@ export const PLAIN_CODE_SCHEMA = z.string().regex(/^[A-Za-z][A-Za-z0-9_.:-]{0,63
 const DAY_SCHEMA = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 // The middle and the 95th percentile of a set of durations in milliseconds, each a value of the set.
 const SPREAD_SCHEMA = z.strictObject({ p50: COUNT_SCHEMA, p95: COUNT_SCHEMA })
+// One side of a pair of written decisions: the line, on one line, and its day on the Mac's calendar.
+const DECISION_SIDE_SCHEMA = z.strictObject({
+  line: z
+    .string()
+    .min(1)
+    .max(2_000)
+    .regex(/^[^\n\r\f\v\u2028\u2029]*$/),
+  day: z.iso.date()
+})
 
 /** Every method the core serves. A method with no parameters takes an empty object, and no object accepts an unknown key. */
 export const METHODS = {
@@ -1150,6 +1160,27 @@ export const METHODS = {
         outcome: z.literal("skipped"),
         why: z.enum(["gone", "not_read", "direct_message", "too_long", "no_model", "being_removed", "superseded"])
       })
+    ]),
+    window: false,
+    dev: true
+  },
+  // Puts two decisions on one question to the model that judges whether the later replaces the earlier, as the background
+  // reading does, and answers with what code made of its reply. For measuring the verdict on pairs written by hand.
+  "dev.judgeDecisions": {
+    params: z.strictObject({
+      // The question both decide, as a topic is called.
+      question: z.string().min(1).max(300),
+      // The earlier decision, then the later: each the line it was written in, and its day.
+      older: DECISION_SIDE_SCHEMA,
+      newer: DECISION_SIDE_SCHEMA
+    }),
+    result: z.discriminatedUnion("outcome", [
+      // What code keeps of the verdict: compatible wherever a quote of the reply does not stand in its line.
+      z.strictObject({ outcome: z.literal("judged"), verdict: z.enum(DECISION_VERDICTS), quotesFound: z.boolean() }),
+      // The model was asked and its reply gave nothing code could read, or the provider refused the request.
+      z.strictObject({ outcome: z.literal("unanswered"), why: z.enum(["unreadable", "refused", "bad_request"]) }),
+      // Nothing was asked: no model serves the verdict's role.
+      z.strictObject({ outcome: z.literal("skipped"), why: z.literal("no_model") })
     ]),
     window: false,
     dev: true

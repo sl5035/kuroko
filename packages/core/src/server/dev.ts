@@ -17,6 +17,7 @@ import { factDerivationHandlers } from "../ingest/facts"
 import { drain } from "../ingest/jobs"
 import { syncStream } from "../ingest/sync"
 import { hasUnit, unitKeyOf } from "../ingest/units"
+import { judgeDecisions } from "../ingest/verdict"
 import { NO_EMBEDDING_MODEL } from "../models/run"
 import { ProviderError, type ModelRunner } from "../models/types"
 import type { Clock } from "../platform/clock"
@@ -49,13 +50,15 @@ export interface DevDependencies {
   logger: Logger
   /**
    * Says which embedding model is in use, so that the chunks a load cuts are queued for their vectors, embeds a timed
-   * question, and asks the model that checks a line and the one that reads a unit.
+   * question, and asks the model that checks a line, the one that reads a unit and the one that judges two decisions.
    */
   models: ModelRunner
   /** Opens the folder a client names, as the platform's `files` does. */
   files(root: string): Files
   /** The model that serves the `extract` role now, or null while none does. */
   extractionModel(): string | null
+  /** The model that serves the verdict's role now, or null while none does. */
+  verdictModel(): string | null
   /** Tells the background work that chunks were cut, and that jobs may have been queued. */
   wake(): void
 }
@@ -78,8 +81,9 @@ export function devHandlers({
   models,
   files,
   extractionModel,
+  verdictModel,
   wake
-}: DevDependencies): Pick<ServiceHandlers, "dev.seed" | "dev.embedQuestion" | "dev.checkLine" | "dev.extractUnit"> {
+}: DevDependencies): Pick<ServiceHandlers, "dev.seed" | "dev.embedQuestion" | "dev.checkLine" | "dev.extractUnit" | "dev.judgeDecisions"> {
   const seams = { db, clock, random, logger }
   return {
     async "dev.seed"(params, { publish, signal }) {
@@ -136,8 +140,7 @@ export function devHandlers({
       const unit = { accountId, source, unitKey: unitKeyOf(placement) }
       let reading: ExtractOutcome
       try {
-        // Not told which model serves the verdict, a reading here puts no pair to it: each goes to a topic of its own.
-        const reader = { ...seams, models, extractionModel, verdictModel: () => null, onFactsChanged }
+        const reader = { ...seams, models, extractionModel, verdictModel, onFactsChanged }
         reading = await extractUnit(reader, unit, { budget: "asked", again: true, signal })
       } catch (err) {
         // Refused with the code an answer that failed so is given, in the provider error's words, which name no text.
@@ -145,6 +148,16 @@ export function devHandlers({
         throw err
       }
       return devReading(reading)
+    },
+    async "dev.judgeDecisions"(pair, { signal }) {
+      if (verdictModel() === null) return { outcome: "skipped", why: "no_model" }
+      try {
+        return await judgeDecisions(models, pair, { budget: "asked", signal })
+      } catch (err) {
+        // Asked again, the pair may be judged: refused in the provider error's words, which name the failure and no text.
+        if (err instanceof ProviderError) throw new RpcError("unavailable", err.message)
+        throw err
+      }
     }
   }
 }
