@@ -1,6 +1,7 @@
 import { describe, expect, expectTypeOf, test } from "vitest"
 import type { ExtractContext } from "../../src/ingest/extractContext"
 import { extractRequest } from "../../src/ingest/extractPrompt"
+import { readVerdictReply, verdictRequest, type DecisionPair } from "../../src/ingest/verdictPrompt"
 import {
   ProviderError,
   type EmbedRequest,
@@ -19,6 +20,7 @@ import {
   hashEmbedding,
   isExtraction,
   isLineCheck,
+  isVerdict,
   ScriptedLlm,
   UnscriptedCallError,
   type ModelListStep
@@ -76,6 +78,15 @@ const EXTRACTION: LlmRequest = {
   jsonSchema: { name: "extract_claims", schema: { type: "object" } }
 }
 const NO_STATEMENT = '{"claims":[]}'
+/** A request as a verdict on two decisions makes one: what tells it from every other is the name of the schema its reply is asked under. */
+const VERDICT: LlmRequest = {
+  ...ASK,
+  model: "made-up-quoll-mini",
+  system: "Say whether both decisions can be in force at once.",
+  messages: [{ role: "user", text: "QUESTION\nHow often do signing keys rotate?\nOLD\nEvery 90 days.\nNEW\nDecision: every 30 days." }],
+  jsonSchema: { name: "judge_decisions", schema: { type: "object" } }
+}
+const COMPATIBLE = '{"new_quote":"","old_quote":"","basis":"","verdict":"compatible"}'
 /** Two calls a turn may ask for side by side; every word of them is made up. */
 const SEARCH: LlmToolCall = { id: "call_1", name: "search", input: { query: "rollout start" } }
 const READ: LlmToolCall = { id: "call_2", name: "read", input: { excerpt: "E2" } }
@@ -686,6 +697,104 @@ describe("ScriptedLlm, asked to read a unit", () => {
   })
 })
 
+describe("ScriptedLlm, asked for a verdict", () => {
+  test("answers a verdict that nothing was scripted for as compatible, quoting nothing, then a plain end event", async () => {
+    const { llm } = setup()
+
+    expect(await eventsOf(llm.stream(VERDICT))).toEqual([{ type: "text", text: COMPATIBLE }, PLAIN_END])
+  })
+
+  test("answers it with a reply the verdict's own reading takes as compatible", () => {
+    expect(readVerdictReply(COMPATIBLE)).toEqual({ new_quote: "", old_quote: "", basis: "", verdict: "compatible" })
+  })
+
+  test("gives one verdict the reply scripted for a verdict, the first that has none: the verdict after it is compatible again", async () => {
+    const { llm } = setup()
+    llm.verdictReply(['{"verdict":', '"same"} once'])
+
+    const first = await eventsOf(llm.stream(VERDICT))
+    const second = await textOf(llm.stream(VERDICT))
+
+    expect(first).toEqual([{ type: "text", text: '{"verdict":' }, { type: "text", text: '"same"} once' }, PLAIN_END])
+    expect(second).toBe(COMPATIBLE)
+  })
+
+  test("gives every verdict that has no reply of its own the reply scripted for all verdicts, which is handed the request", async () => {
+    const { llm } = setup()
+    llm.verdictReplyAlways((request) => [`judged by ${request.model}`])
+    llm.verdictReply(["just once"])
+
+    const texts = []
+    for (const model of ["made-up-quoll-mini", "made-up-potoroo-5", "made-up-quoll-mini"]) {
+      texts.push(await textOf(llm.stream({ ...VERDICT, model })))
+    }
+
+    expect(texts).toEqual(["just once", "judged by made-up-potoroo-5", "judged by made-up-quoll-mini"])
+  })
+
+  test("takes no reply scripted for one call: it is compatible, and the answer after it still takes that reply", async () => {
+    const { llm } = setup()
+    llm.reply(["On Monday."])
+
+    const verdict = await textOf(llm.stream(VERDICT))
+    const answer = await textOf(llm.stream(ASK))
+
+    expect([verdict, answer]).toEqual([COMPATIBLE, "On Monday."])
+  })
+
+  test.each<[string, LlmRequest[], string[]]>([
+    ["the verdict is asked first", [VERDICT, ASK], ["J", "A"]],
+    ["the other call is made first", [ASK, VERDICT], ["A", "J"]]
+  ])("hands no reply across from a verdict to another call, or back, when %s", async (_order, requests, replies) => {
+    const { llm } = setup()
+    llm.reply(["A"]).verdictReply(["J"])
+
+    const texts = []
+    for (const request of requests) texts.push(await textOf(llm.stream(request)))
+    const secondOtherCall = await failureOf(eventsOf(llm.stream(ASK)))
+
+    expect(texts).toEqual(replies)
+    expect(secondOtherCall).toBeInstanceOf(UnscriptedCallError)
+    expect(secondOtherCall).toMatchObject({ message: "no reply is scripted for call 2 to stream" })
+  })
+
+  test("gives a verdict none of the replies scripted for every call, every check and every reading", async () => {
+    const { llm } = setup()
+    llm.replyAlways(["On Monday."]).checkReplyAlways(["V"]).extractReplyAlways(["R"])
+
+    const texts = []
+    for (const request of [VERDICT, ASK, CHECK, EXTRACTION]) texts.push(await textOf(llm.stream(request)))
+
+    expect(texts).toEqual([COMPATIBLE, "On Monday.", "V", "R"])
+  })
+
+  test("gives no other call, no check and no reading the replies scripted for verdicts: each keeps to its own lane", async () => {
+    const { llm } = setup()
+    llm.verdictReplyAlways(["J"]).verdictReply(["J once"])
+
+    const check = await textOf(llm.stream(CHECK))
+    const reading = await textOf(llm.stream(EXTRACTION))
+    const otherCall = await failureOf(eventsOf(llm.stream(ASK)))
+
+    expect([check, reading]).toEqual([NOT_STATED, NO_STATEMENT])
+    expect(otherCall).toBeInstanceOf(UnscriptedCallError)
+    expect([await textOf(llm.stream(VERDICT)), await textOf(llm.stream(VERDICT))]).toEqual(["J once", "J"])
+  })
+
+  test("keeps every verdict apart from the other requests and the readings, in the order the verdicts came, and none of them among the requests", async () => {
+    const { llm } = setup()
+    llm.replyAlways(["On Monday."])
+    const another: LlmRequest = { ...VERDICT, model: "made-up-potoroo-5" }
+
+    for (const request of [ASK, VERDICT, CHECK, EXTRACTION, another, ASK]) await eventsOf(llm.stream(request))
+
+    expect(llm.requests).toEqual([ASK, CHECK, ASK])
+    expect(llm.extractRequests).toEqual([EXTRACTION])
+    expect(llm.verdictRequests).toEqual([VERDICT, another])
+    expect(llm.verdictRequests[1]).toBe(another)
+  })
+})
+
 describe("isLineCheck", () => {
   test("is true of a request that asks for its reply under the schema named line_check, and of no other", () => {
     expect(isLineCheck({ jsonSchema: { name: "line_check", schema: {} } })).toBe(true)
@@ -720,6 +829,29 @@ describe("isExtraction", () => {
 
   test("is true of the request that puts a unit to the extraction model", () => {
     expect(isExtraction(extractRequest(EMPTY_THREAD, "unprompted"))).toBe(true)
+  })
+})
+
+describe("isVerdict", () => {
+  /** Two made-up decisions on one question, the earlier first. */
+  const PAIR: DecisionPair = {
+    question: "How often do signing keys rotate?",
+    older: { line: "Signing keys rotate every 90 days.", day: "2026-10-05" },
+    newer: { line: "Decision: rotate signing keys every 30 days.", day: "2026-10-28" }
+  }
+
+  test("is true of a request that asks for its reply under the schema named judge_decisions, and of no other", () => {
+    expect(isVerdict({ jsonSchema: { name: "judge_decisions", schema: {} } })).toBe(true)
+    expect(isVerdict({})).toBe(false)
+    expect(isVerdict({ jsonSchema: { name: "made_up", schema: {} } })).toBe(false)
+    expect(isVerdict(ASK)).toBe(false)
+    expect(isVerdict(CHECK)).toBe(false)
+    expect(isVerdict(EXTRACTION)).toBe(false)
+  })
+
+  test("is true of the request that puts a pair of decisions to the verdict's model, whichever class it is counted under", () => {
+    expect(isVerdict(verdictRequest(PAIR, "unprompted"))).toBe(true)
+    expect(isVerdict(verdictRequest(PAIR, "asked"))).toBe(true)
   })
 })
 
