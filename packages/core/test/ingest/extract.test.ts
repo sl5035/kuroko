@@ -1630,6 +1630,39 @@ describe("extractUnit, of a decision put to the verdict", () => {
     })
   })
 
+  test("asks no further verdict, and sends no word of it, once the decision in force of a later pair is deleted while an earlier one is judged", async () => {
+    const bench = openReadingBench()
+    const services = SERVICES.slice(0, 2)
+    const placing = (service: string, cluster: string): string => `run the ${service} on the ${cluster} cluster`
+    const placed = (cluster: string, minutes: number): SourceEvent[] =>
+      services.map((service, n) => message(`${cluster}-${n}`, { createdAt: at(minutes + n), text: `We ${placing(service, cluster)}.` }))
+    const reply = (cluster: string): ReplyStep[] =>
+      replying(...services.map((service, n) => decision(placing(service, cluster), `Where does the ${service} run?`, { line: n + 1 })))
+    const [first, second] = services.map((service) =>
+      judging("supersedes", { new_quote: placing(service, "new"), old_quote: placing(service, "old") })
+    )
+    const olds = placed("old", 30)
+    append(bench, [...olds, ...placed("new", 90)])
+    bench.models.openai.extractReply(reply("old"))
+    await read(bench, windowAt(30))
+    bench.models.openai.extractReply(reply("new"))
+    bench.models.openai.verdictReply([{ pauseMs: 1_000 }, ...(first ?? [])])
+    bench.models.openai.verdictReply(second ?? [])
+    const reading = read(bench, windowAt(90))
+    await untilJudging(bench)
+
+    append(
+      bench,
+      olds.slice(1).map((old) => removal("tombstone", old, at(100)))
+    )
+    bench.clock.advance(1_000)
+
+    expect(await reading).toEqual({ outcome: "skipped", why: "superseded" })
+    expect(bench.models.openai.verdictRequests).toHaveLength(1)
+    expect(JSON.stringify(bench.models.openai.verdictRequests)).not.toContain(placing("search index", "old"))
+    expect([readings(bench), modelClaims(bench)]).toEqual([[], []])
+  })
+
   test("puts a decision read after a later one is in force to the verdict as the older, and closes it at the later one's time", async () => {
     const bench = withPair()
     bench.models.openai.extractReply(replying(decision(KEEPING_QUOTE, WHERE_QUESTION)))

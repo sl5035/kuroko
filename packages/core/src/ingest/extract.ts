@@ -375,13 +375,17 @@ async function storeJudged(
  * unjudged, so the reading is stored and its own call is not made again; a stopped job ends as that call would.
  */
 async function judge(
-  { models, logger }: ExtractSeams,
-  { context, derivationId }: Started,
+  { db, models, logger }: ExtractSeams,
+  started: Started,
   asks: readonly VerdictAsk[],
   { budget, signal }: ExtractOptions
 ): Promise<Map<string, Judged>> {
+  const { context, derivationId } = started
   const judged = new Map<string, Judged>()
+  const judgedFrom = asks.map(({ standing }) => standing)
   for (const { placeId, standingClaimId, pair } of asks) {
+    // A reading that would not be stored sends no more words, those of what a source deleted meanwhile least of all.
+    if (changedMeanwhile(db, started, judgedFrom)) break
     try {
       judged.set(placeId, { standingClaimId, judged: await judgeDecisions(models, pair, { budget, purposeRef: derivationId, signal }) })
     } catch (err) {
