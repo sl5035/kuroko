@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { describe, expect, test } from "vitest"
-import { buildEvidencePack, type EvidencePack, type PackedRecord } from "../../../src/answer/evidence"
+import { buildEvidencePack, type EvidencePack, type PackedRecord, type TopicRecord } from "../../../src/answer/evidence"
 import { recordLines } from "../../../src/answer/factLine"
 import { REPLY_WORDS } from "../../../src/answer/parse"
 import { FAST_PROMPT, fastBrief, fastMessage, fastNotes } from "../../../src/answer/prompts/fast"
@@ -121,13 +121,36 @@ const SAMPLE: MeetingBrief = {
   ]
 }
 
-/** The two made-up items packed as the answer model reads them: each item's own chunk, then the tracker's record of each. */
+// A made-up decision on how long the audit log is kept, read from a comment on the issue, and the one it replaced, read from a document.
+const DECISION_RECORD: TopicRecord = {
+  chunk: ISSUE,
+  lines: [
+    {
+      text: "decision (gdrive), written 2025-03-03, replaced on 2025-03-14: The audit log is kept for 60 days",
+      at: "2025-03-03",
+      ownTime: true
+    },
+    { text: "decision (linear), written 2025-03-14, the latest read: We keep the audit log for 90 days", at: "2025-03-14", ownTime: true }
+  ],
+  topicId: "made-up-topic",
+  objects: [
+    { accountId: "made-up-drive", source: "gdrive", objectId: "made-up-retention-plan" },
+    { accountId: "made-up-tracker", source: "linear", objectId: "comment:made-up-comment" }
+  ],
+  visibility: "private"
+}
+
+/** The two made-up items packed as the answer model reads them: each item's own chunk, then the tracker's record of each and a topic's. */
 function samplePack(): EvidencePack {
   const records = new Map<string, PackedRecord>([
     ["OPS-91", { chunk: ISSUE, lines: recordLines(ISSUE_FACTS) }],
     ["#88", { chunk: PULL_REQUEST, lines: recordLines(PULL_REQUEST_FACTS) }]
   ])
-  return buildEvidencePack([ISSUE, PULL_REQUEST], (key) => records.get(key))
+  return buildEvidencePack(
+    [ISSUE, PULL_REQUEST],
+    (key) => records.get(key),
+    (chunk) => (chunk.id === ISSUE.id ? [DECISION_RECORD] : [])
+  )
 }
 
 /** Every text of the prompt as one, with made-up values where a request puts its own, and a made-up pack that holds records. */
@@ -148,15 +171,21 @@ function everyText(): string {
 
 describe("the fast path's prompt", () => {
   test("has a version name, and its text is the text that name was given to, a record as the pack writes it included", () => {
-    expect(FAST_PROMPT.version).toBe("fast-5")
-    expect(samplePack().excerpts.map(({ n, record }) => [n, record === undefined ? "chunk" : "record"])).toEqual([
+    expect(FAST_PROMPT.version).toBe("fast-6")
+    expect(
+      samplePack().excerpts.map(({ n, record, objects }) => [
+        n,
+        record === undefined ? "chunk" : objects === undefined ? "record" : "topic"
+      ])
+    ).toEqual([
       [1, "chunk"],
       [2, "chunk"],
       [3, "record"],
-      [4, "record"]
+      [4, "topic"],
+      [5, "record"]
     ])
     // A change to any text a model reads takes a new version name: change the name, and then this hash.
-    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("82f685ce43c66d282705b3319191711acbc56f046e6870d8c0936d69a4425610")
+    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("d7900be598446ce25d042f7e0030e18762ab4e95fde8483f32f716f4f8442cde")
   })
 
   test("asks for the shape the reply reader reads: the three words, the dash, the citation marks and the changed-value form", () => {
@@ -201,6 +230,17 @@ describe("the fast path's prompt", () => {
     expect(samplePack().text).toContain("· record of the issue: OPS-91 ")
     expect(samplePack().text).toContain("· record of the pull request: #88 ")
     expect(samplePack().text).toContain(", holds today")
+  })
+
+  test("tells the model what a decision's record is: the latest decision written on one question and the one it replaced, and no tracker's", () => {
+    const { instructions } = FAST_PROMPT
+
+    expect(instructions).toContain(
+      "An excerpt whose line names the record of a decision gives the latest decision people wrote on one question and the one it replaced, if any, each in the words it was written in with the day it was written: it is read from what people wrote, and is no tracker's record."
+    )
+    // The words the instructions name such a record by are the words a pack writes.
+    expect(samplePack().text).toContain("[E4] record of a decision · visibility: private\n")
+    expect(samplePack().text).toContain(", the latest read: We keep the audit log for 90 days")
   })
 
   test("tells the model what the conversation block is: who speaks in it, that it only says what the question is about, and that it is no evidence", () => {

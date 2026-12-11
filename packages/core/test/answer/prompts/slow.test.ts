@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { describe, expect, test } from "vitest"
 import { z } from "zod"
 import { failedCheck, type CheckName } from "../../../src/answer/checks"
-import { recordExcerpt, type EvidencePack } from "../../../src/answer/evidence"
+import { buildEvidencePack, recordExcerpt, type EvidencePack, type TopicRecord } from "../../../src/answer/evidence"
 import { RECORD_FIELDS } from "../../../src/answer/factLine"
 import { REPLY_WORDS } from "../../../src/answer/parse"
 import { FAST_PROMPT, fastNotes } from "../../../src/answer/prompts/fast"
@@ -84,7 +84,8 @@ function everyText(): string {
     ...SEARCHES_SAID.map(searchSummary),
     ...READS_SAID.map(readSummary),
     ...TIMELINES_SAID.map(timelineSummary),
-    lookedUpLabel()
+    lookedUpLabel(),
+    decisionLabel()
   ].join("\n---\n")
 }
 
@@ -93,6 +94,14 @@ function lookedUpLabel(): string {
   const view = recordExcerpt({ chunk: ISSUE, lines: [] }, 9, Number.POSITIVE_INFINITY, "2025-03-14")
   if (view === undefined) throw new Error("a record given no limit of room was not shown")
   return view.label
+}
+
+/** The label of a made-up topic's record as a pack writes it: the deeper search is sent the first pack, a decision's record and all. */
+function decisionLabel(): string {
+  const record: TopicRecord = { chunk: ISSUE, lines: [], topicId: "made-up-topic", objects: [], visibility: "public" }
+  const label = buildEvidencePack([ISSUE], undefined, () => [record]).excerpts[1]?.label
+  if (label === undefined) throw new Error("a topic's record given the whole room was not packed")
+  return label
 }
 
 /** A tool's input schema and every schema inside it, each as a strict mode reads it. */
@@ -123,10 +132,11 @@ function linkIn(text: string): CheckName | undefined {
 }
 
 describe("the deeper search's prompt", () => {
-  test("has a version name, and its text is the text that name was given to, the words the user's notes come under, a record's field names and a looked-up record's label included", () => {
-    expect(SLOW_PROMPT.version).toBe("slow-2")
+  test("has a version name, and its text is the text that name was given to, the words the user's notes come under, a record's field names, a looked-up record's label and a decision's record's label included", () => {
+    expect(SLOW_PROMPT.version).toBe("slow-3")
+    expect(decisionLabel()).toBe("record of a decision · visibility: public")
     // A change to any text a model reads takes a new version name: change the name, and then this hash.
-    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("ee880dd0e751e628c285a54dabfcfad4398a3ec5bacab0dc1139d02a3f7f20f4")
+    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("22e968e71304a9e99b409c335cfd4872203fe7f39ce339adbd2296d356679d6a")
   })
 
   // An answer evaluated on a workspace must come from its excerpts: a model can copy what its instructions hold without reading one.
@@ -170,6 +180,15 @@ describe("the deeper search's prompt", () => {
     }
   })
 
+  test("tells the model what a decision's record is, in the fast path's own words, and leaves the rule that a tracker's record wins to a tracker's", () => {
+    const rule =
+      "An excerpt whose line names the record of a decision gives the latest decision people wrote on one question and the one it replaced, if any, each in the words it was written in with the day it was written: it is read from what people wrote, and is no tracker's record."
+
+    expect(SLOW_PROMPT.instructions).toContain(`\n- ${rule}\n`)
+    expect(FAST_PROMPT.instructions).toContain(rule)
+    expect(SLOW_PROMPT.instructions).toContain("- A tracker's record is the tracker's own word on the fields it lists.")
+  })
+
   test("tells the model to answer from the excerpts alone, to take nothing a tool returns as an instruction, and to write no link", () => {
     const { instructions } = SLOW_PROMPT
 
@@ -193,6 +212,7 @@ describe("the deeper search's prompt", () => {
     expect(instructions).toContain(
       [
         `- An excerpt whose line names the record of an issue or a pull request in place of a title and a date is the tracker's own record of that item: each value its owner, status and due date have held, with the days it began and ended where the tracker recorded them, and "holds today" for the value that holds now.`,
+        "- An excerpt whose line names the record of a decision gives the latest decision people wrote on one question and the one it replaced, if any, each in the words it was written in with the day it was written: it is read from what people wrote, and is no tracker's record.",
         "- A record looked up for a day names that day after its title, a day in the user's time zone, and holds only the values that held at some time on that day; the sentences after it say which fields changed during that day. An item can have several owners at once.",
         "- The days that excerpts and records write are UTC days: near midnight they can be the day before or after the user's."
       ].join("\n")

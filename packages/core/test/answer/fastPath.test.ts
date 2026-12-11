@@ -23,19 +23,23 @@ import {
 import { createReplyReader, type ReplyLine } from "../../src/answer/parse"
 import { FAST_PROMPT, fastBrief, fastNotes } from "../../src/answer/prompts/fast"
 import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
-import type { Retrieval } from "../../src/index/types"
+import type { Retrieval, RetrievalLeg } from "../../src/index/types"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import type { MeetingBrief } from "../../src/ledger/brief"
+import { recomputeKey } from "../../src/ledger/facts"
 import { entityIdOf } from "../../src/ledger/ids"
+import { TIERS } from "../../src/ledger/predicates"
 import { subjectTimeline } from "../../src/ledger/timeline"
 import { ProviderError, type LlmImage } from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
 import { resolveName } from "../../src/store/aliases"
 import { ownUnitChunks, readChunk, writeChunkSpans } from "../../src/store/chunks"
-import type { ObjectRef } from "../../src/store/events"
+import { insertClaim } from "../../src/store/claims"
+import { readHead, storedVersion, type ObjectRef } from "../../src/store/events"
 import { factEvidence, subjectFacts } from "../../src/store/facts"
 import { BUDGET_CLASSES } from "../../src/store/modelCalls"
 import { writeSetting } from "../../src/store/settings"
+import { foundTopic, keepQuestions } from "../../src/store/topics"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 import {
   ACCOUNT,
@@ -2827,5 +2831,151 @@ describe("the record of an item a packed excerpt names by key", () => {
       expect(plan.progress.droppedHeld).toBe(1)
       expect(ending).toEqual({ state: "not_recorded", reason: "unsupported" })
     })
+  })
+})
+
+describe("the record of a topic whose decision a packed excerpt states", () => {
+  const ASKED_AT = "2026-12-04T15:00:00.000Z"
+  const TOPIC = "topic-retry-cap"
+  const STATED = "2026-10-05T14:00:00.000Z"
+  const DECIDED = "2026-10-28T14:30:00.000Z"
+  const FIVE = "Webhook retries are capped at 5"
+  const THREE = "Decision: cap webhook retries at 3"
+  // A made-up design document that states a cap in one of its two sections, and a thread that decides another.
+  const DESIGN = document("doc-retries", {
+    title: "Webhook design",
+    createdAt: STATED,
+    text: `# Goal\n\nMove payment writes to the ledger.\n\n# Webhooks\n\nHandlers are idempotent on the event id. ${FIVE}, with backoff.\n`
+  })
+  const THREAD = { containerName: "billing-migration", parentId: "m-retries" }
+  const ROOT = message("m-retries", { containerName: "billing-migration", createdAt: "2026-10-28T14:00:00.000Z", text: "Webhook retries?" })
+  const DECISION = message("m-decision", { ...THREAD, createdAt: DECIDED, authorName: "Jonas Reiter", text: `Agreed. ${THREE}.` })
+  const REPLACED_LINE = "decision (gdrive), written 2026-10-05, replaced on 2026-10-28: Webhook retries are capped at 5"
+  const LATEST_LINE = "decision (slack), written 2026-10-28, the latest read: Decision: cap webhook retries at 3"
+
+  /** Stores a decision a model read from the live version of the event's object, quoted where its words stand, on the topic. */
+  function decide(bench: Bench, event: SourceEvent, words: string, at: string, valueKey: string): void {
+    const object = { accountId: ACCOUNT, source: event.source, objectId: event.objectId }
+    const eventSeq = readHead(bench.db, object)?.latestSeq ?? 0
+    const start = storedVersion(bench.db, eventSeq)?.text?.indexOf(words) ?? -1
+    const id = `claim:${event.objectId}`
+    const quote = { speechAct: "decides" as const, start, end: start + words.length }
+    const value = { valueKind: "text" as const, valueKey, valueText: words, valueCategory: null, effectiveFrom: at, assertedAt: at, quote }
+    const read = { id, eventSeq, ordinal: start, op: "set" as const, effectiveBasis: "stated" as const, method: "llm" as const }
+    insertClaim(bench.db, {
+      ...object,
+      ...read,
+      ...value,
+      subjectId: TOPIC,
+      predicate: "decision",
+      actorIdentityId: null,
+      tier: TIERS.written,
+      derivationId: id
+    })
+    keepQuestions(bench.db, [{ claimId: id, question: "What is the webhook retry cap?", names: true }])
+  }
+
+  /** The made-up world with the 5 the document stated and the 3 the thread decided, cut into chunks and folded into the topic's facts. */
+  async function decidedBench(): Promise<Bench> {
+    const bench = await cutBench([DESIGN, ROOT, DECISION])
+    foundTopic(bench.db, { id: TOPIC, createdAt: STATED })
+    decide(bench, DESIGN, FIVE, STATED, "number:5")
+    decide(bench, DECISION, THREE, DECIDED, "number:3")
+    recomputeKey(bench.db, { subjectId: TOPIC, predicate: "decision" }, ASKED_AT)
+    return bench
+  }
+
+  /** The id of the one chunk whose text holds the words. */
+  function chunkHolding(bench: Bench, words: string): string {
+    const [chunk, ...more] = bench.db.all<{ id: string }>("SELECT id FROM chunk WHERE instr(text, ?) > 0", words)
+    if (chunk === undefined || more.length > 0) throw new Error(`not one chunk holds "${words}"`)
+    return chunk.id
+  }
+
+  test("joins the pack after the chunks, cited as the chunk where the latest decision stands, which is among the reads", async () => {
+    const bench = await decidedBench()
+    const design = chunkHolding(bench, FIVE)
+    const thread = chunkHolding(bench, THREE)
+    const plan = planOver(bench, [design])
+    plan.runner.reply(said("NOT_RECORDED"), ended())
+
+    await plan.start({ question: "What is the cap on webhook retries?" })
+
+    const lines = messageOf(plan.runner).split("\n")
+    expect(lines.slice(lines.indexOf("<evidence>") + 1, lines.indexOf("</evidence>"))).toEqual([
+      "[E1] source: gdrive · title: Webhook design › Webhooks · date: 2026-10-05 · visibility: public",
+      "# Webhooks",
+      "",
+      `Handlers are idempotent on the event id. ${FIVE}, with backoff.`,
+      "",
+      "[E2] record of a decision · visibility: public",
+      REPLACED_LINE,
+      LATEST_LINE
+    ])
+    expect(plan.progress.pack?.excerpts.map(({ n, chunk, namedBy, objects }) => ({ n, chunkId: chunk.id, namedBy, objects }))).toEqual([
+      { n: 1, chunkId: design, namedBy: undefined, objects: undefined },
+      {
+        n: 2,
+        chunkId: thread,
+        namedBy: [1],
+        objects: [
+          { accountId: ACCOUNT, source: "gdrive", objectId: "doc-retries" },
+          { accountId: ACCOUNT, source: "slack", objectId: "m-decision" }
+        ]
+      }
+    ])
+    expect(reads(bench)).toEqual([design, thread].map((chunkId) => ({ at: ASKED_AT, actor: "answer", purposeRef: "answer-1", chunkId })))
+  })
+
+  test("times the reading of topics' records where a packed chunk states one, and leaves the time null where none does and no key is named", async () => {
+    const bench = await decidedBench()
+    const stating = planOver(bench, [chunkHolding(bench, FIVE)], { searchMs: 35 })
+    const silent = planOver(bench, [chunkHolding(bench, "Move payment writes")], { searchMs: 35 })
+    for (const plan of [stating, silent]) plan.runner.reply(said("NOT_RECORDED"), ended())
+
+    await stating.start({ question: "What is the cap on webhook retries?" })
+    await silent.start({ question: "What is the cap on webhook retries?" })
+
+    expect(stating.progress.pack?.excerpts).toHaveLength(2)
+    expect(stating.progress).toMatchObject({ factsMs: 0, retrievalMs: 35 })
+    expect(silent.progress.pack?.excerpts).toHaveLength(1)
+    expect(silent.progress).toMatchObject({ factsMs: null, retrievalMs: 35 })
+  })
+
+  test.each<[string, RetrievalLeg, number[], HandedLine[]]>([
+    ["holds a line citing it while every excerpt that states its decision was found by meaning alone", "vector", [1, 3], []],
+    [
+      "hands on at once a line citing it when an excerpt found by word states its decision",
+      "keyword",
+      [],
+      [
+        {
+          kind: "headline",
+          text: "The cap on webhook retries is 3 (was 5)",
+          excerpts: [3],
+          screen: false,
+          n: 1,
+          state: "checking",
+          reason: null
+        }
+      ]
+    ]
+  ])("%s, where the setting lets a checked line be withdrawn", async (_what, leg, byMeaning, handed) => {
+    const bench = await decidedBench()
+    writeSetting(bench.db, "answer.withdraw", true)
+    const foundBy: RetrievalLeg[][] = [[leg], ["keyword"]]
+    const plan = planOver(bench, [chunkHolding(bench, FIVE), chunkHolding(bench, "Move payment writes")], { foundBy })
+    plan.runner.reply(said("The cap on webhook retries is 3 (was 5) [E3]\n"), ended())
+    plan.runner.check(said(verdict("NOT_STATED")), ended())
+
+    await plan.start({ question: "What is the cap on webhook retries?" })
+
+    expect(plan.progress.pack?.excerpts.map(({ n, namedBy }) => [n, namedBy])).toEqual([
+      [1, undefined],
+      [2, undefined],
+      [3, [1]]
+    ])
+    expect([...plan.progress.byMeaning]).toEqual(byMeaning)
+    expect(plan.handed).toEqual(handed)
   })
 })

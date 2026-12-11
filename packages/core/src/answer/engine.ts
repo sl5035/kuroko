@@ -411,16 +411,17 @@ export function failureCodeOf(err: unknown): FailureCode {
 function citedExcerpts(lines: readonly ReplyLine[], pack: EvidencePack | null): CitedExcerpt[] {
   const cited = new Set(lines.flatMap((line) => line.excerpts))
   const excerpts = pack?.excerpts.filter((excerpt) => cited.has(excerpt.n)) ?? []
-  return excerpts.map(({ n, chunk }) => {
-    const { id: chunkId, source, title, url, ts, visibility } = chunk
+  return excerpts.map(({ n, chunk, visibility = chunk.visibility }) => {
+    const { id: chunkId, source, title, url, ts } = chunk
     const [first] = chunk.spans
+    // A topic's record can rest on a private channel's words while it is cited as a public one's chunk: it shows the narrower.
     return { n, chunkId, source, objectId: first?.objectId ?? null, eventSeq: first?.eventSeq ?? null, title, url, ts, visibility }
   })
 }
 
 /**
- * Every object the model was sent words of, cited or not: each an excerpt was cut from or titled after, each its brief was read from,
- * its event's included; or the item a line code composed is cited as. Only a line's names and numbers are held to what it cites.
+ * Every object the model was sent words of, cited or not: each its excerpts' chunks and topics' records hold words of, and its brief was
+ * read from, its event's included; or the item a line code composed is cited as. Only a line's names and numbers are held to what it cites.
  */
 function sentObjects({ pack, brief }: FastPathProgress): ObjectRef[] {
   const chunks = pack?.excerpts.map((excerpt) => excerpt.chunk) ?? []
@@ -428,7 +429,8 @@ function sentObjects({ pack, brief }: FastPathProgress): ObjectRef[] {
     const objectIds = spans.map((span) => span.objectId).concat(titleObjectId ?? [])
     return objectIds.map((objectId) => ({ accountId, source, objectId }))
   })
-  return [...excerpts, ...(brief?.objects ?? [])]
+  const records = pack?.excerpts.flatMap((excerpt) => excerpt.objects ?? []) ?? []
+  return [...excerpts, ...records, ...(brief?.objects ?? [])]
 }
 
 /**
