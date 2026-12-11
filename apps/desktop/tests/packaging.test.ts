@@ -187,8 +187,9 @@ describe("pnpm build:local", () => {
     expect(fs.existsSync(script)).toBe(true)
   })
 
-  // The script checks for the certificate first and names it, so every build is signed with the same one.
-  it("is the one way to package: no script of the app runs electron-builder on its own", () => {
+  // The script checks for the certificate first and names it, so every build is signed with the same one. The other way
+  // to package is the release's own script, which signs ad hoc (release.test.ts).
+  it("is the way to package on this Mac: no script of the app runs electron-builder on its own", () => {
     expect(Object.values(appPackage.scripts).filter((command) => command.includes("electron-builder"))).toEqual([])
   })
 

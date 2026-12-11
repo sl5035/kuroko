@@ -34,6 +34,8 @@ pnpm build:local    # or build, sign and install /Applications/Kuroko.app
 
 `pnpm build:local` needs an Apple Development certificate, which Xcode makes under Settings > Accounts > Manage Certificates.
 
+Or download the disk image of a [release](https://github.com/sl5035/kuroko/releases), made at every push to `main`. The first time, macOS refuses to open it: allow it under System Settings > Privacy & Security.
+
 Open Settings from Kuroko's menu bar icon, paste one key for answers and one for speech-to-text, then press Listen or type a question. For something to answer from, connect a source or load the sample workspace:
 
 ```bash

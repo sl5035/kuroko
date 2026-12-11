@@ -16,7 +16,7 @@ Paths below are relative to `apps/desktop`.
 | `resources/` | Icons and the entitlements file |
 | `tests/` | The unit tests, which Vitest runs |
 | `e2e/` | The tests of the whole app, which Playwright runs under `pnpm e2e`; [testing.md](testing.md) says what they cover |
-| `out/`, `release/` | What `pnpm build` writes, and the app that `pnpm build:local` signs; neither is in the repository |
+| `out/`, `release/` | What `pnpm build` writes, and the app that `pnpm build:local` signs or the disk image a release holds; neither is in the repository |
 
 ## Starting and supervising the core
 
@@ -225,7 +225,8 @@ In a live meeting:
 
 ## Packaging and signing
 
-- **It is packaged for this Mac only** (`electron-builder.yml`): one signed app for Apple Silicon, with no installer and nothing published. `pnpm build:local` is the one way to package it, and packaging fails rather than leave the app unsigned. It refuses to run while Kuroko is running, and looks again before it replaces `/Applications/Kuroko.app`, since an app whose bundle is replaced while it runs carries on with files that are no longer there.
+- **It is packaged for this Mac** (`electron-builder.yml`): one signed app for Apple Silicon, with no installer and nothing published. `pnpm build:local` packages it so, and packaging fails rather than leave the app unsigned. It refuses to run while Kuroko is running, and looks again before it replaces `/Applications/Kuroko.app`, since an app whose bundle is replaced while it runs carries on with files that are no longer there.
+- **Every push to `main` is released** (`.github/workflows/release.yml`, at the root of the repository), as a disk image for Apple Silicon under the tag `v<version>`, and the tag is made only once the image is built. The version is the next patch after the latest release, or the app's `package.json` version when that is later, which is how a new minor or major version begins (`scripts/release-version.mts`). A run made again for a commit that has a release makes none. The repository's `scripts/package-release.sh` builds the image on GitHub's Mac runner, which has no certificate, so it signs ad hoc, with the hardened runtime off: under it macOS refuses every library signed ad hoc, Electron's own among them. Apple has not notarized the app, so macOS refuses to open a downloaded copy until it is allowed in System Settings, Privacy & Security. To macOS each version is a new app: it asks again for the microphone, the screen and the Keychain, as it does when a release replaces an app from `pnpm build:local`, which has the same bundle id. The workflow does not wait for CI or the Mac tests.
 - Fuses set in the binary stop it running as plain Node, taking Node options or Node's inspector from outside, or reading its source from anywhere but `app.asar`.
 - Electron checks the archive against the hash kept in `Info.plist` only where the main process reads it. A helper process checks nothing, and the core runs in one, so the shell reads the core's file itself before each start of the core. A file changed between that read and the helper's own is not caught.
 - No fuse stops Node loading compiled code from a folder that `NODE_COMPILE_CACHE` names, so the app's `Info.plist` has macOS set `NODE_DISABLE_COMPILE_CACHE`. macOS sets it for a start from Finder, `open` or login. The binary run directly is not covered.

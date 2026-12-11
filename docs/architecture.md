@@ -202,7 +202,7 @@ The test doubles come from `@kuroko/core/testing`: `createTestPlatform()` builds
 | **The meeting loop** | An answer that opens by itself, an answer prepared beside the classifier, a view of the brief in the panel, and the brief's names for the classifier and the deeper search | Noticing a question, answers prepared ahead and suggestions are built, off until the user turns them on in Settings, Meetings: a suggestion opens on a click alone, and otherwise the user asks. A brief and a cue from Google's calendar are built too, each off until the user turns it on in Settings, Calendar: the brief goes to the fast path's model alone and is never shown |
 | **Answer evaluation** | Scorers that hold an answer to its gold answer; a larger simulated team | The evaluation covers retrieval and search speed, scores the model that checks a line on labelled lines, the model that reads facts on labelled units and the verdict between two decisions on pairs written by hand, and scores which turns of the labelled meeting got a suggestion: the last four take a key, and no score is kept yet |
 | **MCP** | Kuroko's memory for other agents | The command line |
-| **Distribution** | Developer ID signing, notarization, a setup wizard, updates | The app is built and signed on the Mac that runs it |
+| **Distribution** | Developer ID signing, notarization, a setup wizard, updates | The app is built and signed on the Mac that runs it, or downloaded from a release, signed ad hoc |
 
 ## Known limits
 

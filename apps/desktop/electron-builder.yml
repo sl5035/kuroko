@@ -1,5 +1,6 @@
 # How electron-builder packages Kuroko: one signed app for an Apple Silicon Mac, left in release/.
 # No installer or archive is made, and nothing is published or sent to Apple for notarization.
+# A release is packaged otherwise, on the command line of scripts/package-release.sh: as a disk image, signed ad hoc.
 appId: io.github.sl5035.kuroko
 productName: Kuroko
 directories:
