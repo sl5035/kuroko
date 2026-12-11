@@ -1126,6 +1126,31 @@ describe("a deeper search when something it was sent is deleted while it runs", 
     expect(run.told).not.toContain("state generating")
   })
 
+  // The model writes its search words from what it read: here the kick-off's, in a turn asked for before the deletion.
+  test("sends the embedding model no search words of a turn during which an excerpt's own object was deleted", async () => {
+    const bench = await seededBench()
+    const run = followUpOver(bench, { onCall: atTheFirstTurn(() => append(bench, [removal("tombstone", KICKOFF_MESSAGE, DELETED_AT)])) })
+    run.runner.reply(...asking([searchCall("call-1", "Maya Okafor is leading the billing migration")]))
+
+    expect(await run.start()).toEqual(SOURCE_STALE)
+
+    expect(run.requests).toEqual([])
+    expect(run.steps).toEqual([])
+    expect(run.turns()).toHaveLength(1)
+  })
+
+  test("does not send its answer turn once an excerpt's own object was deleted while its last round ran", async () => {
+    const bench = await seededBench()
+    const run = followUpOver(bench, { onStep: () => void append(bench, [removal("tombstone", KICKOFF_MESSAGE, DELETED_AT)]) })
+    run.runner.reply(...asking([searchCall("call-1", "design")], NO_NEW_ROUND_FROM_MS))
+
+    expect(await run.start()).toEqual(SOURCE_STALE)
+
+    expect(run.steps).toEqual([{ round: 1, tool: "search", say: "design", found: 1 }])
+    expect(run.turns()).toHaveLength(1)
+    expect(run.told).not.toContain("state generating")
+  })
+
   test("sends no turn at all when an object of the fast path's excerpts was deleted before it starts", async () => {
     const bench = await seededBench()
     const run = followUpOver(bench)
@@ -1210,12 +1235,12 @@ describe("a deeper search when something it was sent is deleted while it runs", 
   test("ends before its next turn when the account of an excerpt is on its way out", async () => {
     const bench = await seededBench()
     const run = followUpOver(bench, { onCall: atTheFirstTurn(() => setAccountStatus(bench.db, ACCOUNT, "disconnected")) })
-    // A hit of the account would end the round by itself, its chunk gone: this search finds nothing.
     run.runner.reply(...asking([searchCall("call-1", "budget")]))
 
     expect(await run.start()).toEqual(SOURCE_STALE)
 
-    expect(run.steps).toEqual([{ round: 1, tool: "search", say: "budget", found: 0 }])
+    expect(run.requests).toEqual([])
+    expect(run.steps).toEqual([])
     expect(run.turns()).toHaveLength(1)
     expect(run.told).not.toContain("state generating")
   })

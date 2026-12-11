@@ -133,7 +133,7 @@ export async function runSlowPath(
   // The one reply the run reads through the checks: that of a turn that answered with no call, or that of the answer turn.
   let reading: Reading | undefined
   // No turn is sent once anything the answer's models were sent is deleted: the answer ends as the fast path's does on a changed source.
-  // Asked right before each turn is sent, with no wait between, so that no deletion stored in between rides along.
+  // Asked right before each turn and each round's embedding are sent, with no wait between, so no deletion stored in between rides along.
   const sentWasErased = (): boolean => erasedSince(db, sentObjects(progress), request.askedAt)
   try {
     for (;;) {
@@ -150,6 +150,8 @@ export async function runSlowPath(
       // A turn cut off by its length may have told calls: it never ended, so none of them runs, and nothing could go back with them.
       if (turn.stop !== "tool_calls" || turn.replay === undefined || turn.calls.length === 0) return FAILED
       if (slow.inputTokens >= MAX_RUN_INPUT_TOKENS) return LIMIT_REACHED
+      // A round's search words are the model's, written from what it read: a deletion during the turn keeps them from the embedding model.
+      if (sentWasErased()) return STALE
       let outcome: RoundOutcome
       try {
         outcome = await runRound(turn.calls, slow.rounds + 1, ran, context)
