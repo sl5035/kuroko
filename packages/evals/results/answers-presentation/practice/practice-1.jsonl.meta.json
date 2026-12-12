@@ -1,0 +1,15 @@
+{
+  "provider": "openai",
+  "models": {
+    "answer": "gpt-6.2-sol",
+    "answerEffort": "low",
+    "small": "gpt-6-luna",
+    "smallEffort": "none",
+    "embedding": "text-embedding-3-small"
+  },
+  "topHits": 8,
+  "mostTrackerItems": 5,
+  "itemsInPlay": "among the hits, or mentioned by key in the question or a hit",
+  "promptHash": "42a1f856a0e68c7f863b21613453bd8b44c625ffda2e82731b19aa7e924e450b",
+  "commit": "ee0d21b79b4f7329366a7b6b6c24646f0b32ebf3"
+}
