@@ -10,7 +10,7 @@ import {
 import { recordLines } from "../../../src/answer/factLine"
 import { REPLY_WORDS } from "../../../src/answer/parse"
 import { FAST_PROMPT, fastBrief, fastMessage, fastNotes } from "../../../src/answer/prompts/fast"
-import { decisionLine } from "../../../src/answer/topicRecord"
+import { decisionLine, proposalLine } from "../../../src/answer/topicRecord"
 import { LONGEST_BRIEF_TEXT, MOST_BRIEF_LINKS, MOST_BRIEF_PEOPLE, type BriefLink, type MeetingBrief } from "../../../src/ledger/brief"
 import { chunkRow, stretch } from "../support"
 import { holds, workspaceAnswers } from "./support"
@@ -149,13 +149,30 @@ const KEPT_90_DAYS = stretch({
   valueText: "We keep the audit log for 90 days",
   validFrom: "2025-03-14T10:00:00.000Z"
 })
+// And a longer keep, decided aloud in a meeting after the comment and never written down.
+const KEPT_120_DAYS = stretch({
+  subjectId: "made-up-topic",
+  predicate: "decision",
+  episodeId: "kept-120-days",
+  valueKind: "text",
+  valueKey: "number:120",
+  valueText: "keep the audit log for 120 days",
+  validFrom: "2025-03-20T10:00:00.000Z",
+  status: "proposed",
+  basis: "said"
+})
 const DECISION_RECORD: TopicRecord = {
   chunk: ISSUE,
-  lines: [decisionLine(KEPT_60_DAYS, "gdrive"), decisionLine(KEPT_90_DAYS, "linear")],
+  lines: [
+    decisionLine(KEPT_60_DAYS, "gdrive"),
+    decisionLine(KEPT_90_DAYS, "linear"),
+    proposalLine(KEPT_120_DAYS, { source: "meeting", speechAct: "decides" })
+  ],
   topicId: "made-up-topic",
   objects: [
     { accountId: "made-up-drive", source: "gdrive", objectId: "made-up-retention-plan" },
-    { accountId: "made-up-tracker", source: "linear", objectId: "comment:made-up-comment" }
+    { accountId: "made-up-tracker", source: "linear", objectId: "comment:made-up-comment" },
+    { accountId: "meetings", source: "meeting", objectId: "transcript_segment:made-up-meeting/4" }
   ],
   visibility: "private"
 }
@@ -208,7 +225,7 @@ function everyText(): string {
 
 describe("the fast path's prompt", () => {
   test("has a version name, and its text is the text that name was given to, a record and a mark as the pack writes them included", () => {
-    expect(FAST_PROMPT.version).toBe("fast-8")
+    expect(FAST_PROMPT.version).toBe("fast-9")
     expect(
       samplePack().excerpts.map(({ n, record, objects, superseded }) => [
         n,
@@ -223,7 +240,7 @@ describe("the fast path's prompt", () => {
       [6, "record"]
     ])
     // A change to any text a model reads takes a new version name: change the name, and then this hash.
-    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("235b7a2fc6aa767526ef3ef01b52cee1954e2158c151631f8afa83ce6fedd485")
+    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("bae1d047047a37928feb36ab138029605b7ab9bc2232239cad931c83e5385c80")
   })
 
   test("asks for the shape the reply reader reads: the three words, the dash, the citation marks and the changed-value form", () => {
@@ -278,15 +295,24 @@ describe("the fast path's prompt", () => {
     expect(samplePack().text).toContain(", holds today")
   })
 
-  test("tells the model what a decision's record is: the latest decision written on one question and the one it replaced, and no tracker's", () => {
+  test("tells the model what a decision's record is: the latest decision written on one question, the one it replaced, each later word nothing written took up, and no tracker's", () => {
     const { instructions } = FAST_PROMPT
 
     expect(instructions).toContain(
-      "An excerpt whose line names the record of a decision gives the latest decision people wrote on one question and the one it replaced, if any, each in the words it was written in with the day it was written: it is read from what people wrote, and is no tracker's record."
+      'An excerpt whose line names the record of a decision gives the latest decision people wrote on one question and the one it replaced, if any, each in the words it was written in with the day it was written, then each later word on that question that nothing written has taken up, on a line that opens with "proposal": it is read from what people wrote and said, and is no tracker\'s record.'
     )
-    // The words the instructions name such a record by are the words a pack writes.
+    // The words the instructions name such a record and its proposals by are the words a pack writes.
     expect(samplePack().text).toContain("[E5] record of a decision · visibility: private\n")
-    expect(samplePack().text).toContain(", the latest read: We keep the audit log for 90 days")
+    expect(samplePack().text).toContain(", the latest read: We keep the audit log for 90 days\n")
+    expect(samplePack().text).toContain(
+      "\nproposal (meeting), decided aloud in a meeting on 2025-03-20, not written down yet: keep the audit log for 120 days\n"
+    )
+  })
+
+  test("tells the model to give a proposal's value as the latest word, where and when it was made, and what the written decision still says", () => {
+    expect(FAST_PROMPT.instructions).toContain(
+      "\n- A proposal in a decision's record is the latest word on its question, yet the written decision above it, if any, still stands: give the proposal's value, where and on which day it was made as its line says, and the value the written decision still says.\n"
+    )
   })
 
   test("tells the model what the mark of a replaced value is, to go by the tracker's record for the values it names, and that it carries no line", () => {

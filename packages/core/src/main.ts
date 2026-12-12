@@ -124,6 +124,8 @@ export interface StartCoreOptions {
    * that runs nothing, whatever its platform brings, which a run from the source tree asks for so that the tests of the whole app run none.
    */
   tmutil?: boolean
+  /** Evaluation only: false lists no open proposal in a decision's record, and gives none while one is open; true when omitted. */
+  spokenInRecords?: boolean
 }
 
 /** A running core. */
@@ -153,6 +155,7 @@ interface Parts {
   keepsBackups: boolean
   /** Whether the start put a backup in place of the database: one it was asked to restore, or one a start cut short had swapped in. */
   restored: boolean
+  spokenInRecords: boolean
 }
 
 /** A backup swapped in for the database, on which no open of the store has succeeded yet. */
@@ -306,7 +309,8 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       adapters = ADAPTERS,
       connectors = CONNECTORS,
       cassette,
-      backups = false
+      backups = false,
+      spokenInRecords = true
     } = options
     return await serve({
       paths,
@@ -321,7 +325,8 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       adapters: withCassette(adapters, cassette),
       connectors,
       keepsBackups: backups,
-      restored: swap !== undefined
+      restored: swap !== undefined,
+      spokenInRecords
     })
   } catch (err) {
     db?.close()
@@ -607,6 +612,7 @@ async function serve(parts: Parts): Promise<Core> {
     ...seams,
     runner: models,
     retrieve,
+    spokenInRecords: parts.spokenInRecords,
     bringUpToDate(subjectId) {
       const onFactsChanged = (subjectIds: string[]): void => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
       bringFactsUpToDate({ db, clock, logger, onFactsChanged }, subjectId)

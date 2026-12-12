@@ -151,11 +151,11 @@ function linkIn(text: string): CheckName | undefined {
 
 describe("the deeper search's prompt", () => {
   test("has a version name, and its text is the text that name was given to, the words the user's notes come under, a record's field names, a looked-up record's label, a decision's record's label and a replaced value's mark included", () => {
-    expect(SLOW_PROMPT.version).toBe("slow-5")
+    expect(SLOW_PROMPT.version).toBe("slow-6")
     expect(decisionLabel()).toBe("record of a decision · visibility: public")
     expect(markedBlock()).toBe("[E9] {label} · superseded: owner of OPS-91 on 2025-03-14, due date of OPS-91\n{text}")
     // A change to any text a model reads takes a new version name: change the name, and then this hash.
-    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("1cdc4c88e549e8e4b737e043389c0b7db26b442dfeaf17a6f7061938f4c8c4f9")
+    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("28a90a45fdb90a4f8fb9ed5658ad9ff6b65758e4e2a8a29c4d8a3385ec8092ec")
   })
 
   // An answer evaluated on a workspace must come from its excerpts: a model can copy what its instructions hold without reading one.
@@ -199,9 +199,17 @@ describe("the deeper search's prompt", () => {
     }
   })
 
+  test("tells the model how to read a proposal in a decision's record, in the fast path's own words", () => {
+    const rule =
+      "- A proposal in a decision's record is the latest word on its question, yet the written decision above it, if any, still stands: give the proposal's value, where and on which day it was made as its line says, and the value the written decision still says."
+
+    expect(SLOW_PROMPT.instructions).toContain(`\n${rule}\n`)
+    expect(FAST_PROMPT.instructions).toContain(`\n${rule}\n`)
+  })
+
   test("tells the model what a decision's record is, in the fast path's own words, and leaves the rule that a tracker's record wins to a tracker's", () => {
     const rule =
-      "An excerpt whose line names the record of a decision gives the latest decision people wrote on one question and the one it replaced, if any, each in the words it was written in with the day it was written: it is read from what people wrote, and is no tracker's record."
+      'An excerpt whose line names the record of a decision gives the latest decision people wrote on one question and the one it replaced, if any, each in the words it was written in with the day it was written, then each later word on that question that nothing written has taken up, on a line that opens with "proposal": it is read from what people wrote and said, and is no tracker\'s record.'
 
     expect(SLOW_PROMPT.instructions).toContain(`\n- ${rule}\n`)
     expect(FAST_PROMPT.instructions).toContain(rule)
@@ -236,7 +244,7 @@ describe("the deeper search's prompt", () => {
     expect(instructions).toContain(
       [
         `- An excerpt whose line names the record of an issue or a pull request in place of a title and a date is the tracker's own record of that item: each value its owner, status and due date have held, with the days it began and ended where the tracker recorded them, and "holds today" for the value that holds now.`,
-        "- An excerpt whose line names the record of a decision gives the latest decision people wrote on one question and the one it replaced, if any, each in the words it was written in with the day it was written: it is read from what people wrote, and is no tracker's record.",
+        '- An excerpt whose line names the record of a decision gives the latest decision people wrote on one question and the one it replaced, if any, each in the words it was written in with the day it was written, then each later word on that question that nothing written has taken up, on a line that opens with "proposal": it is read from what people wrote and said, and is no tracker\'s record.',
         "- A record looked up for a day names that day after its title, a day in the user's time zone, and holds only the values that held at some time on that day; the sentences after it say which fields changed during that day. An item can have several owners at once.",
         '- An excerpt whose line ends with a "superseded" field states a value of an issue or a pull request that a later change replaced: the field names each such value by its field and the item\'s key, with the day of the change where the tracker recorded it.',
         "- The days that excerpts and records write are UTC days: near midnight they can be the day before or after the user's."
