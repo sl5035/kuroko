@@ -112,14 +112,15 @@ const USAGE = `usage: pnpm eval <command>
                      again, and the run stops once the answers it wrote cost more than <n> dollars, 5 unless told otherwise
   answers --workspace <dir> --versions <a,b,…> --question "<text or id>"
                      put that one question to the versions and print their answers under each other; nothing is kept
-  prepare --workspace <dir> [--workspace <dir> …] --homes <dir> [--linking on|off|both] [--concurrency <n>] --limit-usd <n>
+  prepare --workspace <dir> [--workspace <dir> …] --homes <dir> [--linking on|off|both] [--concurrency <n>] --limit-usd <n> [--again]
                      load each workspace into a core of its own on <dir>/<workspace>/on and, or, off, where a decision whose
                      question names no topic is looked up by meaning or not, both unless told otherwise, with the key in
                      OPENAI_API_KEY; wait for every vector, put every unit the core lists to the extraction model in turn, and
                      keep every model call in <dir>/<workspace>/<on|off>.cassette.jsonl and what came of it in
                      <dir>/<workspace>/<on|off>.prepared.json; <n> homes at a time, 4 unless told otherwise; a home prepared
-                     already is left as it is, a half-prepared one is prepared again from scratch, and no unit is put to the
-                     model once this run's calls have cost more than the limit
+                     already is left as it is unless --again says to prepare it again from scratch, a half-prepared one is
+                     prepared again from scratch, and no unit is put to the model once this run's calls have cost more than
+                     the limit
 ${SCORING_USAGE}
 ${RECORDER_USAGE}`
 const BENCH_SEARCH = "bench-search"

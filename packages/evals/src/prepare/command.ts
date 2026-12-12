@@ -30,6 +30,8 @@ export interface PrepareOptions {
   linkings: Linking[]
   concurrency: number
   limitUsd: number
+  /** Whether a home prepared already is prepared again from scratch, as after a change to how the core reads. */
+  again: boolean
 }
 
 export interface PrepareSeams {
@@ -52,6 +54,7 @@ interface Run {
   host: EvalHost
   seams: PrepareSeams
   apiKey: string
+  again: boolean
   /** What each home this run prepares has cost so far, by its data folder. */
   spent: Map<string, number>
   pastLimit: () => boolean
@@ -79,7 +82,8 @@ export function parsePrepareArgs(args: string[]): PrepareOptions | undefined {
         homes: { type: "string" },
         linking: { type: "string" },
         concurrency: { type: "string" },
-        "limit-usd": { type: "string" }
+        "limit-usd": { type: "string" },
+        again: { type: "boolean" }
       },
       strict: true,
       allowPositionals: false
@@ -95,13 +99,14 @@ export function parsePrepareArgs(args: string[]): PrepareOptions | undefined {
   const linkings = Object.hasOwn(LINKING_CHOICES, linking) ? LINKING_CHOICES[linking] : undefined
   if (workspaces.length === 0 || homes === "" || linkings === undefined || typeof limit !== "string") return undefined
   if (!/^\d+(\.\d+)?$/.test(limit) || !/^[1-9]\d?$/.test(concurrency)) return undefined
-  return { workspaces, homes, linkings, concurrency: Number(concurrency), limitUsd: Number(limit) }
+  return { workspaces, homes, linkings, concurrency: Number(concurrency), limitUsd: Number(limit), again: values.again === true }
 }
 
 /**
  * Prepares a home for each workspace under each setting of linking asked for: loads the workspace into a core of its own on that
  * folder, waits for every vector, reads every unit once in the order the core lists them, and keeps the core's model calls and what
- * came of it beside the folder. A home prepared already is left as it is, and a half-prepared one is prepared again from scratch.
+ * came of it beside the folder. A home prepared already is left as it is unless the run is to prepare it again, and a half-prepared
+ * one is prepared again from scratch.
  * Resolves to 0 once every home asked for is prepared.
  */
 export async function runPrepare(options: PrepareOptions, host: EvalHost, seams: PrepareSeams): Promise<number> {
@@ -130,7 +135,7 @@ export async function runPrepare(options: PrepareOptions, host: EvalHost, seams:
   }
   const spent = new Map<string, number>()
   const total = (): number => [...spent.values()].reduce((sum, cost) => sum + cost, 0)
-  const run: Run = { host, seams, apiKey, spent, pastLimit: () => total() > options.limitUsd }
+  const run: Run = { host, seams, apiKey, again: options.again, spent, pastLimit: () => total() > options.limitUsd }
   const done = new Set<string>()
   await inLanes(jobs, options.concurrency, run.pastLimit, async (job) => {
     const name = `${job.workspace.name} ${job.linking}`
@@ -165,16 +170,22 @@ function numbers({ units, read, statements, topics, seconds, costUsd }: Prepared
 async function prepared(run: Run, { workspace, linking, files }: Job): Promise<{ prepared: Prepared; already: boolean } | undefined> {
   const hash = workspaceHash(workspace.dir)
   const kept = readPrepared(files)
-  if (kept !== undefined) {
+  if (kept !== undefined && !run.again) {
     if (kept.workspaceHash !== hash)
-      throw new Error(`it was prepared from other files of the workspace: remove ${files.home} to prepare it`)
+      throw new Error(`it was prepared from other files of the workspace: remove ${files.home} or give --again to prepare it`)
     return { prepared: kept, already: true }
   }
-  if (fs.existsSync(files.home) || fs.existsSync(files.cassette)) {
+  if (kept !== undefined || fs.existsSync(files.home) || fs.existsSync(files.cassette)) {
     await refuseIfServed(run, files.home)
+    // What says a home is prepared goes first: a run stopped in between leaves the home half-prepared.
+    fs.rmSync(files.prepared, { force: true })
     fs.rmSync(files.home, { recursive: true, force: true })
     fs.rmSync(files.cassette, { force: true })
-    run.host.stdout.write(`${workspace.name} ${linking}: half-prepared, so it is prepared again from scratch\n`)
+    const why =
+      kept === undefined
+        ? "half-prepared, so it is prepared again from scratch"
+        : "prepared already, and prepared again from scratch as asked"
+    run.host.stdout.write(`${workspace.name} ${linking}: ${why}\n`)
   }
   const began = run.seams.clock.monotonic()
   const reading = await readOnOwnCore(run, { workspace, linking, files })

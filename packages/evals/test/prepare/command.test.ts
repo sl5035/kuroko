@@ -42,7 +42,8 @@ function decidingTheCap(request: Sent): ReplyStep[] {
 }
 
 function options(given: Partial<PrepareOptions> & Pick<PrepareOptions, "homes">): PrepareOptions {
-  return { workspaces: [SMALL_WORKSPACE_DIR], linkings: ["on", "off"], concurrency: DEFAULT_PREPARE_CONCURRENCY, limitUsd: 5, ...given }
+  const concurrency = DEFAULT_PREPARE_CONCURRENCY
+  return { workspaces: [SMALL_WORKSPACE_DIR], linkings: ["on", "off"], concurrency, limitUsd: 5, again: false, ...given }
 }
 
 /** Runs the command on cores of test doubles, whose stand-in reads the cap's decision; `llm` scripts more before the run. */
@@ -115,6 +116,23 @@ describe("pnpm eval prepare", () => {
     expect(fs.readFileSync(homeFiles(homes, "small", "on").prepared, "utf8")).toBe(kept)
   })
 
+  test("prepares again from scratch, when asked, the homes of the settings it is given, and leaves the others as they are", async () => {
+    const homes = ownTempFolder()
+    await prepared(options({ homes }))
+    const off = fs.readFileSync(homeFiles(homes, "small", "off").prepared, "utf8")
+    const onCassette = fs.readFileSync(homeFiles(homes, "small", "on").cassette, "utf8")
+    fs.writeFileSync(path.join(homeFiles(homes, "small", "on").home, "left-behind"), "")
+
+    const again = await prepared(options({ homes, linkings: ["on"], again: true }))
+
+    expect(again.status).toBe(0)
+    expect(again.stdout).toContain("small on: prepared already, and prepared again from scratch as asked\n")
+    expect(again.llm.extractRequests).toHaveLength(readPrepared(homeFiles(homes, "small", "on"))?.units ?? -1)
+    expect(fs.existsSync(path.join(homeFiles(homes, "small", "on").home, "left-behind"))).toBe(false)
+    expect(fs.readFileSync(homeFiles(homes, "small", "on").cassette, "utf8")).toBe(onCassette)
+    expect(fs.readFileSync(homeFiles(homes, "small", "off").prepared, "utf8")).toBe(off)
+  })
+
   test("stops reading once the run's calls cost more than the limit, and prepares that half-prepared home again from scratch", async () => {
     const homes = ownTempFolder()
     const fresh = ownTempFolder()
@@ -181,7 +199,7 @@ describe("pnpm eval prepare", () => {
     expect(status).toBe(1)
     expect(llm.extractRequests).toEqual([])
     expect(stderr).toBe(
-      `small on: not prepared: it was prepared from other files of the workspace: remove ${homeFiles(homes, "small", "on").home} to prepare it\n`
+      `small on: not prepared: it was prepared from other files of the workspace: remove ${homeFiles(homes, "small", "on").home} or give --again to prepare it\n`
     )
   })
 
@@ -209,13 +227,21 @@ describe("the arguments of prepare", () => {
   const needed = ["--workspace", "one", "--homes", "homes", "--limit-usd", "2"]
 
   test("are read with both settings of linking and four homes at a time unless they say otherwise", () => {
-    expect(parsePrepareArgs(needed)).toEqual({ workspaces: ["one"], homes: "homes", linkings: ["on", "off"], concurrency: 4, limitUsd: 2 })
-    expect(parsePrepareArgs([...needed, "--workspace", "two", "--linking", "off", "--concurrency", "2"])).toEqual({
+    expect(parsePrepareArgs(needed)).toEqual({
+      workspaces: ["one"],
+      homes: "homes",
+      linkings: ["on", "off"],
+      concurrency: 4,
+      limitUsd: 2,
+      again: false
+    })
+    expect(parsePrepareArgs([...needed, "--workspace", "two", "--linking", "off", "--concurrency", "2", "--again"])).toEqual({
       workspaces: ["one", "two"],
       homes: "homes",
       linkings: ["off"],
       concurrency: 2,
-      limitUsd: 2
+      limitUsd: 2,
+      again: true
     })
     expect(parsePrepareArgs([...needed, "--linking", "on"])).toMatchObject({ linkings: ["on"] })
     expect(parsePrepareArgs([...needed, "--linking", "both"])).toMatchObject({ linkings: ["on", "off"] })
@@ -229,6 +255,7 @@ describe("the arguments of prepare", () => {
     [[...needed, "--linking", "sometimes"]],
     [[...needed, "--linking", "constructor"]],
     [[...needed, "--concurrency", "0"]],
+    [[...needed, "--again=yes"]],
     [["--workspace", "one", "--homes", "homes", "--limit-usd", "two"]],
     [[...needed, "extra"]]
   ])("%j are not understood", (args) => {
