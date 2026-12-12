@@ -215,6 +215,8 @@ describe("pnpm eval reading on homes prepare made", () => {
     expect(stdout()).toBe(tables)
     expect(tables).toContain(`| team-${SEED} | on | ${on.statements.all.share?.toFixed(2)} (2/${on.statements.all.n}) |`)
     expect(tables).toContain(`| pooled | off | ${off.statements.all.share?.toFixed(2)} (2/${off.statements.all.n}; `)
+    const replaced = TRUTH.statements.filter(({ inLastVersion }) => !inLastVersion).length
+    expect(tables).toContain(`left out: ${replaced} of the ${TRUTH.statements.length} statements told, pooled.\n`)
   })
 })
 

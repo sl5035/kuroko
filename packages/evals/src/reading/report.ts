@@ -21,18 +21,16 @@ export function readingReport({ workspaces, pooled }: ReadingResult): string {
     { workspace: "pooled", home: "on", score: pooled.on },
     { workspace: "pooled", home: "off", score: pooled.off }
   ]
-  const left = (linking: "on" | "off"): string => {
-    const { notInLastVersion } = pooled[linking].statements
-    return `${notInLastVersion} (${linking})`
-  }
+  // Both settings of linking read the same workspaces, so they share the statements told.
+  const { notInLastVersion, all } = pooled.on.statements
   return [
     "# Reading against the generator's truth",
     "",
     "## Statements a claim was read from",
     "",
     "Of the lines that state a decision's value, its first statement or a change, those a decision claim was read from: in the document,",
-    `from the section of that decision. A statement of the document that a later edit replaced is not in its last version, the only one`,
-    `the core reads, and is left out: ${left("on")} and ${left("off")} pooled.`,
+    "from the section of that decision. A statement of the document that a later edit replaced is not in its last version, the only one",
+    `the core reads, and is left out: ${notInLastVersion} of the ${all.n + notInLastVersion} statements told, pooled.`,
     "",
     table(
       ["workspace", "home", "all", "chat", "meeting", "document", "first", "same words", "other words", "by reference"],
