@@ -124,6 +124,8 @@ export interface StartCoreOptions {
    * that runs nothing, whatever its platform brings, which a run from the source tree asks for so that the tests of the whole app run none.
    */
   tmutil?: boolean
+  /** Whether an answer marks an excerpt that states a decision a later written one replaced, as when omitted: false is for evaluation. */
+  replacedDecisionMarks?: boolean
 }
 
 /** A running core. */
@@ -153,6 +155,7 @@ interface Parts {
   keepsBackups: boolean
   /** Whether the start put a backup in place of the database: one it was asked to restore, or one a start cut short had swapped in. */
   restored: boolean
+  replacedDecisionMarks: boolean
 }
 
 /** A backup swapped in for the database, on which no open of the store has succeeded yet. */
@@ -306,7 +309,8 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       adapters = ADAPTERS,
       connectors = CONNECTORS,
       cassette,
-      backups = false
+      backups = false,
+      replacedDecisionMarks = true
     } = options
     return await serve({
       paths,
@@ -321,7 +325,8 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       adapters: withCassette(adapters, cassette),
       connectors,
       keepsBackups: backups,
-      restored: swap !== undefined
+      restored: swap !== undefined,
+      replacedDecisionMarks
     })
   } catch (err) {
     db?.close()
@@ -614,6 +619,7 @@ async function serve(parts: Parts): Promise<Core> {
     saidTo: (meetingId) => meetings.sessionService.session.saidTo(meetingId),
     briefFor: (meetingId) => meetings.meetingCalendar.briefFor(meetingId),
     publish: (event, params) => rpc.publish(event, params),
+    replacedDecisionMarks: parts.replacedDecisionMarks,
     followUp: {
       embedQueries: createQueryEmbedder({ db, clock, logger, models }),
       deepTakesTools() {

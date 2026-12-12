@@ -112,12 +112,16 @@ function decisionLabel(): string {
   return label
 }
 
-/** A made-up excerpt marked for two values later changes replaced, as a model reads it: the first pack and the tools show such marks. */
+/**
+ * A made-up excerpt marked for two values later changes replaced and a decision a later one replaced, as a model reads it: the first
+ * pack and the tools show such marks.
+ */
 function markedBlock(): string {
   const object = { accountId: "made-up-tracker", source: "linear", objectId: "issue:OPS-91" }
   const superseded: SupersededValue[] = [
     { field: "owner", item: "OPS-91", object, changedOn: "2025-03-14" },
-    { field: "due_date", item: "OPS-91", object, changedOn: null }
+    { field: "due_date", item: "OPS-91", object, changedOn: null },
+    { field: "decision", topic: "How long is the audit log kept?", objects: [object], changedOn: "2025-03-14" }
   ]
   return excerptBlock({ n: 9, label: "{label}", text: "{text}", superseded })
 }
@@ -151,11 +155,13 @@ function linkIn(text: string): CheckName | undefined {
 
 describe("the deeper search's prompt", () => {
   test("has a version name, and its text is the text that name was given to, the words the user's notes come under, a record's field names, a looked-up record's label, a decision's record's label and a replaced value's mark included", () => {
-    expect(SLOW_PROMPT.version).toBe("slow-5")
+    expect(SLOW_PROMPT.version).toBe("slow-6")
     expect(decisionLabel()).toBe("record of a decision · visibility: public")
-    expect(markedBlock()).toBe("[E9] {label} · superseded: owner of OPS-91 on 2025-03-14, due date of OPS-91\n{text}")
+    expect(markedBlock()).toBe(
+      "[E9] {label} · superseded: owner of OPS-91 on 2025-03-14, due date of OPS-91, decision on How long is the audit log kept?, replaced on 2025-03-14\n{text}"
+    )
     // A change to any text a model reads takes a new version name: change the name, and then this hash.
-    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("1cdc4c88e549e8e4b737e043389c0b7db26b442dfeaf17a6f7061938f4c8c4f9")
+    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("f774986ca97d9b659652c36f8d24d5115d83a0066cb943522df29bdb749d8215")
   })
 
   // An answer evaluated on a workspace must come from its excerpts: a model can copy what its instructions hold without reading one.
@@ -238,22 +244,22 @@ describe("the deeper search's prompt", () => {
         `- An excerpt whose line names the record of an issue or a pull request in place of a title and a date is the tracker's own record of that item: each value its owner, status and due date have held, with the days it began and ended where the tracker recorded them, and "holds today" for the value that holds now.`,
         "- An excerpt whose line names the record of a decision gives the latest decision people wrote on one question and the one it replaced, if any, each in the words it was written in with the day it was written: it is read from what people wrote, and is no tracker's record.",
         "- A record looked up for a day names that day after its title, a day in the user's time zone, and holds only the values that held at some time on that day; the sentences after it say which fields changed during that day. An item can have several owners at once.",
-        '- An excerpt whose line ends with a "superseded" field states a value of an issue or a pull request that a later change replaced: the field names each such value by its field and the item\'s key, with the day of the change where the tracker recorded it.',
+        '- An excerpt whose line ends with a "superseded" field states a value of an issue or a pull request that a later change replaced, or a decision that a later written decision on the same question replaced: the field names each such value by its field and the item\'s key, with the day of the change where the tracker recorded it, and each such decision by its question, with the day it was replaced.',
         "- The days that excerpts and records write are UTC days: near midnight they can be the day before or after the user's."
       ].join("\n")
     )
   })
 
-  test("tells the model what the mark of a replaced value is, to look up the tracker's record for the values it names, and that it carries no line", () => {
+  test("tells the model what the mark of a replaced value or decision is, to look up the tracker's record for the values it names, and that it carries no line", () => {
     const { instructions } = SLOW_PROMPT
     const thrownAway =
       "A line is thrown away when it cites nothing, cites only excerpts marked superseded, or holds a name or a number that none of the excerpts and the meeting it cites holds, an excerpt marked superseded not counting."
 
     expect(instructions).toContain(
-      '\n- An excerpt whose line ends with a "superseded" field states a value of an issue or a pull request that a later change replaced: the field names each such value by its field and the item\'s key, with the day of the change where the tracker recorded it.\n'
+      '\n- An excerpt whose line ends with a "superseded" field states a value of an issue or a pull request that a later change replaced, or a decision that a later written decision on the same question replaced: the field names each such value by its field and the item\'s key, with the day of the change where the tracker recorded it, and each such decision by its question, with the day it was replaced.\n'
     )
     expect(instructions).toContain(
-      "\n- An excerpt marked superseded is the older word on the values it names. For those values, go by the tracker's record of that item, looking it up with timeline by the key the field names if no excerpt holds it, even for a question about an earlier time. Take no name or number of a line from a marked excerpt.\n"
+      "\n- An excerpt marked superseded is the older word on the values and decisions it names. For those values, go by the tracker's record of that item, looking it up with timeline by the key the field names if no excerpt holds it, and for those decisions by the record of the decision if one is among the excerpts, even for a question about an earlier time. Take no name or number of a line from a marked excerpt.\n"
     )
     expect(instructions).toContain(thrownAway)
     expect(FAST_PROMPT.instructions).toContain(thrownAway)

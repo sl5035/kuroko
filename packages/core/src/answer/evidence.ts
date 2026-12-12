@@ -28,8 +28,11 @@ export interface Excerpt {
   superseded?: readonly SupersededValue[]
 }
 
+/** What a chunk's text states that a later change replaced: a value of an issue or a pull request, or a decision. */
+export type SupersededValue = ReplacedValue | ReplacedDecision
+
 /** A value a chunk's text states of an issue or a pull request that a later change of the item replaced. */
-export interface SupersededValue {
+export interface ReplacedValue {
   field: AskedPredicate
   /** The item's key as it is called now. */
   item: string
@@ -37,6 +40,17 @@ export interface SupersededValue {
   object: ObjectRef
   /** The UTC day the value stopped holding, YYYY-MM-DD, where the item's source recorded the change; null where it did not. */
   changedOn: string | null
+}
+
+/** A decision a chunk's text states that a later written decision on its topic replaced. */
+export interface ReplacedDecision {
+  field: "decision"
+  /** The topic's label: the question its decisions settle. */
+  topic: string
+  /** The objects of the claims the label and the replacing decision were read from: the answer was sent words of each. */
+  objects: readonly ObjectRef[]
+  /** The UTC day the replacing decision was written, YYYY-MM-DD, as a decision's record dates the replacement. */
+  changedOn: string
 }
 
 /** A line of a tracker's record, and when a checker dates it. */
@@ -215,7 +229,9 @@ export function excerptOf(chunk: ChunkRow, n: number, room: number, superseded: 
   return kept === "" ? undefined : { n, chunk, label, text: kept, cut: true, ...marked }
 }
 
-function markPart({ field, item, changedOn }: SupersededValue): string {
+function markPart(value: SupersededValue): string {
+  if (value.field === "decision") return `decision on ${oneLine(value.topic)}, replaced on ${value.changedOn}`
+  const { field, item, changedOn } = value
   return `${FIELD_NAMES[field]} of ${oneLine(item)}${changedOn === null ? "" : ` on ${changedOn}`}`
 }
 

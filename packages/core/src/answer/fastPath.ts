@@ -47,6 +47,8 @@ export interface FastPathSeams {
   runner: ModelRunner
   retrieve: Retrieve
   bringUpToDate: BringUpToDate
+  /** Whether a chunk that states a decision a later written one replaced is marked as stating it, as it is when omitted. */
+  replacedDecisionMarks?: boolean
 }
 
 export interface FastPathRequest {
@@ -384,7 +386,8 @@ function packWithRecords(seams: PackSeams, chunks: readonly ChunkRow[], progress
       stated = true
       seams.bringUpToDate(subjectId)
     }
-    return buildEvidencePack(chunks, recordOf, topicsOf, supersededOf({ db: seams.db, bringUpToDate }))
+    const marks = supersededOf({ db: seams.db, bringUpToDate }, seams.replacedDecisionMarks !== false)
+    return buildEvidencePack(chunks, recordOf, topicsOf, marks)
   } finally {
     if (named || stated) progress.factsMs = (progress.factsMs ?? 0) + Math.round(seams.clock.monotonic() - packedAt)
   }
@@ -430,7 +433,8 @@ export function unchanged(db: Db, read: ChunkRow): boolean {
 
 /**
  * Every object the model was sent words of, cited or not: each its chunks, topics' records and brief hold words of, its event's included,
- * and each item a mark names; or the item a line code composed is cited as. Only a line's names and numbers are held to what it cites.
+ * each item a mark names and each object a decision's mark rests on; or the item a line code composed is cited as. Only a line's names and
+ * numbers are held to what it cites.
  */
 export function sentObjects({ pack, brief }: Pick<FastPathProgress, "pack" | "brief">): ObjectRef[] {
   const chunks = pack?.excerpts.map((excerpt) => excerpt.chunk) ?? []
@@ -439,7 +443,8 @@ export function sentObjects({ pack, brief }: Pick<FastPathProgress, "pack" | "br
     return objectIds.map((objectId) => ({ accountId, source, objectId }))
   })
   const records = pack?.excerpts.flatMap((excerpt) => excerpt.objects ?? []) ?? []
-  const marked = pack?.excerpts.flatMap((excerpt) => excerpt.superseded ?? []).map((value) => value.object) ?? []
+  const marks = pack?.excerpts.flatMap((excerpt) => excerpt.superseded ?? []) ?? []
+  const marked = marks.flatMap((value) => (value.field === "decision" ? value.objects : [value.object]))
   return [...excerpts, ...records, ...marked, ...(brief?.objects ?? [])]
 }
 

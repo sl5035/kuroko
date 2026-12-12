@@ -118,3 +118,39 @@ export function chunkTopics(db: Db, chunk: Pick<ChunkRow, "accountId" | "source"
   }
   return [...topics]
 }
+
+/** A decision a chunk states: its topic, and the believed stretch of the topic's decisions that the claim it states supports. */
+export interface StatedDecision {
+  topicId: string
+  episodeId: string
+}
+
+/**
+ * The decisions the chunk states, each a claim held to the chunk as `chunkTopics` holds one, as the believed stretch of its topic the
+ * claim is the basis of or corroborates: each once, in the order of the spans, none of an account on its way out.
+ */
+export function chunkDecisions(db: Db, chunk: Pick<ChunkRow, "accountId" | "source" | "spans" | "text">): StatedDecision[] {
+  const read = db.all<StatedDecision & { span: number; valueText: string }>(
+    `SELECT span.key AS span, c.subject_id AS topicId, f.episode_id AS episodeId, c.value_text AS valueText
+     FROM json_each(?3) AS span
+     CROSS JOIN claim c ON c.account_id = ?1 AND c.source = ?2 AND c.object_id = span.value ->> 'objectId'
+       AND c.event_seq = span.value ->> 'eventSeq'
+     JOIN entity e ON e.id = c.subject_id
+     CROSS JOIN fact_claim link ON link.claim_id = c.id
+     CROSS JOIN fact f ON f.id = link.fact_id
+     WHERE c.predicate = 'decision' AND e.type = 'topic' AND ?1 NOT IN ${BEING_REMOVED}
+       AND link.role IN ('basis', 'corroborates') AND f.retracted_at IS NULL
+     ORDER BY span.key, c.quote_start, c.id`,
+    chunk.accountId,
+    chunk.source,
+    JSON.stringify(chunk.spans)
+  )
+  const stated = new Map<string, StatedDecision>()
+  for (const { span, topicId, episodeId, valueText } of read) {
+    const fragment = chunk.spans[span]
+    if (fragment !== undefined && chunk.text.slice(fragment.start, fragment.end).includes(valueText)) {
+      stated.set(episodeId, stated.get(episodeId) ?? { topicId, episodeId })
+    }
+  }
+  return [...stated.values()]
+}
