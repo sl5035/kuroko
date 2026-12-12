@@ -1,6 +1,8 @@
 import fs from "node:fs"
 import path from "node:path"
+import { PAYLOAD_SCHEMAS, sourceEventSchema, type EventKind } from "@kuroko/core/events"
 import { z } from "zod"
+import { readJson as readJsonText } from "./prompt"
 
 /** A question as the answerer reads it: it takes no part of the gold answer, so nothing of that can reach a prompt. */
 export interface Question {
@@ -35,6 +37,54 @@ export function readWorkspace(dir: string): Workspace {
     today: end.slice(0, DAY_LENGTH),
     questions: questions.map(({ id, kind, question }) => ({ id, kind, question }))
   }
+}
+
+/** A version of an object as an event of a workspace holds it, its payload of the shape of its kind. */
+function versionSchema<K extends EventKind>(kind: K) {
+  return z.looseObject({
+    source: z.string(),
+    objectId: z.string(),
+    occurredAt: z.string(),
+    op: z.literal("upsert"),
+    kind: z.literal(kind),
+    payload: PAYLOAD_SCHEMAS[kind]
+  })
+}
+
+const VERSION_SCHEMA = z.discriminatedUnion("kind", [
+  versionSchema("message"),
+  versionSchema("issue"),
+  versionSchema("pull_request"),
+  versionSchema("comment"),
+  versionSchema("document"),
+  versionSchema("transcript_segment"),
+  versionSchema("person")
+])
+
+/** A version of an object a workspace holds. */
+export type WorkspaceVersion = z.output<typeof VERSION_SCHEMA>
+
+/**
+ * Every version of an object a workspace folder holds, as a core loads the folder: each file `<stream>.jsonl` in it a stream, in
+ * the order of their names, and each line of one an event, in the order of the lines. A deletion holds no version and is passed
+ * over. Throws on a line that is no event.
+ */
+export function readVersions(dir: string): WorkspaceVersion[] {
+  const streams = fs
+    .readdirSync(dir)
+    .filter((name) => name.endsWith(".jsonl") && !name.startsWith("."))
+    .sort()
+  return streams.flatMap((stream) =>
+    fs
+      .readFileSync(path.join(dir, stream), "utf8")
+      .split("\n")
+      .flatMap((line, index) => {
+        if (line.trim() === "") return []
+        const event = readJsonText(line, sourceEventSchema)
+        if (event === undefined) throw new Error(`line ${index + 1} of ${stream} in ${dir} is no event`)
+        return event.op === "upsert" ? [VERSION_SCHEMA.parse(event)] : []
+      })
+  )
 }
 
 function readJson(file: string): unknown {

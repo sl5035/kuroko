@@ -10,6 +10,7 @@ import { z } from "zod"
 import type { EvalHost } from "../cli"
 import { answerVersion, type Asked } from "./answer"
 import { gatherEvidence, ITEMS_IN_PLAY, MOST_TRACKER_ITEMS, TOP_HITS, type Evidence } from "./evidence"
+import { EVERY_KIND_PROMPT_HASH } from "./everyKindHash"
 import { ANSWER_LINE_SCHEMA, VERSION_NAMES, VERSIONS, type AnswerLine, type VersionName } from "./line"
 import { ANSWER_MODELS, ANSWER_ROLES, EMBEDDING_MODEL, KEY_NAME, openModels, PROVIDER } from "./models"
 import { CHECK_EFFORT, PROMPT_HASH, readJson } from "./prompt"
@@ -48,7 +49,10 @@ interface Meta {
   topHits: number
   mostTrackerItems: number
   itemsInPlay: string
+  /** The hash of the first seven versions' prompts. */
   promptHash: string
+  /** The hash of the prompts of every later version, told every kind of evidence. */
+  everyKindPromptHash: string
   /** The commit the code was at when the file was last written to; null where no checkout says. */
   commit: string | null
 }
@@ -359,6 +363,7 @@ function metaNow(): Meta {
     mostTrackerItems: MOST_TRACKER_ITEMS,
     itemsInPlay: ITEMS_IN_PLAY,
     promptHash: PROMPT_HASH,
+    everyKindPromptHash: EVERY_KIND_PROMPT_HASH,
     commit: commitNow()
   }
 }

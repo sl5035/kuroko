@@ -4,9 +4,11 @@ import {
   agreementOf,
   bootstrapDifference,
   BOOTSTRAP_RESAMPLES,
+  holm,
   mcnemarExact,
   mean,
   percentile,
+  weightedAgreementOf,
   wilsonInterval
 } from "../../src/scoring/stats"
 import { scriptedRandom } from "./support"
@@ -143,6 +145,63 @@ describe("the agreement of two graders", () => {
       kappa: null,
       cells: { bothCorrect: 0, firstOnly: 0, secondOnly: 0, bothIncorrect: 0 }
     })
+  })
+})
+
+describe("the weighted agreement of two graders", () => {
+  // Five answers: two both call correct, each worth 2, one each calls correct alone, worth 1, and one both call incorrect,
+  // worth 4. Of the weight of 10 they agree on 8; each calls 5 correct, so chance would have them agree on 0.5, and kappa
+  // is (0.8 − 0.5) / (1 − 0.5).
+  const PAIRS = [
+    { first: true, second: true, weight: 2 },
+    { first: true, second: true, weight: 2 },
+    { first: true, second: false, weight: 1 },
+    { first: false, second: true, weight: 1 },
+    { first: false, second: false, weight: 4 }
+  ]
+
+  test("reads the cells, the share that agree and kappa from the weights, and counts the answers", () => {
+    const agreement = weightedAgreementOf(PAIRS)
+
+    expect(agreement.n).toBe(5)
+    expect(agreement.cells).toEqual({ bothCorrect: 4, firstOnly: 1, secondOnly: 1, bothIncorrect: 4 })
+    expect(agreement.agree).toBeCloseTo(0.8, 12)
+    expect(agreement.kappa).toBeCloseTo(0.6, 12)
+  })
+
+  // Counted alike, they agree on 3 of 5; each calls 3 correct, so chance gives 0.36 + 0.16 = 0.52, and kappa is 0.08 / 0.48.
+  test("is the agreement as counted when every answer weighs 1", () => {
+    const counted = weightedAgreementOf(PAIRS.map((pair) => ({ ...pair, weight: 1 })))
+
+    expect(counted).toEqual(agreementOf(PAIRS.map(({ first, second }) => [first, second])))
+    expect(counted.agree).toBeCloseTo(0.6, 12)
+    expect(counted.kappa).toBeCloseTo(1 / 6, 12)
+  })
+
+  test("is nothing when every answer weighs nothing", () => {
+    expect(weightedAgreementOf([{ first: true, second: false, weight: 0 }])).toMatchObject({ n: 1, agree: null, kappa: null })
+  })
+})
+
+describe("Holm's correction", () => {
+  // Sorted, 0.005 × 4 = 0.02, 0.01 × 3 = 0.03, 0.03 × 2 = 0.06, and 0.04 × 1 = 0.04, which is raised to the 0.06 before it.
+  test("multiplies the k-th smallest of m p-values by m − k + 1, never below one before it, in the order they came", () => {
+    const corrected = holm([0.01, 0.04, 0.03, 0.005])
+
+    expect(corrected.map((p) => Number(p.toFixed(12)))).toEqual([0.03, 0.06, 0.06, 0.02])
+  })
+
+  test("goes no higher than 1", () => {
+    expect(holm([0.6, 0.7])).toEqual([1, 1])
+  })
+
+  test("multiplies two alike by 2 each", () => {
+    expect(holm([0.02, 0.02])).toEqual([0.04, 0.04])
+  })
+
+  test("leaves a single p-value as it is, and has nothing to correct of none", () => {
+    expect(holm([0.2])).toEqual([0.2])
+    expect(holm([])).toEqual([])
   })
 })
 

@@ -2,6 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { systemClock, type Clock } from "@kuroko/core/clock"
 import { RECORDER_COMMANDS, RECORDER_USAGE, runRecorder } from "@kuroko/core/testing"
+import { ANALYSIS_USAGE, ANALYZE, parseAnalyzeArgs, runAnalyze } from "./analysis/command"
 import { parseAnswersArgs, runAnswers } from "./answers/command"
 import { BENCH_RESULT_FILE, parseBenchArgs, runSearchBench } from "./bench/command"
 import { ownTimingCore, parseEmbeddingTimesArgs, runEmbeddingTimes, TIME_EMBEDDINGS, type TimingCore } from "./embeddings/command"
@@ -122,6 +123,7 @@ const USAGE = `usage: pnpm eval <command>
                      prepared again from scratch, and no unit is put to the model once this run's calls have cost more than
                      the limit
 ${SCORING_USAGE}
+${ANALYSIS_USAGE}
 ${RECORDER_USAGE}`
 const BENCH_SEARCH = "bench-search"
 const RETRIEVAL = "retrieval"
@@ -166,6 +168,8 @@ export async function run(argv: string[], host: EvalHost, dir: string = SMALL_WO
   }
   const scoring = await runScoring(argv, host, seams.clock ?? systemClock(), seams)
   if (scoring !== undefined) return scoring
+  const analyzeOptions = argv[0] === ANALYZE ? parseAnalyzeArgs(argv.slice(1)) : undefined
+  if (analyzeOptions !== undefined) return runAnalyze(host, analyzeOptions, seams.resultDir ?? RETRIEVAL_RESULT_DIR)
   if (argv.length === 1 && argv[0] === RETRIEVAL) {
     return runRetrieval(host, { workspaceDir: dir, resultDir: seams.resultDir ?? RETRIEVAL_RESULT_DIR })
   }

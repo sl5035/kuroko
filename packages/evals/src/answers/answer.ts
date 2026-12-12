@@ -44,7 +44,9 @@ const BUDGET = "asked"
  */
 export async function answerVersion(seams: AnswerSeams, version: VersionName, asked: Asked, evidence: Evidence): Promise<AnswerLine> {
   const { clock } = seams
-  const { tracker, check, model: which } = VERSIONS[version]
+  const { evidence: shown, tracker, instructions, check, model: which } = VERSIONS[version]
+  // Shown the hits of one search alone, a version that is to be shown more would be answered on evidence it was never meant to have.
+  if (shown !== "hits") throw new Error(`${version} is shown ${shown}, and answers are only put together here from the hits of one search`)
   const model = ANSWER_MODELS[which]
   const { block, cited } = showEvidence(evidence.excerpts, evidence.items, VERSIONS[version])
   const prompt = { today: asked.today, block, question: asked.question }
@@ -64,7 +66,7 @@ export async function answerVersion(seams: AnswerSeams, version: VersionName, as
     ...used
   })
   try {
-    const written = await ask(seams, used, model, answerRequest(prompt), readAnswerReply)
+    const written = await ask(seams, used, model, answerRequest({ ...prompt, instructions }), readAnswerReply)
     if (check) draft = { answer: written.answer, notRecorded: written.notRecorded }
     // A draft that says nothing is recorded holds no value to check.
     const checked = check && !written.notRecorded

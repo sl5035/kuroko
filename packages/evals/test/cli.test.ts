@@ -76,11 +76,25 @@ const USAGE = `usage: pnpm eval <command>
                      answer with the key in ANTHROPIC_API_KEY, with the question and the gold answer and nothing of the version,
                      and append its verdicts to <answers file>.grades.jsonl; a failed call is tried again twice, and no call
                      is made once the calls have cost more than <n> dollars, 2 unless told otherwise
-  hand-grade <answers file> --workspace <dir> [--workspace <dir> ...] [--n <count>]
+  hand-grade <answers file> --workspace <dir> [--workspace <dir> ...] [--n <count> | --drawn <file>]
                      show <count> answers of an answers file, 100 unless told otherwise, spread evenly over the versions and
-                     the groups of questions, one at a time with the question and the gold answer and nothing of the version,
-                     and append the grade each key gives to <answers file>.hand.jsonl: y correct, n incorrect, s skip,
-                     q save and leave; what the file holds already is not shown again
+                     the groups of questions, or the answers <file> lists in its order, such as the draw analyze writes,
+                     one at a time with the question and the gold answer and nothing of the version, and append the grade
+                     each key gives to <answers file>.hand.jsonl: y correct, n incorrect, s skip, q save and leave; what
+                     the file holds already is not shown again
+  analyze <answers file> --workspace <dir> [--workspace <dir> ...] [--out <dir>] [--compare <comparison> ...]
+          [--deciding <comparison> ...] [--primary-versus <version>] [--draw <count>]
+                     read an answers file with the AI grader's verdicts, the grades by hand and the evidence beside it, and
+                     write analysis-<name>.json, a summary in analysis-<name>.md, CSVs, a pgfplots chart and the answers
+                     the grader and the rule disagree on, to <dir>, packages/evals/results unless told otherwise: the
+                     accuracy of each version by the grader, which decides, and by the rule; its outcomes, times, costs and
+                     citations; its accuracy by every value of the questions' labels and by whether the newest statement
+                     of the gold answer was shown; the grader's agreement with the grades by hand; and each comparison,
+                     <a>,<b> with any conditions after an @ (primary, <slice>=<value> or <slice>!=<value>), with its
+                     exact McNemar p and a bootstrap interval over workspaces, Holm's correction across the deciding ones;
+                     --primary-versus sets every other version against <version> on the primary questions; it also draws
+                     <count> answers, 200 unless told otherwise, over-sampling those graded incorrect and the questions the
+                     versions disagree on, to analysis-<name>.hand-draw.jsonl for hand-grade --drawn; no model is called
   record <source> --container <id> --during <instant> --planted <text> [options]
                      ask a throwaway account of a source as the shared connector suite asks it, and write what it said to
                      fixtures/recordings/<source>/recorded.json with its shape beside it; run it once when the scenario's
