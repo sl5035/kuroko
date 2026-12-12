@@ -76,13 +76,13 @@ interface KeyRowProps {
   onChanged: () => void
 }
 
-/** One key: whether it is saved, a field to paste it into, the way to remove it, and what its provider keeps. */
-function KeyRow({ kind, saved, onChanged }: KeyRowProps) {
-  const [typed, setTyped] = useState("")
+/**
+ * The requests a field for a key makes of the vault, one at a time: whether one is under way, and why the last was refused.
+ * `ask` resolves once the request was answered, and calls `onDone` first when the shell did what was asked.
+ */
+export function useKeyRequest(onDone: () => void) {
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
-  const heading = `key-${kind.name}`
-
   const ask = async (request: Promise<VaultReply>): Promise<void> => {
     setBusy(true)
     setProblem(null)
@@ -96,9 +96,19 @@ function KeyRow({ kind, saved, onChanged }: KeyRowProps) {
       setProblem(reply.message)
       return
     }
+    onDone()
+  }
+  return { busy, problem, ask }
+}
+
+/** One key: whether it is saved, a field to paste it into, the way to remove it, and what its provider keeps. */
+function KeyRow({ kind, saved, onChanged }: KeyRowProps) {
+  const [typed, setTyped] = useState("")
+  const heading = `key-${kind.name}`
+  const { busy, problem, ask } = useKeyRequest(() => {
     setTyped("")
     onChanged()
-  }
+  })
 
   return (
     <li>

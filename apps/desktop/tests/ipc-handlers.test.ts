@@ -52,6 +52,7 @@ import {
   type SourceSecrets
 } from "../src/shared/ipc"
 import type { MeetingNotice } from "../src/shared/meeting"
+import type { SetupFacts, SetupLink, SoundCheckReply } from "../src/shared/setup"
 import { DEFAULT_SHORTCUTS, type LoginItemState, type MicrophoneAccess, type MicrophonesReply } from "../src/shared/types"
 
 const NO_FRAMES = { frames: 0, lastSample: null, gaps: 0 }
@@ -83,7 +84,7 @@ afterEach(() => {
 
 /**
  * The bridge's handlers over real settings, with `invoke` calling one as the panel's own top-level frame does, and `invokeFrom`
- * as the top-level frame of the window it names does: the panel's, or the settings window's.
+ * as the top-level frame of the window it names does: the panel's, the settings window's, or the setup guide's.
  */
 function bridge() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuroko-bridge-"))
@@ -92,13 +93,16 @@ function bridge() {
   const frame = {}
   const panel = { mainFrame: frame }
   const settingsWindow = { mainFrame: {} }
+  const setupWindow = { mainFrame: {} }
   /** The window whose page is the panel, as the window manager hands it over by its kind. */
   const panelWindow = { title: "Made-up panel window" }
   const windows = Object.assign(new EventEmitter(), {
-    kindOf: (contents: unknown) => (contents === panel ? "chat" : contents === settingsWindow ? "settings" : null),
+    kindOf: (contents: unknown) =>
+      contents === panel ? "chat" : contents === settingsWindow ? "settings" : contents === setupWindow ? "setup" : null,
     get: (kind: string) => (kind === "chat" ? panelWindow : null),
     broadcast: vi.fn(),
-    showSettings: vi.fn()
+    showSettings: vi.fn(),
+    showSetup: vi.fn()
   })
   /** The meeting controller, as much as the bridge uses: its controls, which answer as the test says, and its one listener. */
   const meeting = {
@@ -177,6 +181,24 @@ function bridge() {
     reply: { ok: true, name: "kuroko-diagnostics-2026-12-08T14-03-22Z.zip" } as DiagnosticsExportReply,
     export: vi.fn(async () => diagnostics.reply)
   }
+  /**
+   * What the setup guide asks of the shell, as much as the bridge uses: each ask counted, and answered as the test says. No
+   * page is opened, no microphone, and macOS is asked nothing.
+   */
+  const setup = {
+    known: { finished: false, microphone: "not-determined", screen: "not-determined", systemAudio: "never" } as SetupFacts,
+    facts: vi.fn(() => setup.known),
+    finish: vi.fn((): void => {}),
+    opened: true,
+    open: vi.fn(async (_link: SetupLink) => setup.opened),
+    soundCheck: {
+      reply: { ok: true } as SoundCheckReply,
+      start: vi.fn(() => setup.soundCheck.reply),
+      stop: vi.fn((): void => {})
+    },
+    screen: "denied" as MicrophoneAccess,
+    allowScreen: vi.fn(async () => setup.screen)
+  }
   const deps = {
     settings,
     windows,
@@ -196,13 +218,15 @@ function bridge() {
     shortcuts,
     signInToGoogle,
     doctor,
-    diagnostics
+    diagnostics,
+    setup
   }
   registerIpc(deps as never)
-  const invokeFrom = async (kind: "chat" | "settings", channel: string, ...args: unknown[]): Promise<unknown> => {
+  const senders = { chat: panel, settings: settingsWindow, setup: setupWindow }
+  const invokeFrom = async (kind: keyof typeof senders, channel: string, ...args: unknown[]): Promise<unknown> => {
     const handler = fake.handlers.get(channel)
     if (!handler) throw new Error(`The bridge has no handler for ${channel}`)
-    const sender = kind === "chat" ? panel : settingsWindow
+    const sender = senders[kind]
     return handler({ sender, senderFrame: sender.mainFrame }, ...args)
   }
   const invoke = (channel: string, ...args: unknown[]): Promise<unknown> => invokeFrom("chat", channel, ...args)
@@ -235,6 +259,7 @@ describe("what a window is told", () => {
       "audioDeviceId",
       "audioSource",
       "autoLaunch",
+      "setupFinished",
       "shortcutConflicts",
       "shortcuts",
       "stealth"
@@ -453,6 +478,21 @@ describe("what a window asks the shell to show", () => {
     expect(windows.showSettings.mock.calls).toEqual([[null], [null]])
   })
 
+  it("is the setup guide, for the link in Settings", async () => {
+    const { windows, invokeFrom } = bridge()
+    expect(await invokeFrom("settings", "windows:show-setup")).toBeUndefined()
+    expect(windows.showSetup).toHaveBeenCalledExactlyOnceWith()
+  })
+
+  // The guide opens with the focus, over other apps: no window that shows what a model wrote can have it opened.
+  it.each(["chat", "setup"] as const)("is no setup guide for the %s window, which is refused", async (kind) => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { windows, invokeFrom } = bridge()
+
+    await expect(invokeFrom(kind, "windows:show-setup")).rejects.toThrow("windows:show-setup answers the settings window alone")
+    expect(windows.showSetup).not.toHaveBeenCalled()
+  })
+
   // Which folder is the shell's to say: a window that named one could have any folder opened.
   it("is the log folder, and nothing a window sends says which folder that is", async () => {
     const { logs, invoke } = bridge()
@@ -551,6 +591,32 @@ describe("settings:update from a window", () => {
   })
 })
 
+describe("settings:update from the setup guide", () => {
+  it("changes what every window may change, and the shortcuts, which its step of shortcuts sets", async () => {
+    const { settings, invokeFrom } = bridge()
+    const view = await invokeFrom("setup", "settings:update", { audioSource: "system", shortcuts: { toggleAll: "Control+Alt+H" } })
+    const changed = { audioSource: "system", shortcuts: { ...DEFAULT_SHORTCUTS, toggleAll: "Control+Alt+H" } }
+    expect(settings.get()).toMatchObject(changed)
+    expect(view).toMatchObject(changed)
+  })
+
+  // The guide has no switch for either, and no way to mark itself finished but its own request.
+  it("changes neither hiding from screen capture nor starting at login, nor whether the guide was finished", async () => {
+    const { settings, loginItem, invokeFrom } = bridge()
+    const before = settings.get()
+    await invokeFrom("setup", "settings:update", { stealth: false, autoLaunch: true, setupFinished: true })
+    expect(settings.get()).toEqual(before)
+    expect(loginItem.set).not.toHaveBeenCalled()
+  })
+
+  it("refuses keys the recorder does not write, and keeps what was saved", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { settings, invokeFrom } = bridge()
+    await expect(invokeFrom("setup", "settings:update", { shortcuts: { chat: "K" } })).rejects.toThrow("Invalid shortcuts")
+    expect(settings.get().shortcuts).toEqual(DEFAULT_SHORTCUTS)
+  })
+})
+
 describe("the shortcuts the settings window sets", () => {
   // A hand-edited file may hold a form the recorder never writes: a change names its actions, and the others stay as they are.
   it("change the actions it names, and leave the others' keys as the store holds them", async () => {
@@ -587,11 +653,19 @@ describe("the global shortcuts held back while a shortcut is recorded", () => {
     expect(shortcuts.recording.mock.calls).toEqual([[true], [false]])
   })
 
-  // A hold turns every shortcut off: that is for the window only the user opens, never the panel, which shows what a model wrote.
+  it("are held back and let go for the setup guide, whose step of shortcuts records as General does", async () => {
+    const { shortcuts, invokeFrom } = bridge()
+    await invokeFrom("setup", "shortcuts:record", true)
+    await invokeFrom("setup", "shortcuts:record", false)
+    expect(shortcuts.recording.mock.calls).toEqual([[true], [false]])
+  })
+
+  // A hold turns every shortcut off: that is for the two windows a press of the user's is made in, never the panel, which
+  // shows what a model wrote.
   it("are held back for no other window, which is refused", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {})
     const { shortcuts, invoke } = bridge()
-    await expect(invoke("shortcuts:record", true)).rejects.toThrow("shortcuts:record answers the settings window alone")
+    await expect(invoke("shortcuts:record", true)).rejects.toThrow("shortcuts:record answers the settings window and the setup guide alone")
     expect(shortcuts.recording).not.toHaveBeenCalled()
   })
 
@@ -613,6 +687,28 @@ describe("the global shortcuts held back while a shortcut is recorded", () => {
     windows.emit("created", "settings", contents)
     contents.emit(event)
     expect(shortcuts.recording).toHaveBeenCalledExactlyOnceWith(false)
+  })
+
+  it.each([
+    ["goes", "destroyed"],
+    ["loses its process", "render-process-gone"],
+    ["loads again", "did-start-loading"]
+  ])("are let go when the setup guide's page %s, and its sound check ends with it", (_what, event) => {
+    const { shortcuts, setup, windows } = bridge()
+    const contents = new EventEmitter()
+    windows.emit("created", "setup", contents)
+    contents.emit(event)
+    expect(shortcuts.recording).toHaveBeenCalledExactlyOnceWith(false)
+    expect(setup.soundCheck.stop).toHaveBeenCalledOnce()
+  })
+
+  // The check is the guide's: the settings window going leaves one that runs as it is.
+  it("leave the guide's sound check as it is when the settings window's page goes", () => {
+    const { setup, windows } = bridge()
+    const contents = new EventEmitter()
+    windows.emit("created", "settings", contents)
+    for (const event of ["destroyed", "render-process-gone", "did-start-loading"]) contents.emit(event)
+    expect(setup.soundCheck.stop).not.toHaveBeenCalled()
   })
 
   // A capture window is made at each showing of General and at each meeting, while a row of General may be recording.
@@ -700,12 +796,103 @@ describe("macOS asked to let Kuroko use the microphone", () => {
     expect(microphones.allow).toHaveBeenCalledOnce()
   })
 
-  // macOS shows its prompt once, and the user's answer stands: it comes of a press in the window only the user opens.
+  it("is asked for the setup guide as well, whose step of listening has the same button", async () => {
+    const { microphones, invokeFrom } = bridge()
+    microphones.access = "granted"
+    expect(await invokeFrom("setup", "microphones:allow")).toBe("granted")
+    expect(microphones.allow).toHaveBeenCalledOnce()
+  })
+
+  // macOS shows its prompt once, and the user's answer stands: it comes of a press in a window that shows no model's output.
   it("is asked for no other window, which is refused before macOS is asked anything", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {})
     const { microphones, invoke } = bridge()
-    await expect(invoke("microphones:allow")).rejects.toThrow("microphones:allow answers the settings window alone")
+    await expect(invoke("microphones:allow")).rejects.toThrow("microphones:allow answers the settings window and the setup guide alone")
     expect(microphones.allow).not.toHaveBeenCalled()
+  })
+})
+
+// Each is a press of the user's in the guide: one opens the microphone, one has macOS show a prompt, one opens the browser.
+describe("what the setup guide alone asks for", () => {
+  const OWN: Array<[channel: string, args: unknown[]]> = [
+    ["setup:facts", []],
+    ["setup:finish", []],
+    ["setup:open", ["slack-app"]],
+    ["setup:sound-check", [true]],
+    ["setup:allow-screen", []]
+  ]
+
+  it.each(OWN)("%s is refused to the panel and to the settings window, before anything is done", async (channel, args) => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { setup, invokeFrom } = bridge()
+    for (const window of ["chat", "settings"] as const) {
+      await expect(invokeFrom(window, channel, ...args)).rejects.toThrow(`${channel} answers the setup guide alone`)
+    }
+    for (const asked of [setup.facts, setup.finish, setup.open, setup.soundCheck.start, setup.soundCheck.stop, setup.allowScreen]) {
+      expect(asked).not.toHaveBeenCalled()
+    }
+  })
+
+  it("is what the shell knows of this Mac for it, read at each ask", async () => {
+    const { setup, invokeFrom } = bridge()
+    expect(await invokeFrom("setup", "setup:facts")).toEqual(setup.known)
+    setup.known = { finished: true, microphone: "granted", screen: "denied", systemAudio: "heard" }
+    expect(await invokeFrom("setup", "setup:facts")).toEqual(setup.known)
+  })
+
+  it("is the note that it was finished, whatever it sends", async () => {
+    const { setup, invokeFrom } = bridge()
+    expect(await invokeFrom("setup", "setup:finish", { finished: false })).toBeUndefined()
+    expect(setup.finish).toHaveBeenCalledExactlyOnceWith()
+  })
+
+  it("is a page of the shell's list by its name, answered with whether it was opened", async () => {
+    const { setup, invokeFrom } = bridge()
+    expect(await invokeFrom("setup", "setup:open", "slack-app")).toBe(true)
+    setup.opened = false
+    expect(await invokeFrom("setup", "setup:open", "microphone-settings")).toBe(false)
+    expect(setup.open.mock.calls).toEqual([["slack-app"], ["microphone-settings"]])
+  })
+
+  // A window that named an address could have the shell open any page, or any app an address starts.
+  it.each([
+    ["an address", "https://example.invalid/planted"],
+    ["a pane of System Settings by its address", "x-apple.systempreferences:com.apple.preference.security"],
+    ["a file", "file:///Applications/Calculator.app"],
+    ["a name of no page", "slack"],
+    ["an object", { link: "slack-app" }],
+    ["nothing", undefined]
+  ])("is never %s: nothing is opened, and the guide is answered that nothing was", async (_what, sent) => {
+    const { setup, invokeFrom } = bridge()
+    expect(await invokeFrom("setup", "setup:open", sent)).toBe(false)
+    expect(setup.open).not.toHaveBeenCalled()
+  })
+
+  it("is a sound check started, answered as the check answers, and a sound check stopped", async () => {
+    const { setup, invokeFrom } = bridge()
+    expect(await invokeFrom("setup", "setup:sound-check", true)).toEqual({ ok: true })
+    setup.soundCheck.reply = { ok: false, reason: "meeting" }
+    expect(await invokeFrom("setup", "setup:sound-check", true)).toEqual({ ok: false, reason: "meeting" })
+    expect(setup.soundCheck.stop).not.toHaveBeenCalled()
+
+    expect(await invokeFrom("setup", "setup:sound-check", false)).toEqual({ ok: true })
+    expect(setup.soundCheck.start).toHaveBeenCalledTimes(2)
+    expect(setup.soundCheck.stop).toHaveBeenCalledOnce()
+  })
+
+  it("is a sound check for nothing but true or false", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const { setup, invokeFrom } = bridge()
+    await expect(invokeFrom("setup", "setup:sound-check", "start")).rejects.toThrow("Invalid sound check: expected true or false")
+    expect(setup.soundCheck.start).not.toHaveBeenCalled()
+    expect(setup.soundCheck.stop).not.toHaveBeenCalled()
+  })
+
+  it("is macOS asked for the screen, answered with what macOS then says", async () => {
+    const { setup, invokeFrom } = bridge()
+    setup.screen = "granted"
+    expect(await invokeFrom("setup", "setup:allow-screen")).toBe("granted")
+    expect(setup.allowScreen).toHaveBeenCalledOnce()
   })
 })
 

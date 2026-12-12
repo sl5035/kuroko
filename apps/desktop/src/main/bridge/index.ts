@@ -1,6 +1,7 @@
 import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron"
 import type { DoctorCheck } from "@kuroko/protocol"
 import type { DiagnosticsExportReply, InvokeChannel, InvokeMap, ScreenAskReply, SendChannel, SendMap } from "../../shared/ipc"
+import type { SetupFacts, SetupLink } from "../../shared/setup"
 import type { MicrophoneAccess, MicrophonesReply } from "../../shared/types"
 import type { RunAnswers } from "../answers/runAnswers"
 import type { ScreenReplies } from "../answers/screen"
@@ -11,6 +12,7 @@ import type { LoginItem } from "../loginItem"
 import type { MeetingController } from "../meeting/controller"
 import type { Logger } from "../services/logger"
 import type { SettingsStore } from "../services/settings"
+import type { SoundCheck } from "../setup/soundCheck"
 import type { ShortcutManager } from "../shortcuts"
 import type { SourceAccounts } from "../sources/accounts"
 import type { Supervisor } from "../supervisor/supervisor"
@@ -25,8 +27,11 @@ import {
   rendererSettingsPatch,
   settingsSection,
   settingsWindowOnly,
+  setupLink,
+  setupWindowOnly,
   sourceRef,
-  trustedFrame
+  trustedFrame,
+  userWindowOnly
 } from "./guard"
 import { googleRequests } from "./google"
 import { sourceRequests } from "./sources"
@@ -68,6 +73,17 @@ export interface IpcDeps {
   doctor: { shellChecks(): Promise<DoctorCheck[]> }
   /** Writes a diagnostics export into the data folder and shows it in Finder. */
   diagnostics: { export(): Promise<DiagnosticsExportReply> }
+  /**
+   * What the setup guide alone asks for: what the shell knows of this Mac for it, the note that it was finished, the pages
+   * it opens by their names, its sound check, and macOS's prompt for the screen, which it shows once.
+   */
+  setup: {
+    facts(): SetupFacts
+    finish(): void
+    open(link: SetupLink): Promise<boolean>
+    soundCheck: Pick<SoundCheck, "start" | "stop">
+    allowScreen(): Promise<MicrophoneAccess>
+  }
 }
 
 type Handler<K extends InvokeChannel> = (
@@ -125,7 +141,8 @@ export function registerIpc(deps: IpcDeps): void {
     shortcuts,
     signInToGoogle,
     doctor,
-    diagnostics
+    diagnostics,
+    setup
   } = deps
   const handle = <K extends InvokeChannel>(channel: K, fn: Handler<K>) => registerHandler(channel, fn, windows)
   const listen = <K extends SendChannel>(channel: K, fn: Listener<K>) => registerListener(channel, fn, windows)
@@ -143,26 +160,29 @@ export function registerIpc(deps: IpcDeps): void {
   handle("login:state", () => loginItem.state())
 
   // The microphones. A device's name is told the settings window alone, which only the user opens, and macOS's prompt for the
-  // microphone, whose answer stands, comes of a press there alone.
+  // microphone, whose answer stands, comes of a press there or in the setup guide alone.
   handle("microphones:list", (e) => {
     settingsWindowOnly(windows.kindOf(e.sender), "microphones:list")
     return microphones.list()
   })
   handle("microphones:allow", (e) => {
-    settingsWindowOnly(windows.kindOf(e.sender), "microphones:allow")
+    userWindowOnly(windows.kindOf(e.sender), "microphones:allow")
     return microphones.allow()
   })
 
-  // The global shortcuts, which the settings window alone holds back, while it records one. The hold also ends with its page,
-  // whose own cleanup does not run when the page goes or loads again.
+  // The global shortcuts, which the settings window and the setup guide alone hold back, while one records a shortcut. The hold
+  // also ends with the page, whose own cleanup does not run when the page goes or loads again, and so does the guide's sound check.
   handle("shortcuts:record", (e, recording) => {
-    settingsWindowOnly(windows.kindOf(e.sender), "shortcuts:record")
+    userWindowOnly(windows.kindOf(e.sender), "shortcuts:record")
     if (typeof recording !== "boolean") throw new Error("Invalid recording: expected true or false")
     shortcuts.recording(recording)
   })
   windows.on("created", (kind: string, contents: WebContents) => {
-    if (kind !== "settings") return
-    const end = (): void => shortcuts.recording(false)
+    if (kind !== "settings" && kind !== "setup") return
+    const end = (): void => {
+      shortcuts.recording(false)
+      if (kind === "setup") setup.soundCheck.stop()
+    }
     contents.on("destroyed", end)
     contents.on("render-process-gone", end)
     contents.on("did-start-loading", end)
@@ -188,6 +208,37 @@ export function registerIpc(deps: IpcDeps): void {
   })
   handle("windows:center-toolbar", () => windows.centerMain())
   handle("windows:show-settings", (_e, section) => windows.showSettings(settingsSection(section)))
+
+  // The setup guide, which opens with the focus: the settings window's link asks for it, and no window a model's words reach.
+  // What it does besides is asked by its own page alone: each is a press of the user's there, and one of them opens the microphone.
+  handle("windows:show-setup", (e) => {
+    settingsWindowOnly(windows.kindOf(e.sender), "windows:show-setup")
+    windows.showSetup()
+  })
+  handle("setup:facts", (e) => {
+    setupWindowOnly(windows.kindOf(e.sender), "setup:facts")
+    return setup.facts()
+  })
+  handle("setup:finish", (e) => {
+    setupWindowOnly(windows.kindOf(e.sender), "setup:finish")
+    setup.finish()
+  })
+  handle("setup:open", (e, input) => {
+    setupWindowOnly(windows.kindOf(e.sender), "setup:open")
+    const link = setupLink(input)
+    return link === null ? false : setup.open(link)
+  })
+  handle("setup:sound-check", (e, on) => {
+    setupWindowOnly(windows.kindOf(e.sender), "setup:sound-check")
+    if (typeof on !== "boolean") throw new Error("Invalid sound check: expected true or false")
+    if (on) return setup.soundCheck.start()
+    setup.soundCheck.stop()
+    return { ok: true }
+  })
+  handle("setup:allow-screen", (e) => {
+    setupWindowOnly(windows.kindOf(e.sender), "setup:allow-screen")
+    return setup.allowScreen()
+  })
   handle("logs:reveal", () => logs.reveal())
   // Diagnostics alone lists them, at a press in the window only the user opens: no other window has a use for them.
   handle("doctor:shell", (e) => {

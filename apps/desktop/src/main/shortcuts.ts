@@ -57,7 +57,7 @@ export class ShortcutManager {
     }
   }
 
-  /** Holds every global shortcut back while the settings window records one, so the keys pressed reach that window alone. */
+  /** Holds every global shortcut back while the settings window or the setup guide records one, so the keys pressed reach that window alone. */
   recording(on: boolean): void {
     if (on === this.held) return
     this.held = on

@@ -1460,12 +1460,18 @@ describe("the apps a test of the whole app launches", () => {
   }
 
   // No test of any kind runs tmutil, so the core of an app a test launches leaves the test's folders as they are.
-  it("start on the test's own variables, its data folder and a core that runs no tmutil", () => {
+  it("start on the test's own variables, its data folder, a core that runs no tmutil, and no setup guide at the start", () => {
     expect(launchEnvironment({ PATH: "/usr/bin:/bin", KUROKO_HOME: "/tmp/elsewhere", KUROKO_TMUTIL: "on" }, "/tmp/kk-e2e-own")).toEqual({
       PATH: "/usr/bin:/bin",
       KUROKO_HOME: "/tmp/kk-e2e-own",
-      KUROKO_TMUTIL: "off"
+      KUROKO_TMUTIL: "off",
+      KUROKO_SETUP: "off"
     })
+  })
+
+  // The guide is one more window, which opens with the focus: only the test of the guide itself asks for it.
+  it("open the setup guide at the start for a test whose own variables ask for it", () => {
+    expect(launchEnvironment({ KUROKO_SETUP: "on" }, "/tmp/kk-e2e-own").KUROKO_SETUP).toBe("on")
   })
 
   // A test whose time runs out while its app launches ends as this one does: with the launch still going on.

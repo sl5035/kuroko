@@ -4,11 +4,13 @@ Kuroko reads a Linear workspace with a personal API key that you make in Linear 
 
 **What was run.** The connector is written from Linear's schema and documentation and is tested against responses written from them. It has **not yet been run against a real workspace.**
 
+**The app's setup guide has these steps, each with a button that opens the page it names:** choose **Set up Kuroko…** in Kuroko's menu in the menu bar, then **Sources**, then **Linear**.
+
 ## Make a key in Linear
 
 The labels are Linear's own, as its help page had them on the day at the foot of this page.
 
-1. In Linear, open **Settings > Account > Security & Access**.
+1. In Linear, open **Settings > Account > Security & Access**: `https://linear.app/settings/account/security`.
 2. Create a personal API key there. If you cannot, an admin of the workspace may have switched members' keys off: admins decide that under **Settings > Administration > API > Member API keys**, and can always create keys themselves.
 3. Do not give the key full access. Restrict it to certain permissions and, of Read, Write, Admin, Create and update issues and Create comments, choose **Read** alone. Kuroko sends Linear nothing but reads.
 4. To keep some teams from Kuroko altogether, limit the key to specific teams. Kuroko cannot read what the key does not show.

@@ -9,15 +9,20 @@ import { Button } from "@/components/ui/button"
 import { FIELD_LOOK } from "@/components/ui/fields"
 
 interface ConnectGoogleProps {
-  /** Called once an account was connected, for the core to be asked again. */
-  onConnected: () => void
+  /** Called once an account was connected, for the core to be asked again, with what the shell said of the account it made. */
+  onConnected: (notice: string | null) => void
+  /**
+   * The id of the heading that names the form in the setup guide, whose steps say what the form's own heading and words say
+   * in Settings: with it the form is its fields and what came of them, and no more.
+   */
+  labelledBy?: string
 }
 
 /**
  * Connects Google: the shell signs in with the client typed here, in the system browser, and makes the account of the grant.
  * The client goes to the shell with the request and never comes back, and no token of the grant reaches this window.
  */
-export function ConnectGoogle({ onConnected }: ConnectGoogleProps) {
+export function ConnectGoogle({ onConnected, labelledBy }: ConnectGoogleProps) {
   const id = useId()
   const [clientId, setClientId] = useState("")
   const [clientSecret, setClientSecret] = useState("")
@@ -54,29 +59,34 @@ export function ConnectGoogle({ onConnected }: ConnectGoogleProps) {
       setProblem(connectFailureInWords(reply))
       return
     }
-    setNotice(reply.notice ?? null)
+    const said = reply.notice ?? null
+    setNotice(said)
     // Asked and not waited for: the new account's row says how its check went.
     if (check) void core.call("sources.check", { accountId: reply.accountId })
-    onConnected()
+    onConnected(said)
   }
 
   return (
     <form
-      aria-labelledby={`${id}-heading`}
-      className="space-y-2 border-t border-white/[0.06] pt-4"
+      aria-labelledby={labelledBy ?? `${id}-heading`}
+      className={cn("space-y-2", labelledBy === undefined && "border-t border-white/[0.06] pt-4")}
       onSubmit={(event) => {
         event.preventDefault()
         void connect()
       }}
     >
-      <h2 id={`${id}-heading`} className="text-ui font-medium text-fg-3">
-        {t("Connect Google")}
-      </h2>
-      <p className="max-w-prose text-body text-fg-2">
-        {t(
-          "Connect opens Google in your browser, where you allow Kuroko to view your calendar's events. Kuroko reads them only while the meeting brief or the cue is on."
-        )}
-      </p>
+      {labelledBy === undefined && (
+        <>
+          <h2 id={`${id}-heading`} className="text-ui font-medium text-fg-3">
+            {t("Connect Google")}
+          </h2>
+          <p className="max-w-prose text-body text-fg-2">
+            {t(
+              "Connect opens Google in your browser, where you allow Kuroko to view your calendar's events. Kuroko reads them only while the meeting brief or the cue is on."
+            )}
+          </p>
+        </>
+      )}
       <div className="flex items-center gap-2">
         <input
           type="text"
@@ -98,11 +108,11 @@ export function ConnectGoogle({ onConnected }: ConnectGoogleProps) {
           autoComplete="off"
           spellCheck={false}
         />
-        <Button type="submit" variant="secondary" size="md" disabled={waiting || !ready}>
+        <Button type="submit" variant={labelledBy !== undefined && ready ? "primary" : "secondary"} size="md" disabled={waiting || !ready}>
           {t("Connect")}
         </Button>
       </div>
-      {kind && <p className="max-w-prose text-ui text-fg-3">{kind.credential}</p>}
+      {labelledBy === undefined && kind && <p className="max-w-prose text-ui text-fg-3">{kind.credential}</p>}
       {/* Always there, and without room while empty: what is put into a live region that was there before is what gets announced. */}
       <p aria-live="polite" className="max-w-prose text-ui text-fg-3 empty:!mt-0">
         {waiting && t("Waiting for Google in your browser…")}

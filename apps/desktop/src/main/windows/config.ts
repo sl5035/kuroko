@@ -49,11 +49,25 @@ export const WINDOW_SPECS: Record<WindowKind, WindowSpec> = {
     maxHeight: 900,
     resizable: true,
     focusable: true
+  },
+  // An ordinary window as well, narrow enough to stand beside the browser its steps send the user to.
+  setup: {
+    width: 600,
+    height: 720,
+    minWidth: 520,
+    minHeight: 480,
+    maxWidth: 760,
+    maxHeight: 1100,
+    resizable: true,
+    focusable: true
   }
 }
 
-/** What fills the settings window behind its page: the interface's surface colour, opaque, as nothing shows through it. */
+/** What fills an ordinary window behind its page: the interface's surface colour, opaque, as nothing shows through it. */
 export const SETTINGS_BACKGROUND = "#101114"
+
+/** How far the setup guide first stands from the edges of its screen's work area. */
+export const SETUP_MARGIN = 24
 
 /** The panel's height before it has measured its composer. */
 export const READY_HEIGHT = 108

@@ -77,6 +77,7 @@ function quitting({ meeting = "at once", core = "at once", settings = "at once" 
         })
       }
     },
+    soundCheck: { stop: () => void done.push("sound check stopped") },
     capture: { stop: () => void done.push("capture stopped") },
     core: {
       stop() {
@@ -100,7 +101,15 @@ function quitting({ meeting = "at once", core = "at once", settings = "at once" 
   }
 }
 
-const IN_ORDER = ["meeting finish asked", "settings close asked", "windows' calls awaited", "capture stopped", "core stop asked"]
+// The setup guide's sound check runs a capture window of its own, which is let go of as the meeting's is: before Electron closes it.
+const IN_ORDER = [
+  "meeting finish asked",
+  "settings close asked",
+  "windows' calls awaited",
+  "sound check stopped",
+  "capture stopped",
+  "core stop asked"
+]
 
 describe("quitting", () => {
   it("with no meeting stops the capture and then the core, and exits", async () => {
@@ -213,7 +222,7 @@ describe("the settings window on quitting", () => {
 
     timers.advance(1)
     await settled()
-    expect(done.slice(-2)).toEqual(["capture stopped", "core stop asked"])
+    expect(done.slice(-3)).toEqual(["sound check stopped", "capture stopped", "core stop asked"])
     expect(app.exited).toBe(true)
     expect(timers.pending()).toBe(0)
   })
@@ -259,6 +268,7 @@ describe("the core on quitting", () => {
       windows: { closeSettings: async () => {} },
       relay: { settled: async () => {} },
       meeting: { finish: async () => ({ ok: true }) },
+      soundCheck: { stop: () => {} },
       capture: {
         stop() {
           throw new RangeError("a fault with words of its own")

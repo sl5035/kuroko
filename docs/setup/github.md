@@ -4,6 +4,8 @@ Kuroko reads the issues and pull requests of one GitHub owner's repositories wit
 
 **What was run.** The connector is written from GitHub's REST reference and is tested against responses written from it. It has **not yet been run against a real repository.**
 
+**The app's setup guide has these steps, each with a button that opens the page it names:** choose **Set up Kuroko…** in Kuroko's menu in the menu bar, then **Sources**, then **GitHub**.
+
 ## Make a token at GitHub
 
 A token reads the repositories of **one owner**, a user or an organization. For a second owner, make a second token and connect a second account. The labels are GitHub's own, as its help page had them on the day at the foot of this page.
