@@ -1,17 +1,24 @@
 import { DECISION_VERDICTS, RpcError } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
-import { judgeDecisions, type JudgedPair } from "../../src/ingest/verdict"
-import { verdictRequest, type DecisionPair, type VerdictReply } from "../../src/ingest/verdictPrompt"
+import { judgeDecisions, type HeldPair, type HeldSide, type JudgedPair } from "../../src/ingest/verdict"
+import { verdictRequest, type VerdictReply } from "../../src/ingest/verdictPrompt"
 import { ProviderError } from "../../src/models/types"
 import type { BudgetClass } from "../../src/store/modelCalls"
 import type { ReplyStep } from "../../src/testing/index"
 import { calls, failureOf, openModelBench, type ModelBench } from "../models/support"
 
+/** One side of a pair whose decision is the first place of its words in the line. */
+function side(line: string, day: string, decision: string): HeldSide {
+  const start = line.indexOf(decision)
+  if (start === -1) throw new Error("the decision is not in the line")
+  return { line, day, quote: { start, end: start + decision.length } }
+}
+
 // Two decisions on one question, of no workspace: what every test starts from.
-const PAIR: DecisionPair = {
+const PAIR: HeldPair = {
   question: "How long are audit logs kept?",
-  older: { line: "We keep audit logs for 90 days.", day: "2026-10-05" },
-  newer: { line: "Agreed. Decision: keep audit logs for 30 days.", day: "2026-10-28" }
+  older: side("We keep audit logs for 90 days.", "2026-10-05", "keep audit logs for 90 days"),
+  newer: side("Agreed. Decision: keep audit logs for 30 days.", "2026-10-28", "keep audit logs for 30 days")
 }
 // What every reply holds when nothing in it is the matter of a test: both quotes stand once in their lines.
 const REPLY: VerdictReply = {
@@ -31,7 +38,7 @@ function replying(fields: Partial<Record<keyof VerdictReply, string>> = {}): Rep
 }
 
 /** Puts a pair to the bench's verdict as a reading in the background asks it. */
-function judgeOn(bench: ModelBench, pair: DecisionPair = PAIR): Promise<JudgedPair> {
+function judgeOn(bench: ModelBench, pair: HeldPair = PAIR): Promise<JudgedPair> {
   return judgeDecisions(bench.runner, pair, { budget: "unprompted", purposeRef: READING })
 }
 
@@ -51,7 +58,11 @@ describe("judgeDecisions", () => {
 
   test("finds a quote copied from the line as the model was shown it, its blanks run together and its unseen marks gone", async () => {
     const bench = answering(replying())
-    const newer = { ...PAIR.newer, line: "Agreed.\nDecision: keep audit\u200b logs  for\u2028 30 days." }
+    const newer = side(
+      "Agreed.\nDecision: keep audit\u200b logs  for\u2028 30 days.",
+      PAIR.newer.day,
+      "keep audit\u200b logs  for\u2028 30 days"
+    )
 
     expect(await judgeOn(bench, { ...PAIR, newer })).toEqual({ outcome: "judged", verdict: "supersedes", quotesFound: true })
   })
@@ -77,6 +88,41 @@ describe("judgeDecisions", () => {
     const bench = answering(replying())
 
     expect(await judgeOn(bench, pair)).toEqual({ outcome: "judged", verdict: "compatible", quotesFound: false })
+  })
+
+  test.each([
+    [
+      "older",
+      { older: side("We keep audit logs for 90 days. We keep access logs for 90 days.", "2026-10-05", "keep audit logs for 90 days") },
+      { old_quote: "keep access logs for 90 days" }
+    ],
+    [
+      "newer",
+      {
+        newer: side("Decision: keep audit logs for 30 days, and keep access logs for 30 days.", "2026-10-28", "keep audit logs for 30 days")
+      },
+      { new_quote: "keep access logs for 30 days" }
+    ]
+  ])(
+    "files a verdict as compatible, its quotes not found, where it quotes another decision of the %s line than its own",
+    async (_side, sides, fields) => {
+      const bench = answering(replying(fields))
+
+      expect(await judgeOn(bench, { ...PAIR, ...sides })).toEqual({ outcome: "judged", verdict: "compatible", quotesFound: false })
+    }
+  )
+
+  test.each([
+    ["90 days", 7, "90 days. We keep access logs", false],
+    ["120 days", 8, "120 days. We keep access logs", true]
+  ])("holds a quote that runs past its side's decision to the characters it shares with it: %s, %i", async (kept, shared, quote, found) => {
+    const older = side(`We keep audit logs for ${kept}. We keep access logs for a year.`, "2026-10-05", `keep audit logs for ${kept}`)
+    const bench = answering(replying({ old_quote: quote }))
+
+    const judged = await judgeOn(bench, { ...PAIR, older })
+
+    expect(kept).toHaveLength(shared)
+    expect(judged).toEqual({ outcome: "judged", verdict: found ? "supersedes" : "compatible", quotesFound: found })
   })
 
   test.each([
