@@ -17,7 +17,9 @@ import type { Excerpt } from "../../src/answers/evidence"
 import { EXCERPTS, HISTORY_DAYS, ISSUE_AS_IT_STANDS, ITEMS, WRITTEN_HISTORY } from "./support"
 
 const AS_THE_CORE_WROTE: VersionName = "rag-history"
-const WITHOUT_WRITTEN_HISTORY = VERSION_NAMES.filter((version) => version !== AS_THE_CORE_WROTE)
+// The versions answered before every later one: what they are shown and told stays as it was.
+const FIRST_SEVEN = VERSION_NAMES.slice(0, 7)
+const WITHOUT_WRITTEN_HISTORY = FIRST_SEVEN.filter((version) => version !== AS_THE_CORE_WROTE)
 const WITHOUT_TRACKER_HISTORY: VersionName[] = ["rag", "rag-recheck", "rag-history"]
 const WITH_DATED_HISTORY: VersionName[] = ["timeline", "timeline-nocheck", "timeline-small"]
 const EXCERPT_LINES = [
@@ -43,19 +45,13 @@ function shownOf(version: VersionName, excerpt: Excerpt): string {
 }
 
 describe("the evidence a version is shown", () => {
-  test("there are seven versions", () => {
-    expect(VERSION_NAMES).toEqual([
-      "rag",
-      "rag-recheck",
-      "rag-history",
-      "timeline",
-      "timeline-nocheck",
-      "timeline-nodates",
-      "timeline-small"
-    ])
+  test("the first seven versions are the seven of the first comparison, told what they were told", () => {
+    expect(FIRST_SEVEN.map((version) => VERSIONS[version].instructions)).toEqual(FIRST_SEVEN.map(() => "first"))
+    expect(VERSION_NAMES.filter((version) => VERSIONS[version].instructions === "first")).toEqual(FIRST_SEVEN)
+    expect(FIRST_SEVEN).toEqual(["rag", "rag-recheck", "rag-history", "timeline", "timeline-nocheck", "timeline-nodates", "timeline-small"])
   })
 
-  test.each(VERSION_NAMES)("%s is shown every excerpt under a line with its date, an item's line of fields among them", (version) => {
+  test.each(FIRST_SEVEN)("%s is shown every excerpt under a line with its date, an item's line of fields among them", (version) => {
     const lines = blockOf(version).split("\n")
 
     expect(lines.at(0)).toBe("<evidence>")
@@ -81,7 +77,7 @@ describe("the evidence a version is shown", () => {
     expect(block).not.toContain("[T1]")
   })
 
-  test.each(VERSION_NAMES)("%s is shown a tracker history only if it is one of the four timeline versions", (version) => {
+  test.each(FIRST_SEVEN)("%s is shown a tracker history only if it is one of the four timeline versions", (version) => {
     expect(blockOf(version).includes(HISTORY_HEAD)).toBe(!WITHOUT_TRACKER_HISTORY.includes(version))
     expect(blockOf(version).includes("tracker history")).toBe(version.startsWith("timeline"))
   })
@@ -126,9 +122,10 @@ describe("the evidence a version is shown", () => {
     expect(history.join("\n")).not.toMatch(/today|from|until|\d{4}-\d{2}-\d{2}/)
   })
 
-  test.each(VERSION_NAMES)("%s is shown a document or a message that holds a line History: as it is", (version) => {
+  test.each(FIRST_SEVEN)("%s is shown a document or a message that holds a line History: as it is", (version) => {
     const text = `Notes on the launch.\n${WRITTEN_HISTORY.join("\n")}`
     const document: Excerpt = {
+      chunkId: "chunk-notes-0",
       source: "gdrive",
       title: "Launch notes",
       ts: "2026-10-20T10:00:00.000Z",
@@ -144,9 +141,10 @@ describe("the evidence a version is shown", () => {
     expect(shownOf(version, mixed)).toBe(mixed.text)
   })
 
-  test.each(VERSION_NAMES)("%s is shown an item that has no record of changes unchanged", (version) => {
+  test.each(FIRST_SEVEN)("%s is shown an item that has no record of changes unchanged", (version) => {
     const unchanged: Excerpt = { ...ISSUE, text: ISSUE_AS_IT_STANDS }
     const pullRequest: Excerpt = {
+      chunkId: "chunk-launch-31-0",
       source: "github",
       title: "#31 Add the launch flag",
       ts: "2026-10-12T09:00:00.000Z",
@@ -198,7 +196,7 @@ describe("the requests", () => {
   const parts = { today: "2026-11-06", block: "<evidence>\nthe block\n</evidence>", question: "Who owns the launch checklist?" }
 
   test("a question is put under the same instructions and in the same form whatever the evidence, with the JSON asked for", () => {
-    const request = answerRequest(parts)
+    const request = answerRequest({ ...parts, instructions: "first" })
 
     expect(request.system).toBe(ANSWER_INSTRUCTIONS)
     expect(request.messages).toEqual([
@@ -232,7 +230,7 @@ describe("the requests", () => {
 
   test("the check is asked to think a little before its verdict, with as much room as an answer has, and an answer as its model does", () => {
     expect(checkRequest({ ...parts, draft: "Sam Whitlock owns it." })).toMatchObject({ effort: "low", maxOutputTokens: 1_024 })
-    expect(answerRequest(parts)).not.toHaveProperty("effort")
+    expect(answerRequest({ ...parts, instructions: "first" })).not.toHaveProperty("effort")
   })
 
   test("the check is told how to read an item's own text, what replaces a value, and what a question about an earlier time asks for", () => {
@@ -252,8 +250,8 @@ describe("the requests", () => {
     }
   })
 
-  test("the hash of the prompt is a SHA-256 in hexadecimal", () => {
-    expect(PROMPT_HASH).toMatch(/^[0-9a-f]{64}$/)
+  test("the hash of the first seven versions' prompts is still the one their answers were made under", () => {
+    expect(PROMPT_HASH).toBe("b8d821b69df9c56bbfedb9028b8728353cb0331c56686ef55f46863f95b29834")
   })
 })
 

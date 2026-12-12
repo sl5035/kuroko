@@ -12,6 +12,8 @@ export const MOST_SEARCHES = 5
 
 /** One hit of the search, opened. */
 export interface Excerpt {
+  /** The chunk it was opened from: what tells two hits apart, and what the core's pack names a hit by. */
+  chunkId: string
   source: string
   title: string
   /** When its text was written or last changed, as the core dates it. */
@@ -81,7 +83,7 @@ async function searchExcerpts(client: Client, clock: Clock, question: string): P
       const excerpts: Excerpt[] = []
       for (const { chunkId } of found.hits) {
         const { source, title, ts, text, spans } = await client.call("search.open", { chunkId })
-        excerpts.push({ source, title, ts, text, objectIds: [...new Set(spans.map((span) => span.objectId))] })
+        excerpts.push({ chunkId, source, title, ts, text, objectIds: [...new Set(spans.map((span) => span.objectId))] })
       }
       return { excerpts, retrievalMs: clock.monotonic() - began, searches }
     }

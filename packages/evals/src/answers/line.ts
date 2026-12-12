@@ -8,32 +8,79 @@ export const VERSION_NAMES = [
   "timeline",
   "timeline-nocheck",
   "timeline-nodates",
-  "timeline-small"
+  "timeline-small",
+  "rag-lines",
+  "rag-wide",
+  "same-layout",
+  "read-all",
+  "timeline-built",
+  "timeline-full",
+  "full-no-spoken",
+  "full-no-marks",
+  "full-no-linking",
+  "rag-small",
+  "rag-history-small",
+  "rag-lines-small",
+  "rag-wide-small",
+  "same-layout-small",
+  "read-all-small",
+  "timeline-built-small",
+  "timeline-full-small"
 ] as const
 
 export type VersionName = (typeof VERSION_NAMES)[number]
 
 /**
- * The switches of a version: whether an item's excerpt keeps the changes written into it, what it is shown of the tracker items
- * in play, whether its answer is checked, and which model writes it.
+ * The switches of a version: what evidence it is shown, whether an item's excerpt keeps the changes written into it, what it is
+ * shown of the tracker items in play, what it is told, whether its answer is checked, and which model writes it.
  */
 export interface Version {
+  /**
+   * `hits` is the top hits of one search, with the tracker histories `tracker` names; `line-days` those hits with each line of a
+   * document marked with the day it was first written; `wide-line-days` the same over a wider search; `statements` the hits with
+   * line days, then the dated statements code picks from a wider search; `workspace` everything the workspace holds, and no search;
+   * `pack` the hits, then what the product's pack adds to them.
+   */
+  evidence: "hits" | "line-days" | "wide-line-days" | "statements" | "workspace" | "pack"
   /** Whether the excerpt of an issue or a pull request is shown with the record of its changes that the core wrote at its end. */
   excerptHistory: boolean
   /** `dated` shows each value with the days it held and marks today's; `undated` shows the values alone, in alphabetical order. */
   tracker: "none" | "dated" | "undated"
+  /** `first` for the seven versions answered before every later one, whose prompts stay as they were; `every-kind` for the rest. */
+  instructions: "first" | "every-kind"
   check: boolean
   model: "fast" | "small"
 }
 
+const FIRST = { evidence: "hits", instructions: "first" } as const
+// The later versions are answered by one call each, and share one text that describes every kind of evidence.
+const LATER = { tracker: "none", instructions: "every-kind", check: false } as const
+
 export const VERSIONS: Readonly<Record<VersionName, Version>> = {
-  rag: { excerptHistory: false, tracker: "none", check: false, model: "fast" },
-  "rag-recheck": { excerptHistory: false, tracker: "none", check: true, model: "fast" },
-  "rag-history": { excerptHistory: true, tracker: "none", check: true, model: "fast" },
-  timeline: { excerptHistory: false, tracker: "dated", check: true, model: "fast" },
-  "timeline-nocheck": { excerptHistory: false, tracker: "dated", check: false, model: "fast" },
-  "timeline-nodates": { excerptHistory: false, tracker: "undated", check: true, model: "fast" },
-  "timeline-small": { excerptHistory: false, tracker: "dated", check: true, model: "small" }
+  rag: { ...FIRST, excerptHistory: false, tracker: "none", check: false, model: "fast" },
+  "rag-recheck": { ...FIRST, excerptHistory: false, tracker: "none", check: true, model: "fast" },
+  "rag-history": { ...FIRST, excerptHistory: true, tracker: "none", check: true, model: "fast" },
+  timeline: { ...FIRST, excerptHistory: false, tracker: "dated", check: true, model: "fast" },
+  "timeline-nocheck": { ...FIRST, excerptHistory: false, tracker: "dated", check: false, model: "fast" },
+  "timeline-nodates": { ...FIRST, excerptHistory: false, tracker: "undated", check: true, model: "fast" },
+  "timeline-small": { ...FIRST, excerptHistory: false, tracker: "dated", check: true, model: "small" },
+  "rag-lines": { ...LATER, evidence: "line-days", excerptHistory: true, model: "fast" },
+  "rag-wide": { ...LATER, evidence: "wide-line-days", excerptHistory: true, model: "fast" },
+  "same-layout": { ...LATER, evidence: "statements", excerptHistory: true, model: "fast" },
+  "read-all": { ...LATER, evidence: "workspace", excerptHistory: false, model: "fast" },
+  "timeline-built": { ...LATER, evidence: "pack", excerptHistory: true, model: "fast" },
+  "timeline-full": { ...LATER, evidence: "pack", excerptHistory: true, model: "fast" },
+  "full-no-spoken": { ...LATER, evidence: "pack", excerptHistory: true, model: "fast" },
+  "full-no-marks": { ...LATER, evidence: "pack", excerptHistory: true, model: "fast" },
+  "full-no-linking": { ...LATER, evidence: "pack", excerptHistory: true, model: "fast" },
+  "rag-small": { ...LATER, evidence: "hits", excerptHistory: false, model: "small" },
+  "rag-history-small": { ...LATER, evidence: "hits", excerptHistory: true, model: "small" },
+  "rag-lines-small": { ...LATER, evidence: "line-days", excerptHistory: true, model: "small" },
+  "rag-wide-small": { ...LATER, evidence: "wide-line-days", excerptHistory: true, model: "small" },
+  "same-layout-small": { ...LATER, evidence: "statements", excerptHistory: true, model: "small" },
+  "read-all-small": { ...LATER, evidence: "workspace", excerptHistory: false, model: "small" },
+  "timeline-built-small": { ...LATER, evidence: "pack", excerptHistory: true, model: "small" },
+  "timeline-full-small": { ...LATER, evidence: "pack", excerptHistory: true, model: "small" }
 }
 
 const CITATION_SCHEMA = z.strictObject({ source: z.string(), objectId: z.string() })
