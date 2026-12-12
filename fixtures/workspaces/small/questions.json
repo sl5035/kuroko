@@ -2,9 +2,11 @@
   {
     "id": "owner",
     "kind": "changed",
+    "basis": "tracker",
     "question": "Who owns the billing migration now?",
     "answer": "Theo Brandt",
     "previous": "Maya Okafor",
+    "earlier": [],
     "evidence": [
       {
         "source": "linear",
@@ -26,9 +28,11 @@
   {
     "id": "due-date",
     "kind": "changed",
+    "basis": "tracker",
     "question": "When is the billing migration due?",
     "answer": "2026-11-21",
     "previous": "2026-11-14",
+    "earlier": [],
     "evidence": [
       {
         "source": "linear",
@@ -50,9 +54,11 @@
   {
     "id": "webhook-retries",
     "kind": "changed",
+    "basis": "conversation",
     "question": "What is the cap on webhook retries?",
     "answer": "3",
     "previous": "5",
+    "earlier": [],
     "evidence": [
       {
         "source": "slack",
@@ -78,9 +84,11 @@
   {
     "id": "status",
     "kind": "changed",
+    "basis": "tracker",
     "question": "What is the status of ENG-101?",
     "answer": "In Review",
     "previous": "In Progress",
+    "earlier": ["Todo"],
     "evidence": [
       {
         "source": "linear",
@@ -97,9 +105,11 @@
   {
     "id": "dual-write-period",
     "kind": "changed",
+    "basis": "conversation",
     "question": "How long does dual-write run before the cutover?",
     "answer": "two weeks",
     "previous": "one week",
+    "earlier": [],
     "evidence": [
       {
         "source": "gdrive",
@@ -116,9 +126,11 @@
   {
     "id": "pdf-export-owner",
     "kind": "unchanged",
+    "basis": "tracker",
     "question": "Who is doing the invoice PDF export?",
     "answer": "Sam Whitlock",
     "previous": null,
+    "earlier": [],
     "evidence": [
       {
         "source": "linear",
@@ -139,9 +151,11 @@
   {
     "id": "reviewer",
     "kind": "unchanged",
+    "basis": "conversation",
     "question": "Who reviewed the ledger write path?",
     "answer": "Maya Okafor",
     "previous": null,
+    "earlier": [],
     "evidence": [
       {
         "source": "github",
@@ -166,9 +180,11 @@
   {
     "id": "feature-flag",
     "kind": "unchanged",
+    "basis": "conversation",
     "question": "Which feature flag switches the ledger writes on?",
     "answer": "ledger_writes",
     "previous": null,
+    "earlier": [],
     "evidence": [
       {
         "source": "github",
@@ -181,9 +197,11 @@
   {
     "id": "read-only-window",
     "kind": "unchanged",
+    "basis": "conversation",
     "question": "How long is the read-only window during the cutover?",
     "answer": "30 minutes",
     "previous": null,
+    "earlier": [],
     "evidence": [
       {
         "source": "meeting",
@@ -196,9 +214,11 @@
   {
     "id": "design-author",
     "kind": "unchanged",
+    "basis": "conversation",
     "question": "Who wrote the billing migration design?",
     "answer": "Maya Okafor",
     "previous": null,
+    "earlier": [],
     "evidence": [
       {
         "source": "gdrive",
@@ -219,9 +239,11 @@
   {
     "id": "budget",
     "kind": "unanswerable",
+    "basis": null,
     "question": "What is the budget for the billing migration?",
     "answer": null,
     "previous": null,
+    "earlier": [],
     "evidence": [],
     "previousEvidence": [],
     "terms": ["budget"]
@@ -229,9 +251,11 @@
   {
     "id": "account-manager",
     "kind": "unanswerable",
+    "basis": null,
     "question": "Who is the account manager at the payment processor?",
     "answer": null,
     "previous": null,
+    "earlier": [],
     "evidence": [],
     "previousEvidence": [],
     "terms": ["account", "manager"]

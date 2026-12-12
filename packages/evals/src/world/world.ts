@@ -37,13 +37,20 @@ export interface TaskState {
 
 export interface Question {
   id: string
-  /** Whether the answer has always been the same, replaced an earlier one, or is nowhere in the world. */
-  kind: "unchanged" | "changed" | "unanswerable"
+  /** Whether the answer has always been the same, replaced an earlier one, held earlier and no longer does, or is nowhere in the world. */
+  kind: "unchanged" | "changed" | "history" | "unanswerable"
+  /** Where the truth of the answer is kept: in a field of a tracker item, or only in what people wrote or said; null when it is nowhere. */
+  basis: "tracker" | "conversation" | null
   question: string
   /** The gold answer; null when the world cannot answer the question. */
   answer: string | null
-  /** The value a changed answer replaced; null for the other kinds. */
+  /** The value a changed answer replaced; null for the other kinds, also for an earlier value, which is the answer itself. */
   previous: string | null
+  /**
+   * For a changed answer, every value that held before the one it replaced, oldest first and each once; a value that
+   * came back as the answer or as the one it replaced is not listed. Empty for the other kinds.
+   */
+  earlier: string[]
   /**
    * What supports the answer: a task's key, a pull request as "#214", the id of a comment, document or message, or a
    * transcript line as "<meeting id>/<line number>".

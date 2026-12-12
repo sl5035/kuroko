@@ -743,6 +743,23 @@ describe("the real seams", () => {
     }
   )
 
+  it("the builder of the Http seam may be handed on by the core's bench entry and built by the evaluation's model runner, and no other seam may", async () => {
+    const handsOn = 'export { createHttp } from "./platform/http"'
+    const builds = 'import { createHttp } from "@kuroko/core/bench"\nexport const http = createHttp'
+
+    expect(await lint(UNTYPED, "packages/core/src/bench.ts", handsOn)).toEqual([])
+    expect(await lint(UNTYPED, "packages/evals/src/answers/models.ts", builds)).toEqual([])
+    for (const file of ["packages/evals/src/answers/command.ts", "packages/evals/src/scoring/grader.ts", ...EVALS_SOURCE]) {
+      expect(await lint(UNTYPED, file, builds), file).toEqual([finding("no-restricted-syntax", wiring)])
+    }
+    for (const name of REAL.filter((real) => real !== "createHttp")) {
+      const taken = `export { ${name} } from "./platform/index"`
+      expect(await lint(UNTYPED, "packages/core/src/bench.ts", taken), name).toEqual([finding("no-restricted-syntax", wiring)])
+      const built = `import { ${name} as _taken } from "@kuroko/core"`
+      expect(await lint(UNTYPED, "packages/evals/src/answers/models.ts", built), name).toEqual([finding("no-restricted-syntax", wiring)])
+    }
+  })
+
   it("the evaluation's command line may take the recorder's command, and no other file of the evaluation code may", async () => {
     const recorder = 'import { runRecorder } from "@kuroko/core/testing"\nexport const recorder = runRecorder'
 

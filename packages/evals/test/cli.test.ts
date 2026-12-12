@@ -12,6 +12,8 @@ const USAGE = `usage: pnpm eval <command>
 
   fixtures           write the small workspace's files to fixtures/workspaces/small
   fixtures --check   change nothing, and fail if those files are not exactly what the code produces
+  generate <set>     write the made-up workspaces of a set, each from its seed, to packages/evals/generated/<set>/project-<seed>:
+                     practice has the seeds 1 to 4, and test the seeds 101 to 108; no model is called
   retrieval          load the small workspace into a test core, ask every question of its questions.json through search,
                      and write how well keyword search, search by meaning and both found the evidence to
                      packages/evals/results/retrieval-small.json; no model is called
@@ -40,6 +42,30 @@ const USAGE = `usage: pnpm eval <command>
                      core of its own and the key in OPENAI_API_KEY: --cold calls 25 s apart, from 0 to 100 and 20 unless
                      told otherwise, then --warm calls back to back, from 1 to 500 and 50 unless told otherwise; print
                      the median, the 95th percentile and the slowest of each, and keep no reply
+  answers --workspace <dir> [--workspace <dir> …] --versions <a,b,…> --out <file> [--limit-usd <n>] [--concurrency <n>]
+                     load each workspace folder into a core of its own, with the key in OPENAI_API_KEY, put every question
+                     of its questions.json to each named version of the answerer (rag, rag-recheck, rag-history,
+                     timeline, timeline-nocheck, timeline-nodates, timeline-small), <n> questions at a time, 4 unless told
+                     otherwise, and append a line for each answer to <file>; what the file holds an answer of is not asked
+                     again, and the run stops once the answers it wrote cost more than <n> dollars, 5 unless told otherwise
+  answers --workspace <dir> --versions <a,b,…> --question "<text or id>"
+                     put that one question to the versions and print their answers under each other; nothing is kept
+  score <answers file> --workspace <dir> [--workspace <dir> ...] [--out <dir>]
+                     give each answer of an answers file its verdict by rule against the gold of its workspace, and write
+                     the accuracy, the outdated answers, the citations, the times and the costs of each version, the versions
+                     in pairs, and how the graders agree, to compare-<name>.json and compare-<name>.csv in <dir>,
+                     packages/evals/results unless told otherwise, and each answer's verdict as a line to
+                     compare-<name>.verdicts.jsonl there; no model is called
+  grade <answers file> --workspace <dir> [--workspace <dir> ...] [--limit-usd <n>]
+                     put each answer of an answers file that has no grade yet to an AI grader, Anthropic's model for the fast
+                     answer with the key in ANTHROPIC_API_KEY, with the question and the gold answer and nothing of the version,
+                     and append its verdicts to <answers file>.grades.jsonl; a failed call is tried again twice, and no call
+                     is made once the calls have cost more than <n> dollars, 2 unless told otherwise
+  hand-grade <answers file> --workspace <dir> [--workspace <dir> ...] [--n <count>]
+                     show <count> answers of an answers file, 100 unless told otherwise, spread evenly over the versions and
+                     the groups of questions, one at a time with the question and the gold answer and nothing of the version,
+                     and append the grade each key gives to <answers file>.hand.jsonl: y correct, n incorrect, s skip,
+                     q save and leave; what the file holds already is not shown again
   record <source> --container <id> --during <instant> --planted <text> [options]
                      ask a throwaway account of a source as the shared connector suite asks it, and write what it said to
                      fixtures/recordings/<source>/recorded.json with its shape beside it; run it once when the scenario's
@@ -241,6 +267,10 @@ describe("a command line that is not understood", () => {
     [["record-meeting", "--wombat"]],
     [["record-meeting", "openai"]],
     [["Record-meeting"]],
+    [["generate"]],
+    [["generate", "wombat"]],
+    [["generate", "practice", "test"]],
+    [["Generate", "practice"]],
     [["bench-search", "--wombat"]],
     [["bench-search", "--chunks"]],
     [["bench-search", "--chunks", "0"]],
