@@ -50,6 +50,22 @@ const USAGE = `usage: pnpm eval <command>
                      again, and the run stops once the answers it wrote cost more than <n> dollars, 5 unless told otherwise
   answers --workspace <dir> --versions <a,b,…> --question "<text or id>"
                      put that one question to the versions and print their answers under each other; nothing is kept
+  score <answers file> --workspace <dir> [--workspace <dir> ...] [--out <dir>]
+                     give each answer of an answers file its verdict by rule against the gold of its workspace, and write
+                     the accuracy, the outdated answers, the citations, the times and the costs of each version, the versions
+                     in pairs, and how the graders agree, to compare-<name>.json and compare-<name>.csv in <dir>,
+                     packages/evals/results unless told otherwise, and each answer's verdict as a line to
+                     compare-<name>.verdicts.jsonl there; no model is called
+  grade <answers file> --workspace <dir> [--workspace <dir> ...] [--limit-usd <n>]
+                     put each answer of an answers file that has no grade yet to an AI grader, Anthropic's model for the fast
+                     answer with the key in ANTHROPIC_API_KEY, with the question and the gold answer and nothing of the version,
+                     and append its verdicts to <answers file>.grades.jsonl; a failed call is tried again twice, and no call
+                     is made once the calls have cost more than <n> dollars, 2 unless told otherwise
+  hand-grade <answers file> --workspace <dir> [--workspace <dir> ...] [--n <count>]
+                     show <count> answers of an answers file, 100 unless told otherwise, spread evenly over the versions and
+                     the groups of questions, one at a time with the question and the gold answer and nothing of the version,
+                     and append the grade each key gives to <answers file>.hand.jsonl: y correct, n incorrect, s skip,
+                     q save and leave; what the file holds already is not shown again
   record <source> --container <id> --during <instant> --planted <text> [options]
                      ask a throwaway account of a source as the shared connector suite asks it, and write what it said to
                      fixtures/recordings/<source>/recorded.json with its shape beside it; run it once when the scenario's

@@ -11,6 +11,8 @@ import { recordLineChecks, RECORDINGS_DIR, type LineCheckSeams } from "./lines/c
 import { recordMeeting } from "./meeting/command"
 import { LABELS_FILE, MEETING_FILE } from "./meeting/labels"
 import { RETRIEVAL_RESULT_DIR, runRetrieval } from "./retrieval/command"
+import { runScoring, SCORING_USAGE, type ScoringSeams } from "./scoring/command"
+import type { KeyInput } from "./scoring/handGrade"
 import { recordVerdicts } from "./verdicts/command"
 import { workspaceFiles } from "./workspaces/emit"
 import { SMALL_WORLD } from "./workspaces/small"
@@ -21,16 +23,18 @@ export interface EvalHost {
   stderr: { write(text: string): unknown }
   /**
    * The environment the recorder reads a throwaway account's secret from, and `time-embeddings`, `record-checks`, `record-meeting`,
-   * `record-extraction`, `record-verdicts` and `answers` a model's key; no other command reads it.
+   * `record-extraction`, `record-verdicts`, `answers` and `grade` a model's key; no other command reads it.
    */
   env: Record<string, string | undefined>
+  /** The terminal's input, for `hand-grade`, which reads keys as they are pressed. */
+  stdin?: KeyInput
 }
 
 /**
  * What a test hands a command in place of the real clock, of where a result, a recording or a generated workspace is kept, of the
- * real seams and adapters of the core that a recording or an answer is made on, and of the meeting it replays.
+ * real seams and adapters of the core that a recording or an answer is made on, of the meeting it replays, and of the grader.
  */
-export interface RunSeams {
+export interface RunSeams extends ScoringSeams {
   /** The clock a benchmark times its work on, and the one the core of a recording of the extraction model keeps. */
   clock?: Clock
   /** The file the search benchmark's result is written to. */
@@ -43,7 +47,7 @@ export interface RunSeams {
   timingCore?: () => Promise<TimingCore>
   /** The folder a recording of the checker, of the labelled meeting, of the extraction model or of the verdict is written into. */
   recordingDir?: string
-  /** What a recording or an answer starts its core with in place of the real seams and adapters. */
+  /** What a recording or an answer starts its core with, and the grader builds its client with, in place of the real seams and adapters. */
   core?: LineCheckSeams["core"]
   /** The meeting a recording of the labelled meeting replays, and its labels. */
   meetingFile?: string
@@ -97,6 +101,7 @@ const USAGE = `usage: pnpm eval <command>
                      again, and the run stops once the answers it wrote cost more than <n> dollars, 5 unless told otherwise
   answers --workspace <dir> --versions <a,b,…> --question "<text or id>"
                      put that one question to the versions and print their answers under each other; nothing is kept
+${SCORING_USAGE}
 ${RECORDER_USAGE}`
 const BENCH_SEARCH = "bench-search"
 const RETRIEVAL = "retrieval"
@@ -112,8 +117,8 @@ const EXIT_USAGE = 2
 
 /**
  * Resolves to a `pnpm eval` command's exit status: 0 when it worked, 1 when the files in `dir` are not what the code produces, a recording
- * was not kept, a recording or a probe failed, a timing's core refused it, or a run of answers did not finish, 2 when the command was not
- * understood or a timing has no key.
+ * was not kept, a recording or a probe failed, a timing's core refused it, or a run of answers or of the grader did not finish, 2 when the
+ * command was not understood or a timing has no key.
  */
 export async function run(argv: string[], host: EvalHost, dir: string = SMALL_WORKSPACE_DIR, seams: RunSeams = {}): Promise<number> {
   if (RECORDER_COMMANDS.some((command) => command === argv[0])) {
@@ -135,6 +140,8 @@ export async function run(argv: string[], host: EvalHost, dir: string = SMALL_WO
   if (argv.length === 2 && argv[0] === GENERATE && isGeneratedSet(argv[1])) {
     return runGenerate(argv[1], host, seams.generatedDir ?? GENERATED_DIR)
   }
+  const scoring = await runScoring(argv, host, seams.clock ?? systemClock(), seams)
+  if (scoring !== undefined) return scoring
   if (argv.length === 1 && argv[0] === RETRIEVAL) {
     return runRetrieval(host, { workspaceDir: dir, resultDir: seams.resultDir ?? RETRIEVAL_RESULT_DIR })
   }

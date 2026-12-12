@@ -749,7 +749,7 @@ describe("the real seams", () => {
 
     expect(await lint(UNTYPED, "packages/core/src/bench.ts", handsOn)).toEqual([])
     expect(await lint(UNTYPED, "packages/evals/src/answers/models.ts", builds)).toEqual([])
-    for (const file of ["packages/evals/src/answers/command.ts", ...EVALS_SOURCE]) {
+    for (const file of ["packages/evals/src/answers/command.ts", "packages/evals/src/scoring/grader.ts", ...EVALS_SOURCE]) {
       expect(await lint(UNTYPED, file, builds), file).toEqual([finding("no-restricted-syntax", wiring)])
     }
     for (const name of REAL.filter((real) => real !== "createHttp")) {
