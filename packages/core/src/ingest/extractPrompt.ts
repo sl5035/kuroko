@@ -98,8 +98,11 @@ export const EXTRACTION_SCHEMA = z.strictObject({
 export type ExtractReply = z.infer<typeof EXTRACTION_SCHEMA>
 export type ExtractedStatement = ExtractReply["claims"][number]
 
-/** Room for twenty statements or so: a provider counts what it thinks first against it too. */
-export const EXTRACT_MAX_OUTPUT_TOKENS = 2_048
+/**
+ * Room for thirty statements or so, which a long document can hold: a reply cut off is read as none. A provider counts what it thinks
+ * first against it too, and the whole reply still fits the role's 20 seconds.
+ */
+export const EXTRACT_MAX_OUTPUT_TOKENS = 3_072
 
 // Made once, as the module loads: a schema a provider would refuse fails the first test that imports it.
 const REPLY_SCHEMA = { name: EXTRACT_PROMPT.name, schema: providerSchema(EXTRACTION_SCHEMA) }

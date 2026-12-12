@@ -241,7 +241,7 @@ describe("the extraction model's prompt that lists the decisions on record", () 
 })
 
 describe("extractRequest", () => {
-  test("puts the unit to the model under the instructions, with the reply's schema, room for 2,048 tokens and the class it was handed", () => {
+  test("puts the unit to the model under the instructions, with the reply's schema, room for 3,072 tokens and the class it was handed", () => {
     const context = contextOf({ lines: [lineOf(1, "2026-11-04", "Ravi Menon", "Signing keys go out on Thursday.")] })
     const signal = new AbortController().signal
 
@@ -251,7 +251,7 @@ describe("extractRequest", () => {
       expect(request).toEqual({
         system: EXTRACT_PROMPT.instructions,
         messages: [{ role: "user", text: messageOf(context) }],
-        maxOutputTokens: 2_048,
+        maxOutputTokens: 3_072,
         jsonSchema: { name: "extract_claims", schema: providerSchema(EXTRACTION_SCHEMA) },
         budget,
         signal
@@ -260,7 +260,7 @@ describe("extractRequest", () => {
       expect(request).not.toHaveProperty("tools")
       expect(request).not.toHaveProperty("effort")
     }
-    expect(EXTRACT_MAX_OUTPUT_TOKENS).toBe(2_048)
+    expect(EXTRACT_MAX_OUTPUT_TOKENS).toBe(3_072)
   })
 
   test("asks for the line, the quote and its basis before the typed fields: a model writes the keys in the order the schema gives them", () => {
