@@ -55,6 +55,8 @@ interface Run {
   seams: PrepareSeams
   apiKey: string
   again: boolean
+  /** The commit the code was at as the run began: the code that prepared every home it prepares. */
+  commit: string | null
   /** What each home this run prepares has cost so far, by its data folder. */
   spent: Map<string, number>
   pastLimit: () => boolean
@@ -135,7 +137,7 @@ export async function runPrepare(options: PrepareOptions, host: EvalHost, seams:
   }
   const spent = new Map<string, number>()
   const total = (): number => [...spent.values()].reduce((sum, cost) => sum + cost, 0)
-  const run: Run = { host, seams, apiKey, again: options.again, spent, pastLimit: () => total() > options.limitUsd }
+  const run: Run = { host, seams, apiKey, again: options.again, commit: commitNow(), spent, pastLimit: () => total() > options.limitUsd }
   const done = new Set<string>()
   await inLanes(jobs, options.concurrency, run.pastLimit, async (job) => {
     const name = `${job.workspace.name} ${job.linking}`
@@ -198,7 +200,7 @@ async function prepared(run: Run, { workspace, linking, files }: Job): Promise<{
     topics: topicsIn(files.home, run.seams.clock),
     seconds: (run.seams.clock.monotonic() - began) / 1_000,
     models: modelsIn(files.cassette),
-    commit: commitNow()
+    commit: run.commit
   }
   // Written last, beside the home and moved into place, so that a home is never taken as prepared before it is.
   fs.writeFileSync(`${files.prepared}.tmp`, `${JSON.stringify(done, null, 2)}\n`)
