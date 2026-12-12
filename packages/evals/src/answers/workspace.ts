@@ -2,6 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { PAYLOAD_SCHEMAS, sourceEventSchema, type EventKind } from "@kuroko/core/events"
 import { z } from "zod"
+import { readJson as readJsonText } from "./prompt"
 
 /** A question as the answerer reads it: it takes no part of the gold answer, so nothing of that can reach a prompt. */
 export interface Question {
@@ -79,9 +80,9 @@ export function readVersions(dir: string): WorkspaceVersion[] {
       .split("\n")
       .flatMap((line, index) => {
         if (line.trim() === "") return []
-        const read = sourceEventSchema.safeParse(JSON.parse(line))
-        if (!read.success) throw new Error(`line ${index + 1} of ${stream} in ${dir} is no event: ${read.error.message}`)
-        return read.data.op === "upsert" ? [VERSION_SCHEMA.parse(read.data)] : []
+        const event = readJsonText(line, sourceEventSchema)
+        if (event === undefined) throw new Error(`line ${index + 1} of ${stream} in ${dir} is no event`)
+        return event.op === "upsert" ? [VERSION_SCHEMA.parse(event)] : []
       })
   )
 }
