@@ -2,6 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { systemClock, type Clock } from "@kuroko/core/clock"
 import { RECORDER_COMMANDS, RECORDER_USAGE, runRecorder } from "@kuroko/core/testing"
+import { parseAnswersArgs, runAnswers } from "./answers/command"
 import { BENCH_RESULT_FILE, parseBenchArgs, runSearchBench } from "./bench/command"
 import { ownTimingCore, parseEmbeddingTimesArgs, runEmbeddingTimes, TIME_EMBEDDINGS, type TimingCore } from "./embeddings/command"
 import { recordExtraction } from "./extraction/command"
@@ -20,14 +21,14 @@ export interface EvalHost {
   stderr: { write(text: string): unknown }
   /**
    * The environment the recorder reads a throwaway account's secret from, and `time-embeddings`, `record-checks`, `record-meeting`,
-   * `record-extraction` and `record-verdicts` a model's key; no other command reads it.
+   * `record-extraction`, `record-verdicts` and `answers` a model's key; no other command reads it.
    */
   env: Record<string, string | undefined>
 }
 
 /**
  * What a test hands a command in place of the real clock, of where a result, a recording or a generated workspace is kept, of the
- * real seams and adapters of the core that a recording is made on, and of the meeting it replays.
+ * real seams and adapters of the core that a recording or an answer is made on, and of the meeting it replays.
  */
 export interface RunSeams {
   /** The clock a benchmark times its work on, and the one the core of a recording of the extraction model keeps. */
@@ -42,7 +43,7 @@ export interface RunSeams {
   timingCore?: () => Promise<TimingCore>
   /** The folder a recording of the checker, of the labelled meeting, of the extraction model or of the verdict is written into. */
   recordingDir?: string
-  /** What a recording starts its core with in place of the real seams and adapters. */
+  /** What a recording or an answer starts its core with in place of the real seams and adapters. */
   core?: LineCheckSeams["core"]
   /** The meeting a recording of the labelled meeting replays, and its labels. */
   meetingFile?: string
@@ -88,6 +89,14 @@ const USAGE = `usage: pnpm eval <command>
                      core of its own and the key in OPENAI_API_KEY: --cold calls 25 s apart, from 0 to 100 and 20 unless
                      told otherwise, then --warm calls back to back, from 1 to 500 and 50 unless told otherwise; print
                      the median, the 95th percentile and the slowest of each, and keep no reply
+  answers --workspace <dir> [--workspace <dir> …] --versions <a,b,…> --out <file> [--limit-usd <n>] [--concurrency <n>]
+                     load each workspace folder into a core of its own, with the key in OPENAI_API_KEY, put every question
+                     of its questions.json to each named version of the answerer (rag, rag-recheck, rag-history,
+                     timeline, timeline-nocheck, timeline-nodates, timeline-small), <n> questions at a time, 4 unless told
+                     otherwise, and append a line for each answer to <file>; what the file holds an answer of is not asked
+                     again, and the run stops once the answers it wrote cost more than <n> dollars, 5 unless told otherwise
+  answers --workspace <dir> --versions <a,b,…> --question "<text or id>"
+                     put that one question to the versions and print their answers under each other; nothing is kept
 ${RECORDER_USAGE}`
 const BENCH_SEARCH = "bench-search"
 const RETRIEVAL = "retrieval"
@@ -96,13 +105,15 @@ const RECORD_EXTRACTION = "record-extraction"
 const RECORD_VERDICTS = "record-verdicts"
 const RECORD_MEETING = "record-meeting"
 const GENERATE = "generate"
+const ANSWERS = "answers"
 const EXIT_OK = 0
 const EXIT_DIFFERENT = 1
 const EXIT_USAGE = 2
 
 /**
  * Resolves to a `pnpm eval` command's exit status: 0 when it worked, 1 when the files in `dir` are not what the code produces, a recording
- * was not kept, a recording or a probe failed or a timing's core refused it, 2 when the command was not understood or a timing has no key.
+ * was not kept, a recording or a probe failed, a timing's core refused it, or a run of answers did not finish, 2 when the command was not
+ * understood or a timing has no key.
  */
 export async function run(argv: string[], host: EvalHost, dir: string = SMALL_WORKSPACE_DIR, seams: RunSeams = {}): Promise<number> {
   if (RECORDER_COMMANDS.some((command) => command === argv[0])) {
@@ -119,6 +130,8 @@ export async function run(argv: string[], host: EvalHost, dir: string = SMALL_WO
     const startCore = seams.timingCore ?? (() => ownTimingCore())
     return runEmbeddingTimes(timingOptions, host, { clock: seams.clock ?? systemClock(), startCore })
   }
+  const answersOptions = argv[0] === ANSWERS ? parseAnswersArgs(argv.slice(1)) : undefined
+  if (answersOptions !== undefined) return runAnswers(answersOptions, host, { clock: seams.clock ?? systemClock(), core: seams.core })
   if (argv.length === 2 && argv[0] === GENERATE && isGeneratedSet(argv[1])) {
     return runGenerate(argv[1], host, seams.generatedDir ?? GENERATED_DIR)
   }

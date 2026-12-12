@@ -42,6 +42,14 @@ const USAGE = `usage: pnpm eval <command>
                      core of its own and the key in OPENAI_API_KEY: --cold calls 25 s apart, from 0 to 100 and 20 unless
                      told otherwise, then --warm calls back to back, from 1 to 500 and 50 unless told otherwise; print
                      the median, the 95th percentile and the slowest of each, and keep no reply
+  answers --workspace <dir> [--workspace <dir> …] --versions <a,b,…> --out <file> [--limit-usd <n>] [--concurrency <n>]
+                     load each workspace folder into a core of its own, with the key in OPENAI_API_KEY, put every question
+                     of its questions.json to each named version of the answerer (rag, rag-recheck, rag-history,
+                     timeline, timeline-nocheck, timeline-nodates, timeline-small), <n> questions at a time, 4 unless told
+                     otherwise, and append a line for each answer to <file>; what the file holds an answer of is not asked
+                     again, and the run stops once the answers it wrote cost more than <n> dollars, 5 unless told otherwise
+  answers --workspace <dir> --versions <a,b,…> --question "<text or id>"
+                     put that one question to the versions and print their answers under each other; nothing is kept
   record <source> --container <id> --during <instant> --planted <text> [options]
                      ask a throwaway account of a source as the shared connector suite asks it, and write what it said to
                      fixtures/recordings/<source>/recorded.json with its shape beside it; run it once when the scenario's

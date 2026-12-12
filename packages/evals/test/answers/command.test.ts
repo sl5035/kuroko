@@ -1,0 +1,457 @@
+import fs from "node:fs"
+import path from "node:path"
+import { CATALOG, ProviderError } from "@kuroko/core/bench"
+import { createTestPlatform, FakeClock, ScriptedLlm } from "@kuroko/core/testing"
+import { describe, expect, test, vi } from "vitest"
+import { z } from "zod"
+import { DEFAULT_CONCURRENCY, DEFAULT_LIMIT_USD, parseAnswersArgs, runAnswers, type AnswersOptions } from "../../src/answers/command"
+import { ANSWER_LINE_SCHEMA, VERSION_NAMES, type AnswerLine, type VersionName } from "../../src/answers/line"
+import { PROMPT_HASH, TODAY_MARK } from "../../src/answers/prompt"
+import { run, SMALL_WORKSPACE_DIR } from "../../src/cli"
+import { both, fakeHost, only, ownTempFolder } from "../support"
+import { answerReply, isCheck, MadeUpRunner, messageOf, SUPPORTED_REPLY, type Call, type MadeUpReply } from "./support"
+
+// A run starts a whole core for a workspace and loads the workspace into it: seconds on a busy machine.
+vi.setConfig({ testTimeout: 120_000 })
+
+// Made up, like every key in a test: it only makes the core take the stand-in for the embedding model.
+const ENV = { OPENAI_API_KEY: "made-up-key-of-the-answers" }
+// A moment after the small workspace's last, so that a load holds all of it.
+const AFTER_THE_WORKSPACE = Date.parse("2026-11-07T00:00:00.000Z")
+const FAST = CATALOG.openai.roles["answer.fast"].model
+const SMALL = CATALOG.openai.roles.classify.model
+// One dollar by the price list: a hundred thousand tokens written by the fast model.
+const ONE_DOLLAR = { outputTokens: 100_000 }
+const EVERY_ANSWER_AND_CHECK = (call: Call): MadeUpReply => ({
+  text: isCheck(call) ? SUPPORTED_REPLY : answerReply("Somebody.", ["E1", "T1"])
+})
+
+/** The options of a run that keeps its answers, as the command line would read them. */
+function options(given: Partial<AnswersOptions> & Pick<AnswersOptions, "workspaces" | "versions">): AnswersOptions {
+  return { out: undefined, limitUsd: DEFAULT_LIMIT_USD, concurrency: DEFAULT_CONCURRENCY, question: undefined, ...given }
+}
+
+/** Runs the command on a core of test doubles of its own, with a made-up runner that answers as given. */
+async function ran(given: AnswersOptions, reply: (call: Call, number: number) => MadeUpReply, startAt = AFTER_THE_WORKSPACE) {
+  const clock = new FakeClock(startAt)
+  const llm = new ScriptedLlm({ clock })
+  const runner = new MadeUpRunner(reply, clock)
+  const core = { platform: createTestPlatform({ clock }), adapters: { openai: () => llm, anthropic: () => llm } }
+  const letWorkGoOn = async (): Promise<void> => {
+    clock.advance(0)
+    await clock.turn()
+  }
+  const { host, stdout, stderr } = fakeHost(ENV)
+  const status = await runAnswers(given, host, { clock, core, runner, letWorkGoOn })
+  return { status, calls: runner.calls, stdout: stdout(), stderr: stderr() }
+}
+
+/** A copy of the small workspace under another name, with the questions given in place of its own. */
+function ownWorkspace(name: string, questions: { id: string; kind: string; basis?: string | null; question: string }[]): string {
+  const dir = path.join(ownTempFolder(), name)
+  fs.cpSync(SMALL_WORKSPACE_DIR, dir, { recursive: true })
+  const workspace: unknown = JSON.parse(fs.readFileSync(path.join(dir, "workspace.json"), "utf8"))
+  fs.writeFileSync(path.join(dir, "workspace.json"), JSON.stringify({ ...(workspace as object), name }))
+  fs.writeFileSync(path.join(dir, "questions.json"), JSON.stringify(questions))
+  return dir
+}
+
+/** Adds issues to a workspace folder, each a copy of the first version of ENG-102 under a key and with a text of its own. */
+function addIssues(dir: string, texts: Record<string, string>): void {
+  const file = path.join(dir, "linear.jsonl")
+  const lines = fs.readFileSync(file, "utf8").split("\n")
+  const at = lines.findIndex((line) => line.includes('"objectId":"issue:ENG-102"'))
+  const model = z.looseObject({ payload: z.looseObject({}) }).parse(JSON.parse(lines[at] ?? ""))
+  const added = Object.entries(texts).map(([key, text]) => {
+    const payload = { ...model.payload, key, title: `Chore ${key}`, text, url: `https://linear.example/issue/${key}` }
+    return JSON.stringify({ ...model, objectId: `issue:${key}`, payload })
+  })
+  fs.writeFileSync(file, lines.toSpliced(at + 1, 0, ...added).join("\n"))
+}
+
+function linesOf(file: string): AnswerLine[] {
+  const lines = fs.readFileSync(file, "utf8").split("\n")
+  expect(lines.at(-1)).toBe("")
+  return lines.slice(0, -1).map((line) => ANSWER_LINE_SCHEMA.parse(JSON.parse(line)))
+}
+
+function keysOf(lines: readonly AnswerLine[]): string[] {
+  return lines.map(({ workspace, questionId, version }) => `${workspace} ${questionId} ${version}`).sort()
+}
+
+/** The question a call puts or checks, read from the last lines of its message. */
+function questionOf(call: Call): string {
+  return /\n\nQuestion: (.*)/.exec(messageOf(call))?.[1] ?? ""
+}
+
+const FOUR_QUESTIONS = [
+  { id: "status", kind: "changed", basis: "tracker", question: "What is the status of ENG-101?" },
+  { id: "first-owner", kind: "history", basis: "tracker", question: "Who owned ENG-101 before its owner of today?" },
+  { id: "retries", kind: "changed", basis: "conversation", question: "What is the cap on webhook retries?" },
+  { id: "budget", kind: "unanswerable", basis: null, question: "What is the budget for the billing migration?" }
+]
+
+describe("pnpm eval answers", () => {
+  test("puts every question of a workspace to each version and writes a line of the agreed shape for each, with what was used beside them", async () => {
+    const out = path.join(ownTempFolder(), "runs", "answers.jsonl")
+    const versions: VersionName[] = ["rag", "timeline"]
+
+    const { status, calls, stdout, stderr } = await ran(
+      options({ workspaces: [SMALL_WORKSPACE_DIR], versions, out }),
+      EVERY_ANSWER_AND_CHECK
+    )
+
+    expect(stderr).toBe("")
+    expect(status).toBe(0)
+    const lines = linesOf(out)
+    const questions = JSON.parse(fs.readFileSync(path.join(SMALL_WORKSPACE_DIR, "questions.json"), "utf8")) as { id: string }[]
+    expect(keysOf(lines)).toEqual(questions.flatMap(({ id }) => versions.map((version) => `small ${id} ${version}`)).sort())
+    for (const line of lines)
+      expect(line).toMatchObject({ workspace: "small", model: FAST, answer: "Somebody.", notRecorded: false, error: null })
+    expect(stdout).toContain(`wrote 24 lines to ${out}; their calls cost $0.0000\n0 answers were there already, and 0 are still to ask\n`)
+    // An answer and its check for timeline, an answer alone for rag.
+    expect(calls).toHaveLength(36)
+    const meta: unknown = JSON.parse(fs.readFileSync(`${out}.meta.json`, "utf8"))
+    expect(meta).toEqual({
+      provider: "openai",
+      models: {
+        answer: FAST,
+        answerEffort: "low",
+        small: SMALL,
+        smallEffort: "none",
+        checkEffort: "low",
+        embedding: "text-embedding-3-small"
+      },
+      topHits: 8,
+      mostTrackerItems: 5,
+      itemsInPlay: "among the hits, or mentioned by key in the question or a hit",
+      promptHash: PROMPT_HASH,
+      commit: expect.toSatisfy((commit: unknown) => commit === null || (typeof commit === "string" && /^[0-9a-f]{40}$/.test(commit)))
+    })
+  })
+
+  test("a question that names an issue by its key is shown that issue's history in a timeline version, and cites it by its label", async () => {
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const dir = ownWorkspace("named", FOUR_QUESTIONS.slice(0, 1))
+
+    const { calls } = await ran(
+      options({ workspaces: [dir], versions: ["rag", "rag-history", "timeline-nocheck", "timeline-nodates"], out }),
+      EVERY_ANSWER_AND_CHECK
+    )
+
+    const [rag, written, timeline, undated] = calls.filter((call) => !isCheck(call)).map(messageOf) as [string, string, string, string]
+    const excerpts = rag.slice(0, rag.indexOf("</evidence>"))
+    expect(excerpts.match(/^\[E\d\] source: .* \| date: \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/gm)).toHaveLength(8)
+    expect(rag).not.toContain("tracker history")
+    expect(timeline.startsWith(excerpts)).toBe(true)
+    expect(timeline).toContain(
+      "[T1] tracker history of ENG-101 | issue | source: linear\nowner:\n- Maya Okafor, from 2026-10-01 until 2026-10-10"
+    )
+    expect(timeline).toContain(`- In Review, from 2026-11-03, ${TODAY_MARK}`)
+    expect(undated).toContain(
+      "[T1] tracker history of ENG-101 | issue | source: linear\nowner:\n- Maya Okafor\n- Theo Brandt\nstatus:\n- In Progress"
+    )
+    expect(undated).not.toContain(TODAY_MARK)
+    // The issue's own chunk as the core writes it: its line of fields, then the record of its changes.
+    const fields = "Status: In Review · Assignee: Theo Brandt · Due date: 2026-11-21"
+    const changes = [
+      "History:",
+      "2026-10-10: assignee Maya Okafor → Theo Brandt",
+      "2026-10-12: status Todo → In Progress",
+      "2026-11-03: status In Progress → In Review",
+      "2026-11-05: due date 2026-11-14 → 2026-11-21"
+    ]
+    expect(written).toContain(`${fields}\n${changes.join("\n")}\n\n[E2] `)
+    expect(written).not.toContain("tracker history")
+    for (const shown of [rag, timeline, undated]) {
+      expect(shown).toContain(`${fields}\n\n[E2] `)
+      expect(shown).not.toContain("History:")
+      expect(shown).not.toContain("→")
+    }
+    const found: unknown = JSON.parse(fs.readFileSync(`${out}.evidence.jsonl`, "utf8"))
+    expect(found).toMatchObject({ workspace: "named", questionId: "status", searches: 1 })
+    expect(found).toHaveProperty("trackerItems.0", { source: "linear", objectId: "issue:ENG-101" })
+    expect(found).toHaveProperty("excerpts.0", { source: "linear", objectIds: ["issue:ENG-101"], ts: "2026-11-05T09:10:00.000Z" })
+    expect(found).toHaveProperty("excerpts.length", 8)
+    const cited = Object.fromEntries(linesOf(out).map(({ version, citations }) => [version, citations]))
+    // E1 is the issue's own chunk, which the search puts first for a question that names its key.
+    expect(cited["rag"]).toEqual([{ source: "linear", objectId: "issue:ENG-101" }])
+    expect(cited["timeline-nocheck"]).toEqual([{ source: "linear", objectId: "issue:ENG-101" }])
+    expect(calls.map(messageOf).every((message) => message.startsWith("Today's date: 2026-11-06\n\n<evidence>\n[E1] "))).toBe(true)
+  })
+
+  test("the histories of five items are read at most: the hits' own objects first, then the items their texts name, in that order", async () => {
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const others = ["WEB-2", "API-3", "DOC-4", "QA-5", "IOS-6"]
+    const dir = ownWorkspace("capped", [{ id: "blocked", kind: "unchanged", question: "What is OPS-1 waiting for?" }])
+    addIssues(dir, {
+      "OPS-1": `Waits for ${others.join(", ")} and, after those, for ENG-102.`,
+      ...Object.fromEntries(others.map((key) => [key, "Unrelated chores."]))
+    })
+
+    const { calls } = await ran(options({ workspaces: [dir], versions: ["timeline-nocheck"], out }), EVERY_ANSWER_AND_CHECK)
+
+    const found = z
+      .object({
+        excerpts: z.array(z.object({ objectIds: z.array(z.string()) })),
+        trackerItems: z.array(z.object({ objectId: z.string() }))
+      })
+      .parse(JSON.parse(fs.readFileSync(`${out}.evidence.jsonl`, "utf8")))
+    const amongHits = [...new Set(found.excerpts.flatMap(({ objectIds }) => objectIds).filter((id) => /^(issue|pull_request):/.test(id)))]
+    const named = others.map((key) => `issue:${key}`).filter((objectId) => !amongHits.includes(objectId))
+    // The question names OPS-1, so its chunk is the first hit; were five items among the hits, none would be left to be named.
+    expect(amongHits[0]).toBe("issue:OPS-1")
+    expect(amongHits.length).toBeLessThan(5)
+    expect(found.trackerItems.map(({ objectId }) => objectId)).toEqual([...amongHits, ...named].slice(0, 5))
+    expect(found.trackerItems).toHaveLength(5)
+    expect(found.trackerItems.map(({ objectId }) => objectId)).not.toContain("issue:ENG-102")
+    const message = messageOf(only(calls))
+    expect(message.match(/^\[T\d\] tracker history of /gm)).toHaveLength(5)
+    expect(message).toContain("[T1] tracker history of OPS-1 | issue | source: linear")
+  })
+
+  test("an issue that only the text of a hit mentions by its key has its history read too, after the items among the hits", async () => {
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const dir = ownWorkspace("mentioned", [
+      { id: "owner", kind: "changed", basis: "tracker", question: "Who owns the billing migration now?" }
+    ])
+
+    const { calls } = await ran(options({ workspaces: [dir], versions: ["rag", "timeline-nocheck"], out }), EVERY_ANSWER_AND_CHECK)
+
+    const [rag, timeline] = both(calls.map(messageOf))
+    expect(rag).toContain("tracked in ENG-101")
+    expect(rag).not.toContain("tracker history")
+    expect(rag).not.toContain("Assignee: Theo Brandt")
+    expect(timeline).toContain(
+      `[T1] tracker history of ENG-101 | issue | source: linear\nowner:\n- Maya Okafor, from 2026-10-01 until 2026-10-10\n- Theo Brandt, from 2026-10-10, ${TODAY_MARK}`
+    )
+    const found = z
+      .object({ excerpts: z.array(z.object({ objectIds: z.array(z.string()) })), trackerItems: z.array(z.unknown()) })
+      .parse(JSON.parse(fs.readFileSync(`${out}.evidence.jsonl`, "utf8")))
+    expect(found.excerpts.flatMap(({ objectIds }) => objectIds)).not.toContain("issue:ENG-101")
+    expect(found.trackerItems).toEqual([{ source: "linear", objectId: "issue:ENG-101" }])
+    // The made-up reply names E1 and T1: the history's label stands for the issue it is of.
+    expect(only(linesOf(out).filter(({ version }) => version === "timeline-nocheck")).citations).toContainEqual({
+      source: "linear",
+      objectId: "issue:ENG-101"
+    })
+  })
+
+  test("goes on from an existing file: what it holds an answer of is not asked again, and a line with an error is asked again and replaced", async () => {
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const given = options({ workspaces: [ownWorkspace("resumed", FOUR_QUESTIONS)], versions: ["rag", "rag-recheck"], out })
+    const failingOne = (call: Call): MadeUpReply => {
+      const down = questionOf(call) === "What is the cap on webhook retries?" && isCheck(call)
+      return down ? { fail: new ProviderError("openai", "unavailable", 503) } : EVERY_ANSWER_AND_CHECK(call)
+    }
+
+    const first = await ran(given, failingOne)
+
+    expect(first.status).toBe(1)
+    expect(first.stdout).toContain("wrote 8 lines to")
+    expect(first.stdout).toContain("8 lines to " + out + ", 1 of them with an error")
+    expect(first.stdout).toContain("0 answers were there already, and 1 are still to ask\n")
+    expect(only(linesOf(out).filter(({ error }) => error !== null))).toMatchObject({
+      questionId: "retries",
+      version: "rag-recheck",
+      error: "provider_error"
+    })
+
+    const second = await ran(given, EVERY_ANSWER_AND_CHECK)
+
+    expect(second.status).toBe(0)
+    // The one answer that had failed, and its check.
+    expect(second.calls.map(questionOf)).toEqual(["What is the cap on webhook retries?", "What is the cap on webhook retries?"])
+    expect(second.stdout).toContain("7 answers were there already, and 0 are still to ask\n")
+    const lines = linesOf(out)
+    expect(keysOf(lines)).toEqual(FOUR_QUESTIONS.flatMap(({ id }) => [`resumed ${id} rag`, `resumed ${id} rag-recheck`]).sort())
+    expect(lines.every(({ error }) => error === null)).toBe(true)
+
+    const third = await ran(given, () => {
+      throw new Error("a run that has nothing left to ask asked a model")
+    })
+
+    expect(third.status).toBe(0)
+    expect(third.stdout).toContain("wrote 0 lines to")
+    expect(linesOf(out)).toEqual(lines)
+  })
+
+  test("goes on from a file whose last line a stopped run left cut: the line is taken out and its answer asked for again", async () => {
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const given = options({ workspaces: [ownWorkspace("cut", FOUR_QUESTIONS.slice(0, 2))], versions: ["rag"], out })
+    await ran(given, EVERY_ANSWER_AND_CHECK)
+    const [first, second] = both(fs.readFileSync(out, "utf8").trimEnd().split("\n"))
+    fs.writeFileSync(out, `${first}\n${second.slice(0, second.length / 2)}`)
+
+    const { status, calls } = await ran(given, EVERY_ANSWER_AND_CHECK)
+
+    expect(status).toBe(0)
+    expect(calls).toHaveLength(1)
+    expect(fs.readFileSync(out, "utf8").startsWith(`${first}\n{`)).toBe(true)
+    expect(keysOf(linesOf(out))).toHaveLength(2)
+  })
+
+  test("a later run with more versions keeps the answers of the first and asks only what is new", async () => {
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const dir = ownWorkspace("widened", FOUR_QUESTIONS.slice(0, 2))
+    await ran(options({ workspaces: [dir], versions: ["rag"], out }), EVERY_ANSWER_AND_CHECK)
+
+    const { status, calls } = await ran(options({ workspaces: [dir], versions: ["rag", "timeline-nocheck"], out }), EVERY_ANSWER_AND_CHECK)
+
+    expect(status).toBe(0)
+    expect(calls).toHaveLength(2)
+    expect(keysOf(linesOf(out))).toEqual([
+      "widened first-owner rag",
+      "widened first-owner timeline-nocheck",
+      "widened status rag",
+      "widened status timeline-nocheck"
+    ])
+  })
+
+  test("stops once what it wrote costs more than the limit, and not at the limit itself", async () => {
+    const dir = ownWorkspace("limited", FOUR_QUESTIONS)
+    const costly = (): MadeUpReply => ({ text: answerReply("Somebody."), usage: ONE_DOLLAR })
+    const atTheLimit = path.join(ownTempFolder(), "at.jsonl")
+    const pastTheLimit = path.join(ownTempFolder(), "past.jsonl")
+
+    const at = await ran(options({ workspaces: [dir], versions: ["rag"], out: atTheLimit, limitUsd: 2, concurrency: 1 }), costly)
+    const past = await ran(options({ workspaces: [dir], versions: ["rag"], out: pastTheLimit, limitUsd: 1.999, concurrency: 1 }), costly)
+
+    expect(linesOf(atTheLimit).map(({ costUsd }) => costUsd)).toEqual([1, 1, 1])
+    expect(at.status).toBe(1)
+    expect(at.stdout).toContain("their calls cost $3.0000\n0 answers were there already, and 1 are still to ask\n")
+    expect(at.stdout).toContain("stopped: what this run wrote cost more than the limit of $2\n")
+    expect(linesOf(pastTheLimit).map(({ costUsd }) => costUsd)).toEqual([1, 1])
+    expect(past.status).toBe(1)
+    expect(past.stdout).toContain("0 answers were there already, and 2 are still to ask\n")
+  })
+
+  test("refuses to go on in a file whose answers were made before mentioned items were read", async () => {
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const given = options({ workspaces: [ownWorkspace("earlier", FOUR_QUESTIONS.slice(0, 1))], versions: ["rag"], out })
+    await ran(given, EVERY_ANSWER_AND_CHECK)
+    const { itemsInPlay: _itemsInPlay, ...earlier } = z.looseObject({}).parse(JSON.parse(fs.readFileSync(`${out}.meta.json`, "utf8")))
+    fs.writeFileSync(`${out}.meta.json`, JSON.stringify(earlier))
+
+    const { status, calls } = await ran({ ...given, versions: ["rag", "timeline"] }, EVERY_ANSWER_AND_CHECK)
+
+    expect(status).toBe(1)
+    expect(calls).toEqual([])
+  })
+
+  test("refuses to go on in a file whose answers were made with another prompt", async () => {
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const given = options({ workspaces: [ownWorkspace("mixed", FOUR_QUESTIONS.slice(0, 1))], versions: ["rag"], out })
+    await ran(given, EVERY_ANSWER_AND_CHECK)
+    const before = fs.readFileSync(out, "utf8")
+    const meta = JSON.parse(fs.readFileSync(`${out}.meta.json`, "utf8")) as Record<string, unknown>
+    fs.writeFileSync(`${out}.meta.json`, JSON.stringify({ ...meta, promptHash: "another" }))
+
+    const { status, calls, stderr } = await ran({ ...given, versions: ["rag", "timeline"] }, EVERY_ANSWER_AND_CHECK)
+
+    expect(status).toBe(1)
+    expect(calls).toEqual([])
+    expect(stderr).toBe(
+      `${out} holds answers made with another prompt, other models or another search, as ${out}.meta.json says: name another file\n`
+    )
+    expect(fs.readFileSync(out, "utf8")).toBe(before)
+  })
+
+  test("refuses two workspaces of one name, a run with no key, and a workspace whose events run past now", async () => {
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const dir = ownWorkspace("twice", FOUR_QUESTIONS.slice(0, 1))
+    const twice = await ran(options({ workspaces: [dir, dir], versions: ["rag"], out }), EVERY_ANSWER_AND_CHECK)
+    const { host, stderr } = fakeHost({})
+    const keyless = await runAnswers(options({ workspaces: [dir], versions: ["rag"], out }), host, { clock: new FakeClock() })
+    const early = ran(
+      options({ workspaces: [dir], versions: ["rag"], out }),
+      EVERY_ANSWER_AND_CHECK,
+      Date.parse("2026-10-20T00:00:00.000Z")
+    )
+
+    expect(twice.status).toBe(1)
+    expect(twice.stderr).toBe("two of the workspaces are named twice: an answer is kept under its workspace's name\n")
+    expect(keyless).toBe(1)
+    expect(stderr()).toBe("no key to answer with: set OPENAI_API_KEY\n")
+    await expect(early).rejects.toThrow(/^the run on the workspace twice stopped: \d+ events are dated after now and were not loaded$/)
+    expect(fs.existsSync(out)).toBe(false)
+  })
+
+  test("with --question, prints one question's answers under each other with their time and sources, and keeps nothing", async () => {
+    const folder = ownTempFolder()
+    const dir = ownWorkspace("shown", FOUR_QUESTIONS)
+    const timed = (call: Call): MadeUpReply => ({ ...EVERY_ANSWER_AND_CHECK(call), ms: isCheck(call) ? 300 : 1_200 })
+
+    const byId = await ran(options({ workspaces: [dir], versions: ["rag", "timeline"], question: "status" }), timed)
+    const byText = await ran(options({ workspaces: [dir], versions: ["rag"], question: "Who reviewed the ledger write path?" }), timed)
+
+    expect(byId.status).toBe(0)
+    const [question, search, blank, rag, timeline, ...rest] = byId.stdout.split("\n")
+    expect(question).toBe("Question: What is the status of ENG-101?")
+    expect(search).toMatch(/^search: 8 excerpts in \d+ ms; tracker histories: ENG-101(, [A-Z#0-9-]+)*$/)
+    expect(blank).toBe("")
+    expect(rag).toBe("rag       1200 ms  Somebody.  linear issue:ENG-101")
+    expect(timeline).toBe("timeline  1500 ms  Somebody.  linear issue:ENG-101")
+    expect(rest).toEqual([""])
+    expect(byText.stdout.split("\n")[0]).toBe("Question: Who reviewed the ledger write path?")
+    expect(byText.calls.map(questionOf)).toEqual(["Who reviewed the ledger write path?"])
+    expect(fs.readdirSync(folder)).toEqual([])
+  })
+})
+
+describe("the arguments of answers", () => {
+  const needed = ["--workspace", "one", "--versions", "rag,timeline", "--out", "answers.jsonl"]
+
+  test("are read with a limit of five dollars and four questions at a time unless they say otherwise", () => {
+    expect(DEFAULT_LIMIT_USD).toBe(5)
+    expect(DEFAULT_CONCURRENCY).toBe(4)
+    expect(parseAnswersArgs(needed)).toEqual({
+      workspaces: ["one"],
+      versions: ["rag", "timeline"],
+      out: "answers.jsonl",
+      limitUsd: 5,
+      concurrency: 4,
+      question: undefined
+    })
+    expect(parseAnswersArgs([...needed, "--workspace", "two", "--limit-usd", "0.5", "--concurrency", "2"])).toMatchObject({
+      workspaces: ["one", "two"],
+      limitUsd: 0.5,
+      concurrency: 2
+    })
+    expect(parseAnswersArgs(["--workspace", "one", "--versions", VERSION_NAMES.join(","), "--question", "owner"])).toMatchObject({
+      versions: VERSION_NAMES,
+      out: undefined,
+      question: "owner"
+    })
+  })
+
+  test.each([
+    [["--versions", "rag", "--out", "answers.jsonl"]],
+    [["--workspace", "one", "--out", "answers.jsonl"]],
+    [["--workspace", "one", "--versions", "rag"]],
+    [["--workspace", "one", "--versions", "rag,rag", "--out", "answers.jsonl"]],
+    [["--workspace", "one", "--versions", "rag,graph", "--out", "answers.jsonl"]],
+    [["--workspace", "one", "--versions", "", "--out", "answers.jsonl"]],
+    [[...needed, "--limit-usd", "-1"]],
+    [[...needed, "--limit-usd", "five"]],
+    [[...needed, "--concurrency", "0"]],
+    [[...needed, "--concurrency", "1.5"]],
+    [[...needed, "--seed", "1"]],
+    [[...needed, "extra"]],
+    [["--workspace", "one", "--workspace", "two", "--versions", "rag", "--question", "owner"]],
+    [["--workspace", "one", "--versions", "rag", "--question", ""]]
+  ])("%j are not understood", (args) => {
+    expect(parseAnswersArgs(args)).toBeUndefined()
+  })
+
+  test("the command line answers arguments it does not understand with its usage, and asks nothing", async () => {
+    const { host, stdout, stderr } = fakeHost(ENV)
+
+    expect(await run(["answers", "--workspace", SMALL_WORKSPACE_DIR, "--versions", "graph", "--out", "answers.jsonl"], host)).toBe(2)
+
+    expect(stdout()).toBe("")
+    expect(stderr()).toContain(
+      "answers --workspace <dir> [--workspace <dir> …] --versions <a,b,…> --out <file> [--limit-usd <n>] [--concurrency <n>]"
+    )
+  })
+})

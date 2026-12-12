@@ -621,6 +621,12 @@ export default tseslint.config(
     rules: restrict({ seams: true, streams: true, wiring: WIRING.filter((name) => name !== "systemClock" && name !== "runRecorder") })
   },
   {
+    // The evaluation's answerer asks a provider through a model runner of its own, built as the core builds its own. The core's
+    // bench entry hands the Http seam's builder on, and one file of the evaluation builds it; neither builds another.
+    files: [`${CORE_SRC}/bench.ts`, "packages/evals/src/answers/models.ts"],
+    rules: restrict({ seams: true, streams: true, wiring: WIRING.filter((name) => name !== "createHttp") })
+  },
+  {
     // A recording is made by asking the source itself, so the recorder builds the real HTTP seam, around a network of
     // its own that keeps what was said. It is handed its clock, and builds no other seam.
     files: [`${CORE_SRC}/testing/recorder/live.ts`],
