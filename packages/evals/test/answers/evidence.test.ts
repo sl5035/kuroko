@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest"
 import { MOST_TRACKER_ITEMS, namedIn, TOP_HITS, type Excerpt } from "../../src/answers/evidence"
 
 function excerpt(source: string, objectIds: string[], text: string, title = "a title"): Excerpt {
-  return { source, title, ts: "2026-10-02T08:05:00.000Z", text, objectIds }
+  return { chunkId: `chunk-${objectIds.join("-")}`, source, title, ts: "2026-10-02T08:05:00.000Z", text, objectIds }
 }
 
 describe("the tracker items a question's evidence names", () => {

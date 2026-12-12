@@ -75,6 +75,7 @@ export const ISSUE_AS_IT_STANDS = "Launch checklist\nTick every box before the l
 /** Two excerpts: a stretch of a channel that holds two messages, and an issue with the record of its changes. */
 export const EXCERPTS: Excerpt[] = [
   {
+    chunkId: "chunk-launch-0",
     source: "slack",
     title: "#launch, 2026-10-02 08:00",
     ts: "2026-10-02T08:05:00.000Z",
@@ -82,6 +83,7 @@ export const EXCERPTS: Excerpt[] = [
     objectIds: ["message:C09/1.000000", "message:C09/2.000000"]
   },
   {
+    chunkId: "chunk-ops-7-0",
     source: "linear",
     title: "OPS-7 Launch checklist",
     ts: "2026-10-21T12:30:00.000Z",

@@ -6,6 +6,7 @@ import { describe, expect, test, vi } from "vitest"
 import { z } from "zod"
 import { DEFAULT_CONCURRENCY, DEFAULT_LIMIT_USD, parseAnswersArgs, runAnswers, type AnswersOptions } from "../../src/answers/command"
 import { ANSWER_LINE_SCHEMA, VERSION_NAMES, type AnswerLine, type VersionName } from "../../src/answers/line"
+import { EVERY_KIND_PROMPT_HASH } from "../../src/answers/everyKindHash"
 import { PROMPT_HASH, TODAY_MARK } from "../../src/answers/prompt"
 import { run, SMALL_WORKSPACE_DIR } from "../../src/cli"
 import { both, fakeHost, only, ownTempFolder } from "../support"
@@ -126,6 +127,7 @@ describe("pnpm eval answers", () => {
       mostTrackerItems: 5,
       itemsInPlay: "among the hits, or mentioned by key in the question or a hit",
       promptHash: PROMPT_HASH,
+      everyKindPromptHash: EVERY_KIND_PROMPT_HASH,
       commit: expect.toSatisfy((commit: unknown) => commit === null || (typeof commit === "string" && /^[0-9a-f]{40}$/.test(commit)))
     })
   })

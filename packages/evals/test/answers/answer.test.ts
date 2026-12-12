@@ -4,7 +4,7 @@ import { describe, expect, test } from "vitest"
 import { answerVersion, RETRIES_OF_A_BAD_REPLY, RETRIES_OF_A_FAILURE, type Asked } from "../../src/answers/answer"
 import type { Evidence } from "../../src/answers/evidence"
 import { ANSWER_LINE_SCHEMA, VERSIONS, type AnswerLine, type VersionName } from "../../src/answers/line"
-import { showEvidence } from "../../src/answers/prompt"
+import { EVERY_KIND_INSTRUCTIONS, showEvidence } from "../../src/answers/prompt"
 import {
   answerReply,
   EXCERPTS,
@@ -92,6 +92,24 @@ describe("a version with no check", () => {
     const { line } = await answered("rag", () => ({ text: NOT_RECORDED_REPLY }))
 
     expect(line).toMatchObject({ answer: "", notRecorded: true, citations: [], draft: null, error: null })
+  })
+
+  test.each([
+    ["rag-small", "rag"],
+    ["rag-history-small", "rag-history"]
+  ] as const)("%s asks the small model once, over what %s is shown, under the text every later version is told", async (twin, of) => {
+    const { line, calls } = await answered(twin, () => ({ text: answerReply(ANSWER, ["E2"]) }))
+
+    expect(calls.map(({ role }) => role)).toEqual(["extract"])
+    expect(calls[0]?.request.system).toBe(EVERY_KIND_INSTRUCTIONS)
+    expect(messageOf(calls[0] as Call)).toContain(showEvidence(EXCERPTS, ITEMS, VERSIONS[of]).block)
+    expect(line).toMatchObject({ version: twin, model: SMALL, answer: ANSWER, draft: null })
+  })
+
+  test("a version shown more than the hits of one search is not answered on them alone", async () => {
+    await expect(answered("rag-lines", () => ({ text: answerReply(ANSWER) }))).rejects.toThrow(
+      "rag-lines is shown line-days, and answers are only put together here from the hits of one search"
+    )
   })
 })
 
