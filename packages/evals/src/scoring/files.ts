@@ -32,11 +32,18 @@ export interface Question {
   evidence: SourceObject[]
   /** What states only a replaced value: an answer that cites it and nothing of `evidence` cites what is outdated. */
   previousEvidence: SourceObject[]
+  /** What the analysis slices the answers by, such as where the last change was told; none for a workspace written before them. */
+  labels: Labels
 }
+
+/** A question's labels by name, each a plain value, or null where it does not apply to the question. */
+export type Labels = Readonly<Record<string, string | number | boolean | null>>
 
 export type Answer = z.infer<typeof ANSWER_SCHEMA>
 export type Grade = z.infer<typeof GRADE_SCHEMA>
 export type HandGrade = z.infer<typeof HAND_GRADE_SCHEMA>
+/** An answer named by its workspace, its question and its version, as a list of answers drawn for grading by hand holds it. */
+export type Drawn = z.infer<typeof DRAWN_SCHEMA>
 
 const SOURCE_OBJECT_SCHEMA = z.object({ source: z.string(), objectId: z.string() })
 const WORKSPACE_SCHEMA = z.object({ name: z.string().min(1) })
@@ -50,7 +57,9 @@ const QUESTIONS_SCHEMA = z.array(
     previous: z.string().nullable(),
     earlier: z.array(z.string()).default([]),
     evidence: z.array(SOURCE_OBJECT_SCHEMA),
-    previousEvidence: z.array(SOURCE_OBJECT_SCHEMA)
+    previousEvidence: z.array(SOURCE_OBJECT_SCHEMA),
+    // Any name and any plain value: the labels are the generator's to choose, and the analysis slices by whatever it finds.
+    labels: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])).default({})
   })
 )
 const ANSWER_SCHEMA = z.object({
@@ -63,11 +72,14 @@ const ANSWER_SCHEMA = z.object({
   citations: z.array(SOURCE_OBJECT_SCHEMA),
   retrievalMs: z.number().nonnegative(),
   ms: z.number().nonnegative(),
+  inputTokens: z.int().nonnegative(),
+  outputTokens: z.int().nonnegative(),
   costUsd: z.number().nonnegative().nullable(),
   error: z.enum(["provider_error", "bad_reply"]).nullable()
 })
 const VERDICT_SCHEMA = z.enum(["correct", "incorrect"])
-const GRADED_SCHEMA = z.object({ workspace: z.string(), questionId: z.string(), version: z.enum(VERSIONS), verdict: VERDICT_SCHEMA })
+const DRAWN_SCHEMA = z.object({ workspace: z.string(), questionId: z.string(), version: z.enum(VERSIONS) })
+const GRADED_SCHEMA = DRAWN_SCHEMA.extend({ verdict: VERDICT_SCHEMA })
 const GRADE_SCHEMA = GRADED_SCHEMA.extend({ grader: z.string() })
 const HAND_GRADE_SCHEMA = GRADED_SCHEMA
 // The objects of a tracker: a question that rests on one has its truth in a field the fact timeline holds.
@@ -96,6 +108,16 @@ export function readGrades(file: string): Grade[] {
 /** Reads a file of grades given by hand; none when the file does not exist. */
 export function readHandGrades(file: string): HandGrade[] {
   return fs.existsSync(file) ? readLines(file, HAND_GRADE_SCHEMA) : []
+}
+
+/** Reads a list of answers drawn for grading by hand, in its order. */
+export function readDrawn(file: string): Drawn[] {
+  return readLines(file, DRAWN_SCHEMA)
+}
+
+/** The file that names what each question's search found, written beside an answers file as its answers are. */
+export function evidenceFileOf(answersFile: string): string {
+  return `${answersFile}.evidence.jsonl`
 }
 
 /** The file an AI grader's verdicts on an answers file are kept in. */
@@ -144,7 +166,7 @@ function readJson(file: string): unknown {
 }
 
 /** The lines of a JSON-lines file that hold anything, each read against the schema; an error names the file and the line. */
-function readLines<T>(file: string, schema: z.ZodType<T>): T[] {
+export function readLines<T>(file: string, schema: z.ZodType<T>): T[] {
   const read: T[] = []
   for (const [index, line] of fs.readFileSync(file, "utf8").split("\n").entries()) {
     if (line.trim() === "") continue

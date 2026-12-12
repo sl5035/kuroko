@@ -85,20 +85,45 @@ export function mean(values: readonly number[]): number | null {
 
 /** How two graders agree over the answers both graded: each pair says whether the first and the second called one answer correct. */
 export function agreementOf(pairs: readonly (readonly [first: boolean, second: boolean])[]): Agreement {
-  const count = (first: boolean, second: boolean): number => pairs.filter(([a, b]) => a === first && b === second).length
+  return weightedAgreementOf(pairs.map(([first, second]) => ({ first, second, weight: 1 })))
+}
+
+/**
+ * How two graders agree when each answer both graded stands for `weight` answers: the cells hold the weights, and the share
+ * that agree and kappa are read from them; `n` still counts the answers.
+ */
+export function weightedAgreementOf(pairs: readonly { first: boolean; second: boolean; weight: number }[]): Agreement {
+  const sum = (first: boolean, second: boolean): number =>
+    pairs.reduce((total, pair) => (pair.first === first && pair.second === second ? total + pair.weight : total), 0)
   const cells = {
-    bothCorrect: count(true, true),
-    firstOnly: count(true, false),
-    secondOnly: count(false, true),
-    bothIncorrect: count(false, false)
+    bothCorrect: sum(true, true),
+    firstOnly: sum(true, false),
+    secondOnly: sum(false, true),
+    bothIncorrect: sum(false, false)
   }
   const n = pairs.length
-  if (n === 0) return { n, agree: null, kappa: null, cells }
-  const agree = (cells.bothCorrect + cells.bothIncorrect) / n
-  const firstCorrect = (cells.bothCorrect + cells.firstOnly) / n
-  const secondCorrect = (cells.bothCorrect + cells.secondOnly) / n
+  const total = cells.bothCorrect + cells.firstOnly + cells.secondOnly + cells.bothIncorrect
+  if (n === 0 || total === 0) return { n, agree: null, kappa: null, cells }
+  const agree = (cells.bothCorrect + cells.bothIncorrect) / total
+  const firstCorrect = (cells.bothCorrect + cells.firstOnly) / total
+  const secondCorrect = (cells.bothCorrect + cells.secondOnly) / total
   const byChance = firstCorrect * secondCorrect + (1 - firstCorrect) * (1 - secondCorrect)
   return { n, agree, kappa: byChance === 1 ? null : (agree - byChance) / (1 - byChance), cells }
+}
+
+/**
+ * The p-values corrected by Holm's step-down method, in the order they were given: the k-th smallest is multiplied by the number
+ * of p-values less k plus one, no corrected value is below one of a smaller p-value, and none is above 1.
+ */
+export function holm(pValues: readonly number[]): number[] {
+  const order = pValues.map((p, index) => ({ p, index })).sort((a, b) => a.p - b.p || a.index - b.index)
+  const corrected = pValues.map(() => 1)
+  let highest = 0
+  for (const [rank, { p, index }] of order.entries()) {
+    highest = Math.max(highest, Math.min(1, (pValues.length - rank) * p))
+    corrected[index] = highest
+  }
+  return corrected
 }
 
 /**

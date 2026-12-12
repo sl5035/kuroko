@@ -10,17 +10,20 @@ import {
   GROUPS,
   gradesFileOf,
   handFileOf,
+  keyOf,
   questionsByKey,
   readAnswers,
+  readDrawn,
   readGrades,
   readHandGrades,
   readQuestions,
+  type Drawn,
   type Question
 } from "./files"
 import { DEFAULT_LIMIT_USD, gradeAnswers, MOST_FAILED_IN_A_ROW, MOST_TRIES, type Grader, type Grading } from "./grade"
 import { openGrader } from "./grader"
 import { DEFAULT_HAND_GRADES, gradeByHand, keysOf } from "./handGrade"
-import { compare, scoreAnswers, verdictLines, type CompareResult, type Metrics } from "./score"
+import { compare, scoreAnswers, verdictLines, type CompareResult, type Metrics, type Scored } from "./score"
 
 /** What a test hands a scoring command in place of where its result is kept and of the grader on its provider. */
 export interface ScoringSeams {
@@ -44,11 +47,12 @@ export const SCORING_USAGE = `  score <answers file> --workspace <dir> [--worksp
                      answer with the key in ANTHROPIC_API_KEY, with the question and the gold answer and nothing of the version,
                      and append its verdicts to <answers file>.grades.jsonl; a failed call is tried again twice, and no call
                      is made once the calls have cost more than <n> dollars, 2 unless told otherwise
-  hand-grade <answers file> --workspace <dir> [--workspace <dir> ...] [--n <count>]
+  hand-grade <answers file> --workspace <dir> [--workspace <dir> ...] [--n <count> | --drawn <file>]
                      show <count> answers of an answers file, 100 unless told otherwise, spread evenly over the versions and
-                     the groups of questions, one at a time with the question and the gold answer and nothing of the version,
-                     and append the grade each key gives to <answers file>.hand.jsonl: y correct, n incorrect, s skip,
-                     q save and leave; what the file holds already is not shown again`
+                     the groups of questions, or the answers <file> lists in its order, such as the draw analyze writes,
+                     one at a time with the question and the gold answer and nothing of the version, and append the grade
+                     each key gives to <answers file>.hand.jsonl: y correct, n incorrect, s skip, q save and leave; what
+                     the file holds already is not shown again`
 
 const SCORE = "score"
 const GRADE = "grade"
@@ -88,10 +92,12 @@ export async function runScoring(
     return runGrade(host, { ...parsed, limitUsd: limit === undefined ? DEFAULT_LIMIT_USD : Number(limit) }, { ...seams, clock })
   }
   if (command === HAND_GRADE) {
-    const parsed = parseScoringArgs(args, ["n"])
+    const parsed = parseScoringArgs(args, ["n", "drawn"])
     const n = parsed?.values.n === undefined ? DEFAULT_HAND_GRADES : countOf(parsed.values.n)
-    if (parsed === undefined || n === undefined) return undefined
-    return runHandGrade(host, { ...parsed, n })
+    const drawnFile = parsed?.values.drawn
+    // A list names its answers itself, so a count beside it would say nothing.
+    if (parsed === undefined || n === undefined || (drawnFile !== undefined && parsed.values.n !== undefined)) return undefined
+    return runHandGrade(host, { ...parsed, n, drawnFile })
   }
   return undefined
 }
@@ -153,20 +159,35 @@ export async function runGrade(
 
 /**
  * Shows answers of an answers file in the terminal the command runs in, for the owner to grade, and keeps the grades in the hand
- * file beside the answers file; resolves to the exit status, 0, or 1 when there is no terminal to read keys from.
+ * file beside the answers file; resolves to the exit status, 0, or 1 when there is no terminal to read keys from. The answers are
+ * those a file lists where one is named, and otherwise a draw spread evenly over the versions and the groups.
  */
 export async function runHandGrade(
   host: EvalHost,
-  { answersFile, workspaceDirs, n }: { answersFile: string; workspaceDirs: readonly string[]; n: number }
+  options: { answersFile: string; workspaceDirs: readonly string[]; n: number; drawnFile?: string }
 ): Promise<number> {
+  const { answersFile, workspaceDirs, n, drawnFile } = options
   if (host.stdin === undefined) {
     host.stderr.write(`${NO_TERMINAL}\n`)
     return EXIT_FAILED
   }
   const scored = scoreAnswers(readAnswers(answersFile), readWorkspaces(workspaceDirs))
+  const listed = drawnFile === undefined ? undefined : answersListed(scored, readDrawn(drawnFile))
   const terminal = { keys: keysOf(host.stdin), write: (text: string) => void host.stdout.write(text) }
-  await gradeByHand({ scored, handFile: handFileOf(answersFile), n }, terminal)
+  await gradeByHand({ scored, handFile: handFileOf(answersFile), n, listed }, terminal)
   return EXIT_OK
+}
+
+/** The answers a list names, in its order; throws for one the answers file does not hold. */
+function answersListed(scored: readonly Scored[], listed: readonly Drawn[]): Scored[] {
+  const byKey = new Map(scored.map((one) => [keyOf(one.answer), one]))
+  return listed.map((drawn) => {
+    const one = byKey.get(keyOf(drawn))
+    if (one === undefined) {
+      throw new Error(`the answers file holds no answer of ${drawn.version} to the question ${drawn.questionId} of ${drawn.workspace}`)
+    }
+    return one
+  })
 }
 
 /** The questions of every workspace folder, by what names them. */
@@ -202,12 +223,12 @@ export function parseScoringArgs(
 }
 
 /** The count an option names; undefined when it is no whole number above zero. */
-function countOf(given: string): number | undefined {
+export function countOf(given: string): number | undefined {
   return COUNT.test(given) ? Number(given) : undefined
 }
 
 /** Whether an error is the argument parser's own, about arguments it could not read: each of those carries one of its codes. */
-function isParseFailure(err: unknown): boolean {
+export function isParseFailure(err: unknown): boolean {
   return err instanceof Error && "code" in err && typeof err.code === "string" && err.code.startsWith("ERR_PARSE_ARGS_")
 }
 

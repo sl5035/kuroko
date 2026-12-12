@@ -61,18 +61,20 @@ export function drawForHand(scored: readonly Scored[], n: number, seed: number =
 /**
  * Shows the drawn answers that have no grade in the hand file yet, one at a time, and appends each grade to the file as it is given.
  * An answer is shown with its question and the gold answer, and with nothing of its version or of what any other grader made of it.
+ * The answers are those of `listed`, in its order, where it is given, and otherwise the draw of `n` spread evenly.
  */
 export async function gradeByHand(
   {
     scored,
     handFile,
     n = DEFAULT_HAND_GRADES,
-    seed = HAND_GRADE_SEED
-  }: { scored: readonly Scored[]; handFile: string; n?: number; seed?: number },
+    seed = HAND_GRADE_SEED,
+    listed
+  }: { scored: readonly Scored[]; handFile: string; n?: number; seed?: number; listed?: readonly Scored[] },
   terminal: GradingTerminal
 ): Promise<HandGrading> {
   const held = new Set(readHandGrades(handFile).map(keyOf))
-  const drawn = drawForHand(scored, n, seed)
+  const drawn = listed ?? drawForHand(scored, n, seed)
   const open = drawn.filter(({ answer }) => !held.has(keyOf(answer)))
   const keys = terminal.keys[Symbol.asyncIterator]()
   let graded = 0
@@ -137,13 +139,13 @@ function cardOf({ question, answer }: Scored, position: number, of: number): str
 }
 
 /** Orders two texts by their characters' codes, which no machine's language settings change. */
-function inOrder(first: string, second: string): number {
+export function inOrder(first: string, second: string): number {
   if (first === second) return 0
   return first < second ? -1 : 1
 }
 
 /** The items in an order drawn from the random source, each order as likely as any other. */
-function shuffled<T>(items: readonly T[], random: Random): T[] {
+export function shuffled<T>(items: readonly T[], random: Random): T[] {
   const mixed = [...items]
   for (let last = mixed.length - 1; last > 0; last -= 1) {
     const pick = random.int(last + 1)
