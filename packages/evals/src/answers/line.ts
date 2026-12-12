@@ -99,9 +99,9 @@ export const ANSWER_LINE_SCHEMA = z.strictObject({
   citations: z.array(CITATION_SCHEMA),
   /** What stood before the check; null for a version that has none. */
   draft: z.strictObject({ answer: z.string(), notRecorded: z.boolean() }).nullable(),
-  /** The search, done once for a question and shared by its versions. */
+  /** The searches the version's evidence rests on, each done once for a question and shared by the versions shown it. */
   retrievalMs: z.number().nonnegative(),
-  /** From putting the question to the model until the last reply was read, the check and the reading of facts included. */
+  /** From putting the question to the model until the last reply was read, the check and the reading of facts or the pack included. */
   ms: z.number().nonnegative(),
   inputTokens: z.int().nonnegative(),
   outputTokens: z.int().nonnegative(),

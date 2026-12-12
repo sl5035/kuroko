@@ -1,9 +1,8 @@
 import { ProviderError, type LlmUsage, type ModelRunner } from "@kuroko/core/bench"
 import type { Clock } from "@kuroko/core/clock"
-import type { Evidence } from "./evidence"
 import { VERSIONS, type AnswerLine, type VersionName } from "./line"
 import { ANSWER_MODELS, priceOf, type AnswerModel } from "./models"
-import { answerRequest, checkRequest, citationsOf, readAnswerReply, readCheckReply, showEvidence, type Prompt } from "./prompt"
+import { answerRequest, checkRequest, citationsOf, readAnswerReply, readCheckReply, type Prompt, type Shown } from "./prompt"
 
 /** How often a call that its provider failed is made again before its answer is written as an error. */
 export const RETRIES_OF_A_FAILURE = 2
@@ -23,6 +22,13 @@ export interface Asked {
   today: string
 }
 
+/** What a version is shown of a question, how long the searches it rests on took, and how long it waited for besides them. */
+export interface ShownEvidence extends Shown {
+  retrievalMs: number
+  /** The reading of tracker histories or the making of a pack, which a version shown them waited for before its model was asked. */
+  factsMs: number
+}
+
 /** What the calls of one answer used together; the cost is null once one of them has no count or no price. */
 type Used = Pick<AnswerLine, "inputTokens" | "outputTokens" | "costUsd">
 
@@ -39,16 +45,14 @@ const PURPOSE = "evaluation.answer"
 const BUDGET = "asked"
 
 /**
- * Puts a question to one version over the evidence gathered for it, and returns the line of the answers file. The version's
- * switches decide what of the evidence it is shown, which model answers, and whether the small model checks the draft.
+ * Puts a question to one version over what it is shown, and returns the line of the answers file. The version's switches decide
+ * which model answers and what it is told, and whether the small model checks the draft.
  */
-export async function answerVersion(seams: AnswerSeams, version: VersionName, asked: Asked, evidence: Evidence): Promise<AnswerLine> {
+export async function answerVersion(seams: AnswerSeams, version: VersionName, asked: Asked, shown: ShownEvidence): Promise<AnswerLine> {
   const { clock } = seams
-  const { evidence: shown, tracker, instructions, check, model: which } = VERSIONS[version]
-  // Shown the hits of one search alone, a version that is to be shown more would be answered on evidence it was never meant to have.
-  if (shown !== "hits") throw new Error(`${version} is shown ${shown}, and answers are only put together here from the hits of one search`)
+  const { instructions, check, model: which } = VERSIONS[version]
   const model = ANSWER_MODELS[which]
-  const { block, cited } = showEvidence(evidence.excerpts, evidence.items, VERSIONS[version])
+  const { block, cited } = shown
   const prompt = { today: asked.today, block, question: asked.question }
   const used: Used = { inputTokens: 0, outputTokens: 0, costUsd: 0 }
   const began = clock.monotonic()
@@ -60,9 +64,9 @@ export async function answerVersion(seams: AnswerSeams, version: VersionName, as
     model: model.model,
     ...answered,
     draft,
-    retrievalMs: Math.round(evidence.retrievalMs),
-    // The histories were read once for the question: a version that is shown them has waited for them.
-    ms: Math.round(clock.monotonic() - began + (tracker === "none" ? 0 : evidence.factsMs)),
+    retrievalMs: Math.round(shown.retrievalMs),
+    // The histories were read, or the pack made, once for the question: a version that is shown them has waited for them.
+    ms: Math.round(clock.monotonic() - began + shown.factsMs),
     ...used
   })
   try {

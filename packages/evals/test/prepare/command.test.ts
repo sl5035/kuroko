@@ -16,30 +16,18 @@ import {
 } from "../../src/prepare/command"
 import { homeFiles, readPrepared, type Linking } from "../../src/prepare/homes"
 import { fakeHost, ownTempFolder } from "../support"
+import { decidingTheCap } from "./support"
 
 // A run starts a whole core for each home, loads the small workspace into it and puts every unit to its extraction model.
 vi.setConfig({ testTimeout: 120_000 })
-
-type Sent = ScriptedLlm["extractRequests"][number]
 
 // Made up, like every key in a test: it only makes the core take the stand-in for the models.
 const ENV = { OPENAI_API_KEY: "made-up-key-of-the-preparation" }
 // A moment after the small workspace's last, so that a load holds all of it.
 const AFTER_THE_WORKSPACE = Date.parse("2026-11-07T00:00:00.000Z")
-// The line of the webhook thread that settles the cap: the one decision the stand-in reads, on a question that names no topic yet.
-const DECISION = "Decision: cap webhook retries at 3"
 const CASSETTE_LINE = z.looseObject({ kind: z.enum(["stream", "embed"]), model: z.string() })
 // Asked to wait longer than a core waits by itself, the core hands the failure straight back to the command.
 const TURNED_AWAY = (): ReplyStep[] => [{ fail: new ProviderError("openai", "rate_limited", 429, 30_000) }]
-
-/** A reply that finds the cap's decision in a unit that holds it, and nothing anywhere else. */
-function decidingTheCap(request: Sent): ReplyStep[] {
-  const found = new RegExp(`^\\[(\\d+)\\] [^|]* \\| [^|]* \\| .*${DECISION}`, "m").exec(request.messages[0]?.text ?? "")
-  if (found?.[1] === undefined) return [JSON.stringify({ claims: [] })]
-  const empty = { basis: "", person: "", date_phrase: "", date_iso: "", since_phrase: "", since_iso: "", replaces: "" }
-  const claim = { line: Number(found[1]), quote: DECISION, speech_act: "decides", subject: "new", predicate: "decision", value: DECISION }
-  return [JSON.stringify({ claims: [{ ...claim, new_topic: "What is the webhook retry cap?", ...empty }] })]
-}
 
 function options(given: Partial<PrepareOptions> & Pick<PrepareOptions, "homes">): PrepareOptions {
   const concurrency = DEFAULT_PREPARE_CONCURRENCY

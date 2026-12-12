@@ -4,7 +4,7 @@ import { citationsOfExcerpt, excerptHead, excerptText, harmless, wrapped, type S
 
 /** One excerpt of the product's pack: a hit's chunk, the tracker's record of an item a hit names, or the record of a decision. */
 export interface PackedExcerpt {
-  /** Its number in the pack, at most eight. */
+  /** Its number in the pack, at most the room the pack was given. */
   n: number
   kind: "hit" | "item_record" | "topic_record"
   /** The chunk a hit is cut from, or the chunk a record is cited as. */

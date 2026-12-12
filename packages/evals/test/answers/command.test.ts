@@ -8,7 +8,11 @@ import { DEFAULT_CONCURRENCY, DEFAULT_LIMIT_USD, parseAnswersArgs, runAnswers, t
 import { ANSWER_LINE_SCHEMA, VERSION_NAMES, type AnswerLine, type VersionName } from "../../src/answers/line"
 import { EVERY_KIND_PROMPT_HASH } from "../../src/answers/everyKindHash"
 import { PROMPT_HASH, TODAY_MARK } from "../../src/answers/prompt"
+import { MOST_PACKED, PACKS } from "../../src/answers/shown"
 import { run, SMALL_WORKSPACE_DIR } from "../../src/cli"
+import { DEFAULT_PREPARE_CONCURRENCY, runPrepare } from "../../src/prepare/command"
+import { homeFiles } from "../../src/prepare/homes"
+import { decidingTheCap } from "../prepare/support"
 import { both, fakeHost, only, ownTempFolder } from "../support"
 import { answerReply, isCheck, MadeUpRunner, messageOf, SUPPORTED_REPLY, type Call, type MadeUpReply } from "./support"
 
@@ -29,7 +33,7 @@ const EVERY_ANSWER_AND_CHECK = (call: Call): MadeUpReply => ({
 
 /** The options of a run that keeps its answers, as the command line would read them. */
 function options(given: Partial<AnswersOptions> & Pick<AnswersOptions, "workspaces" | "versions">): AnswersOptions {
-  return { out: undefined, limitUsd: DEFAULT_LIMIT_USD, concurrency: DEFAULT_CONCURRENCY, question: undefined, ...given }
+  return { out: undefined, limitUsd: DEFAULT_LIMIT_USD, concurrency: DEFAULT_CONCURRENCY, question: undefined, homes: undefined, ...given }
 }
 
 /** Runs the command on a core of test doubles of its own, with a made-up runner that answers as given. */
@@ -399,7 +403,111 @@ describe("pnpm eval answers", () => {
     expect(byText.calls.map(questionOf)).toEqual(["Who reviewed the ledger write path?"])
     expect(fs.readdirSync(folder)).toEqual([])
   })
+
+  test("shows each later version what it is to be shown: the hits' days, a wider search, its statements, or everything", async () => {
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const dir = ownWorkspace("later", FOUR_QUESTIONS.slice(2, 3))
+    const versions: VersionName[] = ["rag-lines", "rag-wide", "same-layout", "read-all"]
+
+    const { status, calls, stderr } = await ran(options({ workspaces: [dir], versions, out }), EVERY_ANSWER_AND_CHECK)
+
+    expect(stderr).toBe("")
+    expect(status).toBe(0)
+    const [lines, wide, layout, everything] = calls.map(messageOf) as [string, string, string, string]
+    const labels = (message: string): number => message.match(/^\[E\d+\] /gm)?.length ?? 0
+    expect(labels(lines)).toBe(8)
+    expect(labels(wide)).toBeGreaterThan(8)
+    expect(layout.startsWith(lines.slice(0, lines.indexOf("</evidence>")))).toBe(true)
+    expect(everything).toContain("[W1] ")
+    expect(labels(everything)).toBe(0)
+    const timed = Object.fromEntries(linesOf(out).map(({ version, retrievalMs }) => [version, retrievalMs]))
+    expect(timed["read-all"]).toBe(0)
+    const found = z
+      .looseObject({ wide: z.object({ first: z.array(z.unknown()), later: z.array(z.unknown()) }) })
+      .parse(JSON.parse(fs.readFileSync(`${out}.evidence.jsonl`, "utf8")))
+    expect(found.wide.first.length).toBeGreaterThan(8)
+    expect(found).not.toHaveProperty("packs")
+  })
+
+  test("answers on the homes prepare made: a timeline version is shown its home's hits, then the records its pack brings", async () => {
+    const homes = ownTempFolder()
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const dir = ownWorkspace("prepared", FOUR_QUESTIONS.slice(2, 3))
+    await preparedHomes(dir, homes)
+    const versions: VersionName[] = ["rag-history", "timeline-built", "timeline-full"]
+    const citingTheRecord = (call: Call): MadeUpReply => ({ text: isCheck(call) ? SUPPORTED_REPLY : answerReply("3.", ["R1"]) })
+
+    const { status, calls, stderr } = await ran(options({ workspaces: [dir], versions, out, homes }), citingTheRecord)
+
+    expect(stderr).toBe("")
+    expect(status).toBe(0)
+    const [history, built, full] = calls.filter((call) => !isCheck(call)).map(messageOf) as [string, string, string]
+    expect(history).not.toContain("[R1]")
+    for (const shown of [built, full]) expect(shown).toMatch(/^\[R1\] the record of a decision\n.*cap webhook retries at 3/m)
+    const cited = Object.fromEntries(linesOf(out).map(({ version, citations }) => [version, citations]))
+    expect(cited["rag-history"]).toEqual([])
+    // R1 stands for the objects of the chunk the record is cited as: the messages of the thread that settles the cap.
+    expect(cited["timeline-built"]?.length).toBeGreaterThan(0)
+    expect(cited["timeline-built"]?.every(({ source, objectId }) => source === "slack" && objectId.startsWith("message:"))).toBe(true)
+    expect(cited["timeline-full"]).toEqual(cited["timeline-built"])
+    const found = z
+      .looseObject({
+        sameHits: z.boolean(),
+        packs: z.array(
+          z.looseObject({ versions: z.array(z.string()), home: z.string(), excerpts: z.array(z.looseObject({ kind: z.string() })) })
+        )
+      })
+      .parse(JSON.parse(fs.readFileSync(`${out}.evidence.jsonl`, "utf8")))
+    expect(found.sameHits).toBe(true)
+    expect(found.packs.map(({ versions: shown, home }) => ({ shown, home }))).toEqual([
+      { shown: ["timeline-built"], home: "off" },
+      { shown: ["timeline-full"], home: "on" }
+    ])
+    for (const { excerpts } of found.packs) {
+      expect(excerpts).toContainEqual(
+        expect.objectContaining({ kind: "topic_record", text: expect.stringContaining("cap webhook retries at 3") })
+      )
+    }
+    const meta = z.looseObject({ homes: z.unknown() }).parse(JSON.parse(fs.readFileSync(`${out}.meta.json`, "utf8")))
+    expect(meta.homes).toEqual({
+      dir: homes,
+      prepared: { "prepared on": expect.stringMatching(/^[0-9a-f]{64}$/), "prepared off": expect.stringMatching(/^[0-9a-f]{64}$/) },
+      mostPacked: MOST_PACKED,
+      packs: PACKS
+    })
+  })
+
+  test("refuses a version shown the product's pack without prepared homes, and homes not prepared, before it starts a core", async () => {
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const dir = ownWorkspace("unprepared", FOUR_QUESTIONS.slice(2, 3))
+    const homes = ownTempFolder()
+
+    const homeless = await ran(options({ workspaces: [dir], versions: ["rag", "timeline-full"], out }), EVERY_ANSWER_AND_CHECK)
+    const unprepared = await ran(options({ workspaces: [dir], versions: ["timeline-built"], out, homes }), EVERY_ANSWER_AND_CHECK)
+
+    expect(homeless.status).toBe(1)
+    expect(homeless.stderr).toBe("timeline-full is shown the product's pack, which is made only on the homes prepare made: give --homes\n")
+    expect(unprepared.status).toBe(1)
+    expect(unprepared.stderr).toBe(`${homeFiles(homes, "unprepared", "off").home} is not prepared: prepare it first\n`)
+    expect([...homeless.calls, ...unprepared.calls]).toEqual([])
+    expect(fs.existsSync(out)).toBe(false)
+    expect(fs.readdirSync(homes)).toEqual([])
+  })
 })
+
+/** Prepares both homes of a workspace folder on cores of test doubles, whose extraction model reads the cap's decision. */
+async function preparedHomes(dir: string, homes: string): Promise<void> {
+  const clock = new FakeClock(AFTER_THE_WORKSPACE)
+  const llm = new ScriptedLlm({ clock }).extractReplyAlways(decidingTheCap)
+  const core = { platform: createTestPlatform({ clock }), adapters: { openai: () => llm, anthropic: () => llm } }
+  const pause = async (): Promise<void> => {
+    clock.advance(0)
+    await clock.turn()
+  }
+  const { host } = fakeHost(ENV)
+  const prepare = { workspaces: [dir], homes, linkings: ["on", "off"] as const, concurrency: DEFAULT_PREPARE_CONCURRENCY, limitUsd: 5 }
+  expect(await runPrepare({ ...prepare, linkings: [...prepare.linkings], again: false }, host, { clock, core, pause })).toBe(0)
+}
 
 describe("the arguments of answers", () => {
   const needed = ["--workspace", "one", "--versions", "rag,timeline", "--out", "answers.jsonl"]
@@ -413,7 +521,8 @@ describe("the arguments of answers", () => {
       out: "answers.jsonl",
       limitUsd: 5,
       concurrency: 4,
-      question: undefined
+      question: undefined,
+      homes: undefined
     })
     expect(parseAnswersArgs([...needed, "--workspace", "two", "--limit-usd", "0.5", "--concurrency", "2"])).toMatchObject({
       workspaces: ["one", "two"],

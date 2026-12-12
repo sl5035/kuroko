@@ -5,6 +5,7 @@ import { answerVersion, RETRIES_OF_A_BAD_REPLY, RETRIES_OF_A_FAILURE, type Asked
 import type { Evidence } from "../../src/answers/evidence"
 import { ANSWER_LINE_SCHEMA, VERSIONS, type AnswerLine, type VersionName } from "../../src/answers/line"
 import { EVERY_KIND_INSTRUCTIONS, showEvidence } from "../../src/answers/prompt"
+import { showHits } from "../../src/answers/shown"
 import {
   answerReply,
   EXCERPTS,
@@ -21,7 +22,12 @@ import {
 } from "./support"
 
 const ASKED: Asked = { workspace: "made-up", questionId: "launch-owner", question: "Who owns the launch checklist?", today: "2026-11-06" }
-const EVIDENCE: Evidence = { excerpts: EXCERPTS, items: ITEMS, retrievalMs: 12.4, searches: 1, factsMs: 7 }
+const EVIDENCE: Pick<Evidence, "excerpts" | "items" | "retrievalMs" | "factsMs"> = {
+  excerpts: EXCERPTS,
+  items: ITEMS,
+  retrievalMs: 12.4,
+  factsMs: 7
+}
 const FAST = CATALOG.openai.roles["answer.fast"].model
 const SMALL = CATALOG.openai.roles.classify.model
 const UNAVAILABLE = new ProviderError("openai", "unavailable", 503)
@@ -35,7 +41,7 @@ async function answered(
 ): Promise<{ line: AnswerLine; calls: Call[] }> {
   const clock = new FakeClock()
   const runner = new MadeUpRunner(reply, clock)
-  const line = await answerVersion({ runner, clock }, version, ASKED, EVIDENCE)
+  const line = await answerVersion({ runner, clock }, version, ASKED, showHits(version, EVIDENCE))
   return { line, calls: runner.calls }
 }
 

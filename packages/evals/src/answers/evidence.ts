@@ -1,5 +1,5 @@
 import type { Clock } from "@kuroko/core/clock"
-import type { Client } from "@kuroko/protocol"
+import type { Client, MethodParams } from "@kuroko/protocol"
 
 /** How many hits of a question's search every version is shown. */
 export const TOP_HITS = 8
@@ -45,13 +45,19 @@ export interface TrackerItem {
   fields: TrackerField[]
 }
 
-/** What every version of a question draws on: one search, and the histories of the tracker items among its hits. */
-export interface Evidence {
+/** The hits of one search, opened, with what the search answered of them. */
+export interface Searched {
   excerpts: Excerpt[]
-  items: TrackerItem[]
+  /** Each hit's chunk and the legs that found it, and how each leg ended: what the core's pack is handed. */
+  found: Pick<MethodParams<"dev.packEvidence">, "hits" | "legs">
   retrievalMs: number
   /** How often the question was searched for until every leg had taken part; the time is the last search's. */
   searches: number
+}
+
+/** What every version of a question draws on: one search, and the histories of the tracker items among its hits. */
+export interface Evidence extends Searched {
+  items: TrackerItem[]
   /** How long the histories took to read; a version that is shown them has it counted into its time. */
   factsMs: number
 }
@@ -67,25 +73,30 @@ const NO_VALUE = "(none)"
  * question or the text of a hit mentions by key. Search puts what a question names by key first, so that one is among the hits.
  */
 export async function gatherEvidence(client: Client, clock: Clock, question: string, withTracker: boolean): Promise<Evidence> {
-  const found = await searchExcerpts(client, clock, question)
+  const found = await searchExcerpts(client, clock, { query: question, limit: TOP_HITS })
   const began = clock.monotonic()
   const items = withTracker ? await trackerItems(client, question, found.excerpts) : []
   return { ...found, items, factsMs: withTracker ? clock.monotonic() - began : 0 }
 }
 
-/** The top hits of one search by every leg, each opened; the time is that search's and their opening's. */
-async function searchExcerpts(client: Client, clock: Clock, question: string): Promise<Omit<Evidence, "items" | "factsMs">> {
+/**
+ * The top hits of one search by every leg, `limit` of them at most and, with `since`, of text dated then or later, each opened; the
+ * time is that search's and their opening's.
+ */
+export async function searchExcerpts(
+  client: Client,
+  clock: Clock,
+  search: { query: string; limit: number; since?: string }
+): Promise<Searched> {
   for (let searches = 1; ; searches += 1) {
     const began = clock.monotonic()
-    const found = await client.call("search.query", { query: question, limit: TOP_HITS })
-    const legs = Object.entries(found.legs)
+    const { hits, legs: ended } = await client.call("search.query", search)
+    const legs = Object.entries(ended)
     if (legs.every(([, status]) => status === "ok")) {
       const excerpts: Excerpt[] = []
-      for (const { chunkId } of found.hits) {
-        const { source, title, ts, text, spans } = await client.call("search.open", { chunkId })
-        excerpts.push({ chunkId, source, title, ts, text, objectIds: [...new Set(spans.map((span) => span.objectId))] })
-      }
-      return { excerpts, retrievalMs: clock.monotonic() - began, searches }
+      for (const { chunkId } of hits) excerpts.push(await openExcerpt(client, chunkId))
+      const found = { hits: hits.map(({ chunkId, legs: by }) => ({ chunkId, legs: by })), legs: ended }
+      return { excerpts, found, retrievalMs: clock.monotonic() - began, searches }
     }
     // Answers that rest on keys and words alone would be compared as if they rested on the whole search.
     if (searches === MOST_SEARCHES) {
@@ -93,6 +104,12 @@ async function searchExcerpts(client: Client, clock: Clock, question: string): P
       throw new Error(`a question was searched ${MOST_SEARCHES} times and never by every leg; the last search ended: ${ended}`)
     }
   }
+}
+
+/** A chunk opened as an excerpt. */
+export async function openExcerpt(client: Client, chunkId: string): Promise<Excerpt> {
+  const { source, title, ts, text, spans } = await client.call("search.open", { chunkId })
+  return { chunkId, source, title, ts, text, objectIds: [...new Set(spans.map((span) => span.objectId))] }
 }
 
 /** A tracker item as its evidence names it, before its history is read. */

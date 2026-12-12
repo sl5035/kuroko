@@ -4,7 +4,8 @@ import path from "node:path"
 import { z } from "zod"
 
 /** Whether the reading that prepared a home looked a decision whose question names no topic up by meaning (`topicsByMeaning`). */
-export type Linking = "on" | "off"
+export const LINKINGS = ["on", "off"] as const
+export type Linking = (typeof LINKINGS)[number]
 
 /** Where one prepared home of a workspace is kept, and what is kept beside it. */
 export interface HomeFiles {
@@ -19,7 +20,7 @@ export interface HomeFiles {
 /** What a home's preparation came to, kept beside it once it was done. */
 export const PREPARED_SCHEMA = z.strictObject({
   workspace: z.string(),
-  linking: z.enum(["on", "off"]),
+  linking: z.enum(LINKINGS),
   /** A hash of the files the workspace was loaded from: a home prepared from other files is not that workspace's. */
   workspaceHash: z.string(),
   chunks: z.int().nonnegative(),

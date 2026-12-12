@@ -48,12 +48,17 @@ const USAGE = `usage: pnpm eval <command>
                      core of its own and the key in OPENAI_API_KEY: --cold calls 25 s apart, from 0 to 100 and 20 unless
                      told otherwise, then --warm calls back to back, from 1 to 500 and 50 unless told otherwise; print
                      the median, the 95th percentile and the slowest of each, and keep no reply
-  answers --workspace <dir> [--workspace <dir> …] --versions <a,b,…> --out <file> [--limit-usd <n>] [--concurrency <n>]
-                     load each workspace folder into a core of its own, with the key in OPENAI_API_KEY, put every question
-                     of its questions.json to each named version of the answerer (rag, rag-recheck, rag-history,
-                     timeline, timeline-nocheck, timeline-nodates, timeline-small), <n> questions at a time, 4 unless told
-                     otherwise, and append a line for each answer to <file>; what the file holds an answer of is not asked
-                     again, and the run stops once the answers it wrote cost more than <n> dollars, 5 unless told otherwise
+  answers --workspace <dir> [--workspace <dir> …] --versions <a,b,…> --out <file> [--limit-usd <n>] [--concurrency <n>] [--homes <dir>]
+                     load each workspace folder into a core of its own, or with --homes start a core on each home of it
+                     that prepare made, with the key in OPENAI_API_KEY, put every question of its questions.json to each
+                     named version of the answerer (rag, rag-recheck, rag-history, timeline, timeline-nocheck,
+                     timeline-nodates, timeline-small, rag-lines, rag-wide, same-layout, read-all, timeline-built,
+                     timeline-full, full-no-spoken, full-no-marks, full-no-linking, and the small model's rag-small,
+                     rag-history-small, rag-lines-small, rag-wide-small, same-layout-small, read-all-small,
+                     timeline-built-small and timeline-full-small; those shown the product's pack only with --homes),
+                     <n> questions at a time, 4 unless told otherwise, and append a line for each answer to <file>; what
+                     the file holds an answer of is not asked again, and the run stops once the answers it wrote cost more
+                     than <n> dollars, 5 unless told otherwise
   answers --workspace <dir> --versions <a,b,…> --question "<text or id>"
                      put that one question to the versions and print their answers under each other; nothing is kept
   prepare --workspace <dir> [--workspace <dir> …] --homes <dir> [--linking on|off|both] [--concurrency <n>] --limit-usd <n> [--again]
