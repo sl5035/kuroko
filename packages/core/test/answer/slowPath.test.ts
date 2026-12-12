@@ -27,6 +27,7 @@ import {
 import { supersededOf } from "../../src/answer/superseded"
 import type { SourceEvent } from "../../src/connectors/contract"
 import type { MeetingBrief } from "../../src/ledger/brief"
+import { recomputeKey } from "../../src/ledger/facts"
 import { entityIdOf } from "../../src/ledger/ids"
 import { ProviderError, type LlmReplay, type LlmToolCall, type LlmUsage } from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
@@ -35,14 +36,16 @@ import type { TrailStep } from "../../src/store/answers"
 import { readChunk, type ChunkRow } from "../../src/store/chunks"
 import { isErased } from "../../src/store/events"
 import { writeSetting } from "../../src/store/settings"
+import { foundTopic } from "../../src/store/topics"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
-import { ACCOUNT, append, deriveQueued, document, openBench, removal, type Bench } from "../ingest/support"
+import { ACCOUNT, append, deriveQueued, document, message, openBench, removal, type Bench } from "../ingest/support"
 import { eventLoopTurn } from "../server/support"
 import {
   askedFor,
   called,
   chunkRow,
   chunkTitled,
+  decideOn,
   DESIGN_DOCUMENT,
   DESIGN_TITLE,
   embedderOf,
@@ -193,6 +196,8 @@ interface FollowUpOptions extends SearchOptions {
   onStep?: (step: TrailStep) => void
   /** What brings an item's facts up to date; the bench's own log when omitted. */
   bringUpToDate?: BringUpToDate
+  /** Whether a chunk that states a decision a later written one replaced is marked; it is when omitted. */
+  replacedDecisionMarks?: boolean
 }
 
 /**
@@ -227,7 +232,8 @@ function followUpOver(bench: Bench, options: FollowUpOptions = {}) {
   const slow = newSlowProgress(bench.clock.monotonic())
   const controller = new AbortController()
   const bringUpToDate = options.bringUpToDate ?? upToDateOn(bench)
-  const seams = { db: bench.db, clock: bench.clock, logger, runner, retrieve, bringUpToDate, embedQueries }
+  const { replacedDecisionMarks } = options
+  const seams = { db: bench.db, clock: bench.clock, logger, runner, retrieve, bringUpToDate, embedQueries, replacedDecisionMarks }
   const hooks: SlowPathHooks = {
     state: (state) => void told.push(`state ${state}`),
     line(line) {
@@ -1062,6 +1068,70 @@ describe("a chunk a deeper search's tools show that states a value a later chang
   })
 })
 
+describe("a chunk a deeper search's tools show that states a decision a later written decision replaced", () => {
+  const TOPIC = "topic-retry-cap"
+  const QUESTION_KEPT = "What is the webhook retry cap?"
+  const DESIGN_SAYS = "The cap on webhook retries is 3"
+  /** A message in a channel of its own that decides another cap after the design document stated one. */
+  const LATER = message("m-cap", {
+    containerId: "C-ops",
+    containerName: "ops",
+    createdAt: "2026-11-02T09:00:00.000Z",
+    text: "Decision: cap webhook retries at 5."
+  })
+
+  test.each<[string, boolean | undefined, SupersededValue[] | undefined]>([
+    [
+      "is marked in its call's result as the fast path marks it",
+      undefined,
+      [
+        {
+          field: "decision",
+          topic: QUESTION_KEPT,
+          objects: [
+            { accountId: ACCOUNT, source: DESIGN_DOCUMENT.source, objectId: DESIGN_DOCUMENT.objectId },
+            { accountId: ACCOUNT, source: LATER.source, objectId: LATER.objectId }
+          ],
+          changedOn: "2026-11-02"
+        }
+      ]
+    ],
+    ["is not marked where marks of decisions are switched off", false, undefined]
+  ])("%s", async (_what, replacedDecisionMarks, marks) => {
+    const bench = await seededBench()
+    append(bench, [LATER])
+    await deriveQueued(bench)
+    foundTopic(bench.db, { id: TOPIC, createdAt: DESIGN_DOCUMENT.occurredAt })
+    decideOn(bench, {
+      topicId: TOPIC,
+      event: DESIGN_DOCUMENT,
+      words: DESIGN_SAYS,
+      at: DESIGN_DOCUMENT.occurredAt,
+      valueKey: "number:3",
+      question: QUESTION_KEPT
+    })
+    decideOn(bench, {
+      topicId: TOPIC,
+      event: LATER,
+      words: "cap webhook retries at 5",
+      at: LATER.occurredAt,
+      valueKey: "number:5",
+      question: QUESTION_KEPT
+    })
+    recomputeKey(bench.db, { subjectId: TOPIC, predicate: "decision" }, new Date(NOW).toISOString())
+    const run = followUpOver(bench, { replacedDecisionMarks })
+    run.runner.reply(...asking([searchCall("call-1", "design")], NO_NEW_ROUND_FROM_MS))
+    run.runner.reply(...replyOf("NOT_RECORDED"))
+
+    expect(await run.start()).toEqual(MODEL_SAID_SO)
+
+    expect(run.progress.pack?.excerpts.map(({ chunk, superseded }) => [chunk.title, superseded])).toEqual([
+      [KICKOFF_TITLE, undefined],
+      [DESIGN_TITLE, marks]
+    ])
+  })
+})
+
 describe("a deeper search when something it was sent is deleted while it runs", () => {
   const SOURCE_STALE = { state: "not_recorded", reason: "source_stale" }
   const KICKOFF = { accountId: ACCOUNT, source: KICKOFF_MESSAGE.source, objectId: KICKOFF_MESSAGE.objectId }
@@ -1110,7 +1180,7 @@ describe("a deeper search when something it was sent is deleted while it runs", 
 
     expect(await run.start()).toEqual(SOURCE_STALE)
 
-    expect(first.excerpts.map(({ superseded }) => superseded?.map(({ object }) => object))).toEqual([[TRACKED_TICKET]])
+    expect(first.excerpts.map(({ superseded }) => superseded)).toMatchObject([[{ object: TRACKED_TICKET }]])
     expect(run.turns()).toHaveLength(1)
     expect(run.told).not.toContain("state generating")
   })

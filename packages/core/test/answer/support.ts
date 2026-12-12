@@ -24,6 +24,7 @@ import { insertClaim, objectClaims } from "../../src/store/claims"
 import type { Db } from "../../src/store/database"
 import { readHead, storedVersion, type ObjectRef } from "../../src/store/events"
 import type { DatedFact } from "../../src/store/facts"
+import { keepQuestions } from "../../src/store/topics"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 import { ACCOUNT, append, at, deriveQueued, document, issue, message, openBench, type Bench } from "../ingest/support"
 
@@ -257,6 +258,51 @@ export function stateOwner(bench: Bench, stating: SourceEvent): void {
     derivationId: id
   })
   recomputeKey(bench.db, { subjectId: TRACKED_SUBJECT, predicate: "owner" }, new Date(NOW).toISOString())
+}
+
+/** What a test says of a decision a model read about a topic, as extraction stores one. */
+export interface Decided {
+  topicId: string
+  event: SourceEvent
+  /** Its words, which the live version of the event's object holds. */
+  words: string
+  at: string
+  valueKey: string
+  /** How strongly it is held: written when omitted. */
+  tier?: number
+  /** The question it was read with; none is kept when omitted. */
+  question?: string
+}
+
+/** Stores a decision a model read from the live version of the event's object, quoted where its words stand, said where it is spoken. */
+export function decideOn(bench: Bench, { topicId, event, words, at, valueKey, tier = TIERS.written, question }: Decided): void {
+  const object = { accountId: ACCOUNT, source: event.source, objectId: event.objectId }
+  const eventSeq = readHead(bench.db, object)?.latestSeq ?? 0
+  const start = storedVersion(bench.db, eventSeq)?.text?.indexOf(words) ?? -1
+  if (start < 0) throw new Error(`the live version of ${event.objectId} does not hold "${words}"`)
+  const id = `claim:${event.objectId}:${start}`
+  insertClaim(bench.db, {
+    ...object,
+    id,
+    eventSeq,
+    ordinal: start,
+    subjectId: topicId,
+    predicate: "decision",
+    op: "set",
+    valueKind: "text",
+    valueKey,
+    valueText: words,
+    valueCategory: null,
+    effectiveFrom: at,
+    effectiveBasis: tier === TIERS.spoken ? "said" : "stated",
+    assertedAt: at,
+    actorIdentityId: null,
+    tier,
+    method: "llm",
+    quote: { speechAct: "decides", start, end: start + words.length },
+    derivationId: `reading:${event.objectId}`
+  })
+  if (question !== undefined) keepQuestions(bench.db, [{ claimId: id, question, names: true }])
 }
 
 /** The id of the stored chunk with this title. */

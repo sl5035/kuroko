@@ -160,7 +160,8 @@ const DECISION_RECORD: TopicRecord = {
   visibility: "private"
 }
 
-// A made-up message on the issue, written before its owner and its due date changed: the pack marks it for both.
+// A made-up message on the issue, written before its owner and its due date changed and before the decision on how long the audit log
+// is kept was replaced: the pack marks it for all three.
 const MESSAGE = chunkRow({
   id: "made-up-message",
   title: "#audit, 2025-03-04 10:00",
@@ -170,7 +171,8 @@ const MESSAGE = chunkRow({
 const ISSUE_OBJECT = { accountId: "made-up-tracker", source: "linear", objectId: "issue:OPS-91" }
 const MESSAGE_MARKS: readonly SupersededValue[] = [
   { field: "owner", item: "OPS-91", object: ISSUE_OBJECT, changedOn: "2025-03-14" },
-  { field: "due_date", item: "OPS-91", object: ISSUE_OBJECT, changedOn: null }
+  { field: "due_date", item: "OPS-91", object: ISSUE_OBJECT, changedOn: null },
+  { field: "decision", topic: "How long is the audit log kept?", objects: DECISION_RECORD.objects, changedOn: "2025-03-14" }
 ]
 
 /**
@@ -208,7 +210,7 @@ function everyText(): string {
 
 describe("the fast path's prompt", () => {
   test("has a version name, and its text is the text that name was given to, a record and a mark as the pack writes them included", () => {
-    expect(FAST_PROMPT.version).toBe("fast-8")
+    expect(FAST_PROMPT.version).toBe("fast-9")
     expect(
       samplePack().excerpts.map(({ n, record, objects, superseded }) => [
         n,
@@ -223,7 +225,7 @@ describe("the fast path's prompt", () => {
       [6, "record"]
     ])
     // A change to any text a model reads takes a new version name: change the name, and then this hash.
-    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("235b7a2fc6aa767526ef3ef01b52cee1954e2158c151631f8afa83ce6fedd485")
+    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("c5066ae131ffee2c42d862b25dc512fc24abb4e6f06da351e7edfb5bab00d0ea")
   })
 
   test("asks for the shape the reply reader reads: the three words, the dash, the citation marks and the changed-value form", () => {
@@ -289,21 +291,21 @@ describe("the fast path's prompt", () => {
     expect(samplePack().text).toContain(", the latest read: We keep the audit log for 90 days")
   })
 
-  test("tells the model what the mark of a replaced value is, to go by the tracker's record for the values it names, and that it carries no line", () => {
+  test("tells the model what the mark of a replaced value or decision is, to go by the record of each it names, and that it carries no line", () => {
     const { instructions } = FAST_PROMPT
 
     expect(instructions).toContain(
-      'An excerpt whose line ends with a "superseded" field states a value of an issue or a pull request that a later change replaced: the field names each such value by its field and the item\'s key, with the day of the change where the tracker recorded it.'
+      'An excerpt whose line ends with a "superseded" field states a value of an issue or a pull request that a later change replaced, or a decision that a later written decision on the same question replaced: the field names each such value by its field and the item\'s key, with the day of the change where the tracker recorded it, and each such decision by its question, with the day it was replaced.'
     )
     expect(instructions).toContain(
-      "- An excerpt marked superseded is the older word on the values it names. For those values, go by the tracker's record of that item if one is among the excerpts, even for a question about an earlier time. Take no name or number of a line from a marked excerpt."
+      "- An excerpt marked superseded is the older word on the values and decisions it names. For those values, go by the tracker's record of that item, and for those decisions by the record of the decision, if one is among the excerpts, even for a question about an earlier time. Take no name or number of a line from a marked excerpt."
     )
     expect(instructions).toContain(
       "A line is thrown away when it cites nothing, cites only excerpts marked superseded, or holds a name or a number that none of the excerpts and the meeting it cites holds, an excerpt marked superseded not counting."
     )
     // The words the instructions name the mark by are the words a pack writes.
     expect(samplePack().text).toContain(
-      "[E3] source: slack · title: #audit, 2025-03-04 10:00 · date: 2025-03-04 · visibility: public · superseded: owner of OPS-91 on 2025-03-14, due date of OPS-91\n"
+      "[E3] source: slack · title: #audit, 2025-03-04 10:00 · date: 2025-03-04 · visibility: public · superseded: owner of OPS-91 on 2025-03-14, due date of OPS-91, decision on How long is the audit log kept?, replaced on 2025-03-14\n"
     )
   })
 

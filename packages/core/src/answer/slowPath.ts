@@ -95,7 +95,7 @@ export async function runSlowPath(
   slow: SlowPathProgress,
   hooks: SlowPathHooks
 ): Promise<FastPathEnding> {
-  const { db, clock, logger, runner, retrieve, embedQueries, bringUpToDate } = seams
+  const { db, clock, logger, runner, retrieve, embedQueries, bringUpToDate, replacedDecisionMarks } = seams
   const { answerId, meetingId } = request
   const stop = new AbortController()
   const cancelStop = clock.setTimeout(() => stop.abort(), slow.startedAt + HARD_STOP_MS - clock.monotonic())
@@ -104,7 +104,7 @@ export async function runSlowPath(
   // Escaped once: a question taken from a meeting is the other side's words, and the message and each note carry the same text.
   const question = escapeWrapper(request.question)
   const first = progress.pack ?? buildEvidencePack([])
-  const registry = createExcerptRegistry(first, progress.byMeaning, supersededOf({ db, bringUpToDate }))
+  const registry = createExcerptRegistry(first, progress.byMeaning, supersededOf({ db, bringUpToDate }, replacedDecisionMarks !== false))
   const notes = readSettings(db, logger)["answer.notes"].trim()
   // The user's today, on the Mac's calendar as a search's days are: a day the model works out from it is the one the user means.
   const today = localDay(clock.now(), clock.timeZone())
