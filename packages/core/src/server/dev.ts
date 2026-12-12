@@ -17,6 +17,7 @@ import { EXTRACTED_UNIT_KINDS } from "../ingest/extractContext"
 import { bringFactsUpToDate, factDerivationHandlers } from "../ingest/facts"
 import { drain } from "../ingest/jobs"
 import { syncStream } from "../ingest/sync"
+import type { TopicSearch } from "../ingest/topicSearch"
 import { hasUnit, unitKeyOf } from "../ingest/units"
 import { judgeDecisions } from "../ingest/verdict"
 import { NO_EMBEDDING_MODEL } from "../models/run"
@@ -61,8 +62,12 @@ export interface DevDependencies {
   extractionModel(): string | null
   /** The model that serves the verdict's role now, or null while none does. */
   verdictModel(): string | null
+  /** The core's search, by which a unit's decision whose question names no topic looks for one, as in the background. */
+  topicSearch?: TopicSearch
   /** Tells the background work that chunks were cut, and that jobs may have been queued. */
   wake(): void
+  /** Whether a pack marks an excerpt that states a decision a later written one replaced, as when omitted, unless a call says otherwise. */
+  replacedDecisionMarks?: boolean
 }
 
 const SOURCE = "fixture"
@@ -84,7 +89,9 @@ export function devHandlers({
   files,
   extractionModel,
   verdictModel,
-  wake
+  topicSearch,
+  wake,
+  replacedDecisionMarks
 }: DevDependencies): Pick<
   ServiceHandlers,
   "dev.seed" | "dev.embedQuestion" | "dev.checkLine" | "dev.extractUnit" | "dev.judgeDecisions" | "dev.listUnits" | "dev.packEvidence"
@@ -145,7 +152,7 @@ export function devHandlers({
       const unit = { accountId, source, unitKey: unitKeyOf(placement) }
       let reading: ExtractOutcome
       try {
-        const reader = { ...seams, models, extractionModel, verdictModel, onFactsChanged }
+        const reader = { ...seams, models, extractionModel, verdictModel, topicSearch, onFactsChanged }
         reading = await extractUnit(reader, unit, { budget: "asked", again: true, signal })
       } catch (err) {
         // Refused with the code an answer that failed so is given, in the provider error's words, which name no text.
@@ -170,7 +177,8 @@ export function devHandlers({
       }
       return { units: unitsByAge(db, accountId, EXTRACTED_UNIT_KINDS) }
     },
-    "dev.packEvidence"({ hits, legs }, { publish }) {
+    "dev.packEvidence"(params, { publish }) {
+      const { hits, legs } = params
       if (hits.length > RETRIEVAL_LIMIT) {
         throw new RpcError(
           "invalid_params",
@@ -184,7 +192,8 @@ export function devHandlers({
       const onFactsChanged = (subjectIds: string[]): void => tellFactsChanged(publish, subjectIds)
       const bringUpToDate = (subjectId: string): void => bringFactsUpToDate({ db, clock, logger, onFactsChanged }, subjectId)
       const withdraw = readSettings(db, logger)["answer.withdraw"]
-      return devPack(hits, packHits({ db, clock, bringUpToDate }, { hits, legs }, withdraw, newProgress()))
+      const marks = params.replacedDecisionMarks ?? replacedDecisionMarks
+      return devPack(hits, packHits({ db, clock, bringUpToDate, replacedDecisionMarks: marks }, { hits, legs }, withdraw, newProgress()))
     }
   }
 }

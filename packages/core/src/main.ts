@@ -126,6 +126,8 @@ export interface StartCoreOptions {
   tmutil?: boolean
   /** Whether an answer marks an excerpt that states a decision a later written one replaced, as when omitted: false is for evaluation. */
   replacedDecisionMarks?: boolean
+  /** Whether a decision whose question names no topic is looked for by search, as when omitted: false, for an evaluation, by name alone. */
+  topicsByMeaning?: boolean
 }
 
 /** A running core. */
@@ -156,6 +158,8 @@ interface Parts {
   /** Whether the start put a backup in place of the database: one it was asked to restore, or one a start cut short had swapped in. */
   restored: boolean
   replacedDecisionMarks: boolean
+  /** Whether a reading looks a decision whose question names no topic up by search. */
+  topicsByMeaning: boolean
 }
 
 /** A backup swapped in for the database, on which no open of the store has succeeded yet. */
@@ -310,7 +314,8 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       connectors = CONNECTORS,
       cassette,
       backups = false,
-      replacedDecisionMarks = true
+      replacedDecisionMarks = true,
+      topicsByMeaning = true
     } = options
     return await serve({
       paths,
@@ -326,7 +331,8 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       connectors,
       keepsBackups: backups,
       restored: swap !== undefined,
-      replacedDecisionMarks
+      replacedDecisionMarks,
+      topicsByMeaning
     })
   } catch (err) {
     db?.close()
@@ -477,6 +483,8 @@ async function serve(parts: Parts): Promise<Core> {
   const verdictModel = (): string | null => servingRoleModel(db, secrets, CATALOG, VERDICT_ROLE)
   const embedding = createEmbeddingWork({ ...seams, models })
   const retrieve = createRetriever({ db, clock, logger, models, backlogPending: embedding.backlogPending })
+  const embedQueries = createQueryEmbedder({ db, clock, logger, models })
+  const topicSearch = parts.topicsByMeaning ? { retrieve, embedQueries } : undefined
   const meetingLog = createMeetingLog({
     db,
     clock,
@@ -591,6 +599,7 @@ async function serve(parts: Parts): Promise<Core> {
         models,
         extractionModel,
         verdictModel,
+        topicSearch,
         onFactsChanged: (subjectIds) => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
       }),
       ...meetingLog.handlers
@@ -621,7 +630,7 @@ async function serve(parts: Parts): Promise<Core> {
     publish: (event, params) => rpc.publish(event, params),
     replacedDecisionMarks: parts.replacedDecisionMarks,
     followUp: {
-      embedQueries: createQueryEmbedder({ db, clock, logger, models }),
+      embedQueries,
       deepTakesTools() {
         const deep = servingModel("answer.deep", settings(), secrets, CATALOG)
         // No key serves deep answers: no deeper search can be asked of them, which the answer then says.
@@ -679,6 +688,8 @@ async function serve(parts: Parts): Promise<Core> {
     answers,
     extractionModel,
     verdictModel,
+    topicSearch,
+    replacedDecisionMarks: parts.replacedDecisionMarks,
     ...accounts,
     devMethods,
     startedAt,

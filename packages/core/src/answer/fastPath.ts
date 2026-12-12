@@ -340,7 +340,7 @@ export interface PackedHits {
 }
 
 /** The seams the packing reads the store and the records through. */
-export type PackSeams = Pick<FastPathSeams, "db" | "clock" | "bringUpToDate">
+export type PackSeams = Pick<FastPathSeams, "db" | "clock" | "bringUpToDate" | "replacedDecisionMarks">
 
 /**
  * Packs a search's hits as the fast path does: none once a hit has changed since it was cut, nor where none counts as found, as `grounded`

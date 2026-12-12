@@ -1200,7 +1200,9 @@ export const METHODS = {
       // The hits in their order, as search.query answers them: each chunk's id and the legs that found it.
       hits: z.array(z.strictObject({ chunkId: z.string().min(1), legs: z.array(SEARCH_LEG_SCHEMA).min(1) })).max(50),
       // How each leg of that search ended.
-      legs: LEG_STATUSES_SCHEMA
+      legs: LEG_STATUSES_SCHEMA,
+      // Whether an excerpt that states a decision a later written one replaced is marked; the core's own setting when left out.
+      replacedDecisionMarks: z.boolean().optional()
     }),
     result: z.strictObject({
       // In the pack's order and under its numbers: the hits' chunks, then the records they brought.
