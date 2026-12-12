@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import type { Excerpt } from "./evidence"
 import { PROMPTED_VERSION_NAMES, VERSIONS, type Version } from "./line"
-import { firstWrittenDays, showLineDays, showWide } from "./lineDays"
+import { firstWrittenDays, showLineDays, showWide, wideHits, withLineDays } from "./lineDays"
 import { showPack, type EvidencePack } from "./pack"
 import { answerRequest, SAMPLE, SAMPLE_EXCERPTS, showEvidence, type Shown } from "./prompt"
 import { showWorkspace } from "./readAll"
@@ -154,6 +154,8 @@ function sampleBlock(version: Version): Shown {
       return showWorkspace(SAMPLE_VERSIONS)
     case "pack":
       return showPack(excerpts, SAMPLE_PACK, [])
+    case "wide-pack":
+      return showPack(withLineDays(wideHits(SAMPLE_EXCERPTS, [SAMPLE_DOCUMENT]), days), SAMPLE_PACK, [])
   }
 }
 

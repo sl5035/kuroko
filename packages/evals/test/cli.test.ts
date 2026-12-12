@@ -56,7 +56,8 @@ const USAGE = `usage: pnpm eval <command>
                      timeline-full, full-no-spoken, full-no-marks, full-no-linking, and the small model's rag-small,
                      rag-history-small, rag-lines-small, rag-wide-small, same-layout-small, read-all-small,
                      timeline-built-small and timeline-full-small, and rag-new, rag-history-new and timeline-tracker, shown
-                     what rag, rag-history and timeline are under the later versions' prompt; those shown the product's
+                     what rag, rag-history and timeline are under the later versions' prompt, and wide-full, shown what
+                     rag-wide is with the records and marks of timeline-full's pack; those shown the product's
                      pack only with --homes; and agent and product, answered by the core of the home that links by meaning
                      with its own models, only with --homes: agent by its deeper search offered search and read alone, and
                      product by its own answer to the question typed),

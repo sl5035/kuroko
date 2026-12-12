@@ -28,7 +28,8 @@ export const PROMPTED_VERSION_NAMES = [
   "timeline-full-small",
   "rag-new",
   "rag-history-new",
-  "timeline-tracker"
+  "timeline-tracker",
+  "wide-full"
 ] as const
 
 /**
@@ -61,9 +62,10 @@ export interface Version {
    * `hits` is the top hits of one search, with the tracker histories `tracker` names; `line-days` those hits with each line of a
    * document marked with the day it was first written; `wide-line-days` the same over a wider search; `statements` the hits with
    * line days, then the dated statements code picks from a wider search; `workspace` everything the workspace holds, and no search;
-   * `pack` the hits, then what the product's pack adds to them.
+   * `pack` the hits, then what the product's pack adds to them; `wide-pack` the wider search as `wide-line-days` shows it, then what
+   * the pack of the top hits adds to them.
    */
-  evidence: "hits" | "line-days" | "wide-line-days" | "statements" | "workspace" | "pack"
+  evidence: "hits" | "line-days" | "wide-line-days" | "statements" | "workspace" | "pack" | "wide-pack"
   /** Whether the excerpt of an issue or a pull request is shown with the record of its changes that the core wrote at its end. */
   excerptHistory: boolean
   /** `dated` shows each value with the days it held and marks today's; `undated` shows the values alone, in alphabetical order. */
@@ -106,7 +108,9 @@ export const VERSIONS: Readonly<Record<PromptedVersionName, Version>> = {
   // What rag, rag-history and timeline are shown, under the text every later version is told and with no check, so that they compare.
   "rag-new": { ...LATER, evidence: "hits", excerptHistory: false, model: "fast" },
   "rag-history-new": { ...LATER, evidence: "hits", excerptHistory: true, model: "fast" },
-  "timeline-tracker": { ...LATER, evidence: "hits", excerptHistory: false, tracker: "dated", model: "fast" }
+  "timeline-tracker": { ...LATER, evidence: "hits", excerptHistory: false, tracker: "dated", model: "fast" },
+  // What rag-wide is shown, with the timeline's records and marks added: the timeline over the wider search.
+  "wide-full": { ...LATER, evidence: "wide-pack", excerptHistory: true, model: "fast" }
 }
 
 const CITATION_SCHEMA = z.strictObject({ source: z.string(), objectId: z.string() })

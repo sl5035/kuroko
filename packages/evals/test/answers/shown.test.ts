@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest"
 import type { Evidence, Excerpt, Searched } from "../../src/answers/evidence"
 import { PROMPTED_VERSION_NAMES, VERSION_NAMES, VERSIONS } from "../../src/answers/line"
-import { showLineDays, showWide } from "../../src/answers/lineDays"
+import { showLineDays, showWide, wideHits } from "../../src/answers/lineDays"
 import { showPack, type EvidencePack } from "../../src/answers/pack"
 import { showEvidence } from "../../src/answers/prompt"
 import { homeOf, homesOf, PACKS, shownFor, type Gathered, type PackSetting, type WorkspaceView } from "../../src/answers/shown"
@@ -80,7 +80,9 @@ const GATHERED: Gathered = {
 
 describe("the versions shown the product's pack", () => {
   test("are each given a pack, and no other version is", () => {
-    for (const version of PROMPTED_VERSION_NAMES) expect(PACKS[version] !== undefined).toBe(VERSIONS[version].evidence === "pack")
+    for (const version of PROMPTED_VERSION_NAMES) {
+      expect(PACKS[version] !== undefined, version).toBe(["pack", "wide-pack"].includes(VERSIONS[version].evidence))
+    }
     expect(PACKS.agent ?? PACKS.product).toBeUndefined()
   })
 
@@ -92,7 +94,8 @@ describe("the versions shown the product's pack", () => {
       "full-no-marks": { home: "on", spokenInRecords: true, replacedDecisionMarks: false },
       "full-no-linking": { home: "off", spokenInRecords: true, replacedDecisionMarks: true },
       "timeline-built-small": { home: "off", spokenInRecords: false, replacedDecisionMarks: false },
-      "timeline-full-small": { home: "on", spokenInRecords: true, replacedDecisionMarks: true }
+      "timeline-full-small": { home: "on", spokenInRecords: true, replacedDecisionMarks: true },
+      "wide-full": { home: "on", spokenInRecords: true, replacedDecisionMarks: true }
     })
   })
 
@@ -147,6 +150,18 @@ describe("what a version is shown", () => {
     expect(full).toEqual({ ...showPack(ON.excerpts, FULL_PACK, [DECISION_CHUNK]), retrievalMs: 40, factsMs: 18 })
     expect(built.block).toContain("Decision: cap webhook retries at 3")
     expect(full.block).toContain("let's make it 4")
+  })
+
+  test("wide-full is shown rag-wide's hits with the marks and records of the top hits' pack, and waits for all three", () => {
+    const shown = shownFor("wide-full", QUESTION, GATHERED, VIEW)
+
+    expect(shown).toEqual({
+      ...showPack(wideHits(FIRST.excerpts, LATER.excerpts), FULL_PACK, [DECISION_CHUNK]),
+      retrievalMs: 160,
+      factsMs: 18
+    })
+    expect(shown.block).toContain("let's make it 4")
+    expect(shown.block.match(/^\[E\d+\]/gm)).toHaveLength(FIRST.excerpts.length)
   })
 
   test("a version shown a pack that was not made for it is not answered on another", () => {

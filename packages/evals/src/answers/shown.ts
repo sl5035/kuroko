@@ -4,7 +4,7 @@ import { LINKINGS, type Linking } from "../prepare/homes"
 import type { ShownEvidence } from "./answer"
 import { gatherEvidence, openExcerpt, searchExcerpts, type Evidence, type Excerpt, type Searched } from "./evidence"
 import { isPromptedVersion, VERSIONS, type PromptedVersionName, type VersionName } from "./line"
-import { firstWrittenDays, newestDate, showLineDays, showWide, WIDE_HITS, type LineDays } from "./lineDays"
+import { firstWrittenDays, newestDate, showLineDays, showWide, WIDE_HITS, wideHits, withLineDays, type LineDays } from "./lineDays"
 import { showPack, type EvidencePack } from "./pack"
 import { showEvidence, type Shown } from "./prompt"
 import { showWorkspace } from "./readAll"
@@ -32,7 +32,8 @@ export const PACKS: Readonly<Partial<Record<VersionName, PackSetting>>> = {
   "full-no-marks": { ...FULL, replacedDecisionMarks: false },
   "full-no-linking": { ...FULL, home: "off" },
   "timeline-built-small": BUILT,
-  "timeline-full-small": FULL
+  "timeline-full-small": FULL,
+  "wide-full": FULL
 }
 
 /** The core of each home a run answers on, by its setting of linking; a run with no prepared homes has one, in the place of `on`. */
@@ -96,10 +97,10 @@ export async function gatherFor(cores: Cores, clock: Clock, question: string, ve
   }
   const kinds = new Set(prompted.map((version) => VERSIONS[version].evidence))
   let wide: Gathered["wide"]
-  if (kinds.has("wide-line-days") || kinds.has("statements")) {
+  if (kinds.has("wide-line-days") || kinds.has("wide-pack") || kinds.has("statements")) {
     const client = coreOf(cores, "on")
     const first = await searchExcerpts(client, clock, { query: question, limit: WIDE_HITS })
-    const since = kinds.has("wide-line-days") ? newestDate(first.excerpts) : undefined
+    const since = kinds.has("wide-line-days") || kinds.has("wide-pack") ? newestDate(first.excerpts) : undefined
     wide = {
       first,
       later: since === undefined ? undefined : await searchExcerpts(client, clock, { query: question, limit: WIDE_HITS, since })
@@ -140,6 +141,17 @@ export function shownFor(version: PromptedVersionName, question: string, gathere
       const made = gathered.packs.find((packed) => samePack(packed.setting, setting))
       if (made === undefined) throw new Error(`no pack was made for ${version}`)
       return { ...showPack(hits.excerpts, made.pack, made.opened), retrievalMs: hits.retrievalMs, factsMs: made.ms }
+    }
+    case "wide-pack": {
+      const { first, later } = wideOf(gathered)
+      const setting = packOf(version)
+      const hits = evidenceOn(gathered.evidence, setting.home)
+      const made = gathered.packs.find((packed) => samePack(packed.setting, setting))
+      if (made === undefined) throw new Error(`no pack was made for ${version}`)
+      const wide = withLineDays(wideHits(first.excerpts, later?.excerpts ?? []), view.days())
+      // A record may be cited as a top hit the wider search did not bring.
+      const shown = showPack(wide, made.pack, [...made.opened, ...hits.excerpts])
+      return { ...shown, retrievalMs: hits.retrievalMs + first.retrievalMs + (later?.retrievalMs ?? 0), factsMs: made.ms }
     }
   }
 }

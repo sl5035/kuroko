@@ -32,7 +32,8 @@ const LATER: Record<string, [string, string]> = {
   "timeline-full-small": ["pack", "small"],
   "rag-new": ["hits", "fast"],
   "rag-history-new": ["hits", "fast"],
-  "timeline-tracker": ["hits", "fast"]
+  "timeline-tracker": ["hits", "fast"],
+  "wide-full": ["wide-pack", "fast"]
 }
 
 describe("the later versions", () => {
@@ -69,6 +70,10 @@ describe("the later versions", () => {
     const { evidence, excerptHistory, tracker, model } = VERSIONS[of]
 
     expect(VERSIONS[version]).toMatchObject({ evidence, excerptHistory, tracker, model, check: false })
+  })
+
+  test("wide-full is shown what rag-wide is shown, with the pack's records and marks beside it", () => {
+    expect(VERSIONS["wide-full"]).toEqual({ ...VERSIONS["rag-wide"], evidence: "wide-pack" })
   })
 
   test.each(Object.keys(LATER))("an answer of %s can be kept in the answers file", (version) => {

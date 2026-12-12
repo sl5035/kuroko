@@ -59,8 +59,13 @@ export function showLineDays(excerpts: readonly Excerpt[], days: LineDays): Show
  * from the newest of them on that are not among them already.
  */
 export function showWide(first: readonly Excerpt[], later: readonly Excerpt[], days: LineDays): Shown {
+  return showLineDays(wideHits(first, later), days)
+}
+
+/** The hits of the wider search: the first search's, then those of the later search that are not among them already. */
+export function wideHits(first: readonly Excerpt[], later: readonly Excerpt[]): Excerpt[] {
   const taken = new Set(first.map(({ chunkId }) => chunkId))
-  return showLineDays([...first, ...later.filter(({ chunkId }) => !taken.has(chunkId))], days)
+  return [...first, ...later.filter(({ chunkId }) => !taken.has(chunkId))]
 }
 
 /** The date of the newest of the hits, from which the wider search's second search asks; undefined for no hit. */
