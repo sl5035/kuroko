@@ -254,8 +254,9 @@ function gradingText(grading: Grading, { model, limitUsd, gradesFile }: { model:
 function tableOf({ answersFile, answers, workspaces, versions }: CompareResult): string {
   const columns = ["overall", ...GROUPS]
   const width = (column: string): number => Math.max(column.length, "0.000 (0000)".length) + CELL_GAP
+  const labelWidth = Math.max(VERSION_WIDTH, ...versions.map(({ version }) => version.length + CELL_GAP))
   const row = (label: string, cells: readonly string[]): string =>
-    `  ${label.padEnd(VERSION_WIDTH)}${cells.map((cell, index) => cell.padEnd(width(columns[index] ?? ""))).join("")}`.trimEnd()
+    `  ${label.padEnd(labelWidth)}${cells.map((cell, index) => cell.padEnd(width(columns[index] ?? ""))).join("")}`.trimEnd()
   const cell = ({ accuracy, n }: Metrics): string => `${accuracy === null ? "-" : accuracy.toFixed(3)} (${n})`
   return [
     `${answersFile}: ${answers} answers from ${workspaces.length === 1 ? "1 workspace" : `${workspaces.length} workspaces`}`,

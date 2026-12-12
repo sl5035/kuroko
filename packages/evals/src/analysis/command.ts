@@ -168,9 +168,11 @@ function comparisonsOf(options: AnalyzeOptions, answered: readonly Version[]): C
 /** The accuracy of each version by the grader and by the rule, and each comparison, as lines of text. */
 function headlineOf(analysis: Analysis): string {
   const accuracy = (correct: number, n: number): string => `${n === 0 ? "-" : (correct / n).toFixed(3)} (${correct} of ${n})`
+  // A version's name has two spaces at least after it, however long it is.
+  const labelWidth = Math.max(18, ...analysis.accuracy.map(({ version }) => version.length + 2))
   const rows = analysis.accuracy.map(({ version, grader, rule }) => {
     const { overall } = grader
-    return `  ${version.padEnd(18)}${accuracy(overall.correct, overall.n).padEnd(22)}${accuracy(rule.overall.correct, rule.overall.n)}`
+    return `  ${version.padEnd(labelWidth)}${accuracy(overall.correct, overall.n).padEnd(22)}${accuracy(rule.overall.correct, rule.overall.n)}`
   })
   const comparisons = analysis.comparisons.map((row) => {
     const status = row.holmP === null ? "exploratory" : `deciding, Holm p ${row.holmP.toPrecision(4)}`
@@ -180,7 +182,7 @@ function headlineOf(analysis: Analysis): string {
   return [
     `${analysis.answersFile}: ${analysis.answers} answers from ${analysis.workspaces.length} workspaces`,
     `accuracy of each version by the AI grader, which decides, and by the rule`,
-    `  ${"".padEnd(18)}${"grader".padEnd(22)}rule`,
+    `  ${"".padEnd(labelWidth)}${"grader".padEnd(22)}rule`,
     ...rows,
     ...(comparisons.length === 0 ? [] : ["comparisons by the AI grader", ...comparisons]),
     ""

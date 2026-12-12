@@ -144,6 +144,25 @@ describe("pnpm eval score", () => {
     expect(rows.slice(1, 4).map((row) => row.split(",")[0])).toEqual(["rag", "rag-history", "timeline"])
   })
 
+  test("takes every version an answers file can hold, and gives the longest name room before its cells", async () => {
+    const out = ownTempFolder()
+    const later = ANSWERS.filter(({ version }) => version === "timeline").map((one) => ({
+      ...one,
+      version: "timeline-built-small" as const
+    }))
+    const answersFile = linesFile("answers.jsonl", [...ANSWERS, ...later].map(line))
+    const { host, stdout } = fakeHost()
+
+    expect(await run(["score", answersFile, "--workspace", workspaceDir("tiny", QUESTIONS), "--out", out], host)).toBe(0)
+
+    expect(stdout().split("\n").slice(2, 6)).toEqual([
+      "                        overall       changed-tracker  changed-conversation  history       unchanged     unanswerable",
+      "  rag                   0.333 (3)     0.000 (1)        - (0)                 0.000 (1)     - (0)         1.000 (1)",
+      "  timeline              1.000 (3)     1.000 (1)        - (0)                 1.000 (1)     - (0)         1.000 (1)",
+      "  timeline-built-small  1.000 (3)     1.000 (1)        - (0)                 1.000 (1)     - (0)         1.000 (1)"
+    ])
+  })
+
   test("calls an answer that gives a value from before the last one outdated", async () => {
     const out = ownTempFolder()
     const [owner, ...others] = QUESTIONS

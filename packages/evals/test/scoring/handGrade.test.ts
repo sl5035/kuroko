@@ -85,7 +85,7 @@ describe("the draw for grading by hand", () => {
   })
 
   test("draws 100 answers unless told otherwise, and all there are when there are fewer", () => {
-    const many = answered(VERSIONS, GROUPS, 5)
+    const many = answered(VERSIONS.slice(0, 7), GROUPS, 5)
 
     expect(DEFAULT_HAND_GRADES).toBe(100)
     expect(drawForHand(many, DEFAULT_HAND_GRADES)).toHaveLength(100)
@@ -206,13 +206,13 @@ describe("a sitting of grading by hand", () => {
 
     await gradeByHand({ scored, handFile: ownHandFile() }, terminal)
 
-    expect(scored.map(({ verdict }) => verdict)).toEqual(Array.from({ length: 7 }, () => "outdated"))
+    expect(scored.map(({ verdict }) => verdict)).toEqual(Array.from({ length: VERSIONS.length }, () => "outdated"))
     // The cards alone: the line a sitting closes with names the hand file, whose folder has a name made up anew for every test.
     const cards = terminal.shown().split(KEYS_LINE).slice(0, -1).join("")
     for (const hidden of ["rag", "timeline", "nocheck", "nodates", "small", "recheck", "history", "made-up-model", "outdated"]) {
       expect(cards).not.toContain(hidden)
     }
-    expect(terminal.shown().split("Answer:      Maya Okafor")).toHaveLength(8)
+    expect(terminal.shown().split("Answer:      Maya Okafor")).toHaveLength(VERSIONS.length + 1)
   })
 
   test("writes each grade as it is given, before the next key is pressed", async () => {

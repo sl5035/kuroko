@@ -1,10 +1,11 @@
 import fs from "node:fs"
 import path from "node:path"
 import { z } from "zod"
+import { VERSION_NAMES, type VersionName } from "../answers/line"
 
-/** The versions of the answerer that a run compares, in the order a table lists them. */
-export const VERSIONS = ["rag", "rag-recheck", "rag-history", "timeline", "timeline-nocheck", "timeline-nodates", "timeline-small"] as const
-export type Version = (typeof VERSIONS)[number]
+/** The versions of the answerer that a run compares, in the order a table lists them: every version an answers file can hold. */
+export const VERSIONS = VERSION_NAMES
+export type Version = VersionName
 
 /** The groups a question falls into: a changed answer by where its truth is kept, and the three other kinds. */
 export const GROUPS = ["changed-tracker", "changed-conversation", "history", "unchanged", "unanswerable"] as const
