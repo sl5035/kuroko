@@ -171,7 +171,7 @@ async function onOwnCore<T>(
 }
 
 /** The clock, whose calendar is read in UTC whatever the Mac's zone. */
-function inCalendarZone(clock: Clock): Clock {
+export function inCalendarZone(clock: Clock): Clock {
   return {
     now: () => clock.now(),
     monotonic: () => clock.monotonic(),

@@ -429,6 +429,7 @@ export {
   type SweepShown
 } from "./sweeps"
 export {
+  countTopics,
   foundTopic,
   keepQuestions,
   objectDecisionClaims,

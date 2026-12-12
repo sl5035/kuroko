@@ -66,7 +66,8 @@ const EXIT_DONE = 0
 const EXIT_NOT_DONE = 1
 const CLIENT_NAME = "evals"
 const NO_KEY = "no key to answer with: set OPENAI_API_KEY"
-const EMBED_POLL_MS = 250
+/** How long a run waits between two looks at whether a core has every vector. */
+export const EMBED_POLL_MS = 250
 // Twenty minutes of polls: a batch of vectors that failed is asked for again after half a minute, then after longer.
 const MOST_EMBED_POLLS = 4_800
 const REPOSITORY_ROOT = path.resolve(import.meta.dirname, "../../../..")
@@ -286,7 +287,7 @@ async function onOwnCore<T>({ apiKey, clock, seams }: Run, workspace: Workspace,
 }
 
 /** Waits until every chunk has its vector: a search before that would not be by meaning, or not over all of the workspace. */
-async function untilEmbedded(client: Client, chunks: number, letWorkGoOn: () => Promise<void>): Promise<void> {
+export async function untilEmbedded(client: Client, chunks: number, letWorkGoOn: () => Promise<void>): Promise<void> {
   for (let polls = 0; polls < MOST_EMBED_POLLS; polls += 1) {
     const { vectorSearch, models, vectors } = await client.call("health", {})
     if (!vectorSearch || !models.embedding)
@@ -298,7 +299,7 @@ async function untilEmbedded(client: Client, chunks: number, letWorkGoOn: () => 
 }
 
 /** Runs `work` on each item, `width` at a time, and starts none once `stop` says so; the first failure is thrown once all have ended. */
-async function inLanes<T>(items: readonly T[], width: number, stop: () => boolean, work: (item: T) => Promise<void>): Promise<void> {
+export async function inLanes<T>(items: readonly T[], width: number, stop: () => boolean, work: (item: T) => Promise<void>): Promise<void> {
   const waiting = [...items]
   let failed = false
   const lane = async (): Promise<void> => {
@@ -358,8 +359,13 @@ function metaNow(): Meta {
     mostTrackerItems: MOST_TRACKER_ITEMS,
     itemsInPlay: ITEMS_IN_PLAY,
     promptHash: PROMPT_HASH,
-    commit: headCommit(REPOSITORY_ROOT)
+    commit: commitNow()
   }
+}
+
+/** The commit the repository's code is at; null where no checkout says. */
+export function commitNow(): string | null {
+  return headCommit(REPOSITORY_ROOT)
 }
 
 /** Whether a kept meta file says what this run would say of everything but the commit: the answers of both are then made alike. */

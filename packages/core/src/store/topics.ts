@@ -53,6 +53,11 @@ export function foundTopic(db: Db, topic: NewTopic): void {
   )
 }
 
+/** How many topics the store holds, each once: an evaluation counts what a workspace's reading founded. */
+export function countTopics(db: Db): number {
+  return db.get<{ topics: number }>("SELECT count(*) AS topics FROM entity WHERE type = 'topic'")?.topics ?? 0
+}
+
 /** Stores the questions decision claims were read with, each beside its claim, which must be stored. */
 export function keepQuestions(db: Db, questions: readonly DecisionQuestion[]): void {
   for (const { claimId, question, names } of questions) {

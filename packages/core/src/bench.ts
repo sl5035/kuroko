@@ -1,7 +1,7 @@
 /**
  * What the evaluation takes of the core's own parts, which nothing in the core imports: a benchmark's store, embedding and searches, how
  * far a search looks, a meeting's candidates and chips, a document's numbered lines, the key reader, a provider's failure and call times,
- * a call's cost, and what a model runner of the evaluation's own is built from, as the core builds its own.
+ * a store's count of topics, a call's cost, and what a model runner of the evaluation's own is built from, as the core builds its own.
  */
 export { searchKeyword, STOP_WORD_COUNT } from "./index/keyword"
 export { createRetriever, LEG_DEPTH, searchDepths } from "./index/retrieval"
@@ -23,6 +23,7 @@ export { seededRandom, type Random } from "./platform/random"
 export { memorySecrets, secretsFromEnv } from "./platform/secrets"
 export {
   callTimes,
+  countTopics,
   fullTable,
   insertAccount,
   meetingCandidates,

@@ -11,6 +11,7 @@ import { parseTeamArgs, runTeamGenerate } from "./generate/team/command"
 import type { generateTeamWorkspace } from "./generate/team/workspace"
 import { recordLineChecks, RECORDINGS_DIR, type LineCheckSeams } from "./lines/command"
 import { recordMeeting } from "./meeting/command"
+import { parsePrepareArgs, runPrepare } from "./prepare/command"
 import { LABELS_FILE, MEETING_FILE } from "./meeting/labels"
 import { RETRIEVAL_RESULT_DIR, runRetrieval } from "./retrieval/command"
 import { runScoring, SCORING_USAGE, type ScoringSeams } from "./scoring/command"
@@ -25,7 +26,7 @@ export interface EvalHost {
   stderr: { write(text: string): unknown }
   /**
    * The environment the recorder reads a throwaway account's secret from, and `time-embeddings`, `record-checks`, `record-meeting`,
-   * `record-extraction`, `record-verdicts`, `answers` and `grade` a model's key; no other command reads it.
+   * `record-extraction`, `record-verdicts`, `answers`, `prepare` and `grade` a model's key; no other command reads it.
    */
   env: Record<string, string | undefined>
   /** The terminal's input, for `hand-grade`, which reads keys as they are pressed. */
@@ -111,6 +112,14 @@ const USAGE = `usage: pnpm eval <command>
                      again, and the run stops once the answers it wrote cost more than <n> dollars, 5 unless told otherwise
   answers --workspace <dir> --versions <a,b,…> --question "<text or id>"
                      put that one question to the versions and print their answers under each other; nothing is kept
+  prepare --workspace <dir> [--workspace <dir> …] --homes <dir> [--linking on|off|both] [--concurrency <n>] --limit-usd <n>
+                     load each workspace into a core of its own on <dir>/<workspace>/on and, or, off, where a decision whose
+                     question names no topic is looked up by meaning or not, both unless told otherwise, with the key in
+                     OPENAI_API_KEY; wait for every vector, put every unit the core lists to the extraction model in turn, and
+                     keep every model call in <dir>/<workspace>/<on|off>.cassette.jsonl and what came of it in
+                     <dir>/<workspace>/<on|off>.prepared.json; <n> homes at a time, 4 unless told otherwise; a home prepared
+                     already is left as it is, a half-prepared one is prepared again from scratch, and no unit is put to the
+                     model once this run's calls have cost more than the limit
 ${SCORING_USAGE}
 ${RECORDER_USAGE}`
 const BENCH_SEARCH = "bench-search"
@@ -121,6 +130,7 @@ const RECORD_VERDICTS = "record-verdicts"
 const RECORD_MEETING = "record-meeting"
 const GENERATE = "generate"
 const ANSWERS = "answers"
+const PREPARE = "prepare"
 const TEAM = "team"
 const EXIT_OK = 0
 const EXIT_DIFFERENT = 1
@@ -148,6 +158,8 @@ export async function run(argv: string[], host: EvalHost, dir: string = SMALL_WO
   }
   const answersOptions = argv[0] === ANSWERS ? parseAnswersArgs(argv.slice(1)) : undefined
   if (answersOptions !== undefined) return runAnswers(answersOptions, host, { clock: seams.clock ?? systemClock(), core: seams.core })
+  const prepareOptions = argv[0] === PREPARE ? parsePrepareArgs(argv.slice(1)) : undefined
+  if (prepareOptions !== undefined) return runPrepare(prepareOptions, host, { clock: seams.clock ?? systemClock(), core: seams.core })
   if (argv.length === 2 && argv[0] === GENERATE && isGeneratedSet(argv[1])) {
     return runGenerate(argv[1], host, seams.generatedDir ?? GENERATED_DIR)
   }

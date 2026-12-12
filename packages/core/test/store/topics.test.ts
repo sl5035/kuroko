@@ -10,6 +10,7 @@ import { deleteEntity, upsertEntity } from "../../src/store/entities"
 import { readHead, storedVersion, type ObjectRef } from "../../src/store/events"
 import {
   chunkTopics,
+  countTopics,
   foundTopic,
   keepQuestions,
   objectDecisionClaims,
@@ -106,6 +107,19 @@ describe("a topic a statement founds", () => {
     expect(db.all("SELECT id, label, created_at FROM entity WHERE type = 'topic'")).toEqual([
       { id: RETRIES, label: "", created_at: CREATED }
     ])
+  })
+
+  test("is counted once however often it is founded, and no entity of another type is counted among the topics", () => {
+    const db = timelineDatabase()
+    const others = countTopics(db)
+
+    foundTopic(db, { id: RETRIES, createdAt: CREATED })
+    foundTopic(db, { id: CUTOVER, createdAt: CREATED })
+    foundTopic(db, { id: RETRIES, createdAt: RECORDED })
+
+    expect(db.all("SELECT 1 FROM entity WHERE type <> 'topic'").length).toBeGreaterThan(0)
+    expect(others).toBe(0)
+    expect(countTopics(db)).toBe(2)
   })
 })
 
