@@ -57,7 +57,9 @@ const USAGE = `usage: pnpm eval <command>
                      rag-history-small, rag-lines-small, rag-wide-small, same-layout-small, read-all-small,
                      timeline-built-small and timeline-full-small, and rag-new, rag-history-new and timeline-tracker, shown
                      what rag, rag-history and timeline are under the later versions' prompt; those shown the product's
-                     pack only with --homes),
+                     pack only with --homes; and agent and product, answered by the core of the home that links by meaning
+                     with its own models, only with --homes: agent by its deeper search offered search and read alone, and
+                     product by its own answer to the question typed),
                      <n> questions at a time, 4 unless told otherwise, and append a line for each answer to <file>; what
                      the file holds an answer of is not asked again, and the run stops once the answers it wrote cost more
                      than <n> dollars, 5 unless told otherwise

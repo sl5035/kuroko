@@ -211,14 +211,10 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
       firstConfirmedMs: lines.some((line) => line.state === "confirmed") ? run.firstConfirmedMs : null,
       totalMs: Math.round(endedAt - run.startedAt)
     }
-    // A withdrawn line keeps its number and its state, and nothing of what it said or cited.
-    const standing = lines.filter((line) => line.state !== "withdrawn")
-    const text = standing.length === 0 ? null : standing.map(written).join("\n")
-    const checks = lines.length === 0 ? null : lines.map(kept)
+    const { text, checks, citations } = keptLines(lines, progress.pack)
     // The checks that are still under way are of no use to an answer that has ended.
     run.controller.abort()
     try {
-      const { pack } = progress
       finishAnswer(db, answerId, {
         state,
         reason,
@@ -228,7 +224,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         // A line that code composed was put to no checker: an answer of nothing else was checked under no instructions.
         checkVersion: lines.some((line) => line.reason !== "record") ? CHECK_PROMPT.version : null,
         timings,
-        citations: citedExcerpts(standing, pack),
+        citations,
         objects: sentObjects(progress)
       })
       logger.info(SCOPE, "timing", {
@@ -331,7 +327,9 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
     sink({ type: "state", answerId, state: "following_up" })
     // Whoever was told can have cancelled the answer as it was told: nothing is then sent for it.
     request.signal.throwIfAborted()
-    return runSlowPath({ ...options, embedQueries: followUp.embedQueries }, request, run.progress, run.slow, hooks)
+    // Every call of a deeper search is Kuroko's own, its lines' checks and its rounds' embedding among them: it starts by itself.
+    const unprompted: FastPathRequest = { ...request, budget: "unprompted" }
+    return runSlowPath({ ...options, embedQueries: followUp.embedQueries }, unprompted, run.progress, run.slow, hooks)
   }
 
   function cancel(answerId: string): boolean {
@@ -420,6 +418,20 @@ export function failureCodeOf(err: unknown): FailureCode {
   // A key the provider refuses is as good as none: the user has to set one that works.
   if (err.failure === "auth") return "not_configured"
   return err.failure === "rate_limited" ? "rate_limited" : "provider_error"
+}
+
+/** What an answer that ends now keeps of the lines it handed on: the text of those that stand, each one's check, and what they cite. */
+export function keptLines(
+  lines: readonly HandedLine[],
+  pack: EvidencePack | null
+): { text: string | null; checks: LineCheck[] | null; citations: CitedExcerpt[] } {
+  // A withdrawn line keeps its number and its state, and nothing of what it said or cited.
+  const standing = lines.filter((line) => line.state !== "withdrawn")
+  return {
+    text: standing.length === 0 ? null : standing.map(written).join("\n"),
+    checks: lines.length === 0 ? null : lines.map(kept),
+    citations: citedExcerpts(standing, pack)
+  }
 }
 
 /** The excerpts the lines cite, in the order of their numbers. Each points at the object its chunk begins with. */

@@ -1,6 +1,6 @@
 import { ProviderError, type LlmUsage, type ModelRunner } from "@kuroko/core/bench"
 import type { Clock } from "@kuroko/core/clock"
-import { VERSIONS, type AnswerLine, type VersionName } from "./line"
+import { VERSIONS, type AnswerLine, type PromptedVersionName } from "./line"
 import { ANSWER_MODELS, priceOf, type AnswerModel } from "./models"
 import { answerRequest, checkRequest, citationsOf, readAnswerReply, readCheckReply, type Prompt, type Shown } from "./prompt"
 
@@ -48,7 +48,12 @@ const BUDGET = "asked"
  * Puts a question to one version over what it is shown, and returns the line of the answers file. The version's switches decide
  * which model answers and what it is told, and whether the small model checks the draft.
  */
-export async function answerVersion(seams: AnswerSeams, version: VersionName, asked: Asked, shown: ShownEvidence): Promise<AnswerLine> {
+export async function answerVersion(
+  seams: AnswerSeams,
+  version: PromptedVersionName,
+  asked: Asked,
+  shown: ShownEvidence
+): Promise<AnswerLine> {
   const { clock } = seams
   const { instructions, check, model: which, evidence } = VERSIONS[version]
   const model = ANSWER_MODELS[which]

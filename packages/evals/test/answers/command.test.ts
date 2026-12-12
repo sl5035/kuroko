@@ -1,7 +1,8 @@
 import fs from "node:fs"
 import path from "node:path"
-import { CATALOG, ProviderError } from "@kuroko/core/bench"
-import { createTestPlatform, FakeClock, ScriptedLlm } from "@kuroko/core/testing"
+import { withCore } from "@kuroko/core"
+import { CATALOG, costOf, ProviderError } from "@kuroko/core/bench"
+import { confirming, createTestPlatform, FakeClock, ScriptedLlm, type ReplyStep } from "@kuroko/core/testing"
 import { describe, expect, test, vi } from "vitest"
 import { z } from "zod"
 import { DEFAULT_CONCURRENCY, DEFAULT_LIMIT_USD, parseAnswersArgs, runAnswers, type AnswersOptions } from "../../src/answers/command"
@@ -24,7 +25,11 @@ const ENV = { OPENAI_API_KEY: "made-up-key-of-the-answers" }
 // A moment after the small workspace's last, so that a load holds all of it.
 const AFTER_THE_WORKSPACE = Date.parse("2026-11-07T00:00:00.000Z")
 const FAST = CATALOG.openai.roles["answer.fast"].model
+const DEEP = CATALOG.openai.roles["answer.deep"].model
 const SMALL = CATALOG.openai.roles.classify.model
+// The design document's cap on webhook retries, which a later decision in a thread replaced.
+const DESIGN_CAP = "Webhook retries are capped at 5"
+const NO_USAGE = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0 }
 // One dollar by the price list: a hundred thousand tokens written by the fast model.
 const ONE_DOLLAR = { outputTokens: 100_000 }
 const EVERY_ANSWER_AND_CHECK = (call: Call): MadeUpReply => ({
@@ -36,10 +41,18 @@ function options(given: Partial<AnswersOptions> & Pick<AnswersOptions, "workspac
   return { out: undefined, limitUsd: DEFAULT_LIMIT_USD, concurrency: DEFAULT_CONCURRENCY, question: undefined, homes: undefined, ...given }
 }
 
-/** Runs the command on a core of test doubles of its own, with a made-up runner that answers as given. */
-async function ran(given: AnswersOptions, reply: (call: Call, number: number) => MadeUpReply, startAt = AFTER_THE_WORKSPACE) {
+/**
+ * Runs the command on a core of test doubles of its own, with a made-up runner that answers as given; `script` writes the replies of
+ * the core's own model, which answers agent and product.
+ */
+async function ran(
+  given: AnswersOptions,
+  reply: (call: Call, number: number) => MadeUpReply,
+  { startAt = AFTER_THE_WORKSPACE, script = () => {} }: { startAt?: number; script?: (llm: ScriptedLlm) => void } = {}
+) {
   const clock = new FakeClock(startAt)
   const llm = new ScriptedLlm({ clock })
+  script(llm)
   const runner = new MadeUpRunner(reply, clock)
   const core = { platform: createTestPlatform({ clock }), adapters: { openai: () => llm, anthropic: () => llm } }
   const letWorkGoOn = async (): Promise<void> => {
@@ -48,7 +61,7 @@ async function ran(given: AnswersOptions, reply: (call: Call, number: number) =>
   }
   const { host, stdout, stderr } = fakeHost(ENV)
   const status = await runAnswers(given, host, { clock, core, runner, letWorkGoOn })
-  return { status, calls: runner.calls, stdout: stdout(), stderr: stderr() }
+  return { status, calls: runner.calls, stdout: stdout(), stderr: stderr(), llm }
 }
 
 /** A copy of the small workspace under another name, with the questions given in place of its own. */
@@ -369,11 +382,9 @@ describe("pnpm eval answers", () => {
     const twice = await ran(options({ workspaces: [dir, dir], versions: ["rag"], out }), EVERY_ANSWER_AND_CHECK)
     const { host, stderr } = fakeHost({})
     const keyless = await runAnswers(options({ workspaces: [dir], versions: ["rag"], out }), host, { clock: new FakeClock() })
-    const early = ran(
-      options({ workspaces: [dir], versions: ["rag"], out }),
-      EVERY_ANSWER_AND_CHECK,
-      Date.parse("2026-10-20T00:00:00.000Z")
-    )
+    const early = ran(options({ workspaces: [dir], versions: ["rag"], out }), EVERY_ANSWER_AND_CHECK, {
+      startAt: Date.parse("2026-10-20T00:00:00.000Z")
+    })
 
     expect(twice.status).toBe(1)
     expect(twice.stderr).toBe("two of the workspaces are named twice: an answer is kept under its workspace's name\n")
@@ -499,12 +510,189 @@ describe("pnpm eval answers", () => {
     expect(fs.existsSync(out)).toBe(false)
     expect(fs.readdirSync(homes)).toEqual([])
   })
+
+  test("refuses agent and product without prepared homes, before it starts a core", async () => {
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const dir = ownWorkspace("coreless", FOUR_QUESTIONS.slice(2, 3))
+
+    const agent = await ran(options({ workspaces: [dir], versions: ["rag", "agent"], out }), EVERY_ANSWER_AND_CHECK)
+    const product = await ran(options({ workspaces: [dir], versions: ["product"], out }), EVERY_ANSWER_AND_CHECK)
+
+    expect(agent.status).toBe(1)
+    expect(agent.stderr).toBe("agent is answered by a core on the homes prepare made: give --homes\n")
+    expect(product.stderr).toBe("product is answered by a core on the homes prepare made: give --homes\n")
+    expect([...agent.calls, ...product.calls, ...agent.llm.requests, ...product.llm.requests]).toEqual([])
+    expect(fs.existsSync(out)).toBe(false)
+  })
 })
 
+describe("pnpm eval answers with the versions a core answers by itself", () => {
+  test("agent is the core's deeper search on the home that links by meaning, offered search and read, and shown no mark of the timeline", async () => {
+    const homes = ownTempFolder()
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const dir = ownWorkspace("searched", FOUR_QUESTIONS.slice(2, 3))
+    await preparedHomes(dir, homes, capReplaced)
+    const first = { inputTokens: 700, outputTokens: 30 }
+    const last = { inputTokens: 1_100, outputTokens: 12 }
+    const script = (llm: ScriptedLlm): void => {
+      llm.reply([searching("webhook retries cap"), { end: first }])
+      // Cites the first chat excerpt the search brought.
+      llm.reply((request) => [
+        `Webhook retries are capped [E${/^\[E(\d+)\] source: slack/m.exec(resultsIn(request))?.[1]}]\n`,
+        { end: last }
+      ])
+      llm.checkReplyAlways(confirming)
+    }
+
+    const { status, calls, stderr, llm } = await ran(
+      options({ workspaces: [dir], versions: ["agent"], out, homes }),
+      EVERY_ANSWER_AND_CHECK,
+      {
+        script
+      }
+    )
+
+    expect(stderr).toBe("")
+    expect(status).toBe(0)
+    expect(calls).toEqual([])
+    const offered = llm.requests.filter(({ tools }) => tools !== undefined)
+    expect(offered.map(({ tools }) => tools?.map(({ name }) => name))).toEqual([
+      ["search", "read"],
+      ["search", "read"]
+    ])
+    // The design document states a cap that the thread's decision replaced: the timeline would mark it so.
+    const shown = resultsIn(offered[1])
+    expect(shown).toContain(DESIGN_CAP)
+    expect(shown).not.toContain("superseded")
+    const line = only(linesOf(out))
+    expect(line).toMatchObject({
+      workspace: "searched",
+      questionId: "retries",
+      version: "agent",
+      model: DEEP,
+      answer: "Webhook retries are capped",
+      notRecorded: false,
+      draft: null,
+      retrievalMs: 0,
+      ms: 0,
+      outputTokens: 42,
+      error: null
+    })
+    expect(line).not.toHaveProperty("fromRecord")
+    expect(line.citations.length).toBeGreaterThan(0)
+    expect(line.citations.every(({ source, objectId }) => source === "slack" && objectId.startsWith("message:"))).toBe(true)
+    // Beside the two turns, the embedding of the search's words and the check of the line.
+    expect(line.inputTokens).toBeGreaterThan(1_800)
+    const turnsCost = [first, last].map((usage) => costOf("openai", DEEP, { ...NO_USAGE, ...usage }) ?? Number.NaN)
+    expect(line.costUsd).toBeGreaterThanOrEqual(turnsCost.reduce((sum, cost) => sum + cost, 0))
+    expect(fs.readFileSync(`${out}.evidence.jsonl`, "utf8")).not.toBe("")
+  })
+
+  test("product is the core's own answer to the question typed: one composed from the record asks no model, one the model says is not recorded", async () => {
+    const homes = ownTempFolder()
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const dir = ownWorkspace(
+      "typed",
+      [FOUR_QUESTIONS[0], FOUR_QUESTIONS[3]].filter((question) => question !== undefined)
+    )
+    await preparedHomes(dir, homes)
+    const used = { inputTokens: 640, outputTokens: 3 }
+    const script = (llm: ScriptedLlm): void => void llm.reply(["NOT_RECORDED\n", { end: used }])
+
+    const { status, calls, stderr, stdout, llm } = await ran(
+      options({ workspaces: [dir], versions: ["product"], out, homes }),
+      EVERY_ANSWER_AND_CHECK,
+      { script }
+    )
+
+    expect(stderr).toBe("")
+    expect(status).toBe(0)
+    expect(calls).toEqual([])
+    expect(llm.requests.map(({ tools }) => tools)).toEqual([undefined])
+    const byId = Object.fromEntries(linesOf(out).map((line) => [line.questionId, line]))
+    expect(byId["status"]).toMatchObject({
+      version: "product",
+      model: "",
+      answer: expect.stringContaining("In Review"),
+      notRecorded: false,
+      citations: [{ source: "linear", objectId: "issue:ENG-101" }],
+      draft: null,
+      inputTokens: 0,
+      outputTokens: 0,
+      costUsd: 0,
+      error: null,
+      fromRecord: true
+    })
+    expect(byId["budget"]).toMatchObject({
+      version: "product",
+      model: FAST,
+      answer: "",
+      notRecorded: true,
+      citations: [],
+      ...used,
+      costUsd: costOf("openai", FAST, { ...NO_USAGE, ...used }),
+      error: null,
+      fromRecord: false
+    })
+    expect(stdout).toContain("typed budget product: not recorded (0 ms)\n")
+  })
+
+  test("a product answer whose deeper search the core held back is written with an error, to be asked again", async () => {
+    const homes = ownTempFolder()
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const dir = ownWorkspace("held", FOUR_QUESTIONS.slice(2, 3))
+    await preparedHomes(dir, homes)
+    // With no money for the work nobody asked for, the deeper search the fast path calls for does not start.
+    await withCore({ home: homeFiles(homes, "held", "on").home, client: "test", platform: createTestPlatform() }, (client) =>
+      client.call("settings.set", { changes: { "cost.dailyCapUsd": 0 } })
+    )
+    const script = (llm: ScriptedLlm): void => void llm.reply(["NEEDS_DEEP\n"])
+
+    const { status, stdout, llm } = await ran(options({ workspaces: [dir], versions: ["product"], out, homes }), EVERY_ANSWER_AND_CHECK, {
+      script
+    })
+
+    expect(status).toBe(1)
+    expect(llm.requests.map(({ tools }) => tools)).toEqual([undefined])
+    expect(only(linesOf(out))).toMatchObject({ version: "product", answer: "", notRecorded: false, error: "held_back", fromRecord: false })
+    expect(stdout).toContain("held retries product: error: held_back (0 ms)\n")
+    expect(stdout).toContain("0 answers were there already, and 1 are still to ask\n")
+  })
+})
+
+/** A search the deeper search's model asks for, of these words in every source and on every day. */
+function searching(query: string): ReplyStep {
+  return { call: { id: "call-1", name: "search", input: { query, sources: null, since: null, until: null } } }
+}
+
+/** Every text the rounds a turn of a deeper search went back to its model with returned, one after another. */
+function resultsIn(request: ScriptedLlm["requests"][number] | undefined): string {
+  return (request?.toolRounds ?? []).flatMap(({ results }) => results.map(({ text }) => text)).join("\n")
+}
+
+/**
+ * A reply of the extraction model that finds the cap the design document states, on the topic the thread's decision then settles
+ * otherwise, and the decision itself: the timeline marks the document's statement as replaced.
+ */
+function capReplaced(request: ScriptedLlm["extractRequests"][number]): ReplyStep[] {
+  const found = new RegExp(`^\\[(\\d+)\\] .*${DESIGN_CAP}`, "m").exec(request.messages[0]?.text ?? "")
+  if (found?.[1] === undefined) return decidingTheCap(request)
+  const empty = { basis: "", person: "", date_phrase: "", date_iso: "", since_phrase: "", since_iso: "", replaces: "" }
+  const claim = {
+    line: Number(found[1]),
+    quote: DESIGN_CAP,
+    speech_act: "states",
+    subject: "new",
+    predicate: "decision",
+    value: DESIGN_CAP
+  }
+  return [JSON.stringify({ claims: [{ ...claim, new_topic: "What is the webhook retry cap?", ...empty }] })]
+}
+
 /** Prepares both homes of a workspace folder on cores of test doubles, whose extraction model reads the cap's decision. */
-async function preparedHomes(dir: string, homes: string): Promise<void> {
+async function preparedHomes(dir: string, homes: string, read: typeof decidingTheCap = decidingTheCap): Promise<void> {
   const clock = new FakeClock(AFTER_THE_WORKSPACE)
-  const llm = new ScriptedLlm({ clock }).extractReplyAlways(decidingTheCap)
+  const llm = new ScriptedLlm({ clock }).extractReplyAlways(read)
   const core = { platform: createTestPlatform({ clock }), adapters: { openai: () => llm, anthropic: () => llm } }
   const pause = async (): Promise<void> => {
     clock.advance(0)

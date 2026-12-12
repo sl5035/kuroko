@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
 import type { Evidence, Excerpt, Searched } from "../../src/answers/evidence"
-import { VERSION_NAMES, VERSIONS } from "../../src/answers/line"
+import { PROMPTED_VERSION_NAMES, VERSION_NAMES, VERSIONS } from "../../src/answers/line"
 import { showLineDays, showWide } from "../../src/answers/lineDays"
 import { showPack, type EvidencePack } from "../../src/answers/pack"
 import { showEvidence } from "../../src/answers/prompt"
@@ -80,7 +80,8 @@ const GATHERED: Gathered = {
 
 describe("the versions shown the product's pack", () => {
   test("are each given a pack, and no other version is", () => {
-    for (const version of VERSION_NAMES) expect(PACKS[version] !== undefined).toBe(VERSIONS[version].evidence === "pack")
+    for (const version of PROMPTED_VERSION_NAMES) expect(PACKS[version] !== undefined).toBe(VERSIONS[version].evidence === "pack")
+    expect(PACKS.agent ?? PACKS.product).toBeUndefined()
   })
 
   test("answer on the home and with the switches each is compared by, a small model's twin as its own", () => {

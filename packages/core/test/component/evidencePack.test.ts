@@ -3,11 +3,9 @@ import { describe, expect, test } from "vitest"
 import { RETRIEVAL_LIMIT } from "../../src/answer/fastPath"
 import { EXTRACTED_UNIT_KINDS } from "../../src/ingest/extractContext"
 import { memorySecrets } from "../../src/platform/secrets"
-import { chunksHolding } from "../../src/store/chunks"
-import type { Db } from "../../src/store/index"
 import { clockAfter, ownTestCore, SMALL_WORKSPACE } from "../server/support"
-import { replyText, SMALL_REPLIES } from "./smallReplies"
-import { ownConnection, until } from "./support"
+import { SMALL_REPLIES } from "./smallReplies"
+import { ownConnection, readEveryUnit, unitOf, until } from "./support"
 
 // A search whose hits name ENG-101 and state the cap on webhook retries, the kickoff among them.
 const QUERY = "ENG-101 webhook retries cap"
@@ -36,24 +34,6 @@ async function loadedCore() {
 }
 
 type LoadedCore = Awaited<ReturnType<typeof loadedCore>>
-
-/** The key of the unit whose chunks hold an object. */
-function unitOf(db: Db, object: { source: string; objectId: string }): string | undefined {
-  return chunksHolding(db, object)[0]?.unitKey
-}
-
-/** Puts every unit the core lists to the model once, in the listing's order, each answered by the reply written for it. */
-async function readEveryUnit({ client, providers, db, accountId }: LoadedCore): Promise<MethodResult<"dev.extractUnit">[]> {
-  const { units } = await client.call("dev.listUnits", { accountId })
-  const readings: MethodResult<"dev.extractUnit">[] = []
-  for (const unit of units) {
-    const written = SMALL_REPLIES.find((reply) => unitOf(db, reply) === unitOf(db, unit))
-    if (written === undefined) throw new Error("a unit the core lists has no reply written for it")
-    providers.openai.extractReply([replyText(written)])
-    readings.push(await client.call("dev.extractUnit", { accountId, ...unit }))
-  }
-  return readings
-}
 
 /** Packs the hits of a search of the query, as many as asked for, as the fast path would, or with room for as many excerpts as given. */
 async function packed({ client }: LoadedCore, query: string, limit: number, mostExcerpts?: number): Promise<Packed> {

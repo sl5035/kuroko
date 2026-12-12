@@ -1,7 +1,7 @@
 import { z } from "zod"
 
-/** The versions of the answerer that are compared, by the name each has in the answers file. */
-export const VERSION_NAMES = [
+/** The versions answered by a call of the run's own to a model, over what each is shown, by the name each has in the answers file. */
+export const PROMPTED_VERSION_NAMES = [
   "rag",
   "rag-recheck",
   "rag-history",
@@ -31,7 +31,26 @@ export const VERSION_NAMES = [
   "timeline-tracker"
 ] as const
 
+/**
+ * The versions a core answers by itself on the home that links by meaning: `agent` is its deeper search alone, run at once on the
+ * question with the timeline tool withheld, and `product` is the product's own answer to the question typed.
+ */
+export const CORE_VERSION_NAMES = ["agent", "product"] as const
+
+/** The versions of the answerer that are compared, by the name each has in the answers file. */
+export const VERSION_NAMES = [...PROMPTED_VERSION_NAMES, ...CORE_VERSION_NAMES] as const
+
+export type PromptedVersionName = (typeof PROMPTED_VERSION_NAMES)[number]
+export type CoreVersionName = (typeof CORE_VERSION_NAMES)[number]
 export type VersionName = (typeof VERSION_NAMES)[number]
+
+export function isCoreVersion(version: VersionName): version is CoreVersionName {
+  return CORE_VERSION_NAMES.some((name) => name === version)
+}
+
+export function isPromptedVersion(version: VersionName): version is PromptedVersionName {
+  return !isCoreVersion(version)
+}
 
 /**
  * The switches of a version: what evidence it is shown, whether an item's excerpt keeps the changes written into it, what it is
@@ -59,7 +78,7 @@ const FIRST = { evidence: "hits", instructions: "first" } as const
 // The later versions are answered by one call each, and share one text that describes every kind of evidence.
 const LATER = { tracker: "none", instructions: "every-kind", check: false } as const
 
-export const VERSIONS: Readonly<Record<VersionName, Version>> = {
+export const VERSIONS: Readonly<Record<PromptedVersionName, Version>> = {
   rag: { ...FIRST, excerptHistory: false, tracker: "none", check: false, model: "fast" },
   "rag-recheck": { ...FIRST, excerptHistory: false, tracker: "none", check: true, model: "fast" },
   "rag-history": { ...FIRST, excerptHistory: true, tracker: "none", check: true, model: "fast" },
@@ -92,6 +111,12 @@ export const VERSIONS: Readonly<Record<VersionName, Version>> = {
 
 const CITATION_SCHEMA = z.strictObject({ source: z.string(), objectId: z.string() })
 
+/**
+ * Why a line holds no answer, which the next run in its file asks again: the provider failed, the reply could not be read, or the core
+ * held back the deeper search a product's answer was due, as it does past its limits on them.
+ */
+export const ANSWER_ERRORS = ["provider_error", "bad_reply", "held_back"] as const
+
 /** One line of the answers file: a question put to a version, and what came of it. */
 export const ANSWER_LINE_SCHEMA = z.strictObject({
   workspace: z.string(),
@@ -114,7 +139,9 @@ export const ANSWER_LINE_SCHEMA = z.strictObject({
   outputTokens: z.int().nonnegative(),
   /** Every call of this answer together, by the core's price list; null when a call has no price there. */
   costUsd: z.number().nonnegative().nullable(),
-  error: z.enum(["provider_error", "bad_reply"]).nullable()
+  error: z.enum(ANSWER_ERRORS).nullable(),
+  /** Whether a product's answer was composed from the tracker's record by code, with no answer model asked; only product has it. */
+  fromRecord: z.boolean().optional()
 })
 
 export type AnswerLine = z.infer<typeof ANSWER_LINE_SCHEMA>

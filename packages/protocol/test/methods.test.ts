@@ -169,6 +169,39 @@ const PACKED: MethodResult<"dev.packEvidence"> = {
   ].join("\n"),
   dropped: [{ chunkId: "decaf", why: "no_room" }]
 }
+// The calls made for an answer, as the cost meter kept them: its deeper search's turn, and its line's check, whose price is not known.
+const METERED: MethodResult<"dev.answerCalls">["calls"] = [
+  { role: "answer.deep", model: "made-up-wombat-2", inputTokens: 4_200, outputTokens: 310, costUsd: 0.0071 },
+  { role: "classify", model: "made-up-quoll-mini", inputTokens: 900, outputTokens: 12, costUsd: null }
+]
+// A deeper search run at once on a question, which searched twice in its one round and answered in one line its check did not confirm.
+const DEEP_ANSWER: MethodResult<"dev.deepAnswer"> = {
+  answerId: "01JE0DEEP",
+  state: "cited",
+  reason: null,
+  error: null,
+  lines: [
+    {
+      n: 1,
+      kind: "headline",
+      text: "The rollout starts on Monday.",
+      citations: [1],
+      screenOnly: false,
+      general: false,
+      meeting: false,
+      state: "not_confirmed",
+      reason: "not_stated",
+      confirmed: false
+    }
+  ],
+  citations: [{ n: 1, chunkId: "c0ffee", source: "slack" }],
+  trail: [
+    { round: 1, tool: "search", say: "rollout start date", found: 1 },
+    { round: 1, tool: "search", say: "launch Monday", found: 0 }
+  ],
+  calls: METERED,
+  ms: 9_412.5
+}
 
 // One valid call of every method; its type makes the compiler ask for a sample whenever a method is added.
 const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodResult<M> } } = {
@@ -653,7 +686,9 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       legs: { exact: "off", keyword: "ok", vector: "ok" }
     },
     result: PACKED
-  }
+  },
+  "dev.deepAnswer": { params: { question: "When does the rollout start?", tools: ["search", "read"] }, result: DEEP_ANSWER },
+  "dev.answerCalls": { params: { answerId: "01JE0ANSWER" }, result: { calls: METERED } }
 }
 
 const BACKUPS = SAMPLES.health.result.backups
@@ -736,7 +771,9 @@ describe("the method table", () => {
       "dev.extractUnit",
       "dev.judgeDecisions",
       "dev.listUnits",
-      "dev.packEvidence"
+      "dev.packEvidence",
+      "dev.deepAnswer",
+      "dev.answerCalls"
     ])
   })
 
@@ -858,7 +895,9 @@ describe("the method table", () => {
       "dev.extractUnit",
       "dev.judgeDecisions",
       "dev.listUnits",
-      "dev.packEvidence"
+      "dev.packEvidence",
+      "dev.deepAnswer",
+      "dev.answerCalls"
     ])
     expect(METHOD_NAMES.filter((name) => METHODS[name].dev && METHODS[name].window)).toEqual([])
   })
@@ -3020,6 +3059,80 @@ describe("the method table", () => {
     })
   })
 
+  describe("dev.deepAnswer", () => {
+    const { params, result } = METHODS["dev.deepAnswer"]
+    const asked = SAMPLES["dev.deepAnswer"].params
+    const nothing = { ...DEEP_ANSWER, lines: [], citations: [], trail: [] }
+
+    it.each([[["search"]], [["read"]], [["timeline"]], [["timeline", "search", "read"]]])("takes the tools %j", (tools) => {
+      expect(params.parse({ ...asked, tools })).toStrictEqual({ ...asked, tools })
+    })
+
+    it.each([
+      ["no tool", { ...asked, tools: [] }],
+      ["one tool twice", { ...asked, tools: ["search", "search"] }],
+      ["a tool no deeper search has", { ...asked, tools: ["browse"] }],
+      ["no tools named", { question: asked.question }],
+      ["no question", { tools: asked.tools }],
+      ["a question of nothing but spaces", { ...asked, question: "   " }],
+      ["a question longer than answer.ask takes", { ...asked, question: "q".repeat(2_001) }],
+      ["a meeting to ask it in", { ...asked, meetingId: "01JE0MEETING" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("its result takes every end a deeper search run at once comes to", () => {
+      const ended = [
+        { ...DEEP_ANSWER, state: "partial" },
+        { ...DEEP_ANSWER, state: "conflicting" },
+        { ...nothing, state: "not_recorded", reason: "deep_unavailable", calls: [] },
+        { ...nothing, state: "not_recorded", reason: "limit_reached" },
+        ...(["not_configured", "rate_limited", "provider_error"] as const).map((error) => ({ ...nothing, state: "failed", error }))
+      ]
+
+      for (const answer of ended) expect(result.parse(answer)).toStrictEqual(answer)
+    })
+
+    it.each([
+      ["an answer cancelled, which a run at once never is", { ...DEEP_ANSWER, state: "cancelled" }],
+      ["a failure of the core's own, which is refused as an error of the call", { ...nothing, state: "failed", error: "internal" }],
+      ["a failure of a core that died, which it then never told", { ...nothing, state: "failed", error: "interrupted" }],
+      ["no word of the calls it made", { ...DEEP_ANSWER, calls: undefined }],
+      ["a call with no role", { ...DEEP_ANSWER, calls: [{ ...METERED[0], role: "" }] }],
+      ["a call that used fewer than no tokens", { ...DEEP_ANSWER, calls: [{ ...METERED[0], outputTokens: -1 }] }],
+      ["a call that cost less than nothing", { ...DEEP_ANSWER, calls: [{ ...METERED[0], costUsd: -0.01 }] }],
+      ["a call that carries what it was asked", { ...DEEP_ANSWER, calls: [{ ...METERED[0], prompt: "When?" }] }],
+      ["no time", { ...DEEP_ANSWER, ms: undefined }],
+      ["a time before it began", { ...DEEP_ANSWER, ms: -1 }],
+      ["no steps, which are none for a run that called no tool", { ...DEEP_ANSWER, trail: undefined }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("dev.answerCalls", () => {
+    const { params, result } = METHODS["dev.answerCalls"]
+
+    it("its result takes no call, for an answer that called no model", () => {
+      expect(result.parse({ calls: [] })).toStrictEqual({ calls: [] })
+    })
+
+    it.each([
+      ["no answer", {}],
+      ["an answer named by nothing", { answerId: "" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it.each([
+      ["a call with no model", { calls: [{ ...METERED[0], model: undefined }] }],
+      ["a call without its cost, which is null when its price is not known", { calls: [{ ...METERED[0], costUsd: undefined }] }],
+      ["a call that used part of a token", { calls: [{ ...METERED[0], inputTokens: 4_200.5 }] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
   describe("session.start", () => {
     const { params, result } = METHODS["session.start"]
 
@@ -3472,6 +3585,8 @@ describe("the method table", () => {
       | "dev.judgeDecisions"
       | "dev.listUnits"
       | "dev.packEvidence"
+      | "dev.deepAnswer"
+      | "dev.answerCalls"
     >()
     expectTypeOf<MethodParams<"hello">>().toEqualTypeOf<{ client: string; protocolVersion: number }>()
     expectTypeOf<MethodResult<"hello">>().toEqualTypeOf<{

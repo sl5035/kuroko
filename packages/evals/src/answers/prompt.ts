@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import type { RoleRequest } from "@kuroko/core/bench"
 import { z } from "zod"
 import { trackerKey, type Excerpt, type TrackerItem } from "./evidence"
-import { VERSION_NAMES, VERSIONS, type Citation, type Version } from "./line"
+import { PROMPTED_VERSION_NAMES, VERSIONS, type Citation, type Version } from "./line"
 
 /** What a version answered before any check: a value with the labels of the evidence it rests on, or that nothing is recorded. */
 export interface Draft {
@@ -331,7 +331,7 @@ export const SAMPLE = { today: "2000-01-03", question: "question", draft: "draft
 export const PROMPT_HASH = createHash("sha256")
   .update(
     JSON.stringify(
-      VERSION_NAMES.filter((version) => VERSIONS[version].instructions === "first").map((version) => {
+      PROMPTED_VERSION_NAMES.filter((version) => VERSIONS[version].instructions === "first").map((version) => {
         const { block } = showEvidence(SAMPLE_EXCERPTS, [SAMPLE_ITEM], VERSIONS[version])
         return [version, answerRequest({ ...SAMPLE, block, instructions: "first" }), checkRequest({ ...SAMPLE, block })]
       })

@@ -11,10 +11,19 @@ import { z } from "zod"
 import type { EvalHost } from "../cli"
 import { inCalendarZone } from "../extraction/command"
 import { homeFiles, LINKINGS, readPrepared, workspaceHash, type Linking } from "../prepare/homes"
-import { answerVersion, type Asked } from "./answer"
+import { answerVersion, type Asked, type ShownEvidence } from "./answer"
+import { coreAnswerer, type CoreAnswerer } from "./coreAnswer"
 import { ITEMS_IN_PLAY, MOST_TRACKER_ITEMS, TOP_HITS, type Evidence, type Excerpt } from "./evidence"
 import { EVERY_KIND_PROMPT_HASH } from "./everyKindHash"
-import { ANSWER_LINE_SCHEMA, VERSION_NAMES, type AnswerLine, type VersionName } from "./line"
+import {
+  ANSWER_LINE_SCHEMA,
+  isCoreVersion,
+  isPromptedVersion,
+  VERSION_NAMES,
+  type AnswerLine,
+  type PromptedVersionName,
+  type VersionName
+} from "./line"
 import { ANSWER_MODELS, ANSWER_ROLES, EMBEDDING_MODEL, KEY_NAME, openModels, PROVIDER } from "./models"
 import { CHECK_EFFORT, PROMPT_HASH, readJson } from "./prompt"
 import {
@@ -162,6 +171,11 @@ export async function runAnswers(options: AnswersOptions, host: EvalHost, seams:
     host.stderr.write(`${packed} is shown the product's pack, which is made only on the homes prepare made: give --homes\n`)
     return EXIT_NOT_DONE
   }
+  const byCore = options.versions.find(isCoreVersion)
+  if (options.homes === undefined && byCore !== undefined) {
+    host.stderr.write(`${byCore} is answered by a core on the homes prepare made: give --homes\n`)
+    return EXIT_NOT_DONE
+  }
   const unprepared = options.homes === undefined ? undefined : unpreparedHome(options.homes, workspaces, homesOf(options.versions))
   if (unprepared !== undefined) {
     host.stderr.write(`${unprepared}\n`)
@@ -184,7 +198,7 @@ export async function runAnswers(options: AnswersOptions, host: EvalHost, seams:
 
 /** Puts every question that the file holds no answer of to each version, a workspace after the other, until done or past the limit. */
 async function answerAll(run: Run, workspaces: readonly Workspace[], options: AnswersOptions & { out: string }): Promise<number> {
-  const { host, clock, runner } = run
+  const { host, clock } = run
   const { out, versions, limitUsd, concurrency } = options
   const metaFile = `${out}.meta.json`
   const meta = metaNow(options.homes === undefined ? undefined : homesMeta(options.homes, workspaces))
@@ -209,13 +223,14 @@ async function answerAll(run: Run, workspaces: readonly Workspace[], options: An
     if (open.length === 0 || pastLimit()) continue
     await onCores(run, workspace, homesOf(versions), async (cores) => {
       const view = workspaceView(workspace.dir)
+      const onCore = await coreAnswererFor(cores, versions)
       await inLanes(open, concurrency, pastLimit, async ({ id, question }) => {
         const asked: Asked = { workspace: workspace.name, questionId: id, question, today: workspace.today }
         const gathered = await gatherFor(cores, clock, question, versions)
         fs.appendFileSync(`${out}.evidence.jsonl`, `${JSON.stringify(foundFor(asked, gathered, versions))}\n`)
         for (const version of versions.filter((name) => isOpen(id, name))) {
           if (pastLimit()) return
-          const line = await answerVersion({ runner, clock }, version, asked, shownFor(version, question, gathered, view))
+          const line = await answerBy(run, onCore, version, asked, (prompted) => shownFor(prompted, question, gathered, view))
           fs.appendFileSync(out, `${JSON.stringify(line)}\n`)
           tally.lines += 1
           tally.errors += line.error === null ? 0 : 1
@@ -298,7 +313,7 @@ function packLine({ setting, pack, ms }: Packed, versions: readonly VersionName[
 
 /** Puts one question to the versions and prints the answers under each other, a column each for the time, the answer and its sources. */
 async function printOne(run: Run, workspace: Workspace, versions: readonly VersionName[], given: string): Promise<number> {
-  const { host, clock, runner } = run
+  const { host, clock } = run
   const known = workspace.questions.find(({ id }) => id === given)
   const asked: Asked = {
     workspace: workspace.name,
@@ -314,9 +329,10 @@ async function printOne(run: Run, workspace: Workspace, versions: readonly Versi
     host.stdout.write(`Question: ${asked.question}\n`)
     host.stdout.write(`search: ${evidence.excerpts.length} excerpts in ${retrievalMs} ms; tracker histories: ${histories || "none"}\n\n`)
     const view = workspaceView(workspace.dir)
+    const onCore = await coreAnswererFor(cores, versions)
     const answers: AnswerLine[] = []
     for (const version of versions) {
-      answers.push(await answerVersion({ runner, clock }, version, asked, shownFor(version, asked.question, gathered, view)))
+      answers.push(await answerBy(run, onCore, version, asked, (prompted) => shownFor(prompted, asked.question, gathered, view)))
     }
     return answers
   })
@@ -342,6 +358,24 @@ function saidBy({ answer, notRecorded, draft, error }: AnswerLine): string {
   if (error !== null) return `error: ${error}`
   if (!notRecorded) return answer
   return draft === null || draft.notRecorded ? "not recorded" : `not recorded (the check withdrew: ${draft.answer})`
+}
+
+/** What answers the versions a core answers by itself, on the core of the home that links by meaning; undefined where none is named. */
+async function coreAnswererFor({ on }: Cores, versions: readonly VersionName[]): Promise<CoreAnswerer | undefined> {
+  return on === undefined || !versions.some(isCoreVersion) ? undefined : coreAnswerer(on)
+}
+
+/** Puts a question to one version: by a call of the run's own over what the version is shown, or to the core that answers it. */
+async function answerBy(
+  { runner, clock }: Run,
+  onCore: CoreAnswerer | undefined,
+  version: VersionName,
+  asked: Asked,
+  shown: (version: PromptedVersionName) => ShownEvidence
+): Promise<AnswerLine> {
+  if (isPromptedVersion(version)) return answerVersion({ runner, clock }, version, asked, shown(version))
+  if (onCore === undefined) throw new Error(`${version} is answered on the core of the home that links by meaning, and it has none`)
+  return onCore.answer(version, asked)
 }
 
 /**
