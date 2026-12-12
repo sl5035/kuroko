@@ -14,11 +14,12 @@ export function question(id: string, given: Partial<Question> = {}): Question {
     earlier: [],
     evidence: [],
     previousEvidence: [],
+    labels: {},
     ...given
   }
 }
 
-/** An answer of a version to a question of the workspace `w`: it did not fail, cites nothing and cost nothing unless told otherwise. */
+/** An answer of a version to a question of the workspace `w`: it did not fail, cites nothing and used and cost nothing unless told otherwise. */
 export function answer(version: Version, questionId: string, given: Partial<Answer> = {}): Answer {
   return {
     workspace: "w",
@@ -30,6 +31,8 @@ export function answer(version: Version, questionId: string, given: Partial<Answ
     citations: [],
     retrievalMs: 0,
     ms: 0,
+    inputTokens: 0,
+    outputTokens: 0,
     costUsd: 0,
     error: null,
     ...given
