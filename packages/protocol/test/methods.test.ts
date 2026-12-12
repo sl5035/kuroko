@@ -2955,6 +2955,15 @@ describe("the method table", () => {
     })
 
     it.each([
+      ["marks of replaced decisions switched off", { replacedDecisionMarks: false }],
+      ["open proposals in decisions' records switched off", { spokenInRecords: false }],
+      ["both switched on", { replacedDecisionMarks: true, spokenInRecords: true }],
+      ["both switched off", { replacedDecisionMarks: false, spokenInRecords: false }]
+    ])("takes %s, each left to the core where the call does not say", (_label, switches) => {
+      expect(params.parse({ ...asked, ...switches })).toStrictEqual({ ...asked, ...switches })
+    })
+
+    it.each([
       ["no hits", { legs: asked.legs }],
       ["more hits than search.query answers", { ...asked, hits: Array.from({ length: 51 }, () => hit) }],
       ["a hit named by nothing", { ...asked, hits: [{ ...hit, chunkId: "" }] }],
@@ -2964,7 +2973,9 @@ describe("the method table", () => {
       ["a hit with its title", { ...asked, hits: [{ ...hit, title: "#quolls" }] }],
       ["no word of how the legs ended", { hits: asked.hits }],
       ["a leg that ended in a way no leg ends", { ...asked, legs: { ...asked.legs, vector: "slow" } }],
-      ["the question beside the hits: the pack does not read it", { ...asked, question: "When are the quolls counted?" }]
+      ["the question beside the hits: the pack does not read it", { ...asked, question: "When are the quolls counted?" }],
+      ["a switch of marks written as a word", { ...asked, replacedDecisionMarks: "false" }],
+      ["a switch of open proposals left null", { ...asked, spokenInRecords: null }]
     ])("rejects %s", (_label, value) => {
       expect(params.safeParse(value).success).toBe(false)
     })

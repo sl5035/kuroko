@@ -68,7 +68,7 @@ export interface DevDependencies {
   wake(): void
   /** Whether a pack marks an excerpt that states a decision a later written one replaced, as when omitted, unless a call says otherwise. */
   replacedDecisionMarks?: boolean
-  /** Whether a pack's record of a decision lists the proposals still open after it, as when omitted. */
+  /** Whether a pack's record of a decision lists the proposals still open after it, as when omitted, unless a call says otherwise. */
   spokenInRecords?: boolean
 }
 
@@ -196,7 +196,8 @@ export function devHandlers({
       const bringUpToDate = (subjectId: string): void => bringFactsUpToDate({ db, clock, logger, onFactsChanged }, subjectId)
       const withdraw = readSettings(db, logger)["answer.withdraw"]
       const marks = params.replacedDecisionMarks ?? replacedDecisionMarks
-      const packSeams = { db, clock, bringUpToDate, replacedDecisionMarks: marks, spokenInRecords }
+      const proposals = params.spokenInRecords ?? spokenInRecords
+      const packSeams = { db, clock, bringUpToDate, replacedDecisionMarks: marks, spokenInRecords: proposals }
       // No meeting asks: a record cited as a meeting's chunk joins as it would for a question typed outside one.
       return devPack(hits, packHits(packSeams, { hits, legs }, { withdraw, meetingId: undefined }, newProgress()))
     }

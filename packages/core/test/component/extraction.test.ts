@@ -713,4 +713,26 @@ describe("the small workspace's cap on webhook retries, decided aloud in its mee
     expect(request?.messages[0]?.text).toContain(SAID_TWO)
     expect(request?.messages[0]?.text).not.toContain("record of a decision")
   })
+
+  test("is packed on request with the record listing it or left out, and the 5's excerpt marked or not, as each call says", async () => {
+    const testCore = await sampleCore({ workspace: workspaceDecidingAloud() })
+    await readEveryUnit(testCore, DECIDING_ALOUD)
+    const { hits, legs } = await testCore.client.call("search.query", { query: CAP_OF_FIVE, limit: 12 })
+    const asked = { hits: hits.map(({ chunkId, legs: foundBy }) => ({ chunkId, legs: foundBy })), legs }
+    const packed = async (switches: { replacedDecisionMarks?: boolean; spokenInRecords?: boolean }) => {
+      const { excerpts } = await testCore.client.call("dev.packEvidence", { ...asked, ...switches })
+      const record = excerpts.find(({ kind }) => kind === "topic_record")
+      const five = excerpts.find(({ kind, text }) => kind === "hit" && text.includes(CAP_OF_FIVE))
+      return { record: record?.text.split("\n"), fiveMarks: five?.marks }
+    }
+    const listed = [FIVE_REPLACED, THREE_LATEST, TWO_PROPOSED]
+    const marked = ` · superseded: decision on ${RETRY_CAP}, replaced on 2026-10-28`
+
+    // One core: each call says what it packs with, and one that says nothing packs as the core was started, with both on.
+    expect(await packed({})).toEqual({ record: listed, fiveMarks: marked })
+    expect(await packed({ replacedDecisionMarks: true, spokenInRecords: true })).toEqual({ record: listed, fiveMarks: marked })
+    expect(await packed({ spokenInRecords: false })).toEqual({ record: undefined, fiveMarks: marked })
+    expect(await packed({ replacedDecisionMarks: false })).toEqual({ record: listed, fiveMarks: "" })
+    expect(await packed({ replacedDecisionMarks: false, spokenInRecords: false })).toEqual({ record: undefined, fiveMarks: "" })
+  })
 })

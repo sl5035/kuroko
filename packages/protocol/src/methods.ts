@@ -1202,7 +1202,9 @@ export const METHODS = {
       // How each leg of that search ended.
       legs: LEG_STATUSES_SCHEMA,
       // Whether an excerpt that states a decision a later written one replaced is marked; the core's own setting when left out.
-      replacedDecisionMarks: z.boolean().optional()
+      replacedDecisionMarks: z.boolean().optional(),
+      // Whether a decision's record lists the proposals still open after it, and so joins while one is; the core's own when left out.
+      spokenInRecords: z.boolean().optional()
     }),
     result: z.strictObject({
       // In the pack's order and under its numbers: the hits' chunks, then the records they brought.
