@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import type { Excerpt } from "./evidence"
-import { VERSION_NAMES, VERSIONS, type Version } from "./line"
+import { PROMPTED_VERSION_NAMES, VERSIONS, type Version } from "./line"
 import { firstWrittenDays, showLineDays, showWide } from "./lineDays"
 import { showPack, type EvidencePack } from "./pack"
 import { answerRequest, SAMPLE, SAMPLE_EXCERPTS, showEvidence, type Shown } from "./prompt"
@@ -165,7 +165,7 @@ function sampleBlock(version: Version): Shown {
 export const EVERY_KIND_PROMPT_HASH = createHash("sha256")
   .update(
     JSON.stringify(
-      VERSION_NAMES.filter((version) => VERSIONS[version].instructions === "every-kind").map((version) => {
+      PROMPTED_VERSION_NAMES.filter((version) => VERSIONS[version].instructions === "every-kind").map((version) => {
         const { block } = sampleBlock(VERSIONS[version])
         return [version, VERSIONS[version], answerRequest({ ...SAMPLE, block, instructions: "every-kind" })]
       })

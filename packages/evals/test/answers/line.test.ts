@@ -1,6 +1,14 @@
 import { describe, expect, test } from "vitest"
 import { EVERY_KIND_PROMPT_HASH } from "../../src/answers/everyKindHash"
-import { ANSWER_LINE_SCHEMA, VERSION_NAMES, VERSIONS, type VersionName } from "../../src/answers/line"
+import {
+  ANSWER_LINE_SCHEMA,
+  CORE_VERSION_NAMES,
+  isCoreVersion,
+  PROMPTED_VERSION_NAMES,
+  VERSION_NAMES,
+  VERSIONS,
+  type VersionName
+} from "../../src/answers/line"
 import { ANSWER_INSTRUCTIONS, answerRequest, EVERY_KIND_INSTRUCTIONS, PROMPT_HASH } from "../../src/answers/prompt"
 
 // Each later version, with the evidence it is shown and the model that answers it.
@@ -29,7 +37,7 @@ const LATER: Record<string, [string, string]> = {
 
 describe("the later versions", () => {
   test("come after the first seven, each with the evidence it is shown, its model, the text every later version is told, and no check", () => {
-    const later = VERSION_NAMES.slice(7)
+    const later = PROMPTED_VERSION_NAMES.slice(7)
 
     expect(later).toEqual(Object.keys(LATER))
     for (const version of later) {
@@ -67,6 +75,28 @@ describe("the later versions", () => {
     const line = { ...LINE, version }
 
     expect(ANSWER_LINE_SCHEMA.parse(line)).toEqual(line)
+  })
+})
+
+describe("the versions a core answers by itself", () => {
+  test("come after every version the run asks a model of, the deeper search alone before the product's own answer", () => {
+    expect(VERSION_NAMES).toEqual([...PROMPTED_VERSION_NAMES, "agent", "product"])
+    expect(VERSION_NAMES.filter(isCoreVersion)).toEqual(CORE_VERSION_NAMES)
+    expect(PROMPTED_VERSION_NAMES.filter(isCoreVersion)).toEqual([])
+  })
+
+  test("an answer of agent can be kept in the answers file, and one of product with whether it came from the tracker's record", () => {
+    const fromTheRecord = { ...LINE, version: "product", model: "", fromRecord: true }
+
+    expect(ANSWER_LINE_SCHEMA.parse({ ...LINE, version: "agent" })).toEqual({ ...LINE, version: "agent" })
+    expect(ANSWER_LINE_SCHEMA.parse(fromTheRecord)).toEqual(fromTheRecord)
+  })
+
+  test("a product's answer whose deeper search the core held back is kept as one to ask again", () => {
+    const heldBack = { ...LINE, version: "product", answer: "", notRecorded: false, error: "held_back", fromRecord: false }
+
+    expect(ANSWER_LINE_SCHEMA.parse(heldBack)).toEqual(heldBack)
+    expect(ANSWER_LINE_SCHEMA.safeParse({ ...LINE, fromRecord: "yes" }).success).toBe(false)
   })
 })
 

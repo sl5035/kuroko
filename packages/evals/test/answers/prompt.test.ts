@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { VERSION_NAMES, VERSIONS, type VersionName } from "../../src/answers/line"
+import { PROMPTED_VERSION_NAMES, VERSIONS, type PromptedVersionName } from "../../src/answers/line"
 import {
   ANSWER_INSTRUCTIONS,
   answerRequest,
@@ -16,12 +16,12 @@ import { only } from "../support"
 import type { Excerpt } from "../../src/answers/evidence"
 import { EXCERPTS, HISTORY_DAYS, ISSUE_AS_IT_STANDS, ITEMS, WRITTEN_HISTORY } from "./support"
 
-const AS_THE_CORE_WROTE: VersionName = "rag-history"
+const AS_THE_CORE_WROTE: PromptedVersionName = "rag-history"
 // The versions answered before every later one: what they are shown and told stays as it was.
-const FIRST_SEVEN = VERSION_NAMES.slice(0, 7)
+const FIRST_SEVEN = PROMPTED_VERSION_NAMES.slice(0, 7)
 const WITHOUT_WRITTEN_HISTORY = FIRST_SEVEN.filter((version) => version !== AS_THE_CORE_WROTE)
-const WITHOUT_TRACKER_HISTORY: VersionName[] = ["rag", "rag-recheck", "rag-history"]
-const WITH_DATED_HISTORY: VersionName[] = ["timeline", "timeline-nocheck", "timeline-small"]
+const WITHOUT_TRACKER_HISTORY: PromptedVersionName[] = ["rag", "rag-recheck", "rag-history"]
+const WITH_DATED_HISTORY: PromptedVersionName[] = ["timeline", "timeline-nocheck", "timeline-small"]
 const EXCERPT_LINES = [
   "[E1] source: slack | title: #launch, 2026-10-02 08:00 | date: 2026-10-02 08:05",
   "[E2] source: linear | title: OPS-7 Launch checklist | date: 2026-10-21 12:30"
@@ -29,7 +29,7 @@ const EXCERPT_LINES = [
 const HISTORY_HEAD = "[T1] tracker history of OPS-7 | issue | source: linear"
 const ISSUE: Excerpt = only(EXCERPTS.slice(1))
 
-function blockOf(version: VersionName, excerpts: readonly Excerpt[] = EXCERPTS): string {
+function blockOf(version: PromptedVersionName, excerpts: readonly Excerpt[] = EXCERPTS): string {
   return showEvidence(excerpts, ITEMS, VERSIONS[version]).block
 }
 
@@ -40,14 +40,14 @@ function historyLines(block: string): string[] {
 }
 
 /** The text a version is shown of one excerpt alone, under its label line. */
-function shownOf(version: VersionName, excerpt: Excerpt): string {
+function shownOf(version: PromptedVersionName, excerpt: Excerpt): string {
   return showEvidence([excerpt], [], VERSIONS[version]).block.split("\n").slice(2, -1).join("\n")
 }
 
 describe("the evidence a version is shown", () => {
   test("the first seven versions are the seven of the first comparison, told what they were told", () => {
     expect(FIRST_SEVEN.map((version) => VERSIONS[version].instructions)).toEqual(FIRST_SEVEN.map(() => "first"))
-    expect(VERSION_NAMES.filter((version) => VERSIONS[version].instructions === "first")).toEqual(FIRST_SEVEN)
+    expect(PROMPTED_VERSION_NAMES.filter((version) => VERSIONS[version].instructions === "first")).toEqual(FIRST_SEVEN)
     expect(FIRST_SEVEN).toEqual(["rag", "rag-recheck", "rag-history", "timeline", "timeline-nocheck", "timeline-nodates", "timeline-small"])
   })
 

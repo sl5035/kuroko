@@ -3,7 +3,7 @@ import { FakeClock } from "@kuroko/core/testing"
 import { describe, expect, test } from "vitest"
 import { answerVersion, RETRIES_OF_A_BAD_REPLY, RETRIES_OF_A_FAILURE, type Asked } from "../../src/answers/answer"
 import type { Evidence } from "../../src/answers/evidence"
-import { ANSWER_LINE_SCHEMA, VERSIONS, type AnswerLine, type VersionName } from "../../src/answers/line"
+import { ANSWER_LINE_SCHEMA, VERSIONS, type AnswerLine, type PromptedVersionName } from "../../src/answers/line"
 import { EVERY_KIND_INSTRUCTIONS, showEvidence } from "../../src/answers/prompt"
 import { showHits } from "../../src/answers/shown"
 import {
@@ -32,11 +32,11 @@ const FAST = CATALOG.openai.roles["answer.fast"].model
 const SMALL = CATALOG.openai.roles.classify.model
 const UNAVAILABLE = new ProviderError("openai", "unavailable", 503)
 const ANSWER = "Sam Whitlock owns the launch checklist."
-const WITH_A_CHECK: VersionName[] = ["rag-recheck", "rag-history", "timeline", "timeline-nodates", "timeline-small"]
+const WITH_A_CHECK: PromptedVersionName[] = ["rag-recheck", "rag-history", "timeline", "timeline-nodates", "timeline-small"]
 
 /** Puts the question to a version whose calls are answered as given, on a clock the replies move. */
 async function answered(
-  version: VersionName,
+  version: PromptedVersionName,
   reply: (call: Call, number: number) => MadeUpReply
 ): Promise<{ line: AnswerLine; calls: Call[] }> {
   const clock = new FakeClock()

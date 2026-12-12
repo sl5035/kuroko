@@ -1,7 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { z } from "zod"
-import { VERSION_NAMES, type VersionName } from "../answers/line"
+import { ANSWER_ERRORS, VERSION_NAMES, type VersionName } from "../answers/line"
 
 /** The versions of the answerer that a run compares, in the order a table lists them: every version an answers file can hold. */
 export const VERSIONS = VERSION_NAMES
@@ -76,7 +76,7 @@ const ANSWER_SCHEMA = z.object({
   inputTokens: z.int().nonnegative(),
   outputTokens: z.int().nonnegative(),
   costUsd: z.number().nonnegative().nullable(),
-  error: z.enum(["provider_error", "bad_reply"]).nullable()
+  error: z.enum(ANSWER_ERRORS).nullable()
 })
 const VERDICT_SCHEMA = z.enum(["correct", "incorrect"])
 const DRAWN_SCHEMA = z.object({ workspace: z.string(), questionId: z.string(), version: z.enum(VERSIONS) })

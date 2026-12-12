@@ -3,7 +3,7 @@ import type { Client } from "@kuroko/protocol"
 import { LINKINGS, type Linking } from "../prepare/homes"
 import type { ShownEvidence } from "./answer"
 import { gatherEvidence, openExcerpt, searchExcerpts, type Evidence, type Excerpt, type Searched } from "./evidence"
-import { VERSIONS, type VersionName } from "./line"
+import { isPromptedVersion, VERSIONS, type PromptedVersionName, type VersionName } from "./line"
 import { firstWrittenDays, newestDate, showLineDays, showWide, WIDE_HITS, type LineDays } from "./lineDays"
 import { showPack, type EvidencePack } from "./pack"
 import { showEvidence, type Shown } from "./prompt"
@@ -88,12 +88,13 @@ export function workspaceView(dir: string): WorkspaceView {
  * shown more, and each distinct pack, made by the core of its home from that home's hits and timed.
  */
 export async function gatherFor(cores: Cores, clock: Clock, question: string, versions: readonly VersionName[]): Promise<Gathered> {
-  const withTracker = versions.some((version) => VERSIONS[version].tracker !== "none")
+  const prompted = versions.filter(isPromptedVersion)
+  const withTracker = prompted.some((version) => VERSIONS[version].tracker !== "none")
   const evidence: Partial<Record<Linking, Evidence>> = {}
   for (const linking of homesOf(versions)) {
     evidence[linking] = await gatherEvidence(coreOf(cores, linking), clock, question, withTracker && linking === "on")
   }
-  const kinds = new Set(versions.map((version) => VERSIONS[version].evidence))
+  const kinds = new Set(prompted.map((version) => VERSIONS[version].evidence))
   let wide: Gathered["wide"]
   if (kinds.has("wide-line-days") || kinds.has("statements")) {
     const client = coreOf(cores, "on")
@@ -113,7 +114,7 @@ export async function gatherFor(cores: Cores, clock: Clock, question: string, ve
 }
 
 /** What a version is shown of a question, with the time of the searches it rests on and of what it waited for besides them. */
-export function shownFor(version: VersionName, question: string, gathered: Gathered, view: WorkspaceView): ShownEvidence {
+export function shownFor(version: PromptedVersionName, question: string, gathered: Gathered, view: WorkspaceView): ShownEvidence {
   const shown = VERSIONS[version].evidence
   const top = (): Evidence => evidenceOn(gathered.evidence, "on")
   switch (shown) {
@@ -144,7 +145,10 @@ export function shownFor(version: VersionName, question: string, gathered: Gathe
 }
 
 /** What a version shown the hits of one search is shown of them, with the tracker histories it is shown and the time it waited for them. */
-export function showHits(version: VersionName, evidence: Pick<Evidence, "excerpts" | "items" | "retrievalMs" | "factsMs">): ShownEvidence {
+export function showHits(
+  version: PromptedVersionName,
+  evidence: Pick<Evidence, "excerpts" | "items" | "retrievalMs" | "factsMs">
+): ShownEvidence {
   const settings = VERSIONS[version]
   // Shown the hits of one search alone, a version that is to be shown more would be answered on evidence it was never meant to have.
   if (settings.evidence !== "hits") {
