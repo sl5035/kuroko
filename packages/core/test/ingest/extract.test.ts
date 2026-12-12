@@ -1957,6 +1957,65 @@ describe("extractUnit, of a decision whose question names no topic", () => {
   })
 })
 
+// A message that settles where billing lives and then moves the search index: two decisions, billing's first.
+const BILLING_QUESTION = "Where does billing live?"
+const BILLING_QUOTE = "billing stays on the ledger database"
+const BOTH_TEXT = `We agreed ${BILLING_QUOTE}. ${MOVING_TEXT}`
+const BILLING_KEY = decisionSentenceKeyOf(BILLING_QUOTE)
+
+/** A bench whose channel holds both decisions half an hour in and the keeping an hour later, all cut, and reads the first window. */
+async function withBoth(listed: readonly ExtractedStatement[], later: SourceEvent = KEEPING): Promise<ReadingBench> {
+  const bench = openReadingBench()
+  append(bench, [message("m9", { createdAt: at(30), text: BOTH_TEXT }), later])
+  await cutQueued(bench)
+  bench.models.openai.extractReply(replying(...listed))
+  await read(bench, windowAt(30))
+  return bench
+}
+
+describe("extractUnit, of a decision put to the verdict against a message that holds two", () => {
+  test("files a later decision whose question names no topic on the topic whose own decision the verdict quoted, never the other's", async () => {
+    const bench = await withBoth([decision(BILLING_QUOTE, BILLING_QUESTION), decision(MOVING_QUOTE, WHERE_QUESTION)])
+    const billing = topicOf(bench, MOVED, BOTH_TEXT, BILLING_QUOTE)
+    const search = topicOf(bench, MOVED, BOTH_TEXT, MOVING_QUOTE)
+    // Whichever topic it is asked about, the verdict compares the keeping with the move.
+    bench.models.openai.verdictReplyAlways(judging("supersedes"))
+
+    await readHosting(bench, withSearch(bench).seams)
+
+    expect(decisionTopic(bench, "m10")).toBe(search)
+    expect(decidedOn(bench, search)).toBe(`${MOVING_KEY}[10-10T09:30,10-10T10:30) ${KEEPING_KEY}[10-10T10:30,open)`)
+    expect(decidedOn(bench, billing)).toBe(`${BILLING_KEY}[10-10T09:30,open)`)
+  })
+
+  test("founds a later decision's own topic where the verdict on the one topic the search finds quoted another decision of its message", async () => {
+    const bench = await withBoth([decision(BILLING_QUOTE, BILLING_QUESTION)])
+    const billing = topicOf(bench, MOVED, BOTH_TEXT, BILLING_QUOTE)
+    const asked = bench.models.openai.verdictRequests.length
+
+    await readHosting(bench, withSearch(bench).seams, judging("supersedes"))
+
+    expect(bench.models.openai.verdictRequests.length - asked).toBe(1)
+    expect(decisionTopic(bench, "m10")).toBe(topicOf(bench, KEPT, KEEPING_TEXT, KEEPING_QUOTE))
+    expect(decidedOn(bench, billing)).toBe(`${BILLING_KEY}[10-10T09:30,open)`)
+  })
+
+  test("founds a later decision's own topic where the verdict on the topic its question names quoted another decision of the message", async () => {
+    const movingText = "Billing moves to the new cluster."
+    const movingQuote = "Billing moves to the new cluster"
+    const bench = await withBoth([decision(BILLING_QUOTE, BILLING_QUESTION)], message("m10", { createdAt: at(90), text: movingText }))
+    const billing = topicOf(bench, MOVED, BOTH_TEXT, BILLING_QUOTE)
+    bench.models.openai.extractReply(replying(decision(movingQuote, BILLING_QUESTION)))
+    bench.models.openai.verdictReply(judging("same", { new_quote: movingQuote }))
+
+    await extractUnit(bench.seams, windowAt(90), { budget: "unprompted" })
+
+    expect(bench.models.openai.verdictRequests).toHaveLength(1)
+    expect(decisionTopic(bench, "m10")).toBe(topicOf(bench, KEPT, movingText, movingQuote))
+    expect(decidedOn(bench, billing)).toBe(`${BILLING_KEY}[10-10T09:30,open)`)
+  })
+})
+
 describe("extraction jobs", () => {
   test("queue a unit's reading once, due at once or after its wait, and read it as work nobody asked for", async () => {
     const bench = withThread()

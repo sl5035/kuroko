@@ -24,8 +24,7 @@ import {
 import type { PassedStatement } from "./extractChecks"
 import { paragraphsOf, type ExtractContext, type ExtractLine } from "./extractContext"
 import type { ExtractReply, SpeechAct } from "./extractPrompt"
-import type { JudgedPair } from "./verdict"
-import type { DecisionPair } from "./verdictPrompt"
+import type { HeldPair, HeldSide, JudgedPair } from "./verdict"
 
 /** The speech acts whose decisions are stored and may found a topic: the group settles a question, or a text says how it stands. */
 export const DECIDING_ACTS = ["states", "decides"] as const satisfies readonly SpeechAct[]
@@ -72,7 +71,7 @@ export interface VerdictAsk {
   /** The id of the topic the reading's statement would found, `topicIdOf` of its place: its key in the verdicts handed back. */
   placeId: string
   standingClaimId: string
-  pair: DecisionPair
+  pair: HeldPair
   /** The object of the decision in force, whose words the verdict reads. */
   standing: ObjectRef
 }
@@ -495,7 +494,7 @@ function judgeable(
   question: string,
   found: readonly string[],
   planning: Planning
-): { standing: DecisionClaim; pair: DecisionPair }[] {
+): { standing: DecisionClaim; pair: HeldPair }[] {
   return found.flatMap((topic) => {
     const standing = decisionInForce(db, topic, planning.previous)
     // Set beside a later decision, it would close a stretch of the topic's past that no verdict compared it with.
@@ -544,21 +543,26 @@ function isLater(read: ReadDecision, standing: DecisionClaim): boolean {
 }
 
 /** The pair put to the verdict, the earlier first; undefined where the words of the decision in force are no longer stored. */
-function verdictPair(db: Db, question: string, read: ReadDecision, standing: DecisionClaim, timeZone: string): DecisionPair | undefined {
-  const line = lineOf(db, standing)
-  if (line === undefined) return undefined
-  const ours = { line: read.line.text, day: localDay(Date.parse(read.effectiveFrom), timeZone) }
-  const theirs = { line, day: localDay(Date.parse(standing.effectiveFrom), timeZone) }
+function verdictPair(db: Db, question: string, read: ReadDecision, standing: DecisionClaim, timeZone: string): HeldPair | undefined {
+  const shown = lineOf(db, standing)
+  if (shown === undefined) return undefined
+  const { start, end } = read.statement.quote
+  const ours = { line: read.line.text, day: localDay(Date.parse(read.effectiveFrom), timeZone), quote: { start, end } }
+  const theirs = { ...shown, day: localDay(Date.parse(standing.effectiveFrom), timeZone) }
   return isLater(read, standing) ? { question, older: theirs, newer: ours } : { question, older: ours, newer: theirs }
 }
 
-/** The line a reading would show a decision claim's words in: a document's paragraph that holds its quote's start, else its whole text. */
-function lineOf(db: Db, claim: DecisionClaim): string | undefined {
+/**
+ * The line a reading would show a decision claim's words in, a document's paragraph that holds its quote's start else its whole text,
+ * with where its quote stands in that line.
+ */
+function lineOf(db: Db, claim: DecisionClaim): Omit<HeldSide, "day"> | undefined {
   const version = storedVersion(db, claim.eventSeq)
   if (version === undefined || version.text === null) return undefined
-  if (version.kind !== "document") return version.text
-  const { quoteStart } = claim
-  return paragraphsOf(version.text).find(({ offset, text }) => offset <= quoteStart && quoteStart < offset + text.length)?.text
+  const { quoteStart, quoteEnd } = claim
+  const lines = version.kind === "document" ? paragraphsOf(version.text) : [{ offset: 0, text: version.text }]
+  const line = lines.find(({ offset, text }) => offset <= quoteStart && quoteStart < offset + text.length)
+  return line === undefined ? undefined : { line: line.text, quote: { start: quoteStart - line.offset, end: quoteEnd - line.offset } }
 }
 
 /** The basis of a topic's asserted open stretch, folded from its decision claims less those of the readings being replaced. */
