@@ -42,11 +42,11 @@ import {
   type StatementLookups
 } from "./extractChecks"
 import { EXTRACTED_UNIT_KINDS, extractContext, type ExtractContext, type Unread } from "./extractContext"
-import { EXTRACT_PROMPT, extractRequest, readExtractReply, type ExtractReply } from "./extractPrompt"
+import { extractPromptOf, extractRequest, readExtractReply, type ExtractReply } from "./extractPrompt"
 import { bringFactsUpToDate } from "./facts"
 import { enqueue, type JobHandlers, type JobRequest } from "./jobs"
 import { buildUnit, type UnitKind } from "./units"
-import { topicsFound, type TopicSearch } from "./topicSearch"
+import { decisionsOnRecord, topicsFound, type TopicSearch } from "./topicSearch"
 import { judgeDecisions } from "./verdict"
 
 /** The kind of the jobs that read a unit's text for claims. */
@@ -75,7 +75,10 @@ export interface ExtractSeams {
   extractionModel(): string | null
   /** The model that serves the verdict's role now, or null while none does: then a pair only a verdict could tell apart goes apart. */
   verdictModel(): string | null
-  /** The core's search, by which a decision whose question names no topic looks for one; with none, such a decision founds its own. */
+  /**
+   * The core's search, by which a reading is shown the decisions on record its words may bear on, and a decision whose question names
+   * no topic looks for one; with none, a reading is shown none, and such a decision founds its own topic.
+   */
   topicSearch?: TopicSearch
   /** Told the ids of the subjects whose facts a reading, or an item brought up to date, changed, once stored; never of none. */
   onFactsChanged?(subjectIds: string[]): void
@@ -106,10 +109,11 @@ export type ExtractOutcome =
 
 type Skipped = Extract<ExtractOutcome, { outcome: "skipped" }>
 
-/** A reading under way: what the model is sent, under which model and name, and from when a deletion of what it is sent counts. */
+/** A reading under way: what the model is sent, under which model, instructions and name, and from when a deletion of what it is sent counts. */
 interface Started {
   context: ExtractContext
   model: string
+  promptVersion: string
   derivationId: string
   startedAt: string
 }
@@ -254,8 +258,9 @@ export function servingRoleModel(db: Db, secrets: Secrets, catalog: ModelCatalog
 export async function extractUnit(seams: ExtractSeams, unit: UnitRef, options: ExtractOptions): Promise<ExtractOutcome> {
   const { db, clock, logger } = seams
   const began = clock.monotonic()
-  const started = startReading(seams, unit, options)
-  if ("outcome" in started) return started
+  const opened = startReading(seams, unit, options)
+  if ("outcome" in opened) return opened
+  const started = await withDecisionsOnRecord(seams, opened, options)
   const answer = await ask(seams, started, options)
   // No key serves the role any more: nothing is noted, so the unit is read once one does again.
   if (answer === undefined) return skipped("no_model")
@@ -316,19 +321,40 @@ function startReading(seams: ExtractSeams, unit: UnitRef, { again = false }: Ext
     }
     const model = extractionModel()
     if (model === null) return skipped("no_model")
-    const derivationId = derivationOf(model, context.memberEventIds)
+    // The instructions that list the decisions on record are given where the core can search for them.
+    const promptVersion = extractPromptOf(seams.topicSearch !== undefined).version
+    const derivationId = derivationOf(model, context.memberEventIds, promptVersion)
     if ("unread" in context) {
       changed.push(...subjectsOf(replaceReadings(db, unitRuns(db, unit), [], null, at)))
-      insertExtractionRun(db, { derivationId, ...unit, model, promptVersion: EXTRACT_PROMPT.version, proposed: 0, kept: 0, at }, [])
+      insertExtractionRun(db, { derivationId, ...unit, model, promptVersion, proposed: 0, kept: 0, at }, [])
       // Its kind and never its key, which can be a file's path.
       logger.info("ingest", "extract_left", { accountId: unit.accountId, unit: kindOf(db, unit), why: "too_long", chars: context.chars })
       return skipped("too_long")
     }
     if (!again && hasExtractionRun(db, derivationId)) return skipped("already_read")
-    return { context, model, derivationId, startedAt: at }
+    return { context, model, promptVersion, derivationId, startedAt: at }
   })
   tellOnce(seams, changed)
   return started
+}
+
+/**
+ * The reading with the decisions on record its words may bear on, found by the core's search, among what it sends; as it is without
+ * that search. The search is metered as the reading's own call is: for whom, and under its id.
+ */
+async function withDecisionsOnRecord(seams: ExtractSeams, started: Started, { budget, signal }: ExtractOptions): Promise<Started> {
+  const { db, clock, topicSearch } = seams
+  if (topicSearch === undefined) return started
+  const { context, derivationId } = started
+  const search = { db, search: topicSearch, timeZone: clock.timeZone() }
+  const decisions = await decisionsOnRecord(search, context, { budget, signal, purposeRef: derivationId })
+  const sent = [...context.sent]
+  for (const { object } of decisions) if (!sent.some((one) => isSameObject(one, object))) sent.push(object)
+  return { ...started, context: { ...context, decisions, sent } }
+}
+
+function isSameObject(a: ObjectRef, b: ObjectRef): boolean {
+  return a.accountId === b.accountId && a.source === b.source && a.objectId === b.objectId
 }
 
 /** Gathers the text of the model's reply; undefined where no key serves the role any more. */
@@ -472,12 +498,12 @@ function planReading(
  */
 function storeReading(seams: ExtractSeams, started: Started, { reply, verdicts }: Read, planned: Planned): Stored {
   const { db } = seams
-  const { context, model, derivationId } = started
+  const { context, model, promptVersion, derivationId } = started
   const { checked, claims, decisions, previous, at } = planned
   const changed = replaceReadings(db, previous, claims, decisions, at)
   const proposed = reply?.claims.length ?? 0
   const kept = claims.length + decisions.claims.length
-  const run = { derivationId, ...context.unit, model, promptVersion: EXTRACT_PROMPT.version, proposed, kept, at }
+  const run = { derivationId, ...context.unit, model, promptVersion, proposed, kept, at }
   insertExtractionRun(db, run, [...context.sent, ...decisions.sent, ...decisions.inherited])
   return { reply, checked, claims: kept, decisions, changed, asked: verdicts?.asked ?? 0 }
 }
@@ -486,11 +512,15 @@ function storeReading(seams: ExtractSeams, started: Started, { reply, verdicts }
  * Whether what the model was sent, or a verdict read, changed while it read: an object of it deleted, at its head or behind a newer
  * version, or of an account on its way out, or the unit in another state.
  */
-function changedMeanwhile(db: Db, { context, model, derivationId, startedAt }: Started, judgedFrom: readonly ObjectRef[]): boolean {
+function changedMeanwhile(
+  db: Db,
+  { context, model, promptVersion, derivationId, startedAt }: Started,
+  judgedFrom: readonly ObjectRef[]
+): boolean {
   const read = [...context.sent, ...judgedFrom]
   if (erasedSince(db, read, startedAt)) return true
   const members = unitMembers(db, context.unit).map((member) => member.eventId)
-  return derivationOf(model, members) !== derivationId
+  return derivationOf(model, members, promptVersion) !== derivationId
 }
 
 /**
@@ -540,8 +570,8 @@ function lookupsOf(db: Db, timeZone: string): StatementLookups {
 }
 
 /** What names a reading of a unit in the state its members' versions are in, by this model under these rules and instructions. */
-function derivationOf(model: string, eventIds: readonly string[]): string {
-  return extractionDerivationIdOf(EXTRACTOR_VERSION, EXTRACT_PROMPT.version, model, eventIds)
+function derivationOf(model: string, eventIds: readonly string[], promptVersion: string): string {
+  return extractionDerivationIdOf(EXTRACTOR_VERSION, promptVersion, model, eventIds)
 }
 
 /** The kind of a unit that is there, for the log. */

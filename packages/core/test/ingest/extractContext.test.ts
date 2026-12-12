@@ -186,6 +186,7 @@ describe("extractContext", () => {
       people: [],
       items: [],
       facts: [],
+      decisions: null,
       sent: objectsOf("slack", "m2", "m3")
     })
   })
@@ -415,6 +416,7 @@ describe("extractContext", () => {
       people: [],
       items: [],
       facts: [],
+      decisions: null,
       sent: objectsOf("meeting", ...[...linesFrom(8, 10), ...linesFrom(0, 8)].map((event) => event.objectId))
     })
   })

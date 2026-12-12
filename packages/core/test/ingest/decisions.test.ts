@@ -204,7 +204,8 @@ describe("writtenDecisionPlaces", () => {
       people: [],
       items: [],
       facts: [],
-      sent: []
+      sent: [],
+      decisions: null
     }
   }
 
@@ -534,7 +535,8 @@ function unitContext({ key, kind, versions }: TestUnit, items: readonly ItemEntr
     people: [],
     items: [...items],
     facts: [],
-    sent: []
+    sent: [],
+    decisions: null
   }
 }
 

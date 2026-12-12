@@ -816,7 +816,8 @@ describe("isExtraction", () => {
     people: [],
     items: [],
     facts: [],
-    sent: []
+    sent: [],
+    decisions: null
   }
 
   test("is true of a request that asks for its reply under the schema named extract_claims, and of no other", () => {

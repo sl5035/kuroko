@@ -22,7 +22,7 @@ import {
   type NewTopic
 } from "../store/topics"
 import type { PassedStatement } from "./extractChecks"
-import { paragraphsOf, type ExtractContext, type ExtractLine } from "./extractContext"
+import { paragraphsOf, type DecisionEntry, type ExtractContext, type ExtractLine } from "./extractContext"
 import type { ExtractReply, SpeechAct } from "./extractPrompt"
 import type { HeldPair, HeldSide, JudgedPair } from "./verdict"
 
@@ -106,6 +106,8 @@ interface ReadDecision {
   quote: string
   /** On one line, where it may name a topic; undefined where it is not kept. */
   question: string | undefined
+  /** The decision on record the reading said it decides the question of. */
+  known: DecisionEntry | undefined
   key: string
   effectiveFrom: string
 }
@@ -356,7 +358,8 @@ function readDecision(
 ): ReadDecision | undefined {
   const line = context.lines.find(({ n }) => n === statement.line)
   const deciding = DECIDING_ACTS.some((act) => act === statement.speechAct)
-  if ("item" in statement.subject || !deciding || line === undefined) return undefined
+  const { subject } = statement
+  if ("item" in subject || !deciding || line === undefined) return undefined
   const { accountId, source } = context.unit
   const quote = line.text.slice(statement.quote.start, statement.quote.end)
   const place: StatementPlace = {
@@ -374,7 +377,8 @@ function readDecision(
     place,
     own,
     quote,
-    question: keptQuestion(db, statement.subject.question, quote),
+    question: "question" in subject ? keptQuestion(db, subject.question, quote) : undefined,
+    known: "decision" in subject ? subject.decision : undefined,
     key: decisionKey(keyedWords(line.text, statement.quote)).key,
     effectiveFrom: line.spoken ? line.at : (stated.get(own) ?? line.at)
   }
@@ -394,6 +398,7 @@ function fileDecision(db: Db, read: ReadDecision, planning: Planning): Filing | 
   if (again !== undefined) return again
   const { own } = read
   if (readEntity(db, own)?.type === "topic" || planning.plan.topics.some(({ id }) => id === own)) return filedOn(own, read)
+  if (read.known !== undefined) return joining(db, read, read.known.question, read.known.topicId, planning)
   if (read.question === undefined) return undefined
   const [topic, other] = topicsNamed(db, read.question, planning.named)
   if (topic === undefined) return searched(db, read, read.question, planning)
@@ -572,7 +577,7 @@ function lineOf(db: Db, claim: DecisionClaim): Omit<HeldSide, "day"> | undefined
  * The basis of a topic's asserted open stretch, folded from its decision claims less those of the readings being replaced; where it has
  * none and `proposals` is set, that of its newest open proposal.
  */
-function decisionInForce(db: Db, topic: string, previous: readonly string[], proposals = false): DecisionClaim | undefined {
+export function decisionInForce(db: Db, topic: string, previous: readonly string[], proposals = false): DecisionClaim | undefined {
   const claims = topicDecisionClaims(db, topic).filter(({ derivationId }) => !previous.includes(derivationId))
   const stretches = foldSingle({ subjectId: topic, predicate: "decision" }, claims, PREDICATES.decision.authoritativeTier)
   const open = stretches.filter(({ validTo }) => validTo === null)

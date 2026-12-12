@@ -2,6 +2,7 @@ import { EXTRACTION_DROP_REASONS, type ExtractionDropReason } from "@kuroko/prot
 import { describe, expect, test } from "vitest"
 import {
   paragraphsOf,
+  type DecisionEntry,
   type ExtractContext,
   type ExtractLine,
   type FactEntry,
@@ -57,6 +58,15 @@ const RELEASE_ITEM: ItemEntry = {
   key: "OPS-90",
   title: "Publish the client library",
   object: { accountId: "acct-tracker", source: "linear", objectId: "issue-90" }
+}
+const SHARDS: DecisionEntry = {
+  id: "D1",
+  topicId: "topic-shards",
+  question: "How many shards does the index keep?",
+  text: "we keep 4 shards",
+  state: "decided",
+  since: "2026-10-05",
+  object: { accountId: "acct-docs", source: "notion", objectId: "page-index" }
 }
 const FACTS: FactEntry[] = [
   { id: "F1", item: "S1", predicate: "owner", text: "Ingrid Solberg", since: "2026-10-01" },
@@ -164,8 +174,8 @@ function spoken(n: number, text: string, by: "You" | "Them"): ExtractLine {
   return { ...written(n, text, null), objectId: `segment-${n}`, by, spoken: true }
 }
 
-/** A unit of these lines, told of the two people, the three items and their open facts. */
-function contextOf(lines: readonly ExtractLine[]): ExtractContext {
+/** A unit of these lines, told of the two people, the three items, their open facts and, where they were looked up, the decisions on record. */
+function contextOf(lines: readonly ExtractLine[], decisions: DecisionEntry[] | null = null): ExtractContext {
   return {
     unit: UNIT,
     kind: lines.some((line) => line.spoken) ? "meeting" : "thread",
@@ -176,13 +186,18 @@ function contextOf(lines: readonly ExtractLine[]): ExtractContext {
     people: [RAVI, INGRID],
     items: [KEYS_ITEM, PULL, RELEASE_ITEM],
     facts: FACTS,
-    sent: []
+    sent: [],
+    decisions
   }
 }
 
-/** The checks of these statements against a unit of these lines. */
-function checked(lines: readonly ExtractLine[], statements: readonly Partial<ExtractedStatement>[]): CheckedReply {
-  return checkStatements({ claims: statements.map((statement) => ({ ...STATEMENT, ...statement })) }, contextOf(lines), LOOKUPS)
+/** The checks of these statements against a unit of these lines, shown these decisions on record. */
+function checked(
+  lines: readonly ExtractLine[],
+  statements: readonly Partial<ExtractedStatement>[],
+  decisions: DecisionEntry[] | null = null
+): CheckedReply {
+  return checkStatements({ claims: statements.map((statement) => ({ ...STATEMENT, ...statement })) }, contextOf(lines, decisions), LOOKUPS)
 }
 
 /** Each statement checked alone on the one line: the check it was dropped by, or "passed". */
@@ -337,6 +352,38 @@ describe("checkStatements, the subject", () => {
         topics.map((topic) => ({ ...decided(quote), new_topic: topic }))
       )
     ).toEqual(topics.map(() => "subject"))
+  })
+
+  test("takes a decision on record handed out by its id as the subject of a decision, and leaves the question it was given", () => {
+    const quote = "let's go to 8 shards"
+    const { passed, dropped } = checked([written(1, quote)], [{ ...decided(quote), subject: "D1" }], [SHARDS])
+
+    expect(dropped).toEqual(NONE_DROPPED)
+    expect(passed.map(({ subject }) => subject)).toEqual([{ decision: SHARDS }])
+  })
+
+  test("drops a decision on record as the subject of an item's property, and an id of one never handed out", () => {
+    const quote = "OPS-88 is done"
+    const statements = [{ subject: "D1" }, { ...decided("go to 8 shards"), subject: "D2", new_topic: "" }]
+    const { passed, dropped } = checked([written(1, `${quote}, and we go to 8 shards`)], statements, [SHARDS])
+
+    expect(passed).toEqual([])
+    expect(dropped).toEqual({ ...NONE_DROPPED, subject: 2 })
+  })
+
+  test("counts two decisions with the same words on one decision on record once", () => {
+    const quote = "let's go to 8 shards"
+    const { passed, dropped } = checked(
+      [written(1, quote)],
+      [
+        { ...decided(quote), subject: "D1" },
+        { ...decided(quote), subject: "D1" }
+      ],
+      [SHARDS]
+    )
+
+    expect(passed).toHaveLength(1)
+    expect(Object.values(dropped).reduce((sum, n) => sum + n, 0)).toBe(1)
   })
 
   test("keeps the item of a decision given both an item and a question, and leaves the question", () => {

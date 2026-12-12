@@ -86,8 +86,10 @@ describe("pnpm eval prepare", () => {
     expect(onCalls.filter(({ kind }) => kind === "stream")).toHaveLength(on?.units ?? 0)
     expect(on?.models).toEqual([...new Set(onCalls.map(({ model }) => model))])
     expect(on?.models).toContain("gpt-6-luna")
-    // Linked by meaning, the decision whose question names no topic is looked up by search, whose query is embedded; unlinked, it is not.
-    expect(onCalls.filter(({ kind }) => kind === "embed").length).toBe(offCalls.filter(({ kind }) => kind === "embed").length + 1)
+    // Linked by meaning, each reading looks up the decisions on record by its words, and the decision whose question names no topic is
+    // looked up too, each in a request of its own; unlinked, neither is.
+    const embeds = (calls: readonly { kind: string }[]): number => calls.filter(({ kind }) => kind === "embed").length
+    expect(embeds(onCalls)).toBe(embeds(offCalls) + (on?.units ?? 0) + 1)
   })
 
   test("leaves a home prepared already as it is, and asks no model for it", async () => {

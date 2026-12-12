@@ -23,10 +23,10 @@ import {
   type ExtractSeams
 } from "../../src/ingest/extract"
 import { MAX_UNIT_CHARS } from "../../src/ingest/extractContext"
-import { EXTRACT_PROMPT, type ExtractedStatement } from "../../src/ingest/extractPrompt"
+import { EXTRACT_PROMPT, EXTRACT_PROMPT_WITH_DECISIONS, type ExtractedStatement } from "../../src/ingest/extractPrompt"
 import { deriveFacts } from "../../src/ingest/facts"
 import { drain, type RunSummary } from "../../src/ingest/jobs"
-import { MOST_TOPICS_FOUND, type TopicSearch } from "../../src/ingest/topicSearch"
+import { MOST_KNOWN_DECISIONS, MOST_TOPICS_FOUND, type TopicSearch } from "../../src/ingest/topicSearch"
 import type { UnitKind } from "../../src/ingest/units"
 import { VERDICT_ROLE, verdictRequest, type VerdictReply } from "../../src/ingest/verdictPrompt"
 import { decisionSentenceKeyOf, entityIdOf, extractionDerivationIdOf, identityIdOf, topicIdOf } from "../../src/ledger/ids"
@@ -264,9 +264,14 @@ async function readWhile(bench: ReadingBench, meanwhile: () => void): Promise<Ex
 
 /** What names the reading of a unit whose members are these versions of the bench's account, under the catalog's model. */
 function readingOf(...members: SourceEvent[]): string {
+  return readingUnder(EXTRACT_PROMPT.version, ...members)
+}
+
+/** What names that reading under the instructions of this version. */
+function readingUnder(promptVersion: string, ...members: SourceEvent[]): string {
   return extractionDerivationIdOf(
     EXTRACTOR_VERSION,
-    EXTRACT_PROMPT.version,
+    promptVersion,
     MODEL,
     members.map((member) => eventIdOf(ACCOUNT, member))
   )
@@ -1764,6 +1769,11 @@ function withSearch(bench: ReadingBench): { seams: ExtractSeams; queries: string
   return { seams: { ...bench.seams, topicSearch }, queries }
 }
 
+/** The queries a decision's search made: every one after the first, which was the reading's own, for the decisions on record. */
+function searchedFor(queries: readonly string[]): string[] {
+  return queries.slice(1)
+}
+
 /** Reads the keeping's window on the question no topic goes by, on the seams given, the verdict answering with each reply in turn. */
 function readHosting(bench: ReadingBench, seams: ExtractSeams, ...replies: ScriptedReply[]): Promise<ExtractOutcome> {
   bench.models.openai.extractReply(replying(decision(KEEPING_QUOTE, HOSTING_QUESTION)))
@@ -1813,7 +1823,7 @@ describe("extractUnit, of a decision whose question names no topic", () => {
     const outcome = await readHosting(bench, seams, judging("supersedes"))
 
     expect(outcome).toMatchObject({ outcome: "read", stored: 1 })
-    expect(queries).toEqual([`${HOSTING_QUESTION} ${KEEPING_QUOTE}`])
+    expect(searchedFor(queries)).toEqual([`${HOSTING_QUESTION} ${KEEPING_QUOTE}`])
     expect(decisionsStored(bench)).toEqual([
       { objectId: "m9", subjectId: first, valueKey: MOVING_KEY, tier: 2 },
       { objectId: "m10", subjectId: first, valueKey: KEEPING_KEY, tier: 2 }
@@ -1827,7 +1837,7 @@ describe("extractUnit, of a decision whose question names no topic", () => {
     const { budget: _budget, signal: _signal, ...sent } = verdictRequest(pair, "unprompted")
     expect(bench.models.openai.verdictRequests).toEqual([{ ...sent, model: MODEL, effort: "low", signal: expect.any(AbortSignal) }])
     expect([found(bench, HOSTING_QUESTION), found(bench, WHERE_QUESTION)]).toEqual([[first], [first]])
-    expect(sentTo(bench, readingOf(KEEPING))).toEqual(inOrder([MOVED, KEPT]))
+    expect(sentTo(bench, readingUnder(EXTRACT_PROMPT_WITH_DECISIONS.version, KEEPING))).toEqual(inOrder([MOVED, KEPT]))
     expect(bench.logger.records.filter(({ event }) => event === "extracted").at(-1)?.fields).toMatchObject({ topics: 0, verdicts: 1 })
   })
 
@@ -1845,8 +1855,8 @@ describe("extractUnit, of a decision whose question names no topic", () => {
         { objectId: "m10", subjectId: own, valueKey: KEEPING_KEY, tier: 2 }
       ])
       expect([found(bench, HOSTING_QUESTION), found(bench, WHERE_QUESTION)]).toEqual([[own], [first]])
-      // The verdict was shown the words of the decision in force, so the reading goes with them.
-      expect(sentTo(bench, readingOf(KEEPING))).toEqual(inOrder([MOVED, KEPT]))
+      // The verdict and the reading were shown the words of the decision in force, so the reading goes with them.
+      expect(sentTo(bench, readingUnder(EXTRACT_PROMPT_WITH_DECISIONS.version, KEEPING))).toEqual(inOrder([MOVED, KEPT]))
       expect(bench.models.openai.verdictRequests).toHaveLength(1)
     }
   )
@@ -1863,7 +1873,7 @@ describe("extractUnit, of a decision whose question names no topic", () => {
     await extractUnit(seams, windowAt(90), { budget: "unprompted" })
 
     const own = topicOf(bench, KEPT, "We freeze deploys on Fridays.", "freeze deploys on Fridays")
-    expect(queries).toHaveLength(1)
+    expect(searchedFor(queries)).toHaveLength(1)
     expect(decisionsStored(bench).map(({ subjectId }) => subjectId)).toEqual([first, own])
     expect(bench.models.openai.verdictRequests).toEqual([])
   })
@@ -1936,7 +1946,7 @@ describe("extractUnit, of a decision whose question names no topic", () => {
 
     await extractUnit(seams, windowAt(90), { budget: "unprompted" })
 
-    expect(queries).toEqual([])
+    expect(searchedFor(queries)).toEqual([])
     expect(bench.models.openai.verdictRequests).toHaveLength(1)
     expect(decisionTopic(bench, "m10")).toBe(first)
   })
@@ -1951,9 +1961,130 @@ describe("extractUnit, of a decision whose question names no topic", () => {
 
     await extractUnit(seams, windowAt(30), { budget: "unprompted" })
 
-    expect(queries).toHaveLength(1)
+    expect(searchedFor(queries)).toHaveLength(1)
     expect(bench.models.openai.verdictRequests).toEqual([])
     expect(decisionTopic(bench, "m9")).toBe(topicOf(bench, MOVED, MOVING_TEXT, MOVING_QUOTE))
+  })
+})
+
+/** The one message of the reading's last request to the extraction model, and the instructions it was given. */
+function lastReading(bench: ReadingBench): { system: string | undefined; message: string } {
+  const request = bench.models.openai.extractRequests.at(-1)
+  return { system: request?.system, message: JSON.stringify(request?.messages ?? []) }
+}
+
+/** The decisions on record a reading's message lists, one a line, or undefined where it lists none. */
+function knownDecisions(message: string): string[] | undefined {
+  const lines = (JSON.parse(message) as { text: string }[]).flatMap(({ text }) => text.split("\n"))
+  const from = lines.indexOf("KNOWN DECISIONS")
+  return from === -1 ? undefined : lines.slice(from + 1, lines.indexOf("OPEN FACTS"))
+}
+
+describe("extractUnit, shown the decisions on record", () => {
+  test("lists the decision on record its words find, and files a decision that names it on that decision's topic, as the verdict says", async () => {
+    const bench = withPair()
+    await cutQueued(bench)
+    const { first } = await readMove(bench)
+    const { seams, queries } = withSearch(bench)
+    bench.models.openai.extractReply(replying(decision(KEEPING_QUOTE, "", { subject: "D1" })))
+    bench.models.openai.verdictReply(judging("supersedes"))
+
+    const outcome = await extractUnit(seams, windowAt(90), { budget: "unprompted" })
+
+    expect(outcome).toMatchObject({ outcome: "read", stored: 1 })
+    const { system, message } = lastReading(bench)
+    expect(system).toBe(EXTRACT_PROMPT_WITH_DECISIONS.instructions)
+    expect(knownDecisions(message)).toEqual([`D1 ${WHERE_QUESTION} | decided 2026-10-10: ${MOVING_QUOTE}`])
+    // Its decision named one on record: no search for a topic follows the reading's own.
+    expect(queries).toHaveLength(1)
+    expect(bench.models.openai.verdictRequests).toHaveLength(1)
+    expect(decidedOn(bench, first)).toBe(`${MOVING_KEY}[10-10T09:30,10-10T10:30) ${KEEPING_KEY}[10-10T10:30,open)`)
+    const reading = readingUnder(EXTRACT_PROMPT_WITH_DECISIONS.version, KEEPING)
+    expect(sentTo(bench, reading)).toEqual(inOrder([MOVED, KEPT]))
+    expect(readings(bench)).toContainEqual(expect.objectContaining({ derivationId: reading, promptVersion: "extract-2" }))
+  })
+
+  test.each([["compatible"], ["scoped"]] as const)(
+    "founds a decision that names one on record on a topic of its own where the verdict on the two is %s",
+    async (verdict) => {
+      const bench = withPair()
+      await cutQueued(bench)
+      const { first, own } = await readMove(bench)
+      bench.models.openai.extractReply(replying(decision(KEEPING_QUOTE, "", { subject: "D1" })))
+      bench.models.openai.verdictReply(judging(verdict))
+
+      await extractUnit(withSearch(bench).seams, windowAt(90), { budget: "unprompted" })
+
+      expect(decisionsStored(bench)).toEqual([
+        { objectId: "m9", subjectId: first, valueKey: MOVING_KEY, tier: 2 },
+        { objectId: "m10", subjectId: own, valueKey: KEEPING_KEY, tier: 2 }
+      ])
+    }
+  )
+
+  test("lists a topic whose decision was only said aloud as proposed, by the day it was said", async () => {
+    const bench = openReadingBench()
+    append(bench, [
+      line(1, { text: SHIPPING_SAID }),
+      document("release", { createdAt: at(90), text: RELEASE_TEXT }, { occurredAt: at(90) })
+    ])
+    await cutQueued(bench)
+    bench.models.openai.extractReply(replying(decision(SHIPPING_QUOTE, SHIPPING_QUESTION)))
+    await read(bench, { accountId: ACCOUNT, source: "meeting", unitKey: "meeting:meeting-1:0" })
+    bench.models.openai.extractReply(replying())
+
+    await extractUnit(withSearch(bench).seams, { accountId: ACCOUNT, source: "gdrive", unitKey: "doc:release" }, { budget: "unprompted" })
+
+    expect(knownDecisions(lastReading(bench).message)).toEqual([`D1 ${SHIPPING_QUESTION} | proposed 2026-10-10: ${SHIPPING_QUOTE}`])
+  })
+
+  test("lists no decision of the unit being read, which its reading replaces", async () => {
+    const bench = withPair()
+    await cutQueued(bench)
+    await readMove(bench)
+    bench.models.openai.extractReply(replying(decision(MOVING_QUOTE, WHERE_QUESTION)))
+
+    await extractUnit(withSearch(bench).seams, windowAt(30), { budget: "unprompted", again: true })
+
+    expect(knownDecisions(lastReading(bench).message)).toEqual(["(none)"])
+  })
+
+  test(`lists at most ${MOST_KNOWN_DECISIONS} decisions on record, each topic once`, async () => {
+    const clusters = Array.from({ length: MOST_KNOWN_DECISIONS + 1 }, (_, n) => `zone-${n}`)
+    const bench = openReadingBench()
+    append(bench, [
+      ...clusters.map((cluster, n) =>
+        message(`z${n}`, { createdAt: at(n * 15), text: `We run the search index on the ${cluster} cluster.` })
+      ),
+      message("z-last", { createdAt: at(180), text: "We keep the search index where it is." })
+    ])
+    await cutQueued(bench)
+    for (const [n, cluster] of clusters.entries()) {
+      bench.models.openai.extractReply(replying(decision(`run the search index on the ${cluster} cluster`, `Is the index on ${cluster}?`)))
+      await read(bench, windowAt(n * 15))
+    }
+    bench.models.openai.extractReply(replying())
+
+    await extractUnit(withSearch(bench).seams, windowAt(180), { budget: "unprompted" })
+
+    const listed = knownDecisions(lastReading(bench).message) ?? []
+    expect(listed.map((entry) => entry.split(" ")[0])).toEqual(Array.from({ length: MOST_KNOWN_DECISIONS }, (_, n) => `D${n + 1}`))
+    expect(new Set(listed.map((entry) => entry.slice(entry.indexOf(" ")))).size).toBe(MOST_KNOWN_DECISIONS)
+  })
+
+  test("lists none, under the instructions that know of none, while the reading has no search", async () => {
+    const bench = withPair()
+    await cutQueued(bench)
+    await readMove(bench)
+    bench.models.openai.extractReply(replying(decision(KEEPING_QUOTE, WHERE_QUESTION)))
+    bench.models.openai.verdictReply(judging("supersedes"))
+
+    await extractUnit(bench.seams, windowAt(90), { budget: "unprompted" })
+
+    const { system, message } = lastReading(bench)
+    expect(system).toBe(EXTRACT_PROMPT.instructions)
+    expect(knownDecisions(message)).toBeUndefined()
+    expect(readings(bench)).toContainEqual(expect.objectContaining({ derivationId: readingOf(KEEPING), promptVersion: "extract-1" }))
   })
 })
 
@@ -1995,7 +2126,7 @@ describe("extractUnit, of a decision put to the verdict against a message that h
 
     await readHosting(bench, seams, judging("supersedes"))
 
-    expect(queries).toEqual([`${HOSTING_QUESTION} ${KEEPING_QUOTE}`])
+    expect(searchedFor(queries)).toEqual([`${HOSTING_QUESTION} ${KEEPING_QUOTE}`])
     expect(bench.models.openai.verdictRequests.length - asked).toBe(1)
     expect(decisionTopic(bench, "m10")).toBe(topicOf(bench, MOVED, BOTH_TEXT, MOVING_QUOTE))
   })
