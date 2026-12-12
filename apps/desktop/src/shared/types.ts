@@ -1,7 +1,7 @@
 // Types shared by the Electron main process and the renderer.
 
-/** The toolbar, the attached panel (answers + live transcript) and the settings window. */
-export type WindowKind = "main" | "chat" | "settings"
+/** The toolbar, the attached panel (answers + live transcript), the settings window and the setup guide. */
+export type WindowKind = "main" | "chat" | "settings" | "setup"
 
 /** Tabs of the attached panel (window kind "chat"). */
 export type PanelTab = "answers" | "transcript"
@@ -47,6 +47,8 @@ export interface Settings {
   stealth: boolean
   autoLaunch: boolean
   shortcuts: Shortcuts
+  /** Whether the setup guide was finished or skipped: until then it opens by itself when the app starts. */
+  setupFinished: boolean
 }
 
 /** The settings every window may change: what to listen to, and the microphone. */
@@ -54,7 +56,7 @@ export type WindowSettings = Pick<Settings, "audioSource" | "audioDeviceId">
 
 /**
  * What a window may ask to change of the shell's settings: any window what to listen to and the microphone; the settings
- * window, which only the user opens, also hiding from capture, starting at login and the shortcuts.
+ * window, which only the user opens, also hiding from capture, starting at login and the shortcuts; the setup guide the shortcuts.
  */
 export interface SettingsPatch {
   audioSource?: AudioSource
@@ -97,7 +99,8 @@ export const DEFAULT_SETTINGS: Settings = {
   audioDeviceId: "",
   stealth: true,
   autoLaunch: false,
-  shortcuts: DEFAULT_SHORTCUTS
+  shortcuts: DEFAULT_SHORTCUTS,
+  setupFinished: false
 }
 
 /** Settings as a window sees them. */

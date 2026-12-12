@@ -34,6 +34,7 @@ function menuItems(windows: WindowManager, actions: TrayActions, coreState: Core
     { label: t("Live transcript"), click: () => windows.showPanel("transcript") },
     { type: "separator" },
     { label: t("Settings…"), click: () => windows.showSettings() },
+    { label: t("Set up Kuroko…"), click: () => windows.showSetup() },
     { label: t("Open the log folder"), click: () => actions.openLogs() },
     { type: "separator" },
     { label: coreStateText(coreState), enabled: false },

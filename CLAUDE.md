@@ -21,7 +21,7 @@ An answer is only useful while the question is still open. New work must not add
 | Part | Runs as | Owns | Never does |
 |---|---|---|---|
 | **Interface** | Sandboxed Chromium windows | Drawing, and capturing audio | Touch files or the network, or read a saved key |
-| **Shell** | The Electron main process | Windows, the tray, macOS permissions, the key vault, the pair of a source's account and its credential, starting the core, telling the core that the Mac woke, running a meeting's capture, the screenshot for a question about the screen, Google's sign-in, the diagnostics export and its own checks | Hold product state or call a model |
+| **Shell** | The Electron main process | Windows, the tray, macOS permissions, the key vault, the pair of a source's account and its credential, starting the core, telling the core that the Mac woke, running a meeting's capture and the setup guide's sound check, the screenshot for a question about the screen, Google's sign-in, the diagnostics export and its own checks | Hold product state or call a model |
 | **Core** | A Node process the shell starts | All product state and logic | Import Electron, draw anything, or assume a window exists |
 
 Every client of a running core speaks one protocol: JSON-RPC 2.0 over a WebSocket on a private Unix socket, with binary frames for audio. There is no network port but the Google sign-in's listener, on 127.0.0.1 for at most five minutes. The clients are the app, the `kuroko` command line, the tests and the evaluation's commands that ask a core. A `kuroko` command or a test that finds no core on its data folder starts one in its own process (`startCore`).
@@ -56,7 +56,7 @@ Inside `packages/core/src`:
 
 Beside the folders, `main.ts` builds the real seams and starts a core (`startCore`), `entry.ts` runs a core as a process, and `bench.ts` hands the evaluation some of the core's own parts (`@kuroko/core/bench`).
 
-**Built:** everything in the table. Of the sources, the `fixture` connector, and those Settings connects: a folder on this Mac, Linear, GitHub, Slack, Notion, and Google's calendar, read only for the brief and the cue. None has been run by hand. A second model's check of an answer's lines, and facts from a tracker's own record. Key terms for speech-to-text, chips, and a meeting's brief and cue, each off until switched on. **Not built:** the slow path on Anthropic's models, Slack's live events, Google's documents, an answer that opens by itself, and the evaluation's simulator and scorers of whole answers.
+**Built:** everything in the table. Of the sources, the `fixture` connector, and those Settings and the setup guide connect: a folder on this Mac, Linear, GitHub, Slack, Notion, and Google's calendar, read only for the brief and the cue. None has been run by hand. A second model's check of an answer's lines, and facts from a tracker's own record. Key terms for speech-to-text, chips, and a meeting's brief and cue, each off until switched on. **Not built:** the slow path on Anthropic's models, Slack's live events, Google's documents, an answer that opens by itself, and the evaluation's simulator and scorers of whole answers.
 
 ### Dependency rules
 

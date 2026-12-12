@@ -3,13 +3,16 @@ import { EventEmitter } from "node:events"
 import { t } from "../../shared/i18n"
 import type { EventChannel, EventMap } from "../../shared/ipc"
 import type { DragStep, PanelTab, SettingsSectionName, WindowKind, WindowsState } from "../../shared/types"
-import { MAIN_TOP_MARGIN, MOVE_STEP, PANEL_OVERLAP, READY_HEIGHT, SETTINGS_BACKGROUND, WINDOW_SPECS } from "./config"
-import { centered, centeredToolbar, clampToolbar, panelPosition, type Point, type Rect } from "./layout"
+import { MAIN_TOP_MARGIN, MOVE_STEP, PANEL_OVERLAP, READY_HEIGHT, SETTINGS_BACKGROUND, SETUP_MARGIN, WINDOW_SPECS } from "./config"
+import { besideRightEdge, centered, centeredToolbar, clampToolbar, leftOf, panelPosition, type Point, type Rect, type Size } from "./layout"
 import type { AppPage } from "./page"
 import type { Placements } from "./placement"
 import { attachContextMenu } from "../copy"
 
-const KINDS: WindowKind[] = ["main", "chat", "settings"]
+const KINDS: WindowKind[] = ["main", "chat", "settings", "setup"]
+
+/** The windows that are ordinary ones, by the title of each one's frame: the others are the overlay's panels. */
+const ORDINARY_TITLES: Readonly<Partial<Record<WindowKind, string>>> = { settings: t("Kuroko Settings"), setup: t("Set up Kuroko") }
 
 /**
  * An overlay window is a non-activating panel: it floats over full-screen apps, and showing or clicking it never
@@ -27,8 +30,8 @@ const OVERLAY_OPTIONS: BrowserWindowConstructorOptions = {
 }
 
 /**
- * Creates and positions the toolbar (main), the panel under it ("chat") and the settings window, and makes the windows on the
- * capture page: none of those kinds, never shown, and destroyed by whoever asks for one. Emits "state" (WindowsState).
+ * Creates and positions the toolbar (main), the panel under it ("chat"), the settings window and the setup guide, and makes the
+ * windows on the capture page: none of those kinds, never shown, and destroyed by whoever asks for one. Emits "state" (WindowsState).
  */
 export class WindowManager extends EventEmitter {
   private windows = new Map<WindowKind, BrowserWindow>()
@@ -167,17 +170,37 @@ export class WindowManager extends EventEmitter {
    */
   showSettings(section: SettingsSectionName | null = null): void {
     this.settingsSection = section
+    this.showOrdinary("settings", () => {
+      if (section !== null) this.send("settings", "windows:settings-section", section)
+    })
+  }
+
+  /**
+   * The setup guide, which the app opens when it starts until the guide was finished, and the user from then on. Like the
+   * settings window it takes focus and there is only ever one.
+   */
+  showSetup(): void {
+    this.showOrdinary("setup")
+  }
+
+  /** Closes the setup guide as its close button does. */
+  closeSetup(): void {
+    this.get("setup")?.close()
+  }
+
+  /** Brings an ordinary window forward with the focus, once `tell` has told it what was asked of it, or makes it where none is open. */
+  private showOrdinary(kind: "settings" | "setup", tell?: () => void): void {
     // Shown by the user while everything is hidden, it is no longer for a show-all to bring back: once closed, that
     // would open it again with nobody asking.
-    if (this.restoreSet) this.restoreSet = this.restoreSet.filter((kind) => kind !== "settings")
-    const open = this.get("settings")
+    if (this.restoreSet) this.restoreSet = this.restoreSet.filter((hidden) => hidden !== kind)
+    const open = this.get(kind)
     if (open) {
-      if (section !== null) this.send("settings", "windows:settings-section", section)
+      tell?.()
       if (open.isMinimized()) open.restore()
       showWindow(open, true)
       return
     }
-    const win = this.create("settings", this.positionFor("settings"))
+    const win = this.create(kind, this.positionFor(kind))
     win.once("ready-to-show", () => showWindow(win, true))
   }
 
@@ -335,16 +358,16 @@ export class WindowManager extends EventEmitter {
     this.windows.clear()
   }
 
-  private create(kind: WindowKind, position: { x: number; y: number }): BrowserWindow {
+  /** Makes a window at a place, and of the size the place gives where it gives one in the spec's stead. */
+  private create(kind: WindowKind, place: Point & Partial<Size>): BrowserWindow {
     const spec = WINDOW_SPECS[kind]
+    const title = ORDINARY_TITLES[kind]
     const win = new BrowserWindow({
-      ...position,
-      // The settings window is an ordinary one: a frame with its title, and nothing showing through.
-      ...(kind === "settings"
-        ? { title: t("Kuroko Settings"), backgroundColor: SETTINGS_BACKGROUND }
-        : { ...OVERLAY_OPTIONS, movable: kind === "main" }),
+      // An ordinary window has a frame with its title, and nothing showing through.
+      ...(title === undefined ? { ...OVERLAY_OPTIONS, movable: kind === "main" } : { title, backgroundColor: SETTINGS_BACKGROUND }),
       width: spec.width,
       height: kind === "chat" ? this.panelHeight() : spec.height,
+      ...place,
       minWidth: spec.minWidth,
       minHeight: kind === "chat" && !this.panelLayout.expanded ? this.panelHeight() : spec.minHeight,
       maxWidth: spec.maxWidth,
@@ -353,16 +376,16 @@ export class WindowManager extends EventEmitter {
       fullscreenable: false,
       resizable: kind === "chat" ? this.panelLayout.expanded : spec.resizable,
       focusable: spec.focusable,
-      // The panel captures audio while hidden. The settings window does nothing out of sight, and its page
+      // The panel captures audio while hidden. An ordinary window does nothing out of sight, and its page
       // is told that it is out of sight only while it is throttled there.
-      webPreferences: this.webPreferences(kind === "settings")
+      webPreferences: this.webPreferences(title !== undefined)
     })
     this.emit("created", kind, win.webContents)
     this.applyStealth(kind, win)
     confine(win.webContents)
     attachContextMenu(win.webContents)
     // The page's own title is the app's name, which would take the place of the window's.
-    if (kind === "settings") win.on("page-title-updated", (e) => e.preventDefault())
+    if (title !== undefined) win.on("page-title-updated", (e) => e.preventDefault())
 
     if ("url" in this.page) void win.loadURL(`${this.page.url}#/${kind}`)
     else void win.loadFile(this.page.file, { hash: `/${kind}` })
@@ -410,11 +433,15 @@ export class WindowManager extends EventEmitter {
     this.emitState()
   }
 
-  /** Hiding from screen capture is for every window. Floating over the other apps is the overlay's alone. */
+  /**
+   * Hiding from screen capture is for every window. Floating over full-screen apps is the overlay's alone: the setup guide
+   * stays above ordinary windows, the browser its steps open among them, and the settings window above none.
+   */
   private applyStealth(kind: WindowKind, win: BrowserWindow): void {
     if (win.isDestroyed()) return
     win.setContentProtection(this.stealth)
-    if (kind === "settings") return
+    if (kind === "setup") win.setAlwaysOnTop(true, "floating")
+    if (ORDINARY_TITLES[kind] !== undefined) return
     win.setSkipTaskbar(true)
     // Above every app window, but below system menus and the dialogs that ask for permissions.
     win.setAlwaysOnTop(true, "modal-panel")
@@ -422,12 +449,20 @@ export class WindowManager extends EventEmitter {
     win.setHiddenInMissionControl(this.stealth)
   }
 
-  /** Where a child window belongs relative to the toolbar. The toolbar is kept where the panel fits (settle). */
-  private positionFor(kind: WindowKind): Point {
+  /**
+   * Where a window belongs: a child of the toolbar relative to it, which is kept where the panel fits (settle), and an ordinary
+   * window on the screen the pointer is on, where the user asked for it. The setup guide's place comes with the size that fits there.
+   */
+  private positionFor(kind: WindowKind): Point & Partial<Size> {
     const main = this.get("main")
     const spec = WINDOW_SPECS[kind]
-    // The settings window opens where the user asked for it: in the middle of the screen the pointer is on.
-    if (kind === "settings") return centered(spec, screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea)
+    if (kind === "settings") {
+      // The guide stays above this window and sends the user to it: it opens beside the guide where it fits there.
+      const guide = this.isVisible("setup") ? (this.get("setup")?.getBounds() ?? null) : null
+      return centered(spec, leftOf(screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea, guide, spec))
+    }
+    // Beside the right edge, so that the browser its steps open shows beside it.
+    if (kind === "setup") return besideRightEdge(spec, screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea, SETUP_MARGIN)
     const area = main ? screen.getDisplayMatching(main.getBounds()).workArea : screen.getPrimaryDisplay().workArea
     if (!main || kind === "main") return centeredToolbar(spec, area, MAIN_TOP_MARGIN)
     const size = this.get(kind)?.getBounds() ?? { width: spec.width, height: kind === "chat" ? this.panelHeight() : spec.height }

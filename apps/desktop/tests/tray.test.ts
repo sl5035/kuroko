@@ -57,8 +57,15 @@ function core(state: CoreState = "ready") {
   return { supervisor, become }
 }
 
-function openTray(supervisor = core().supervisor, openLogs: () => void = () => {}, showSettings: () => void = () => {}): void {
-  createTray({ showMain: () => {}, toggleAll: () => {}, showPanel: () => {}, showSettings } as never, supervisor, { openLogs })
+function openTray(
+  supervisor = core().supervisor,
+  openLogs: () => void = () => {},
+  showSettings: () => void = () => {},
+  showSetup: () => void = () => {}
+): void {
+  createTray({ showMain: () => {}, toggleAll: () => {}, showPanel: () => {}, showSettings, showSetup } as never, supervisor, {
+    openLogs
+  })
 }
 
 const labels = (): Array<string | undefined> => (fake.menus.at(-1) ?? []).map((item) => item.label)
@@ -81,6 +88,22 @@ describe("tray menu", () => {
       ?.find((item) => item.label === "Settings…")
       ?.click?.()
     expect(showSettings).toHaveBeenCalledOnce()
+  })
+
+  // Where the guide is found again once it was finished or skipped: it opens by itself no more.
+  it("opens the setup guide, as it is and on no step", () => {
+    const showSetup = vi.fn()
+    openTray(
+      core().supervisor,
+      () => {},
+      () => {},
+      showSetup
+    )
+    fake.menus
+      .at(-1)
+      ?.find((item) => item.label === "Set up Kuroko…")
+      ?.click?.()
+    expect(showSetup).toHaveBeenCalledExactlyOnceWith()
   })
 
   it("has a tooltip naming Kuroko, with no shortcut hint", () => {

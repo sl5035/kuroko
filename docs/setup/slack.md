@@ -4,6 +4,8 @@ Kuroko reads the channels you choose in one Slack workspace with the user token 
 
 **What was run.** The connector is written from Slack's Web API reference and is tested against responses written from it. It has **not yet been run against a real workspace.** Settings connects Slack; this page says what that takes, and what Kuroko then does.
 
+**The app's setup guide has these steps, each with a button that opens the page it names:** choose **Set up Kuroko…** in Kuroko's menu in the menu bar, then **Sources**, then **Slack**.
+
 ## Before you start
 
 - **An admin may have to approve the app.** By default any member of a workspace can install an app. A Workspace Owner can turn on app approval, and in an Enterprise organization it is on for every workspace once the organization has set an app policy. Installing then needs approval, which members may be allowed to ask for, and whoever approves it approves the scopes the app asks for: the messages and names of the public channels and of the private channels you are in, and who people are. Wait for that approval: Kuroko offers no other way in.

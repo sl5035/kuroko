@@ -4,6 +4,8 @@ Kuroko reads your Google calendar through a client that you make in a Google Clo
 
 **What was run.** The sign-in and the calendar's read are written from Google's pages and are tested against answers written from them. They have **not yet been run against Google,** and nobody has clicked through the steps below: their labels are quoted from Google's help pages, and the first real connection has to confirm them. Settings connects Google, and Kuroko reads its calendar for the meeting brief and the cue, each off until you switch it on in Settings, Calendar: while both are off Kuroko reads nothing ([using-kuroko.md](../using-kuroko.md#googles-calendar)).
 
+**The app's setup guide has these steps, each with a button that opens the page it names:** choose **Set up Kuroko…** in Kuroko's menu in the menu bar, then **Sources**, then **Google Calendar**.
+
 ## Make a client at Google
 
 The labels are Google's own, as its help pages had them on the day at the foot of this page.

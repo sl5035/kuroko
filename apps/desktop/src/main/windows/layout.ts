@@ -40,6 +40,27 @@ export function centered(size: Size, area: Rect): Point {
   return { x: Math.round(area.x + (area.width - size.width) / 2), y: Math.round(area.y + (area.height - size.height) / 2) }
 }
 
+/**
+ * The setup guide's first place on a display: against the right edge of its work area and in the middle of its height, `margin`
+ * from the edges, and no larger than the work area leaves room for.
+ */
+export function besideRightEdge(size: Size, area: Rect, margin: number): Rect {
+  const width = Math.min(size.width, area.width - 2 * margin)
+  const height = Math.min(size.height, area.height - 2 * margin)
+  return { x: area.x + area.width - margin - width, y: Math.round(area.y + (area.height - height) / 2), width, height }
+}
+
+/**
+ * What of a work area lies left of a window that stands in it, where something of `size` fits there, else the whole area:
+ * the settings window opens clear of the setup guide, which stays above it.
+ */
+export function leftOf(area: Rect, taken: Rect | null, size: Size): Rect {
+  if (taken === null) return area
+  const within = taken.x < area.x + area.width && taken.x + taken.width > area.x
+  const width = taken.x - area.x
+  return within && width >= size.width ? { ...area, width } : area
+}
+
 /** Like Math.min(Math.max()), but when `min` exceeds `max` the lower edge wins, so the top or left stays visible. */
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))

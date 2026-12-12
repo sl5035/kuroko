@@ -38,13 +38,14 @@ function linesWithData({ name, text }: SourceFile): string[] {
 describe("a file of the interface in which a secret is typed or sent", () => {
   const files = interfaceSource().filter(holdsSecret)
 
-  it("is the form of a key, the forms of a source's credential, or the form of Google's client", () => {
+  it("is the form of a key, in Settings or in the setup guide, the forms of a source's credential, or the form of Google's client", () => {
     const names = files.map(({ name }) => name).sort()
 
     expect(names).toEqual([
       "src/renderer/windows/SettingsKeys.tsx",
       "src/renderer/windows/SettingsSourceCredential.tsx",
-      "src/renderer/windows/SettingsSourceGoogle.tsx"
+      "src/renderer/windows/SettingsSourceGoogle.tsx",
+      "src/renderer/windows/SetupKeys.tsx"
     ])
   })
 
