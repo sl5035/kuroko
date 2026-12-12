@@ -13,6 +13,7 @@ import type { generateTeamWorkspace } from "./generate/team/workspace"
 import { recordLineChecks, RECORDINGS_DIR, type LineCheckSeams } from "./lines/command"
 import { recordMeeting } from "./meeting/command"
 import { parsePrepareArgs, runPrepare } from "./prepare/command"
+import { parseReadingArgs, READING, runReading } from "./reading/command"
 import { LABELS_FILE, MEETING_FILE } from "./meeting/labels"
 import { RETRIEVAL_RESULT_DIR, runRetrieval } from "./retrieval/command"
 import { runScoring, SCORING_USAGE, type ScoringSeams } from "./scoring/command"
@@ -129,6 +130,12 @@ const USAGE = `usage: pnpm eval <command>
                      already is left as it is unless --again says to prepare it again from scratch, a half-prepared one is
                      prepared again from scratch, and no unit is put to the model once this run's calls have cost more than
                      the limit
+  reading --workspace <dir> [--workspace <dir> …] --homes <dir> --out <path>
+                     measure how the core read each team workspace into its on and off homes that prepare made, against the
+                     truth its generator holds for the workspace's seed: the statements of a decision's value a claim was read
+                     from, by place and wording, the look-alike lines read as a decision and with what speech act, and how the
+                     claims of each decision were filed on topics; write <path>.json and its tables to <path>.md, print the
+                     tables, and refuse a workspace the generator does not write or a home not prepared from it; no model is called
 ${SCORING_USAGE}
 ${ANALYSIS_USAGE}
 ${RECORDER_USAGE}`
@@ -170,6 +177,8 @@ export async function run(argv: string[], host: EvalHost, dir: string = SMALL_WO
   if (answersOptions !== undefined) return runAnswers(answersOptions, host, { clock: seams.clock ?? systemClock(), core: seams.core })
   const prepareOptions = argv[0] === PREPARE ? parsePrepareArgs(argv.slice(1)) : undefined
   if (prepareOptions !== undefined) return runPrepare(prepareOptions, host, { clock: seams.clock ?? systemClock(), core: seams.core })
+  const readingOptions = argv[0] === READING ? parseReadingArgs(argv.slice(1)) : undefined
+  if (readingOptions !== undefined) return runReading(readingOptions, host)
   if (argv.length === 2 && argv[0] === GENERATE && isGeneratedSet(argv[1])) {
     return runGenerate(argv[1], host, seams.generatedDir ?? GENERATED_DIR)
   }

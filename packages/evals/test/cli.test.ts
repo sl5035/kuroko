@@ -72,6 +72,12 @@ const USAGE = `usage: pnpm eval <command>
                      already is left as it is unless --again says to prepare it again from scratch, a half-prepared one is
                      prepared again from scratch, and no unit is put to the model once this run's calls have cost more than
                      the limit
+  reading --workspace <dir> [--workspace <dir> …] --homes <dir> --out <path>
+                     measure how the core read each team workspace into its on and off homes that prepare made, against the
+                     truth its generator holds for the workspace's seed: the statements of a decision's value a claim was read
+                     from, by place and wording, the look-alike lines read as a decision and with what speech act, and how the
+                     claims of each decision were filed on topics; write <path>.json and its tables to <path>.md, print the
+                     tables, and refuse a workspace the generator does not write or a home not prepared from it; no model is called
   score <answers file> --workspace <dir> [--workspace <dir> ...] [--out <dir>]
                      give each answer of an answers file its verdict by rule against the gold of its workspace, and write
                      the accuracy, the outdated answers, the citations, the times and the costs of each version, the versions
@@ -323,6 +329,9 @@ describe("a command line that is not understood", () => {
     [["time-embeddings"]],
     [["time-embeddings", "--cold", "2"]],
     [["Time-embeddings", "text-embedding-3-small"]],
+    [["reading"]],
+    [["reading", "--workspace", "a", "--homes", "h"]],
+    [["Reading", "--workspace", "a", "--homes", "h", "--out", "o"]],
     [["Record", "fixture"]],
     [["probes", "fixture"]],
     [["--container", "chat", "record", "fixture"]]
