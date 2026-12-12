@@ -25,7 +25,10 @@ export const VERSION_NAMES = [
   "same-layout-small",
   "read-all-small",
   "timeline-built-small",
-  "timeline-full-small"
+  "timeline-full-small",
+  "rag-new",
+  "rag-history-new",
+  "timeline-tracker"
 ] as const
 
 export type VersionName = (typeof VERSION_NAMES)[number]
@@ -80,7 +83,11 @@ export const VERSIONS: Readonly<Record<VersionName, Version>> = {
   "same-layout-small": { ...LATER, evidence: "statements", excerptHistory: true, model: "small" },
   "read-all-small": { ...LATER, evidence: "workspace", excerptHistory: false, model: "small" },
   "timeline-built-small": { ...LATER, evidence: "pack", excerptHistory: true, model: "small" },
-  "timeline-full-small": { ...LATER, evidence: "pack", excerptHistory: true, model: "small" }
+  "timeline-full-small": { ...LATER, evidence: "pack", excerptHistory: true, model: "small" },
+  // What rag, rag-history and timeline are shown, under the text every later version is told and with no check, so that they compare.
+  "rag-new": { ...LATER, evidence: "hits", excerptHistory: false, model: "fast" },
+  "rag-history-new": { ...LATER, evidence: "hits", excerptHistory: true, model: "fast" },
+  "timeline-tracker": { ...LATER, evidence: "hits", excerptHistory: false, tracker: "dated", model: "fast" }
 }
 
 const CITATION_SCHEMA = z.strictObject({ source: z.string(), objectId: z.string() })

@@ -112,6 +112,19 @@ describe("a version with no check", () => {
     expect(line).toMatchObject({ version: twin, model: SMALL, answer: ANSWER, draft: null })
   })
 
+  test.each([
+    ["rag-new", "rag"],
+    ["rag-history-new", "rag-history"],
+    ["timeline-tracker", "timeline"]
+  ] as const)("%s asks the answer model once, over what %s is shown, under the text every later version is told", async (twin, of) => {
+    const { line, calls } = await answered(twin, () => ({ text: answerReply(ANSWER, ["E2"]) }))
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.request.system).toBe(EVERY_KIND_INSTRUCTIONS)
+    expect(messageOf(calls[0] as Call)).toContain(showEvidence(EXCERPTS, ITEMS, VERSIONS[of]).block)
+    expect(line).toMatchObject({ version: twin, answer: ANSWER, draft: null })
+  })
+
   test("a version shown more than the hits of one search is not answered on them alone", async () => {
     await expect(answered("rag-lines", () => ({ text: answerReply(ANSWER) }))).rejects.toThrow(
       "rag-lines is shown line-days, and answers are only put together here from the hits of one search"

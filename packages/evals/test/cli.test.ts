@@ -55,7 +55,9 @@ const USAGE = `usage: pnpm eval <command>
                      timeline-nodates, timeline-small, rag-lines, rag-wide, same-layout, read-all, timeline-built,
                      timeline-full, full-no-spoken, full-no-marks, full-no-linking, and the small model's rag-small,
                      rag-history-small, rag-lines-small, rag-wide-small, same-layout-small, read-all-small,
-                     timeline-built-small and timeline-full-small; those shown the product's pack only with --homes),
+                     timeline-built-small and timeline-full-small, and rag-new, rag-history-new and timeline-tracker, shown
+                     what rag, rag-history and timeline are under the later versions' prompt; those shown the product's
+                     pack only with --homes),
                      <n> questions at a time, 4 unless told otherwise, and append a line for each answer to <file>; what
                      the file holds an answer of is not asked again, and the run stops once the answers it wrote cost more
                      than <n> dollars, 5 unless told otherwise

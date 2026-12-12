@@ -21,7 +21,10 @@ const LATER: Record<string, [string, string]> = {
   "same-layout-small": ["statements", "small"],
   "read-all-small": ["workspace", "small"],
   "timeline-built-small": ["pack", "small"],
-  "timeline-full-small": ["pack", "small"]
+  "timeline-full-small": ["pack", "small"],
+  "rag-new": ["hits", "fast"],
+  "rag-history-new": ["hits", "fast"],
+  "timeline-tracker": ["hits", "fast"]
 }
 
 describe("the later versions", () => {
@@ -32,7 +35,8 @@ describe("the later versions", () => {
     for (const version of later) {
       const { evidence, model, instructions, check, tracker } = VERSIONS[version]
       expect([evidence, model], version).toEqual(LATER[version])
-      expect({ instructions, check, tracker }, version).toEqual({ instructions: "every-kind", check: false, tracker: "none" })
+      const shownTracker = version === "timeline-tracker" ? "dated" : "none"
+      expect({ instructions, check, tracker }, version).toEqual({ instructions: "every-kind", check: false, tracker: shownTracker })
     }
   })
 
@@ -47,6 +51,16 @@ describe("the later versions", () => {
     const { evidence, excerptHistory, tracker } = VERSIONS[version]
 
     expect(VERSIONS[`${version}-small`]).toMatchObject({ evidence, excerptHistory, tracker, check: false, model: "small" })
+  })
+
+  test.each([
+    ["rag-new", "rag"],
+    ["rag-history-new", "rag-history"],
+    ["timeline-tracker", "timeline"]
+  ] as const)("%s is shown what %s is shown, answered by the same model with no check", (version, of) => {
+    const { evidence, excerptHistory, tracker, model } = VERSIONS[of]
+
+    expect(VERSIONS[version]).toMatchObject({ evidence, excerptHistory, tracker, model, check: false })
   })
 
   test.each(Object.keys(LATER))("an answer of %s can be kept in the answers file", (version) => {
