@@ -128,6 +128,8 @@ export interface StartCoreOptions {
   replacedDecisionMarks?: boolean
   /** Whether a decision whose question names no topic is looked for by search, as when omitted: false, for an evaluation, by name alone. */
   topicsByMeaning?: boolean
+  /** Evaluation only: false lists no open proposal in a decision's record, and gives none while one is open; true when omitted. */
+  spokenInRecords?: boolean
 }
 
 /** A running core. */
@@ -160,6 +162,7 @@ interface Parts {
   replacedDecisionMarks: boolean
   /** Whether a reading looks a decision whose question names no topic up by search. */
   topicsByMeaning: boolean
+  spokenInRecords: boolean
 }
 
 /** A backup swapped in for the database, on which no open of the store has succeeded yet. */
@@ -315,7 +318,8 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       cassette,
       backups = false,
       replacedDecisionMarks = true,
-      topicsByMeaning = true
+      topicsByMeaning = true,
+      spokenInRecords = true
     } = options
     return await serve({
       paths,
@@ -332,7 +336,8 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       keepsBackups: backups,
       restored: swap !== undefined,
       replacedDecisionMarks,
-      topicsByMeaning
+      topicsByMeaning,
+      spokenInRecords
     })
   } catch (err) {
     db?.close()
@@ -621,6 +626,7 @@ async function serve(parts: Parts): Promise<Core> {
     ...seams,
     runner: models,
     retrieve,
+    spokenInRecords: parts.spokenInRecords,
     bringUpToDate(subjectId) {
       const onFactsChanged = (subjectIds: string[]): void => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
       bringFactsUpToDate({ db, clock, logger, onFactsChanged }, subjectId)
@@ -690,6 +696,7 @@ async function serve(parts: Parts): Promise<Core> {
     verdictModel,
     topicSearch,
     replacedDecisionMarks: parts.replacedDecisionMarks,
+    spokenInRecords: parts.spokenInRecords,
     ...accounts,
     devMethods,
     startedAt,

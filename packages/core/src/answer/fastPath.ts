@@ -49,6 +49,8 @@ export interface FastPathSeams {
   bringUpToDate: BringUpToDate
   /** Whether a chunk that states a decision a later written one replaced is marked as stating it, as it is when omitted. */
   replacedDecisionMarks?: boolean
+  /** Whether a decision's record lists the proposals still open after it, as it does when omitted; false only for an evaluation. */
+  spokenInRecords?: boolean
 }
 
 export interface FastPathRequest {
@@ -208,7 +210,7 @@ export async function runFastPath(
     throw new SearchFailedError("the search found nothing, and no leg of it ended well")
   }
   // The question is asked all the same: the screen, the meeting and general knowledge can answer what the team's sources do not.
-  const { pack, nothing } = packHits(seams, retrieval, withdraw, progress)
+  const { pack, nothing } = packHits(seams, retrieval, { withdraw, meetingId }, progress)
   progress.pack = pack
   // Written before the excerpts leave the Mac: what was read is on record whatever comes of the request.
   const chunkIds = pack.excerpts.map((excerpt) => excerpt.chunk.id)
@@ -340,13 +342,18 @@ export interface PackedHits {
 }
 
 /** The seams the packing reads the store and the records through. */
-export type PackSeams = Pick<FastPathSeams, "db" | "clock" | "bringUpToDate" | "replacedDecisionMarks">
+export type PackSeams = Pick<FastPathSeams, "db" | "clock" | "bringUpToDate" | "replacedDecisionMarks" | "spokenInRecords">
 
 /**
  * Packs a search's hits as the fast path does: none once a hit has changed since it was cut, nor where none counts as found, as `grounded`
- * says unless `withdraw` is on; else each hit's chunk in order, marked, and the records they bring.
+ * says unless `withdraw` is on; else each hit's chunk in order, marked, and the records they bring, none cited in the meeting asked in.
  */
-export function packHits(seams: PackSeams, { hits, legs }: Hits, withdraw: boolean, progress: FastPathProgress): PackedHits {
+export function packHits(
+  seams: PackSeams,
+  { hits, legs }: Hits,
+  { withdraw, meetingId }: { withdraw: boolean; meetingId: string | undefined },
+  progress: FastPathProgress
+): PackedHits {
   const current = currentChunks(seams.db, hits)
   progress.stale = hits.length - current.length
   // Once a line that rests on meaning alone waits for its check, what search by meaning alone found can be asked about.
@@ -355,17 +362,23 @@ export function packHits(seams: PackSeams, { hits, legs }: Hits, withdraw: boole
   const chunks = found && progress.stale === 0 ? current : []
   // Why the sources give nothing to answer from, when they give nothing: what was found has changed since, or nothing was.
   const nothing: PackedHits["nothing"] = chunks.length > 0 ? undefined : found ? "source_stale" : "nothing_found"
-  return { pack: packWithRecords(seams, chunks, progress), current, nothing }
+  return { pack: packWithRecords(seams, chunks, meetingId, progress), current, nothing }
 }
 
 /**
  * Packs the chunks, each marked with what it states that later changes replaced, with the record of each item they name, each brought up
  * to date first: an item whose text is behind gives none. Then the record of each topic whose decision they state, each read once a pack.
  */
-function packWithRecords(seams: PackSeams, chunks: readonly ChunkRow[], progress: FastPathProgress): EvidencePack {
+function packWithRecords(
+  seams: PackSeams,
+  chunks: readonly ChunkRow[],
+  meetingId: string | undefined,
+  progress: FastPathProgress
+): EvidencePack {
   let named = false
   let stated = false
   const topics = new Map<string, TopicRecord | undefined>()
+  const proposals = seams.spokenInRecords !== false
   const packedAt = seams.clock.monotonic()
   try {
     const recordOf = (key: string): PackedRecord | undefined => {
@@ -377,7 +390,11 @@ function packWithRecords(seams: PackSeams, chunks: readonly ChunkRow[], progress
     const topicsOf = (chunk: ChunkRow): TopicRecord[] =>
       chunkTopics(seams.db, chunk).flatMap((topicId) => {
         named = true
-        if (!topics.has(topicId)) topics.set(topicId, topicRecord(seams.db, topicId))
+        if (!topics.has(topicId)) {
+          const record = topicRecord(seams.db, topicId, { proposals })
+          // One with no decision written is cited where its latest proposal was made, which can be this very meeting.
+          topics.set(topicId, record !== undefined && ofMeeting(record.chunk, meetingId) ? undefined : record)
+        }
         return topics.get(topicId) ?? []
       })
     // Called only for an item a chunk the pack asks of states a value of, packed or not: a pack none of whose chunks states one is timed
@@ -415,6 +432,11 @@ function byMeaningAlone({ hits }: Retrieval, pack: EvidencePack): Set<number> {
 export function looked(legs: Retrieval["legs"]): boolean {
   const statuses = Object.values(legs)
   return statuses.includes("ok") || statuses.every((status) => status === "off")
+}
+
+/** Whether a chunk holds lines of the meeting the question was asked in, whose units are keyed `meeting:<id>:<n>`. */
+export function ofMeeting({ source, unitKey }: ChunkRow, meetingId: string | undefined): boolean {
+  return meetingId !== undefined && source === "meeting" && unitKey.startsWith(`meeting:${meetingId}:`)
 }
 
 /** The chunks of the hits, in their order, without those that are gone or were cut from a version that is no longer live. */

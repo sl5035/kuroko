@@ -13,7 +13,7 @@ import type { BringUpToDate } from "./entityRoute"
 import { wrapExcerpts, type Excerpt } from "./evidence"
 import { changedDuring, linesDuring, RECORD_FIELDS } from "./factLine"
 import type { AskedPredicate } from "./factQuestion"
-import { looked, saidRecord, unchanged } from "./fastPath"
+import { looked, ofMeeting, saidRecord, unchanged } from "./fastPath"
 import {
   NOT_RUN,
   READ_TOOL,
@@ -356,11 +356,6 @@ function excerptsSent(registry: ExcerptRegistry, showing: readonly Showing[]): E
     const excerpt = shown.status === "new" || shown.status === "whole" ? registry.excerpt(shown.n) : undefined
     return excerpt === undefined ? [] : [excerpt]
   })
-}
-
-/** Whether a chunk holds lines of the meeting the question was asked in, whose units are keyed `meeting:<id>:<n>`. */
-function ofMeeting({ source, unitKey }: ChunkRow, meetingId: string | undefined): boolean {
-  return meetingId !== undefined && source === "meeting" && unitKey.startsWith(`meeting:${meetingId}:`)
 }
 
 /** What a look-up that shows no excerpt is answered: the sentence in its place, under a step that found nothing. */

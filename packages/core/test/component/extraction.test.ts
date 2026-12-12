@@ -1,3 +1,5 @@
+import fs from "node:fs"
+import path from "node:path"
 import type { MethodResult } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { CONNECTORS } from "../../src/connectors/registry"
@@ -236,14 +238,20 @@ const NOTHING_DROPPED = {
 
 type Reading = MethodResult<"dev.extractUnit">
 
-/** A whole core with the small workspace loaded, a key for the scripted OpenAI, and the end of every answer it tells of. */
-async function sampleCore(options: Pick<TestCoreOptions, "topicsByMeaning"> = {}) {
+/**
+ * A whole core with the small workspace loaded, or the copy of it a test names, a key for the scripted OpenAI, and the end of every
+ * answer it tells of.
+ */
+async function sampleCore({
+  workspace = SMALL_WORKSPACE,
+  ...options
+}: { workspace?: string } & Pick<TestCoreOptions, "topicsByMeaning" | "spokenInRecords"> = {}) {
   const secrets = memorySecrets({ "openai.apiKey": KEY })
   const testCore = await ownTestCore({ ...options, devMethods: true, clock: clockAfter(SMALL_WORKSPACE), secrets })
   const ended = new Set<string>()
   testCore.client.on("answer.done", ({ answerId }) => void ended.add(answerId))
   await testCore.client.subscribe(["answer.done"])
-  await testCore.client.call("dev.seed", { path: SMALL_WORKSPACE })
+  await testCore.client.call("dev.seed", { path: workspace })
   return { ...testCore, db: ownConnection(testCore), ended }
 }
 
@@ -422,9 +430,9 @@ const ORDERS: [order: string, replies: readonly WrittenReply[]][] = [
 ]
 
 /** The record of a decision in the evidence a model was sent: its number, and its lines as the model reads them. */
-function decisionRecordIn(request: LlmRequest | undefined): { n: number; lines: string[] } {
+function decisionRecordIn(request: LlmRequest | undefined, label = DECISION_LABEL): { n: number; lines: string[] } {
   const sent = (request?.messages[0]?.text ?? "").split("\n")
-  const at = sent.findIndex((line) => line.endsWith(`] ${DECISION_LABEL}`))
+  const at = sent.findIndex((line) => line.endsWith(`] ${label}`))
   const number = /^\[E(\d+)\] /.exec(sent[at] ?? "")?.[1]
   if (number === undefined) throw new Error("the evidence holds no record of a decision")
   const after = sent.slice(at + 1)
@@ -609,5 +617,100 @@ describe("the small workspace's cap, the thread's decision read on a question wo
     expect(byThree.subject?.id === byFive.subject?.id).toBe(joined)
     expect(held(byFive)).toEqual(joined ? [[[CAP_OF_THREE], CAP_OF_FIVE]] : [[[CAP_OF_FIVE], undefined]])
     expect(held(byThree)).toEqual(joined ? [[[CAP_OF_THREE], CAP_OF_FIVE]] : [[[CAP_OF_THREE], undefined]])
+  })
+})
+
+// A line the small workspace's meeting ends with in a copy of it alone: another cap, decided aloud, which nothing written takes up.
+const SAID_TWO = "cap webhook retries at 2"
+const MEETING_STRETCH = "transcript_segment:billing-sync-2026-11-04/8"
+const TWO_PROPOSED = `proposal (meeting), decided aloud in a meeting on 2026-11-04, not written down yet: ${SAID_TWO}`
+// A record that holds words of the meeting is as private as the meeting.
+const PRIVATE_DECISION_LABEL = "record of a decision · visibility: private"
+/** The replies written by hand, with the meeting's last stretch deciding the cap aloud. */
+const DECIDING_ALOUD: readonly WrittenReply[] = SMALL_REPLIES.map((written) =>
+  written.objectId !== MEETING_STRETCH
+    ? written
+    : {
+        ...written,
+        statements: [
+          {
+            line: 3,
+            quote: SAID_TWO,
+            basis: "The meeting decides the webhook retry cap.",
+            speech_act: "decides",
+            subject: "new",
+            new_topic: RETRY_CAP,
+            predicate: "decision",
+            value: "Cap webhook retries at 2.",
+            person: "",
+            date_phrase: "",
+            date_iso: "",
+            since_phrase: "",
+            since_iso: "",
+            replaces: ""
+          }
+        ]
+      }
+)
+
+/** A copy of the small workspace in a folder of the test's own, named as the original so its account is too, whose meeting ends so. */
+function workspaceDecidingAloud(): string {
+  const folder = path.join(ownTempHome().home, "small")
+  fs.cpSync(SMALL_WORKSPACE, folder, { recursive: true })
+  const createdAt = "2026-11-04T15:01:20.000Z"
+  const payload = {
+    url: null,
+    createdAt,
+    authorName: "Jonas Reiter",
+    meetingId: "billing-sync-2026-11-04",
+    meetingTitle: "Billing sync",
+    seq: 10,
+    channel: "system",
+    startMs: 72500,
+    endMs: 76000,
+    text: `One more thing: let us ${SAID_TWO} instead.`
+  }
+  const said = {
+    source: "meeting",
+    objectId: "transcript_segment:billing-sync-2026-11-04/10",
+    sourceVersion: createdAt,
+    via: "backfill",
+    occurredAt: createdAt,
+    actorRef: null,
+    visibility: "private",
+    kind: "transcript_segment",
+    op: "upsert",
+    payload
+  }
+  fs.appendFileSync(path.join(folder, "meetings.jsonl"), `${JSON.stringify(said)}\n`)
+  return folder
+}
+
+describe("the small workspace's cap on webhook retries, decided aloud in its meeting after the thread and never written down", () => {
+  test("is listed after the two decisions written, the 3 still the latest read, in the record the answer model is sent", async () => {
+    const testCore = await sampleCore({ workspace: workspaceDecidingAloud() })
+    await readEveryUnit(testCore, DECIDING_ALOUD)
+    testCore.providers.openai.reply(["NOT_RECORDED\n"])
+
+    const { facts } = await testCore.client.call("facts.get", { key: RETRY_CAP })
+    const { request } = await capAnswer(testCore)
+
+    expect(facts.map(({ current }) => current.map(({ text }) => text))).toEqual([[CAP_OF_THREE]])
+    expect(decisionRecordIn(request, PRIVATE_DECISION_LABEL).lines).toEqual([FIVE_REPLACED, THREE_LATEST, TWO_PROPOSED])
+  })
+
+  test("leaves the record out while the cap decided aloud is open, as before, on a core started with spoken lines switched off in records", async () => {
+    const testCore = await sampleCore({ workspace: workspaceDecidingAloud(), spokenInRecords: false })
+    await readEveryUnit(testCore, DECIDING_ALOUD)
+    testCore.providers.openai.reply(["NOT_RECORDED\n"])
+
+    const { facts } = await testCore.client.call("facts.get", { key: RETRY_CAP })
+    const { request } = await capAnswer(testCore)
+
+    expect(facts.flatMap(({ history }) => history.filter(({ status }) => status === "proposed").map(({ text }) => text))).toEqual([
+      SAID_TWO
+    ])
+    expect(request?.messages[0]?.text).toContain(SAID_TWO)
+    expect(request?.messages[0]?.text).not.toContain("record of a decision")
   })
 })

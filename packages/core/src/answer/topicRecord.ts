@@ -8,25 +8,31 @@ import type { DatedLine, TopicRecord } from "./evidence"
 // No direct message is read, yet a record that held one's words would say so before it said private or public.
 const NARROWEST_FIRST: readonly Visibility[] = ["dm", "private", "public"]
 
-/** The record of a topic's decision, or undefined where none is to join a pack. */
-export function topicRecord(db: Db, topicId: string): TopicRecord | undefined {
+/**
+ * The record of a topic's decision, or undefined where none is to join a pack: its decisions, then each proposal still open. With
+ * `proposals` false it gives none while one is open.
+ */
+export function topicRecord(db: Db, topicId: string, { proposals = true }: { proposals?: boolean } = {}): TopicRecord | undefined {
   const topic = readEntity(db, topicId)
   if (topic?.type !== "topic" || topic.label === "") return undefined
   const facts = subjectFacts(db, topicId).filter(({ predicate }) => predicate === "decision")
-  // While a proposal or a dispute is open, what was decided is not settled, and a record would say that it is.
-  if (facts.some(({ status, validTo }) => status !== "asserted" && validTo === null)) return undefined
+  // A proposal or a dispute still open is a later word that nothing written took up: it follows the decisions, oldest first.
+  const open = facts.filter(({ status, validTo }) => status !== "asserted" && validTo === null).reverse()
+  if (!proposals && open.length > 0) return undefined
   const [latest, ...alongside] = facts.filter(({ status, validTo }) => status === "asserted" && validTo === null)
-  if (latest === undefined || alongside.length > 0) return undefined
-  const replaced = facts.find(({ status, closedBy }) => status === "asserted" && closedBy === latest.episodeId)
-  const stretches = replaced === undefined ? [latest] : [replaced, latest]
+  if (alongside.length > 0) return undefined
+  const replaced = facts.find(({ status, closedBy }) => status === "asserted" && closedBy === latest?.episodeId)
+  const decisions = [replaced, latest].flatMap((stretch) => stretch ?? [])
+  const stretches = [...decisions, ...open]
   const said = stretches.flatMap((stretch) => {
     const claims = factEvidence(db, stretch.episodeId)
     const basis = claims.find(({ role }) => role === "basis")
     return basis === undefined ? [] : [{ stretch, claims, basis }]
   })
-  const newest = said.at(-1)
-  if (said.length !== stretches.length || newest === undefined) return undefined
-  const chunk = statingChunk(db, newest.basis, newest.stretch.valueText)
+  // Cited where the latest decision was written, or, where none was, where the latest proposal was made.
+  const cited = said.at(decisions.length > 0 ? decisions.length - 1 : -1)
+  if (said.length !== stretches.length || cited === undefined) return undefined
+  const chunk = statingChunk(db, cited.basis, cited.stretch.valueText)
   if (chunk === undefined || !cutFromLive(db, chunk)) return undefined
   const claims = said.flatMap((each) => each.claims)
   // A claim of a version its source has since hidden or replaced waits to be read again: the source no longer says it.
@@ -35,7 +41,9 @@ export function topicRecord(db: Db, topicId: string): TopicRecord | undefined {
   if (visibility === undefined) return undefined
   return {
     chunk,
-    lines: said.map(({ stretch, basis }) => decisionLine(stretch, basis.source)),
+    lines: said.map(({ stretch, basis }) =>
+      stretch.status === "asserted" ? decisionLine(stretch, basis.source) : proposalLine(stretch, basis)
+    ),
     topicId,
     objects: eachOnce(claims),
     visibility
@@ -56,12 +64,27 @@ function statingChunk(db: Db, { accountId, source, objectId, eventSeq }: FactEvi
 export function decisionLine({ valueText, validFrom, validTo }: DatedFact, source: string): DatedLine {
   const written = dayOf(validFrom)
   const until = validTo === null ? "the latest read" : `replaced on ${dayOf(validTo)}`
-  // A record's lines are told apart by its line breaks, and a quote of a message can hold one.
-  return {
-    text: `decision (${source}), written ${written}, ${until}: ${valueText.replace(/\s+/g, " ").trim()}`,
-    at: written,
-    ownTime: true
-  }
+  return { text: `decision (${source}), written ${written}, ${until}: ${oneLine(valueText)}`, at: written, ownTime: true }
+}
+
+/**
+ * A proposal as a line of the record, worded so that nobody takes it for a decision: where it was read, whether it was decided aloud,
+ * said or written, its day, that nothing written took it up, and its own words.
+ */
+export function proposalLine(
+  { valueText, validFrom, basis }: DatedFact,
+  { source, speechAct }: Pick<FactEvidence, "source" | "speechAct">
+): DatedLine {
+  const day = dayOf(validFrom)
+  const spoken = `${speechAct === "decides" ? "decided aloud" : "said"} in a meeting on ${day}, not written down yet`
+  const how = basis === "said" ? spoken : `written ${day}, not taken as the decision`
+  // No value began to hold that day, so no line of an answer is taken as replaced by this one.
+  return { text: `proposal (${source}), ${how}: ${oneLine(valueText)}`, at: day, ownTime: false }
+}
+
+// A record's lines are told apart by its line breaks, and a quote of a message can hold one.
+function oneLine(words: string): string {
+  return words.replace(/\s+/g, " ").trim()
 }
 
 /** The narrowest visibility of the versions the claims were read from, read without their content; undefined where the log lacks one. */
