@@ -485,8 +485,8 @@ function searched(db: Db, read: ReadDecision, question: string, planning: Planni
 }
 
 /**
- * The decision in force on each topic found that a verdict may set the decision read beside, with the pair it would judge: one written
- * earlier, whose words are still stored.
+ * The decision in force on each topic found that a verdict may set the decision read beside, with the pair it would judge: one stated
+ * earlier, whose words are still stored. A written decision read is set beside a topic's open proposal where nothing written is in force.
  */
 function judgeable(
   db: Db,
@@ -496,7 +496,8 @@ function judgeable(
   planning: Planning
 ): { standing: DecisionClaim; pair: HeldPair }[] {
   return found.flatMap((topic) => {
-    const standing = decisionInForce(db, topic, planning.previous)
+    // Only a written decision is set beside a proposal: a spoken one would end it whatever the verdict, a conflict too.
+    const standing = decisionInForce(db, topic, planning.previous, !read.line.spoken)
     // Set beside a later decision, it would close a stretch of the topic's past that no verdict compared it with.
     if (standing === undefined || standing.effectiveFrom >= read.effectiveFrom) return []
     const pair = verdictPair(db, question, read, standing, planning.timeZone)
@@ -527,6 +528,8 @@ function byVerdict(read: ReadDecision, standing: DecisionClaim, judged: JudgedPa
     case "same":
       return { ...filed, key: standing.valueKey }
     case "conflicts":
+      // Beside a proposal nothing written stands to close: the written decision takes it up as a name of the topic would.
+      if (standing.tier > PREDICATES.decision.authoritativeTier) return filed
       // Neither replaces the other: the newer is proposed beside the one in force and closes nothing. An older one there would only
       // dispute what stood at its own time, so it goes apart.
       return isLater(read, standing) ? { ...filed, tier: Math.min(filed.tier + 1, TIERS.spoken) } : founding(read)
@@ -565,12 +568,17 @@ function lineOf(db: Db, claim: DecisionClaim): Omit<HeldSide, "day"> | undefined
   return line === undefined ? undefined : { line: line.text, quote: { start: quoteStart - line.offset, end: quoteEnd - line.offset } }
 }
 
-/** The basis of a topic's asserted open stretch, folded from its decision claims less those of the readings being replaced. */
-function decisionInForce(db: Db, topic: string, previous: readonly string[]): DecisionClaim | undefined {
+/**
+ * The basis of a topic's asserted open stretch, folded from its decision claims less those of the readings being replaced; where it has
+ * none and `proposals` is set, that of its newest open proposal.
+ */
+function decisionInForce(db: Db, topic: string, previous: readonly string[], proposals = false): DecisionClaim | undefined {
   const claims = topicDecisionClaims(db, topic).filter(({ derivationId }) => !previous.includes(derivationId))
   const stretches = foldSingle({ subjectId: topic, predicate: "decision" }, claims, PREDICATES.decision.authoritativeTier)
-  const open = stretches.find(({ status, validTo }) => status === "asserted" && validTo === null)
-  const basis = open?.claims.find(({ role }) => role === "basis")
+  const open = stretches.filter(({ validTo }) => validTo === null)
+  const standing =
+    open.find(({ status }) => status === "asserted") ?? (proposals ? open.findLast(({ status }) => status === "proposed") : undefined)
+  const basis = standing?.claims.find(({ role }) => role === "basis")
   return claims.find(({ id }) => id === basis?.claimId)
 }
 

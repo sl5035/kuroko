@@ -2028,6 +2028,40 @@ describe("extractUnit, of a decision put to the verdict against a message that h
   })
 })
 
+// A meeting that decides aloud to ship the release on Friday, and a document that writes it down later, each on a question of its own.
+const SHIPPING_QUESTION = "When do we ship the release?"
+const SHIPPING_SAID = "So we ship the release on Friday."
+const SHIPPING_QUOTE = "ship the release on Friday"
+const SHIPPING_KEY = decisionSentenceKeyOf(SHIPPING_QUOTE)
+const RELEASE_QUESTION = "Which day does the release go out?"
+const RELEASE_TEXT = "Release\n\nThe release goes out on Friday."
+const RELEASE_QUOTE = "release goes out on Friday"
+
+describe("extractUnit, of a written decision whose question names no topic, where the topic found holds only a proposal", () => {
+  test("files it on that topic where the verdict says it decides the same, and the decision said aloud is written down", async () => {
+    const bench = openReadingBench()
+    append(bench, [
+      line(1, { text: SHIPPING_SAID }),
+      document("release", { createdAt: at(90), text: RELEASE_TEXT }, { occurredAt: at(90) })
+    ])
+    await cutQueued(bench)
+    bench.models.openai.extractReply(replying(decision(SHIPPING_QUOTE, SHIPPING_QUESTION)))
+    await read(bench, { accountId: ACCOUNT, source: "meeting", unitKey: "meeting:meeting-1:0" })
+    const said = topicOf(bench, { accountId: ACCOUNT, source: "meeting", objectId: "meeting-1:1" }, SHIPPING_SAID, SHIPPING_QUOTE)
+    const proposed = decidedOn(bench, said)
+    bench.models.openai.extractReply(replying(decision(RELEASE_QUOTE, RELEASE_QUESTION, { line: 2, speech_act: "states" })))
+    bench.models.openai.verdictReply(judging("same", { new_quote: RELEASE_QUOTE, old_quote: SHIPPING_QUOTE }))
+
+    await extractUnit(withSearch(bench).seams, { accountId: ACCOUNT, source: "gdrive", unitKey: "doc:release" }, { budget: "unprompted" })
+
+    expect(proposed).toBe(`${SHIPPING_KEY}[10-10T09:00,open):proposed`)
+    expect(bench.models.openai.verdictRequests).toHaveLength(1)
+    expect(decisionTopic(bench, "release")).toBe(said)
+    expect(decidedOn(bench, said)).toBe(`${SHIPPING_KEY}[10-10T10:30,open)`)
+    expect(found(bench, RELEASE_QUESTION)).toEqual([said])
+  })
+})
+
 describe("extraction jobs", () => {
   test("queue a unit's reading once, due at once or after its wait, and read it as work nobody asked for", async () => {
     const bench = withThread()

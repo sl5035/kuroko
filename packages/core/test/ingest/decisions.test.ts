@@ -1997,6 +1997,105 @@ describe("planDecisions: a decision whose question names no topic", () => {
     expect(decided(db, designTopic)).toBe(`${FIXED_KEY}[10-05T14:00,open) ${decisionSentenceKeyOf(JITTER_SAID)}[11-02T10:00,open):proposed`)
   })
 
+  describe("where the topic found holds only a decision said in a meeting", () => {
+    const SAID_KEY = decisionSentenceKeyOf(JITTER_SAID)
+    const SAID_LINE = `So ${JITTER_SAID} then.`
+
+    /** A bench whose meeting proposed the jitter on 2026-10-20 on a topic of its own, and the topic it founded. */
+    async function proposed(bench: Bench): Promise<string> {
+      const line = stored(bench.db, MEETING_LINE, SAID_LINE, "2026-10-20T10:00:00.000Z")
+      await readUnit(bench, { key: "meeting:meeting-1:0", kind: "meeting", versions: [line] }, [
+        { line: 1, quote: JITTER_SAID, new_topic: RETRIED }
+      ])
+      return topicAt(line, JITTER_SAID)
+    }
+
+    test("puts a later written decision to the verdict against the proposal", async () => {
+      const bench = readingBench()
+      const topic = await proposed(bench)
+      const jitter = stored(bench.db, JITTER_MESSAGE, `Decision: ${JITTER}.`, THREAD_AT)
+      const own = topicAt(jitter, JITTER)
+
+      const { plan } = await readUnit(bench, threadUnit(jitter), [{ line: 1, quote: JITTER, new_topic: REWORDED }], {
+        verdicts: true,
+        found: new Map([[own, [topic]]])
+      })
+
+      expect(plan.asks).toEqual([
+        {
+          placeId: own,
+          standingClaimId: onlyDecision(bench.db, MEETING_LINE).id,
+          standing: objectOf(MEETING_LINE),
+          pair: {
+            question: REWORDED,
+            older: sideOf(SAID_LINE, "2026-10-20", JITTER_SAID),
+            newer: sideOf(`Decision: ${JITTER}.`, "2026-10-28", JITTER)
+          }
+        }
+      ])
+    })
+
+    test.each([
+      {
+        verdict: "supersedes" as const,
+        valueKey: JITTER_KEY,
+        believed: `${SAID_KEY}[10-20T10:00,10-28T15:00):disputed ${JITTER_KEY}[10-28T15:00,open)`
+      },
+      { verdict: "same" as const, valueKey: SAID_KEY, believed: `${SAID_KEY}[10-28T15:00,open)` },
+      {
+        verdict: "conflicts" as const,
+        valueKey: JITTER_KEY,
+        believed: `${SAID_KEY}[10-20T10:00,10-28T15:00):disputed ${JITTER_KEY}[10-28T15:00,open)`
+      }
+    ])(
+      "files a later written decision there in force where the verdict is $verdict, taking the proposal up",
+      async ({ verdict, valueKey, believed }) => {
+        const bench = readingBench()
+        const { db } = bench
+        const topic = await proposed(bench)
+        const jitter = stored(db, JITTER_MESSAGE, `Decision: ${JITTER}.`, THREAD_AT)
+        const own = topicAt(jitter, JITTER)
+        const judged = handedOn(db, own, [[MEETING_LINE, judgedAs(verdict)]])
+
+        const { plan } = await readUnit(bench, threadUnit(jitter), [{ line: 1, quote: JITTER, new_topic: REWORDED }], {
+          found: new Map([[own, [topic]]]),
+          judged
+        })
+
+        expect(onlyDecision(db, JITTER_MESSAGE)).toMatchObject({ subjectId: topic, tier: 2, valueKey })
+        expect(decided(db, topic)).toBe(believed)
+        expect(plan).toMatchObject({ topics: [], sent: [objectOf(MEETING_LINE)] })
+        expect(topicsNamed(db, REWORDED)).toEqual([`topic ${topic}`])
+      }
+    )
+
+    test("files a written decision whose question names the topic there as the verdict on a topic found does where it supersedes", async () => {
+      const bench = readingBench()
+      const topic = await proposed(bench)
+      const jitter = stored(bench.db, JITTER_MESSAGE, `Decision: ${JITTER}.`, THREAD_AT)
+
+      await readUnit(bench, threadUnit(jitter), [{ line: 1, quote: JITTER, new_topic: RETRIED }], { verdicts: true })
+
+      expect(onlyDecision(bench.db, JITTER_MESSAGE)).toMatchObject({ subjectId: topic, tier: 2, valueKey: JITTER_KEY })
+      expect(decided(bench.db, topic)).toBe(`${SAID_KEY}[10-20T10:00,10-28T15:00):disputed ${JITTER_KEY}[10-28T15:00,open)`)
+    })
+
+    test("asks nothing of it for a later decision said in a meeting, which a verdict could only leave apart or end it with", async () => {
+      const bench = readingBench()
+      const topic = await proposed(bench)
+      const later = stored(bench.db, { ...MEETING_LINE, objectId: "meeting-2:1" }, SAID_LINE, THREAD_AT)
+      const own = topicAt(later, JITTER_SAID)
+      const meeting: TestUnit = { key: "meeting:meeting-2:0", kind: "meeting", versions: [later] }
+
+      const { plan } = await readUnit(bench, meeting, [{ line: 1, quote: JITTER_SAID, new_topic: REWORDED }], {
+        verdicts: true,
+        found: new Map([[own, [topic]]])
+      })
+
+      expect(plan).toMatchObject({ asks: [], topics: [{ id: own }] })
+    })
+  })
+
   test(`shares the reading's ${MOST_VERDICTS} verdicts with the pairs its questions name: a pair past them is not asked`, async () => {
     const bench = readingBench()
     const { db, design: designTopic, runbook, statement } = await withTwoTopics(bench)
