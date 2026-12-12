@@ -218,11 +218,21 @@ export function harmless(text: string): string {
  * The request that puts a question to the model that answers, under the instructions the version is told. The question comes last,
  * so that a block that is the same for every question of a workspace makes the start of every request the same.
  */
-export function answerRequest(parts: { today: string; block: string; question: string; instructions: Version["instructions"] }): Prompt {
-  const { today, block, question, instructions } = parts
+export function answerRequest(parts: {
+  today: string
+  block: string
+  question: string
+  instructions: Version["instructions"]
+  /** Whether the dated evidence goes as the context the provider keeps for the next call: for evidence every question shares. */
+  cached?: boolean
+}): Prompt {
+  const { today, block, question, instructions, cached = false } = parts
+  const dated = `Today's date: ${today}\n\n${block}`
   return {
     system: INSTRUCTIONS[instructions],
-    messages: [{ role: "user", text: `Today's date: ${today}\n\n${block}\n\nQuestion: ${question}` }],
+    ...(cached
+      ? { cachedContext: dated, messages: [{ role: "user", text: `Question: ${question}` }] }
+      : { messages: [{ role: "user", text: `${dated}\n\nQuestion: ${question}` }] }),
     maxOutputTokens: ANSWER_MAX_OUTPUT_TOKENS,
     jsonSchema: ANSWER_FORMAT
   }

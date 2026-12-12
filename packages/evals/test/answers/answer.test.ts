@@ -80,6 +80,20 @@ describe("a version with no check", () => {
     expect(line.costUsd).toBeCloseTo(0.0028, 10)
   })
 
+  test("read-all, shown the same workspace whatever the question, has it cached, and no other version has", async () => {
+    const shown = { block: "[W1] the whole workspace", cited: new Map(), retrievalMs: 0, factsMs: 0 }
+    const runner = (): MadeUpRunner => new MadeUpRunner(replies(true), new FakeClock())
+    const readAll = runner()
+    const rag = runner()
+
+    await answerVersion({ runner: readAll, clock: new FakeClock() }, "read-all", ASKED, shown)
+    await answerVersion({ runner: rag, clock: new FakeClock() }, "rag-new", ASKED, shown)
+
+    expect(readAll.calls.map(({ request }) => request.cachedContext)).toEqual(["Today's date: 2026-11-06\n\n[W1] the whole workspace"])
+    expect(readAll.calls.map(messageOf)).toEqual(["Question: Who owns the launch checklist?"])
+    expect(rag.calls.map(({ request }) => request.cachedContext)).toEqual([undefined])
+  })
+
   test("timeline-nocheck is shown the dated histories, cites one by its label, and has waited for their reading", async () => {
     const { line, calls } = await answered("timeline-nocheck", () => ({ text: answerReply(ANSWER, ["T1", "E1"]), ms: 1_000 }))
 

@@ -84,4 +84,18 @@ describe("the whole workspace as read-all is shown it", () => {
     expect(asked("What is the retry cap?")).toBe(`Today's date: 2026-11-01\n\n${block}\n\nQuestion: What is the retry cap?`)
     expect(asked("Who owns the invitation flow?").startsWith(`Today's date: 2026-11-01\n\n${block}\n\nQuestion: `)).toBe(true)
   })
+
+  test("asked to be cached, the dated evidence is the context the provider keeps, and the message holds the question alone", () => {
+    const { block } = showWorkspace(EVENTS)
+    const request = answerRequest({
+      today: "2026-11-01",
+      block,
+      question: "What is the retry cap?",
+      instructions: "every-kind",
+      cached: true
+    })
+
+    expect(request.cachedContext).toBe(`Today's date: 2026-11-01\n\n${block}`)
+    expect(request.messages).toEqual([{ role: "user", text: "Question: What is the retry cap?" }])
+  })
 })

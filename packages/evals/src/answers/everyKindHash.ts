@@ -167,7 +167,8 @@ export const EVERY_KIND_PROMPT_HASH = createHash("sha256")
     JSON.stringify(
       VERSION_NAMES.filter((version) => VERSIONS[version].instructions === "every-kind").map((version) => {
         const { block } = sampleBlock(VERSIONS[version])
-        return [version, VERSIONS[version], answerRequest({ ...SAMPLE, block, instructions: "every-kind" })]
+        const cached = VERSIONS[version].evidence === "workspace"
+        return [version, VERSIONS[version], answerRequest({ ...SAMPLE, block, instructions: "every-kind", cached })]
       })
     )
   )

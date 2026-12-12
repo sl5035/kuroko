@@ -50,10 +50,12 @@ const BUDGET = "asked"
  */
 export async function answerVersion(seams: AnswerSeams, version: VersionName, asked: Asked, shown: ShownEvidence): Promise<AnswerLine> {
   const { clock } = seams
-  const { instructions, check, model: which } = VERSIONS[version]
+  const { instructions, check, model: which, evidence } = VERSIONS[version]
   const model = ANSWER_MODELS[which]
   const { block, cited } = shown
   const prompt = { today: asked.today, block, question: asked.question }
+  // The whole workspace is the same for every question of it: cached, a call after the first pays a tenth for it.
+  const cached = evidence === "workspace"
   const used: Used = { inputTokens: 0, outputTokens: 0, costUsd: 0 }
   const began = clock.monotonic()
   let draft: AnswerLine["draft"] = null
@@ -70,7 +72,7 @@ export async function answerVersion(seams: AnswerSeams, version: VersionName, as
     ...used
   })
   try {
-    const written = await ask(seams, used, model, answerRequest({ ...prompt, instructions }), readAnswerReply)
+    const written = await ask(seams, used, model, answerRequest({ ...prompt, instructions, cached }), readAnswerReply)
     if (check) draft = { answer: written.answer, notRecorded: written.notRecorded }
     // A draft that says nothing is recorded holds no value to check.
     const checked = check && !written.notRecorded

@@ -413,7 +413,13 @@ describe("pnpm eval answers", () => {
 
     expect(stderr).toBe("")
     expect(status).toBe(0)
-    const [lines, wide, layout, everything] = calls.map(messageOf) as [string, string, string, string]
+    // What read-all is shown goes as the context the provider caches, before its message.
+    const [lines, wide, layout, everything] = calls.map((call) => `${call.request.cachedContext ?? ""}${messageOf(call)}`) as [
+      string,
+      string,
+      string,
+      string
+    ]
     const labels = (message: string): number => message.match(/^\[E\d+\] /gm)?.length ?? 0
     expect(labels(lines)).toBe(8)
     expect(labels(wide)).toBeGreaterThan(8)
