@@ -267,6 +267,42 @@ describe("the AI grader", () => {
     ])
   })
 
+  test("is asked once about answers to the same question that say the same, and its verdict is written for each", async () => {
+    const gradesFile = ownGradesFile()
+    const grader = madeUpGrader(() => CORRECT)
+    const given = scored(
+      [OWNER, BUDGET],
+      [
+        answer("rag", "owner", { answer: "Theo Brandt" }),
+        answer("timeline", "owner", { answer: "Theo Brandt" }),
+        answer("rag-lines", "owner", { answer: "Theo Brandt has it." }),
+        answer("rag", "budget", { notRecorded: true, answer: "Not recorded." }),
+        answer("timeline", "budget", { notRecorded: true, answer: "Nothing is recorded." })
+      ]
+    )
+
+    const grading = await gradeAnswers({ scored: given, gradesFile }, grader)
+
+    expect(grader.asked).toHaveLength(3)
+    expect(grading).toMatchObject({ graded: { correct: 5, incorrect: 0 }, held: 0, failed: 0, left: 0 })
+    expect(readGrades(gradesFile).map(({ questionId, version }) => `${questionId} ${version}`)).toEqual(
+      expect.arrayContaining(["owner rag", "owner timeline", "owner rag-lines", "budget rag", "budget timeline"])
+    )
+  })
+
+  test("counts each answer of a group that got no verdict as failed, and the group once towards giving up", async () => {
+    const grader = madeUpGrader(() => DOWN)
+    const given = scored(
+      [OWNER],
+      [answer("rag", "owner", { answer: "Theo Brandt" }), answer("timeline", "owner", { answer: "Theo Brandt" })]
+    )
+
+    const grading = await gradeAnswers({ scored: given, gradesFile: ownGradesFile() }, grader)
+
+    expect(grader.asked).toHaveLength(MOST_TRIES)
+    expect(grading).toMatchObject({ graded: { correct: 0, incorrect: 0 }, failed: 2, left: 0, gaveUp: false })
+  })
+
   test("is not asked about an answer that failed", async () => {
     const grader = madeUpGrader(() => CORRECT)
     const given = scored(

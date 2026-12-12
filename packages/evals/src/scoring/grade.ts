@@ -73,8 +73,9 @@ const INSTRUCTIONS = [
 
 /**
  * Puts every answer that did not fail and has no grade in the grades file yet to the grader, and appends each verdict to the file as
- * it comes. A call that failed is tried again twice. No further call is made once the calls have cost more than the limit, or once
- * three answers in a row got no verdict.
+ * it comes. Answers to the same question that say the same are put to it once, and its verdict is written for each. A call that
+ * failed is tried again twice. No further call is made once the calls have cost more than the limit, or once three answers in a row
+ * got no verdict.
  */
 export async function gradeAnswers(
   options: { scored: readonly Scored[]; gradesFile: string; limitUsd?: number; atOnce?: number },
@@ -84,6 +85,7 @@ export async function gradeAnswers(
   const gradable = scored.filter(({ answer }) => answer.error === null)
   const held = new Set(readGrades(gradesFile).map(keyOf))
   const open = gradable.filter(({ answer }) => !held.has(keyOf(answer)))
+  const groups = sameAnswers(open)
   const grading: Grading = {
     graded: { correct: 0, incorrect: 0 },
     held: gradable.length - open.length,
@@ -98,24 +100,42 @@ export async function gradeAnswers(
   let failedInARow = 0
   const stopped = (): boolean => grading.spentUsd > limitUsd || failedInARow >= MOST_FAILED_IN_A_ROW
   const work = async (): Promise<void> => {
-    for (let one = open[taken++]; one !== undefined && !stopped(); one = open[taken++]) {
-      const verdict = await verdictOn(one, grader, grading, stopped)
+    for (let group = groups[taken++]; group !== undefined && !stopped(); group = groups[taken++]) {
+      const [first] = group
+      if (first === undefined) continue
+      const verdict = await verdictOn(first, grader, grading, stopped)
       if (verdict === "stopped") return
-      settled += 1
+      settled += group.length
       if (verdict === undefined) {
-        grading.failed += 1
+        grading.failed += group.length
         failedInARow += 1
         continue
       }
       failedInARow = 0
-      const { workspace, questionId, version } = one.answer
-      const grade: Grade = { workspace, questionId, version, grader: grader.model, verdict }
-      fs.appendFileSync(gradesFile, `${JSON.stringify(grade)}\n`)
-      grading.graded[verdict] += 1
+      for (const { answer } of group) {
+        const { workspace, questionId, version } = answer
+        const grade: Grade = { workspace, questionId, version, grader: grader.model, verdict }
+        fs.appendFileSync(gradesFile, `${JSON.stringify(grade)}\n`)
+      }
+      grading.graded[verdict] += group.length
     }
   }
   await Promise.all(Array.from({ length: atOnce }, work))
   return { ...grading, left: open.length - settled, gaveUp: failedInARow >= MOST_FAILED_IN_A_ROW }
+}
+
+/** The answers in groups that the grader is shown the same text for: the same question, and the same thing said. */
+function sameAnswers(answers: readonly Scored[]): Scored[][] {
+  const groups = new Map<string, Scored[]>()
+  for (const one of answers) {
+    const key = JSON.stringify([one.answer.workspace, one.answer.questionId, saidIn(one.answer)])
+    groups.set(key, [...(groups.get(key) ?? []), one])
+  }
+  return [...groups.values()]
+}
+
+function saidIn(answer: Scored["answer"]): string {
+  return answer.notRecorded ? SAID_NOT_RECORDED : answer.answer
 }
 
 /** The grader's verdict on one answer; undefined when no try brought one, and `stopped` when the run stopped before one did. */
@@ -158,11 +178,10 @@ async function ask(one: Scored, { runner }: Grader): Promise<{ text: string | un
 
 /** What the grader is sent for one answer: the question, the gold answer and the answer, and nothing of the version that gave it. */
 function requestOf({ question, answer }: Scored): Parameters<ModelRunner["stream"]>[1] {
-  const said = answer.notRecorded ? SAID_NOT_RECORDED : answer.answer
   const text = [
     `<question>${question.question}</question>`,
     `<gold_answer>${question.answer ?? UNANSWERABLE}</gold_answer>`,
-    `<answer>${said}</answer>`
+    `<answer>${saidIn(answer)}</answer>`
   ].join("\n")
   return {
     system: INSTRUCTIONS,
