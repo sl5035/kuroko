@@ -19,7 +19,7 @@ import { drain } from "../ingest/jobs"
 import { syncStream } from "../ingest/sync"
 import type { TopicSearch } from "../ingest/topicSearch"
 import { hasUnit, unitKeyOf } from "../ingest/units"
-import { judgeDecisions } from "../ingest/verdict"
+import { judgeDecisions, type HeldSide } from "../ingest/verdict"
 import { NO_EMBEDDING_MODEL } from "../models/run"
 import { ProviderError, type ModelRunner } from "../models/types"
 import type { Clock } from "../platform/clock"
@@ -167,7 +167,11 @@ export function devHandlers({
     async "dev.judgeDecisions"(pair, { signal }) {
       if (verdictModel() === null) return { outcome: "skipped", why: "no_model" }
       try {
-        return await judgeDecisions(models, pair, { budget: "asked", signal })
+        return await judgeDecisions(
+          models,
+          { ...pair, older: wholeLine(pair.older), newer: wholeLine(pair.newer) },
+          { budget: "asked", signal }
+        )
       } catch (err) {
         // Asked again, the pair may be judged: refused in the provider error's words, which name the failure and no text.
         if (err instanceof ProviderError) throw new RpcError("unavailable", err.message)
@@ -227,6 +231,11 @@ function marksOf(excerpt: Excerpt): string {
   const opening = `[E${excerpt.n}] ${excerpt.label}`
   if (!labelLine.startsWith(opening)) throw new KurokoError("an excerpt's label line does not open with its number and its label")
   return labelLine.slice(opening.length)
+}
+
+/** A side of a pair a developer sends, whose line states its one decision: the decision is the whole line. */
+function wholeLine({ line, day }: MethodParams<"dev.judgeDecisions">["older"]): HeldSide {
+  return { line, day, quote: { start: 0, end: line.length } }
 }
 
 /** What a developer's call is told of a reading: each passed statement's item by its key, and its value as code read it. */
