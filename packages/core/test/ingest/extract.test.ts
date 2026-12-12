@@ -1988,6 +1988,18 @@ describe("extractUnit, of a decision put to the verdict against a message that h
     expect(decidedOn(bench, billing)).toBe(`${BILLING_KEY}[10-10T09:30,open)`)
   })
 
+  test("puts first, of the topics one hit states, the one whose decision holds the most words of the query, wherever it stands", async () => {
+    const bench = await withBoth([decision(BILLING_QUOTE, BILLING_QUESTION), decision(MOVING_QUOTE, WHERE_QUESTION)])
+    const { seams, queries } = withSearch(bench)
+    const asked = bench.models.openai.verdictRequests.length
+
+    await readHosting(bench, seams, judging("supersedes"))
+
+    expect(queries).toEqual([`${HOSTING_QUESTION} ${KEEPING_QUOTE}`])
+    expect(bench.models.openai.verdictRequests.length - asked).toBe(1)
+    expect(decisionTopic(bench, "m10")).toBe(topicOf(bench, MOVED, BOTH_TEXT, MOVING_QUOTE))
+  })
+
   test("founds a later decision's own topic where the verdict on the one topic the search finds quoted another decision of its message", async () => {
     const bench = await withBoth([decision(BILLING_QUOTE, BILLING_QUESTION)])
     const billing = topicOf(bench, MOVED, BOTH_TEXT, BILLING_QUOTE)

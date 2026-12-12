@@ -93,11 +93,22 @@ function asDecisionClaim({ question, names, ...claim }: DecisionClaimRow): Decis
   return { ...claim, question: question === null ? null : { question, names: names === 1 } }
 }
 
+/** A decision claim a chunk states: its topic, and its words. */
+export interface ChunkDecision {
+  topicId: string
+  quote: string
+}
+
 /**
  * The topics whose decision claims were read from one of the chunk's objects at the version the chunk was cut from, with the claim's
  * words inside the chunk's text of that object: each once, in the order of the spans, none of an account on its way out.
  */
 export function chunkTopics(db: Db, chunk: Pick<ChunkRow, "accountId" | "source" | "spans" | "text">): string[] {
+  return [...new Set(chunkDecisions(db, chunk).map(({ topicId }) => topicId))]
+}
+
+/** The decision claims behind `chunkTopics`, each with its words, in the order of the spans and of where each quote starts. */
+export function chunkDecisions(db: Db, chunk: Pick<ChunkRow, "accountId" | "source" | "spans" | "text">): ChunkDecision[] {
   const read = db.all<{ span: number; subjectId: string; valueText: string }>(
     `SELECT span.key AS span, c.subject_id AS subjectId, c.value_text AS valueText
      FROM json_each(?3) AS span
@@ -110,11 +121,10 @@ export function chunkTopics(db: Db, chunk: Pick<ChunkRow, "accountId" | "source"
     chunk.source,
     JSON.stringify(chunk.spans)
   )
-  const topics = new Set<string>()
-  for (const { span, subjectId, valueText } of read) {
+  return read.flatMap(({ span, subjectId, valueText }) => {
     const fragment = chunk.spans[span]
     // A span counts from the chunk's text and a quote from its version's, so a claim is held to a fragment by its words alone.
-    if (fragment !== undefined && chunk.text.slice(fragment.start, fragment.end).includes(valueText)) topics.add(subjectId)
-  }
-  return [...topics]
+    const stated = fragment !== undefined && chunk.text.slice(fragment.start, fragment.end).includes(valueText)
+    return stated ? [{ topicId: subjectId, quote: valueText }] : []
+  })
 }
