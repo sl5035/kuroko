@@ -84,6 +84,8 @@ const NUMBER = /^\d+(\.\d+)*$/
 const THOUSANDS = /(?<=\d),(?=\d{3}(?!\d))/g
 // Shorter words than this are left as they are: "is" and "has" are no plurals.
 const SHORTEST_PLURAL = 4
+// The word that opens a range: "from 04:00 to 05:00" is the range "04:00 to 05:00".
+const RANGE_OPENER = "from"
 const ACCENTS = /\p{M}/gu
 
 /**
@@ -148,6 +150,7 @@ function monthOf(written: string | undefined): number {
 /**
  * The words of a text in lower case and without accents, so that punctuation and spaces fall away. A number below a hundred that is
  * written in words is its digits, and what a number counts is in the singular: "thirty minutes" and "a 30-minute wait" read alike.
+ * A range is read without the word that opens it, so that "from 04:00 to 05:00" holds the value "04:00 to 05:00".
  */
 function wordsOf(text: string): string[] {
   const plain = text.normalize("NFKD").replace(ACCENTS, "").replace(DASHES, "-").toLowerCase().replace(THOUSANDS, "")
@@ -163,7 +166,8 @@ function wordsOf(text: string): string[] {
     if (joined) index += 1
     words.push(tens >= 0 ? String((tens + FIRST_TENS) * 10 + (joined ? after : 0)) : units >= 0 ? String(units) : word)
   }
-  return words.map((word, index) => (NUMBER.test(words[index - 1] ?? "") ? singular(word) : word))
+  const kept = words.filter((word, index) => word !== RANGE_OPENER || !NUMBER.test(words[index + 1] ?? ""))
+  return kept.map((word, index) => (NUMBER.test(kept[index - 1] ?? "") ? singular(word) : word))
 }
 
 /** A plural in its singular, by its ending alone: "retries" is "retry" and "weeks" is "week". */

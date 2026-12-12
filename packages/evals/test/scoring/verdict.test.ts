@@ -198,6 +198,21 @@ describe("the verdict on an answer to an answerable question", () => {
     expect(holdsValue("the flag ledger_write", "ledger_writes")).toBe(false)
   })
 
+  test("reads a range that opens with the word from as the range alone", () => {
+    const window = question("window", {
+      kind: "changed",
+      group: "changed-conversation",
+      answer: "Sunday 04:00 to 05:00 UTC",
+      previous: "Saturday 23:00 to 24:00 UTC"
+    })
+
+    expect(verdictOn(window, "The switch to the new primary is made on Sunday from 04:00 to 05:00 UTC.")).toBe("correct")
+    expect(verdictOn(window, "It moved from Saturday 23:00 to 24:00 UTC to Sunday from 04:00 to 05:00 UTC.")).toBe("correct")
+    expect(verdictOn(window, "It is made on Saturday from 23:00 to 24:00 UTC.")).toBe("outdated")
+    expect(verdictOn(window, "It is made on Sunday from 04:00 to 06:00 UTC.")).toBe("wrong")
+    expect(verdictOn(window, "It is made on Monday from 04:00 to 05:00 UTC.")).toBe("wrong")
+  })
+
   test("reads a value past its punctuation and its accents", () => {
     expect(holdsValue("the flag `ledger-writes`", "ledger_writes")).toBe(true)
     expect(holdsValue("Ines Calder", "Inés Calder")).toBe(true)
