@@ -1,8 +1,11 @@
+import { DatabaseSync } from "node:sqlite"
+import { z } from "zod"
 import { foldName } from "./aliases"
 import type { ChunkRow } from "./chunks"
 import type { KeyClaim } from "./claims"
 import type { Db } from "./database"
 import type { ObjectRef } from "./events"
+import { readOnlyAddress } from "./restore"
 
 /** A topic as a statement founds it. Its row holds no word: its label and names are its claims' questions. */
 export interface NewTopic {
@@ -96,6 +99,44 @@ export function objectDecisionClaims(db: Db, { accountId, source, objectId }: Ob
 
 function asDecisionClaim({ question, names, ...claim }: DecisionClaimRow): DecisionClaim {
   return { ...claim, question: question === null ? null : { question, names: names === 1 } }
+}
+
+const STORED_DECISION_CLAIM_SCHEMA = z.strictObject({
+  id: z.string(),
+  topicId: z.string(),
+  source: z.string(),
+  objectId: z.string(),
+  occurredAt: z.string(),
+  quoteStart: z.int(),
+  quoteEnd: z.int(),
+  quote: z.string(),
+  speechAct: z.string(),
+  tier: z.int()
+})
+
+/** A decision claim on a topic as an evaluation reads it: where its words stand in which version of which object, and how they were said. */
+export type StoredDecisionClaim = z.infer<typeof STORED_DECISION_CLAIM_SCHEMA>
+
+/**
+ * Every decision claim a model read onto a topic that a database file holds, of an account in use, in the order of their ids, read
+ * with nothing written beside the file: what an evaluation measures a home's reading by.
+ */
+export function readDecisionClaims(dbFile: string): StoredDecisionClaim[] {
+  const database = new DatabaseSync(readOnlyAddress(dbFile), { readOnly: true })
+  try {
+    const rows = database
+      .prepare(
+        `SELECT c.id, c.subject_id AS topicId, c.source, c.object_id AS objectId, e.occurred_at AS occurredAt, c.quote_start AS quoteStart,
+           c.quote_end AS quoteEnd, c.value_text AS quote, c.speech_act AS speechAct, c.tier
+         FROM claim c JOIN entity t ON t.id = c.subject_id JOIN source_event e ON e.seq = c.event_seq
+         WHERE c.predicate = 'decision' AND c.method = 'llm' AND t.type = 'topic' AND c.account_id NOT IN ${BEING_REMOVED}
+         ORDER BY c.id`
+      )
+      .all()
+    return rows.map((row) => STORED_DECISION_CLAIM_SCHEMA.parse(row))
+  } finally {
+    database.close()
+  }
 }
 
 /** A decision claim a chunk states: its topic, and its words. */

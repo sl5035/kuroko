@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { describe, expect, test } from "vitest"
@@ -14,12 +15,13 @@ import {
   foundTopic,
   keepQuestions,
   objectDecisionClaims,
+  readDecisionClaims,
   topicDecisionClaims,
   type DecisionClaim
 } from "../../src/store/topics"
-import { append, connect, deriveQueued, document, message, openBench, OTHER_ACCOUNT } from "../ingest/support"
+import { append, at, connect, deriveQueued, document, message, openBench, OTHER_ACCOUNT } from "../ingest/support"
 import { said } from "../ledger/support"
-import { planOf } from "./support"
+import { planOf, tempDir } from "./support"
 import { ACCOUNT, CHANGED, CREATED, ISSUE, RECORDED, timelineDatabase } from "./timelineTables/support"
 
 /** A chat's account, beside the tracker's. */
@@ -485,5 +487,144 @@ describe("the topics a chunk states", () => {
     expect(steps).toContain("SEARCH c USING INDEX claim_object (account_id=? AND source=? AND object_id=?)")
     expect(steps).toContain("SEARCH e USING INDEX sqlite_autoindex_entity_1 (id=?)")
     expect(steps.replaceAll("SCAN source_account", "")).not.toMatch(/SCAN (c|e|claim|entity)\b/)
+  })
+})
+
+describe("the decision claims of a database read from outside the core", () => {
+  const CAP = "Decision: cap webhook retries at 3"
+  const FIRST_PLAN = "# Retries\n\nRetries stop at 5.\n"
+  const SECOND_PLAN = "# Retries\n\nRetries stop at 4.\n\n# Cutover\n\nThe cutover is on a Friday.\n"
+  const SAVED_AGAIN = "2026-10-10T09:30:00.000Z"
+
+  /** A bench whose log holds a message and two versions of a document, each read for a decision, beside what is not read. */
+  function benchWithDecisions() {
+    const bench = openBench()
+    connect(bench.db, OTHER_ACCOUNT)
+    append(bench, [message("m1", { text: CAP }), document("doc-plan", { text: FIRST_PLAN })])
+    append(bench, [document("doc-plan", { text: SECOND_PLAN }, { occurredAt: SAVED_AGAIN })])
+    append(bench, [message("m1", { text: CAP })], { accountId: OTHER_ACCOUNT })
+    for (const id of [RETRIES, CUTOVER]) foundTopic(bench.db, { id, createdAt: CREATED })
+    upsertEntity(bench.db, {
+      id: ISSUE,
+      type: "issue",
+      accountId: ACCOUNT,
+      source: "linear",
+      objectId: "issue:ENG-101",
+      label: "ENG-101",
+      createdAt: CREATED
+    })
+    const seqOf = (accountId: string, source: string, objectId: string, occurredAt: string): number => {
+      const row = bench.db.get<{ seq: number }>(
+        "SELECT seq FROM source_event WHERE account_id = ? AND source = ? AND object_id = ? AND occurred_at = ?",
+        accountId,
+        source,
+        objectId,
+        occurredAt
+      )
+      if (row === undefined) throw new Error(`no version of ${objectId} at ${occurredAt}`)
+      return row.seq
+    }
+    const message1 = { accountId: ACCOUNT, source: "slack", objectId: "m1" }
+    const plan = { accountId: ACCOUNT, source: "gdrive", objectId: "doc-plan" }
+    const quoted = (text: string, words: string, speechAct: string) => {
+      const start = text.indexOf(words)
+      return { speechAct, start, end: start + words.length }
+    }
+    const capInChat = decided(bench.db, CAP, message1, {
+      eventSeq: seqOf(ACCOUNT, "slack", "m1", at(0)),
+      quote: quoted(CAP, CAP, "decides"),
+      tier: 3
+    })
+    const fiveInFirst = decided(bench.db, "Retries stop at 5.", plan, {
+      eventSeq: seqOf(ACCOUNT, "gdrive", "doc-plan", at(0)),
+      quote: quoted(FIRST_PLAN, "Retries stop at 5.", "states")
+    })
+    const fridayInSecond = decided(bench.db, "The cutover is on a Friday.", plan, {
+      subjectId: CUTOVER,
+      eventSeq: seqOf(ACCOUNT, "gdrive", "doc-plan", SAVED_AGAIN),
+      quote: quoted(SECOND_PLAN, "The cutover is on a Friday.", "decides")
+    })
+    // None of these is a decision on a topic of an account in use.
+    decided(bench.db, "ines", message1, { id: "claim-owner", predicate: "owner", eventSeq: capInChat.eventSeq })
+    decided(bench.db, CAP, message1, { id: "claim-issue", subjectId: ISSUE, eventSeq: capInChat.eventSeq })
+    decided(
+      bench.db,
+      CAP,
+      { ...message1, accountId: OTHER_ACCOUNT },
+      { id: "claim-side", eventSeq: seqOf(OTHER_ACCOUNT, "slack", "m1", at(0)) }
+    )
+    setAccountStatus(bench.db, OTHER_ACCOUNT, "disconnected")
+    return { db: bench.db, capInChat, fiveInFirst, fridayInSecond }
+  }
+
+  /** What the reader gives of a claim stored, read from a version of the time given. */
+  function asStored(claim: NewClaim, occurredAt: string) {
+    if (claim.quote === null) throw new Error(`claim ${claim.id} holds no quote`)
+    const { id, subjectId, source, objectId, valueText, tier, quote } = claim
+    return {
+      id,
+      topicId: subjectId,
+      source,
+      objectId,
+      occurredAt,
+      quoteStart: quote.start,
+      quoteEnd: quote.end,
+      quote: valueText,
+      speechAct: quote.speechAct,
+      tier
+    }
+  }
+
+  /** Each file of a folder by name, with a hash of its bytes. */
+  function filesOf(dir: string): Record<string, string> {
+    return Object.fromEntries(
+      fs
+        .readdirSync(dir)
+        .sort()
+        .map((name) => [
+          name,
+          createHash("sha256")
+            .update(fs.readFileSync(path.join(dir, name)))
+            .digest("hex")
+        ])
+    )
+  }
+
+  test("are every decision claim on a topic of an account in use, with its topic, object, version's time, quote, words, speech act and tier", () => {
+    const { db, capInChat, fiveInFirst, fridayInSecond } = benchWithDecisions()
+
+    const read = readDecisionClaims(db.file)
+
+    expect(read).toEqual(
+      [asStored(capInChat, at(0)), asStored(fiveInFirst, at(0)), asStored(fridayInSecond, SAVED_AGAIN)].toSorted((one, other) =>
+        one.id.localeCompare(other.id)
+      )
+    )
+  })
+
+  test("are read through the log while a connection holds the database open, and from the file once it is closed, writing neither", () => {
+    const { db, capInChat } = benchWithDecisions()
+    const folder = path.dirname(db.file)
+    // The log's index is shared memory, where a reader marks what it reads: what is kept is the database and its log.
+    const kept = (): Record<string, string> =>
+      Object.fromEntries(Object.entries(filesOf(folder)).filter(([name]) => !name.endsWith("-shm")))
+    const open = kept()
+
+    const whileOpen = readDecisionClaims(db.file)
+
+    expect(Object.keys(open)).toContain("kuroko.db-wal")
+    expect(kept()).toEqual(open)
+    db.close()
+    const closed = filesOf(folder)
+    expect(readDecisionClaims(db.file)).toEqual(whileOpen)
+    expect(filesOf(folder)).toEqual(closed)
+    expect(whileOpen.map(({ id }) => id)).toContain(capInChat.id)
+  })
+
+  test("are refused where no database is, and nothing is made there", () => {
+    const folder = tempDir()
+
+    expect(() => readDecisionClaims(path.join(folder, "kuroko.db"))).toThrow(/unable to open database file/)
+    expect(fs.readdirSync(folder)).toEqual([])
   })
 })

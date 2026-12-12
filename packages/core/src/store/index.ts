@@ -433,10 +433,12 @@ export {
   foundTopic,
   keepQuestions,
   objectDecisionClaims,
+  readDecisionClaims,
   topicDecisionClaims,
   type DecisionClaim,
   type DecisionQuestion,
-  type NewTopic
+  type NewTopic,
+  type StoredDecisionClaim
 } from "./topics"
 export {
   correctVectorTimes,
