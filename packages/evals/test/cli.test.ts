@@ -14,6 +14,12 @@ const USAGE = `usage: pnpm eval <command>
   fixtures --check   change nothing, and fail if those files are not exactly what the code produces
   generate <set>     write the made-up workspaces of a set, each from its seed, to packages/evals/generated/<set>/project-<seed>:
                      practice has the seeds 1 to 4, and test the seeds 101 to 108; no model is called
+  generate team <set> [--chatter <n>]
+                     write the made-up workspaces of six projects in a team, each from its seed, to
+                     packages/evals/generated/team-<set>/chatter-<n>/team-<seed>, refusing one its truth audit fails:
+                     practice has the seeds 1001 to 1008, and test the seeds 2001 to 2020; <n> lines of chatter, 0, 2000
+                     or 10000, and 2000 unless told otherwise; for practice, print the labels' shares and each workspace's
+                     size; no model is called
   retrieval          load the small workspace into a test core, ask every question of its questions.json through search,
                      and write how well keyword search, search by meaning and both found the evidence to
                      packages/evals/results/retrieval-small.json; no model is called
@@ -255,6 +261,14 @@ describe("a command line that is not understood", () => {
     [["retrieval", "--wombat"]],
     [["retrieval", "small"]],
     [["Retrieval"]],
+    [["generate", "team"]],
+    [["generate", "team", "wombat"]],
+    [["generate", "team", "practice", "test"]],
+    [["generate", "team", "practice", "--chatter"]],
+    [["generate", "team", "practice", "--chatter", "500"]],
+    [["generate", "team", "practice", "--chatter", "2000", "--chatter", "0"]],
+    [["generate", "team", "practice", "--chatty", "0"]],
+    [["generate", "Team", "practice"]],
     [["record-checks", "--wombat"]],
     [["record-checks", "openai"]],
     [["Record-checks"]],

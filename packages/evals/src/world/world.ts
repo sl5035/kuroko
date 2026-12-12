@@ -60,7 +60,12 @@ export interface Question {
   previousEvidence: string[]
   /** Words a keyword search for the question should find together; for an unanswerable question, words found nowhere. */
   terms: string[]
+  /** What the analysis slices the answers by, such as where the last change was told; the answerer never reads them. */
+  labels?: QuestionLabels
 }
+
+/** A question's labels, each a plain value, or null where it does not apply to the question. */
+export type QuestionLabels = Readonly<Record<string, string | number | boolean | null>>
 
 /** A made-up workspace that knows its own truth: what happened, in order, and the questions that truth answers. */
 export interface World {

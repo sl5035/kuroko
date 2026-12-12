@@ -7,6 +7,8 @@ import { BENCH_RESULT_FILE, parseBenchArgs, runSearchBench } from "./bench/comma
 import { ownTimingCore, parseEmbeddingTimesArgs, runEmbeddingTimes, TIME_EMBEDDINGS, type TimingCore } from "./embeddings/command"
 import { recordExtraction } from "./extraction/command"
 import { GENERATED_DIR, isGeneratedSet, runGenerate } from "./generate/command"
+import { parseTeamArgs, runTeamGenerate } from "./generate/team/command"
+import type { generateTeamWorkspace } from "./generate/team/workspace"
 import { recordLineChecks, RECORDINGS_DIR, type LineCheckSeams } from "./lines/command"
 import { recordMeeting } from "./meeting/command"
 import { LABELS_FILE, MEETING_FILE } from "./meeting/labels"
@@ -54,6 +56,8 @@ export interface RunSeams extends ScoringSeams {
   labelsFile?: string
   /** The folder the generated workspaces are written into, each set in a folder of its own. */
   generatedDir?: string
+  /** What makes a team workspace of a seed, so that a test never makes one of the test set's. */
+  teamWorkspace?: typeof generateTeamWorkspace
 }
 
 /** Where the small workspace is kept: fixtures/workspaces/small at the repository's root. */
@@ -65,6 +69,12 @@ const USAGE = `usage: pnpm eval <command>
   fixtures --check   change nothing, and fail if those files are not exactly what the code produces
   generate <set>     write the made-up workspaces of a set, each from its seed, to packages/evals/generated/<set>/project-<seed>:
                      practice has the seeds 1 to 4, and test the seeds 101 to 108; no model is called
+  generate team <set> [--chatter <n>]
+                     write the made-up workspaces of six projects in a team, each from its seed, to
+                     packages/evals/generated/team-<set>/chatter-<n>/team-<seed>, refusing one its truth audit fails:
+                     practice has the seeds 1001 to 1008, and test the seeds 2001 to 2020; <n> lines of chatter, 0, 2000
+                     or 10000, and 2000 unless told otherwise; for practice, print the labels' shares and each workspace's
+                     size; no model is called
   retrieval          load the small workspace into a test core, ask every question of its questions.json through search,
                      and write how well keyword search, search by meaning and both found the evidence to
                      packages/evals/results/retrieval-small.json; no model is called
@@ -111,6 +121,7 @@ const RECORD_VERDICTS = "record-verdicts"
 const RECORD_MEETING = "record-meeting"
 const GENERATE = "generate"
 const ANSWERS = "answers"
+const TEAM = "team"
 const EXIT_OK = 0
 const EXIT_DIFFERENT = 1
 const EXIT_USAGE = 2
@@ -177,6 +188,10 @@ export async function run(argv: string[], host: EvalHost, dir: string = SMALL_WO
       resultDir: seams.resultDir ?? RETRIEVAL_RESULT_DIR,
       core: seams.core
     })
+  }
+  const teamOptions = argv[0] === GENERATE && argv[1] === TEAM ? parseTeamArgs(argv.slice(2)) : undefined
+  if (teamOptions !== undefined) {
+    return runTeamGenerate(teamOptions, host, { dir: seams.generatedDir ?? GENERATED_DIR, generate: seams.teamWorkspace })
   }
   const check = argv.length === 2 && argv[1] === "--check"
   if (argv[0] !== "fixtures" || (argv.length > 1 && !check)) {

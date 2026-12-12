@@ -20,7 +20,7 @@ const DOCUMENT_WRITERS = 2
 const COMPANY_STRIDE = 5
 const FAR_FROM_THE_KEYS = 100
 // Titles no theme has a word of, for a world whose theme has no unused title that shares no word with its tasks.
-const NO_SUCH_TASKS = [
+export const NO_SUCH_TASKS = [
   "Kiosk firmware",
   "Printer drivers",
   "Barcode scanner",
@@ -113,7 +113,7 @@ export function generateWorld(seed: number): World {
  * Numbers a hundred and more past the last key that no slip of the hand makes of a key there is: none ends in the two
  * digits a key ends in, and none is the digits of a key in another order.
  */
-function numbersLikeNoKey(numbers: readonly number[]): number[] {
+export function numbersLikeNoKey(numbers: readonly number[]): number[] {
   const digits = (number: number): string => [...String(number)].sort().join("")
   const first = Math.max(...numbers) + FAR_FROM_THE_KEYS
   return Array.from({ length: FAR_FROM_THE_KEYS }, (_, index) => first + index).filter((candidate) =>

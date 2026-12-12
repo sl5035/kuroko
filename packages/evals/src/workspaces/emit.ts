@@ -523,7 +523,8 @@ function emittedQuestion(state: State, question: Question): EmittedQuestion {
     earlier: question.earlier,
     evidence: question.evidence.map((id) => known(state.objects, id, "evidence")),
     previousEvidence: question.previousEvidence.map((id) => known(state.objects, id, "evidence")),
-    terms: question.terms
+    terms: question.terms,
+    ...(question.labels === undefined ? {} : { labels: question.labels })
   }
 }
 
