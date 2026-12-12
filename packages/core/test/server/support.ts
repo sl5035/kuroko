@@ -240,7 +240,9 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "dev.embedQuestion": () => ({ model: "text-embedding-3-small", dimensions: 512, ms: 0 }),
   "dev.checkLine": () => ({ outcome: "dropped", check: "citation", chunks: ["made-up-chunk"] }),
   "dev.extractUnit": () => ({ outcome: "skipped", why: "no_model" }),
-  "dev.judgeDecisions": () => ({ outcome: "skipped", why: "no_model" })
+  "dev.judgeDecisions": () => ({ outcome: "skipped", why: "no_model" }),
+  "dev.listUnits": () => ({ units: [] }),
+  "dev.packEvidence": () => ({ excerpts: [], evidence: "", dropped: [] })
 }
 
 /** The number the evidence a model was sent gives to the excerpt with this title: the number a reply cites it by. */

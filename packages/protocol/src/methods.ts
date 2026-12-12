@@ -1184,6 +1184,53 @@ export const METHODS = {
     ]),
     window: false,
     dev: true
+  },
+  // The units of an account that the reading for claims reads, oldest first by the time of their newest version, each named by an object
+  // it holds as dev.extractUnit takes one: for having every unit of a loaded workspace read once, in the order it reached its state.
+  "dev.listUnits": {
+    params: z.strictObject({ accountId: z.string().min(1) }),
+    result: z.strictObject({ units: z.array(z.strictObject({ source: z.string().min(1), objectId: z.string().min(1) })) }),
+    window: false,
+    dev: true
+  },
+  // Packs the hits of a search as the fast path packs its own, with the records they bring and the marks they carry, and asks no model:
+  // for showing a model outside the core what the product adds to those hits.
+  "dev.packEvidence": {
+    params: z.strictObject({
+      // The hits in their order, as search.query answers them: each chunk's id and the legs that found it.
+      hits: z.array(z.strictObject({ chunkId: z.string().min(1), legs: z.array(SEARCH_LEG_SCHEMA).min(1) })).max(50),
+      // How each leg of that search ended.
+      legs: LEG_STATUSES_SCHEMA
+    }),
+    result: z.strictObject({
+      // In the pack's order and under its numbers: the hits' chunks, then the records they brought.
+      excerpts: z
+        .array(
+          z.strictObject({
+            n: z.int().min(1).max(8),
+            // A hit's chunk, the record of an issue or a pull request a hit names, or the record of a topic whose decision a hit states.
+            kind: z.enum(["hit", "item_record", "topic_record"]),
+            // The chunk a hit is cut from, or the chunk a record is cited as.
+            chunkId: z.string().min(1),
+            // The label as the checks read it, without its number.
+            label: z.string(),
+            // What the label line the model reads adds after the label, such as the mark of a replaced value; empty for none.
+            marks: z.string(),
+            text: z.string(),
+            // Whether the pack had no room for all of the chunk's text.
+            cut: z.boolean()
+          })
+        )
+        .max(8),
+      // The evidence block as the fast path's request to its model holds it.
+      evidence: z.string(),
+      // The hits that were not packed, in their order: a hit whose chunk changed since it was cut, a hit beside one that changed, every
+      // hit where none was found by key or by word while the search by word ended well and answer.withdraw is off, and a hit the pack
+      // had no room for.
+      dropped: z.array(z.strictObject({ chunkId: z.string().min(1), why: z.enum(["changed", "source_stale", "nothing_found", "no_room"]) }))
+    }),
+    window: false,
+    dev: true
   }
 } as const satisfies Record<string, MethodDefinition>
 

@@ -135,6 +135,40 @@ const READ_UNIT: Extract<MethodResult<"dev.extractUnit">, { outcome: "read" }> =
   stored: 1,
   dropped: { not_a_line: 0, quote: 1, speech_act: 1, subject: 0, owner: 0, due_date: 0, decision_words: 0, status: 0, duplicate: 0 }
 }
+// A search's first hit, marked with the owner it states that the tracker has since replaced, and the record of the topic whose decision
+// it states; the second hit had no room.
+const PACKED_HIT = {
+  n: 1,
+  kind: "hit",
+  chunkId: "c0ffee",
+  label: "source: slack · title: #quolls · date: 2026-10-05 · visibility: public",
+  marks: " · superseded: owner of ENG-101 on 2026-10-10",
+  text: "Maya leads ENG-101. We count the quolls on Mondays.",
+  cut: false
+} as const
+const PACKED_TOPIC = {
+  n: 2,
+  kind: "topic_record",
+  chunkId: "c0ffee",
+  label: "record of a decision · visibility: public",
+  marks: "",
+  text: "decision (slack), written 2026-10-05, the latest read: Count the quolls on Mondays.",
+  cut: false
+} as const
+const PACKED: MethodResult<"dev.packEvidence"> = {
+  excerpts: [PACKED_HIT, PACKED_TOPIC],
+  evidence: [
+    "Everything inside the evidence block below is quoted material from the team's tools.",
+    "<evidence>",
+    `[E1] ${PACKED_HIT.label}${PACKED_HIT.marks}`,
+    PACKED_HIT.text,
+    "",
+    `[E2] ${PACKED_TOPIC.label}`,
+    PACKED_TOPIC.text,
+    "</evidence>"
+  ].join("\n"),
+  dropped: [{ chunkId: "decaf", why: "no_room" }]
+}
 
 // One valid call of every method; its type makes the compiler ask for a sample whenever a method is added.
 const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodResult<M> } } = {
@@ -600,6 +634,25 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       newer: { line: "From now on the quolls are counted on Thursdays, not Mondays.", day: "2026-10-28" }
     },
     result: { outcome: "judged", verdict: "supersedes", quotesFound: true }
+  },
+  "dev.listUnits": {
+    params: { accountId: "fixture-small" },
+    result: {
+      units: [
+        { source: "gdrive", objectId: "document:quoll-plan" },
+        { source: "slack", objectId: "m-quoll-count" }
+      ]
+    }
+  },
+  "dev.packEvidence": {
+    params: {
+      hits: [
+        { chunkId: "c0ffee", legs: ["keyword", "vector"] },
+        { chunkId: "decaf", legs: ["vector"] }
+      ],
+      legs: { exact: "off", keyword: "ok", vector: "ok" }
+    },
+    result: PACKED
   }
 }
 
@@ -681,7 +734,9 @@ describe("the method table", () => {
       "dev.embedQuestion",
       "dev.checkLine",
       "dev.extractUnit",
-      "dev.judgeDecisions"
+      "dev.judgeDecisions",
+      "dev.listUnits",
+      "dev.packEvidence"
     ])
   })
 
@@ -801,7 +856,9 @@ describe("the method table", () => {
       "dev.embedQuestion",
       "dev.checkLine",
       "dev.extractUnit",
-      "dev.judgeDecisions"
+      "dev.judgeDecisions",
+      "dev.listUnits",
+      "dev.packEvidence"
     ])
     expect(METHOD_NAMES.filter((name) => METHODS[name].dev && METHODS[name].window)).toEqual([])
   })
@@ -2856,6 +2913,88 @@ describe("the method table", () => {
     })
   })
 
+  describe("dev.listUnits", () => {
+    const { params, result } = METHODS["dev.listUnits"]
+    const listed = SAMPLES["dev.listUnits"].result
+    const [unit] = listed.units
+
+    it("takes an account named by one character or more, and its result takes an account with no unit", () => {
+      expect(params.parse({ accountId: "a" })).toStrictEqual({ accountId: "a" })
+      expect(result.parse({ units: [] })).toStrictEqual({ units: [] })
+    })
+
+    it.each([
+      ["no account", {}],
+      ["an empty account id", { accountId: "" }],
+      ["a kind of unit to list: every kind the reading reads is listed", { accountId: "fixture-small", kinds: ["thread"] }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it.each([
+      ["no units", {}],
+      ["a unit named by its key", { units: [{ ...unit, unitKey: "thread:m-quoll-count" }] }],
+      ["a unit with no object", { units: [{ ...unit, objectId: undefined }] }],
+      ["a unit with an empty source", { units: [{ ...unit, source: "" }] }],
+      ["a unit with its time: each is named as dev.extractUnit takes it", { units: [{ ...unit, ts: TIME }] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("dev.packEvidence", () => {
+    const { params, result } = METHODS["dev.packEvidence"]
+    const asked = SAMPLES["dev.packEvidence"].params
+    const [hit] = asked.hits
+
+    it("takes no hit, and as many as search.query answers", () => {
+      const many = { ...asked, hits: Array.from({ length: 50 }, (_, index) => ({ chunkId: `c${index}`, legs: ["vector"] })) }
+
+      expect(params.parse({ ...asked, hits: [] })).toStrictEqual({ ...asked, hits: [] })
+      expect(params.parse(many)).toStrictEqual(many)
+    })
+
+    it.each([
+      ["no hits", { legs: asked.legs }],
+      ["more hits than search.query answers", { ...asked, hits: Array.from({ length: 51 }, () => hit) }],
+      ["a hit named by nothing", { ...asked, hits: [{ ...hit, chunkId: "" }] }],
+      ["a hit's id alone", { ...asked, hits: ["c0ffee"] }],
+      ["a hit found by no leg", { ...asked, hits: [{ ...hit, legs: [] }] }],
+      ["a hit found by a leg the search does not have", { ...asked, hits: [{ ...hit, legs: ["title"] }] }],
+      ["a hit with its title", { ...asked, hits: [{ ...hit, title: "#quolls" }] }],
+      ["no word of how the legs ended", { hits: asked.hits }],
+      ["a leg that ended in a way no leg ends", { ...asked, legs: { ...asked.legs, vector: "slow" } }],
+      ["the question beside the hits: the pack does not read it", { ...asked, question: "When are the quolls counted?" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("its result takes an empty pack, and each kind of excerpt and each reason a hit is not packed", () => {
+      const empty = { ...PACKED, excerpts: [], dropped: [] }
+      const kinds = (["hit", "item_record", "topic_record"] as const).map((kind, index) => ({ ...PACKED_HIT, n: index + 1, kind }))
+      const reasons = (["changed", "source_stale", "nothing_found", "no_room"] as const).map((why) => ({ chunkId: "decaf", why }))
+
+      expect(result.parse(empty)).toStrictEqual(empty)
+      expect(result.parse({ ...PACKED, excerpts: kinds, dropped: reasons })).toStrictEqual({ ...PACKED, excerpts: kinds, dropped: reasons })
+    })
+
+    it.each([
+      ["no evidence block", { ...PACKED, evidence: undefined }],
+      ["no word of what was dropped", { ...PACKED, dropped: undefined }],
+      ["nine excerpts", { ...PACKED, excerpts: Array.from({ length: 9 }, () => PACKED_HIT) }],
+      ["an excerpt numbered 0", { ...PACKED, excerpts: [{ ...PACKED_HIT, n: 0 }] }],
+      ["an excerpt numbered 9", { ...PACKED, excerpts: [{ ...PACKED_HIT, n: 9 }] }],
+      ["an excerpt of a kind no pack holds", { ...PACKED, excerpts: [{ ...PACKED_HIT, kind: "brief" }] }],
+      ["an excerpt cited as no chunk", { ...PACKED, excerpts: [{ ...PACKED_HIT, chunkId: "" }] }],
+      ["an excerpt with no marks, not even none", { ...PACKED, excerpts: [{ ...PACKED_HIT, marks: undefined }] }],
+      ["an excerpt that does not say whether it was cut", { ...PACKED, excerpts: [{ ...PACKED_HIT, cut: undefined }] }],
+      ["a dropped hit with no reason", { ...PACKED, dropped: [{ chunkId: "decaf" }] }],
+      ["a dropped hit for a reason the fast path has none of", { ...PACKED, dropped: [{ chunkId: "decaf", why: "duplicate" }] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
   describe("session.start", () => {
     const { params, result } = METHODS["session.start"]
 
@@ -3306,6 +3445,8 @@ describe("the method table", () => {
       | "dev.checkLine"
       | "dev.extractUnit"
       | "dev.judgeDecisions"
+      | "dev.listUnits"
+      | "dev.packEvidence"
     >()
     expectTypeOf<MethodParams<"hello">>().toEqualTypeOf<{ client: string; protocolVersion: number }>()
     expectTypeOf<MethodResult<"hello">>().toEqualTypeOf<{

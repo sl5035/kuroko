@@ -3,7 +3,7 @@ import os from "node:os"
 import path from "node:path"
 import type { MethodParams } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
-import { buildEvidencePack } from "../../src/answer/evidence"
+import { buildEvidencePack, wrapExcerpts } from "../../src/answer/evidence"
 import { CHECK_PROMPT } from "../../src/answer/prompts/check"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { disconnectAccount, disconnectHandlers } from "../../src/ingest/disconnect"
@@ -1449,5 +1449,105 @@ describe("dev.judgeDecisions", () => {
     await judge(MOVED_PAIR, 3)
 
     platform.logger.assertNoContent([...PAIR_WORDS, MOVED_PAIR.question])
+  })
+})
+
+// A direct message of the small workspace and its ticket's own text: the reading for claims reads neither.
+const DIRECT_MESSAGE = { source: "slack", objectId: "message:D01/1791886500.000000" }
+const TICKET_TEXT = { source: "linear", objectId: "issue:ENG-101" }
+// How each leg of a search ended when every leg ended well.
+const EVERY_LEG_OK = { exact: "ok", keyword: "ok", vector: "ok" } as const
+
+/** A whole core that serves the development methods, with the small workspace loaded, over a connection of the test's own. */
+async function listingAndPacking() {
+  const testCore = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE) })
+  await testCore.client.call("dev.seed", { path: SMALL_WORKSPACE })
+  const peer = await greetedPeer(testCore.core.socketPath)
+  const { hits } = await testCore.client.call("search.query", { query: "webhook retries", limit: 3 })
+  const found = hits.map(({ chunkId, legs }) => ({ chunkId, legs }))
+  const pack = (params: MethodParams<"dev.packEvidence">, id = 1): Promise<unknown> => peer.request(id, "dev.packEvidence", params)
+  return { ...testCore, db: ownConnection(testCore), peer, found, pack }
+}
+
+describe("dev.listUnits", () => {
+  test("lists no unit the reading for claims never reads: an item's own text and a direct message are in none it lists", async () => {
+    const { client } = await listingAndPacking()
+
+    const { units } = await client.call("dev.listUnits", { accountId: SAMPLE_ACCOUNT })
+
+    expect(units.length).toBeGreaterThan(0)
+    expect(units).not.toContainEqual(DIRECT_MESSAGE)
+    expect(units).not.toContainEqual(TICKET_TEXT)
+  })
+
+  test("is refused with not_found for an account the core does not hold", async () => {
+    const { peer } = await listingAndPacking()
+
+    expect(await peer.request(1, "dev.listUnits", { accountId: "fixture-nowhere" })).toEqual(
+      errorOf(1, "not_found", "dev.listUnits was given an account the core does not hold")
+    )
+  })
+})
+
+describe("dev.packEvidence", () => {
+  test("packs none of the hits once one names a chunk that is gone: that one has changed, and the others are left beside it", async () => {
+    const { found, pack } = await listingAndPacking()
+    const gone = { chunkId: "made-up-chunk-that-is-gone", legs: ["keyword" as const] }
+
+    const packed = await pack({ hits: [...found, gone], legs: EVERY_LEG_OK })
+
+    expect(found.length).toBeGreaterThan(1)
+    expect(packed).toEqual(
+      successOf(1, {
+        excerpts: [],
+        evidence: wrapExcerpts([]),
+        dropped: [...found.map(({ chunkId }) => ({ chunkId, why: "source_stale" })), { chunkId: gone.chunkId, why: "changed" }]
+      })
+    )
+  })
+
+  test("packs none of the hits that search by meaning alone found while the search by word ended well, and packs them while answer.withdraw is on", async () => {
+    const { client, found, pack } = await listingAndPacking()
+    const byMeaning = found.map(({ chunkId }) => ({ chunkId, legs: ["vector" as const] }))
+
+    const without = await pack({ hits: byMeaning, legs: EVERY_LEG_OK }, 1)
+    await client.call("settings.set", { changes: { "answer.withdraw": true } })
+    const withdrawing = await pack({ hits: byMeaning, legs: EVERY_LEG_OK }, 2)
+
+    expect(without).toEqual(
+      successOf(1, { excerpts: [], evidence: wrapExcerpts([]), dropped: found.map(({ chunkId }) => ({ chunkId, why: "nothing_found" })) })
+    )
+    expect(withdrawing).toMatchObject({ id: 2, result: { excerpts: found.map(({ chunkId }) => ({ kind: "hit", chunkId })), dropped: [] } })
+  })
+
+  test("asks no model and records no read: a pack leaves the core only as the caller sends it on", async () => {
+    const { db, providers, found, pack } = await listingAndPacking()
+
+    expect(await pack({ hits: found, legs: EVERY_LEG_OK })).toMatchObject({ result: { dropped: [] } })
+
+    expect([providers.openai.requests, providers.anthropic.requests]).toEqual([[], []])
+    expect(db.all("SELECT 1 FROM model_call")).toEqual([])
+    expect(db.all("SELECT 1 FROM read_audit")).toEqual([])
+  })
+
+  test("is refused with invalid_params for more hits than a search of the fast path finds, and for one hit twice", async () => {
+    const { found, pack } = await listingAndPacking()
+    const [hit = { chunkId: "none", legs: [] }] = found
+    const tooMany = Array.from({ length: 13 }, (_, index) => ({ ...hit, chunkId: `made-up-chunk-${index}` }))
+
+    expect(await pack({ hits: tooMany, legs: EVERY_LEG_OK }, 1)).toEqual(
+      errorOf(1, "invalid_params", "dev.packEvidence was given 13 hits, more than the 12 a search of the fast path finds")
+    )
+    expect(await pack({ hits: [hit, hit], legs: EVERY_LEG_OK }, 2)).toEqual(
+      errorOf(2, "invalid_params", "dev.packEvidence was given one hit twice")
+    )
+  })
+
+  test("writes nothing of the hits or the pack to the log", async () => {
+    const { platform, found, pack } = await listingAndPacking()
+
+    await pack({ hits: found, legs: EVERY_LEG_OK })
+
+    platform.logger.assertNoContent(["webhook", "retries", ...found.map(({ chunkId }) => chunkId)])
   })
 })

@@ -117,7 +117,10 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
     question: "How often is the okapi-word count taken?",
     older: { line: "The okapi-word count is taken every week.", day: "2026-10-05" },
     newer: { line: "From now on the okapi-word count is taken every day.", day: "2026-10-28" }
-  })
+  }),
+  "dev.listUnits": () => ({ accountId: "fixture-small" }),
+  // The hit the loaded core's search found, packed as the fast path would pack it: no model is asked.
+  "dev.packEvidence": ({ chunkId }) => ({ hits: [{ chunkId, legs: ["keyword"] }], legs: { exact: "ok", keyword: "ok", vector: "ok" } })
 }
 
 const STARTED: [method: MethodName, params: unknown] = ["session.start", { source: "transcript" }]
@@ -295,7 +298,15 @@ describe("dev.checkLine, called on a core over its socket with the valid call ab
 
 describe("the protocol's development methods", () => {
   test("are only the ones this file expects, so a new one cannot slip past it unseen", () => {
-    expect(DEV_METHODS).toEqual(["dev.seed", "dev.embedQuestion", "dev.checkLine", "dev.extractUnit", "dev.judgeDecisions"])
+    expect(DEV_METHODS).toEqual([
+      "dev.seed",
+      "dev.embedQuestion",
+      "dev.checkLine",
+      "dev.extractUnit",
+      "dev.judgeDecisions",
+      "dev.listUnits",
+      "dev.packEvidence"
+    ])
   })
 })
 

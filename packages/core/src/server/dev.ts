@@ -3,7 +3,8 @@ import { RpcError, type MethodParams, type MethodResult } from "@kuroko/protocol
 import { checkLine } from "../answer/checkLine"
 import { failedCheck } from "../answer/checks"
 import { failureCodeOf } from "../answer/engine"
-import { buildEvidencePack } from "../answer/evidence"
+import { buildEvidencePack, excerptBlock, type Excerpt } from "../answer/evidence"
+import { newProgress, packHits, RETRIEVAL_LIMIT, type PackedHits } from "../answer/fastPath"
 import type { ReplyLine } from "../answer/parse"
 import { segmentPack } from "../answer/segments"
 import { cursorSchema, type Batch, type Connector } from "../connectors/contract"
@@ -12,7 +13,8 @@ import { forgetOtherFailures, itemKey } from "../ingest/append"
 import { derivationHandlers } from "../ingest/derive"
 import { isoTime } from "../ingest/encoding"
 import { extractUnit, type ExtractOutcome } from "../ingest/extract"
-import { factDerivationHandlers } from "../ingest/facts"
+import { EXTRACTED_UNIT_KINDS } from "../ingest/extractContext"
+import { bringFactsUpToDate, factDerivationHandlers } from "../ingest/facts"
 import { drain } from "../ingest/jobs"
 import { syncStream } from "../ingest/sync"
 import { hasUnit, unitKeyOf } from "../ingest/units"
@@ -35,9 +37,10 @@ import {
   type SourceAccount
 } from "../store/accounts"
 import { recordReads } from "../store/answers"
-import { chunksHolding, cutFromLive, type ChunkRow } from "../store/chunks"
+import { chunksHolding, cutFromLive, unitsByAge, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
 import { eventTimes, readPlacement } from "../store/events"
+import { readSettings } from "../store/settings"
 import { tellAnswersChanged } from "./answers"
 import { tellFactsChanged } from "./facts"
 import type { ServiceHandlers } from "./rpc"
@@ -82,7 +85,10 @@ export function devHandlers({
   extractionModel,
   verdictModel,
   wake
-}: DevDependencies): Pick<ServiceHandlers, "dev.seed" | "dev.embedQuestion" | "dev.checkLine" | "dev.extractUnit" | "dev.judgeDecisions"> {
+}: DevDependencies): Pick<
+  ServiceHandlers,
+  "dev.seed" | "dev.embedQuestion" | "dev.checkLine" | "dev.extractUnit" | "dev.judgeDecisions" | "dev.listUnits" | "dev.packEvidence"
+> {
   const seams = { db, clock, random, logger }
   return {
     async "dev.seed"(params, { publish, signal }) {
@@ -157,8 +163,55 @@ export function devHandlers({
         if (err instanceof ProviderError) throw new RpcError("unavailable", err.message)
         throw err
       }
+    },
+    "dev.listUnits"({ accountId }) {
+      if (readAccount(db, accountId) === undefined) {
+        throw new RpcError("not_found", "dev.listUnits was given an account the core does not hold")
+      }
+      return { units: unitsByAge(db, accountId, EXTRACTED_UNIT_KINDS) }
+    },
+    "dev.packEvidence"({ hits, legs }, { publish }) {
+      if (hits.length > RETRIEVAL_LIMIT) {
+        throw new RpcError(
+          "invalid_params",
+          `dev.packEvidence was given ${hits.length} hits, more than the ${RETRIEVAL_LIMIT} a search of the fast path finds`
+        )
+      }
+      // Sent twice, a chunk would be two excerpts with one text: no search answers one hit twice.
+      if (new Set(hits.map((hit) => hit.chunkId)).size < hits.length) {
+        throw new RpcError("invalid_params", "dev.packEvidence was given one hit twice")
+      }
+      const onFactsChanged = (subjectIds: string[]): void => tellFactsChanged(publish, subjectIds)
+      const bringUpToDate = (subjectId: string): void => bringFactsUpToDate({ db, clock, logger, onFactsChanged }, subjectId)
+      const withdraw = readSettings(db, logger)["answer.withdraw"]
+      return devPack(hits, packHits({ db, clock, bringUpToDate }, { hits, legs }, withdraw, newProgress()))
     }
   }
+}
+
+/** What a developer's call is told of a pack: each excerpt as the model reads it, and each hit that was not packed, with why. */
+function devPack(hits: readonly { chunkId: string }[], { pack, current, nothing }: PackedHits): MethodResult<"dev.packEvidence"> {
+  const excerpts = pack.excerpts.map((excerpt) => {
+    const { n, chunk, label, text, cut } = excerpt
+    const kind = excerpt.record === undefined ? "hit" : excerpt.objects === undefined ? "item_record" : "topic_record"
+    return { n, kind, chunkId: chunk.id, label, marks: marksOf(excerpt), text, cut } as const
+  })
+  const packed = new Set(excerpts.flatMap(({ kind, chunkId }) => (kind === "hit" ? [chunkId] : [])))
+  const live = new Set(current.map((chunk) => chunk.id))
+  const dropped = hits.flatMap(({ chunkId }) => {
+    if (packed.has(chunkId)) return []
+    // A current hit left out of a pack of the others came after where it ended: eight excerpts, a chunk cut short, or no room.
+    return [{ chunkId, why: live.has(chunkId) ? (nothing ?? "no_room") : "changed" } as const]
+  })
+  return { excerpts, evidence: pack.text, dropped }
+}
+
+/** What the label line a model reads of an excerpt adds after its number and its label: the marks the fast path writes there. */
+function marksOf(excerpt: Excerpt): string {
+  const [labelLine = ""] = excerptBlock(excerpt).split("\n", 1)
+  const opening = `[E${excerpt.n}] ${excerpt.label}`
+  if (!labelLine.startsWith(opening)) throw new KurokoError("an excerpt's label line does not open with its number and its label")
+  return labelLine.slice(opening.length)
 }
 
 /** What a developer's call is told of a reading: each passed statement's item by its key, and its value as code read it. */
