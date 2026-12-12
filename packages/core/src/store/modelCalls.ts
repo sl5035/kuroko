@@ -51,6 +51,9 @@ export interface UsageRow {
 /** How long a call took and how it ended, as the meter kept it. */
 export type CallTime = Pick<ModelCall, "totalMs" | "outcome">
 
+/** What one call made for a purpose used, as the meter kept it. */
+export type PurposeCall = Pick<ModelCall, "role" | "model" | "inputTokens" | "outputTokens" | "costUsd">
+
 /** What the calls of one class that began after a moment came to; a call an open breaker turned away is left out. */
 export interface ClassSpend {
   /** In US dollars, of the calls whose cost is known; 0 when there are none. */
@@ -103,6 +106,16 @@ export function callTimes(db: Db, { role }: { role: string }): CallTime[] {
   return db.all<CallTime>(
     "SELECT total_ms AS totalMs, outcome FROM model_call WHERE role = ? AND error_code IS NOT ? ORDER BY rowid",
     role,
+    TURNED_AWAY
+  )
+}
+
+/** What each call made for a purpose used, in the order the calls were kept, however each ended; a call turned away is not among them. */
+export function callsMadeFor(db: Db, purposeRef: string): PurposeCall[] {
+  return db.all<PurposeCall>(
+    `SELECT role, model, input_tokens AS inputTokens, output_tokens AS outputTokens, cost_usd AS costUsd
+     FROM model_call WHERE purpose_ref = ? AND error_code IS NOT ? ORDER BY rowid`,
+    purposeRef,
     TURNED_AWAY
   )
 }

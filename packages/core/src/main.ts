@@ -621,6 +621,11 @@ async function serve(parts: Parts): Promise<Core> {
       (err: unknown) => logger.error("jobs", "owed_failed", errorFields(err))
     )
   }
+  const deepTakesTools = (): boolean => {
+    const deep = servingModel("answer.deep", settings(), secrets, CATALOG)
+    // No key serves deep answers: no deeper search can be asked of them, which the answer then says.
+    return deep !== null && TAKES_TOOLS.has(deep.provider)
+  }
   // An answer is told of on the socket, which is served only once everything here is built.
   const answers = createAnswers({
     ...seams,
@@ -635,15 +640,7 @@ async function serve(parts: Parts): Promise<Core> {
     briefFor: (meetingId) => meetings.meetingCalendar.briefFor(meetingId),
     publish: (event, params) => rpc.publish(event, params),
     replacedDecisionMarks: parts.replacedDecisionMarks,
-    followUp: {
-      embedQueries,
-      deepTakesTools() {
-        const deep = servingModel("answer.deep", settings(), secrets, CATALOG)
-        // No key serves deep answers: no deeper search can be asked of them, which the answer then says.
-        return deep !== null && TAKES_TOOLS.has(deep.provider)
-      },
-      budget
-    }
+    followUp: { embedQueries, deepTakesTools, budget }
   })
   // Before the socket listens: a start that cannot queue what it has to finish must not come to serve at all.
   resumeRemovals({ db, clock, random })
@@ -697,6 +694,7 @@ async function serve(parts: Parts): Promise<Core> {
     topicSearch,
     replacedDecisionMarks: parts.replacedDecisionMarks,
     spokenInRecords: parts.spokenInRecords,
+    deepSearch: { retrieve, embedQueries, deepTakesTools },
     ...accounts,
     devMethods,
     startedAt,

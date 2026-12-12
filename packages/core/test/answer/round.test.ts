@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest"
 import { buildEvidencePack, wrapExcerpts, type Excerpt } from "../../src/answer/evidence"
 import { NOT_RUN, SEARCH_FAILED, SLOW_PROMPT } from "../../src/answer/prompts/slow"
 import { createExcerptRegistry, type ExcerptRegistry } from "../../src/answer/registry"
-import { MAX_CALLS_A_ROUND, runRound, StaleExcerptError } from "../../src/answer/tools"
+import { FOLLOW_UP_TOOLS, MAX_CALLS_A_ROUND, runRound, StaleExcerptError } from "../../src/answer/tools"
 import type { Retrieve } from "../../src/index/types"
 import type { LlmToolCall } from "../../src/models/types"
 import type { TrailStep } from "../../src/store/answers"
@@ -95,6 +95,7 @@ function contextOf(bench: Bench, registry: ExcerptRegistry, change: Partial<Roun
     embedQueries: embedderOf().embedQueries,
     onStep: () => {},
     bringUpToDate: upToDateOn(bench),
+    tools: FOLLOW_UP_TOOLS,
     ...change
   }
 }
@@ -176,6 +177,35 @@ describe("a round of a deeper search's calls", () => {
     ])
     expect([steps.length, outcome.notRun]).toEqual([6, 4])
     expect(asked.map(({ query }) => query)).toEqual(queries)
+  })
+
+  test("answers a call of a tool its run does not offer as one of no tool, and runs nothing for it", async () => {
+    const bench = await seededBench()
+    const { retrieve, asked } = retrieverOf(bench, [])
+    const steps: TrailStep[] = []
+    const search = FOLLOW_UP_TOOLS.filter(({ definition }) => definition.name === "search")
+    const calls: LlmToolCall[] = [
+      { id: "call-1", name: "timeline", input: { about: "ENG-101", fact: null, on: null } },
+      searchCall("call-2", "billing")
+    ]
+
+    const outcome = await runRound(
+      calls,
+      1,
+      new Set(),
+      contextOf(bench, registryOf([]), { retrieve, tools: search, onStep: (step) => void steps.push(step) })
+    )
+
+    expect(outcome).toStrictEqual({
+      results: [
+        { callId: "call-1", text: NOT_RUN.unknown_tool, failed: true },
+        { callId: "call-2", text: NOTHING_MATCHED }
+      ],
+      notRun: 1,
+      fresh: 0
+    })
+    expect(steps).toEqual([searched("billing")])
+    expect(asked.map(({ query }) => query)).toEqual(["billing"])
   })
 
   test("answers every call in the order its event came, those not run among those that ran", async () => {

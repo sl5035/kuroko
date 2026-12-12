@@ -17,8 +17,8 @@ import { PROTOCOL_VERSION } from "../src/version"
 // rebuild of the fact timeline from the log (facts.rebuild), and no development method that reads a unit for claims or judges two
 // decisions (dev.extractUnit, dev.judgeDecisions, with the reasons a statement is dropped and the verdicts a judging gives).
 // Version 11 had no line of an answer that rests on general knowledge or on what was said in the meeting (a line's general and meeting).
-// Version 12 had no development method that lists the units the reading for claims reads (dev.listUnits), or that packs a search's
-// hits as the fast path does (dev.packEvidence).
+// Version 12 had no development method that lists the units the reading for claims reads (dev.listUnits), packs a search's
+// hits as the fast path does (dev.packEvidence), runs a deeper search at once (dev.deepAnswer) or lists an answer's calls (dev.answerCalls).
 it("speaks protocol version 13", () => {
   expect(PROTOCOL_VERSION).toBe(13)
 })

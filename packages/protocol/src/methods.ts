@@ -25,6 +25,7 @@ import {
   SUGGESTION_STATE_SCHEMA,
   TIME_SCHEMA,
   TRAIL_STEP_SCHEMA,
+  TRAIL_TOOLS,
   VISIBILITY_SCHEMA
 } from "./shapes"
 import { SOURCE_NAME_SCHEMA } from "./sources"
@@ -46,6 +47,18 @@ const SECRET_NAME_SCHEMA = z.enum(SECRET_NAMES)
 const ALL_SETTINGS_SCHEMA = z.strictObject({ settings: SETTINGS_SCHEMA })
 
 const ANSWER_REF_SCHEMA = z.strictObject({ answerId: ANSWER_ID_SCHEMA })
+/** An excerpt an answer's lines cite, by its number in the answer; search.open opens one while its chunk is still there. */
+const CITATION_SCHEMA = z.strictObject({ n: z.int().positive(), chunkId: z.string(), source: z.string() })
+/** What one call made for an answer used, as the cost meter kept it, and nothing of what was said. */
+const METERED_CALL_SCHEMA = z.strictObject({
+  role: z.string().min(1),
+  model: z.string(),
+  // Every token sent, those the provider read from its cache among them.
+  inputTokens: COUNT_SCHEMA,
+  outputTokens: COUNT_SCHEMA,
+  // In US dollars, priced as the call ended; null when the model's price is not known or the provider never said what it used.
+  costUsd: z.number().nonnegative().nullable()
+})
 // Six megabytes of 1,024 kilobytes each, and the characters they take as base64, which writes three bytes as four characters.
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024
 const MAX_IMAGE_CHARS = (MAX_IMAGE_BYTES / 3) * 4
@@ -776,8 +789,8 @@ export const METHODS = {
       error: ANSWER_ERROR_SCHEMA.nullable(),
       // The lines that were shown, each of which had passed its checks; none once a source the answer's model was sent has been deleted.
       lines: z.array(ANSWER_LINE_SCHEMA),
-      // The excerpts those lines cite, in the order of their numbers; search.open opens one while its chunk is still there.
-      citations: z.array(z.strictObject({ n: z.int().positive(), chunkId: z.string(), source: z.string() })),
+      // The excerpts those lines cite, in the order of their numbers.
+      citations: z.array(CITATION_SCHEMA),
       // Null while the answer runs, and for one its core died in the middle of.
       timings: ANSWER_TIMINGS_SCHEMA.nullable(),
       // What the user made of the answer; null until they say.
@@ -1236,6 +1249,47 @@ export const METHODS = {
       // had no room for.
       dropped: z.array(z.strictObject({ chunkId: z.string().min(1), why: z.enum(["changed", "source_stale", "nothing_found", "no_room"]) }))
     }),
+    window: false,
+    dev: true
+  },
+  // Runs an answer's deeper search on a question at once, as asked work, with no fast path before it and so no first excerpts, and with
+  // the tools named: for measuring that search on its own. Nothing of it is stored but the record of what was read and the meter's rows.
+  "dev.deepAnswer": {
+    params: z.strictObject({
+      question: z.string().min(1).max(2_000).refine(saysSomething),
+      // Each once. Without timeline, the fact timeline has no part in what the tools show: no record, and no excerpt marked as
+      // stating a value or a decision that a later one replaced.
+      tools: z
+        .array(z.enum(TRAIL_TOOLS))
+        .min(1)
+        .refine((tools) => new Set(tools).size === tools.length)
+    }),
+    result: z.strictObject({
+      // What the record of what was read and the meter's rows name the run by; no answer is stored under it.
+      answerId: ANSWER_ID_SCHEMA,
+      state: z.enum(ANSWER_OUTCOMES).exclude(["cancelled"]),
+      // Why nothing is recorded, for a run that ended as not_recorded; deep_unavailable where the model for deep answers cannot be
+      // offered tools. Null for any other.
+      reason: ABSTAIN_REASON_SCHEMA.nullable(),
+      // What the provider failed with, for a run that ended as failed; null for any other. A failure of the core's own fails the call.
+      error: ANSWER_ERROR_SCHEMA.exclude(["internal", "interrupted"]).nullable(),
+      // As answer.get gives an answer's.
+      lines: z.array(ANSWER_LINE_SCHEMA),
+      citations: z.array(CITATION_SCHEMA),
+      trail: z.array(TRAIL_STEP_SCHEMA),
+      // The calls made for it, in the order the meter kept them.
+      calls: z.array(METERED_CALL_SCHEMA),
+      // From its start to its end, by the core's clock.
+      ms: z.number().nonnegative()
+    }),
+    window: false,
+    dev: true
+  },
+  // The calls made for an answer, in the order the cost meter kept them, a call an open breaker turned away left out; none for an id no
+  // answer has. The embedding of the question for its first search names no answer, and is not among them.
+  "dev.answerCalls": {
+    params: ANSWER_REF_SCHEMA,
+    result: z.strictObject({ calls: z.array(METERED_CALL_SCHEMA) }),
     window: false,
     dev: true
   }
