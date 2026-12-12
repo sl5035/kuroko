@@ -199,7 +199,8 @@ export function devHandlers({
       const proposals = params.spokenInRecords ?? spokenInRecords
       const packSeams = { db, clock, bringUpToDate, replacedDecisionMarks: marks, spokenInRecords: proposals }
       // No meeting asks: a record cited as a meeting's chunk joins as it would for a question typed outside one.
-      return devPack(hits, packHits(packSeams, { hits, legs }, { withdraw, meetingId: undefined }, newProgress()))
+      const options = { withdraw, meetingId: undefined, mostExcerpts: params.mostExcerpts }
+      return devPack(hits, packHits(packSeams, { hits, legs }, options, newProgress()))
     }
   }
 }
@@ -215,7 +216,7 @@ function devPack(hits: readonly { chunkId: string }[], { pack, current, nothing 
   const live = new Set(current.map((chunk) => chunk.id))
   const dropped = hits.flatMap(({ chunkId }) => {
     if (packed.has(chunkId)) return []
-    // A current hit left out of a pack of the others came after where it ended: eight excerpts, a chunk cut short, or no room.
+    // A current hit left out of a pack of the others came after where it ended: its most excerpts, a chunk cut short, or no room.
     return [{ chunkId, why: live.has(chunkId) ? (nothing ?? "no_room") : "changed" } as const]
   })
   return { excerpts, evidence: pack.text, dropped }

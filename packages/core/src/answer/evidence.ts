@@ -137,14 +137,16 @@ export function wrapExcerpts(excerpts: readonly Excerpt[]): string {
 }
 
 /**
- * Packs chunks as numbered excerpts, in the order given, until there are eight or the room is used up: the chunk that no longer fits is
- * cut at a line break and is the last. After them, three at most, the record of each item an excerpt names by key and each topic it states.
+ * Packs chunks as numbered excerpts, in the order given, until there are `most`, records included, or the room is used up: the chunk
+ * that no longer fits is cut at a line break and is the last. After them, three at most, the record of each item an excerpt names by
+ * key and each topic it states.
  */
 export function buildEvidencePack(
   chunks: readonly ChunkRow[],
   recordOf: RecordOf = () => undefined,
   topicsOf: TopicsOf = () => [],
-  supersededOf: SupersededOf = () => []
+  supersededOf: SupersededOf = () => [],
+  most: number = MAX_EXCERPTS
 ): EvidencePack {
   const excerpts: Excerpt[] = []
   const records: JoinedRecord[] = []
@@ -156,7 +158,7 @@ export function buildEvidencePack(
     const packed = [...excerpts, ...records.map(({ excerpt }) => excerpt)]
     return MAX_PACK_CHARS - body(packed).length - (packed.length === 0 ? 0 : SEPARATOR.length)
   }
-  const full = (): boolean => excerpts.length + records.length === MAX_EXCERPTS
+  const full = (): boolean => excerpts.length + records.length === most
   const add = (excerpt: Excerpt | undefined): JoinedRecord | undefined => {
     if (excerpt === undefined) return undefined
     const added: JoinedRecord = { excerpt, namedBy: [] }
@@ -167,8 +169,8 @@ export function buildEvidencePack(
     if (record === undefined) return undefined
     // Two keys can name one item, as its key before a move does: it joins once, beside a topic's record cited as the same chunk.
     const joined = [...given.values()].find((each) => each?.excerpt.chunk.id === record.chunk.id)
-    // Numbered for now as the last of the eight: one digit, as every number of a pack is, so its room is what it will take.
-    return joined ?? add(recordExcerpt(record, MAX_EXCERPTS, room()))
+    // Numbered for now as the last of the pack, whose number has as many digits as any, so its room is never less than it will take.
+    return joined ?? add(recordExcerpt(record, most, room()))
   }
   for (const chunk of chunks) {
     if (full()) break
@@ -188,7 +190,7 @@ export function buildEvidencePack(
     }
     for (const topic of topicsOf(chunk)) {
       if (!topics.has(topic.topicId) && records.length < MAX_RECORDS && !full()) {
-        topics.set(topic.topicId, add(topicExcerpt(topic, MAX_EXCERPTS, room())))
+        topics.set(topic.topicId, add(topicExcerpt(topic, most, room())))
       }
       const joined = topics.get(topic.topicId)
       if (joined !== undefined && !joined.namedBy.includes(excerpt.n)) joined.namedBy.push(excerpt.n)

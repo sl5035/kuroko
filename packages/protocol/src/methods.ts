@@ -1204,14 +1204,17 @@ export const METHODS = {
       // Whether an excerpt that states a decision a later written one replaced is marked; the core's own setting when left out.
       replacedDecisionMarks: z.boolean().optional(),
       // Whether a decision's record lists the proposals still open after it, and so joins while one is; the core's own when left out.
-      spokenInRecords: z.boolean().optional()
+      spokenInRecords: z.boolean().optional(),
+      // How many excerpts the pack may hold, records included: the fast path's own eight when left out, so that an evaluation can show
+      // every hit beside the records they bring.
+      mostExcerpts: z.int().min(1).max(12).optional()
     }),
     result: z.strictObject({
       // In the pack's order and under its numbers: the hits' chunks, then the records they brought.
       excerpts: z
         .array(
           z.strictObject({
-            n: z.int().min(1).max(8),
+            n: z.int().min(1).max(12),
             // A hit's chunk, the record of an issue or a pull request a hit names, or the record of a topic whose decision a hit states.
             kind: z.enum(["hit", "item_record", "topic_record"]),
             // The chunk a hit is cut from, or the chunk a record is cited as.
@@ -1225,7 +1228,7 @@ export const METHODS = {
             cut: z.boolean()
           })
         )
-        .max(8),
+        .max(12),
       // The evidence block as the fast path's request to its model holds it.
       evidence: z.string(),
       // The hits that were not packed, in their order: a hit whose chunk changed since it was cut, a hit beside one that changed, every

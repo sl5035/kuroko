@@ -55,10 +55,11 @@ async function readEveryUnit({ client, providers, db, accountId }: LoadedCore): 
   return readings
 }
 
-/** Packs the hits of a search of the query, as many as asked for, as the fast path would. */
-async function packed({ client }: LoadedCore, query: string, limit: number): Promise<Packed> {
+/** Packs the hits of a search of the query, as many as asked for, as the fast path would, or with room for as many excerpts as given. */
+async function packed({ client }: LoadedCore, query: string, limit: number, mostExcerpts?: number): Promise<Packed> {
   const { hits, legs } = await client.call("search.query", { query, limit })
-  return client.call("dev.packEvidence", { hits: hits.map(({ chunkId, legs: foundBy }) => ({ chunkId, legs: foundBy })), legs })
+  const found = hits.map(({ chunkId, legs: foundBy }) => ({ chunkId, legs: foundBy }))
+  return client.call("dev.packEvidence", { hits: found, legs, ...(mostExcerpts === undefined ? {} : { mostExcerpts }) })
 }
 
 /** An excerpt as the evidence block holds it: its number, label and marks on a line, then its text. */
@@ -106,6 +107,35 @@ describe("a loaded workspace whose every unit is read once, in the order the cor
     expect(pack.dropped.map(({ why }) => why)).toEqual(["no_room", "no_room"])
     expect(testCore.providers.openai.requests).toEqual([])
     expect(testCore.providers.openai.extractRequests).toHaveLength(extractions)
+  })
+
+  test("given room for eleven excerpts, packs the same eight hits whole and the three records they bring, and leaves none out", async () => {
+    const testCore = await loadedCore()
+    await readEveryUnit(testCore)
+    const { hits } = await testCore.client.call("search.query", { query: QUERY, limit: MOST_HITS })
+
+    const pack = await packed(testCore, QUERY, MOST_HITS, 11)
+
+    // The two hits the fast path's eight leave out name a third item, whose record joins too.
+    expect(pack.excerpts.map(({ kind }) => kind)).toEqual([...hits.map(() => "hit"), "item_record", "topic_record", "item_record"])
+    expect(pack.excerpts.map(({ n }) => n)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+    expect(pack.excerpts.slice(0, MOST_HITS).map(({ chunkId }) => chunkId)).toEqual(hits.map(({ chunkId }) => chunkId))
+    expect(pack.excerpts.every(({ cut }) => !cut)).toBe(true)
+    expect(pack.excerpts.find(({ label }) => label === KICK_OFF_LABEL)).toMatchObject({ marks: KICK_OFF_MARKS })
+    expect(pack.excerpts.find(({ kind }) => kind === "topic_record")).toMatchObject({ label: DECISION_LABEL, text: CAP_LINES.join("\n") })
+    expect(pack.dropped).toEqual([])
+    for (const excerpt of pack.excerpts) expect(pack.evidence).toContain(block(excerpt))
+  })
+
+  test("given room for fewer excerpts than the hits, ends the pack there: the records come only of the hits it holds", async () => {
+    const testCore = await loadedCore()
+    await readEveryUnit(testCore)
+
+    const pack = await packed(testCore, QUERY, MOST_HITS, 3)
+
+    expect(pack.excerpts.map(({ n }) => n)).toEqual([1, 2, 3])
+    expect(pack.dropped.length + pack.excerpts.filter(({ kind }) => kind === "hit").length).toBe(MOST_HITS)
+    expect(pack.dropped.every(({ why }) => why === "no_room")).toBe(true)
   })
 
   test("gives the evidence block the fast path sends its model for the same question, whose search finds the same hits", async () => {

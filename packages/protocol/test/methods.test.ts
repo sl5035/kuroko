@@ -2963,6 +2963,10 @@ describe("the method table", () => {
       expect(params.parse({ ...asked, ...switches })).toStrictEqual({ ...asked, ...switches })
     })
 
+    it.each([1, 8, 11, 12])("takes room for %i excerpts, or leaves the fast path's own to the core", (mostExcerpts) => {
+      expect(params.parse({ ...asked, mostExcerpts })).toStrictEqual({ ...asked, mostExcerpts })
+    })
+
     it.each([
       ["no hits", { legs: asked.legs }],
       ["more hits than search.query answers", { ...asked, hits: Array.from({ length: 51 }, () => hit) }],
@@ -2975,7 +2979,11 @@ describe("the method table", () => {
       ["a leg that ended in a way no leg ends", { ...asked, legs: { ...asked.legs, vector: "slow" } }],
       ["the question beside the hits: the pack does not read it", { ...asked, question: "When are the quolls counted?" }],
       ["a switch of marks written as a word", { ...asked, replacedDecisionMarks: "false" }],
-      ["a switch of open proposals left null", { ...asked, spokenInRecords: null }]
+      ["a switch of open proposals left null", { ...asked, spokenInRecords: null }],
+      ["room for no excerpt", { ...asked, mostExcerpts: 0 }],
+      ["room for more excerpts than a search of the fast path finds hits", { ...asked, mostExcerpts: 13 }],
+      ["room for part of an excerpt", { ...asked, mostExcerpts: 10.5 }],
+      ["room written as a word", { ...asked, mostExcerpts: "11" }]
     ])("rejects %s", (_label, value) => {
       expect(params.safeParse(value).success).toBe(false)
     })
@@ -2989,12 +2997,18 @@ describe("the method table", () => {
       expect(result.parse({ ...PACKED, excerpts: kinds, dropped: reasons })).toStrictEqual({ ...PACKED, excerpts: kinds, dropped: reasons })
     })
 
+    it("its result takes twelve excerpts, as a pack given room for them holds", () => {
+      const twelve = { ...PACKED, excerpts: Array.from({ length: 12 }, (_, index) => ({ ...PACKED_HIT, n: index + 1 })) }
+
+      expect(result.parse(twelve)).toStrictEqual(twelve)
+    })
+
     it.each([
       ["no evidence block", { ...PACKED, evidence: undefined }],
       ["no word of what was dropped", { ...PACKED, dropped: undefined }],
-      ["nine excerpts", { ...PACKED, excerpts: Array.from({ length: 9 }, () => PACKED_HIT) }],
+      ["thirteen excerpts", { ...PACKED, excerpts: Array.from({ length: 13 }, () => PACKED_HIT) }],
       ["an excerpt numbered 0", { ...PACKED, excerpts: [{ ...PACKED_HIT, n: 0 }] }],
-      ["an excerpt numbered 9", { ...PACKED, excerpts: [{ ...PACKED_HIT, n: 9 }] }],
+      ["an excerpt numbered 13", { ...PACKED, excerpts: [{ ...PACKED_HIT, n: 13 }] }],
       ["an excerpt of a kind no pack holds", { ...PACKED, excerpts: [{ ...PACKED_HIT, kind: "brief" }] }],
       ["an excerpt cited as no chunk", { ...PACKED, excerpts: [{ ...PACKED_HIT, chunkId: "" }] }],
       ["an excerpt with no marks, not even none", { ...PACKED, excerpts: [{ ...PACKED_HIT, marks: undefined }] }],

@@ -347,11 +347,12 @@ export type PackSeams = Pick<FastPathSeams, "db" | "clock" | "bringUpToDate" | "
 /**
  * Packs a search's hits as the fast path does: none once a hit has changed since it was cut, nor where none counts as found, as `grounded`
  * says unless `withdraw` is on; else each hit's chunk in order, marked, and the records they bring, none cited in the meeting asked in.
+ * An evaluation may give the pack room for more excerpts than the fast path's own eight (`mostExcerpts`).
  */
 export function packHits(
   seams: PackSeams,
   { hits, legs }: Hits,
-  { withdraw, meetingId }: { withdraw: boolean; meetingId: string | undefined },
+  { withdraw, meetingId, mostExcerpts }: { withdraw: boolean; meetingId: string | undefined; mostExcerpts?: number },
   progress: FastPathProgress
 ): PackedHits {
   const current = currentChunks(seams.db, hits)
@@ -362,7 +363,7 @@ export function packHits(
   const chunks = found && progress.stale === 0 ? current : []
   // Why the sources give nothing to answer from, when they give nothing: what was found has changed since, or nothing was.
   const nothing: PackedHits["nothing"] = chunks.length > 0 ? undefined : found ? "source_stale" : "nothing_found"
-  return { pack: packWithRecords(seams, chunks, meetingId, progress), current, nothing }
+  return { pack: packWithRecords(seams, chunks, { meetingId, mostExcerpts }, progress), current, nothing }
 }
 
 /**
@@ -372,7 +373,7 @@ export function packHits(
 function packWithRecords(
   seams: PackSeams,
   chunks: readonly ChunkRow[],
-  meetingId: string | undefined,
+  { meetingId, mostExcerpts }: { meetingId: string | undefined; mostExcerpts: number | undefined },
   progress: FastPathProgress
 ): EvidencePack {
   let named = false
@@ -404,7 +405,7 @@ function packWithRecords(
       seams.bringUpToDate(subjectId)
     }
     const marks = supersededOf({ db: seams.db, bringUpToDate }, seams.replacedDecisionMarks !== false)
-    return buildEvidencePack(chunks, recordOf, topicsOf, marks)
+    return buildEvidencePack(chunks, recordOf, topicsOf, marks, mostExcerpts)
   } finally {
     if (named || stated) progress.factsMs = (progress.factsMs ?? 0) + Math.round(seams.clock.monotonic() - packedAt)
   }
