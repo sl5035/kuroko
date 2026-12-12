@@ -2,6 +2,7 @@ import { EXTRACTION_DROP_REASONS, type DecisionVerdict } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
 import { eventIdOf } from "../../src/ingest/append"
+import { createQueryEmbedder, createRetriever } from "../../src/index/retrieval"
 import { derivationHandlers } from "../../src/ingest/derive"
 import {
   enqueueExtraction,
@@ -25,6 +26,7 @@ import { MAX_UNIT_CHARS } from "../../src/ingest/extractContext"
 import { EXTRACT_PROMPT, type ExtractedStatement } from "../../src/ingest/extractPrompt"
 import { deriveFacts } from "../../src/ingest/facts"
 import { drain, type RunSummary } from "../../src/ingest/jobs"
+import { MOST_TOPICS_FOUND, type TopicSearch } from "../../src/ingest/topicSearch"
 import type { UnitKind } from "../../src/ingest/units"
 import { VERDICT_ROLE, verdictRequest, type VerdictReply } from "../../src/ingest/verdictPrompt"
 import { decisionSentenceKeyOf, entityIdOf, extractionDerivationIdOf, identityIdOf, topicIdOf } from "../../src/ledger/ids"
@@ -33,7 +35,7 @@ import { removeTimelineStep } from "../../src/ledger/removal"
 import { subjectTimeline } from "../../src/ledger/timeline"
 import { CATALOG as SHIPPED_CATALOG } from "../../src/models/catalog"
 import { servingModel } from "../../src/models/config"
-import { ProviderError, type ProviderName } from "../../src/models/types"
+import { ProviderError, type LlmRequest, type ProviderName } from "../../src/models/types"
 import { seededRandom } from "../../src/platform/random"
 import { memorySecrets } from "../../src/platform/secrets"
 import { insertManagedAccount, setAccountStatus } from "../../src/store/accounts"
@@ -49,7 +51,7 @@ import type { BudgetClass } from "../../src/store/modelCalls"
 import { readIdentity, readPrincipal } from "../../src/store/people"
 import { readSettings, writeSetting } from "../../src/store/settings"
 import { topicDecisionClaims } from "../../src/store/topics"
-import { FakeClock, MemoryLogger, type ReplyStep } from "../../src/testing/index"
+import { FakeClock, MemoryLogger, type ReplyStep, type ScriptedReply } from "../../src/testing/index"
 import { said } from "../ledger/support"
 import { calls, CATALOG, openModelBench, type ModelBench } from "../models/support"
 import { eventLoopTurn } from "../server/support"
@@ -1741,6 +1743,217 @@ describe("extractUnit, of a decision put to the verdict", () => {
       "cluster",
       "window:C-launch"
     ])
+  })
+})
+
+// The keeping worded as a question no topic goes by.
+const HOSTING_QUESTION = "Which cluster hosts the search index?"
+
+/** The bench's reading seams with the core's search over its store, by word alone since it loads no vector extension, and its queries. */
+function withSearch(bench: ReadingBench): { seams: ExtractSeams; queries: string[] } {
+  const queries: string[] = []
+  const dependencies = { db: bench.db, clock: bench.clock, logger: bench.logger, models: bench.models.runner }
+  const retrieve = createRetriever(dependencies)
+  const topicSearch: TopicSearch = {
+    retrieve: (input) => {
+      queries.push(input.query)
+      return retrieve(input)
+    },
+    embedQueries: createQueryEmbedder(dependencies)
+  }
+  return { seams: { ...bench.seams, topicSearch }, queries }
+}
+
+/** Reads the keeping's window on the question no topic goes by, on the seams given, the verdict answering with each reply in turn. */
+function readHosting(bench: ReadingBench, seams: ExtractSeams, ...replies: ScriptedReply[]): Promise<ExtractOutcome> {
+  bench.models.openai.extractReply(replying(decision(KEEPING_QUOTE, HOSTING_QUESTION)))
+  for (const reply of replies) bench.models.openai.verdictReply(reply)
+  return extractUnit(seams, windowAt(90), { budget: "unprompted" })
+}
+
+/** Four messages a quarter of an hour apart from the start, each placing the search index on another cluster on a question of its own. */
+const PLACINGS = ["red", "green", "blue", "amber"].map((cluster, n) => ({
+  message: message(`p${n}`, { createdAt: at(n * 15), text: `We run the search index on the ${cluster} cluster.` }),
+  objectId: `p${n}`,
+  quote: `run the search index on the ${cluster} cluster`,
+  question: `Is the search index on the ${cluster} cluster?`,
+  minutes: n * 15
+}))
+
+/** A bench whose channel holds the placings and the keeping, all cut, each placing read on a topic of its own. */
+async function withPlacings(): Promise<ReadingBench> {
+  const bench = openReadingBench()
+  append(bench, [...PLACINGS.map(({ message: placing }) => placing), KEEPING])
+  await cutQueued(bench)
+  for (const { quote, question, minutes } of PLACINGS) {
+    bench.models.openai.extractReply(replying(decision(quote, question)))
+    await read(bench, windowAt(minutes))
+  }
+  return bench
+}
+
+/** The placing whose words a verdict request showed. */
+function placingShown(request: LlmRequest | undefined): (typeof PLACINGS)[number] | undefined {
+  return PLACINGS.find(({ quote }) => JSON.stringify(request?.messages ?? []).includes(quote))
+}
+
+/** The topic the one decision read from a message is filed on. */
+function decisionTopic({ db }: Bench, objectId: string | undefined): string | undefined {
+  const sql = "SELECT subject_id AS subjectId FROM claim WHERE predicate = 'decision' AND object_id = ?"
+  return objectId === undefined ? undefined : db.get<{ subjectId: string }>(sql, objectId)?.subjectId
+}
+
+describe("extractUnit, of a decision whose question names no topic", () => {
+  test("files a later decision on the topic the search finds where the verdict says it replaces the one in force, and the topic takes its question", async () => {
+    const bench = withPair()
+    await cutQueued(bench)
+    const { first } = await readMove(bench)
+    const { seams, queries } = withSearch(bench)
+
+    const outcome = await readHosting(bench, seams, judging("supersedes"))
+
+    expect(outcome).toMatchObject({ outcome: "read", stored: 1 })
+    expect(queries).toEqual([`${HOSTING_QUESTION} ${KEEPING_QUOTE}`])
+    expect(decisionsStored(bench)).toEqual([
+      { objectId: "m9", subjectId: first, valueKey: MOVING_KEY, tier: 2 },
+      { objectId: "m10", subjectId: first, valueKey: KEEPING_KEY, tier: 2 }
+    ])
+    expect(decidedOn(bench, first)).toBe(`${MOVING_KEY}[10-10T09:30,10-10T10:30) ${KEEPING_KEY}[10-10T10:30,open)`)
+    const pair = {
+      question: HOSTING_QUESTION,
+      older: { line: MOVING_TEXT, day: "2026-10-10" },
+      newer: { line: KEEPING_TEXT, day: "2026-10-10" }
+    }
+    const { budget: _budget, signal: _signal, ...sent } = verdictRequest(pair, "unprompted")
+    expect(bench.models.openai.verdictRequests).toEqual([{ ...sent, model: MODEL, effort: "low", signal: expect.any(AbortSignal) }])
+    expect([found(bench, HOSTING_QUESTION), found(bench, WHERE_QUESTION)]).toEqual([[first], [first]])
+    expect(sentTo(bench, readingOf(KEEPING))).toEqual(inOrder([MOVED, KEPT]))
+    expect(bench.logger.records.filter(({ event }) => event === "extracted").at(-1)?.fields).toMatchObject({ topics: 0, verdicts: 1 })
+  })
+
+  test.each([["compatible"], ["scoped"]] as const)(
+    "founds a later decision's own topic, which its question names, where the verdict on the topic the search finds is %s",
+    async (verdict) => {
+      const bench = withPair()
+      await cutQueued(bench)
+      const { first, own } = await readMove(bench)
+
+      await readHosting(bench, withSearch(bench).seams, judging(verdict))
+
+      expect(decisionsStored(bench)).toEqual([
+        { objectId: "m9", subjectId: first, valueKey: MOVING_KEY, tier: 2 },
+        { objectId: "m10", subjectId: own, valueKey: KEEPING_KEY, tier: 2 }
+      ])
+      expect([found(bench, HOSTING_QUESTION), found(bench, WHERE_QUESTION)]).toEqual([[own], [first]])
+      // The verdict was shown the words of the decision in force, so the reading goes with them.
+      expect(sentTo(bench, readingOf(KEEPING))).toEqual(inOrder([MOVED, KEPT]))
+      expect(bench.models.openai.verdictRequests).toHaveLength(1)
+    }
+  )
+
+  test("founds its own topic and asks no verdict where the search finds no chunk that states a topic", async () => {
+    const bench = openReadingBench()
+    const freezing = message("m10", { createdAt: at(90), text: "We freeze deploys on Fridays." })
+    append(bench, [MOVING, freezing])
+    await cutQueued(bench)
+    const { first } = await readMove(bench)
+    const { seams, queries } = withSearch(bench)
+    bench.models.openai.extractReply(replying(decision("freeze deploys on Fridays", "When do deploys freeze?")))
+
+    await extractUnit(seams, windowAt(90), { budget: "unprompted" })
+
+    const own = topicOf(bench, KEPT, "We freeze deploys on Fridays.", "freeze deploys on Fridays")
+    expect(queries).toHaveLength(1)
+    expect(decisionsStored(bench).map(({ subjectId }) => subjectId)).toEqual([first, own])
+    expect(bench.models.openai.verdictRequests).toEqual([])
+  })
+
+  test.each<[string, ReplyStep[]]>([
+    // A wait longer than the runner gives a retry of its own: the failure is the verdict's at once.
+    ["fails", [{ fail: new ProviderError("openai", "rate_limited", 429, 5_000) }]],
+    ["is refused", [{ fail: new ProviderError("openai", "refused", 400) }]]
+  ])(
+    "founds its own topic, asking no other topic the search found, where the verdict on the best-ranked one %s",
+    async (_failure, steps) => {
+      const bench = await withPlacings()
+      const asked = bench.models.openai.verdictRequests.length
+      const { seams } = withSearch(bench)
+
+      const outcome = await readHosting(bench, seams, steps, judging("supersedes"))
+
+      expect(outcome).toMatchObject({ outcome: "read", stored: 1 })
+      expect(bench.models.openai.verdictRequests.length - asked).toBe(1)
+      expect(decisionTopic(bench, "m10")).toBe(topicOf(bench, KEPT, KEEPING_TEXT, KEEPING_QUOTE))
+    }
+  )
+
+  test(`puts at most ${MOST_TOPICS_FOUND} topics the search found to the verdict, best-ranked first, and founds its own where none joins`, async () => {
+    const bench = await withPlacings()
+    const asked = bench.models.openai.verdictRequests.length
+
+    await readHosting(bench, withSearch(bench).seams)
+
+    const requests = bench.models.openai.verdictRequests.slice(asked)
+    expect(requests).toHaveLength(MOST_TOPICS_FOUND)
+    expect(new Set(requests.map((request) => placingShown(request)?.objectId)).size).toBe(MOST_TOPICS_FOUND)
+    expect(decisionTopic(bench, "m10")).toBe(topicOf(bench, KEPT, KEEPING_TEXT, KEEPING_QUOTE))
+    expect(bench.logger.records.filter(({ event }) => event === "extracted").at(-1)?.fields).toMatchObject({
+      topics: 1,
+      verdicts: MOST_TOPICS_FOUND
+    })
+  })
+
+  test("files it on the first topic found whose verdict joins, and puts no later one to the verdict", async () => {
+    const bench = await withPlacings()
+    const asked = bench.models.openai.verdictRequests.length
+    const joining = (request: LlmRequest): ReplyStep[] => judging("supersedes", { old_quote: placingShown(request)?.quote ?? "" })
+
+    await readHosting(bench, withSearch(bench).seams, judging("compatible"), joining)
+
+    const requests = bench.models.openai.verdictRequests.slice(asked)
+    expect(requests).toHaveLength(2)
+    expect(decisionTopic(bench, "m10")).toBe(decisionTopic(bench, placingShown(requests[1])?.objectId))
+  })
+
+  test("asks no search and no verdict, and founds its own topic, while the reading has no search", async () => {
+    const bench = withPair()
+    await cutQueued(bench)
+    const { first, own } = await readMove(bench)
+
+    await readHosting(bench, bench.seams, judging("supersedes"))
+
+    expect(decisionsStored(bench).map(({ subjectId }) => subjectId)).toEqual([first, own])
+    expect(bench.models.openai.verdictRequests).toEqual([])
+  })
+
+  test("asks no search for a decision whose question names a topic, and puts the pair to the verdict as before", async () => {
+    const bench = withPair()
+    await cutQueued(bench)
+    const { first } = await readMove(bench)
+    const { seams, queries } = withSearch(bench)
+    bench.models.openai.extractReply(replying(decision(KEEPING_QUOTE, WHERE_QUESTION)))
+    bench.models.openai.verdictReply(judging("supersedes"))
+
+    await extractUnit(seams, windowAt(90), { budget: "unprompted" })
+
+    expect(queries).toEqual([])
+    expect(bench.models.openai.verdictRequests).toHaveLength(1)
+    expect(decisionTopic(bench, "m10")).toBe(first)
+  })
+
+  test("puts an earlier decision read after a later one is in force to no verdict, and founds its own topic: the search links forward only", async () => {
+    const bench = withPair()
+    await cutQueued(bench)
+    bench.models.openai.extractReply(replying(decision(KEEPING_QUOTE, WHERE_QUESTION)))
+    await read(bench, windowAt(90))
+    const { seams, queries } = withSearch(bench)
+    bench.models.openai.extractReply(replying(decision(MOVING_QUOTE, HOSTING_QUESTION)))
+
+    await extractUnit(seams, windowAt(30), { budget: "unprompted" })
+
+    expect(queries).toHaveLength(1)
+    expect(bench.models.openai.verdictRequests).toEqual([])
+    expect(decisionTopic(bench, "m9")).toBe(topicOf(bench, MOVED, MOVING_TEXT, MOVING_QUOTE))
   })
 })
 

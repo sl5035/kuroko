@@ -10,7 +10,7 @@ import { TIERS } from "../../src/ledger/predicates"
 import type { LlmRequest } from "../../src/models/types"
 import { memorySecrets, type Secrets } from "../../src/platform/secrets"
 import type { Db } from "../../src/store/index"
-import { confirming, type ReplyStep, ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
+import { confirming, type ReplyStep, ScriptedSource, type TempHome, type TestCore, type TestCoreOptions } from "../../src/testing/index"
 import { SHORTEST_SAMPLE } from "../../src/testing/memoryLogger"
 import { comment, issue } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
@@ -237,9 +237,9 @@ const NOTHING_DROPPED = {
 type Reading = MethodResult<"dev.extractUnit">
 
 /** A whole core with the small workspace loaded, a key for the scripted OpenAI, and the end of every answer it tells of. */
-async function sampleCore() {
+async function sampleCore(options: Pick<TestCoreOptions, "topicsByMeaning"> = {}) {
   const secrets = memorySecrets({ "openai.apiKey": KEY })
-  const testCore = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE), secrets })
+  const testCore = await ownTestCore({ ...options, devMethods: true, clock: clockAfter(SMALL_WORKSPACE), secrets })
   const ended = new Set<string>()
   testCore.client.on("answer.done", ({ answerId }) => void ended.add(answerId))
   await testCore.client.subscribe(["answer.done"])
@@ -567,4 +567,47 @@ describe("the small workspace's cap on webhook retries, changed in its chat, rea
   test.todo(
     "answers the cap on webhook retries 3 (was 5) on the owner's recording of extraction replayed (packages/evals/recordings/extraction-<provider>.jsonl), once the owner has made one"
   )
+})
+
+// The thread's cap asked as a question the design document's topic does not go by.
+const RETRIES_ASKED = "How many times is a failed webhook retried?"
+
+/** A verdict that says the thread's 3 replaces the design document's 5, and holds any other pair compatible. */
+function capReplaced(request: LlmRequest): ReplyStep[] {
+  const capPair = JSON.stringify(request.messages).includes(CAP_OF_FIVE)
+  const reply = capPair
+    ? { new_quote: CAP_OF_THREE, old_quote: CAP_OF_FIVE, basis: "The thread sets a new cap.", verdict: "supersedes" }
+    : { new_quote: "", old_quote: "", basis: "", verdict: "compatible" }
+  return [JSON.stringify(reply)]
+}
+
+describe("the small workspace's cap, the thread's decision read on a question worded otherwise than the design document's", () => {
+  // The design document read first, and the thread's decision on the question its topic does not go by.
+  const designFirst = ORDERS[1]?.[1] ?? []
+  const reworded = designFirst.map((written) => ({
+    ...written,
+    statements: written.statements.map((statement) =>
+      statement.quote === CAP_OF_THREE ? { ...statement, new_topic: RETRIES_ASKED } : statement
+    )
+  }))
+
+  test.each([
+    { how: "joins the design document's topic, found by search, where the switch is left out", options: {}, joined: true },
+    { how: "founds a topic of its own, with no search, where the switch is off", options: { topicsByMeaning: false }, joined: false }
+  ])("$how", async ({ options, joined }) => {
+    const testCore = await sampleCore(options)
+    testCore.providers.openai.verdictReplyAlways(capReplaced)
+
+    await readEveryUnit(testCore, reworded)
+    const byFive = await testCore.client.call("facts.get", { key: RETRY_CAP })
+    const byThree = await testCore.client.call("facts.get", { key: RETRIES_ASKED })
+
+    const capPairs = testCore.providers.openai.verdictRequests.filter((request) => JSON.stringify(request.messages).includes(CAP_OF_FIVE))
+    const held = (facts: typeof byFive): unknown =>
+      facts.facts.map(({ current, replaced }) => [current.map(({ text }) => text), replaced?.text])
+    expect(capPairs).toHaveLength(joined ? 1 : 0)
+    expect(byThree.subject?.id === byFive.subject?.id).toBe(joined)
+    expect(held(byFive)).toEqual(joined ? [[[CAP_OF_THREE], CAP_OF_FIVE]] : [[[CAP_OF_FIVE], undefined]])
+    expect(held(byThree)).toEqual(joined ? [[[CAP_OF_THREE], CAP_OF_FIVE]] : [[[CAP_OF_THREE], undefined]])
+  })
 })

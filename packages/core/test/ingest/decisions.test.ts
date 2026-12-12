@@ -538,11 +538,16 @@ function unitContext({ key, kind, versions }: TestUnit, items: readonly ItemEntr
   }
 }
 
-/** What a reading by hand is handed beside its unit and reply: the items its lines name, and what its plan may ask and was answered. */
+/**
+ * What a reading by hand is handed beside its unit and reply: the items its lines name, what its plan may ask and was answered, and what
+ * the search found for a decision whose question names no topic.
+ */
 interface ReadingOptions {
   items?: readonly ItemEntry[]
   verdicts?: boolean
-  judged?: ReadonlyMap<string, Judged>
+  judged?: ReadonlyMap<string, readonly Judged[]>
+  searches?: boolean
+  found?: ReadonlyMap<string, readonly string[]>
   timeZone?: string
 }
 
@@ -554,7 +559,7 @@ async function readUnit(
   bench: Bench,
   unit: TestUnit,
   statements: readonly Stated[],
-  { items = [], verdicts = false, judged = new Map(), timeZone = "UTC" }: ReadingOptions = {}
+  { items = [], verdicts = false, judged = new Map(), searches = false, found = new Map(), timeZone = "UTC" }: ReadingOptions = {}
 ): Promise<ReadingDone> {
   const { db, clock } = bench
   const context = unitContext(unit, items)
@@ -566,7 +571,7 @@ async function readUnit(
   const derivationId = extractionDerivationIdOf(EXTRACTOR_VERSION, EXTRACT_PROMPT.version, MODEL, context.memberEventIds)
   return db.transaction(() => {
     const previous = unitRuns(db, context.unit)
-    const reading = { derivationId, previous, at: readAt, timeZone, verdicts, stated }
+    const reading = { derivationId, previous, at: readAt, timeZone, verdicts, searches, found, stated }
     const plan = planDecisions(db, passed, context, reading, judged)
     const changed = replaceDecidedReading(db, previous, claimsOf(passed, context, derivationId), plan, readAt)
     deleteExtractionRuns(db, previous)
@@ -691,7 +696,7 @@ async function readJudged(newerRead: boolean, judged: JudgedPair): Promise<Judge
   await readUnit(bench, inForce.unit, [{ ...inForce.statement, new_topic: RETRIED }])
   const standing = onlyDecision(db, inForce.version.object)
   const own = topicAt(read.version, read.statement.quote)
-  const handed = new Map([[own, { standingClaimId: standing.id, judged }]])
+  const handed = new Map([[own, [{ standingClaimId: standing.id, judged }]]])
 
   const { plan } = await readUnit(bench, read.unit, [{ ...read.statement, new_topic: RETRIED }], { verdicts: true, judged: handed })
 
@@ -1611,7 +1616,7 @@ describe("planDecisions: a pair only a verdict can tell apart", () => {
     const backoff = design(db, `${FIXED}.`)
     await readUnit(bench, documentUnit(backoff), [{ line: 2, quote: FIXED, speech_act: "states", new_topic: RETRIED }])
     const jitter = stored(db, JITTER_MESSAGE, `Decision: ${JITTER}.`, THREAD_AT)
-    const judged = new Map([[topicAt(jitter, JITTER), { standingClaimId: "claim-in-force-no-longer", judged: judgedAs("supersedes") }]])
+    const judged = new Map([[topicAt(jitter, JITTER), [{ standingClaimId: "claim-in-force-no-longer", judged: judgedAs("supersedes") }]]])
 
     const { plan } = await readUnit(bench, threadUnit(jitter), [{ line: 1, quote: JITTER, new_topic: RETRIED }], { verdicts: true, judged })
 
@@ -1628,7 +1633,7 @@ describe("planDecisions: a pair only a verdict can tell apart", () => {
     await readUnit(bench, documentUnit(backoff), [{ line: 2, quote: FIXED, speech_act: "states", new_topic: RETRIED }])
     const standing = onlyDecision(db, DESIGN)
     const jitter = stored(db, JITTER_MESSAGE, `Decision: ${JITTER}.`, THREAD_AT)
-    const judged = new Map([[topicAt(jitter, JITTER), { standingClaimId: standing.id, judged: judgedAs("same") }]])
+    const judged = new Map([[topicAt(jitter, JITTER), [{ standingClaimId: standing.id, judged: judgedAs("same") }]]])
     const statement = { line: 1, quote: JITTER, new_topic: RETRIED }
     const first = await readUnit(bench, threadUnit(jitter), [statement], { verdicts: true, judged })
 
@@ -1653,8 +1658,8 @@ describe("planDecisions: a pair only a verdict can tell apart", () => {
     const jitter = stored(db, JITTER_MESSAGE, `Decision: ${JITTER}, and ${later}.`, THREAD_AT)
     const [webhooksInForce, invoicesInForce] = decisionClaims(db, DESIGN).toSorted((a, b) => a.ordinal - b.ordinal)
     const judged = new Map([
-      [topicAt(jitter, JITTER), { standingClaimId: webhooksInForce?.id ?? "", judged: judgedAs("supersedes") }],
-      [topicAt(jitter, later), { standingClaimId: invoicesInForce?.id ?? "", judged: judgedAs("supersedes") }]
+      [topicAt(jitter, JITTER), [{ standingClaimId: webhooksInForce?.id ?? "", judged: judgedAs("supersedes") }]],
+      [topicAt(jitter, later), [{ standingClaimId: invoicesInForce?.id ?? "", judged: judgedAs("supersedes") }]]
     ])
 
     const { plan } = await readUnit(
@@ -1697,7 +1702,7 @@ describe("planDecisions: a pair only a verdict can tell apart", () => {
       const jitter = stored(db, JITTER_MESSAGE, `Decision: ${JITTER}.`, THREAD_AT)
       const thread = threadUnit(jitter)
       const statement = { line: 1, quote: JITTER, new_topic: RETRIED }
-      const judged = new Map([[topicAt(jitter, JITTER), { standingClaimId: onlyDecision(db, DESIGN).id, judged: judgedAs(verdict) }]])
+      const judged = new Map([[topicAt(jitter, JITTER), [{ standingClaimId: onlyDecision(db, DESIGN).id, judged: judgedAs(verdict) }]]])
       await readUnit(bench, thread, [statement], { verdicts: true, judged })
       const before = onlyDecision(db, JITTER_MESSAGE)
       const topic = onTopic ? topicAt(backoff, FIXED) : topicAt(jitter, JITTER)
@@ -1740,7 +1745,7 @@ describe("planDecisions: a pair only a verdict can tell apart", () => {
     const window: TestUnit = { key: `window:launch:${THREAD_AT}`, kind: "window", versions: [both] }
     await readUnit(bench, window, [{ line: 1, quote: inForce, new_topic: RETRIED }])
     const standing = onlyDecision(db, THREAD_MESSAGE)
-    const judged = new Map([[topicAt(both, read), { standingClaimId: standing.id, judged: judgedAs("conflicts") }]])
+    const judged = new Map([[topicAt(both, read), [{ standingClaimId: standing.id, judged: judgedAs("conflicts") }]]])
 
     await readUnit(bench, threadUnit(ask, both), [{ line: 2, quote: read, new_topic: RETRIED }], { judged })
 
@@ -1764,6 +1769,251 @@ describe("planDecisions: a pair only a verdict can tell apart", () => {
   })
 })
 
+describe("planDecisions: a decision whose question names no topic", () => {
+  // The jitter worded as a question no topic goes by, and the sentence the model wrote of it.
+  const REWORDED = "What backoff do failed webhooks use?"
+  const JITTER_SENTENCE = "Failed webhooks are retried with jitter."
+  const EVERY_TEN = "Failed webhooks are retried every ten minutes"
+  const FIXED_KEY = decisionSentenceKeyOf(FIXED)
+  const JITTER_KEY = decisionSentenceKeyOf(JITTER)
+  const JITTER_SAID = "we retry failed webhooks with jitter"
+
+  /** The design document's fixed backoff of 2026-10-05 and the runbook's ten minutes of 2026-10-12, each read on a topic of its own. */
+  interface Found {
+    db: Db
+    design: string
+    runbook: string
+    jitter: Version
+    /** The jitter's statement, on its reworded question. */
+    statement: Stated
+  }
+
+  async function withTwoTopics(bench: Bench): Promise<Found> {
+    const { db } = bench
+    const backoff = design(db, `${FIXED}.`)
+    await readUnit(bench, documentUnit(backoff), [{ line: 2, quote: FIXED, speech_act: "states", new_topic: RETRIED }])
+    const runbook = stored(db, RUNBOOK, `Webhooks\n\n${EVERY_TEN}.`, "2026-10-12T10:00:00.000Z")
+    await readUnit(bench, documentUnit(runbook), [{ line: 2, quote: EVERY_TEN, speech_act: "states", new_topic: "How often?" }])
+    const jitter = stored(db, JITTER_MESSAGE, `Decision: ${JITTER}.`, THREAD_AT)
+    const statement = { line: 1, quote: JITTER, new_topic: REWORDED, value: JITTER_SENTENCE }
+    return { db, design: topicAt(backoff, FIXED), runbook: topicAt(runbook, EVERY_TEN), jitter, statement }
+  }
+
+  /** The verdicts handed back on the decision a place founds a topic for, each against the decision in force read from an object. */
+  function handedOn(db: Db, own: string, verdicts: readonly [object: Written, judged: JudgedPair][]): Map<string, Judged[]> {
+    return new Map([[own, verdicts.map(([object, judged]) => ({ standingClaimId: onlyDecision(db, object).id, judged }))]])
+  }
+
+  test("lists a search for it by its question and sentence while the reading may search, and files it on its own topic meanwhile", async () => {
+    const bench = readingBench()
+    const { db, jitter, statement } = await withTwoTopics(bench)
+
+    const { plan, readAt } = await readUnit(bench, threadUnit(jitter), [statement], { verdicts: true, searches: true })
+
+    const own = topicAt(jitter, JITTER)
+    expect(plan.searches).toEqual([{ placeId: own, query: `${REWORDED} ${JITTER_SENTENCE}` }])
+    expect(plan).toMatchObject({ asks: [], sent: [], topics: [{ id: own, createdAt: readAt }] })
+    expect(onlyDecision(db, JITTER_MESSAGE).subjectId).toBe(own)
+  })
+
+  test.each([
+    { case: "a reading that may not search", question: REWORDED, searches: false, asks: 0 },
+    { case: "a question that names a topic, whose decision in force it is put against", question: RETRIED, searches: true, asks: 1 }
+  ])("lists no search for $case", async ({ question, searches, asks }) => {
+    const bench = readingBench()
+    const { jitter, statement } = await withTwoTopics(bench)
+
+    const { plan } = await readUnit(bench, threadUnit(jitter), [{ ...statement, new_topic: question }], { verdicts: true, searches })
+
+    expect([plan.searches, plan.asks.length]).toEqual([[], asks])
+  })
+
+  test("puts it to the verdict against the decision in force of each topic found, in the order found, the earlier its older side", async () => {
+    const bench = readingBench()
+    const { db, design: designTopic, runbook, jitter, statement } = await withTwoTopics(bench)
+    const own = topicAt(jitter, JITTER)
+
+    const { plan } = await readUnit(bench, threadUnit(jitter), [statement], {
+      verdicts: true,
+      found: new Map([[own, [runbook, designTopic]]])
+    })
+
+    const newer = { line: `Decision: ${JITTER}.`, day: "2026-10-28" }
+    expect(plan.asks).toEqual([
+      {
+        placeId: own,
+        standingClaimId: onlyDecision(db, RUNBOOK).id,
+        standing: objectOf(RUNBOOK),
+        pair: { question: REWORDED, older: { line: `${EVERY_TEN}.`, day: "2026-10-12" }, newer }
+      },
+      {
+        placeId: own,
+        standingClaimId: onlyDecision(db, DESIGN).id,
+        standing: objectOf(DESIGN),
+        pair: { question: REWORDED, older: { line: `${FIXED}.`, day: "2026-10-05" }, newer }
+      }
+    ])
+    expect(plan).toMatchObject({ searches: [], sent: [], topics: [{ id: own }] })
+    expect(onlyDecision(db, JITTER_MESSAGE).subjectId).toBe(own)
+  })
+
+  test.each([
+    {
+      verdict: "supersedes" as const,
+      tier: 2,
+      from: "read",
+      believed: `${FIXED_KEY}[10-05T14:00,10-28T15:00) ${JITTER_KEY}[10-28T15:00,open)`
+    },
+    { verdict: "same" as const, tier: 2, from: "in force", believed: `${FIXED_KEY}[10-05T14:00,open)` },
+    {
+      verdict: "conflicts" as const,
+      tier: 3,
+      from: "read",
+      believed: `${FIXED_KEY}[10-05T14:00,open) ${JITTER_KEY}[10-28T15:00,open):proposed`
+    }
+  ])(
+    "files it on the first topic found where the verdict there is $verdict, as a name of the topic would, and the topic goes by its question",
+    async ({ verdict, tier, from, believed }) => {
+      const bench = readingBench()
+      const { db, design: designTopic, runbook, jitter, statement } = await withTwoTopics(bench)
+      const own = topicAt(jitter, JITTER)
+      const judged = handedOn(db, own, [[DESIGN, judgedAs(verdict)]])
+
+      const { plan } = await readUnit(bench, threadUnit(jitter), [statement], { found: new Map([[own, [designTopic, runbook]]]), judged })
+
+      const valueKey = from === "read" ? JITTER_KEY : FIXED_KEY
+      expect(onlyDecision(db, JITTER_MESSAGE)).toMatchObject({ subjectId: designTopic, tier, valueKey })
+      expect(decided(db, designTopic)).toBe(believed)
+      expect(plan).toMatchObject({ asks: [], topics: [], sent: [objectOf(DESIGN)] })
+      expect(topicsNamed(db, REWORDED)).toEqual([`topic ${designTopic}`])
+    }
+  )
+
+  test("files it on a later topic found whose verdict joins where those before it are compatible or scoped, the words of each shown", async () => {
+    const bench = readingBench()
+    const { db, design: designTopic, runbook, jitter, statement } = await withTwoTopics(bench)
+    const own = topicAt(jitter, JITTER)
+    const judged = handedOn(db, own, [
+      [RUNBOOK, judgedAs("scoped")],
+      [DESIGN, judgedAs("supersedes")]
+    ])
+
+    const { plan } = await readUnit(bench, threadUnit(jitter), [statement], { found: new Map([[own, [runbook, designTopic]]]), judged })
+
+    expect(onlyDecision(db, JITTER_MESSAGE).subjectId).toBe(designTopic)
+    expect(plan.sent).toEqual([objectOf(RUNBOOK), objectOf(DESIGN)])
+  })
+
+  test("founds its own topic, which its question names, where every topic found is judged compatible or scoped", async () => {
+    const bench = readingBench()
+    const { db, design: designTopic, runbook, jitter, statement } = await withTwoTopics(bench)
+    const own = topicAt(jitter, JITTER)
+    const judged = handedOn(db, own, [
+      [RUNBOOK, judgedAs("compatible")],
+      [DESIGN, judgedAs("scoped")]
+    ])
+
+    const { plan } = await readUnit(bench, threadUnit(jitter), [statement], { found: new Map([[own, [runbook, designTopic]]]), judged })
+
+    expect(onlyDecision(db, JITTER_MESSAGE)).toMatchObject({ subjectId: own, tier: 2 })
+    expect(plan).toMatchObject({ asks: [], topics: [{ id: own }], sent: [objectOf(RUNBOOK), objectOf(DESIGN)] })
+    expect(topicsNamed(db, REWORDED)).toEqual([`topic ${own}`])
+    expect(decided(db, designTopic)).toBe(`${FIXED_KEY}[10-05T14:00,open)`)
+  })
+
+  test.each([
+    { what: "no verdict came back", first: [] as [Written, JudgedPair][], sent: [] as ObjectRef[] },
+    {
+      what: "the reply could not be read",
+      first: [[RUNBOOK, { outcome: "unanswered", why: "unreadable" }]] as [Written, JudgedPair][],
+      sent: [objectOf(RUNBOOK)]
+    }
+  ])("founds its own topic, though a later topic found joins, where on an earlier one $what", async ({ first, sent }) => {
+    const bench = readingBench()
+    const { db, design: designTopic, runbook, jitter, statement } = await withTwoTopics(bench)
+    const own = topicAt(jitter, JITTER)
+    const judged = handedOn(db, own, [...first, [DESIGN, judgedAs("supersedes")]])
+
+    const { plan } = await readUnit(bench, threadUnit(jitter), [statement], { found: new Map([[own, [runbook, designTopic]]]), judged })
+
+    expect(onlyDecision(db, JITTER_MESSAGE).subjectId).toBe(own)
+    expect(plan.sent).toEqual(sent)
+    expect(decided(db, designTopic)).toBe(`${FIXED_KEY}[10-05T14:00,open)`)
+  })
+
+  test("asks nothing of a topic found whose decision in force came later than it, or at its very instant, and founds its own topic", async () => {
+    const bench = readingBench()
+    const { db } = bench
+    const later = stored(db, BACKOFF_MESSAGE, `Decision: ${BACKOFF}.`, "2026-11-05T10:00:00.000Z")
+    await readUnit(bench, threadUnit(later), [{ line: 1, quote: BACKOFF, new_topic: RETRIED }])
+    const atOnce = stored(db, RUNBOOK, `Webhooks\n\n${EVERY_TEN}.`, THREAD_AT)
+    await readUnit(bench, documentUnit(atOnce), [{ line: 2, quote: EVERY_TEN, speech_act: "states", new_topic: "How often?" }])
+    const jitter = stored(db, JITTER_MESSAGE, `Decision: ${JITTER}.`, THREAD_AT)
+    const own = topicAt(jitter, JITTER)
+    const found = new Map([[own, [topicAt(later, BACKOFF), topicAt(atOnce, EVERY_TEN)]]])
+
+    const { plan } = await readUnit(bench, threadUnit(jitter), [{ line: 1, quote: JITTER, new_topic: REWORDED }], { verdicts: true, found })
+
+    expect(plan).toMatchObject({ asks: [], sent: [], topics: [{ id: own }] })
+  })
+
+  test("puts a spoken decision to the verdict against a topic found, and proposes it there where it supersedes, closing nothing", async () => {
+    const said = `So ${JITTER_SAID} then.`
+    const statement = { line: 1, quote: JITTER_SAID, new_topic: REWORDED }
+    /** A bench whose meeting says the jitter on 2026-11-02, after the two topics' decisions: the topic its place founds, and its unit. */
+    const heard = async (bench: Bench): Promise<{ db: Db; designTopic: string; own: string; meeting: TestUnit }> => {
+      const { db, design: designTopic } = await withTwoTopics(bench)
+      const line = stored(db, MEETING_LINE, said, "2026-11-02T10:00:00.000Z")
+      return {
+        db,
+        designTopic,
+        own: topicAt(line, JITTER_SAID),
+        meeting: { key: "meeting:meeting-1:0", kind: "meeting", versions: [line] }
+      }
+    }
+    const askingBench = readingBench()
+    const asking = await heard(askingBench)
+    const judging = readingBench()
+    const { db, designTopic, own, meeting } = await heard(judging)
+    const judged = handedOn(db, own, [[DESIGN, judgedAs("supersedes")]])
+
+    const { plan } = await readUnit(askingBench, asking.meeting, [statement], {
+      verdicts: true,
+      found: new Map([[asking.own, [asking.designTopic]]])
+    })
+    await readUnit(judging, meeting, [statement], { found: new Map([[own, [designTopic]]]), judged })
+
+    expect(plan.asks.map(({ pair }) => pair)).toEqual([
+      { question: REWORDED, older: { line: `${FIXED}.`, day: "2026-10-05" }, newer: { line: said, day: "2026-11-02" } }
+    ])
+    expect(onlyDecision(db, MEETING_LINE)).toMatchObject({ subjectId: designTopic, tier: 3 })
+    expect(decided(db, designTopic)).toBe(`${FIXED_KEY}[10-05T14:00,open) ${decisionSentenceKeyOf(JITTER_SAID)}[11-02T10:00,open):proposed`)
+  })
+
+  test(`shares the reading's ${MOST_VERDICTS} verdicts with the pairs its questions name: a pair past them is not asked`, async () => {
+    const bench = readingBench()
+    const { db, design: designTopic, runbook, statement } = await withTwoTopics(bench)
+    const things = ["invoices", "refunds", "payouts"]
+    const fixedQuote = (thing: string): string => `Failed ${thing} are retried with a fixed backoff`
+    const jitterQuote = (thing: string): string => `Failed ${thing} are retried with jitter`
+    const named = (quoteOf: (thing: string) => string): Stated[] =>
+      things.map((thing) => ({ line: 1, quote: quoteOf(thing), new_topic: `How are failed ${thing} retried?` }))
+    const fixed = stored(db, BACKOFF_MESSAGE, things.map((thing) => `${fixedQuote(thing)}.`).join(" "), "2026-10-06T10:00:00.000Z")
+    await readUnit(bench, threadUnit(fixed), named(fixedQuote))
+    const text = [`Decision: ${JITTER}.`, ...things.map((thing) => `${jitterQuote(thing)}.`)].join(" ")
+    const jitter = stored(db, JITTER_MESSAGE, text, "2026-10-28T16:00:00.000Z")
+    const own = topicAt(jitter, JITTER)
+
+    const { plan } = await readUnit(bench, threadUnit(jitter), [statement, ...named(jitterQuote)], {
+      verdicts: true,
+      found: new Map([[own, [designTopic, runbook]]])
+    })
+
+    const pairsNamed = things.slice(0, MOST_VERDICTS - 2).map((thing) => topicAt(jitter, jitterQuote(thing)))
+    expect(plan.asks.map(({ placeId }) => placeId)).toEqual([own, own, ...pairsNamed])
+  })
+})
+
 describe("replaceDecidedReading", () => {
   test("stores a plan's topics, then the claims, the reading's own among them, then its questions, and gives the keys that changed", async () => {
     const bench = readingBench()
@@ -1773,7 +2023,16 @@ describe("replaceDecidedReading", () => {
     const reply = { claims: [DECIDES] }
     const { passed } = checkStatements(reply, context, KNOWS_NOBODY)
     const stated = await firstStatedTimes({ db, clock: bench.clock }, writtenDecisionPlaces(reply, context))
-    const reading = { derivationId: "reading-1", previous: [], at: READ_AT, timeZone: "UTC", verdicts: false, stated }
+    const reading = {
+      derivationId: "reading-1",
+      previous: [],
+      at: READ_AT,
+      timeZone: "UTC",
+      verdicts: false,
+      searches: false,
+      found: new Map(),
+      stated
+    }
     const plan = planDecisions(db, passed, context, reading, new Map())
     const issue = nameItem(db, ISSUE_OBJECT, "issue", ENG_101, NAMING)
     const due = dueOn(issue, thread.cap)
@@ -1817,6 +2076,7 @@ describe("replaceDecidedReading", () => {
       topics: [{ id: topic, createdAt: READ_AT }],
       questions: [{ claimId: "claim-never-stored", question: QUESTION, names: true }],
       asks: [],
+      searches: [],
       sent: [],
       inherited: [],
       left: 0

@@ -1,3 +1,4 @@
+import type { DecisionVerdict } from "@kuroko/protocol"
 import { failedWords, numbersOf, UNSEEN } from "../index/words"
 import { replaceReadingClaims } from "../ledger/facts"
 import { foldSingle } from "../ledger/fold"
@@ -58,6 +59,14 @@ export interface Judged {
   judged: JudgedPair
 }
 
+/** A decision whose question names no topic, to be looked up by the core's search before the plan is made again. */
+export interface DecisionSearch {
+  /** The id of the topic the reading's statement would found, `topicIdOf` of its place: its key in the topics found. */
+  placeId: string
+  /** Its question and its sentence. */
+  query: string
+}
+
 /** A pair a plan still needs a verdict on before its reading is stored. */
 export interface VerdictAsk {
   /** The id of the topic the reading's statement would found, `topicIdOf` of its place: its key in the verdicts handed back. */
@@ -78,6 +87,8 @@ export interface DecisionPlan {
   questions: DecisionQuestion[]
   /** The pairs still to judge: empty when `judged` held a verdict for each, or none was needed. */
   asks: VerdictAsk[]
+  /** The decisions to look up by search first: empty once searched, or where none was needed. */
+  searches: DecisionSearch[]
   /** The objects of the decisions in force that a pair of this reading was put to the verdict against: the reading was shaped by their words. */
   sent: ObjectRef[]
   /** The objects sent to each earlier reading whose filing of a statement this one keeps: a filing kept rests on the words that shaped it. */
@@ -107,10 +118,12 @@ interface Filing {
   key: string
   effectiveFrom: string
   founds: boolean
-  /** The pair a verdict must judge before the decision may leave the topic it founds. */
-  ask?: VerdictAsk
-  /** The object of the decision in force that a verdict filed it against. */
-  judgedAgainst?: ObjectRef
+  /** The pairs a verdict must judge before the decision may leave the topic it founds. */
+  asks?: VerdictAsk[]
+  /** The search to make before it may. */
+  search?: DecisionSearch
+  /** The objects of the decisions in force a verdict came back on, whose words shaped where it is filed. */
+  judgedAgainst?: ObjectRef[]
   /** The earlier reading whose filing of this statement it keeps. */
   keptFrom?: string
 }
@@ -123,8 +136,12 @@ interface Planning {
   finderOf: VersionFinder
   previous: readonly string[]
   verdicts: boolean
+  searches: boolean
   timeZone: string
-  judged: ReadonlyMap<string, Judged>
+  /** The verdicts handed back, by the place of the decision each was asked for, in the order asked. */
+  judged: ReadonlyMap<string, readonly Judged[]>
+  /** The topics the search found for each decision whose question names none, by its place, best-ranked first. */
+  found: ReadonlyMap<string, readonly string[]>
 }
 
 /** A locator of a stored version's whole text; undefined where the version holds no text. */
@@ -155,6 +172,8 @@ const MARK_AFTER = /^\.?["“”]/u
 const MOST_CHOICE_WORDS = 6
 // What code compares as a value: a sentence's key compares only as the same words.
 const TYPED_KEY = /^(?:number|choice):/
+// The verdicts that file a later decision on the topic of the one in force.
+const JOINING_VERDICTS: ReadonlySet<DecisionVerdict> = new Set(["supersedes", "same", "conflicts"])
 
 /**
  * What code compares of a decision's words: `number:` or `choice:` and the value where they hold exactly one and no qualifier, else a
@@ -272,16 +291,19 @@ export function planDecisions(
     at: string
     timeZone: string
     verdicts: boolean
+    /** Whether a decision whose question names no topic may be listed for a search. */
+    searches: boolean
+    found: ReadonlyMap<string, readonly string[]>
     /** `firstStatedTimes` of the reading's written decisions. */
     stated: ReadonlyMap<string, string>
   },
-  judged: ReadonlyMap<string, Judged>
+  judged: ReadonlyMap<string, readonly Judged[]>
 ): DecisionPlan {
-  const plan: DecisionPlan = { claims: [], topics: [], questions: [], asks: [], sent: [], inherited: [], left: 0 }
+  const plan: DecisionPlan = { claims: [], topics: [], questions: [], asks: [], searches: [], sent: [], inherited: [], left: 0 }
   const named = new Map<string, string>()
   const keptFrom = new Set<string>()
-  const { previous, verdicts, timeZone } = reading
-  const planning: Planning = { plan, named, finderOf: versionFinders(db), previous, verdicts, timeZone, judged }
+  const { previous, verdicts, searches, found, timeZone } = reading
+  const planning: Planning = { plan, named, finderOf: versionFinders(db), previous, verdicts, searches, timeZone, judged, found }
   for (const statement of passed) {
     if (statement.predicate !== "decision") continue
     const read = readDecision(db, statement, context, reading.stated)
@@ -294,9 +316,9 @@ export function planDecisions(
     if (plan.claims.some(({ id }) => id === claim.id)) continue
     plan.claims.push(claim)
     if (filing.founds && !plan.topics.some(({ id }) => id === filing.topic)) plan.topics.push({ id: filing.topic, createdAt: reading.at })
-    if (filing.ask !== undefined) plan.asks.push(filing.ask)
-    const against = filing.judgedAgainst
-    if (against !== undefined && !plan.sent.some((object) => isOfObject(object, against))) plan.sent.push(against)
+    plan.asks.push(...(filing.asks ?? []))
+    if (filing.search !== undefined) plan.searches.push(filing.search)
+    for (const against of filing.judgedAgainst ?? []) if (!plan.sent.some((object) => isOfObject(object, against))) plan.sent.push(against)
     if (filing.keptFrom !== undefined) keptFrom.add(filing.keptFrom)
     if (read.question === undefined) continue
     const names = topicsNamed(db, read.question, named).every((topic) => topic === filing.topic)
@@ -375,7 +397,8 @@ function fileDecision(db: Db, read: ReadDecision, planning: Planning): Filing | 
   if (readEntity(db, own)?.type === "topic" || planning.plan.topics.some(({ id }) => id === own)) return filedOn(own, read)
   if (read.question === undefined) return undefined
   const [topic, other] = topicsNamed(db, read.question, planning.named)
-  return topic === undefined || other !== undefined ? founding(read) : joining(db, read, read.question, topic, planning)
+  if (topic === undefined) return searched(db, read, read.question, planning)
+  return other !== undefined ? founding(read) : joining(db, read, read.question, topic, planning)
 }
 
 /**
@@ -425,14 +448,74 @@ function joining(db: Db, read: ReadDecision, question: string, topic: string, pl
  * own topic, with an ask while the reading may still ask.
  */
 function judging(db: Db, read: ReadDecision, question: string, standing: DecisionClaim, planning: Planning): Filing {
-  const against = { accountId: standing.accountId, source: standing.source, objectId: standing.objectId }
-  const handed = planning.judged.get(read.own)
-  if (handed?.standingClaimId === standing.id) return { ...byVerdict(read, standing, handed.judged), judgedAgainst: against }
+  const against = objectOf(standing)
+  const handed = verdictOn(read, standing, planning)
+  if (handed !== undefined) return { ...byVerdict(read, standing, handed), judgedAgainst: [against] }
   const asking = planning.verdicts && planning.plan.asks.length < MOST_VERDICTS
   const pair = asking ? verdictPair(db, question, read, standing, planning.timeZone) : undefined
   return pair === undefined
     ? founding(read)
-    : { ...founding(read), ask: { placeId: read.own, standingClaimId: standing.id, pair, standing: against } }
+    : { ...founding(read), asks: [{ placeId: read.own, standingClaimId: standing.id, pair, standing: against }] }
+}
+
+/**
+ * Files a decision whose question names no topic on the first topic the search found, best-ranked first, whose decision in force the
+ * verdict says it restates, replaces or conflicts with; else on its own topic, which a topic with no verdict ends the walk at. Unsearched,
+ * it founds its own topic, with a search while the reading may still make one.
+ */
+function searched(db: Db, read: ReadDecision, question: string, planning: Planning): Filing {
+  const found = planning.found.get(read.own)
+  if (found === undefined) {
+    if (!planning.searches) return founding(read)
+    return { ...founding(read), search: { placeId: read.own, query: `${question} ${read.statement.value.text}` } }
+  }
+  const asks: VerdictAsk[] = []
+  const judgedAgainst: ObjectRef[] = []
+  for (const { standing, pair } of judgeable(db, read, question, found, planning)) {
+    const against = objectOf(standing)
+    const handed = verdictOn(read, standing, planning)
+    if (handed === undefined) {
+      if (!planning.verdicts || planning.plan.asks.length + asks.length >= MOST_VERDICTS) break
+      asks.push({ placeId: read.own, standingClaimId: standing.id, pair, standing: against })
+      continue
+    }
+    judgedAgainst.push(against)
+    if (settles(handed)) return { ...byVerdict(read, standing, handed), judgedAgainst }
+  }
+  return { ...founding(read), asks, judgedAgainst }
+}
+
+/**
+ * The decision in force on each topic found that a verdict may set the decision read beside, with the pair it would judge: one written
+ * earlier, whose words are still stored.
+ */
+function judgeable(
+  db: Db,
+  read: ReadDecision,
+  question: string,
+  found: readonly string[],
+  planning: Planning
+): { standing: DecisionClaim; pair: DecisionPair }[] {
+  return found.flatMap((topic) => {
+    const standing = decisionInForce(db, topic, planning.previous)
+    // Set beside a later decision, it would close a stretch of the topic's past that no verdict compared it with.
+    if (standing === undefined || standing.effectiveFrom >= read.effectiveFrom) return []
+    const pair = verdictPair(db, question, read, standing, planning.timeZone)
+    return pair === undefined ? [] : [{ standing, pair }]
+  })
+}
+
+/** The verdict handed back on the decision read against this decision in force, if one was. */
+function verdictOn(read: ReadDecision, standing: DecisionClaim, planning: Planning): JudgedPair | undefined {
+  return planning.judged.get(read.own)?.find(({ standingClaimId }) => standingClaimId === standing.id)?.judged
+}
+
+/**
+ * Whether a verdict settles where a decision whose question names no topic goes, so that no later topic the search found is put to the
+ * verdict: it files the decision there, or gives no verdict at all.
+ */
+export function settles(judged: JudgedPair): boolean {
+  return judged.outcome === "unanswered" || JOINING_VERDICTS.has(judged.verdict)
 }
 
 /** Where a verdict files the decision read, whichever of the pair it is: beside the one in force only where the two cannot both hold. */
@@ -504,6 +587,10 @@ function topicsNamed(db: Db, question: string, named: ReadonlyMap<string, string
 
 function overlaps(claim: Pick<DecisionClaim, "quoteStart" | "quoteEnd">, place: StatementPlace): boolean {
   return claim.quoteStart < place.quoteEnd && place.quoteStart < claim.quoteEnd
+}
+
+function objectOf({ accountId, source, objectId }: ObjectRef): ObjectRef {
+  return { accountId, source, objectId }
 }
 
 function isOfObject(claim: ObjectRef, object: ObjectRef): boolean {

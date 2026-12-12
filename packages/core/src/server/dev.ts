@@ -15,6 +15,7 @@ import { extractUnit, type ExtractOutcome } from "../ingest/extract"
 import { factDerivationHandlers } from "../ingest/facts"
 import { drain } from "../ingest/jobs"
 import { syncStream } from "../ingest/sync"
+import type { TopicSearch } from "../ingest/topicSearch"
 import { hasUnit, unitKeyOf } from "../ingest/units"
 import { judgeDecisions } from "../ingest/verdict"
 import { NO_EMBEDDING_MODEL } from "../models/run"
@@ -58,6 +59,8 @@ export interface DevDependencies {
   extractionModel(): string | null
   /** The model that serves the verdict's role now, or null while none does. */
   verdictModel(): string | null
+  /** The core's search, by which a unit's decision whose question names no topic looks for one, as in the background. */
+  topicSearch?: TopicSearch
   /** Tells the background work that chunks were cut, and that jobs may have been queued. */
   wake(): void
 }
@@ -81,6 +84,7 @@ export function devHandlers({
   files,
   extractionModel,
   verdictModel,
+  topicSearch,
   wake
 }: DevDependencies): Pick<ServiceHandlers, "dev.seed" | "dev.embedQuestion" | "dev.checkLine" | "dev.extractUnit" | "dev.judgeDecisions"> {
   const seams = { db, clock, random, logger }
@@ -139,7 +143,7 @@ export function devHandlers({
       const unit = { accountId, source, unitKey: unitKeyOf(placement) }
       let reading: ExtractOutcome
       try {
-        const reader = { ...seams, models, extractionModel, verdictModel, onFactsChanged }
+        const reader = { ...seams, models, extractionModel, verdictModel, topicSearch, onFactsChanged }
         reading = await extractUnit(reader, unit, { budget: "asked", again: true, signal })
       } catch (err) {
         // Refused with the code an answer that failed so is given, in the provider error's words, which name no text.

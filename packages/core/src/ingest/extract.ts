@@ -24,8 +24,10 @@ import {
   firstStatedTimes,
   planDecisions,
   replaceDecidedReading,
+  settles,
   writtenDecisionPlaces,
   type DecisionPlan,
+  type DecisionSearch,
   type Judged,
   type VerdictAsk
 } from "./decisions"
@@ -44,6 +46,7 @@ import { EXTRACT_PROMPT, extractRequest, readExtractReply, type ExtractReply } f
 import { bringFactsUpToDate } from "./facts"
 import { enqueue, type JobHandlers, type JobRequest } from "./jobs"
 import { buildUnit, type UnitKind } from "./units"
+import { topicsFound, type TopicSearch } from "./topicSearch"
 import { judgeDecisions } from "./verdict"
 
 /** The kind of the jobs that read a unit's text for claims. */
@@ -72,6 +75,8 @@ export interface ExtractSeams {
   extractionModel(): string | null
   /** The model that serves the verdict's role now, or null while none does: then a pair only a verdict could tell apart goes apart. */
   verdictModel(): string | null
+  /** The core's search, by which a decision whose question names no topic looks for one; with none, such a decision founds its own. */
+  topicSearch?: TopicSearch
   /** Told the ids of the subjects whose facts a reading, or an item brought up to date, changed, once stored; never of none. */
   onFactsChanged?(subjectIds: string[]): void
 }
@@ -113,24 +118,27 @@ interface Started {
 type Answer = { text: string } | { refused: "refused" | "bad_request" }
 
 /**
- * What a reply gave before it is stored: the reply as read, when the objects of its written decisions first stated them, and once its
- * pairs were put to the verdict, what came of them.
+ * What a reply gave before it is stored: the reply as read, when the objects of its written decisions first stated them, once its
+ * decisions whose questions name no topic were looked up, the topics found, and once its pairs were put to the verdict, what came of them.
  */
 interface Read {
   reply: ExtractReply | undefined
   stated: ReadonlyMap<string, string>
+  found?: ReadonlyMap<string, readonly string[]>
   verdicts?: Verdicts
 }
 
-/** The pairs a reading put to the verdict, and what came of each one answered, by the place of the decision it was asked for. */
+/** The pairs a reading listed for the verdict, what came of each one answered, by the place of its decision, and how many were asked. */
 interface Verdicts {
   asks: readonly VerdictAsk[]
-  judged: ReadonlyMap<string, Judged>
+  judged: ReadonlyMap<string, readonly Judged[]>
+  asked: number
 }
 
-/** A reading whose decisions wait for a verdict on these pairs: nothing of it is stored yet. */
+/** A reading whose decisions wait for a search, or for a verdict on these pairs: nothing of it is stored yet. */
 interface Asking {
   asks: readonly VerdictAsk[]
+  searches: readonly DecisionSearch[]
 }
 
 /** What a reading would store as the store stands: its statements checked, the claims made of them, and where its decisions go. */
@@ -152,6 +160,8 @@ interface Stored {
   claims: number
   decisions: DecisionPlan
   changed: FactKey[]
+  /** How many pairs were put to the verdict. */
+  asked: number
 }
 
 const UNIT_SCHEMA = z.strictObject({ accountId: z.string(), source: z.string(), unitKey: z.string() })
@@ -255,8 +265,7 @@ export async function extractUnit(seams: ExtractSeams, unit: UnitRef, options: E
   const stated = await firstStatedTimes({ db, clock }, places, options.signal)
   const read: Read = { reply, stated }
   const planned = db.transaction(() => storeOrAsk(seams, started, read, options))
-  const asked = "asks" in planned ? planned.asks.length : 0
-  const stored = "asks" in planned ? await storeJudged(seams, started, read, planned.asks, options) : planned
+  const stored = "asks" in planned ? await storeAsked(seams, started, read, planned, options) : planned
   if ("outcome" in stored) return stored
   tellOnce(seams, subjectsOf(stored.changed))
   const { context, derivationId } = started
@@ -280,7 +289,7 @@ export async function extractUnit(seams: ExtractSeams, unit: UnitRef, options: E
     dropped: Object.values(dropped).reduce((sum, count) => sum + count, 0),
     decisions: decisions.claims.length,
     topics: decisions.topics.length,
-    verdicts: asked,
+    verdicts: stored.asked,
     left: decisions.left,
     durationMs: Math.round(clock.monotonic() - began)
   })
@@ -343,13 +352,35 @@ async function ask(
 
 /**
  * Stores what code keeps of a reply in place of what the unit's earlier readings gave, unless what the model was sent changed while it
- * read: then nothing a word of it shaped is stored. Where a pair of its decisions needs a verdict first, nothing is written yet.
+ * read: then nothing a word of it shaped is stored. Where a decision needs a search, or a pair a verdict, first, nothing is written yet.
  */
 function storeOrAsk(seams: ExtractSeams, started: Started, read: Read, options: ExtractOptions): Skipped | Stored | Asking {
   const planned = planReading(seams, started, read, options)
   if ("outcome" in planned) return planned
-  const { asks } = planned.decisions
-  return asks.length > 0 ? { asks } : storeReading(seams, started, read, planned)
+  const { asks, searches } = planned.decisions
+  return asks.length > 0 || searches.length > 0 ? { asks, searches } : storeReading(seams, started, read, planned)
+}
+
+/**
+ * Looks up the decisions whose questions name no topic, outside any transaction, and plans the reading again with the topics found;
+ * then puts each pair it lists to the verdict and stores the reading by what came of them.
+ */
+async function storeAsked(
+  seams: ExtractSeams,
+  started: Started,
+  read: Read,
+  asking: Asking,
+  options: ExtractOptions
+): Promise<Skipped | Stored> {
+  if (asking.searches.length === 0) return storeJudged(seams, started, read, asking.asks, options)
+  const { db, topicSearch } = seams
+  // Metered as the reading's own call was: for whom, and under its id.
+  const metered = { budget: options.budget, signal: options.signal, purposeRef: started.derivationId }
+  const { unit } = started.context
+  const found = topicSearch === undefined ? new Map() : await topicsFound({ db, search: topicSearch }, unit, asking.searches, metered)
+  const searched: Read = { ...read, found }
+  const planned = db.transaction(() => storeOrAsk(seams, started, searched, options))
+  return "asks" in planned ? storeAsked(seams, started, searched, planned, options) : planned
 }
 
 /**
@@ -363,37 +394,45 @@ async function storeJudged(
   asks: readonly VerdictAsk[],
   options: ExtractOptions
 ): Promise<Skipped | Stored> {
-  const verdicts = { asks, judged: await judge(seams, started, asks, options) }
+  const judged: Read = { ...read, verdicts: await judge(seams, started, asks, options) }
   return seams.db.transaction(() => {
-    const planned = planReading(seams, started, { ...read, verdicts }, options)
-    return "outcome" in planned ? planned : storeReading(seams, started, read, planned)
+    const planned = planReading(seams, started, judged, options)
+    return "outcome" in planned ? planned : storeReading(seams, started, judged, planned)
   })
 }
 
 /**
  * Puts each pair to the verdict in turn, as the reading's own call was made: for whom, and under its id. A failure leaves its pair
- * unjudged, so the reading is stored and its own call is not made again; a stopped job ends as that call would.
+ * unjudged, so the reading is stored and its own call is not made again; a stopped job ends as that call would. A decision is put to no
+ * further pair once one settles where it goes, or fails.
  */
 async function judge(
   { db, models, logger }: ExtractSeams,
   started: Started,
   asks: readonly VerdictAsk[],
   { budget, signal }: ExtractOptions
-): Promise<Map<string, Judged>> {
+): Promise<Verdicts> {
   const { context, derivationId } = started
-  const judged = new Map<string, Judged>()
+  const judged = new Map<string, Judged[]>()
+  const settled = new Set<string>()
+  let asked = 0
   const judgedFrom = asks.map(({ standing }) => standing)
   for (const { placeId, standingClaimId, pair } of asks) {
+    if (settled.has(placeId)) continue
     // A reading that would not be stored sends no more words, those of what a source deleted meanwhile least of all.
     if (changedMeanwhile(db, started, judgedFrom)) break
+    asked += 1
     try {
-      judged.set(placeId, { standingClaimId, judged: await judgeDecisions(models, pair, { budget, purposeRef: derivationId, signal }) })
+      const verdict = await judgeDecisions(models, pair, { budget, purposeRef: derivationId, signal })
+      judged.set(placeId, [...(judged.get(placeId) ?? []), { standingClaimId, judged: verdict }])
+      if (settles(verdict)) settled.add(placeId)
     } catch (err) {
       if (signal?.aborted === true) throw err
       logger.warn("ingest", "verdict_failed", { accountId: context.unit.accountId, unit: context.kind, ...errorFields(err) })
+      settled.add(placeId)
     }
   }
-  return judged
+  return { asks, judged, asked }
 }
 
 /**
@@ -403,10 +442,10 @@ async function judge(
 function planReading(
   seams: ExtractSeams,
   started: Started,
-  { reply, stated, verdicts }: Read,
+  { reply, stated, found, verdicts }: Read,
   { again = false }: ExtractOptions
 ): Skipped | Planned {
-  const { db, clock, extractionModel, verdictModel } = seams
+  const { db, clock, extractionModel, verdictModel, topicSearch } = seams
   const { context, model, derivationId } = started
   const { unit } = context
   if (isBeingRemoved(db, unit.accountId)) return skipped("being_removed")
@@ -420,7 +459,9 @@ function planReading(
   const previous = unitRuns(db, unit)
   // Once the verdicts are in, a pair still unjudged goes to a topic of its own.
   const asking = verdicts === undefined && verdictModel() !== null
-  const reading = { derivationId, previous, at, timeZone, verdicts: asking, stated }
+  // Searched once, and only while a verdict could take what the search finds.
+  const searches = found === undefined && asking && topicSearch !== undefined
+  const reading = { derivationId, previous, at, timeZone, verdicts: asking, searches, found: found ?? new Map(), stated }
   const decisions = planDecisions(db, checked.passed, context, reading, verdicts?.judged ?? new Map())
   return { checked, claims, decisions, previous, at }
 }
@@ -429,7 +470,7 @@ function planReading(
  * Stores what a reading planned in place of what the unit's earlier readings gave, noting it with every object whose words shaped it: those
  * the model was sent, of each decision in force a verdict filed one of its decisions against, and behind each earlier filing it keeps.
  */
-function storeReading(seams: ExtractSeams, started: Started, { reply }: Read, planned: Planned): Stored {
+function storeReading(seams: ExtractSeams, started: Started, { reply, verdicts }: Read, planned: Planned): Stored {
   const { db } = seams
   const { context, model, derivationId } = started
   const { checked, claims, decisions, previous, at } = planned
@@ -438,7 +479,7 @@ function storeReading(seams: ExtractSeams, started: Started, { reply }: Read, pl
   const kept = claims.length + decisions.claims.length
   const run = { derivationId, ...context.unit, model, promptVersion: EXTRACT_PROMPT.version, proposed, kept, at }
   insertExtractionRun(db, run, [...context.sent, ...decisions.sent, ...decisions.inherited])
-  return { reply, checked, claims: kept, decisions, changed }
+  return { reply, checked, claims: kept, decisions, changed, asked: verdicts?.asked ?? 0 }
 }
 
 /**
