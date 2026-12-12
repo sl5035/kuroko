@@ -1,6 +1,6 @@
 # The command line
 
-`pnpm kuroko <command>` talks to a core, the process that holds everything Kuroko knows ([architecture.md](architecture.md), [core.md](core.md)). `pnpm eval <command>` writes the made-up sample workspace, measures search on it, times search at size and a model's embedding of a question, and records a source's responses from a throwaway account. With a model key it also records and scores, on labelled data, the check of an answer's lines, the reading of facts, the verdict between two decisions and the suggestions in a meeting.
+`pnpm kuroko <command>` talks to a core, the process that holds everything Kuroko knows ([architecture.md](architecture.md), [core.md](core.md)). `pnpm eval <command>` writes the made-up sample workspace, measures search on it, times search at size and a model's embedding of a question, and records a source's responses from a throwaway account. With a model key it also records and scores, on labelled data, the check of an answer's lines, the reading of facts, the verdict between two decisions and the suggestions in a meeting. It also generates more made-up workspaces from seeds.
 
 ```bash
 pnpm kuroko seed fixtures/workspaces/small          # load the sample workspace as a source
@@ -96,6 +96,12 @@ A Google account's credential is three secrets, in `KUROKO_SOURCE_GOOGLE_CLIENT_
 ## The evaluation
 
 `pnpm eval fixtures` writes the sample workspace, `fixtures/workspaces/small`, from its generator. With `--check` it changes nothing and exits with 1 if the files differ.
+
+`pnpm eval generate <set>` writes the made-up workspaces of a set to `packages/evals/generated/<set>/project-<seed>`, which the repository does not keep: `practice` has the seeds 1 to 4, and `test` the seeds 101 to 108. No model is called, and the same seed writes the same bytes.
+
+- A workspace is one project of twelve weeks: eight people, ten to twelve tasks whose owners, due dates and states change, and four or five decisions settled in chat, in a meeting or in the design document. A change is said outright, left to be understood, or recorded nowhere but in the tracker.
+- Its `questions.json` holds about thirty questions whose gold answers come from the world's own record. A question's `kind` is `changed`, `history` (a value that held earlier), `unchanged` or `unanswerable`, and its `basis` is `tracker` or `conversation`. For a `changed` one, `previous` is the value it replaced and `earlier` every value before that.
+- Prompts and settings may be tuned on the practice set alone. The two sets share no theme.
 
 `pnpm eval retrieval` measures search on the sample workspace: how much of the evidence the first five and ten hits held, and the mean reciprocal rank, for keyword search, for search by meaning and for both. It writes `packages/evals/results/retrieval-small.json`.
 

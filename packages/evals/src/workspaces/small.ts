@@ -522,9 +522,11 @@ export const SMALL_WORLD: World = {
     {
       id: "owner",
       kind: "changed",
+      basis: "tracker",
       question: "Who owns the billing migration now?",
       answer: "Theo Brandt",
       previous: "Maya Okafor",
+      earlier: [],
       evidence: ["ENG-101", "handover"],
       previousEvidence: ["kickoff"],
       // The tracker's own word for an owner: the project's name alone is in most of what the workspace holds.
@@ -533,9 +535,11 @@ export const SMALL_WORLD: World = {
     {
       id: "due-date",
       kind: "changed",
+      basis: "tracker",
       question: "When is the billing migration due?",
       answer: "2026-11-21",
       previous: "2026-11-14",
+      earlier: [],
       evidence: ["ENG-101", `${BILLING_SYNC}/5`],
       previousEvidence: ["kickoff"],
       terms: ["billing", "migration", "due"]
@@ -543,9 +547,11 @@ export const SMALL_WORLD: World = {
     {
       id: "webhook-retries",
       kind: "changed",
+      basis: "conversation",
       question: "What is the cap on webhook retries?",
       answer: "3",
       previous: "5",
+      earlier: [],
       evidence: ["retries-decision", "retries-agreed"],
       previousEvidence: ["retries-question", DESIGN],
       terms: ["webhook", "retries"]
@@ -553,9 +559,11 @@ export const SMALL_WORLD: World = {
     {
       id: "status",
       kind: "changed",
+      basis: "tracker",
       question: "What is the status of ENG-101?",
       answer: "In Review",
       previous: "In Progress",
+      earlier: ["Todo"],
       evidence: ["ENG-101", "status-in-review"],
       previousEvidence: [],
       terms: ["ENG-101", "status"]
@@ -563,9 +571,11 @@ export const SMALL_WORLD: World = {
     {
       id: "dual-write-period",
       kind: "changed",
+      basis: "conversation",
       question: "How long does dual-write run before the cutover?",
       answer: "two weeks",
       previous: "one week",
+      earlier: [],
       evidence: [DESIGN, "dual-write-longer"],
       previousEvidence: [],
       terms: ["dual-write", "cutover"]
@@ -573,9 +583,11 @@ export const SMALL_WORLD: World = {
     {
       id: "pdf-export-owner",
       kind: "unchanged",
+      basis: "tracker",
       question: "Who is doing the invoice PDF export?",
       answer: "Sam Whitlock",
       previous: null,
+      earlier: [],
       evidence: ["ENG-102", "export-started", "export-live"],
       previousEvidence: [],
       terms: ["invoice", "PDF", "export"]
@@ -583,9 +595,11 @@ export const SMALL_WORLD: World = {
     {
       id: "reviewer",
       kind: "unchanged",
+      basis: "conversation",
       question: "Who reviewed the ledger write path?",
       answer: "Maya Okafor",
       previous: null,
+      earlier: [],
       evidence: [`#${LEDGER_WRITE_PATH}`, "review-one-transaction", "review-idempotency-key", "review-approved"],
       previousEvidence: [],
       terms: ["ledger", "write", "path"]
@@ -593,9 +607,11 @@ export const SMALL_WORLD: World = {
     {
       id: "feature-flag",
       kind: "unchanged",
+      basis: "conversation",
       question: "Which feature flag switches the ledger writes on?",
       answer: "ledger_writes",
       previous: null,
+      earlier: [],
       evidence: [`#${LEDGER_WRITE_PATH}`],
       previousEvidence: [],
       terms: ["feature", "flag"]
@@ -603,9 +619,11 @@ export const SMALL_WORLD: World = {
     {
       id: "read-only-window",
       kind: "unchanged",
+      basis: "conversation",
       question: "How long is the read-only window during the cutover?",
       answer: "30 minutes",
       previous: null,
+      earlier: [],
       evidence: [`${BILLING_SYNC}/6`],
       previousEvidence: [],
       terms: ["read-only", "window"]
@@ -613,9 +631,11 @@ export const SMALL_WORLD: World = {
     {
       id: "design-author",
       kind: "unchanged",
+      basis: "conversation",
       question: "Who wrote the billing migration design?",
       answer: "Maya Okafor",
       previous: null,
+      earlier: [],
       evidence: [DESIGN, "design-up", "retries-guess"],
       previousEvidence: [],
       terms: ["billing", "migration", "design"]
@@ -623,9 +643,11 @@ export const SMALL_WORLD: World = {
     {
       id: "budget",
       kind: "unanswerable",
+      basis: null,
       question: "What is the budget for the billing migration?",
       answer: null,
       previous: null,
+      earlier: [],
       evidence: [],
       previousEvidence: [],
       terms: ["budget"]
@@ -633,9 +655,11 @@ export const SMALL_WORLD: World = {
     {
       id: "account-manager",
       kind: "unanswerable",
+      basis: null,
       question: "Who is the account manager at the payment processor?",
       answer: null,
       previous: null,
+      earlier: [],
       evidence: [],
       previousEvidence: [],
       terms: ["account", "manager"]

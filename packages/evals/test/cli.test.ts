@@ -12,6 +12,8 @@ const USAGE = `usage: pnpm eval <command>
 
   fixtures           write the small workspace's files to fixtures/workspaces/small
   fixtures --check   change nothing, and fail if those files are not exactly what the code produces
+  generate <set>     write the made-up workspaces of a set, each from its seed, to packages/evals/generated/<set>/project-<seed>:
+                     practice has the seeds 1 to 4, and test the seeds 101 to 108; no model is called
   retrieval          load the small workspace into a test core, ask every question of its questions.json through search,
                      and write how well keyword search, search by meaning and both found the evidence to
                      packages/evals/results/retrieval-small.json; no model is called
@@ -241,6 +243,10 @@ describe("a command line that is not understood", () => {
     [["record-meeting", "--wombat"]],
     [["record-meeting", "openai"]],
     [["Record-meeting"]],
+    [["generate"]],
+    [["generate", "wombat"]],
+    [["generate", "practice", "test"]],
+    [["Generate", "practice"]],
     [["bench-search", "--wombat"]],
     [["bench-search", "--chunks"]],
     [["bench-search", "--chunks", "0"]],

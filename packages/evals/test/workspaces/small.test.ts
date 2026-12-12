@@ -405,6 +405,32 @@ describe("the questions", () => {
     }
   })
 
+  test("say where the truth of each answer is kept: a field of a task, only what was written or said, or nowhere", () => {
+    expect(Object.fromEntries(questions.map((asked) => [asked.id, asked.basis]))).toEqual({
+      owner: "tracker",
+      "due-date": "tracker",
+      "webhook-retries": "conversation",
+      status: "tracker",
+      "dual-write-period": "conversation",
+      "pdf-export-owner": "tracker",
+      // A pull request names its reviewer, and the fact timeline holds no reviewer: it is read from what was written.
+      reviewer: "conversation",
+      "feature-flag": "conversation",
+      "read-only-window": "conversation",
+      "design-author": "conversation",
+      budget: null,
+      "account-manager": null
+    })
+    for (const asked of questions.filter((one) => one.basis === "tracker")) {
+      expect(asked.evidence.filter((place) => place.startsWith("ENG-")).length, asked.id).toBe(1)
+    }
+  })
+
+  test("list what held before the value an answer replaced: only the migration's status has been in three states", () => {
+    expect(questions.filter((asked) => asked.earlier.length > 0).map((asked) => [asked.id, asked.earlier])).toEqual([["status", ["Todo"]]])
+    expect(questions.filter((asked) => asked.kind !== "changed" && asked.earlier.length > 0)).toEqual([])
+  })
+
   test.each([
     ["owner", "changed", "Theo Brandt", "Maya Okafor"],
     ["due-date", "changed", "2026-11-21", "2026-11-14"],
@@ -436,9 +462,13 @@ describe("the questions", () => {
 
     expect(Object.keys(histories).sort()).toEqual(answerable.sort())
     for (const [id, history] of Object.entries(histories)) {
-      const { answer, previous } = question(id)
+      const { answer, previous, earlier } = question(id)
 
-      expect({ answer, previous }, id).toEqual({ answer: history.at(-1), previous: history.at(-2) ?? null })
+      expect({ answer, previous, earlier }, id).toEqual({
+        answer: history.at(-1),
+        previous: history.at(-2) ?? null,
+        earlier: history.slice(0, -2)
+      })
     }
   })
 
