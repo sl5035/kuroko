@@ -1,0 +1,36 @@
+{"at": "2026-12-13T06:18:19Z", "agent": "main", "what": "baseline: current app (7e7dc3c7) product on 8 practice workspaces, 672 answers + 1 re-ask", "usd": 3.811}
+{"at": "2026-12-13T06:18:19Z", "agent": "main", "what": "baseline: grading 672 answers", "usd": 0.935}
+{"at": "2026-12-13T06:46:17Z", "agent": "deeper-evidence", "what": "smoke: one product answer on team-1001 (a fresh home copy), checking the migration and line-day backfill on a prepared home; the command prints no cost, one fast answer, estimated", "usd": 0.02}
+{"at": "2026-12-13T06:48:28Z", "agent": "chunk-notes", "what": "pnpm eval record-notes --limit-usd 0.5: the small sample workspace read for search once (30 chunks, 30 calls)", "usd": 0.0025}
+{"at": "2026-12-13T06:54:20Z", "agent": "deeper-evidence", "what": "run1: product (feature/deeper-evidence b27226f0) on 8 practice workspaces, 672 answers, fresh home copy", "usd": 7.3633}
+{"at": "2026-12-13T06:57:17Z", "agent": "deeper-evidence", "what": "run1: grading 672 answers", "usd": 0.9407}
+{"at": "2026-12-13T07:04:19Z", "agent": "chunk-notes", "what": "pnpm eval prepare of the eight practice homes (team-1001..1008, chatter 2000, linking on) with the new reading for search, --limit-usd 3: 15,603 chunks read, 7,726 notes", "usd": 1.0622}
+{"at": "2026-12-13T07:46:57Z", "agent": "chunk-notes", "what": "pnpm eval record-notes --limit-usd 0.5: the small sample workspace read again with the wrapped find-2 request (30 chunks, 30 calls)", "usd": 0.0027}
+{"at": "2026-12-13T07:56:06Z", "agent": "deeper-evidence", "what": "run2: product (feature/deeper-evidence a8fb60b5, after the review fixes) on 8 practice workspaces, 672 answers, fresh home copy", "usd": 7.32}
+{"at": "2026-12-13T07:59:13Z", "agent": "deeper-evidence", "what": "run2: grading 672 answers", "usd": 0.9465}
+{"at": "2026-12-13T08:04:17Z", "agent": "chunk-notes", "what": "pnpm eval prepare of the eight practice homes (team-1001..1008, chatter 2000, one home each, linking on by default) fresh with the wrapped find-2 reading, --limit-usd 3: 15,603 chunks read, 7,924 notes", "usd": 1.1103}
+{"at": "2026-12-13T09:16:04Z", "agent": "rank-by-notes", "what": "pnpm eval prepare of the eight practice homes (team-1001..1008, chatter 2000, linking on) fresh at a493a0f7 for the ranking's runs, --limit-usd 3: 15,603 chunks read, 7,908 notes", "usd": 1.1096}
+{"at": "2026-12-13T09:22:09Z", "agent": "rank-by-notes", "what": "run-a: product (feature/rank-by-notes a493a0f7, ranking by meaning only) on 8 practice workspaces, 672 answers on a fresh home copy, one provider_error asked again", "usd": 7.4747}
+{"at": "2026-12-13T09:25:44Z", "agent": "rank-by-notes", "what": "run-a: grading 672 answers", "usd": 0.9364}
+{"at": "2026-12-13T09:25:55Z", "agent": "rank-by-notes", "what": "run-a: dev.rankEvidence on the 672 practice questions for the gold-shown measure (question embeddings only)", "usd": 0.000227}
+{"at": "2026-12-13T09:35:09Z", "agent": "rank-by-notes", "what": "run-b: product (scratch/rank-keyword 0e160d59, keyword fused into the ranking) on 8 practice workspaces, 672 answers on a fresh home copy", "usd": 7.2656}
+{"at": "2026-12-13T09:38:48Z", "agent": "rank-by-notes", "what": "run-b: grading 672 answers", "usd": 0.9288}
+{"at": "2026-12-13T09:53:00Z", "agent": "rank-by-notes", "what": "run-c: product (scratch/rank-reserve 5c6c48aa: keyword fused, 1,600 candidates, a hybrid search's first three after the named chunks) on 8 practice workspaces, 672 answers on a fresh home copy", "usd": 7.3081}
+{"at": "2026-12-13T09:56:41Z", "agent": "rank-by-notes", "what": "run-c: grading 672 answers with the evaluation's grader", "usd": 0.9344}
+{"at": "2026-12-13T09:56:41Z", "agent": "rank-by-notes", "what": "run-b: embedding 672 practice questions for dev.rankEvidence to measure the gold chunk shown", "usd": 0.000227}
+{"at": "2026-12-13T09:56:41Z", "agent": "rank-by-notes", "what": "run-c: embedding 672 practice questions for dev.rankEvidence to measure the gold chunk shown", "usd": 0.000227}
+{"at": "2026-12-13T10:02:58Z", "agent": "rank-by-notes", "what": "run-b2: product (scratch/rank-keyword 701ba681: keyword fused, 1,600 candidates, the ranking exact) on 8 practice workspaces, 672 answers on a fresh home copy", "usd": 6.7771}
+{"at": "2026-12-13T10:06:25Z", "agent": "rank-by-notes", "what": "run-b2: grading 672 answers with the evaluation's grader", "usd": 0.9454}
+{"at": "2026-12-13T10:06:25Z", "agent": "rank-by-notes", "what": "run-b2: embedding 672 practice questions for dev.rankEvidence to measure the gold chunk shown", "usd": 0.000227}
+{"at": "2026-12-13T10:16:13Z", "agent": "rank-by-notes", "what": "run-d: product (scratch/rank-drop-grounded 608fb8fa: the reserve variant with meaning-only hits shown) on 8 practice workspaces, 672 answers on a fresh home copy", "usd": 6.6917}
+{"at": "2026-12-13T10:19:19Z", "agent": "rank-by-notes", "what": "run-d: grading 672 answers with the evaluation's grader", "usd": 0.9291}
+{"at": "2026-12-13T10:19:28Z", "agent": "rank-by-notes", "what": "run-d: embedding 672 practice questions for dev.rankEvidence to measure the gold chunk shown", "usd": 0.000227}
+{"at": "2026-12-13T06:10:00-08:00", "agent": "lead", "what": "practice-final prepare 8 homes at ab035a38", "usd": 1.11}
+{"at": "2026-12-13T06:10:00-08:00", "agent": "lead", "what": "practice-final answers 672 product at ab035a38", "usd": 7.2321}
+{"at": "2026-12-13T06:10:00-08:00", "agent": "lead", "what": "practice-final grade 672", "usd": 0.9276}
+{"at": "2026-12-13T06:41:00-08:00", "agent": "lead", "what": "final prepare old 20 homes at 7e7dc3c7", "usd": 5.3425}
+{"at": "2026-12-13T06:41:00-08:00", "agent": "lead", "what": "final prepare new 20 homes at bf295ed3", "usd": 2.7706}
+{"at": "2026-12-13T07:05:00-08:00", "agent": "lead", "what": "final answers old 1680 at 7e7dc3c7 (incl. 2 re-asked)", "usd": 9.1006}
+{"at": "2026-12-13T07:05:00-08:00", "agent": "lead", "what": "final answers new 1680 at bf295ed3", "usd": 18.5395}
+{"at": "2026-12-13T07:05:00-08:00", "agent": "lead", "what": "final grade old 1680", "usd": 2.3217}
+{"at": "2026-12-13T07:05:00-08:00", "agent": "lead", "what": "final grade new 1680", "usd": 2.3198}
