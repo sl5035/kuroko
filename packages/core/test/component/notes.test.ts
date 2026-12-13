@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
 import { CONNECTORS } from "../../src/connectors/registry"
-import type { LlmRequest } from "../../src/models/types"
+import { ProviderError, type LlmRequest } from "../../src/models/types"
 import { memorySecrets, type Secrets } from "../../src/platform/secrets"
 import { openDatabase, type Db } from "../../src/store/index"
 import { ScriptedSource, type TestCore } from "../../src/testing/index"
@@ -71,7 +71,7 @@ describe("a core that reads for search what people write in an account it runs",
     expect(callsAfter(db, 0).filter(({ purposeRef }) => purposeRef === read[0])).toEqual([
       { role: "extract", budget: "unprompted", purposeRef: read[0] }
     ])
-    expect((await client.call("health", {})).notes).toEqual({ read: 1, waiting: 0, unembedded: 0 })
+    expect((await client.call("health", {})).notes).toEqual({ read: 1, waiting: 0, failing: 0, failure: null, unembedded: 0 })
     expect(db.all("SELECT side, text FROM chunk_note ORDER BY place, side = 'answers'")).toEqual([
       { side: "says", text: STATEMENT.says },
       { side: "answers", text: STATEMENT.answers }
@@ -90,9 +90,27 @@ describe("a core that reads for search what people write in an account it runs",
     await client.call("secrets.set", { name: "openai.apiKey", value: KEY })
     await caughtUp(testCore, db)
 
-    expect(keyless).toEqual({ notes: { read: 0, waiting: 1, unembedded: 0 }, asked: 0 })
+    expect(keyless).toEqual({ notes: { read: 0, waiting: 1, failing: 0, failure: null, unembedded: 0 }, asked: 0 })
     expect(providers.openai.noteRequests).toHaveLength(1)
-    expect((await client.call("health", {})).notes).toEqual({ read: 1, waiting: 0, unembedded: 0 })
+    expect((await client.call("health", {})).notes).toEqual({ read: 1, waiting: 0, failing: 0, failure: null, unembedded: 0 })
+  })
+
+  test("keeps a chunk whose request the provider rejects queued, says why, and reads it as soon as the Mac wakes", async () => {
+    const { testCore, db, accountId } = await coreOverTheChat(memorySecrets({ "openai.apiKey": KEY }))
+    const { client, providers } = testCore
+    providers.openai.noteReply([{ fail: new ProviderError("openai", "bad_request", 400) }])
+    await client.call("sources.configure", { accountId, containers: ["messages"], since: null })
+    await cutAndRead(testCore, db)
+    const rejected = { notes: (await client.call("health", {})).notes, asked: providers.openai.noteRequests.length }
+
+    await client.call("system.resumed", {})
+    await caughtUp(testCore, db)
+
+    expect(rejected).toEqual({ notes: { read: 0, waiting: 1, failing: 1, failure: "bad_request", unembedded: 0 }, asked: 1 })
+    expect(providers.openai.noteRequests).toHaveLength(2)
+    expect((await client.call("health", {})).notes).toEqual({ read: 1, waiting: 0, failing: 0, failure: null, unembedded: 0 })
+    expect(noteVectorsHeld(testCore)).toEqual([2, 2])
+    testCore.platform.logger.assertNoContent([STATEMENT.says, STATEMENT.answers])
   })
 
   test("takes the readings, the notes and the notes' vectors with the account when it is removed", async () => {
@@ -109,6 +127,6 @@ describe("a core that reads for search what people write in an account it runs",
     const tables = ["chunk_reading", "chunk_note", "note_queue", "note_embedding", "note_embed_queue"]
     expect(tables.map((table) => db.get<{ rows: number }>(`SELECT count(*) AS rows FROM ${table}`)?.rows)).toEqual([0, 0, 0, 0, 0])
     expect(noteVectorsHeld(testCore)).toEqual([0, 0])
-    expect((await client.call("health", {})).notes).toEqual({ read: 0, waiting: 0, unembedded: 0 })
+    expect((await client.call("health", {})).notes).toEqual({ read: 0, waiting: 0, failing: 0, failure: null, unembedded: 0 })
   })
 })

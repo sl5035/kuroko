@@ -14,6 +14,12 @@ export interface ReadingScope {
   loadedWorkspaces: boolean
 }
 
+/** What makes a reading current: these instructions, and for one left unanswered this model too; any model while it is null. */
+export interface ReadingTarget {
+  version: string
+  model: string | null
+}
+
 /** When a chunk that is queued may be read: at once, or a meeting's stretch once it has been quiet for a while. */
 export interface ReadingDue {
   dueAt: string
@@ -28,6 +34,17 @@ export interface DueReading {
   textHash: string
   title: string
   text: string
+  /** Whether its first reply could not be used, so that it is asked with room for a long reply. */
+  longReply: boolean
+  /** How many of its tries failed. */
+  attempts: number
+}
+
+/** A chunk whose try at a reading failed, to be tried again from `dueAt`, with a short code for what went wrong. */
+export interface FailedReading {
+  chunkRowid: number
+  dueAt: string
+  failure: string
 }
 
 /** One sentence a reading wrote: what a statement says, or the question it answers. */
@@ -68,10 +85,15 @@ export interface ReadingCounts {
   read: number
   /** Chunks in the queue to be read. */
   waiting: number
+  /** Chunks in the queue whose last try failed, and the code of the latest failure; null while none failed. */
+  failing: number
+  failure: string | null
 }
 
 const BLANK = "trim(c.text, char(9, 10, 11, 12, 13, 32)) = ''"
-const CURRENT_READING = "SELECT 1 FROM chunk_reading r WHERE r.chunk_rowid = c.rowid AND r.text_hash = c.text_hash"
+// Whether the chunk `c` is still to be read as it was taken, by its row `?1` and hash `?2`: no direct message, of no account going.
+const STILL_TO_READ = `SELECT 1 FROM chunk c WHERE c.rowid = ?1 AND c.text_hash = ?2 AND c.visibility <> 'dm'
+  AND c.account_id NOT IN (SELECT id FROM source_account WHERE status = 'disconnected')`
 
 /**
  * Whether a chunk `c` of an account `s` is read: of a kind that is, with some text, no direct message, and of an account that is read
@@ -81,38 +103,54 @@ function isRead({ meetings, loaded }: { meetings: number; loaded: number }): str
   return `c.unit_kind IN (${READ_UNIT_KINDS.map((kind) => `'${kind}'`).join(", ")}) AND c.visibility <> 'dm' AND NOT ${BLANK}
     AND s.status <> 'disconnected' AND (s.managed = 1 OR s.id = ?${meetings} OR ?${loaded} = 1)`
 }
+
 /**
- * Queues each chunk of a unit that is read and has no reading of its text as it is now. One that waits already is due anew, so that
- * the stretches of a meeting wait until the meeting has been quiet for a while.
+ * Whether the chunk `c` has a current reading: of its text as it is, by the instructions `?version`, and, given `model`, read or left
+ * unanswered by the model `?model`.
  */
-export function queueUnitReadings(db: Db, { accountId, source, unitKey }: UnitRef, due: ReadingDue, scope: ReadingScope): void {
+function currentReading({ version, model }: { version: number; model?: number }): string {
+  const byModel = model === undefined ? "" : ` AND (r.outcome = 'read' OR r.model = ?${model})`
+  return `SELECT 1 FROM chunk_reading r WHERE r.chunk_rowid = c.rowid AND r.text_hash = c.text_hash AND r.version = ?${version}${byModel}`
+}
+/**
+ * Queues each chunk of a unit that is read and has no current reading by the instructions `version`. One that waits already starts
+ * again: due anew, so that a meeting's stretches wait for it to be quiet, and with no failed try counted against its new text.
+ */
+export function queueUnitForNotes(
+  db: Db,
+  { accountId, source, unitKey }: UnitRef,
+  due: ReadingDue,
+  scope: ReadingScope,
+  version: string
+): void {
   db.run(
     `INSERT INTO note_queue (chunk_rowid, due_at)
      SELECT c.rowid, CASE c.unit_kind WHEN 'meeting' THEN ?2 ELSE ?1 END
      FROM chunk c CROSS JOIN source_account s ON s.id = c.account_id
      WHERE c.account_id = ?3 AND c.source = ?4 AND c.unit_key = ?5 AND ${isRead({ meetings: 6, loaded: 7 })}
-       AND NOT EXISTS (${CURRENT_READING})
-     ON CONFLICT (chunk_rowid) DO UPDATE SET due_at = excluded.due_at`,
+       AND NOT EXISTS (${currentReading({ version: 8 })})
+     ON CONFLICT (chunk_rowid) DO UPDATE SET due_at = excluded.due_at, long_reply = 0, attempts = 0, last_error = NULL, failed_at = NULL`,
     due.dueAt,
     due.meetingDueAt,
     accountId,
     source,
     unitKey,
     MEETINGS_ACCOUNT,
-    scope.loadedWorkspaces ? 1 : 0
+    scope.loadedWorkspaces ? 1 : 0,
+    version
   )
 }
 
 /**
- * Queues the chunks that are read and have no reading of their text as it is, among the `limit` chunks that follow the row
- * `afterRowid`; one that waits keeps its place. Returns how many it queued and the last row it looked at, or undefined when no chunk
- * follows: a caller goes on from there.
+ * Queues the chunks that are read and have no current reading among the `limit` chunks that follow the row `afterRowid`; one that
+ * waits keeps its place. Returns how many it queued and the last row it looked at, or undefined when no chunk follows.
  */
-export function queueOwedReadings(
+export function queueChunksOwedNotes(
   db: Db,
   page: { afterRowid: number; limit: number },
   due: ReadingDue,
-  scope: ReadingScope
+  scope: ReadingScope,
+  target: ReadingTarget
 ): { queued: number; lastRowid: number } | undefined {
   const last = db.get<{ rowid: number | null }>(
     "SELECT max(rowid) AS rowid FROM (SELECT rowid FROM chunk WHERE rowid > ? ORDER BY rowid LIMIT ?)",
@@ -120,40 +158,92 @@ export function queueOwedReadings(
     page.limit
   )
   if (last === undefined || last.rowid === null) return undefined
+  const current = currentReading({ version: 7, model: target.model === null ? undefined : 8 })
   const queued = db.run(
     `INSERT INTO note_queue (chunk_rowid, due_at)
      SELECT c.rowid, CASE c.unit_kind WHEN 'meeting' THEN ?2 ELSE ?1 END
      FROM chunk c CROSS JOIN source_account s ON s.id = c.account_id
-     WHERE c.rowid > ?3 AND c.rowid <= ?4 AND ${isRead({ meetings: 5, loaded: 6 })} AND NOT EXISTS (${CURRENT_READING})
+     WHERE c.rowid > ?3 AND c.rowid <= ?4 AND ${isRead({ meetings: 5, loaded: 6 })} AND NOT EXISTS (${current})
      ON CONFLICT (chunk_rowid) DO NOTHING`,
     due.dueAt,
     due.meetingDueAt,
     page.afterRowid,
     last.rowid,
     MEETINGS_ACCOUNT,
-    scope.loadedWorkspaces ? 1 : 0
+    scope.loadedWorkspaces ? 1 : 0,
+    target.version,
+    ...(target.model === null ? [] : [target.model])
   )
   return { queued: queued.changes, lastRowid: last.rowid }
 }
 
 /**
- * Takes the chunks that are due to be read, the longest due first, at most `limit`. One that is no longer to be read since it was
- * queued, a direct message now, with no text or of an account on its way out, leaves the queue instead.
+ * Takes the chunks that are due, the longest due first: up to `limit` first tries, or up to `longLimit` tries with room for a long
+ * reply when the longest due is one. A chunk no longer to be read, a direct message, blank or of an account going, leaves the queue.
  */
-export function dueReadings(db: Db, { now, limit }: { now: string; limit: number }): DueReading[] {
+export function dueReadings(db: Db, { now, limit, longLimit }: { now: string; limit: number; longLimit: number }): DueReading[] {
   return db.transaction(() => {
-    const due = db.all<DueReading & { dropped: number }>(
-      `SELECT q.chunk_rowid AS chunkRowid, c.id AS chunkId, c.text_hash AS textHash, c.title, c.text,
-         (c.visibility = 'dm' OR ${BLANK} OR c.account_id IN (SELECT id FROM source_account WHERE status = 'disconnected')) AS dropped
+    const first = db.get<{ longReply: number }>(
+      "SELECT long_reply AS longReply FROM note_queue WHERE due_at <= ? ORDER BY due_at, chunk_rowid LIMIT 1",
+      now
+    )
+    if (first === undefined) return []
+    const due = db.all<Omit<DueReading, "longReply"> & { longReply: number; dropped: number }>(
+      `SELECT q.chunk_rowid AS chunkRowid, c.id AS chunkId, c.text_hash AS textHash, c.title, c.text, q.long_reply AS longReply,
+         q.attempts, (c.visibility = 'dm' OR ${BLANK} OR c.account_id IN (SELECT id FROM source_account WHERE status = 'disconnected')) AS dropped
        FROM note_queue q CROSS JOIN chunk c ON c.rowid = q.chunk_rowid
-       WHERE q.due_at <= ? ORDER BY q.due_at, q.chunk_rowid LIMIT ?`,
+       WHERE q.due_at <= ? AND q.long_reply = ? ORDER BY q.due_at, q.chunk_rowid LIMIT ?`,
       now,
-      limit
+      first.longReply,
+      first.longReply === 1 ? longLimit : limit
     )
     const dropped = due.filter((chunk) => chunk.dropped === 1).map((chunk) => chunk.chunkRowid)
     if (dropped.length > 0) db.run("DELETE FROM note_queue WHERE chunk_rowid IN (SELECT value FROM json_each(?))", JSON.stringify(dropped))
-    return due.filter((chunk) => chunk.dropped === 0).map(({ dropped: _dropped, ...chunk }) => chunk)
+    return due
+      .filter((chunk) => chunk.dropped === 0)
+      .map(({ dropped: _dropped, longReply, ...chunk }) => ({ ...chunk, longReply: longReply === 1 }))
   })
+}
+
+/** Whether a chunk taken from the queue is still to be read as it was: there, with the same text, no direct message, of no account going. */
+export function stillToRead(db: Db, { chunkRowid, textHash }: Pick<DueReading, "chunkRowid" | "textHash">): boolean {
+  return db.get(STILL_TO_READ, chunkRowid, textHash) !== undefined
+}
+
+/**
+ * Leaves a chunk whose first reply could not be used in the queue for a try with room for a long reply, due at `dueAt`. Returns
+ * whether it did: not for a chunk that is no longer to be read as it was.
+ */
+export function queueLongReply(db: Db, chunk: Pick<DueReading, "chunkRowid" | "textHash">, dueAt: string): boolean {
+  return db.transaction(() => {
+    if (!stillToRead(db, chunk)) return false
+    return db.run("UPDATE note_queue SET long_reply = 1, due_at = ? WHERE chunk_rowid = ?", dueAt, chunk.chunkRowid).changes > 0
+  })
+}
+
+/** Counts a failed try at reading each of these chunks, and puts each off until its `dueAt`. */
+export function postponeReadings(db: Db, failed: readonly FailedReading[], at: string): void {
+  db.transaction(() => {
+    for (const { chunkRowid, dueAt, failure } of failed) {
+      db.run(
+        "UPDATE note_queue SET attempts = attempts + 1, due_at = ?, last_error = ?, failed_at = ? WHERE chunk_rowid = ?",
+        dueAt,
+        failure,
+        at,
+        chunkRowid
+      )
+    }
+  })
+}
+
+/** Puts off every chunk due before `until` to then, counting no try: the provider is left alone that long. */
+export function restReadings(db: Db, until: string): void {
+  db.run("UPDATE note_queue SET due_at = ? WHERE due_at < ?", until, until)
+}
+
+/** Makes every chunk that waits after a failed try due at `now`, and returns how many. */
+export function restartReadingWaits(db: Db, now: string): number {
+  return db.run("UPDATE note_queue SET due_at = ? WHERE attempts > 0 AND due_at > ?", now, now).changes
 }
 
 /** When the queue of chunks to read next has one due: a time that has come while some are due, undefined while it is empty. */
@@ -162,21 +252,13 @@ export function nextReadingAt(db: Db): string | undefined {
 }
 
 /**
- * Stores a reading in place of any the chunk had, takes the chunk off the queue and queues its notes for the index's vectors, all
- * together. Returns whether it did: nothing is stored for a chunk that is gone, no longer to be read, or whose title or text has
- * changed since it was read, which keeps its place in the queue.
+ * Stores a reading in place of the chunk's last, takes the chunk off the queue and queues its notes for vectors, all together; returns
+ * whether it did: a chunk gone, no longer to be read or changed since it was read gets nothing, and keeps its place in the queue.
  */
 export function writeReading(db: Db, reading: NewReading, index: VectorIndex | undefined): boolean {
   const { chunkRowid, textHash, version, model, outcome, notes, readAt } = reading
   return db.transaction(() => {
-    const chunk = db.get(
-      `SELECT 1 AS found FROM chunk c
-       WHERE c.rowid = ? AND c.text_hash = ? AND c.visibility <> 'dm'
-         AND c.account_id NOT IN (SELECT id FROM source_account WHERE status = 'disconnected')`,
-      chunkRowid,
-      textHash
-    )
-    if (chunk === undefined) return false
+    if (!stillToRead(db, { chunkRowid, textHash })) return false
     removeReadings(db, [chunkRowid])
     db.run(
       `INSERT INTO chunk_reading (chunk_rowid, text_hash, version, model, outcome, settles, read_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -220,9 +302,13 @@ export function readReading(db: Db, chunkId: string): StoredReading | undefined 
   return { ...reading, settles: settles === 1, notes }
 }
 
-/** How many chunks are read, and how many wait to be. */
+/** How many chunks are read, how many wait to be, and how many of those wait after a failed try, with the latest failure. */
 export function countReadings(db: Db): ReadingCounts {
-  const counts = db.get<ReadingCounts>("SELECT (SELECT count(*) FROM chunk_reading) AS read, (SELECT count(*) FROM note_queue) AS waiting")
+  const counts = db.get<ReadingCounts>(
+    `SELECT (SELECT count(*) FROM chunk_reading) AS read, (SELECT count(*) FROM note_queue) AS waiting,
+       (SELECT count(*) FROM note_queue WHERE attempts > 0) AS failing,
+       (SELECT last_error FROM note_queue WHERE attempts > 0 ORDER BY failed_at DESC, chunk_rowid DESC LIMIT 1) AS failure`
+  )
   if (counts === undefined) throw new KurokoError("counting the readings returned no row")
   return counts
 }

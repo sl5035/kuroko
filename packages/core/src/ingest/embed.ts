@@ -71,8 +71,7 @@ export function vectorIndexInUse({ db, clock, models }: IndexSeams): VectorIndex
 
 /**
  * One step of the embedding worker: embeds the chunks that are due, at most 64, or once none is, the notes that are, and stores their
- * vectors. A failure of the provider leaves them queued and both queues at rest until they are due again; a step its signal calls off
- * leaves them due.
+ * vectors. A provider's failure leaves them queued and both queues at rest till they are due; a step called off leaves them due.
  */
 export async function embedBatch(seams: EmbedSeams, signal?: AbortSignal): Promise<EmbedResult> {
   const { db, clock } = seams

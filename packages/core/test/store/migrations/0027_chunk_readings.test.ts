@@ -176,7 +176,14 @@ describe("the migration that keeps what a reading for search found each chunk se
         "text_hash TEXT NOT NULL",
         "embedded_at TEXT NOT NULL"
       ],
-      note_queue: ["chunk_rowid INTEGER KEY 1", "due_at TEXT NOT NULL"]
+      note_queue: [
+        "chunk_rowid INTEGER KEY 1",
+        "due_at TEXT NOT NULL",
+        "long_reply INTEGER NOT NULL",
+        "attempts INTEGER NOT NULL",
+        "last_error TEXT",
+        "failed_at TEXT"
+      ]
     })
   })
 
@@ -237,14 +244,23 @@ describe("the migration that keeps what a reading for search found each chunk se
     )
   })
 
-  test("holds a reading's outcome, whether it settles something and a note's side as the words and numbers they are, and no other", () => {
+  test("holds a reading's outcome, whether it settles something, a note's side and a long reply as the words and numbers they are", () => {
     const db = migrated()
     insert(db, "chunk_reading", READING)
     insert(db, "chunk_note", NOTE)
+    insert(db, "note_queue", { chunk_rowid: CHUNK, due_at: TIME })
+    const queued = db.get("SELECT long_reply AS longReply, attempts, last_error AS lastError, failed_at AS failedAt FROM note_queue")
 
     expect(["read", "unanswered", "failed"].map((outcome) => takes(db, "chunk_reading", "outcome", outcome))).toEqual([true, true, false])
     expect([0, 1, 2].map((settles) => takes(db, "chunk_reading", "settles", settles))).toEqual([true, true, false])
     expect(["says", "answers", "asks"].map((side) => takes(db, "chunk_note", "side", side))).toEqual([true, true, false])
+    expect([0, 1, 2].map((longReply) => takes(db, "note_queue", "long_reply", longReply))).toEqual([true, true, false])
+    expect(queued).toEqual({
+      longReply: 0,
+      attempts: 0,
+      lastError: null,
+      failedAt: null
+    })
   })
 
   test("holds one note to a statement's side", () => {

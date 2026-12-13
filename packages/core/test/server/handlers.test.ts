@@ -40,7 +40,7 @@ const NOT_GREETED = "hello must succeed on a connection before it calls any othe
 const NO_JOBS = { pending: 0, running: 0, failed: 0 }
 const NO_MODELS = { answer: false, embedding: false }
 const NO_VECTORS = { embedded: 0, waiting: 0 }
-const NO_READINGS = { read: 0, waiting: 0, unembedded: 0 }
+const NO_READINGS = { read: 0, waiting: 0, failing: 0, failure: null, unembedded: 0 }
 const NO_BACKUPS = { newestAt: null, owed: false, failed: false, secondFolder: "none" }
 
 /**

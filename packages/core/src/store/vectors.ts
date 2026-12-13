@@ -123,9 +123,8 @@ export function otherIndexes(db: Db, index: VectorIndex): VectorIndex[] {
 }
 
 /**
- * Takes away the next part of an index: at most `rows` of the chunks and notes that wait for it, or else of its vectors of chunks,
- * then of notes, or else, once it holds none of them, its tables and its name. Returns whether the index is gone; without the
- * vector extension nothing of it can go.
+ * Takes away the next part of an index: at most `rows` of the chunks and notes that wait for it, else of its vectors of chunks, then of
+ * notes, else its tables and its name. Returns whether the index is gone; without the vector extension nothing of it can go.
  */
 export function removeIndexPart(db: Db, index: VectorIndex, rows: number): boolean {
   if (!db.vectorSearch) return false
@@ -588,9 +587,8 @@ function embeddedNotes(db: Db, chunkRowids: readonly number[]): { noteRowid: num
 }
 
 /**
- * Removes every vector that belongs to no chunk or note any more, and returns how many there were. Such a vector is left when its
- * chunk or note went in a migration or while the vector extension was not loaded. It reads every row id of every index once, so it
- * is for a start.
+ * Removes every vector of no chunk or note any more, as a migration or a time without the vector extension leaves, and returns how many
+ * there were. It reads every row id of every index once, so it is for a start.
  */
 export function removeOrphanVectors(db: Db): number {
   if (!db.vectorSearch) return 0
@@ -608,9 +606,8 @@ export function removeOrphanVectors(db: Db): number {
 }
 
 /**
- * Gives each vector, of a chunk or of a note, its chunk's time where an index holds another, and returns how many it put right. A
- * chunk written again with the text it had while the vector extension was not loaded leaves one. It reads every row of every index
- * once, so it is for a start.
+ * Gives each vector, of a chunk or a note, its chunk's time where an index holds another, as a chunk written again without the vector
+ * extension leaves, and returns how many it put right. It reads every row of every index once, so it is for a start.
  */
 export function correctVectorTimes(db: Db): number {
   if (!db.vectorSearch) return 0

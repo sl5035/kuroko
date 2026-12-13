@@ -268,7 +268,8 @@ async function untilReadAndEmbedded(
     if (!vectorSearch || !models.embedding)
       throw new Error("the core cannot search by meaning: it has no vector index or no embedding model")
     if (vectors.embedded === chunks && vectors.waiting === 0 && notes.waiting === 0 && notes.unembedded === 0) return true
-    const now = JSON.stringify([vectors, notes])
+    // What is embedded and read: failed tries that are counted are no work done.
+    const now = JSON.stringify([vectors, notes.read, notes.waiting, notes.unembedded])
     still = now === last ? still + 1 : 0
     last = now
     if (still === MOST_STILL_POLLS) throw new Error(`the core's reading and embedding did not move in ${MOST_STILL_POLLS} looks at it`)

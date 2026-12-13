@@ -516,7 +516,7 @@ describe("what Usage says of the cap on what Kuroko spends by itself", () => {
 
 describe("what Usage says of the reading for search", () => {
   it("is how many excerpts are read so far and how many are left, in digits as Usage counts", () => {
-    const notes = METHODS.health.result.shape.notes.parse({ read: 12_480, waiting: 1, unembedded: 3 })
+    const notes = METHODS.health.result.shape.notes.parse({ read: 12_480, waiting: 1, failing: 0, failure: null, unembedded: 3 })
 
     expect(readingInWords(notes)).toBe("Excerpts read for search so far: 12,480. Left to read: 1.")
     expect(readingInWords({ read: 0, waiting: 0 })).toBe("Excerpts read for search so far: 0. Left to read: 0.")

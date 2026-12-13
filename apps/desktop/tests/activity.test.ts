@@ -201,7 +201,7 @@ describe("what Activity says was sent from this Mac", () => {
 
   it("notes on the row of what was sent to be read for search how many excerpts are read and how many are left, once the core said", () => {
     const sends = sent([calls({ role: "extract" }), calls({ role: "embed" })])
-    const reading = METHODS.health.result.shape.notes.parse({ read: 1_380, waiting: 7, unembedded: 2 })
+    const reading = METHODS.health.result.shape.notes.parse({ read: 1_380, waiting: 7, failing: 0, failure: null, unembedded: 2 })
 
     const told = sentRows(sends, holding(), OWN_ADDRESSES, NOW, reading).map(({ note }) => note)
     const untold = sentRows(sends, holding(), OWN_ADDRESSES, NOW, null).map(({ note }) => note)

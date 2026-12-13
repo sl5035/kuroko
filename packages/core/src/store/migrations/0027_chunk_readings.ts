@@ -22,10 +22,15 @@ CREATE TABLE chunk_note (
   UNIQUE (chunk_rowid, place, side)
 ) STRICT;
 
--- The chunks that wait to be read, each from its time.
+-- The chunks that wait to be read, each from its time: with room for a long reply once its first could not be used, and how many
+-- of its tries failed, the latest how and when.
 CREATE TABLE note_queue (
   chunk_rowid INTEGER PRIMARY KEY REFERENCES chunk(rowid) ON DELETE CASCADE,
-  due_at TEXT NOT NULL
+  due_at TEXT NOT NULL,
+  long_reply INTEGER NOT NULL DEFAULT 0 CHECK (long_reply IN (0, 1)),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  failed_at TEXT
 ) STRICT;
 
 CREATE INDEX note_queue_due ON note_queue(due_at);

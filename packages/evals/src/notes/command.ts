@@ -54,10 +54,8 @@ export function parseRecordNotesArgs(args: string[]): RecordNotesOptions | undef
 }
 
 /**
- * Loads the small workspace into a core of its own that reads it for search with OpenAI's model and the key the environment holds,
- * waits until every chunk it reads has its reading, and keeps every call to the model with its raw reply as the recording. Keeps
- * nothing when a call failed, nothing was read, the reading stopped moving, or the calls cost more than the limit. Resolves to 0 if
- * kept, 1 if not.
+ * Has a core of its own read the small workspace for search with OpenAI's model and the environment's key, keeping each call and raw
+ * reply; keeps nothing when a call failed, none was read, the reading stalled or cost past the limit. Resolves to 0 if kept, 1 if not.
  */
 export async function recordNotes(options: RecordNotesOptions, host: EvalHost, seams: RecordNotesSeams): Promise<number> {
   const key = secretsFromEnv(host.env)[KEY_NAME]

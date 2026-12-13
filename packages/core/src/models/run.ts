@@ -51,8 +51,8 @@ export const ROLE_LIMITS: Readonly<Record<TextRole, RoleLimits>> = {
   classify: { firstTokenMs: 2_500, totalMs: 2_500 },
   extract: { firstTokenMs: 5_000, totalMs: 20_000 }
 }
-/** How long a reply given room to be long (`longReply`) may take in all, for a role whose own limit is shorter. */
-export const LONG_REPLY_MS = 60_000
+/** How long a reply given room to be long (`longReply`) may take in all where its role's own limit is shorter: a reading's run. */
+export const LONG_REPLY_MS = 40_000
 /** A reply that has begun and then brings no text and no call for this long is cut off as stalled. */
 export const STALL_MS = 10_000
 /** The most texts one request to an embedding model carries. */

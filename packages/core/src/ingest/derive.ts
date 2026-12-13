@@ -16,13 +16,13 @@ import {
   type LiveMember,
   type ObjectName
 } from "../store/events"
-import { queueUnitReadings } from "../store/notes"
+import { queueUnitForNotes } from "../store/notes"
 import { queueUnit } from "../store/vectors"
 import { CHUNKER_VERSION, chunkUnit } from "./chunker"
 import { embeddingText, vectorIndexInUse } from "./embed"
 import { isoTime, sha256 } from "./encoding"
 import { enqueue, type JobHandlers } from "./jobs"
-import { readingDue } from "./notes"
+import { NOTE_VERSION, readingDue } from "./notes"
 import {
   buildUnit,
   hasUnit,
@@ -124,7 +124,9 @@ export function deriveUnit(seams: DeriveSeams, ref: UnitRef, { rewrite = false }
     const index = result.written === 0 || models === undefined ? undefined : vectorIndexInUse({ db, clock, models })
     if (index !== undefined) queueUnit(db, index, ref, isoTime(clock.now()))
     // And it has lost its reading: it is queued to be read as it is now.
-    if (result.written > 0) queueUnitReadings(db, ref, readingDue(clock), { loadedWorkspaces: seams.readLoadedWorkspaces === true })
+    if (result.written > 0) {
+      queueUnitForNotes(db, ref, readingDue(clock), { loadedWorkspaces: seams.readLoadedWorkspaces === true }, NOTE_VERSION)
+    }
     if (result.written + result.deleted > 0) onCut?.(ref, unit.kind)
     return result
   })

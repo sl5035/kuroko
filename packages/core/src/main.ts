@@ -14,7 +14,7 @@ import { isoTime } from "./ingest/encoding"
 import { EXTRACT_JOB, extractionAfterCut, extractionHandlers, servingExtractionModel, servingRoleModel } from "./ingest/extract"
 import { bringFactsUpToDate, enqueueFactsOwed, factDerivationHandlers } from "./ingest/facts"
 import { createFolderWatches } from "./ingest/folderWatches"
-import { NOTE_JOB, noteHandlers, notesMayWait, queueReadingsOwed } from "./ingest/notes"
+import { NOTE_JOB, NOTE_VERSION, noteHandlers, notesMayWait, queueAllChunksOwedNotes, retryFailedReadings } from "./ingest/notes"
 import { pruneHandlers, queuePruneIfDue, startPruneLooks } from "./ingest/prune"
 import { refetchHandlers } from "./ingest/refetch"
 import { onSchedule, queueDailyCheck, queueReads } from "./ingest/schedule"
@@ -616,16 +616,20 @@ async function serve(parts: Parts): Promise<Core> {
         onFactsChanged: (subjectIds) => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
       }),
       ...meetingLog.handlers,
-      // A chunk that was read may have notes that wait for their vectors.
-      ...followedBy(noteHandlers(noteSeams), embedding.chunksMayWait)
+      // A chunk that was read may have notes that wait for their vectors, also after a run that failed.
+      ...noteHandlers(noteSeams, embedding.chunksMayWait)
     }
   })
-  /** Queues every chunk that waits to be read for search, and asks for the reading: at a start, and after a key or a setting changes. */
-  function queueOwedNotes(): void {
+  /**
+   * Queues every chunk owed a reading for search, tries again at once those that wait after a failure, and asks for the reading: at a
+   * start, and after a key or a setting changes.
+   */
+  function queueChunksOwedNotes(): void {
     const queueAndAsk = async (): Promise<void> => {
-      const chunks = await queueReadingsOwed({ db, clock }, readingScope)
+      const target = { version: NOTE_VERSION, model: extractionModel() }
+      const chunks = await queueAllChunksOwedNotes({ db, clock }, readingScope, target)
       if (chunks > 0) logger.info("ingest", "notes_owed", { chunks })
-      if (notesMayWait(noteSeams)) scheduler.wake()
+      if (retryFailedReadings(noteSeams)) scheduler.wake()
     }
     // Not awaited: a store of many chunks is queued a page at a time, and the socket is answered between two.
     void queueAndAsk().catch((err: unknown) => logger.error("jobs", "owed_failed", errorFields(err)))
@@ -732,6 +736,8 @@ async function serve(parts: Parts): Promise<Core> {
       restartUnavailableWaits(db, isoTime(clock.now()))
       queueReads({ db, clock, random })
       requestCalendarRead({ db, clock, random, settings })
+      // A reading that failed before the sleep is tried again now, as a source is, and a run given up on is asked for anew.
+      retryFailedReadings(noteSeams)
       // The core's timers do not count the Mac's sleep: a cue that came or went meanwhile is told now.
       meetings.meetingCalendar.changed()
       scheduler.wake()
@@ -745,7 +751,7 @@ async function serve(parts: Parts): Promise<Core> {
       embedding.modelMayHaveChanged()
       settleCalendar({ db, clock, random, settings })
       meetings.meetingCalendar.changed()
-      queueOwedNotes()
+      queueChunksOwedNotes()
       scheduler.wake()
     },
     // The shutdown method has nobody to tell of a failed stop: whoever waits on `stopped` hears of it.
@@ -808,7 +814,7 @@ async function serve(parts: Parts): Promise<Core> {
   scheduler.start()
   // Not awaited, and only once the socket listens: a folder on a disk that does not answer never keeps a core from serving.
   void watches.mayHaveChanged()
-  queueOwedNotes()
+  queueChunksOwedNotes()
   endPruneLooks = startPruneLooks({ ...seams, wake: () => scheduler.wake() })
   return { paths, socketPath: paths.socket, stop, stopped }
 }

@@ -200,9 +200,8 @@ function together(...notes: Array<string | null>): string | null {
 }
 
 /**
- * A row for each provider and kind of thing sent, then one for each provider with a saved key that was sent nothing, so
- * that every provider that can be sent anything is listed. Each time is read by this Mac's clock, as seen from `now`. The
- * row of what was sent to be read for search says how far that reading has come, once `reading` is known.
+ * A row for each provider and kind of thing sent, then one for each provider with a saved key that was sent nothing, so that every
+ * provider that can be sent anything is listed; each time by this Mac's clock from `now`, and the reading for search's progress if known.
  */
 export function sentRows(
   sends: MethodResult<"audit.sends">,

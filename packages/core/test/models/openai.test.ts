@@ -601,7 +601,7 @@ describe("a reading of a chunk for search, sent to OpenAI", () => {
     return { ...request, model: "gpt-6-luna", effort: "none" }
   }
 
-  test("goes out as the instructions, then the chunk's title and text, under the strict schema, with no effort and nothing kept", async () => {
+  test("goes out as the instructions, then the chunk's title and text in the material, under the strict schema, with no effort and nothing kept", async () => {
     const { http, provider } = setup([streamed(RESPONSES, reply(['{"statements":[]}'], completed(usage(540, 0, 6))))])
 
     await eventsOf(provider.stream(readingRequest(600)))
@@ -611,7 +611,7 @@ describe("a reading of a chunk for search, sent to OpenAI", () => {
         model: "gpt-6-luna",
         input: [
           { role: "developer", content: NOTE_INSTRUCTIONS },
-          { role: "user", content: "#platform\nRavi Menon (2026-11-04 09:00): Signing keys rotate every 30 days." }
+          { role: "user", content: "<material>\n#platform\nRavi Menon (2026-11-04 09:00): Signing keys rotate every 30 days.\n</material>" }
         ],
         reasoning: { effort: "none" },
         max_output_tokens: 600,
