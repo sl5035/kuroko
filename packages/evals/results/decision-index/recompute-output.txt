@@ -1,0 +1,168 @@
+Independent recomputation of the follow-up's deciding numbers
+Python 3.9.6, standard library only. z of the Wilson interval = 1.9599639845400534
+
+== Questions and freeze
+questions in the 20 question files: 1680, primary: 720
+by kind: {'changed': 800, 'unchanged': 300, 'history': 460, 'unanswerable': 120}
+primary by kind: {'changed': 720}
+freeze deciding: ['decision-index,rag-wide@primary', 'decision-index,rag-deep@primary']
+freeze harm: ['decision-index,rag-wide@kind!=changed@kind!=history']
+freeze bars: {'lower': 0.8, 'higher': 0.85}
+
+== 4. The new answer files: grades, errors, duplicates
+answers.jsonl
+  answer lines                               1272
+  distinct (workspace, questionId, version)  1272
+  of those, on more than one line            0
+  answer lines with an error                 0
+  answer lines without a grade               0
+  grade lines                                1272
+  graded answers with no answer line         0
+  answers graded more than once              0
+  of those, with grades that disagree        0
+  errors whose last grade is correct         0
+  answer lines by version                    {'decision-index': 912, 'rag-deep': 360}
+  grade lines by grader                      {'claude-sonnet-5-5': 1272}
+  grade lines by verdict                     {'correct': 1133, 'incorrect': 139}
+all of them together
+  answer lines: 1272, distinct (workspace, questionId, version): 1272
+  every answer line has a grade: yes (0 without one)
+  answer lines with an error: 0
+  (workspace, questionId, version) on more than one line, within a file or across the files: 0
+
+== Earlier answers, rag-wide only
+test.jsonl
+  answer lines                               1680
+  distinct (workspace, questionId, version)  1680
+  of those, on more than one line            0
+  answer lines with an error                 0
+  answer lines without a grade               0
+  grade lines                                1680
+  graded answers with no answer line         0
+  answers graded more than once              0
+  of those, with grades that disagree        0
+  errors whose last grade is correct         0
+  answer lines by version                    {'rag-wide': 1680}
+  grade lines by grader                      {'claude-sonnet-5-5': 1680}
+  grade lines by verdict                     {'correct': 1306, 'incorrect': 374}
+rag-wide answers that are also in the new files: 0
+answers used whose question is in no question file: 0
+
+== 1. Accuracy on the primary questions (correct = no error and last grade "correct")
+decision-index  answered 720 of the 720 primary questions (20 workspaces, team-2001 to team-2020, 36 questions each)
+                correct 664, accuracy 0.922222, Wilson 95% [0.900343, 0.939620]
+rag-deep        answered 360 of the 720 primary questions (10 workspaces, team-2001 to team-2010, 36 questions each)
+                correct 293, accuracy 0.813889, Wilson 95% [0.770447, 0.850703]
+rag-wide        answered 720 of the 720 primary questions (20 workspaces, team-2001 to team-2020, 36 questions each)
+                correct 518, accuracy 0.719444, Wilson 95% [0.685530, 0.751030]
+
+== 2. Paired comparisons (questions both versions have an answer line for)
+decision-index,rag-wide@primary
+  paired n 720 (20 workspaces, team-2001 to team-2020, 36 questions each)
+  decision-index correct 664, rag-wide correct 518
+  only decision-index right 162, only rag-wide right 16
+  difference (162 - 16) / 720 = +0.202778
+  exact McNemar p 1.401668761129168e-31
+  Holm p over the 2 deciding comparisons 2.803337522258336e-31
+decision-index,rag-deep@primary
+  paired n 360 (10 workspaces, team-2001 to team-2010, 36 questions each)
+  decision-index correct 333, rag-deep correct 293
+  only decision-index right 49, only rag-deep right 9
+  difference (49 - 9) / 360 = +0.111111
+  exact McNemar p 8.959402428981855e-08
+  Holm p over the 2 deciding comparisons 8.959402428981855e-08
+decision-index,rag-wide@kind!=changed@kind!=history
+  paired n 84 (4 workspaces, team-2001 to team-2004, 21 questions each)
+  decision-index correct 80, rag-wide correct 82
+  only decision-index right 1, only rag-wide right 3
+  difference (1 - 3) / 84 = -0.023810
+  exact McNemar p 6.250000000000000e-01
+  Holm p: none, not one of the two deciding comparisons
+discordant questions of the harm check, decision-index,rag-wide@kind!=changed@kind!=history
+  only decision-index right    team-2004 build-speed-up-now-vendor-of-the-build-runners (unchanged)
+  only rag-wide right          team-2003 build-acceleration-now-time-limit-of-a-build (unchanged)
+  only rag-wide right          team-2003 primary-database-move-now-switchover-window (unchanged)
+  only rag-wide right          team-2004 multi-language-launch-now-length-limit-of-a-button-label (unchanged)
+
+== 3. Interval for decision-index on the primary questions, whole workspaces drawn again
+  team-2001 34/36
+  team-2002 33/36
+  team-2003 33/36
+  team-2004 35/36
+  team-2005 32/36
+  team-2006 33/36
+  team-2007 34/36
+  team-2008 34/36
+  team-2009 34/36
+  team-2010 31/36
+  team-2011 30/36
+  team-2012 36/36
+  team-2013 28/36
+  team-2014 35/36
+  team-2015 34/36
+  team-2016 32/36
+  team-2017 34/36
+  team-2018 34/36
+  team-2019 34/36
+  team-2020 34/36
+20 workspaces drawn with replacement 10000 times, random.Random(20261212), percentile interval
+(linear interpolation between order statistics): 95% [0.898611, 0.943056]
+
+== The freeze's rule, condition by condition
+(1) bar: decision-index correct on 664 of the 720 primary questions = 0.922222 (answer lines for 720)
+    at least 0.8: yes. at least 0.85: yes.
+    room to spare: low end 0.898611, the lower of Wilson 0.900343 and workspace draws 0.898611;
+    at or above 0.8: yes. at or above 0.85: yes.
+(2) decision-index,rag-wide@primary: paired set is all 720 primary questions: yes
+    difference +0.202778, at least +0.05: yes. Holm p 2.803e-31, below 0.05: yes. holds: yes
+(3) decision-index,rag-deep@primary: paired set is the 360 primary questions of team-2001 to team-2010: yes
+    difference +0.111111, at least +0.05: yes. Holm p 8.959e-08, below 0.05: yes. holds: yes
+(4) decision-index,rag-wide@kind!=changed@kind!=history: paired set is the 84 unchanged and unanswerable questions of team-2001 to team-2004: yes
+    decision-index 80, rag-wide 82 of 84: difference -0.023810, no lower than -0.01: NO. answers at least as many: NO. holds: NO
+all four hold: NO
+
+== Beside the analysis file (a float is the same within a relative 1e-9)
+number                                                             recomputed               analysis file            same
+decision-index primary n                                           720                      720                      yes
+decision-index primary correct                                     664                      664                      yes
+decision-index primary accuracy                                    0.9222222222222223       0.9222222222222223       yes
+decision-index primary interval low                                0.900342560938401        0.900342560938401        yes
+decision-index primary interval high                               0.9396203792758462       0.9396203792758462       yes
+rag-deep primary n                                                 360                      360                      yes
+rag-deep primary correct                                           293                      293                      yes
+rag-deep primary accuracy                                          0.8138888888888889       0.8138888888888889       yes
+rag-deep primary interval low                                      0.7704468916941292       0.7704468916941292       yes
+rag-deep primary interval high                                     0.8507027725924132       0.8507027725924132       yes
+rag-wide primary n                                                 720                      720                      yes
+rag-wide primary correct                                           518                      518                      yes
+rag-wide primary accuracy                                          0.7194444444444444       0.7194444444444444       yes
+rag-wide primary interval low                                      0.6855300017364494       0.6855300017364493       yes
+rag-wide primary interval high                                     0.7510296842959554       0.7510296842959555       yes
+decision-index,rag-wide@primary n                                  720                      720                      yes
+decision-index,rag-wide@primary firstCorrect                       664                      664                      yes
+decision-index,rag-wide@primary secondCorrect                      518                      518                      yes
+decision-index,rag-wide@primary firstOnly                          162                      162                      yes
+decision-index,rag-wide@primary secondOnly                         16                       16                       yes
+decision-index,rag-wide@primary difference                         0.20277777777777778      0.20277777777777778      yes
+decision-index,rag-wide@primary pValue                             1.401668761129168e-31    1.401668761129168e-31    yes
+decision-index,rag-wide@primary holmP                              2.803337522258336e-31    2.803337522258336e-31    yes
+decision-index,rag-deep@primary n                                  360                      360                      yes
+decision-index,rag-deep@primary firstCorrect                       333                      333                      yes
+decision-index,rag-deep@primary secondCorrect                      293                      293                      yes
+decision-index,rag-deep@primary firstOnly                          49                       49                       yes
+decision-index,rag-deep@primary secondOnly                         9                        9                        yes
+decision-index,rag-deep@primary difference                         0.1111111111111111       0.1111111111111111       yes
+decision-index,rag-deep@primary pValue                             8.959402428981855e-08    8.959402428981855e-08    yes
+decision-index,rag-deep@primary holmP                              8.959402428981855e-08    8.959402428981855e-08    yes
+decision-index,rag-wide@kind!=changed@kind!=history n              84                       84                       yes
+decision-index,rag-wide@kind!=changed@kind!=history firstCorrect   80                       80                       yes
+decision-index,rag-wide@kind!=changed@kind!=history secondCorrect  82                       82                       yes
+decision-index,rag-wide@kind!=changed@kind!=history firstOnly      1                        1                        yes
+decision-index,rag-wide@kind!=changed@kind!=history secondOnly     3                        3                        yes
+decision-index,rag-wide@kind!=changed@kind!=history difference     -0.023809523809523808    -0.023809523809523808    yes
+decision-index,rag-wide@kind!=changed@kind!=history pValue         0.625                    0.625                    yes
+decision-index,rag-wide@kind!=changed@kind!=history holmP          None                     None                     yes
+workspace-draw interval of decision-index on the primary questions: recomputed [0.898611, 0.943056]; the fields the brief names in the analysis file hold no such interval
+
+== Mismatches beyond rounding
+none: all 39 numbers compared are the same

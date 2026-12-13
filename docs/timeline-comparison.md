@@ -1,6 +1,6 @@
 # The timeline comparison
 
-Kuroko keeps a fact timeline that records when each of a team's facts was true. The timeline comparison asks whether answers drawn with it beat search over the same data (RAG) when a team's decisions change. Each version of the answerer is shown its own evidence for the same questions on the same made-up team workspaces: the hits of a search, a wider search, the whole workspace, the hits with the timeline's records and marks, or the app's own answer. An AI grader marks each answer against the gold answer the generator holds, and `packages/evals/results/timeline-comparison-freeze.json` fixed the versions, the seeds, the deciding comparisons and the rule before any test workspace existed. This page gives the result, the commands of a small run on one practice workspace and of the full run the freeze file fixes, with the time and the money each takes. [command-line.md](command-line.md) gives every option.
+Kuroko keeps a fact timeline that records when each of a team's facts was true. The timeline comparison asks whether answers drawn with it beat search over the same data (RAG) when a team's decisions change. Each version of the answerer is shown its own evidence for the same questions on the same made-up team workspaces: the hits of a search, a wider search, the whole workspace, the hits with the timeline's records and marks, or the app's own answer. An AI grader marks each answer against the gold answer the generator holds, and `packages/evals/results/timeline-comparison-freeze.json` fixed the versions, the seeds, the deciding comparisons and the rule before any test workspace existed. This page gives the result, the commands of a small run on one practice workspace and of the full run the freeze file fixes, with the time and the money each takes. Its last section is a follow-up on the same test workspaces, the decision index. [command-line.md](command-line.md) gives every option.
 
 ## The result
 
@@ -144,3 +144,73 @@ The kept run, in `packages/evals/results/timeline-comparison/`:
 - **The comparisons.** In `analysis-test.comparisons.csv` the rows whose `deciding` is `true` are exactly the freeze's `deciding`, and each has a `holm_p`.
 - **The rule.** The freeze's `rule` has two readings. (A) holds when the row `timeline-full,rag-wide@primary` has a `difference` of 0.05 or more and a `holm_p` below 0.05, the row `timeline-full,rag-wide@kind!=changed@kind!=history` has a `difference` of -0.01 or more, and the `median_ms` of `timeline-full` in `analysis-test.versions.csv` is at most 300 above that of `rag-wide`. (B) is the same three checks for `wide-full` against `rag-wide`.
 - **The practice numbers.** `practicePilot.accuracyByGrader` gives each version's accuracy on the 288 primary questions of the eight practice workspaces. A run of all eight at the frozen commit should land near them but not on them, since models write the answers and the grades. One workspace's 36 questions say little.
+
+## The follow-up: the decision index
+
+Most of `rag-wide`'s wrong answers to the primary questions, 182 of 202, never saw the newest statement. The follow-up tests an index made at ingest that finds and never decides. A small model reads each chunk of chat, meetings and documents once and lists what the chunk settles: for each statement one plain sentence and the question it answers. The sentences are embedded beside the chunk. A question is ranked by meaning alone, a chunk scoring as the best of its own vector and its sentences' vectors, and the chunks that settle something come before all others. The answer model is never shown the sentences: it reads the chunks themselves, with their dates. `decision-index` fills 12,000 characters of excerpts from that ranking, and `rag-deep` fills the same room from the product's own search, so the two differ in the ranking alone. `packages/evals/results/decision-index/freeze.json` fixed the method, the comparisons and a rule of four conditions before the index read any test workspace.
+
+The run met three of the four, so the rule as fixed is not met.
+
+| Condition | Result | Met |
+|---|---|---|
+| At least 80% of the 720 primary questions, with 85% as the higher bar | 92.2% (664), the low end of its 95% interval at 90.0% | yes, both bars with room |
+| `rag-wide` beaten by 5 points or more | 92.2% against 71.9%: 20.3 points ahead, 162 questions won and 16 lost, Holm p 2.8e-31 | yes |
+| `rag-deep` beaten by 5 points or more on the 360 primary questions of seeds 2001 to 2010 | 92.5% against 81.4%: 11.1 points ahead, 49 won and 9 lost, Holm p 9.0e-8 | yes |
+| No harm: at least as many right as `rag-wide` of the 84 questions of seeds 2001 to 2004 that are neither changed nor history | 80 against 82 | no |
+
+- **The harm check.** The two versions differ on four of the 84 answers, and `read-by-hand.md` reads each. `decision-index` won one. One loss is a real error: the reading listed a proposal the meeting rejected as settled, and the answer model took its value. Two losses give the gold value and add a true exception for a narrower case, which the AI grader rejects. By the rule scorer the two versions answer 82 each. At 84 questions the check settles nothing either way (p 0.63), and no claim of no harm is made. One part could be counted with no new answer: on all 20 workspaces the chunk that states the gold value fits the budget for each of the 300 questions about an unchanged fact (`ablation.json`), so the index hid no such fact here.
+- **Where the gain comes from.** `decision-index` was shown the chunk that states the gold answer for 96.4% of the primary questions, and `rag-deep` for 84.7% of its 360. `ablation.json`, made after the test, fills the same room from four rankings: the chunks' own vectors reach 80.3%, with the settled chunks first 95.4%, with the sentences' vectors and no such order 90.8%, and with both 96.4%.
+- **What is left.** Of `decision-index`'s 56 wrong answers to the primary questions, 25 never saw the gold chunk, 19 saw it and gave another value, 18 of them a replaced one, and 12 hold the gold value by the rule scorer. `read-all` still leads where a workspace fits one prompt: 359 of the 360 against 333.
+- **Cost.** The reading cost $0.13 for a workspace of about 2,000 chunks and took 70 s over 24 calls at once. An answer costs about a cent, as `rag-wide`'s does. The picks are ranked before the run, so an answer's time leaves out the question's embedding and the ranking, which took under a millisecond.
+- **Limits.** This is the second use of the test workspaces. The index's instructions were written knowing the kinds of statement and of look-alike the generator makes, though their wording and every constant were fixed on practice workspaces alone. The benchmark has no answer in a chunk that settles nothing, so putting the settled chunks first costs nothing here that it might cost elsewhere. `rag-deep` answered half the workspaces and the harm check ran on four, to stay under the budget. The ranking is made by a script outside the core. No new answer was graded by hand.
+
+### Running it
+
+The index reads the `on` homes `prepare` made, so run the full run's `generate` and `prepare` first. The commands below use its `ws`. `decision_index.py` needs Python 3 with numpy and `OPENAI_API_KEY`. It keeps every reply and vector in `--cache`, so a second run asks nothing again. The kept run cost $17.41 on the test workspaces: $2.67 for the index, $13.30 for 1,272 answers and $1.44 to grade them.
+
+```
+P=$HOME/kk-study/follow-up && mkdir -p $P
+python3 packages/evals/results/decision-index/decision_index.py $(ws {2001..2020}) --homes ~/kk-study/homes --cache $P/cache \
+  --out $P/picks.jsonl --summary $P/picks.summary.json --limit-usd 3
+pnpm eval answers $(ws {2001..2004}) --homes ~/kk-study/homes --picks $P/picks.jsonl --versions decision-index,rag-deep --primary --out $P/group-a.jsonl --concurrency 8 --limit-usd 8
+pnpm eval answers $(ws {2001..2004}) --homes ~/kk-study/homes --picks $P/picks.jsonl --versions decision-index --out $P/group-a.jsonl --concurrency 8 --limit-usd 8
+pnpm eval answers $(ws {2005..2010}) --homes ~/kk-study/homes --picks $P/picks.jsonl --versions decision-index,rag-deep --primary --out $P/group-b.jsonl --concurrency 8 --limit-usd 8
+pnpm eval answers $(ws {2011..2020}) --homes ~/kk-study/homes --picks $P/picks.jsonl --versions decision-index --primary --out $P/group-c.jsonl --concurrency 8 --limit-usd 8
+pnpm eval grade $P/group-a.jsonl $(ws {2001..2004})
+pnpm eval grade $P/group-b.jsonl $(ws {2005..2010})
+pnpm eval grade $P/group-c.jsonl $(ws {2011..2020})
+```
+
+The second command on `group-a.jsonl` asks `decision-index` the questions that are not primary, for the harm check and the other kinds of question. The analysis reads the new answers joined onto the first study's, with the first study's evidence file, so that its label of whether a question's top hits held the newest statement is the one both use. The kept files make it again with no model and no key:
+
+```
+R=packages/evals/results
+gunzip -c $R/timeline-comparison/test.jsonl.gz $R/decision-index/answers.jsonl.gz > $P/test.jsonl
+gunzip -c $R/timeline-comparison/test.jsonl.grades.jsonl.gz $R/decision-index/answers.jsonl.grades.jsonl.gz > $P/test.jsonl.grades.jsonl
+gunzip -c $R/timeline-comparison/test.jsonl.evidence.jsonl.gz > $P/test.jsonl.evidence.jsonl
+cp $R/timeline-comparison/test.jsonl.hand.jsonl $P/
+F=$R/decision-index/freeze.json
+pnpm eval analyze $P/test.jsonl $(ws {2001..2020}) --out $P/analysis \
+  $(node -p "const f = require('./$F'); [...f.deciding.map((c) => '--deciding ' + c), ...[...f.harm, ...f.reported].map((c) => '--compare ' + c)].join(' ')")
+```
+
+The kept run, in `packages/evals/results/decision-index/`:
+
+| File | What it holds |
+|---|---|
+| `freeze.json` and `working-tree.patch` | What was fixed before the test. Nothing was committed before the run, so the freeze pins each file of the change by its hash, and the patch is the whole change on the commit `base.commit` names. |
+| `decision_index.py` | The index: the reading, the vectors and the ranking, written as a picks file for `answers --picks`. |
+| `picks.jsonl.gz` and `picks.summary.json` | The chunks named for each of the 1,680 questions, best first, and what each workspace's index came to. |
+| `replies/` | Every reply of the small model with a hash of its request, its model and its cost, one file a workspace. Decompressed into the `--cache` folder, they let `decision_index.py` run again without the small model. The vectors are not kept: they are embedded again for about $0.06, and a ranking may then differ where two scores are all but equal. |
+| `answers.jsonl.gz`, `answers.jsonl.grades.jsonl.gz` and `answers.jsonl.evidence.jsonl.gz` | The three groups' answers joined, the AI grader's verdicts, and the chunks each question was shown. |
+| `analysis-test.*` | What `analyze` wrote for the first study's answers and these together. |
+| `test_report.py` and `report.json` | Fixed with the freeze: the interval over workspaces that the first condition's room is read from, how often the gold chunk was shown, the other kinds of question and the index's cost. |
+| `recompute.py` and `recompute-output.txt` | A script that uses only Python's standard library and none of this repository's code, and what it printed: the four conditions recomputed from the raw files, all 39 numbers the same as the analysis. Its paths were made arguments after the run, and the output kept is its run on these files. Run it as `python3 -I recompute.py <the first study's answers> <the chatter-2000 folder of team-test> <freeze file> <analysis-test.json> <the follow-up's answers>`. |
+| `ablation.py`, `ablation.json`, `posthoc.py`, `posthoc.json` and `read-by-hand.md` | Made after the test, deciding nothing: the four rankings at the same budget and how often the gold chunk of every other kind of question fits it, the causes of wrong answers, the rule scorer beside the AI grader, and the answers read by hand. |
+| `spend.json` | What the follow-up cost with its practice runs: $21.76. |
+
+`test_report.py`, `posthoc.py` and `ablation.py` read the chunks from the prepared `on` homes, and each file's head gives its usage. The freeze's `testRun.tools` also names four shell scripts that held the run's local paths: they are not kept, and the commands above are theirs. To check the code against the freeze, run this at the commit that added the freeze file. It prints `OK` for each file the freeze pins.
+
+```
+node -e "const f = require('./packages/evals/results/decision-index/freeze.json'); for (const [p, h] of Object.entries(f.base.files)) console.log(h + '  ' + p)" | shasum -a 256 -c
+```

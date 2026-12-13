@@ -1,0 +1,700 @@
+{
+  "versions": {
+    "rag-deep": {
+      "primary": {
+        "n": 360,
+        "correct": 293,
+        "accuracy": 0.8138888888888889,
+        "wilson": {
+          "low": 0.7704468916941292,
+          "high": 0.8507027725924132
+        },
+        "overWorkspaces": {
+          "low": 0.7833333333333333,
+          "high": 0.8416666666666667
+        },
+        "failed": 0,
+        "meanInputTokens": 5090.394444444444,
+        "meanUsd": 0.010550594444444445,
+        "medianMs": 909.0,
+        "medianRetrievalMs": 258.0,
+        "reach": {
+          "known": 360,
+          "shown": 305,
+          "share": 0.8472222222222222,
+          "correctWhenShown": 293,
+          "correctWhenNotShown": 0,
+          "notShown": 55,
+          "medianChunksShown": 41.0
+        }
+      },
+      "baselineOnTheSame": {
+        "n": 360,
+        "correct": 258,
+        "accuracy": 0.7166666666666667,
+        "wilson": {
+          "low": 0.6680206458887417,
+          "high": 0.7607375294594911
+        },
+        "overWorkspaces": {
+          "low": 0.6860416666666668,
+          "high": 0.7527777777777778
+        },
+        "failed": 0,
+        "meanInputTokens": 5346.875,
+        "meanUsd": 0.011063527777777776,
+        "medianMs": 934.0,
+        "medianRetrievalMs": 392.0
+      }
+    },
+    "decision-index": {
+      "primary": {
+        "n": 720,
+        "correct": 664,
+        "accuracy": 0.9222222222222223,
+        "wilson": {
+          "low": 0.900342560938401,
+          "high": 0.9396203792758462
+        },
+        "overWorkspaces": {
+          "low": 0.9,
+          "high": 0.9430555555555555
+        },
+        "failed": 0,
+        "meanInputTokens": 4990.688888888889,
+        "meanUsd": 0.010355419444444444,
+        "medianMs": 914.5,
+        "medianRetrievalMs": 8.0,
+        "reach": {
+          "known": 720,
+          "shown": 694,
+          "share": 0.9638888888888889,
+          "correctWhenShown": 663,
+          "correctWhenNotShown": 1,
+          "notShown": 26,
+          "medianChunksShown": 30.0
+        }
+      },
+      "baselineOnTheSame": {
+        "n": 720,
+        "correct": 518,
+        "accuracy": 0.7194444444444444,
+        "wilson": {
+          "low": 0.6855300017364493,
+          "high": 0.7510296842959555
+        },
+        "overWorkspaces": {
+          "low": 0.6888888888888889,
+          "high": 0.75
+        },
+        "failed": 0,
+        "meanInputTokens": 5372.541666666667,
+        "meanUsd": 0.011116208333333332,
+        "medianMs": 935.0,
+        "medianRetrievalMs": 391.0
+      }
+    }
+  },
+  "index": {
+    "workspaces": [
+      {
+        "workspace": "team-2001",
+        "chunks": 2005,
+        "read": 1939,
+        "unreadable": 0,
+        "withNotes": 286,
+        "settled": 352,
+        "notesUsd": 0.129373
+      },
+      {
+        "workspace": "team-2002",
+        "chunks": 2044,
+        "read": 1980,
+        "unreadable": 0,
+        "withNotes": 310,
+        "settled": 374,
+        "notesUsd": 0.1325
+      },
+      {
+        "workspace": "team-2003",
+        "chunks": 1997,
+        "read": 1932,
+        "unreadable": 0,
+        "withNotes": 297,
+        "settled": 362,
+        "notesUsd": 0.128724
+      },
+      {
+        "workspace": "team-2004",
+        "chunks": 2028,
+        "read": 1962,
+        "unreadable": 0,
+        "withNotes": 305,
+        "settled": 371,
+        "notesUsd": 0.132228
+      },
+      {
+        "workspace": "team-2005",
+        "chunks": 2031,
+        "read": 1965,
+        "unreadable": 0,
+        "withNotes": 310,
+        "settled": 376,
+        "notesUsd": 0.131134
+      },
+      {
+        "workspace": "team-2006",
+        "chunks": 2054,
+        "read": 1986,
+        "unreadable": 0,
+        "withNotes": 316,
+        "settled": 384,
+        "notesUsd": 0.132775
+      },
+      {
+        "workspace": "team-2007",
+        "chunks": 1990,
+        "read": 1923,
+        "unreadable": 0,
+        "withNotes": 296,
+        "settled": 363,
+        "notesUsd": 0.127723
+      },
+      {
+        "workspace": "team-2008",
+        "chunks": 2009,
+        "read": 1939,
+        "unreadable": 0,
+        "withNotes": 302,
+        "settled": 372,
+        "notesUsd": 0.129389
+      },
+      {
+        "workspace": "team-2009",
+        "chunks": 2020,
+        "read": 1959,
+        "unreadable": 0,
+        "withNotes": 292,
+        "settled": 353,
+        "notesUsd": 0.130948
+      },
+      {
+        "workspace": "team-2010",
+        "chunks": 2026,
+        "read": 1957,
+        "unreadable": 0,
+        "withNotes": 292,
+        "settled": 361,
+        "notesUsd": 0.131133
+      },
+      {
+        "workspace": "team-2011",
+        "chunks": 1995,
+        "read": 1928,
+        "unreadable": 0,
+        "withNotes": 299,
+        "settled": 366,
+        "notesUsd": 0.128827
+      },
+      {
+        "workspace": "team-2012",
+        "chunks": 2006,
+        "read": 1939,
+        "unreadable": 0,
+        "withNotes": 302,
+        "settled": 369,
+        "notesUsd": 0.130225
+      },
+      {
+        "workspace": "team-2013",
+        "chunks": 2024,
+        "read": 1958,
+        "unreadable": 0,
+        "withNotes": 300,
+        "settled": 366,
+        "notesUsd": 0.130655
+      },
+      {
+        "workspace": "team-2014",
+        "chunks": 2042,
+        "read": 1974,
+        "unreadable": 0,
+        "withNotes": 302,
+        "settled": 370,
+        "notesUsd": 0.132743
+      },
+      {
+        "workspace": "team-2015",
+        "chunks": 2017,
+        "read": 1951,
+        "unreadable": 0,
+        "withNotes": 304,
+        "settled": 370,
+        "notesUsd": 0.12982
+      },
+      {
+        "workspace": "team-2016",
+        "chunks": 2025,
+        "read": 1957,
+        "unreadable": 0,
+        "withNotes": 285,
+        "settled": 353,
+        "notesUsd": 0.13092
+      },
+      {
+        "workspace": "team-2017",
+        "chunks": 2028,
+        "read": 1962,
+        "unreadable": 0,
+        "withNotes": 312,
+        "settled": 378,
+        "notesUsd": 0.130898
+      },
+      {
+        "workspace": "team-2018",
+        "chunks": 2029,
+        "read": 1964,
+        "unreadable": 0,
+        "withNotes": 288,
+        "settled": 353,
+        "notesUsd": 0.130738
+      },
+      {
+        "workspace": "team-2019",
+        "chunks": 2023,
+        "read": 1957,
+        "unreadable": 0,
+        "withNotes": 287,
+        "settled": 353,
+        "notesUsd": 0.130441
+      },
+      {
+        "workspace": "team-2020",
+        "chunks": 2002,
+        "read": 1938,
+        "unreadable": 0,
+        "withNotes": 276,
+        "settled": 340,
+        "notesUsd": 0.129119
+      }
+    ],
+    "primary": {
+      "questions": 720,
+      "goldKnown": 720,
+      "goldFlagged": 711,
+      "goldAmongPicked": 708,
+      "goldInFirst": {
+        "1": 166,
+        "3": 509,
+        "5": 565,
+        "10": 627,
+        "20": 679,
+        "30": 693,
+        "50": 702,
+        "100": 708
+      },
+      "medianRank": 2.0
+    }
+  },
+  "kinds": {
+    "rag-deep": [],
+    "decision-index": [
+      {
+        "kind": "changed",
+        "asks": "tracker-now",
+        "own": {
+          "n": 16,
+          "correct": 16,
+          "accuracy": 1.0,
+          "wilson": {
+            "low": 0.8063923194655637,
+            "high": 1.0000000000000002
+          },
+          "overWorkspaces": {
+            "low": 1.0,
+            "high": 1.0
+          },
+          "failed": 0,
+          "meanInputTokens": 5351.25,
+          "meanUsd": 0.01104375,
+          "medianMs": 912.0,
+          "medianRetrievalMs": 10.0,
+          "reach": {
+            "known": 16,
+            "shown": 16,
+            "share": 1.0,
+            "correctWhenShown": 16,
+            "correctWhenNotShown": 0,
+            "notShown": 0,
+            "medianChunksShown": 37.5
+          }
+        },
+        "baseline": {
+          "n": 16,
+          "correct": 16,
+          "accuracy": 1.0,
+          "wilson": {
+            "low": 0.8063923194655637,
+            "high": 1.0000000000000002
+          },
+          "overWorkspaces": {
+            "low": 1.0,
+            "high": 1.0
+          },
+          "failed": 0,
+          "meanInputTokens": 5657.1875,
+          "meanUsd": 0.011663125,
+          "medianMs": 896.5,
+          "medianRetrievalMs": 401.0
+        }
+      },
+      {
+        "kind": "history",
+        "asks": "changed-when",
+        "own": {
+          "n": 24,
+          "correct": 21,
+          "accuracy": 0.875,
+          "wilson": {
+            "low": 0.6899611872949993,
+            "high": 0.9565566591987655
+          },
+          "overWorkspaces": {
+            "low": 0.75,
+            "high": 1.0
+          },
+          "failed": 0,
+          "meanInputTokens": 5065.208333333333,
+          "meanUsd": 0.010542083333333332,
+          "medianMs": 982.0,
+          "medianRetrievalMs": 9.0,
+          "reach": {
+            "known": 24,
+            "shown": 24,
+            "share": 1.0,
+            "correctWhenShown": 21,
+            "correctWhenNotShown": 0,
+            "notShown": 0,
+            "medianChunksShown": 31.5
+          }
+        },
+        "baseline": {
+          "n": 24,
+          "correct": 18,
+          "accuracy": 0.75,
+          "wilson": {
+            "low": 0.55100555994846,
+            "high": 0.8800063377140499
+          },
+          "overWorkspaces": {
+            "low": 0.5833333333333334,
+            "high": 0.9166666666666666
+          },
+          "failed": 0,
+          "meanInputTokens": 5159.5,
+          "meanUsd": 0.010736916666666665,
+          "medianMs": 969.0,
+          "medianRetrievalMs": 376.5
+        }
+      },
+      {
+        "kind": "history",
+        "asks": "tracker-before",
+        "own": {
+          "n": 12,
+          "correct": 12,
+          "accuracy": 1.0,
+          "wilson": {
+            "low": 0.7575059933447592,
+            "high": 1.0
+          },
+          "overWorkspaces": {
+            "low": 1.0,
+            "high": 1.0
+          },
+          "failed": 0,
+          "meanInputTokens": 5433.666666666667,
+          "meanUsd": 0.011264000000000001,
+          "medianMs": 966.0,
+          "medianRetrievalMs": 5.5,
+          "reach": {
+            "known": 12,
+            "shown": 12,
+            "share": 1.0,
+            "correctWhenShown": 12,
+            "correctWhenNotShown": 0,
+            "notShown": 0,
+            "medianChunksShown": 38.0
+          }
+        },
+        "baseline": {
+          "n": 12,
+          "correct": 12,
+          "accuracy": 1.0,
+          "wilson": {
+            "low": 0.7575059933447592,
+            "high": 1.0
+          },
+          "overWorkspaces": {
+            "low": 1.0,
+            "high": 1.0
+          },
+          "failed": 0,
+          "meanInputTokens": 6022.083333333333,
+          "meanUsd": 0.012443333333333332,
+          "medianMs": 979.5,
+          "medianRetrievalMs": 407.5
+        }
+      },
+      {
+        "kind": "history",
+        "asks": "tracker-on-day",
+        "own": {
+          "n": 8,
+          "correct": 8,
+          "accuracy": 1.0,
+          "wilson": {
+            "low": 0.6755924351161198,
+            "high": 1.0
+          },
+          "overWorkspaces": {
+            "low": 1.0,
+            "high": 1.0
+          },
+          "failed": 0,
+          "meanInputTokens": 5395.375,
+          "meanUsd": 0.011214499999999999,
+          "medianMs": 1009.5,
+          "medianRetrievalMs": 12.5,
+          "reach": {
+            "known": 8,
+            "shown": 8,
+            "share": 1.0,
+            "correctWhenShown": 8,
+            "correctWhenNotShown": 0,
+            "notShown": 0,
+            "medianChunksShown": 36.5
+          }
+        },
+        "baseline": {
+          "n": 8,
+          "correct": 8,
+          "accuracy": 1.0,
+          "wilson": {
+            "low": 0.6755924351161198,
+            "high": 1.0
+          },
+          "overWorkspaces": {
+            "low": 1.0,
+            "high": 1.0
+          },
+          "failed": 0,
+          "meanInputTokens": 5635.5,
+          "meanUsd": 0.0116935,
+          "medianMs": 988.0,
+          "medianRetrievalMs": 379.5
+        }
+      },
+      {
+        "kind": "history",
+        "asks": "value-before",
+        "own": {
+          "n": 48,
+          "correct": 39,
+          "accuracy": 0.8125,
+          "wilson": {
+            "low": 0.680601328507153,
+            "high": 0.8980860904515235
+          },
+          "overWorkspaces": {
+            "low": 0.75,
+            "high": 0.875
+          },
+          "failed": 0,
+          "meanInputTokens": 5032.395833333333,
+          "meanUsd": 0.010450833333333333,
+          "medianMs": 970.0,
+          "medianRetrievalMs": 11.0,
+          "reach": {
+            "known": 48,
+            "shown": 44,
+            "share": 0.9166666666666666,
+            "correctWhenShown": 39,
+            "correctWhenNotShown": 0,
+            "notShown": 4,
+            "medianChunksShown": 31.5
+          }
+        },
+        "baseline": {
+          "n": 48,
+          "correct": 23,
+          "accuracy": 0.4791666666666667,
+          "wilson": {
+            "low": 0.34471316176951616,
+            "high": 0.616707676966572
+          },
+          "overWorkspaces": {
+            "low": 0.3333333333333333,
+            "high": 0.625
+          },
+          "failed": 0,
+          "meanInputTokens": 5180.75,
+          "meanUsd": 0.010726291666666667,
+          "medianMs": 976.0,
+          "medianRetrievalMs": 396.0
+        }
+      },
+      {
+        "kind": "unanswerable",
+        "asks": "unanswerable",
+        "own": {
+          "n": 24,
+          "correct": 24,
+          "accuracy": 1.0,
+          "wilson": {
+            "low": 0.8620237953250198,
+            "high": 1.0
+          },
+          "overWorkspaces": {
+            "low": 1.0,
+            "high": 1.0
+          },
+          "failed": 0,
+          "meanInputTokens": 5265.25,
+          "meanUsd": 0.010730499999999999,
+          "medianMs": 807.5,
+          "medianRetrievalMs": 7.5,
+          "reach": {
+            "known": 0,
+            "shown": 0,
+            "share": null,
+            "correctWhenShown": 0,
+            "correctWhenNotShown": 0,
+            "notShown": 0,
+            "medianChunksShown": 0.0
+          }
+        },
+        "baseline": {
+          "n": 24,
+          "correct": 24,
+          "accuracy": 1.0,
+          "wilson": {
+            "low": 0.8620237953250198,
+            "high": 1.0
+          },
+          "overWorkspaces": {
+            "low": 1.0,
+            "high": 1.0
+          },
+          "failed": 0,
+          "meanInputTokens": 5856.583333333333,
+          "meanUsd": 0.011913166666666664,
+          "medianMs": 788.0,
+          "medianRetrievalMs": 379.0
+        }
+      },
+      {
+        "kind": "unchanged",
+        "asks": "tracker-unchanged",
+        "own": {
+          "n": 12,
+          "correct": 12,
+          "accuracy": 1.0,
+          "wilson": {
+            "low": 0.7575059933447592,
+            "high": 1.0
+          },
+          "overWorkspaces": {
+            "low": 1.0,
+            "high": 1.0
+          },
+          "failed": 0,
+          "meanInputTokens": 5373.75,
+          "meanUsd": 0.011114999999999998,
+          "medianMs": 934.5,
+          "medianRetrievalMs": 9.0,
+          "reach": {
+            "known": 12,
+            "shown": 12,
+            "share": 1.0,
+            "correctWhenShown": 12,
+            "correctWhenNotShown": 0,
+            "notShown": 0,
+            "medianChunksShown": 38.0
+          }
+        },
+        "baseline": {
+          "n": 12,
+          "correct": 12,
+          "accuracy": 1.0,
+          "wilson": {
+            "low": 0.7575059933447592,
+            "high": 1.0
+          },
+          "overWorkspaces": {
+            "low": 1.0,
+            "high": 1.0
+          },
+          "failed": 0,
+          "meanInputTokens": 5915.166666666667,
+          "meanUsd": 0.012197833333333333,
+          "medianMs": 956.0,
+          "medianRetrievalMs": 390.5
+        }
+      },
+      {
+        "kind": "unchanged",
+        "asks": "value-now",
+        "own": {
+          "n": 48,
+          "correct": 44,
+          "accuracy": 0.9166666666666666,
+          "wilson": {
+            "low": 0.8044669820963272,
+            "high": 0.9671162431819081
+          },
+          "overWorkspaces": {
+            "low": 0.8541666666666666,
+            "high": 0.9791666666666666
+          },
+          "failed": 0,
+          "meanInputTokens": 5031.770833333333,
+          "meanUsd": 0.010450625,
+          "medianMs": 947.5,
+          "medianRetrievalMs": 12.0,
+          "reach": {
+            "known": 48,
+            "shown": 48,
+            "share": 1.0,
+            "correctWhenShown": 44,
+            "correctWhenNotShown": 0,
+            "notShown": 0,
+            "medianChunksShown": 30.5
+          }
+        },
+        "baseline": {
+          "n": 48,
+          "correct": 46,
+          "accuracy": 0.9583333333333334,
+          "wilson": {
+            "low": 0.8602434412954456,
+            "high": 0.9884981065106133
+          },
+          "overWorkspaces": {
+            "low": 0.9166666666666666,
+            "high": 1.0
+          },
+          "failed": 0,
+          "meanInputTokens": 5365.479166666667,
+          "meanUsd": 0.011115749999999999,
+          "medianMs": 973.5,
+          "medianRetrievalMs": 392.0
+        }
+      }
+    ]
+  },
+  "bootstrap": {
+    "seed": 20261207,
+    "resamples": 10000
+  }
+}
