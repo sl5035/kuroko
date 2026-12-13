@@ -2,6 +2,7 @@ import { RANK_CONSTANT } from "../index/fusion"
 import { searchKeys, searchKeyword } from "../index/keyword"
 import { MEANING_PLACES, RESERVED, WORD_DEPTH } from "../index/ranking"
 import type { Db } from "../store/database"
+import { ITEM_UNIT_KINDS } from "../store/notes"
 import { fullTable, notesTable, vectorBytes, type VectorIndex } from "../store/vectors"
 
 /** A chunk as the reference ranking places it. */
@@ -85,9 +86,10 @@ export function referenceRanking(db: Db, index: VectorIndex, query: string, vect
  */
 function everyChunk(db: Db, index: VectorIndex, vector: Float32Array | undefined): Scored[] {
   const cosine = vector === undefined ? "NULL" : "1 - vec_distance_cosine(whole.embedding, ?1)"
+  const items = ITEM_UNIT_KINDS.map((kind) => `'${kind}'`).join(", ")
   return db.all<Scored>(
     `SELECT c.rowid AS chunkRowid, c.id AS chunkId,
-       CASE WHEN c.unit_kind IN ('issue', 'pull_request') THEN 1
+       CASE WHEN c.unit_kind IN (${items}) THEN 1
          ELSE (SELECT r.settles FROM chunk_reading r WHERE r.chunk_rowid = c.rowid AND r.outcome = 'read') END AS settled,
        (SELECT ${cosine} FROM chunk_embedding e CROSS JOIN ${fullTable(index.name)} whole ON whole.rowid = e.chunk_rowid
         WHERE e.chunk_rowid = c.rowid AND e.index_name = ?2) AS own,
