@@ -21,6 +21,9 @@ const UPSTREAM: Array<[what: string, pattern: RegExp]> = [
   ["an account service endpoint", /\/api\/app\//]
 ]
 
+/** Why the host of a page of the setup guide is named: where a key or a credential is made, or Kuroko's own page about a source. */
+const GUIDE_PAGE = "a page the setup guide has the system browser open at a press of its button; the app itself sends it nothing"
+
 /** Every host the app's own code names, and why. A new destination fails the test until it is added here. */
 const PINNED_HOSTS: Record<string, string> = {
   localhost: "the development server in the policy for the page it serves, and the scripted providers the end-to-end tests run on this Mac",
@@ -29,7 +32,21 @@ const PINNED_HOSTS: Record<string, string> = {
   "accounts.google.com":
     "Google's consent page, which the system browser opens at a sign-in, and the issuer its answer names; the shell sends it nothing",
   "oauth2.googleapis.com": "Google's token endpoint: the one request the shell sends, the exchange of a sign-in's code for its grant",
-  "www.googleapis.com": "the name of the calendar's scope that a sign-in asks for, which is written as an address; nothing is sent there"
+  "www.googleapis.com": "the name of the calendar's scope that a sign-in asks for, which is written as an address; nothing is sent there",
+  ...Object.fromEntries(
+    [
+      "platform.openai.com",
+      "platform.claude.com",
+      "www.assemblyai.com",
+      "console.deepgram.com",
+      "api.slack.com",
+      "github.com",
+      "linear.app",
+      "www.notion.so",
+      "app.notion.com",
+      "console.cloud.google.com"
+    ].map((host) => [host, GUIDE_PAGE])
+  )
 }
 
 interface SourceFile {

@@ -4,6 +4,8 @@ Kuroko reads the pages you choose in a Notion workspace, with every page and dat
 
 **What was run.** The connector is written from Notion's API reference and is tested against responses written from it. It has **not yet been run against a real workspace:** nothing in it has asked Notion anything.
 
+**The app's setup guide has these steps, each with a button that opens the page it names:** choose **Set up Kuroko…** in Kuroko's menu in the menu bar, then **Sources**, then **Notion**.
+
 ## Make a token at Notion
 
 Either kind of token will do. The labels are Notion's own, as its pages had them on the day at the foot of this page.

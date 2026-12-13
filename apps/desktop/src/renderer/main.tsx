@@ -6,11 +6,13 @@ import type { WindowKind } from "@shared/types"
 import { MainWindow } from "./windows/MainWindow"
 import { PanelWindow } from "./windows/PanelWindow"
 import { SettingsWindow } from "./windows/SettingsWindow"
+import { SetupWindow } from "./windows/SetupWindow"
 
 const WINDOWS: Record<WindowKind, React.FC> = {
   main: MainWindow,
   chat: PanelWindow,
-  settings: SettingsWindow
+  settings: SettingsWindow,
+  setup: SetupWindow
 }
 
 function currentKind(): WindowKind {

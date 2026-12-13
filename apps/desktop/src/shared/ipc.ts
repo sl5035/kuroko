@@ -17,6 +17,7 @@ import type {
 } from "@kuroko/protocol"
 import type { CaptureState } from "./capture"
 import type { MeetingNotice } from "./meeting"
+import type { SetupFacts, SetupLink, SoundCheckReply, SoundCheckState } from "./setup"
 import type {
   CoreStatus,
   LoginItemState,
@@ -138,12 +139,12 @@ export interface InvokeMap {
   "microphones:list": () => MicrophonesReply
   /**
    * Has macOS ask the user for the microphone, which it does once, and answers with what macOS then says. The settings window
-   * alone is answered.
+   * and the setup guide alone are answered.
    */
   "microphones:allow": () => MicrophoneAccess
   /**
-   * Whether the settings window is recording a shortcut: every global shortcut is held back meanwhile. The settings window
-   * alone is heard.
+   * Whether a window is recording a shortcut: every global shortcut is held back meanwhile. The settings window and the setup
+   * guide alone are heard.
    */
   "shortcuts:record": (recording: boolean) => void
 
@@ -162,6 +163,27 @@ export interface InvokeMap {
   "windows:center-toolbar": () => void
   /** Open the settings window, or bring it forward when it is already open: on a section, when one is named. */
   "windows:show-settings": (section?: SettingsSectionName) => void
+  /** Open the setup guide, or bring it forward when it is already open. The settings window alone is answered. */
+  "windows:show-setup": () => void
+  /** What the shell knows that the setup guide shows, read afresh. The setup guide alone is answered. */
+  "setup:facts": () => SetupFacts
+  /** Records that the guide was finished or skipped, so that it opens by itself no more, and closes it. The setup guide alone is heard. */
+  "setup:finish": () => void
+  /**
+   * Opens a page the guide names in the system browser, or a pane of System Settings, and answers whether it did. A window
+   * names a page of the shell's own list and never an address. The setup guide alone is answered.
+   */
+  "setup:open": (link: SetupLink) => boolean
+  /**
+   * Starts the sound check, a capture of the microphone and of system audio whose audio goes nowhere, or stops it. The setup
+   * guide alone is answered.
+   */
+  "setup:sound-check": (on: boolean) => SoundCheckReply
+  /**
+   * Has macOS ask the user for the screen, which it does once, and answers with what macOS then says. The setup guide alone
+   * is answered.
+   */
+  "setup:allow-screen": () => MicrophoneAccess
   /** Show the log folder in the file manager. */
   "logs:reveal": () => void
   /** The shell's own checks, none of which asks any host. The settings window alone is answered. */
@@ -257,6 +279,8 @@ export interface EventMap {
   "settings:changed": SettingsView
   /** The section the settings window is to show: a window asked for the settings on it while they were open. */
   "windows:settings-section": SettingsSectionName
+  /** Where the sound check stands, at each change of it and ten times a second while it hears. The setup guide alone is told. */
+  "setup:sound": SoundCheckState
   /** Something came of a question about the screen that the shell asked by itself, and waits to be taken. The panel alone is told. */
   "answers:screen": undefined
   /** The user asked to type: put the cursor in the answer box. */
@@ -289,6 +313,12 @@ export const INVOKE_CHANNELS: InvokeChannel[] = [
   "windows:fit",
   "windows:center-toolbar",
   "windows:show-settings",
+  "windows:show-setup",
+  "setup:facts",
+  "setup:finish",
+  "setup:open",
+  "setup:sound-check",
+  "setup:allow-screen",
   "logs:reveal",
   "doctor:shell",
   "diagnostics:export",
@@ -322,6 +352,7 @@ export const EVENT_CHANNELS: EventChannel[] = [
   "panel:tab",
   "settings:changed",
   "windows:settings-section",
+  "setup:sound",
   "answers:screen",
   "panel:focus-input",
   "core:event",

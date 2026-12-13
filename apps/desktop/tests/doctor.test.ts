@@ -295,15 +295,18 @@ describe("what Diagnostics says a check of the shell's found", () => {
 
   // macOS lets no app read whether it may record system audio: only what the last meeting heard of it can tell.
   it.each([
-    ["heard", "The last meeting that listened to system audio since Kuroko started heard sound from it."],
+    ["heard", "The last meeting or sound check that listened to system audio since Kuroko started heard sound from it."],
     [
       "silent",
-      "The last meeting that listened to system audio heard only silence from it. If a call was going on, macOS may not let Kuroko record it: check System Settings → Privacy & Security → Screen & System Audio Recording."
+      "The last meeting or sound check that listened to system audio heard only silence from it. If sound was playing, macOS may not let Kuroko record it: check System Settings → Privacy & Security → Screen & System Audio Recording."
     ],
-    ["refused", "macOS refused system audio to the last meeting."],
-    ["failed", "System audio failed to open in the last meeting."],
-    ["never", "No meeting has listened to system audio since Kuroko started, and macOS does not say whether Kuroko may record it."]
-  ])("says of system audio, for the code %s, what the last meeting that listened to it found", (code, sentence) => {
+    ["refused", "macOS refused system audio to the last meeting or sound check."],
+    ["failed", "System audio failed to open in the last meeting or sound check."],
+    [
+      "never",
+      "Neither a meeting nor a sound check has listened to system audio since Kuroko started, and macOS does not say whether Kuroko may record it."
+    ]
+  ])("says of system audio, for the code %s, what the last meeting or sound check that listened to it found", (code, sentence) => {
     expect(said(found("system_audio", code))).toEqual({ label: "System audio", sentence })
   })
 

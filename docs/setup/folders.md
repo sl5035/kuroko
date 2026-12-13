@@ -6,6 +6,8 @@ Kuroko reads the Markdown, text and PDF files of a folder on this Mac that you a
 
 ## Add a folder
 
+The app's setup guide adds one as well: choose **Set up Kuroko…** in Kuroko's menu in the menu bar, then **Sources**, then **A folder**. In Settings:
+
 1. In Settings, Sources, under **Add a source**, choose **A folder**. A name is optional: without one the account is named after the folder.
 2. Press **Choose a folder…** and choose it in the dialog that opens. The dialog is macOS's own, opened by the app: no window of Kuroko's ever names a path.
 3. Kuroko checks the folder, then offers what to read: the whole folder, or for a large one its parts (below). How far back offers only **Everything**: a folder is read whole.

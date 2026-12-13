@@ -32,12 +32,14 @@ interface SecretFieldsProps {
   slots: readonly string[]
   typed: Typed
   onTyped: (typed: Typed) => void
+  /** Whether what credential to make is said under the fields: the setup guide says it in steps of its own, above them. */
+  hint?: boolean
   /** The form's own button, which stands beside the fields. */
   children: ReactNode
 }
 
 /** A field for each secret of a source, named as the source names it, and under them what credential to make there. */
-function SecretFields({ source, slots, typed, onTyped, children }: SecretFieldsProps) {
+function SecretFields({ source, slots, typed, onTyped, hint = true, children }: SecretFieldsProps) {
   const kind = sourceKind(source)
   const words: Readonly<Record<string, string>> = kind?.secrets ?? {}
   return (
@@ -62,25 +64,46 @@ function SecretFields({ source, slots, typed, onTyped, children }: SecretFieldsP
         })}
         {children}
       </div>
-      {kind && <p className="max-w-prose text-ui text-fg-3">{kind.credential}</p>}
+      {hint && kind && <p className="max-w-prose text-ui text-fg-3">{kind.credential}</p>}
     </>
   )
 }
 
-interface AddSourceProps {
-  /** The sources the panel offers, of which there is at least one: the form starts on the first. */
-  offered: readonly SourceName[]
-  /** Called once a source was connected, for the core to be asked again. */
-  onAdded: () => void
+interface ConsentProps {
+  /** What the source's terms have the user told before an account of it is added, and the words of the box that agrees. */
+  notice: { text: string; agreement: string }
+  agreed: boolean
+  onAgreed: (agreed: boolean) => void
+}
+
+/** The notice of a source whose terms ask for consent, and the box the user ticks to agree to it. */
+function Consent({ notice, agreed, onAgreed }: ConsentProps) {
+  const id = useId()
+  return (
+    <>
+      <p id={id} className="max-w-prose text-body text-fg-2">
+        {notice.text}
+      </p>
+      <label className="flex max-w-prose items-start gap-2 text-body text-fg">
+        <input
+          type="checkbox"
+          // Level with the first line of an agreement that wraps: a box of 14 px on a line of 20.
+          className="mt-[3px] h-3.5 w-3.5 shrink-0 accent-white [color-scheme:dark]"
+          checked={agreed}
+          onChange={(event) => onAgreed(event.target.checked)}
+          aria-describedby={id}
+        />
+        <span>{notice.agreement}</span>
+      </label>
+    </>
+  )
 }
 
 /**
- * Adds an account of a source, once the user agreed to its notice where its terms ask for consent. Its credential goes to the
- * shell with the request and never comes back: what was typed is dropped from here once the shell took it, and the box with it.
+ * What a form that adds an account of a source holds, and the request it makes. The credential goes to the shell with the
+ * request and never comes back: what was typed is dropped from the window once the shell took it, and the box with it.
  */
-export function AddSource({ offered, onAdded }: AddSourceProps) {
-  const id = useId()
-  const [source, setSource] = useState(offered[0])
+function useAddSource(source: SourceName, onAdded: (notice: string | null) => void) {
   const [name, setName] = useState("")
   const [entry, setEntry] = useState<AddEntry>(emptyEntry)
   const [busy, setBusy] = useState(false)
@@ -90,19 +113,10 @@ export function AddSource({ offered, onAdded }: AddSourceProps) {
   const kind = sourceKind(source)
   const slots = Object.keys(kind?.secrets ?? {})
   const secrets = typedSecrets(slots, entry.typed)
-  // Neither the button nor Enter in a field sends before every secret is typed and, where the source asks, the box is ticked.
-  const ready = mayAdd(kind, secrets, entry.agreed)
   // A window never names a path: the shell's own dialog chooses the folder, and the form has no secret to take.
   const folder = isFolderSource(source)
-
-  const choose = (chosen: string): void => {
-    const next = offered.find((one) => one === chosen)
-    if (next === undefined) return
-    setSource(next)
-    // A credential typed for one source is none for another, and so is a consent given for it.
-    setEntry(emptyEntry())
-    setNotice(null)
-  }
+  // Neither the button nor Enter in a field sends before every secret is typed and, where the source asks, the box is ticked.
+  const ready = folder || mayAdd(kind, secrets, entry.agreed)
 
   const send = (): Promise<SourceFolderReply> | null => {
     if (folder) return api.invoke("sources:add-folder", folderRequest(name))
@@ -132,10 +146,58 @@ export function AddSource({ offered, onAdded }: AddSourceProps) {
       setProblem(connectFailureInWords(reply))
       return
     }
-    setNotice(reply.notice ?? null)
+    const said = reply.notice ?? null
+    setNotice(said)
     // Asked and not waited for: the new account's row says how its check went.
     if (check) void core.call("sources.check", { accountId: reply.accountId })
-    onAdded()
+    onAdded(said)
+  }
+
+  /** Drops what was typed and agreed to: a credential typed for one source is none for another, and so is a consent given for it. */
+  const empty = (): void => {
+    setEntry(emptyEntry())
+    setNotice(null)
+  }
+
+  return { name, setName, entry, setEntry, busy, problem, notice, kind, slots, folder, ready, add, empty }
+}
+
+/** What went wrong with the last request of a form that adds a source, and what the shell said of the account it made. */
+function AddOutcome({ problem, notice }: { problem: string | null; notice: string | null }) {
+  return (
+    <>
+      {problem && (
+        <p role="alert" className="selectable max-w-prose text-body text-amber-200">
+          {problem}
+        </p>
+      )}
+      {notice && (
+        <p role="alert" className="selectable max-w-prose text-body text-amber-200">
+          {notice}
+        </p>
+      )}
+    </>
+  )
+}
+
+interface AddSourceProps {
+  /** The sources the panel offers, of which there is at least one: the form starts on the first. */
+  offered: readonly SourceName[]
+  /** Called once a source was connected, for the core to be asked again. */
+  onAdded: () => void
+}
+
+/** Adds an account of a source the user chooses among those offered, once they agreed to its notice where its terms ask for consent. */
+export function AddSource({ offered, onAdded }: AddSourceProps) {
+  const id = useId()
+  const [source, setSource] = useState(offered[0])
+  const { name, setName, entry, setEntry, busy, problem, notice, kind, slots, folder, ready, add, empty } = useAddSource(source, onAdded)
+
+  const choose = (chosen: string): void => {
+    const next = offered.find((one) => one === chosen)
+    if (next === undefined) return
+    setSource(next)
+    empty()
   }
 
   return (
@@ -177,41 +239,75 @@ export function AddSource({ offered, onAdded }: AddSourceProps) {
         />
       </div>
       {kind?.notice && (
-        <>
-          <p id={`${id}-notice`} className="max-w-prose text-body text-fg-2">
-            {kind.notice.text}
-          </p>
-          <label className="flex max-w-prose items-start gap-2 text-body text-fg">
-            <input
-              type="checkbox"
-              // Level with the first line of an agreement that wraps: a box of 14 px on a line of 20.
-              className="mt-[3px] h-3.5 w-3.5 shrink-0 accent-white [color-scheme:dark]"
-              checked={entry.agreed}
-              onChange={(event) => {
-                const agreed = event.target.checked
-                setEntry((before) => ({ ...before, agreed }))
-              }}
-              aria-describedby={`${id}-notice`}
-            />
-            <span>{kind.notice.agreement}</span>
-          </label>
-        </>
+        <Consent notice={kind.notice} agreed={entry.agreed} onAgreed={(agreed) => setEntry((before) => ({ ...before, agreed }))} />
       )}
       <SecretFields source={source} slots={slots} typed={entry.typed} onTyped={(typed) => setEntry((before) => ({ ...before, typed }))}>
-        <Button type="submit" variant="secondary" size="md" disabled={busy || (!folder && !ready)}>
+        <Button type="submit" variant="secondary" size="md" disabled={busy || !ready}>
           {folder ? t("Choose a folder…") : t("Add")}
         </Button>
       </SecretFields>
-      {problem && (
-        <p role="alert" className="selectable max-w-prose text-body text-amber-200">
-          {problem}
-        </p>
+      <AddOutcome problem={problem} notice={notice} />
+    </form>
+  )
+}
+
+interface ConnectSourceProps {
+  source: SourceName
+  /** The id of the heading the form is named by: the step of the setup guide it stands in. */
+  labelledBy: string
+  /** Whether the account is given a name of its own, which tells it from another of the same source. */
+  named: boolean
+  /** Called once the source was connected, with what the shell said of the account it made: the guide shows it once the form has gone. */
+  onAdded: (notice: string | null) => void
+}
+
+/**
+ * The setup guide's form for an account of one source, whose steps above it say what credential to make: the fields for its
+ * secrets, after its notice where its terms ask for consent, or the button that chooses a folder.
+ */
+export function ConnectSource({ source, labelledBy, named, onAdded }: ConnectSourceProps) {
+  const id = useId()
+  const { name, setName, entry, setEntry, busy, problem, notice, kind, slots, folder, ready, add } = useAddSource(source, onAdded)
+  return (
+    <form
+      aria-labelledby={labelledBy}
+      className="space-y-2"
+      onSubmit={(event) => {
+        event.preventDefault()
+        void add()
+      }}
+    >
+      {named && (
+        <div className="flex items-center gap-2">
+          <label htmlFor={`${id}-name`} className="text-body text-fg-2">
+            {t("Name")}
+          </label>
+          <input
+            id={`${id}-name`}
+            type="text"
+            className={cn(FIELD_LOOK, "h-8 min-w-0 flex-1")}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder={folder ? t("The folder's name") : typedLabel("", source)}
+            maxLength={MOST_LABEL_CHARACTERS}
+          />
+        </div>
       )}
-      {notice && (
-        <p role="alert" className="selectable max-w-prose text-body text-amber-200">
-          {notice}
-        </p>
+      {kind?.notice && (
+        <Consent notice={kind.notice} agreed={entry.agreed} onAgreed={(agreed) => setEntry((before) => ({ ...before, agreed }))} />
       )}
+      <SecretFields
+        source={source}
+        slots={slots}
+        typed={entry.typed}
+        onTyped={(typed) => setEntry((before) => ({ ...before, typed }))}
+        hint={false}
+      >
+        <Button type="submit" variant={ready ? "primary" : "secondary"} size="md" disabled={busy || !ready}>
+          {folder ? t("Choose a folder…") : t("Connect")}
+        </Button>
+      </SecretFields>
+      <AddOutcome problem={problem} notice={notice} />
     </form>
   )
 }

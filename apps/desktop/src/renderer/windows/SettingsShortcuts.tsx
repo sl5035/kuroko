@@ -16,11 +16,33 @@ interface SettingsShortcutsProps {
   update: (patch: SettingsPatch) => Promise<void>
 }
 
+/** The global shortcuts under their name in General, a row for each action, with what a shortcut is and takes. */
+export function SettingsShortcuts(props: SettingsShortcutsProps) {
+  return (
+    <section aria-labelledby="general-shortcuts" className="space-y-4">
+      <div className="space-y-1">
+        <h2 id="general-shortcuts" className="text-ui font-medium text-fg-3">
+          {t("Shortcuts")}
+        </h2>
+        <p className="max-w-prose text-body text-fg-2">
+          {t("A shortcut works in every app while Kuroko runs, and takes its keys away from all of them. None is set until you set one.")}
+        </p>
+      </div>
+      <ShortcutRows rows={SHORTCUT_ROWS} {...props} />
+    </section>
+  )
+}
+
+interface ShortcutRowsProps extends SettingsShortcutsProps {
+  /** The actions listed, each by what it does: General lists every one, the setup guide those worth a shortcut from the first day. */
+  rows: ReadonlyArray<{ action: ShortcutAction; label: string }>
+}
+
 /**
- * The global shortcuts, a row for each action, each set from the keys pressed while its row records. One row records at a
- * time, until it has keys it can save, Esc is pressed alone, or the window loses the focus.
+ * A row for each action listed, each set from the keys pressed while its row records. One row records at a time, until it
+ * has keys it can save, Esc is pressed alone, or the window loses the focus.
  */
-export function SettingsShortcuts({ shortcuts, conflicts, update }: SettingsShortcutsProps) {
+export function ShortcutRows({ rows, shortcuts, conflicts, update }: ShortcutRowsProps) {
   const [recording, setRecording] = useState<ShortcutAction | null>(null)
   // Why the keys last pressed while a row records were not taken.
   const [problem, setProblem] = useState<ShortcutProblem | null>(null)
@@ -84,32 +106,22 @@ export function SettingsShortcuts({ shortcuts, conflicts, update }: SettingsShor
   }
 
   return (
-    <section aria-labelledby="general-shortcuts" className="space-y-4">
-      <div className="space-y-1">
-        <h2 id="general-shortcuts" className="text-ui font-medium text-fg-3">
-          {t("Shortcuts")}
-        </h2>
-        <p className="max-w-prose text-body text-fg-2">
-          {t("A shortcut works in every app while Kuroko runs, and takes its keys away from all of them. None is set until you set one.")}
-        </p>
-      </div>
-      <ul className="space-y-3">
-        {SHORTCUT_ROWS.map(({ action, label }) => (
-          <ShortcutRow
-            key={action}
-            action={action}
-            label={label}
-            keys={shortcuts[action]}
-            recording={recording === action}
-            conflict={conflicts.includes(action)}
-            problem={recording === action && problem ? shortcutProblemInWords(problem) : null}
-            unsaved={unsaved === action}
-            onRecord={() => record(action)}
-            onClear={() => clear(action)}
-          />
-        ))}
-      </ul>
-    </section>
+    <ul className="space-y-3">
+      {rows.map(({ action, label }) => (
+        <ShortcutRow
+          key={action}
+          action={action}
+          label={label}
+          keys={shortcuts[action]}
+          recording={recording === action}
+          conflict={conflicts.includes(action)}
+          problem={recording === action && problem ? shortcutProblemInWords(problem) : null}
+          unsaved={unsaved === action}
+          onRecord={() => record(action)}
+          onClear={() => clear(action)}
+        />
+      ))}
+    </ul>
   )
 }
 

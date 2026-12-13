@@ -37,6 +37,7 @@ const SETTINGS: SettingsView = {
   stealth: true,
   autoLaunch: false,
   shortcuts: { ...DEFAULT_SHORTCUTS, listen: "Control+Option+L" },
+  setupFinished: true,
   shortcutConflicts: ["listen"]
 }
 /** One of the shell's checks, made up. */

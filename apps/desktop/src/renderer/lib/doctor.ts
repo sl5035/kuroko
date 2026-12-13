@@ -224,16 +224,19 @@ const SCREEN_WORDS: Record<ShellDoctorCodes["screen"], Words> = {
   unknown: () => t("macOS did not say whether Kuroko may capture the screen.")
 }
 
-// macOS lets no app read whether it may record system audio: only what the last meeting heard of it can tell.
+// macOS lets no app read whether it may record system audio: only what the last meeting, or the setup guide's sound check, heard of it can tell.
 const SYSTEM_AUDIO_WORDS: Record<ShellDoctorCodes["system_audio"], Words> = {
-  heard: () => t("The last meeting that listened to system audio since Kuroko started heard sound from it."),
+  heard: () => t("The last meeting or sound check that listened to system audio since Kuroko started heard sound from it."),
   silent: () =>
     t(
-      "The last meeting that listened to system audio heard only silence from it. If a call was going on, macOS may not let Kuroko record it: check System Settings → Privacy & Security → Screen & System Audio Recording."
+      "The last meeting or sound check that listened to system audio heard only silence from it. If sound was playing, macOS may not let Kuroko record it: check System Settings → Privacy & Security → Screen & System Audio Recording."
     ),
-  refused: () => t("macOS refused system audio to the last meeting."),
-  failed: () => t("System audio failed to open in the last meeting."),
-  never: () => t("No meeting has listened to system audio since Kuroko started, and macOS does not say whether Kuroko may record it.")
+  refused: () => t("macOS refused system audio to the last meeting or sound check."),
+  failed: () => t("System audio failed to open in the last meeting or sound check."),
+  never: () =>
+    t(
+      "Neither a meeting nor a sound check has listened to system audio since Kuroko started, and macOS does not say whether Kuroko may record it."
+    )
 }
 
 const KEYCHAIN_WORDS: Record<ShellDoctorCodes["keychain"], Words> = {

@@ -18,15 +18,21 @@ export interface DevelopmentSwitches {
    * run none, for the tests of the whole app: no test of any kind runs tmutil.
    */
   tmutil: boolean
+  /**
+   * Whether the setup guide opens by itself at the start until it was finished, as an installed app's does. KUROKO_SETUP=off
+   * leaves it closed, for the tests of the whole app, which count the windows and watch which one has the focus.
+   */
+  setupAtStart: boolean
 }
 
 export function developmentSwitches(packaged: boolean, env: NodeJS.ProcessEnv): DevelopmentSwitches {
-  if (packaged) return { logLevel: "info", listenAtStart: false, rendererUrl: null, tmutil: true }
+  if (packaged) return { logLevel: "info", listenAtStart: false, rendererUrl: null, tmutil: true, setupAtStart: true }
   return {
     logLevel: isLogLevel(env.KUROKO_LOG_LEVEL) ? env.KUROKO_LOG_LEVEL : "info",
     listenAtStart: env.KUROKO_AUTOSTART === "listen",
     rendererUrl: env.ELECTRON_RENDERER_URL || null,
-    tmutil: env.KUROKO_TMUTIL !== "off"
+    tmutil: env.KUROKO_TMUTIL !== "off",
+    setupAtStart: env.KUROKO_SETUP !== "off"
   }
 }
 

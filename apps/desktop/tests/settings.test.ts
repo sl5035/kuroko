@@ -78,6 +78,20 @@ describe("SettingsStore", () => {
     expect(store.get().stealth).toBe(true)
   })
 
+  // Until the guide was finished or skipped it opens with the app: only a saved true says that it was.
+  it("keeps that the setup guide was finished across a restart, and takes anything but a saved true for not finished", () => {
+    const file = tmpFile()
+    const store = new SettingsStore(file)
+    expect(store.get().setupFinished).toBe(false)
+    store.update({ setupFinished: true })
+    expect(new SettingsStore(file).get().setupFinished).toBe(true)
+
+    for (const saved of ["yes", 1, null, {}]) {
+      fs.writeFileSync(file, JSON.stringify({ setupFinished: saved }))
+      expect(new SettingsStore(file).get().setupFinished).toBe(false)
+    }
+  })
+
   it("takes the default for a saved value its setting cannot hold", () => {
     const file = tmpFile()
     fs.writeFileSync(file, JSON.stringify({ audioSource: 42, audioDeviceId: { id: "usb" } }))

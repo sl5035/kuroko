@@ -36,7 +36,7 @@ pnpm build:local    # or build, sign and install /Applications/Kuroko.app
 
 Or download the disk image of a [release](https://github.com/sl5035/kuroko/releases), made at every push to `main`. The first time, macOS refuses to open it: allow it under System Settings > Privacy & Security.
 
-Open Settings from Kuroko's menu bar icon, paste one key for answers and one for speech-to-text, then press Listen or type a question. For something to answer from, connect a source or load the sample workspace:
+The first time it starts, Kuroko opens a setup guide: save one key for answers and one for speech-to-text, let it hear your microphone and your Mac, then press Listen or type a question. The guide opens again from Kuroko's menu bar icon. For something to answer from, connect a source in the guide or in Settings, or load the sample workspace:
 
 ```bash
 pnpm kuroko seed fixtures/workspaces/small

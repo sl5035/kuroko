@@ -104,6 +104,7 @@ export function normalize(s: Settings): Settings {
     audioDeviceId: typeof s.audioDeviceId === "string" ? s.audioDeviceId : DEFAULT_SETTINGS.audioDeviceId,
     shortcuts,
     autoLaunch: s.autoLaunch === true,
-    stealth: s.stealth !== false
+    stealth: s.stealth !== false,
+    setupFinished: s.setupFinished === true
   }
 }
