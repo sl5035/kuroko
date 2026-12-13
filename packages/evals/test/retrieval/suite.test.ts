@@ -4,7 +4,7 @@ import { describe, expect, test, vi } from "vitest"
 import { run, SMALL_WORKSPACE_DIR } from "../../src/cli"
 import { RETRIEVAL_RESULT_DIR } from "../../src/retrieval/command"
 import { fallenBelow, GATES_FILE, readGates, type Gate } from "../../src/retrieval/gate"
-import { cannotShowAt, LEG_SET_NAMES, LEG_SETS, runRetrievalSuite, type RetrievalResult } from "../../src/retrieval/suite"
+import { cannotShowAt, LEG_SET_NAMES, LEG_SETS, runRetrievalSuite, type LegSet, type RetrievalResult } from "../../src/retrieval/suite"
 import { fakeHost, ownTempFolder } from "../support"
 
 // A run starts a whole test core, loads a workspace into it and searches it some dozens of times: seconds on a busy machine.
@@ -16,6 +16,7 @@ const FIRST_PASS_OF_34 = "what the first pass of a search by meaning drops: it k
 const FUSION_OF_34 =
   "what fusing two searches that each found some chunks is worth: each leg brings 50 hits to the fusion, so search by meaning " +
   "brings all 34 chunks, and every hit of keyword search counts as found by both"
+const RANKING_OF_34 = "what the ranking's first passes drop: each keeps 1600 chunks, and the workspace has 34"
 
 /** A copy of the small workspace in a folder of the test's own, with other questions in place of its own. */
 function workspaceAsking(questions: object[]): string {
@@ -42,16 +43,17 @@ function question(
 }
 
 describe("the retrieval suite, on the small workspace", () => {
-  test("scores every question that has an answer, for keyword search, for search by meaning and for both, and holds every guarded number at or above its floor", async () => {
+  test("scores every question that has an answer, for keyword search, for search by meaning, for both and for the ranking by notes, and holds every guarded number at or above its floor", async () => {
     const result = await runRetrievalSuite(SMALL_WORKSPACE_DIR)
 
     expect(result).toMatchObject({
       suite: "retrieval",
       workspace: "small",
+      readings: "the replies a recording kept of the small workspace's readings for search, replayed: no model",
       chunks: 34,
-      cannotShow: [FIRST_PASS_OF_34, FUSION_OF_34],
+      cannotShow: [FIRST_PASS_OF_34, FUSION_OF_34, RANKING_OF_34],
       questions: { answerable: 10, unanswerable: 2 },
-      legs: { keyword: "exact, keyword", vector: "vector", both: "exact, keyword, vector" }
+      legs: { keyword: "exact, keyword", vector: "vector", both: "exact, keyword, vector", ranked: "exact, keyword, chunk, note" }
     })
     expect(result.perQuestion.map((scored) => scored.id)).toEqual([
       "owner",
@@ -101,25 +103,31 @@ describe("the retrieval suite, on the small workspace", () => {
     // The ticket the question names by its key is the first hit: all of one question's evidence, half of another's, none of a third's.
     expect(scores["by-key"]).toMatchObject({ keyword: found, both: found })
     expect(scores.half).toMatchObject({ keyword: half, both: half })
-    expect(scores.none).toEqual({ keyword: missed, vector: missed, both: missed })
+    expect(scores.none).toEqual({ keyword: missed, vector: missed, both: missed, ranked: missed })
     // The terms are no part of what is asked, and what held a replaced answer is not looked for: no search finds the ticket.
-    expect(scores["by-its-terms-alone"]).toEqual({ keyword: missed, vector: missed, both: missed })
-    expect(scores.replaced).toEqual({ keyword: missed, vector: missed, both: missed })
+    expect(scores["by-its-terms-alone"]).toEqual({ keyword: missed, vector: missed, both: missed, ranked: missed })
+    expect(scores.replaced).toEqual({ keyword: missed, vector: missed, both: missed, ranked: missed })
     expect(result.scores.keyword).toEqual({ recallAt5: 0.3, recallAt10: 0.3, mrr: 0.4 })
   })
 })
 
 describe("what the suite says a workspace cannot show", () => {
-  test("names the first pass while that keeps every chunk, and the fusion while search by meaning brings every chunk to it", () => {
-    expect(cannotShowAt(34)).toEqual([FIRST_PASS_OF_34, FUSION_OF_34])
-    // A leg brings 50 hits to the fusion and the first pass keeps 100 chunks: one chunk more than either, and that step leaves one out.
-    expect([50, 51, 100, 101].map((chunks) => cannotShowAt(chunks).map((what) => what.split(":")[0]))).toEqual([
-      ["what the first pass of a search by meaning drops", "what fusing two searches that each found some chunks is worth"],
-      ["what the first pass of a search by meaning drops"],
-      ["what the first pass of a search by meaning drops"],
+  test("names the first pass while that keeps every chunk, the fusion while search by meaning brings every chunk to it, and the ranking's first passes while they keep every chunk", () => {
+    expect(cannotShowAt(34)).toEqual([FIRST_PASS_OF_34, FUSION_OF_34, RANKING_OF_34])
+    // A leg brings 50 hits to the fusion, the first pass keeps 100 chunks and the ranking's 1,600: one chunk more, and that step leaves one out.
+    const ranking = "what the ranking's first passes drop"
+    expect([50, 51, 100, 101, 1_600, 1_601].map((chunks) => cannotShowAt(chunks).map((what) => what.split(":")[0]))).toEqual([
+      ["what the first pass of a search by meaning drops", "what fusing two searches that each found some chunks is worth", ranking],
+      ["what the first pass of a search by meaning drops", ranking],
+      ["what the first pass of a search by meaning drops", ranking],
+      [ranking],
+      [ranking],
       []
     ])
-    expect(cannotShowAt(100)).toEqual(["what the first pass of a search by meaning drops: it keeps 100 chunks, and the workspace has 100"])
+    expect(cannotShowAt(100)).toEqual([
+      "what the first pass of a search by meaning drops: it keeps 100 chunks, and the workspace has 100",
+      "what the ranking's first passes drop: each keeps 1600 chunks, and the workspace has 100"
+    ])
   })
 })
 
@@ -128,7 +136,7 @@ describe("the gate file", () => {
     const guarded = readGates().map(({ suite, workspace, legs, metric }) => `${suite}/${workspace}/${legs}/${metric}`)
 
     expect(guarded.sort()).toEqual(LEG_SET_NAMES.flatMap((legs) => METRICS.map((metric) => `retrieval/small/${legs}/${metric}`)).sort())
-    expect(Object.keys(LEG_SETS)).toEqual([...LEG_SET_NAMES])
+    expect(LEG_SET_NAMES).toEqual([...Object.keys(LEG_SETS), "ranked"])
     expect(GATES_FILE).toBe(path.resolve(import.meta.dirname, "../../gates.json"))
   })
 
@@ -149,11 +157,12 @@ describe("fallenBelow", () => {
     suite: "retrieval",
     workspace: "made-up",
     embedding: "none",
+    readings: "none",
     chunks: 3,
     cannotShow: [],
     questions: { answerable: 1, unanswerable: 0 },
-    legs: { keyword: "exact, keyword", vector: "vector", both: "exact, keyword, vector" },
-    scores: { keyword: scores, vector: { ...scores, mrr: 0.4 }, both: scores },
+    legs: { keyword: "exact, keyword", vector: "vector", both: "exact, keyword, vector", ranked: "exact, keyword, chunk, note" },
+    scores: { keyword: scores, vector: { ...scores, mrr: 0.4 }, both: scores, ranked: scores },
     perQuestion: []
   }
   const gate = (change: Partial<Gate>): Gate => ({
@@ -208,19 +217,22 @@ describe("pnpm eval retrieval", () => {
     const file = path.join(resultDir, "retrieval-small.json")
     const written = fs.readFileSync(file, "utf8")
     const result = JSON.parse(written) as RetrievalResult
-    const row = (legSet: "keyword" | "vector" | "both"): RegExp =>
+    const row = (legSet: LegSet): RegExp =>
       new RegExp(
         `^  ${legSet} +${result.scores[legSet].recallAt5.toFixed(3)} +${result.scores[legSet].recallAt10.toFixed(3)} +${result.scores[legSet].mrr.toFixed(3)}$`
       )
     expect(stdout().split("\n")).toEqual([
       "retrieval on the small workspace: 10 questions with an answer, 34 chunks",
       "search by meaning uses vectors made from word hashes by the core's test double: no embedding model",
+      "the ranking's notes are the replies a recording kept of the small workspace's readings for search, replayed: no model",
       `this workspace cannot show ${FIRST_PASS_OF_34}`,
       `this workspace cannot show ${FUSION_OF_34}`,
+      `this workspace cannot show ${RANKING_OF_34}`,
       expect.stringMatching(/^ +recall@5 +recall@10 +MRR$/),
       expect.stringMatching(row("keyword")),
       expect.stringMatching(row("vector")),
       expect.stringMatching(row("both")),
+      expect.stringMatching(row("ranked")),
       `wrote ${file}`,
       ""
     ])

@@ -1286,7 +1286,7 @@ export const METHODS = {
             // The cosine of its own vector with the question's, and of its nearest note's; null where it has none.
             own: z.number().nullable(),
             note: z.number().nullable(),
-            // What it is ordered by within its group.
+            // What it is ordered by in its group, unless it is reserved: the reciprocal ranks of its places by meaning and by word, added.
             score: z.number(),
             // Whether it is one of the first three a hybrid search of the words and the chunks' own vectors gives, which follow the
             // chunks the question names whatever they settle.
