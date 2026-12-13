@@ -252,9 +252,14 @@ function shownText(text: string, written: LineTimes | undefined): string {
     .map((line, index) => {
       const shown = line.replace(PAGE_BREAK, "\n").replace(LABEL_OPENING, "$1&lbrack;")
       const at = written?.get(lineWords(stored[index] ?? ""))
-      return at === undefined ? shown : `[first written ${dayOf(at)}] ${shown}`
+      return at === undefined ? shown : `${writtenMarker(at)}${shown}`
     })
     .join("\n")
+}
+
+/** What a line of a document opens with, in an excerpt and in a checker's segment alike: the day it was written, from its instant. */
+export function writtenMarker(instant: string): string {
+  return `[first written ${dayOf(instant)}] `
 }
 
 function markPart(value: SupersededValue): string {

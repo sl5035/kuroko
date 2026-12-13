@@ -2238,7 +2238,10 @@ describe("what a line says of its excerpts", () => {
 })
 
 describe("the check of what a line claims", () => {
-  /** The three made-up sources as a checker is sent them: every excerpt of the answer's pack, cut into numbered segments. */
+  /**
+   * The three made-up sources as a checker is sent them: every excerpt of the answer's pack, cut into numbered segments, the document's
+   * lines opened with their days as the answer's model reads them.
+   */
   const SEGMENTS = [
     CHECK_PROMPT.notice,
     "<evidence>",
@@ -2253,8 +2256,8 @@ describe("the check of what a line claims", () => {
     "[E2.1] Jonas Reiter (2026-10-10 09:00): Kicking off the billing migration. Maya Okafor is leading it.",
     "",
     "[E3] source: gdrive · title: Billing migration design · date: 2026-10-10 · visibility: public",
-    "[E3.1] Dual-write runs for two weeks before the cutover.",
-    "[E3.2] The cap on webhook retries is 3.",
+    "[E3.1] [first written 2026-10-10] Dual-write runs for two weeks before the cutover.",
+    "[E3.2] [first written 2026-10-10] The cap on webhook retries is 3.",
     "</evidence>"
   ]
 

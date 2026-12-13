@@ -579,10 +579,28 @@ describe("the time of a segment", () => {
     const excerpt = excerptOf(chunk, 1, Number.POSITIVE_INFINITY, { written })
     if (excerpt === undefined) throw new Error("the chunk fits no room")
 
+    // Each line's text is as the excerpt shows it, with the day it opens with there.
     expect(segmentExcerpt(excerpt, ONE_EVENT).segments).toEqual([
-      { id: "E1.1", text: lines[0], at: "2026-09-01T08:00:00.000Z", ownTime: true },
+      { id: "E1.1", text: `[first written 2026-09-01] ${lines[0]}`, at: "2026-09-01T08:00:00.000Z", ownTime: true },
       { id: "E1.2", text: lines[1], at: EVENT_AT, ownTime: false }
     ])
+    expect(excerpt.text.split("\n")).toEqual([`[first written 2026-09-01] ${lines[0]}`, lines[1]])
+  })
+
+  test("opens each piece of a long line of a document with the line's day, and escapes a day the line's own text opens with", () => {
+    // Seventeen short sentences behind the first make the line longer than one segment may be.
+    const sentences = ["[first written 2020-01-01] The cap is 3.", "Retries wait. ".repeat(17).trim()]
+    const chunk = chunkOf([sentences.join(" ")], { unitKind: "document" })
+    const written = new Map([[sentences.join(" "), "2026-11-02T09:00:00.000Z"]])
+    const excerpt = excerptOf(chunk, 1, Number.POSITIVE_INFINITY, { written })
+    if (excerpt === undefined) throw new Error("the chunk fits no room")
+
+    expect(excerpt.text).toBe(`[first written 2026-11-02] &lbrack;${sentences.join(" ").slice(1)}`)
+    expect(
+      segmentExcerpt(excerpt, ONE_EVENT)
+        .segments.slice(0, 2)
+        .map(({ text }) => text)
+    ).toEqual(["[first written 2026-11-02] &lbrack;first written 2020-01-01] The cap is 3.", "[first written 2026-11-02] Retries wait."])
   })
 
   test("is when a line of a document was first written for each line of a document as the ingest writes and cuts it", async () => {
@@ -596,8 +614,8 @@ describe("the time of a segment", () => {
     if (excerpt === undefined) throw new Error("the chunk fits no room")
 
     expect(segmentExcerpt(excerpt, new Map()).segments.map(({ text, at: time, ownTime }) => [text, time, ownTime])).toEqual([
-      ["Dual-write runs for three weeks before the cutover.", at(90), true],
-      ["The cap on webhook retries is 3.", at(0), true]
+      ["[first written 2026-10-10] Dual-write runs for three weeks before the cutover.", at(90), true],
+      ["[first written 2026-10-10] The cap on webhook retries is 3.", at(0), true]
     ])
   })
 
