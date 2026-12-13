@@ -185,6 +185,13 @@ export class ProviderError extends KurokoError {
   }
 }
 
+/** A call the role's open breaker turned away: nothing was sent, so it says nothing of what was asked. */
+export class TurnedAwayError extends ProviderError {
+  constructor(provider: ProviderName) {
+    super(provider, "unavailable")
+  }
+}
+
 /** What a caller sends for a role: the runner supplies the model and, unless the caller says otherwise, the effort. */
 export type RoleRequest = Omit<LlmRequest, "model" | "effort"> & {
   effort?: Effort

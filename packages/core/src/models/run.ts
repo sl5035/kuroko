@@ -12,6 +12,7 @@ import { createMeter, type MeteredCall } from "./meter"
 import type { ProviderClient, ProviderRegistry } from "./registry"
 import {
   ProviderError,
+  TurnedAwayError,
   type EmbeddingProvider,
   type EmbedOptions,
   type EmbedRequest,
@@ -276,7 +277,7 @@ export function createModelRunner(deps: ModelRunnerDeps): ModelRunner {
     const { provider, model } = own
     const unreached = { ...NOTHING_USED, startedAt: clock.now(), firstTokenMs: null, totalMs: 0 }
     meter.record({ role, provider, model, ...unreached, outcome: "error", errorCode: TURNED_AWAY, purposeRef, budget: request.budget })
-    return new ProviderError(provider, "unavailable")
+    return new TurnedAwayError(provider)
   }
 
   async function* stream(role: TextRole, request: RoleRequest, purposeRef?: string): AsyncGenerator<LlmEvent, void, void> {

@@ -1,11 +1,13 @@
 import { RpcError } from "@kuroko/protocol"
 import { z } from "zod"
 import { UNSEEN } from "../index/words"
-import { ProviderError, type ModelRunner, type RoleRequest } from "../models/types"
+import { OPEN_MS } from "../models/breaker"
+import { ProviderError, TurnedAwayError, type ModelRunner, type RoleRequest } from "../models/types"
 import type { Clock } from "../platform/clock"
 import type { Logger } from "../platform/logger"
 import type { Random } from "../platform/random"
 import type { Db } from "../store/database"
+import { TURNED_AWAY } from "../store/modelCalls"
 import {
   dueReadings,
   nextReadingAt,
@@ -29,7 +31,7 @@ import { enqueue, type JobHandlers } from "./jobs"
 export const NOTE_JOB = "note"
 /** Names the instructions a chunk is read with: with the model, it names a reading. */
 export const NOTE_VERSION = "find-2"
-/** The most chunks one run asks at once on their first try, and with room for a long reply. */
+/** The most chunks one run asks at once on their first try, and with room for a long reply; one alone after the queue rested. */
 export const NOTE_BATCH_SIZE = 24
 export const LONG_BATCH_SIZE = 4
 /** The room a reply is given, and the room it is given in a later run when it was cut off there or could not be read. */
@@ -39,10 +41,13 @@ export const LONG_OUTPUT_TOKENS = 4_000
 export const STRETCH_QUIET_MS = 60_000
 /** The most a run waits for its calls, so that it never holds the background work longer: a call still under way then is called off. */
 export const READING_RUN_MS = 40_000
-/** How many tries of a chunk may fail before it is set aside, and for how long: a wake or a change of keys or settings tries it sooner. */
+/**
+ * How many tries of a chunk may fail by its own fault before it is set aside, and for how long: a wake or a change of keys or settings
+ * tries it sooner. A call the provider limited, or the breaker turned away unsent, counts against no chunk.
+ */
 export const MOST_READING_TRIES = 5
 export const SET_ASIDE_MS = 24 * 60 * 60_000
-/** A failed try waits this long, each later one of the chunk twice as long, up to the longest, or what the provider asked for. */
+/** A chunk's failed try waits this long, each later one twice as long, up to the longest; a provider's wait is held to the longest too. */
 export const FIRST_READING_WAIT_MS = 30_000
 export const LONGEST_READING_WAIT_MS = 30 * 60_000
 
@@ -113,11 +118,21 @@ export interface NoteSeams {
  */
 type Read = { outcome: "read"; statements: NoteStatement[] } | { outcome: "unanswered" } | { outcome: "long" } | { outcome: "unconfigured" }
 
-/** A try that failed, with the provider's code or the error's, and how long the provider asked to be left alone. */
+/**
+ * A try that failed, with the provider's code or the error's. `restMs` is how long the whole queue is left alone for one that was no
+ * fault of the chunk's: the provider limited the call, or the role's breaker turned it away unsent.
+ */
 interface Failed {
   chunk: DueReading
   failure: string
-  retryAfterMs: number | undefined
+  restMs: number | undefined
+}
+
+/** How a run ended: whether a model served the role, whether the queue rests, unknown where nothing was due, and an error no provider's. */
+interface RunEnd {
+  served: boolean
+  rests: boolean | undefined
+  unexpected: unknown
 }
 
 // How many chunks a pass that queues those owed a reading looks at before the event loop gets its turn.
@@ -130,6 +145,7 @@ const UNCONFIGURED = { outcome: "unconfigured" } as const
 const MARKER = /<(?=\s*\/?\s*material)/gi
 // A provider's wait is kept to this at the least, as the embedding queue keeps it.
 const SHORTEST_READING_WAIT_MS = 1_000
+const NOTHING_DUE: RunEnd = { served: true, rests: undefined, unexpected: undefined }
 
 /** The request a chunk is read with: the instructions, then its title and text inside the material, under the schema, `room` tokens. */
 export function noteRequest(chunk: { title: string; text: string }, room: number, signal?: AbortSignal): RoleRequest {
@@ -180,11 +196,17 @@ export function escapeMaterial(text: string): string {
 
 /** What a job runner needs to read the chunks that wait, a batch to a run; `afterRun` follows every run, a failed one too. */
 export function noteHandlers(seams: NoteSeams, afterRun: () => void = () => {}): JobHandlers {
+  // Whether the queue rested after the last run that sent anything. The next sends one chunk alone: a breaker that lets one call
+  // through to try the model again would turn the rest of a batch away.
+  let rested = false
   return {
     [NOTE_JOB]: async (_payload, signal) => {
       try {
+        const run = await readDue(seams, signal, rested ? 1 : NOTE_BATCH_SIZE)
+        rested = run.rests ?? rested
+        if (run.unexpected !== undefined) throw run.unexpected
         // With no model to read, the run is asked for again once a key or a setting may have given the role one.
-        if (await readDue(seams, signal)) notesMayWait(seams)
+        if (run.served) notesMayWait(seams)
       } finally {
         afterRun()
       }
@@ -240,16 +262,16 @@ export async function queueAllChunksOwedNotes(
 }
 
 /**
- * Reads the chunks that are due, all at once and for `READING_RUN_MS` at most, and stores what came of each; returns whether a model
- * served the role. An error that is no provider's fails the run once the rest is stored; a run called off by a stop stores what it has.
+ * Reads up to `most` chunks that are due, all at once and for `READING_RUN_MS` at most, and stores what came of each. An error that is
+ * no provider's is handed back once the rest is stored; a run called off by a stop stores what it has.
  */
-async function readDue(seams: NoteSeams, signal: AbortSignal | undefined): Promise<boolean> {
+async function readDue(seams: NoteSeams, signal: AbortSignal | undefined, most: number): Promise<RunEnd> {
   const { db, clock, logger } = seams
   const model = seams.readingModel()
-  if (model === null) return false
+  if (model === null) return { ...NOTHING_DUE, served: false }
   const startedAt = clock.monotonic()
-  const due = dueReadings(db, { now: isoTime(clock.now()), limit: NOTE_BATCH_SIZE, longLimit: LONG_BATCH_SIZE })
-  if (due.length === 0) return true
+  const due = dueReadings(db, { now: isoTime(clock.now()), limit: most, longLimit: Math.min(most, LONG_BATCH_SIZE) })
+  if (due.length === 0) return NOTHING_DUE
   const limit = new AbortController()
   const cancel = clock.setTimeout(() => limit.abort(), READING_RUN_MS)
   const calls = signal === undefined ? limit.signal : AbortSignal.any([signal, limit.signal])
@@ -284,44 +306,57 @@ async function readDue(seams: NoteSeams, signal: AbortSignal | undefined): Promi
     }
   })
   counts.failed = failed.length
-  if (failed.length > 0) putOff(seams, failed, counts.read + counts.unanswered + counts.long > 0)
+  const rests = failed.length > 0 && putOff(seams, failed, counts.read + counts.unanswered + counts.long > 0)
   logger.info("ingest", "notes_read", { ...counts, model, durationMs: Math.round(clock.monotonic() - startedAt) })
-  if (unexpected !== undefined) throw unexpected
-  return counts.unconfigured === 0
+  return { served: counts.unconfigured === 0, rests, unexpected }
 }
 
 /** A failed try as the queue keeps it: one the run's limit called off took too long. */
 function failedTry(chunk: DueReading, err: unknown, cutAtLimit: boolean): Failed {
-  if (!(err instanceof ProviderError)) return { chunk, failure: failureCode(err), retryAfterMs: undefined }
-  const failure = cutAtLimit && err.failure === "cancelled" ? "timeout" : err.failure
-  return { chunk, failure, retryAfterMs: err.retryAfterMs }
+  if (!(err instanceof ProviderError)) return { chunk, failure: failureCode(err), restMs: undefined }
+  // Nothing was sent: the queue waits for the breaker to let a call through again.
+  if (err instanceof TurnedAwayError) return { chunk, failure: TURNED_AWAY, restMs: OPEN_MS }
+  if (err.failure === "rate_limited") return { chunk, failure: err.failure, restMs: providerWaitMs(err.retryAfterMs) }
+  return { chunk, failure: cutAtLimit && err.failure === "cancelled" ? "timeout" : err.failure, restMs: undefined }
 }
 
 /**
- * Puts off the chunks whose tries failed, each longer after each failure, and sets one aside after its last. Where no try of the run
- * was answered, the provider may be down: the whole queue rests as long as the longest wait.
+ * Puts off each chunk whose try failed by its own fault, longer after each failure, and sets one aside after its last. A limit or the
+ * breaker rests the whole queue as long as it asks; so does a run in which no try was answered, as long as the longest wait, since
+ * the provider may be down. Returns whether the queue rests.
  */
-function putOff({ db, clock, logger }: NoteSeams, failed: readonly Failed[], othersAnswered: boolean): void {
+function putOff({ db, clock, logger }: NoteSeams, failed: readonly Failed[], othersAnswered: boolean): boolean {
   const now = clock.now()
-  const waitOf = ({ chunk, retryAfterMs }: Failed): number => readingWaitMs(chunk.attempts + 1, retryAfterMs)
-  const restMs = Math.max(...failed.map(waitOf))
+  const own = failed.filter((one) => one.restMs === undefined)
   const setAside = (one: Failed): boolean => one.chunk.attempts + 1 >= MOST_READING_TRIES
-  const dueAt = (one: Failed): string => isoTime(now + (setAside(one) ? SET_ASIDE_MS : othersAnswered ? waitOf(one) : restMs))
+  const waitOf = (one: Failed): number => one.restMs ?? readingWaitMs(one.chunk.attempts + 1)
+  const dueAt = (one: Failed): string => isoTime(now + (setAside(one) ? SET_ASIDE_MS : waitOf(one)))
   postponeReadings(
     db,
-    failed.map((one) => ({ chunkRowid: one.chunk.chunkRowid, dueAt: dueAt(one), failure: one.failure })),
+    own.map((one) => ({ chunkRowid: one.chunk.chunkRowid, dueAt: dueAt(one), failure: one.failure })),
     isoTime(now)
   )
-  if (!othersAnswered) restReadings(db, isoTime(now + restMs))
-  const failure = failed[0]?.failure ?? null
-  const fields = { chunks: failed.length, failure, queueRests: !othersAnswered, setAside: failed.filter(setAside).length, waitMs: restMs }
-  logger.warn("ingest", "notes_failed", fields)
+  const waitMs = Math.max(...failed.map(waitOf))
+  const restMs = othersAnswered ? Math.max(0, ...failed.map((one) => one.restMs ?? 0)) : waitMs
+  if (restMs > 0) restReadings(db, isoTime(now + restMs))
+  logger.warn("ingest", "notes_failed", {
+    chunks: failed.length,
+    failure: failed[0]?.failure ?? null,
+    queueRests: restMs > 0,
+    setAside: own.filter(setAside).length,
+    waitMs
+  })
+  return restMs > 0
 }
 
-/** How long a chunk waits after its `attempts`th failed try: what the provider asked for, else longer with each, up to the longest. */
-function readingWaitMs(attempts: number, askedMs: number | undefined): number {
-  const waitMs = askedMs === undefined ? FIRST_READING_WAIT_MS * 2 ** (attempts - 1) : Math.max(askedMs, SHORTEST_READING_WAIT_MS)
-  return Math.min(waitMs, LONGEST_READING_WAIT_MS)
+/** How long a chunk waits after its `attempts`th failed try: longer with each, up to the longest. */
+function readingWaitMs(attempts: number): number {
+  return Math.min(FIRST_READING_WAIT_MS * 2 ** (attempts - 1), LONGEST_READING_WAIT_MS)
+}
+
+/** How long the queue rests for a call the provider limited: what it asked for, else the first wait, a second at least, the longest at most. */
+function providerWaitMs(askedMs: number | undefined): number {
+  return Math.min(Math.max(askedMs ?? FIRST_READING_WAIT_MS, SHORTEST_READING_WAIT_MS), LONGEST_READING_WAIT_MS)
 }
 
 /**

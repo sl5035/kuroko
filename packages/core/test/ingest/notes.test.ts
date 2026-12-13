@@ -28,6 +28,7 @@ import {
   STRETCH_QUIET_MS,
   type NoteSeams
 } from "../../src/ingest/notes"
+import { OPEN_MS } from "../../src/models/breaker"
 import { ProviderError } from "../../src/models/types"
 import { seededRandom } from "../../src/platform/random"
 import { insertManagedAccount, setAccountStatus } from "../../src/store/accounts"
@@ -81,11 +82,16 @@ function waiting(seams: Pick<NoteSeams, "db" | "clock">, chunks: ChunkRow[]): vo
   }
 }
 
-/** One run of the reading's job, followed by `afterRun`. */
-async function readOnce(seams: NoteSeams, afterRun?: () => void): Promise<void> {
+/** What runs the reading's job as a core's one runner of it does, each run with what the runs before it left, followed by `afterRun`. */
+function reader(seams: NoteSeams, afterRun?: () => void): () => Promise<void> {
   const handler = noteHandlers(seams, afterRun)[NOTE_JOB]
   if (handler === undefined) throw new Error("no handler reads chunks")
-  await handler({}, undefined)
+  return async () => handler({}, undefined)
+}
+
+/** One run of the reading's job, as the first after a start, followed by `afterRun`. */
+async function readOnce(seams: NoteSeams, afterRun?: () => void): Promise<void> {
+  await reader(seams, afterRun)()
 }
 
 /** The chunk's title as a reading sends it: on the line after the material opens. */
@@ -317,14 +323,15 @@ describe("the reading of the chunks that wait", () => {
     const { seams, openai, db, clock, logger } = openReadingBench()
     waiting(seams, [KEYS, LUNCH])
     openai.noteReplyAlways([{ fail: new ProviderError("openai", "bad_request", 400) }])
+    const read = reader(seams)
 
-    await readOnce(seams)
+    await read()
     const rested = { queue: tries(db), job: openJob(db, NOTE_JOB, NOTE_JOB)?.runAt }
     clock.advance(FIRST_READING_WAIT_MS - 1)
-    await readOnce(seams)
+    await read()
     const early = openai.noteRequests.length
     clock.advance(1)
-    await readOnce(seams)
+    await read()
 
     expect(readReading(db, "keys")).toBeUndefined()
     expect(rested).toEqual({
@@ -335,10 +342,11 @@ describe("the reading of the chunks that wait", () => {
       job: after(30_000)
     })
     expect(countReadings(db)).toEqual({ read: 0, waiting: 2, failing: 2, failure: "bad_request" })
-    expect([early, openai.noteRequests.length]).toEqual([2, 4])
-    expect(tries(db).map(({ dueAt, attempts }) => [dueAt, attempts])).toEqual([
-      [after(90_000), 2],
-      [after(90_000), 2]
+    // After a rest one chunk goes alone: the rest of the queue waits with it.
+    expect([early, openai.noteRequests.length]).toEqual([2, 3])
+    expect(tries(db).map(({ chunkId, dueAt, attempts }) => [chunkId, dueAt, attempts])).toEqual([
+      ["keys", after(90_000), 2],
+      ["lunch", after(90_000), 1]
     ])
     expect(logger.records.find((record) => record.event === "notes_failed")?.fields).toEqual({
       chunks: 2,
@@ -396,16 +404,127 @@ describe("the reading of the chunks that wait", () => {
     expect(tries(db)[0]?.attempts).toBe(6)
   })
 
-  test("waits as long as the provider asks, up to the longest wait", async () => {
+  test.each([
+    [90_000, 90_000],
+    [7_200_000, 1_800_000]
+  ])("rests the queue as long as a provider that limits a call asks, %i ms, up to the longest wait: %i ms", async (askedMs, restMs) => {
     const { seams, openai, db } = openReadingBench()
-    waiting(seams, [KEYS, LUNCH])
-    openai
-      .noteReply([{ fail: new ProviderError("openai", "rate_limited", 429, 90_000) }])
-      .noteReply([{ fail: new ProviderError("openai", "rate_limited", 429, 7_200_000) }])
+    waiting(seams, [KEYS])
+    openai.noteReply([{ fail: new ProviderError("openai", "rate_limited", 429, askedMs) }])
 
     await readOnce(seams)
 
-    expect(tries(db).map(({ dueAt }) => dueAt)).toEqual([after(LONGEST_READING_WAIT_MS), after(LONGEST_READING_WAIT_MS)])
+    expect(tries(db)).toEqual([{ chunkId: "keys", dueAt: after(restMs), longReply: 0, attempts: 0, lastError: null }])
+    expect(openJob(db, NOTE_JOB, NOTE_JOB)?.runAt).toBe(after(restMs))
+  })
+
+  test.each([
+    [999, 1_000],
+    [1_000, 1_000],
+    [1_001, 1_001]
+  ])(
+    "rests the queue a second at least when the provider asks for %i ms, which the runner waited once already: %i ms",
+    async (askedMs, restMs) => {
+      const { seams, openai, db, clock } = openReadingBench()
+      waiting(seams, [KEYS])
+      openai.noteReplyAlways([{ fail: new ProviderError("openai", "rate_limited", 429, askedMs) }])
+
+      const run = readOnce(seams)
+      await clock.turn()
+      clock.advance(askedMs)
+      await run
+
+      expect(openai.noteRequests).toHaveLength(2)
+      expect(tries(db)).toEqual([{ chunkId: "keys", dueAt: after(askedMs + restMs), longReply: 0, attempts: 0, lastError: null }])
+    }
+  )
+
+  test("counts no try against a chunk the provider limits and rests the queue for it, while a chunk's own failure waits its growing wait", async () => {
+    const { seams, openai, db, logger } = openReadingBench()
+    const ops = chunkOf("ops the pager rota is weekly", { accountId: RUN })
+    waiting(seams, [KEYS, LUNCH, ops])
+    openai.noteReplyAlways((request) => {
+      if (titleOf(request) === "keys") return [{ fail: new ProviderError("openai", "rate_limited", 429, 3_000) }]
+      return titleOf(request) === "ops" ? [{ fail: new ProviderError("openai", "bad_request", 400) }] : [NOTHING]
+    })
+
+    await readOnce(seams)
+
+    expect(tries(db).map(({ chunkId, dueAt, attempts, lastError }) => [chunkId, dueAt, attempts, lastError])).toEqual([
+      ["keys", after(3_000), 0, null],
+      ["ops", after(30_000), 1, "bad_request"]
+    ])
+    expect(readReading(db, "lunch")).toMatchObject({ outcome: "read" })
+    expect(logger.records.find((record) => record.event === "notes_failed")?.fields).toMatchObject({ chunks: 2, queueRests: true })
+  })
+
+  test("never sets aside a chunk the provider limits every time: the queue waits for the provider, and for the breaker the limits open", async () => {
+    const { seams, openai, db, clock } = openReadingBench()
+    waiting(seams, [KEYS])
+    openai.noteReplyAlways([{ fail: new ProviderError("openai", "rate_limited", 429, 3_000) }])
+    const read = reader(seams)
+    const waits: number[] = []
+
+    for (let run = 1; run <= 2 * MOST_READING_TRIES; run++) {
+      await read()
+      const due = Date.parse(tries(db)[0]?.dueAt ?? "") - clock.now()
+      waits.push(due)
+      clock.advance(due)
+    }
+
+    // The third limit in a row opens the breaker: a probe it turns away waits for it, and its trial meets the limit again.
+    expect(waits).toEqual([3_000, 3_000, 3_000, OPEN_MS, 3_000, OPEN_MS, 3_000, OPEN_MS, 3_000, OPEN_MS])
+    expect(openai.noteRequests).toHaveLength(MOST_READING_TRIES + 1)
+    expect(tries(db)).toEqual([expect.objectContaining({ chunkId: "keys", attempts: 0, lastError: null })])
+  })
+
+  test("counts no try against a chunk the open breaker turned away, rests the queue until it lets a call through, then sends one chunk first", async () => {
+    const { seams, openai, db, clock } = openReadingBench()
+    waiting(
+      seams,
+      ["alpha", "bravo", "charlie"].map((name) => chunkOf(`${name} the limit is 3`, { accountId: RUN }))
+    )
+    // Three calls the provider is away for open the role's breaker; each asked for a wait no retry takes, so each was sent once.
+    const away = { fail: new ProviderError("openai", "unavailable", 503, 5_000) }
+    openai.noteReply([away]).noteReply([away]).noteReply([away]).noteReplyAlways([NOTHING])
+    const read = reader(seams)
+
+    await read()
+    const failed = tries(db).map(({ attempts, lastError }) => [attempts, lastError])
+    clock.advance(FIRST_READING_WAIT_MS)
+    await read()
+    const turnedAway = {
+      sent: openai.noteRequests.length,
+      metered: calls(db).map(({ purposeRef, errorCode }) => [purposeRef, errorCode]),
+      queue: tries(db).map(({ dueAt, attempts }) => [dueAt, attempts])
+    }
+    clock.advance(OPEN_MS)
+    await read()
+    const trial = openai.noteRequests.length
+    await read()
+
+    expect(failed).toEqual([
+      [1, "unavailable"],
+      [1, "unavailable"],
+      [1, "unavailable"]
+    ])
+    expect(turnedAway).toEqual({
+      sent: 3,
+      metered: [
+        ["alpha", "unavailable"],
+        ["bravo", "unavailable"],
+        ["charlie", "unavailable"],
+        ["alpha", "breaker_open"]
+      ],
+      queue: [
+        [after(90_000), 1],
+        [after(90_000), 1],
+        [after(90_000), 1]
+      ]
+    })
+    expect(trial).toBe(4)
+    expect(openai.noteRequests.map(titleOf)).toEqual(["alpha", "bravo", "charlie", "alpha", "bravo", "charlie"])
+    expect(countReadings(db)).toEqual({ read: 3, waiting: 0, failing: 0, failure: null })
   })
 
   test("calls off what a run still waits for after 40,000 ms, and not a millisecond sooner, and tries that chunk again later", async () => {

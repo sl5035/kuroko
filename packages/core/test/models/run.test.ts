@@ -5,6 +5,7 @@ import type { ProviderClient } from "../../src/models/registry"
 import { EMBED_BATCH, EMBED_LIMIT_MS, FIRST_RETRY_MS, LONG_REPLY_MS, LONGEST_RETRY_MS, ROLE_LIMITS, STALL_MS } from "../../src/models/run"
 import {
   ProviderError,
+  TurnedAwayError,
   type LlmEvent,
   type LlmReplay,
   type LlmToolCall,
@@ -996,6 +997,8 @@ describe("a call that is sent once", () => {
       { failure: "timeout" }
     ])
     expect(fourth).toMatchObject({ provider: "openai", failure: "unavailable" })
+    // Told apart from a provider that is away: nothing was sent, so its caller may wait for the breaker instead of counting a failure.
+    expect([fourth, fifth].map((failure) => failure instanceof TurnedAwayError)).toEqual([true, true])
     expect(afterTheFourth).toEqual({ requests: 3, lastRow: ["error", "breaker_open"] })
     expect(fifth).toMatchObject({ provider: "openai", failure: "unavailable" })
     expect(requestsJustBefore).toBe(3)
