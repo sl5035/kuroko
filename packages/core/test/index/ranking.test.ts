@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { createRanker, MEANING_CANDIDATES, WORD_DEPTH, type Ranked } from "../../src/index/ranking"
+import { createRanker, MEANING_CANDIDATES, MEANING_PLACES, WORD_DEPTH, type Ranked } from "../../src/index/ranking"
 import type { RetrievalFilters } from "../../src/index/types"
 import { derivationHandlers } from "../../src/ingest/derive"
 import { embedBatch } from "../../src/ingest/embed"
@@ -123,7 +123,7 @@ describe("the ranking answers rest on", () => {
     expect(ranked.hits.map((hit) => hit.named)).toEqual([true, true, false])
   })
 
-  test("scores a chunk by the nearer of its own vector and its nearest note's", async () => {
+  test("places a chunk by meaning by the nearer of its own vector and its nearest note's", async () => {
     const { bench, index, rank } = await ranking([
       document("doc-choice", { title: "Checkout thread", text: "ok, going with the second one then" }),
       document("doc-shortlist", { title: "Vendor shortlist", text: "The payments vendor is still open." })
@@ -133,14 +133,45 @@ describe("the ranking answers rest on", () => {
 
     const ranked = await rank({ query: "which vendor is chosen for payments", limit: 100, budget: "asked" })
 
-    const [choice, shortlist] = ranked.hits
-    expect(titles(bench, ranked)).toEqual(["Checkout thread", "Vendor shortlist"])
-    expect(choice?.note).toBeGreaterThan(choice?.own ?? 1)
-    expect(choice?.score).toBe(choice?.note)
-    // The other chunk's own words lie nearer the question than the first one's, and its note does not.
+    const [shortlist, choice] = ranked.hits
+    // The first chunk's note lies nearest the question, and its own words farther than the other chunk's.
+    expect(choice?.note).toBeGreaterThan(Math.max(choice?.own ?? 1, shortlist?.own ?? 1, shortlist?.note ?? 1))
     expect(shortlist?.own).toBeGreaterThan(choice?.own ?? 1)
-    expect(shortlist?.score).toBe(shortlist?.own)
-    expect(choice?.found).toEqual(["chunk", "note"])
+    // So it is first by meaning; the other is second, and first of what the keyword leg found, which notes are no part of.
+    expect(titles(bench, ranked)).toEqual(["Vendor shortlist", "Checkout thread"])
+    expect(ranked.hits.map(({ score }) => score)).toEqual([1 / 62 + 1 / 61, 1 / 61])
+    expect(ranked.hits.map(({ found }) => found)).toEqual([
+      ["keyword", "chunk", "note"],
+      ["chunk", "note"]
+    ])
+  })
+
+  test("orders each part by the reciprocal ranks of a chunk's place by meaning and its place in the keyword leg's list", async () => {
+    const { bench, index, ranked } = rankingByHand()
+    vectored(bench.db, index, "nearest", signed(0, true))
+    vectored(bench.db, index, "worded", signed(1, true), { text: "worded holds the unmatched word" })
+
+    const { hits } = await ranked()
+
+    // The chunk the keyword leg found lies a little farther by meaning, and comes first.
+    expect(hits.map(({ chunkId, own, score }) => ({ chunkId, own, score }))).toEqual([
+      { chunkId: "worded", own: expect.closeTo(0.992, 3), score: 1 / 62 + 1 / 61 },
+      { chunkId: "nearest", own: expect.closeTo(1, 5), score: 1 / 61 }
+    ])
+  })
+
+  test("puts the nearer by meaning first of two chunks of equal score", async () => {
+    const { bench, index, ranked } = rankingByHand()
+    vectored(bench.db, index, "farther", signed(1, true), { text: "unmatched" })
+    vectored(bench.db, index, "nearer", signed(0, true), { text: "nearer holds the unmatched word among a good many other words" })
+
+    const { hits } = await ranked()
+
+    // Second by meaning and first by word, and first by meaning and second by word.
+    expect(hits.map(({ chunkId, score }) => ({ chunkId, score }))).toEqual([
+      { chunkId: "nearer", score: 1 / 61 + 1 / 62 },
+      { chunkId: "farther", score: 1 / 62 + 1 / 61 }
+    ])
   })
 
   test("ranks equals in the order of their rows", async () => {
@@ -173,12 +204,12 @@ describe("the ranking answers rest on", () => {
 
     const ranked = await rank({ query: "ENG-142 signing keys rotated", limit: 100, budget: "asked" })
 
-    // The chunk that settles nothing holds more of the question's words, and comes last all the same.
+    // The chunk that settles nothing is second in the keyword leg's list, and comes last all the same.
     expect(titles(bench, ranked)).toEqual(["ENG-142 Rotate the signing keys", "Rotation", "Signing keys"])
     expect(ranked.hits.map(({ own, note, score }) => [own, note, score])).toEqual([
-      [null, null, 0],
-      [null, null, 0],
-      [null, null, 0]
+      [null, null, 1 / 61],
+      [null, null, 1 / 63],
+      [null, null, 1 / 62]
     ])
     expect(ranked.legs).toEqual({ exact: "ok", keyword: "ok", vector: "failed" })
   })
@@ -275,6 +306,22 @@ describe("the ranking answers rest on", () => {
       expect(await ask()).toBe(100)
     })
 
+    test("adds the place of the 100 chunks nearest by meaning to their score, and of none farther", async () => {
+      const { bench, index, ranked } = rankingByHand()
+      bench.db.transaction(() => {
+        for (let n = 0; n < 101; n++) vectored(bench.db, index, `alike-${n}`, signed(0, true))
+      })
+
+      const { hits } = await ranked(1_000)
+
+      expect(MEANING_PLACES).toBe(100)
+      expect(hits.slice(98).map(({ chunkId, score }) => ({ chunkId, score }))).toEqual([
+        { chunkId: "alike-98", score: 1 / 159 },
+        { chunkId: "alike-99", score: 1 / 160 },
+        { chunkId: "alike-100", score: 0 }
+      ])
+    })
+
     test("scores the 400 chunks nearest by sign bits by their whole vectors, and never the 401st, though it lies nearest", async () => {
       const { bench, index, ranked } = rankingByHand()
       bench.db.transaction(() => {
@@ -339,7 +386,7 @@ describe("the reference ranking, which scores every chunk", () => {
     expect((await ranked()).hits.map((hit) => hit.chunkId)).not.toContain("target")
   })
 
-  test("is what the ranking's first hundred equal, on 1,500 chunks near a few topics, a third settled by two notes and a third by none", async () => {
+  test("is what the ranking's first hundred equal, on 1,500 chunks near a few topics, a third read with two notes, a third with none", async () => {
     const bench = openVectorBench()
     const model = { model: "topics", dimensions: 128 }
     const index = wordIndex(bench.db, model)
@@ -348,7 +395,7 @@ describe("the reference ranking, which scores every chunk", () => {
     const nearTopic = (): Float32Array => near(topics[Math.floor(random.next() * topics.length)] ?? QUERY, 0.08, random)
     bench.db.transaction(() => {
       for (let n = 0; n < 1_500; n++) {
-        const chunk = chunkOf(`chunk-${n} is about a topic`, { id: `chunk-${n}` })
+        const chunk = chunkOf(`chunk-${n} is about a topic${n % 7 === 0 ? " quoll" : ""}`, { id: `chunk-${n}` })
         embedded(bench.db, index, chunk, nearTopic())
         if (n % 3 === 0) readWith(bench.db, index, chunk, [`chunk ${n} settles one`, `chunk ${n} settles two`], [nearTopic(), nearTopic()])
         if (n % 3 === 1) readWith(bench.db, index, chunk, [])
@@ -358,8 +405,8 @@ describe("the reference ranking, which scores every chunk", () => {
 
     for (let question = 0; question < 6; question++) {
       const vector = nearTopic()
-      const { hits } = await rank({ query: "unmatched", limit: 100, vector, budget: "asked" })
-      const reference = referenceRanking(bench.db, index, "unmatched", vector).slice(0, 100)
+      const { hits } = await rank({ query: "quoll", limit: 100, vector, budget: "asked" })
+      const reference = referenceRanking(bench.db, index, "quoll", vector).slice(0, 100)
       expect(hits.map((hit) => hit.chunkId)).toEqual(reference.map((chunk) => chunk.chunkId))
     }
   })

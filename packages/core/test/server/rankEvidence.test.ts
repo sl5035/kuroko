@@ -74,10 +74,11 @@ describe("dev.rankEvidence", () => {
       stale: 0,
       rankMs: 0
     })
-    const { hits, shown } = ranked as { hits: { chunkId: string; own: number; score: number }[]; shown: string[] }
+    const { hits, shown } = ranked as { hits: { chunkId: string; score: number }[]; shown: string[] }
     expect(hits.map((hit) => titleOf(hit.chunkId))).toEqual(["ENG-142 Rotate the signing keys", "Launch plan", "Signing keys"])
     expect(shown).toEqual(hits.map((hit) => hit.chunkId))
-    for (const hit of hits) expect(hit.score).toBe(hit.own)
+    // The signing keys lie nearest by meaning and are second by word; the item is second by meaning and first by word.
+    expect(hits.map((hit) => hit.score)).toEqual([1 / 62 + 1 / 61, 1 / 63, 1 / 61 + 1 / 62])
   })
 
   test("ranks a chunk cut from a version that is no longer the document's latest, and shows it not, counting it as stale", async () => {

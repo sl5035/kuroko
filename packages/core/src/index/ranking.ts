@@ -1,6 +1,7 @@
 import { RANK_LEGS, type RankLeg } from "@kuroko/protocol"
 import type { Db } from "../store/database"
 import { chunkSettlements } from "../store/notes"
+import { RANK_CONSTANT } from "./fusion"
 import type { KeywordHit } from "./keyword"
 import { createSearchLegs, legStatuses, type LegsFound, type RetrieverDependencies } from "./retrieval"
 import type { Ranking, RetrievalLeg, RetrievedChunk, RetrieveInput } from "./types"
@@ -13,6 +14,8 @@ export const WORD_DEPTH = 100
  * settling nothing, and by their notes. Every chunk the legs bring is scored by its own vector and every note of it.
  */
 export const MEANING_CANDIDATES = 400
+/** How many of the chunks nearest by meaning add their place to a chunk's score, as the keyword leg's hits add theirs. */
+export const MEANING_PLACES = 100
 
 /** A chunk as a ranking places it, with why it stands there. */
 export interface RankedChunk extends RetrievedChunk {
@@ -43,9 +46,8 @@ interface MeaningFound extends MeaningScore {
 
 /**
  * Builds the ranking that answers rest on: the chunks of an item the question names by key first, then the rest, and in each those a
- * reading found settling nothing last; each part nearest by meaning first. A chunk lies as near as the larger of its own vector's cosine
- * with the question's and its nearest note's. Without a vector, as when search by meaning could not take part, each part keeps the order
- * the words found its chunks in.
+ * reading found settling nothing last. A chunk lies as near as the larger of its own vector's cosine with the question's and its nearest
+ * note's, and each part is ordered by reciprocal rank over its place among the 100 nearest chunks and its place in the keyword leg's list.
  */
 export function createRanker(dependencies: RetrieverDependencies): (input: RetrieveInput) => Promise<Ranked> {
   const { db, clock } = dependencies
@@ -93,14 +95,22 @@ function rankFound(db: Db, { exact, keyword, meaning }: LegsFound<MeaningFound>)
   const settles = chunkSettlements(db, [...chunks.keys()])
   const placed = [...chunks.values()].map((candidate) => {
     const settled = settles.get(candidate.chunkRowid) ?? null
-    return { candidate, settled, group: groupOf(candidate.found.has("exact"), settled), meaning: meaningOf(candidate) }
+    return { candidate, settled, group: groupOf(candidate.found.has("exact"), settled), meaning: meaningOf(candidate), score: 0 }
   })
-  return placed.sort(inOrder).map(({ candidate, settled, meaning }) => {
+  const nearest = placed.filter((chunk) => chunk.meaning !== null).sort(byMeaning)
+  const meaningPlace = new Map(nearest.slice(0, MEANING_PLACES).map((chunk, place) => [chunk.candidate.chunkRowid, place]))
+  for (const chunk of placed) chunk.score = worth(meaningPlace.get(chunk.candidate.chunkRowid)) + worth(chunk.candidate.keywordRank)
+  return placed.sort(inOrder).map(({ candidate, settled, score }) => {
     const { chunkRowid, chunkId, own, note, found } = candidate
     const named = found.has("exact")
     const legs = retrievalLegs(found)
-    return { chunkRowid, chunkId, score: meaning ?? 0, legs, named, settled, own, note, found: RANK_LEGS.filter((leg) => found.has(leg)) }
+    return { chunkRowid, chunkId, score, legs, named, settled, own, note, found: RANK_LEGS.filter((leg) => found.has(leg)) }
   })
+}
+
+/** What a place in a list, from 0, adds to a chunk's score; none where the chunk is not in the list. */
+function worth(place: number | null | undefined): number {
+  return place === null || place === undefined ? 0 : 1 / (RANK_CONSTANT + place + 1)
 }
 
 /** A chunk a leg found, with what the legs said of it. */
@@ -115,6 +125,8 @@ interface Placed {
   settled: boolean | null
   group: number
   meaning: number | null
+  /** The reciprocal ranks of its place by meaning and in the keyword leg's list, added. */
+  score: number
 }
 
 /** The group a chunk is ranked in: the named item's chunks first, and in each part those a reading found settling nothing last. */
@@ -128,20 +140,17 @@ function meaningOf({ own, note }: Pick<Candidate, "own" | "note">): number | nul
   return note === null ? own : Math.max(own, note)
 }
 
-/**
- * The ranking's order: by group, then nearest by meaning; a chunk with no score comes after those with one, and among those the keyword
- * leg's order holds. Equals come in the order of their rows.
- */
+/** The ranking's order: by group, then by score; equal scores nearest by meaning first, then in the order of their rows. */
 function inOrder(first: Placed, second: Placed): number {
-  if (first.group !== second.group) return first.group - second.group
+  return first.group - second.group || second.score - first.score || byMeaning(first, second)
+}
+
+/** Nearest by meaning first, a chunk with no cosine after those with one; equals in the order of their rows. */
+function byMeaning(first: Placed, second: Placed): number {
   if (first.meaning !== null && second.meaning !== null) return second.meaning - first.meaning || byRow(first, second)
   if (first.meaning !== null) return -1
   if (second.meaning !== null) return 1
-  return wordRank(first) - wordRank(second) || byRow(first, second)
-}
-
-function wordRank({ candidate }: Placed): number {
-  return candidate.keywordRank ?? Number.MAX_SAFE_INTEGER
+  return byRow(first, second)
 }
 
 function byRow(first: Placed, second: Placed): number {

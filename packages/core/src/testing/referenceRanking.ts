@@ -1,5 +1,6 @@
+import { RANK_CONSTANT } from "../index/fusion"
 import { searchKeys, searchKeyword } from "../index/keyword"
-import { WORD_DEPTH } from "../index/ranking"
+import { MEANING_PLACES, WORD_DEPTH } from "../index/ranking"
 import type { Db } from "../store/database"
 import { fullTable, notesTable, vectorBytes, type VectorIndex } from "../store/vectors"
 
@@ -24,8 +25,8 @@ interface Scored {
 /**
  * The ranking answers rest on, worked out with no first pass: every chunk of an account not on its way out is scored by its whole vector
  * and by every note of it, where the core's ranking scores only the chunks its first passes keep. A chunk a reading found settling nothing
- * goes behind the others, as in the core's. The legs by key and by word are the core's own, which look at every chunk. Given no vector,
- * nothing is scored. What the core's ranking has to equal in its first chunks.
+ * goes behind the others, and places by meaning and by word are fused, as in the core's. The legs by key and by word are the core's own,
+ * which look at every chunk. Given no vector, nothing is scored by meaning. What the core's ranking has to equal in its first chunks.
  */
 export function referenceRanking(db: Db, index: VectorIndex, query: string, vector: Float32Array | undefined): ReferenceChunk[] {
   const named = new Set(searchKeys(db, { query, limit: WORD_DEPTH }).map((hit) => hit.chunkRowid))
@@ -36,15 +37,23 @@ export function referenceRanking(db: Db, index: VectorIndex, query: string, vect
   const placed = chunks.map((chunk) => {
     const meaning = chunk.own === null ? chunk.note : chunk.note === null ? chunk.own : Math.max(chunk.own, chunk.note)
     const group = (named.has(chunk.chunkRowid) ? 0 : 2) + (chunk.settled === 0 ? 1 : 0)
-    return { chunk, meaning, group, word: wordRank.get(chunk.chunkRowid) ?? Number.MAX_SAFE_INTEGER }
+    return { chunk, meaning, group, score: 0 }
   })
-  placed.sort((first, second) => {
-    if (first.group !== second.group) return first.group - second.group
+  const byMeaning = (first: (typeof placed)[number], second: (typeof placed)[number]): number => {
     if (first.meaning !== null && second.meaning !== null && first.meaning !== second.meaning) return second.meaning - first.meaning
     if ((first.meaning === null) !== (second.meaning === null)) return first.meaning === null ? 1 : -1
-    if (first.meaning === null && first.word !== second.word) return first.word - second.word
     return first.chunk.chunkRowid - second.chunk.chunkRowid
-  })
+  }
+  const meaningPlace = new Map(
+    placed
+      .filter((chunk) => chunk.meaning !== null)
+      .sort(byMeaning)
+      .slice(0, MEANING_PLACES)
+      .map((chunk, place) => [chunk.chunk.chunkRowid, place])
+  )
+  const worth = (place: number | undefined): number => (place === undefined ? 0 : 1 / (RANK_CONSTANT + place + 1))
+  for (const chunk of placed) chunk.score = worth(meaningPlace.get(chunk.chunk.chunkRowid)) + worth(wordRank.get(chunk.chunk.chunkRowid))
+  placed.sort((first, second) => first.group - second.group || second.score - first.score || byMeaning(first, second))
   return placed.map(({ chunk: { chunkRowid, chunkId, settled, own, note } }) => {
     return { chunkRowid, chunkId, named: named.has(chunkRowid), settled: settled === null ? null : settled === 1, own, note }
   })
