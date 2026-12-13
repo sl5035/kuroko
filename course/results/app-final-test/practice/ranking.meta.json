@@ -1,0 +1,72 @@
+{
+  "provider": "openai",
+  "models": {
+    "answer": "gpt-6.2-sol",
+    "answerEffort": "low",
+    "small": "gpt-6-luna",
+    "smallEffort": "none",
+    "checkEffort": "low",
+    "embedding": "text-embedding-3-small"
+  },
+  "topHits": 8,
+  "mostTrackerItems": 5,
+  "itemsInPlay": "among the hits, or mentioned by key in the question or a hit",
+  "promptHash": "b8d821b69df9c56bbfedb9028b8728353cb0331c56686ef55f46863f95b29834",
+  "everyKindPromptHash": "7afacb172739584d9acbe1bf0fbc3ac64775232e3c3d5c9e2bd5bb9bb322dec9",
+  "homes": {
+    "dir": "study-runs/app/rank/run-d/homes",
+    "prepared": {
+      "team-1001 on": "c29fd9fb096ebe64b96cc7fc612f37e3e39a409f8481975187a68fe4b9399b12",
+      "team-1002 on": "9e96d093da6f86a80ced80aa879c62fce0a817413f34a91e4af69d312d582ce0"
+    },
+    "mostPacked": 11,
+    "packs": {
+      "timeline-built": {
+        "home": "off",
+        "spokenInRecords": false,
+        "replacedDecisionMarks": false
+      },
+      "timeline-full": {
+        "home": "on",
+        "spokenInRecords": true,
+        "replacedDecisionMarks": true
+      },
+      "full-no-spoken": {
+        "home": "on",
+        "spokenInRecords": false,
+        "replacedDecisionMarks": true
+      },
+      "full-no-marks": {
+        "home": "on",
+        "spokenInRecords": true,
+        "replacedDecisionMarks": false
+      },
+      "full-no-linking": {
+        "home": "off",
+        "spokenInRecords": true,
+        "replacedDecisionMarks": true
+      },
+      "timeline-built-small": {
+        "home": "off",
+        "spokenInRecords": false,
+        "replacedDecisionMarks": false
+      },
+      "timeline-full-small": {
+        "home": "on",
+        "spokenInRecords": true,
+        "replacedDecisionMarks": true
+      },
+      "wide-full": {
+        "home": "on",
+        "spokenInRecords": true,
+        "replacedDecisionMarks": true
+      }
+    }
+  },
+  "budget": {
+    "characters": 12000,
+    "deepHits": 50,
+    "mostPicked": 100
+  },
+  "commit": "608fb8fae60da69b18ef9b3af87298320db544be"
+}

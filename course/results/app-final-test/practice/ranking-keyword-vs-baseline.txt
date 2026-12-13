@@ -1,0 +1,11 @@
+questions: 672 in all, 288 primary, 168 neither changed nor history
+gaps: old {'missing': 0, 'failed': 0, 'ungraded': 0}, new {'missing': 0, 'failed': 0, 'ungraded': 0}
+(1) bar: new 260/288 = 90.3%, low 86.3% (Wilson 86.3%, workspaces 87.8%): met
+(2) lead: new 90.3% vs old 44.1%, difference +46.2 points, 135 won 2 lost, exact McNemar p 1.09e-37: met
+(3) no harm: new 165/168 vs old 160/168, difference +2.98 points, 7 won 2 lost, low -0.49 points (workspaces +0.00, paired Wald -0.49): met
+(4) time: median new 1870 ms vs old 1680 ms, p95 new 2516 ms: met
+rule MET
+  changed        n  320  new 91.2%  old 49.7%
+  history        n  184  new 85.3%  old 38.6%
+  unanswerable   n   48  new 100.0%  old 100.0%
+  unchanged      n  120  new 97.5%  old 93.3%

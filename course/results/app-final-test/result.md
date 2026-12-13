@@ -51,7 +51,7 @@ How each condition came out:
 - The old app had 2 provider errors. They were asked again once, as the freeze allows. Neither app has a missing, failed or ungraded answer.
 - Claude Sonnet 5.5 graded every answer, through scoring code that is the same at both commits.
 - The evaluation's own analysis, in `analysis-new.*` and `analysis-old.*`, gives the same counts as `final_test.py`.
-- Before the freeze, the whole new app was measured on the 8 practice workspaces against the old app. It met the same rule there with 263 of 288 (91.3%). That run is in `practice/`.
+- Before the freeze, the whole new app was measured on the 8 practice workspaces against the old app. It met the same rule there with 263 of 288 (91.3%). That run is in `practice/`, beside every earlier practice run of the build, each read against the old app by `final_test.py`.
 
 ## The files
 
@@ -60,4 +60,7 @@ How each condition came out:
 - `run.sh` and `write_freeze.py`: the run's stages and the script that wrote the freeze. They differ from the frozen files only in folder paths: this Mac's paths became `$ROOT`, which the two scripts now read from the environment.
 - `final-test.json` and `final-test.txt`: the outcome of each condition.
 - `new.jsonl.gz` and `old.jsonl.gz`: every answer, with its model and text. The grades and the evidence each answer was shown are beside them, and the settings of each run are in the `.meta.json` files.
+- `practice/`: each practice run against the old app, with its settings in a `.meta.json` file.
+- `read-by-hand.md`: the new app's wrong answers to questions about who held a tracker item on a given day, read after the test.
+- `spend.jsonl`: what each paid run of the build and the test cost.
 - The cassettes of the reading at ingest hold about 1.5 GB, so they are kept on the author's Mac and not here.
