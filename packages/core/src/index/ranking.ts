@@ -13,7 +13,7 @@ export const WORD_DEPTH = 100
  * How many chunks each search by meaning keeps by sign bits to be scored by their whole vectors: of all chunks, of those no reading found
  * settling nothing, and by their notes. Every chunk the legs bring is scored by its own vector and every note of it.
  */
-export const MEANING_CANDIDATES = 400
+export const MEANING_CANDIDATES = 1_600
 /** How many of the chunks nearest by meaning add their place to a chunk's score, as the keyword leg's hits add theirs. */
 export const MEANING_PLACES = 100
 

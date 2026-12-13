@@ -322,46 +322,46 @@ describe("the ranking answers rest on", () => {
       ])
     })
 
-    test("scores the 400 chunks nearest by sign bits by their whole vectors, and never the 401st, though it lies nearest", async () => {
+    test("scores the 1,600 chunks nearest by sign bits by their whole vectors, and never the 1,601st, though it lies nearest", async () => {
       const { bench, index, ranked } = rankingByHand()
       bench.db.transaction(() => {
-        for (let n = 0; n < 399; n++) vectored(bench.db, index, `decoy-${n}`, signed(0, false))
+        for (let n = 0; n < 1_599; n++) vectored(bench.db, index, `decoy-${n}`, signed(0, false))
         vectored(bench.db, index, "target", signed(1, true))
       })
 
-      expect(MEANING_CANDIDATES).toBe(400)
+      expect(MEANING_CANDIDATES).toBe(1_600)
       expect((await ranked()).hits[0]?.chunkId).toBe("target")
-      vectored(bench.db, index, "decoy-399", signed(0, false))
+      vectored(bench.db, index, "decoy-1599", signed(0, false))
       expect((await ranked()).hits.map((hit) => hit.chunkId)).not.toContain("target")
     })
 
-    test("scores besides them the 400 nearest no reading found settling nothing, however far down the others they lie", async () => {
+    test("scores besides them the 1,600 nearest no reading found settling nothing, however far down the others they lie", async () => {
       const { bench, index, ranked } = rankingByHand()
       bench.db.transaction(() => {
-        for (let n = 0; n < 400; n++) {
+        for (let n = 0; n < 1_600; n++) {
           const talk = chunkOf(`talk-${n} is stored`, { id: `talk-${n}` })
           embedded(bench.db, index, talk, signed(0, false))
           readWith(bench.db, undefined, talk, [])
         }
-        for (let n = 0; n < 399; n++) settledChunk(bench.db, index, `settled-${n}`, signed(1, false))
+        for (let n = 0; n < 1_599; n++) settledChunk(bench.db, index, `settled-${n}`, signed(1, false))
         settledChunk(bench.db, index, "target", signed(2, true))
       })
 
       expect((await ranked()).hits[0]).toMatchObject({ chunkId: "target", settled: true, found: ["chunk"] })
-      settledChunk(bench.db, index, "settled-399", signed(1, false))
+      settledChunk(bench.db, index, "settled-1599", signed(1, false))
       expect((await ranked()).hits.map((hit) => hit.chunkId)).not.toContain("target")
     })
 
-    test("scores the 400 chunks whose notes lie nearest by sign bits, and never the 401st, though its note lies nearest", async () => {
+    test("scores the 1,600 chunks whose notes lie nearest by sign bits, and never the 1,601st, though its note lies nearest", async () => {
       const { bench, index, ranked } = rankingByHand()
       bench.db.transaction(() => {
         vectored(bench.db, index, "far", signed(HAND_MADE.dimensions, false))
-        for (let n = 0; n < 399; n++) settledChunk(bench.db, index, `noted-${n}`, null, signed(0, false))
+        for (let n = 0; n < 1_599; n++) settledChunk(bench.db, index, `noted-${n}`, null, signed(0, false))
         settledChunk(bench.db, index, "target", null, signed(1, true))
       })
 
       expect((await ranked()).hits[0]).toMatchObject({ chunkId: "target", own: null, found: ["note"] })
-      settledChunk(bench.db, index, "noted-399", null, signed(0, false))
+      settledChunk(bench.db, index, "noted-1599", null, signed(0, false))
       expect((await ranked()).hits.map((hit) => hit.chunkId)).not.toContain("target")
     })
   })
