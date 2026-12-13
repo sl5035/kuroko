@@ -107,7 +107,7 @@ export function runsSentAccount(db: Db, accountId: string, limit: number): strin
 
 /**
  * Units of the kinds named that hold a chunk and were never read, of an account the core runs or of the user's kept meetings, at
- * most `limit` after `after` in the order of account, source and key: what a start owes extraction. A direct message's are none.
+ * most `limit` after `after` in the order of account, source and key: what is owed extraction. A direct message's are none.
  */
 export function unitsOwedExtraction(db: Db, page: { kinds: readonly string[]; after: UnitRef | null; limit: number }): UnitRef[] {
   // A unit is found by its first chunk, which carries its kind and its visibility. The chunks come first in the join, in the

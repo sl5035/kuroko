@@ -117,7 +117,10 @@ export interface StartCoreOptions {
    * that runs nothing, whatever its platform brings, which a run from the source tree asks for so that the tests of the whole app run none.
    */
   tmutil?: boolean
-  /** Whether an answer marks an excerpt that states a decision a later written one replaced, as when omitted: false is for evaluation. */
+  /**
+   * Whether `dev.packEvidence` marks an excerpt that states a decision a later written one replaced, as it does when omitted; an answer
+   * marks none.
+   */
   replacedDecisionMarks?: boolean
   /** Whether a decision whose question names no topic is looked for by search, as when omitted: false, for an evaluation, by name alone. */
   topicsByMeaning?: boolean

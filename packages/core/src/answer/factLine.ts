@@ -25,7 +25,8 @@ const OWN_RECORD: ReadonlySet<EffectiveBasis> = new Set(["recorded", "created", 
 
 /**
  * The line that says what the item's record holds of one property now, in its words, with the day and the value before for a change
- * the source recorded. Undefined where it holds no one value now, while a weaker source proposes another, or for a value with no words.
+ * the source recorded. Undefined where it holds no one value now, while the record leaves an open stretch unasserted, or for a value with
+ * no words.
  */
 export function factLine(label: string, predicate: AskedPredicate, facts: readonly DatedFact[]): FactLine | undefined {
   if (unsettled(facts)) return undefined
@@ -105,7 +106,8 @@ export interface StretchLine {
 
 /**
  * What an item's own record says of its owner, status and due date: a line for each value a field held, oldest first, with the days the
- * source recorded. A field says nothing while a weaker source proposes a value, or where a value is another object's word or has none.
+ * source recorded. A field says nothing while the record leaves an open stretch of it unasserted, or where a value is another object's
+ * word or has none.
  */
 export function recordLines(facts: readonly DatedFact[]): RecordLine[] {
   return recordStretches(facts).map(({ line }) => line)

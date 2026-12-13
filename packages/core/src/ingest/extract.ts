@@ -202,7 +202,10 @@ export function extractionHandlers(seams: ExtractSeams): JobHandlers {
   }
 }
 
-/** Queues every unit a start owes extraction, a page at a time with a turn of the event loop after each, and returns how many. */
+/**
+ * Queues every unit owed extraction, a page at a time with a turn of the event loop after each, and returns how many; no start of a
+ * core calls it.
+ */
 export async function enqueueExtractionOwed(seams: { db: Db; clock: Clock; random: Random }): Promise<number> {
   const { db, clock } = seams
   let queued = 0
@@ -225,7 +228,7 @@ export async function enqueueExtractionOwed(seams: { db: Db; clock: Clock; rando
 
 /**
  * The model that serves the `extract` role now, or null while none does. Its setting alone is read, and one that no longer fits goes
- * unlogged: every cut asks this, and each call of the model logs it already.
+ * unlogged: each queued reading asks this when it runs, and each call of the model logs it already.
  */
 export function servingExtractionModel(db: Db, secrets: Secrets, catalog: ModelCatalog): string | null {
   return servingRoleModel(db, secrets, catalog, "extract")
