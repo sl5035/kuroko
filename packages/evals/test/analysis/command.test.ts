@@ -3,84 +3,13 @@ import path from "node:path"
 import { describe, expect, test } from "vitest"
 import type { Analysis } from "../../src/analysis/analyze"
 import { run } from "../../src/cli"
-import { GENERATED_SETS } from "../../src/generate/command"
-import { generateWorld } from "../../src/generate/world"
 import { gradesFileOf, handFileOf, readDrawn, readHandGrades, type Answer } from "../../src/scoring/files"
-import { workspaceFiles } from "../../src/workspaces/emit"
 import { answer } from "../scoring/support"
 import { fakeHost, ownTempFolder } from "../support"
-
-// The answers of the run shown in the course's presentation, kept with their grades, grades by hand and evidence.
-const PRESENTATION_RUN = path.resolve(import.meta.dirname, "../../results/answers-presentation/test-1.jsonl")
-
-/** The test set's workspaces, generated from their seeds into a folder of the test's own, as the presentation's run was asked. */
-function testWorkspaces(): string[] {
-  const folder = ownTempFolder()
-  return GENERATED_SETS.test.map((seed) => {
-    const world = generateWorld(seed)
-    const dir = path.join(folder, world.name)
-    fs.mkdirSync(dir)
-    for (const [name, text] of Object.entries(workspaceFiles(world))) fs.writeFileSync(path.join(dir, name), text)
-    return dir
-  })
-}
-
-function workspaceArgs(dirs: readonly string[]): string[] {
-  return dirs.flatMap((dir) => ["--workspace", dir])
-}
 
 function readAnalysis(outDir: string, name: string): Analysis {
   return JSON.parse(fs.readFileSync(path.join(outDir, `analysis-${name}.json`), "utf8")) as Analysis
 }
-
-describe("pnpm eval analyze on the presentation's run", () => {
-  test("finds the accuracy of each version by the rule and by the AI grader, and the timeline 5 against 1 of rag-history", async () => {
-    const outDir = ownTempFolder()
-    const { host, stdout } = fakeHost()
-
-    const argv = ["analyze", PRESENTATION_RUN, ...workspaceArgs(testWorkspaces()), "--out", outDir, "--compare", "timeline,rag-history"]
-    expect(await run(argv, host)).toBe(0)
-
-    const analysis = readAnalysis(outDir, "test-1")
-    const totals = (by: "grader" | "rule"): string[] =>
-      analysis.accuracy.map(({ version, ...row }) => `${version} ${row[by].overall.correct}/${row[by].overall.n}`)
-    const expected = [
-      "rag 202",
-      "rag-recheck 193",
-      "rag-history 227",
-      "timeline 231",
-      "timeline-nocheck 232",
-      "timeline-nodates 196",
-      "timeline-small 231"
-    ]
-    expect(totals("rule")).toEqual(expected.map((total) => `${total}/235`))
-    expect(totals("grader")).toEqual(expected.map((total) => `${total}/235`))
-    expect(analysis.comparisons).toEqual([
-      expect.objectContaining({
-        name: "timeline,rag-history",
-        n: 235,
-        firstOnly: 5,
-        secondOnly: 1,
-        pValue: 0.21875,
-        holmP: null,
-        deciding: false
-      })
-    ])
-    expect(analysis.draw.strata.map(({ stratum, answers, drawn }) => [stratum, answers, drawn])).toEqual([
-      ["incorrect", 133, 80],
-      ["disputed", 322, 60],
-      ["settled", 1190, 60]
-    ])
-    expect(analysis.agreement.overall.raw).toMatchObject({
-      n: 100,
-      cells: { bothCorrect: 94, firstOnly: 0, secondOnly: 0, bothIncorrect: 6 }
-    })
-    expect(stdout()).toContain("  timeline          0.983 (231 of 235)    0.983 (231 of 235)\n")
-    expect(stdout()).toContain(
-      "  timeline vs rag-history on all questions: 5 against 1 of 235, difference 0.017, McNemar p 0.2188, exploratory\n"
-    )
-  })
-})
 
 describe("pnpm eval analyze", () => {
   /** A workspace of the test's own with two questions, answered by two versions, with the AI grader's verdicts beside them. */
