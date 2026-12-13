@@ -12,7 +12,7 @@ import { readWorkspace, type Workspace } from "../answers/workspace"
 import { SILENT } from "../bench/search"
 import type { EvalHost } from "../cli"
 import { inCalendarZone } from "../extraction/command"
-import { homeFiles, readPrepared, workspaceHash, type HomeFiles, type Linking, type Prepared } from "./homes"
+import { homeFiles, readPrepared, workspaceHash, type HomeFiles, type Prepared } from "./homes"
 
 /** How many homes are prepared at a time unless a run is told otherwise. */
 export const DEFAULT_PREPARE_CONCURRENCY = 4
@@ -25,7 +25,6 @@ export const MOST_STILL_POLLS = 4_800
 export interface PrepareOptions {
   workspaces: string[]
   homes: string
-  linkings: Linking[]
   concurrency: number
   limitUsd: number
   /** Whether a home prepared already is prepared again from scratch, as after a change to how the core reads. */
@@ -40,10 +39,9 @@ export interface PrepareSeams {
   pause?: (ms: number) => Promise<void>
 }
 
-/** One home to prepare: a workspace under one setting of linking. */
+/** One home to prepare: a workspace's. */
 interface Job {
   workspace: Workspace
-  linking: Linking
   files: HomeFiles
 }
 
@@ -64,7 +62,6 @@ const EXIT_DONE = 0
 const EXIT_NOT_DONE = 1
 const CLIENT_NAME = "evals"
 const NO_KEY = "no key to prepare with: set OPENAI_API_KEY"
-const LINKING_CHOICES: Readonly<Record<string, Linking[]>> = { on: ["on"], off: ["off"], both: ["on", "off"] }
 // macOS holds a socket's path in 104 bytes, and one of them ends the string; a core's socket lies inside its home.
 const MOST_SOCKET_PATH_BYTES = 103
 const CASSETTE_LINE_SCHEMA = z.looseObject({ model: z.string() })
@@ -78,7 +75,6 @@ export function parsePrepareArgs(args: string[]): PrepareOptions | undefined {
       options: {
         workspace: { type: "string", multiple: true },
         homes: { type: "string" },
-        linking: { type: "string" },
         concurrency: { type: "string" },
         "limit-usd": { type: "string" },
         again: { type: "boolean" }
@@ -90,18 +86,16 @@ export function parsePrepareArgs(args: string[]): PrepareOptions | undefined {
     if (err instanceof Error && "code" in err && typeof err.code === "string" && err.code.startsWith("ERR_PARSE_ARGS_")) return undefined
     throw err
   }
-  const { workspace: workspaces = [], homes, linking = "on", concurrency = String(DEFAULT_PREPARE_CONCURRENCY) } = values
+  const { workspace: workspaces = [], homes, concurrency = String(DEFAULT_PREPARE_CONCURRENCY) } = values
   const limit = values["limit-usd"]
-  if (!Array.isArray(workspaces) || typeof homes !== "string" || typeof linking !== "string" || typeof concurrency !== "string")
-    return undefined
-  const linkings = Object.hasOwn(LINKING_CHOICES, linking) ? LINKING_CHOICES[linking] : undefined
-  if (workspaces.length === 0 || homes === "" || linkings === undefined || typeof limit !== "string") return undefined
+  if (!Array.isArray(workspaces) || typeof homes !== "string" || typeof concurrency !== "string") return undefined
+  if (workspaces.length === 0 || homes === "" || typeof limit !== "string") return undefined
   if (!/^\d+(\.\d+)?$/.test(limit) || !/^[1-9]\d?$/.test(concurrency)) return undefined
-  return { workspaces, homes, linkings, concurrency: Number(concurrency), limitUsd: Number(limit), again: values.again === true }
+  return { workspaces, homes, concurrency: Number(concurrency), limitUsd: Number(limit), again: values.again === true }
 }
 
 /**
- * Prepares a home for each workspace and linking asked for, a core of its own reading and embedding every chunk and note, its calls kept
+ * Prepares a home for each workspace asked for, a core of its own reading and embedding every chunk and note, its calls kept
  * beside it; a prepared home is kept unless asked again, a half-prepared one redone. Resolves to 0 once every home is prepared.
  */
 export async function runPrepare(options: PrepareOptions, host: EvalHost, seams: PrepareSeams): Promise<number> {
@@ -117,9 +111,7 @@ export async function runPrepare(options: PrepareOptions, host: EvalHost, seams:
     host.stderr.write(`two of the workspaces are named ${twice}: a home is kept under its workspace's name\n`)
     return EXIT_NOT_DONE
   }
-  const jobs = workspaces.flatMap((workspace) =>
-    options.linkings.map((linking) => ({ workspace, linking, files: homeFiles(options.homes, workspace.name, linking) }))
-  )
+  const jobs = workspaces.map((workspace) => ({ workspace, files: homeFiles(options.homes, workspace.name) }))
   const deep = jobs.find(({ files }) => Buffer.byteLength(homePaths(files.home).socket) > MOST_SOCKET_PATH_BYTES)
   if (deep !== undefined) {
     const bytes = Buffer.byteLength(homePaths(deep.files.home).socket)
@@ -133,7 +125,7 @@ export async function runPrepare(options: PrepareOptions, host: EvalHost, seams:
   const run: Run = { host, seams, apiKey, again: options.again, commit: commitNow(), spent, pastLimit: () => total() > options.limitUsd }
   const done = new Set<string>()
   await inLanes(jobs, options.concurrency, run.pastLimit, async (job) => {
-    const name = `${job.workspace.name} ${job.linking}`
+    const name = job.workspace.name
     try {
       const outcome = await prepared(run, job)
       if (outcome === undefined) {
@@ -162,7 +154,7 @@ function numbers({ chunks, read, unanswered, notes, seconds, costUsd }: Prepared
  * Prepares one home, or reads what its preparation came to where it was done already; undefined when the run's limit stopped it.
  * Throws for a home prepared from other files of the workspace, and for one that a running core owns.
  */
-async function prepared(run: Run, { workspace, linking, files }: Job): Promise<{ prepared: Prepared; already: boolean } | undefined> {
+async function prepared(run: Run, { workspace, files }: Job): Promise<{ prepared: Prepared; already: boolean } | undefined> {
   const hash = workspaceHash(workspace.dir)
   // Read only to be kept: a home prepared again is never asked what an earlier preparation of it came to.
   const kept = run.again ? undefined : readPrepared(files)
@@ -181,14 +173,13 @@ async function prepared(run: Run, { workspace, linking, files }: Job): Promise<{
     const why = wasPrepared
       ? "prepared already, and prepared again from scratch as asked"
       : "half-prepared, so it is prepared again from scratch"
-    run.host.stdout.write(`${workspace.name} ${linking}: ${why}\n`)
+    run.host.stdout.write(`${workspace.name}: ${why}\n`)
   }
   const began = run.seams.clock.monotonic()
-  const reading = await readOnOwnCore(run, { workspace, linking, files })
+  const reading = await readOnOwnCore(run, { workspace, files })
   if (reading === undefined) return undefined
   const done: Prepared = {
     workspace: workspace.name,
-    linking,
     workspaceHash: hash,
     chunks: reading.chunks,
     ...readingsIn(files.home, run.seams.clock),
@@ -214,7 +205,7 @@ async function refuseIfServed({ seams }: Run, home: string): Promise<void> {
  * Loads the workspace into a core of its own on the home that reads its chunks for search, every model call recorded beside it, and
  * waits for that work; resolves to the chunks loaded and the calls' cost, or to undefined once the run's limit stopped it.
  */
-async function readOnOwnCore(run: Run, { workspace, linking, files }: Job): Promise<Pick<Prepared, "chunks" | "costUsd"> | undefined> {
+async function readOnOwnCore(run: Run, { workspace, files }: Job): Promise<Pick<Prepared, "chunks" | "costUsd"> | undefined> {
   const { seams, apiKey } = run
   const pause = seams.pause ?? ((ms: number) => seams.clock.sleep(ms))
   fs.mkdirSync(files.home, { recursive: true })
@@ -225,7 +216,6 @@ async function readOnOwnCore(run: Run, { workspace, linking, files }: Job): Prom
     home: files.home,
     devMethods: true,
     cassette,
-    topicsByMeaning: linking === "on",
     readLoadedWorkspaces: true,
     ...seams.core,
     platform

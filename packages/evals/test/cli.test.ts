@@ -28,15 +28,6 @@ const USAGE = `usage: pnpm eval <command>
                      the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, and write its replies to
                      packages/evals/recordings/line-check-<provider>.jsonl and their score to
                      packages/evals/results/line-check-<provider>.json
-  record-extraction  put every labelled unit of what people write and say to the model that reads them for facts, with
-                     the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, print whether that model stays or the role moves up
-                     a tier, and write its replies to packages/evals/recordings/extraction-<provider>.jsonl and their
-                     score to packages/evals/results/extraction-<provider>.json
-  record-verdicts    put every pair of decisions written by hand to the model that judges whether the later replaces
-                     the earlier, with the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, print whether the verdict stays
-                     on that model or moves to the deep one, and write its replies to
-                     packages/evals/recordings/verdict-<provider>.jsonl and their score to
-                     packages/evals/results/verdict-<provider>.json
   record-notes --limit-usd <n>
                      load the small workspace into a core of its own that reads every chunk it reads for search with
                      OpenAI's model and the key in OPENAI_API_KEY, and write every call with its raw reply to
@@ -56,42 +47,32 @@ const USAGE = `usage: pnpm eval <command>
                      the median, the 95th percentile and the slowest of each, and keep no reply
   answers --workspace <dir> [--workspace <dir> …] --versions <a,b,…> --out <file> [--limit-usd <n>] [--concurrency <n>] [--homes <dir>]
           [--picks <file>] [--primary]
-                     load each workspace folder into a core of its own, or with --homes start a core on each home of it
-                     that prepare made, with the key in OPENAI_API_KEY, put every question of its questions.json to each
-                     named version of the answerer (rag, rag-recheck, rag-history, timeline, timeline-nocheck,
-                     timeline-nodates, timeline-small, rag-lines, rag-wide, same-layout, read-all, timeline-built,
-                     timeline-full, full-no-spoken, full-no-marks, full-no-linking, and the small model's rag-small,
-                     rag-history-small, rag-lines-small, rag-wide-small, same-layout-small, read-all-small,
-                     timeline-built-small and timeline-full-small, and rag-new, rag-history-new and timeline-tracker, shown
-                     what rag, rag-history and timeline are under the later versions' prompt, and wide-full, shown what
-                     rag-wide is with the records and marks of timeline-full's pack; those shown the product's
-                     pack only with --homes; rag-deep, shown as many of the 50 top hits as fit 12000 characters, and
+                     load each workspace folder into a core of its own, or with --homes start a core on its home that
+                     prepare made, with the key in OPENAI_API_KEY, put every question of its questions.json to each named
+                     version of the answerer (rag, rag-recheck, rag-history, timeline, timeline-nocheck, timeline-nodates,
+                     timeline-small, rag-lines, rag-wide, same-layout, read-all, and the small model's rag-small,
+                     rag-history-small, rag-lines-small, rag-wide-small, same-layout-small and read-all-small, and rag-new,
+                     rag-history-new and timeline-tracker, shown what rag, rag-history and timeline are under the later
+                     versions' prompt; rag-deep, shown as many of the 50 top hits as fit 12000 characters, and
                      decision-index, shown as many of the chunks <file> names for the question as fit them, a JSON line
                      for each question with its workspace, its questionId and its chunkIds in a home, best first, only
-                     with --homes and --picks; and agent and product, answered by the core of the home that links by meaning
-                     with its own models, only with --homes: agent by its deeper search offered search and read alone, and
-                     product by its own answer to the question typed),
+                     with --homes and --picks; and agent and product, answered by the core of that home with its own
+                     models, only with --homes: agent by its deeper search offered search and read alone, and product by
+                     its own answer to the question typed),
                      <n> questions at a time, 4 unless told otherwise, and append a line for each answer to <file>; what
                      the file holds an answer of is not asked again, and the run stops once the answers it wrote cost more
                      than <n> dollars, 5 unless told otherwise; with --primary, only the questions whose labels mark
                      them primary are put
   answers --workspace <dir> --versions <a,b,…> --question "<text or id>"
                      put that one question to the versions and print their answers under each other; nothing is kept
-  prepare --workspace <dir> [--workspace <dir> …] --homes <dir> [--linking on|off|both] [--concurrency <n>] --limit-usd <n> [--again]
-                     load each workspace into a core of its own on <dir>/<workspace>/on and, or, off, where a decision whose
-                     question names no topic is looked up by meaning or not, on unless told otherwise, with the key in
+  prepare --workspace <dir> [--workspace <dir> …] --homes <dir> [--concurrency <n>] --limit-usd <n> [--again]
+                     load each workspace into a core of its own on <dir>/<workspace>/home, with the key in
                      OPENAI_API_KEY; the core reads every chunk it reads for search; wait until every chunk has its vector,
                      every chunk read its reading and every note its vector, and keep every model call in
-                     <dir>/<workspace>/<on|off>.cassette.jsonl and what came of it in <dir>/<workspace>/<on|off>.prepared.json;
-                     <n> homes at a time, 4 unless told otherwise; a home prepared already is left as it is unless --again
-                     says to prepare it again from scratch, a half-prepared one is prepared again from scratch, and a home's
-                     core is stopped once this run's calls have cost more than the limit
-  reading --workspace <dir> [--workspace <dir> …] --homes <dir> --out <path>
-                     measure how the core read each team workspace into its on and off homes that prepare made, against the
-                     truth its generator holds for the workspace's seed: the statements of a decision's value a claim was read
-                     from, by place and wording, the look-alike lines read as a decision and with what speech act, and how the
-                     claims of each decision were filed on topics; write <path>.json and its tables to <path>.md, print the
-                     tables, and refuse a workspace the generator does not write or a home not prepared from it; no model is called
+                     <dir>/<workspace>/cassette.jsonl and what came of it in <dir>/<workspace>/prepared.json; <n> homes at a
+                     time, 4 unless told otherwise; a home prepared already is left as it is unless --again says to prepare it
+                     again from scratch, a half-prepared one is prepared again from scratch, and a home's core is stopped once
+                     this run's calls have cost more than the limit
   score <answers file> --workspace <dir> [--workspace <dir> ...] [--out <dir>]
                      give each answer of an answers file its verdict by rule against the gold of its workspace, and write
                      the accuracy, the outdated answers, the citations, the times and the costs of each version, the versions
@@ -322,12 +303,8 @@ describe("a command line that is not understood", () => {
     [["record-checks", "--wombat"]],
     [["record-checks", "openai"]],
     [["Record-checks"]],
-    [["record-extraction", "--wombat"]],
-    [["record-extraction", "openai"]],
-    [["Record-extraction"]],
-    [["record-verdicts", "--wombat"]],
-    [["record-verdicts", "openai"]],
-    [["Record-verdicts"]],
+    [["record-extraction"]],
+    [["record-verdicts"]],
     [["record-meeting", "--wombat"]],
     [["record-meeting", "openai"]],
     [["Record-meeting"]],
@@ -347,9 +324,7 @@ describe("a command line that is not understood", () => {
     [["time-embeddings"]],
     [["time-embeddings", "--cold", "2"]],
     [["Time-embeddings", "text-embedding-3-small"]],
-    [["reading"]],
-    [["reading", "--workspace", "a", "--homes", "h"]],
-    [["Reading", "--workspace", "a", "--homes", "h", "--out", "o"]],
+    [["reading", "--workspace", "a", "--homes", "h", "--out", "o"]],
     [["Record", "fixture"]],
     [["probes", "fixture"]],
     [["--container", "chat", "record", "fixture"]]

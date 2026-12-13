@@ -10,11 +10,11 @@ import type { Client } from "@kuroko/protocol"
 import { z } from "zod"
 import type { EvalHost } from "../cli"
 import { inCalendarZone } from "../extraction/command"
-import { homeFiles, LINKINGS, readPrepared, workspaceHash, type Linking } from "../prepare/homes"
+import { homeFiles, readPrepared, workspaceHash, type HomeFiles } from "../prepare/homes"
 import { answerVersion, type Asked, type ShownEvidence } from "./answer"
 import { DEEP_HITS, EVIDENCE_BUDGET, MOST_PICKED } from "./budget"
 import { coreAnswerer, type CoreAnswerer } from "./coreAnswer"
-import { ITEMS_IN_PLAY, MOST_TRACKER_ITEMS, TOP_HITS, type Evidence, type Excerpt } from "./evidence"
+import { ITEMS_IN_PLAY, MOST_TRACKER_ITEMS, TOP_HITS, type Excerpt } from "./evidence"
 import { EVERY_KIND_PROMPT_HASH } from "./everyKindHash"
 import {
   ANSWER_LINE_SCHEMA,
@@ -29,21 +29,7 @@ import {
 import { ANSWER_MODELS, ANSWER_ROLES, EMBEDDING_MODEL, KEY_NAME, openModels, PROVIDER } from "./models"
 import { readPicks, type Picks } from "./picks"
 import { CHECK_EFFORT, PROMPT_HASH, readJson } from "./prompt"
-import {
-  budgetedFor,
-  gatherFor,
-  homesOf,
-  MOST_PACKED,
-  PACKS,
-  packOf,
-  samePack,
-  shownFor,
-  workspaceView,
-  type Cores,
-  type Gathered,
-  type Packed,
-  type WorkspaceView
-} from "./shown"
+import { budgetedFor, gatherFor, shownFor, workspaceView, type Gathered, type WorkspaceView } from "./shown"
 import { readWorkspace, type Workspace } from "./workspace"
 
 /** What a run stops at, in dollars, unless it is told otherwise. */
@@ -60,7 +46,10 @@ export interface AnswersOptions {
   concurrency: number
   /** One question to print the answers of, as its id in the workspace or as its own words. */
   question: string | undefined
-  /** The folder of the homes `prepare` made, which the versions answer on; undefined for a core of the run's own for each workspace. */
+  /**
+   * The folder of the homes `prepare` made, whose homes the versions answer on; undefined for a core of the run's own for each
+   * workspace.
+   */
   homes: string | undefined
   /** The file that names the chunks picked for each question, for a version shown those; undefined where no version is. */
   picks: string | undefined
@@ -89,8 +78,8 @@ interface Meta {
   promptHash: string
   /** The hash of the prompts of every later version, told every kind of evidence. */
   everyKindPromptHash: string
-  /** The prepared homes answered on, for a run that answers on them: each home by a hash of what its preparation came to. */
-  homes?: { dir: string; prepared: Record<string, string>; mostPacked: number; packs: typeof PACKS }
+  /** The prepared homes answered on, for a run that answers on them: each workspace's by a hash of what its preparation came to. */
+  homes?: { dir: string; prepared: Record<string, string> }
   /** What the versions filled to a budget are filled by: its characters, the widest search's hits and the most picked chunks opened. */
   budget: { characters: number; deepHits: number; mostPicked: number }
   /** A hash of the picks file, for a run that was given one. */
@@ -185,11 +174,6 @@ export async function runAnswers(options: AnswersOptions, host: EvalHost, seams:
     host.stderr.write(`two of the workspaces are named ${twice}: an answer is kept under its workspace's name\n`)
     return EXIT_NOT_DONE
   }
-  const packed = options.versions.find((version) => PACKS[version] !== undefined)
-  if (options.homes === undefined && packed !== undefined) {
-    host.stderr.write(`${packed} is shown the product's pack, which is made only on the homes prepare made: give --homes\n`)
-    return EXIT_NOT_DONE
-  }
   const byCore = options.versions.find(isCoreVersion)
   if (options.homes === undefined && byCore !== undefined) {
     host.stderr.write(`${byCore} is answered by a core on the homes prepare made: give --homes\n`)
@@ -200,7 +184,7 @@ export async function runAnswers(options: AnswersOptions, host: EvalHost, seams:
     host.stderr.write(`${picked} is shown the chunks a picks file names by their ids in the homes prepare made: give --homes and --picks\n`)
     return EXIT_NOT_DONE
   }
-  const unprepared = options.homes === undefined ? undefined : unpreparedHome(options.homes, workspaces, homesOf(options.versions))
+  const unprepared = options.homes === undefined ? undefined : unpreparedHome(options.homes, workspaces)
   if (unprepared !== undefined) {
     host.stderr.write(`${unprepared}\n`)
     return EXIT_NOT_DONE
@@ -248,16 +232,16 @@ async function answerAll(run: Run, workspaces: readonly Workspace[], options: An
     const isOpen = (questionId: string, version: VersionName): boolean => !answered.has(keyOf(workspace.name, questionId, version))
     const open = asked(workspace.questions).filter(({ id }) => versions.some((version) => isOpen(id, version)))
     if (open.length === 0 || pastLimit()) continue
-    await onCores(run, workspace, homesOf(versions), async (cores) => {
+    await onCore(run, workspace, async (client) => {
       const view = workspaceView(workspace.dir)
-      const onCore = await coreAnswererFor(cores, versions)
+      const byCore = await coreAnswererFor(client, versions)
       await inLanes(open, concurrency, pastLimit, async ({ id, question }) => {
         const put: Asked = { workspace: workspace.name, questionId: id, question, today: workspace.today }
-        const gathered = await gatherFor(cores, clock, question, versions, run.picks?.of(workspace.name, id))
-        fs.appendFileSync(`${out}.evidence.jsonl`, `${JSON.stringify(foundFor(put, gathered, versions, view))}\n`)
+        const gathered = await gatherFor(client, clock, question, versions, run.picks?.of(workspace.name, id))
+        fs.appendFileSync(`${out}.evidence.jsonl`, `${JSON.stringify(foundFor(put, gathered, view))}\n`)
         for (const version of versions.filter((name) => isOpen(id, name))) {
           if (pastLimit()) return
-          const line = await answerBy(run, onCore, version, put, (prompted) => shownFor(prompted, question, gathered, view))
+          const line = await answerBy(run, byCore, version, put, (prompted) => shownFor(prompted, question, gathered, view))
           fs.appendFileSync(out, `${JSON.stringify(line)}\n`)
           tally.lines += 1
           tally.errors += line.error === null ? 0 : 1
@@ -277,20 +261,12 @@ async function answerAll(run: Run, workspaces: readonly Workspace[], options: An
 
 /**
  * What a question's versions drew on, for a line of the file beside the answers: which objects the search brought and which
- * tracker items had their history read, so that an answer can be told from a search that never found its evidence. With two homes,
- * whether their searches brought the same hits; and what a wider search brought, what of the widest search and of the picked
- * chunks fit the budget, and each pack, where a version was shown them.
+ * tracker items had their history read, so that an answer can be told from a search that never found its evidence; and what a wider
+ * search brought, and what of the widest search and of the picked chunks fit the budget, where a version was shown them.
  */
-function foundFor(
-  { workspace, questionId }: Asked,
-  gathered: Gathered,
-  versions: readonly VersionName[],
-  view: WorkspaceView
-): Record<string, unknown> {
-  const { on, off } = gathered.evidence
-  const { excerpts, items, retrievalMs, searches, factsMs } = topOf(gathered)
-  const same = on !== undefined && off !== undefined ? sameHits(on.excerpts, off.excerpts) : undefined
-  const { wide, deep, picked, packs } = gathered
+function foundFor({ workspace, questionId }: Asked, gathered: Gathered, view: WorkspaceView): Record<string, unknown> {
+  const { excerpts, items, retrievalMs, searches, factsMs } = gathered.evidence
+  const { wide, deep, picked } = gathered
   // The chunk as well as its objects: several chunks are cut from one document, and only one of them holds a given heading.
   const budgeted = (evidence: "deep" | "picked", ms: number): Record<string, unknown> => ({
     retrievalMs: Math.round(ms),
@@ -304,8 +280,6 @@ function foundFor(
     factsMs: Math.round(factsMs),
     excerpts: objectsOf(excerpts),
     trackerItems: items.map(({ source, objectId }) => ({ source, objectId })),
-    ...(same === undefined ? {} : { sameHits: same }),
-    ...(same === false && off !== undefined ? { offExcerpts: objectsOf(off.excerpts) } : {}),
     ...(wide === undefined
       ? {}
       : {
@@ -316,39 +290,12 @@ function foundFor(
           }
         }),
     ...(deep === undefined ? {} : { deep: budgeted("deep", deep.retrievalMs) }),
-    ...(picked === undefined ? {} : { picked: budgeted("picked", picked.retrievalMs) }),
-    ...(packs.length === 0 ? {} : { packs: packs.map((made) => packLine(made, versions)) })
+    ...(picked === undefined ? {} : { picked: budgeted("picked", picked.retrievalMs) })
   }
-}
-
-/** The hits most versions are shown: those on the home that links by meaning, or on the other where no version answers on that one. */
-function topOf({ evidence }: Gathered): Evidence {
-  const top = evidence.on ?? evidence.off
-  if (top === undefined) throw new Error("the question was searched for on no home")
-  return top
-}
-
-/** Whether two searches brought the same chunks in the same order. */
-function sameHits(one: readonly Excerpt[], other: readonly Excerpt[]): boolean {
-  return one.length === other.length && one.every(({ chunkId }, index) => other[index]?.chunkId === chunkId)
 }
 
 function objectsOf(excerpts: readonly Excerpt[]): { source: string; objectIds: string[]; ts: string }[] {
   return excerpts.map(({ source, objectIds, ts }) => ({ source, objectIds, ts }))
-}
-
-/** A pack as the file beside the answers keeps it: the versions shown it, its setting and time, and what it held and dropped. */
-function packLine({ setting, pack, ms }: Packed, versions: readonly VersionName[]): Record<string, unknown> {
-  return {
-    versions: versions.filter((version) => PACKS[version] !== undefined && samePack(packOf(version), setting)),
-    ...setting,
-    ms: Math.round(ms),
-    // A hit's text is the workspace's own; a record's is what the core's reading made of it.
-    excerpts: pack.excerpts.map(({ n, kind, chunkId, label, marks, text, cut }) =>
-      kind === "hit" ? { n, kind, chunkId, marks, cut } : { n, kind, chunkId, label, marks, cut, text }
-    ),
-    dropped: pack.dropped
-  }
 }
 
 /** Puts one question to the versions and prints the answers under each other, a column each for the time, the answer and its sources. */
@@ -361,18 +308,18 @@ async function printOne(run: Run, workspace: Workspace, versions: readonly Versi
     question: known?.question ?? given,
     today: workspace.today
   }
-  const lines = await onCores(run, workspace, homesOf(versions), async (cores) => {
-    const gathered = await gatherFor(cores, clock, asked.question, versions, run.picks?.of(workspace.name, asked.questionId))
-    const evidence = topOf(gathered)
+  const lines = await onCore(run, workspace, async (client) => {
+    const gathered = await gatherFor(client, clock, asked.question, versions, run.picks?.of(workspace.name, asked.questionId))
+    const { evidence } = gathered
     const histories = evidence.items.map(({ key }) => key).join(", ")
     const retrievalMs = Math.round(evidence.retrievalMs)
     host.stdout.write(`Question: ${asked.question}\n`)
     host.stdout.write(`search: ${evidence.excerpts.length} excerpts in ${retrievalMs} ms; tracker histories: ${histories || "none"}\n\n`)
     const view = workspaceView(workspace.dir)
-    const onCore = await coreAnswererFor(cores, versions)
+    const byCore = await coreAnswererFor(client, versions)
     const answers: AnswerLine[] = []
     for (const version of versions) {
-      answers.push(await answerBy(run, onCore, version, asked, (prompted) => shownFor(prompted, asked.question, gathered, view)))
+      answers.push(await answerBy(run, byCore, version, asked, (prompted) => shownFor(prompted, asked.question, gathered, view)))
     }
     return answers
   })
@@ -400,31 +347,31 @@ function saidBy({ answer, notRecorded, draft, error }: AnswerLine): string {
   return draft === null || draft.notRecorded ? "not recorded" : `not recorded (the check withdrew: ${draft.answer})`
 }
 
-/** What answers the versions a core answers by itself, on the core of the home that links by meaning; undefined where none is named. */
-async function coreAnswererFor({ on }: Cores, versions: readonly VersionName[]): Promise<CoreAnswerer | undefined> {
-  return on === undefined || !versions.some(isCoreVersion) ? undefined : coreAnswerer(on)
+/** What answers the versions a core answers by itself, on the run's core; undefined where none is named. */
+async function coreAnswererFor(client: Client, versions: readonly VersionName[]): Promise<CoreAnswerer | undefined> {
+  return versions.some(isCoreVersion) ? coreAnswerer(client) : undefined
 }
 
 /** Puts a question to one version: by a call of the run's own over what the version is shown, or to the core that answers it. */
 async function answerBy(
   { runner, clock }: Run,
-  onCore: CoreAnswerer | undefined,
+  byCore: CoreAnswerer | undefined,
   version: VersionName,
   asked: Asked,
   shown: (version: PromptedVersionName) => ShownEvidence
 ): Promise<AnswerLine> {
   if (isPromptedVersion(version)) return answerVersion({ runner, clock }, version, asked, shown(version))
-  if (onCore === undefined) throw new Error(`${version} is answered on the core of the home that links by meaning, and it has none`)
-  return onCore.answer(version, asked)
+  if (byCore === undefined) throw new Error(`${version} is answered by the run's core, and nothing was made to ask it`)
+  return byCore.answer(version, asked)
 }
 
 /**
- * Runs `use` against the cores the versions answer on, each with a vector for every chunk: a core of the run's own on a temporary
- * data folder, gone when it ends, that holds the workspace, or one on each prepared home of the workspace that `linkings` names.
+ * Runs `use` against the core the versions answer on, with a vector for every chunk: a core of the run's own on a temporary data folder,
+ * gone when it ends, that holds the workspace, or one on the workspace's prepared home.
  */
-async function onCores<T>(run: Run, workspace: Workspace, linkings: readonly Linking[], use: (cores: Cores) => Promise<T>): Promise<T> {
-  if (run.homes === undefined) return onOwnCore(run, workspace, (client) => use({ on: client }))
-  return onPrepared(run, { homes: run.homes, workspace }, linkings, {}, use)
+async function onCore<T>(run: Run, workspace: Workspace, use: (client: Client) => Promise<T>): Promise<T> {
+  if (run.homes === undefined) return onOwnCore(run, workspace, use)
+  return onPrepared(run, homeFiles(run.homes, workspace.name), workspace, use)
 }
 
 /** Runs `use` against a core of its own on a temporary data folder, gone when it ends, that holds the workspace. */
@@ -446,30 +393,21 @@ async function onOwnCore<T>(run: Run, workspace: Workspace, use: (client: Client
   }
 }
 
-/** Runs `use` against a core on each prepared home of the workspace that `linkings` names, each started inside the one before. */
-async function onPrepared<T>(
-  run: Run,
-  { homes, workspace }: { homes: string; workspace: Workspace },
-  linkings: readonly Linking[],
-  cores: Cores,
-  use: (cores: Cores) => Promise<T>
-): Promise<T> {
-  const [linking, ...rest] = linkings
-  if (linking === undefined) return stopsTheRun(workspace, () => use(cores))
-  const files = homeFiles(homes, workspace.name, linking)
+/** Runs `use` against a core on a prepared home of the workspace. */
+async function onPrepared<T>(run: Run, files: HomeFiles, workspace: Workspace, use: (client: Client) => Promise<T>): Promise<T> {
   const { apiKey, clock, seams } = run
-  // A pack's lines carry their days, read in the zone the home was prepared in.
+  // The core's own excerpts carry their lines' days, read in the zone the home was prepared in.
   const platform = { ...seams.core?.platform, clock: inCalendarZone(clock) }
-  const own = { home: files.home, client: CLIENT_NAME, devMethods: true, topicsByMeaning: linking === "on", ...seams.core, platform }
-  return withCore(own, async (client) => {
-    await stopsTheRun(workspace, async () => {
+  const own = { home: files.home, client: CLIENT_NAME, devMethods: true, ...seams.core, platform }
+  return withCore(own, (client) =>
+    stopsTheRun(workspace, async () => {
       const prepared = readPrepared(files)
       if (prepared === undefined) throw new Error(`${files.home} is not prepared`)
       await client.call("secrets.set", { name: KEY_NAME, value: apiKey })
       await untilEmbedded(client, prepared.chunks, letWorkGoOnOf(run))
+      return use(client)
     })
-    return onPrepared(run, { homes, workspace }, rest, { ...cores, [linking]: client }, use)
-  })
+  )
 }
 
 /**
@@ -490,30 +428,26 @@ function letWorkGoOnOf({ clock, seams }: Run): () => Promise<void> {
   return seams.letWorkGoOn ?? (() => clock.sleep(EMBED_POLL_MS))
 }
 
-/** Why one of the homes the versions answer on cannot be answered on; undefined when each was prepared from its workspace's files. */
-function unpreparedHome(homes: string, workspaces: readonly Workspace[], linkings: readonly Linking[]): string | undefined {
+/** Why the home of a workspace cannot be answered on; undefined when each was prepared from its workspace's files. */
+function unpreparedHome(homes: string, workspaces: readonly Workspace[]): string | undefined {
   for (const workspace of workspaces) {
-    for (const linking of linkings) {
-      const files = homeFiles(homes, workspace.name, linking)
-      const prepared = readPrepared(files)
-      if (prepared === undefined) return `${files.home} is not prepared: prepare it first`
-      if (prepared.workspaceHash !== workspaceHash(workspace.dir))
-        return `${files.home} was prepared from other files of the workspace ${workspace.name}: prepare it again`
-    }
+    const files = homeFiles(homes, workspace.name)
+    const prepared = readPrepared(files)
+    if (prepared === undefined) return `${files.home} is not prepared: prepare it first`
+    if (prepared.workspaceHash !== workspaceHash(workspace.dir))
+      return `${files.home} was prepared from other files of the workspace ${workspace.name}: prepare it again`
   }
   return undefined
 }
 
-/** What the meta file says of the prepared homes: each home of the workspaces that is prepared, by a hash of what that came to. */
+/** What the meta file says of the prepared homes: each workspace's home that is prepared, by a hash of what that came to. */
 function homesMeta(homes: string, workspaces: readonly Workspace[]): NonNullable<Meta["homes"]> {
   const prepared: Record<string, string> = {}
   for (const workspace of workspaces) {
-    for (const linking of LINKINGS) {
-      const file = homeFiles(homes, workspace.name, linking).prepared
-      if (fs.existsSync(file)) prepared[`${workspace.name} ${linking}`] = createHash("sha256").update(fs.readFileSync(file)).digest("hex")
-    }
+    const file = homeFiles(homes, workspace.name).prepared
+    if (fs.existsSync(file)) prepared[workspace.name] = createHash("sha256").update(fs.readFileSync(file)).digest("hex")
   }
-  return { dir: path.resolve(homes), prepared, mostPacked: MOST_PACKED, packs: PACKS }
+  return { dir: path.resolve(homes), prepared }
 }
 
 /** Waits until every chunk has its vector: a search before that would not be by meaning, or not over all of the workspace. */

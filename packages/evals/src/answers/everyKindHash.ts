@@ -2,8 +2,7 @@ import { createHash } from "node:crypto"
 import { withinBudget } from "./budget"
 import type { Excerpt } from "./evidence"
 import { PROMPTED_VERSION_NAMES, VERSIONS, type Version } from "./line"
-import { firstWrittenDays, showLineDays, showWide, wideHits, withLineDays } from "./lineDays"
-import { showPack, type EvidencePack } from "./pack"
+import { firstWrittenDays, showLineDays, showWide } from "./lineDays"
 import { answerRequest, SAMPLE, SAMPLE_EXCERPTS, showEvidence, type Shown } from "./prompt"
 import { showWorkspace } from "./readAll"
 import { personNames, showSameLayout } from "./statements"
@@ -98,40 +97,6 @@ const SAMPLE_CONVERSATION: Excerpt = {
   text: "Ada Quill (2000-01-01 00:00): What cap on retries?\nAda Quill (2000-01-01 00:00): Let's make it 4.",
   objectIds: ["message"]
 }
-const SAMPLE_PACK: EvidencePack = {
-  excerpts: [
-    {
-      n: 1,
-      kind: "hit",
-      chunkId: "chunk-1",
-      label: "source: source · title: title",
-      marks: " · superseded: status of KEY-1 on 2000-01-02",
-      text: "text",
-      cut: false
-    },
-    {
-      n: 2,
-      kind: "item_record",
-      chunkId: "chunk-2",
-      label: "source: source · record of the issue: KEY-1 title · visibility: public",
-      marks: "",
-      text: "status: other, from 2000-01-02, holds today",
-      cut: false
-    },
-    {
-      n: 3,
-      kind: "topic_record",
-      chunkId: "chunk-1",
-      label: "record of a decision · visibility: public",
-      marks: "",
-      text: "decision (source), written 2000-01-01, the latest read: cap retries at 3\nproposal (meeting), decided aloud in a meeting on 2000-01-02, not written down yet: let's make it 4",
-      cut: false
-    }
-  ],
-  evidence: "",
-  dropped: []
-}
-
 /** The block a version is shown of the samples, by the renderer of its evidence. */
 function sampleBlock(version: Version): Shown {
   const days = firstWrittenDays(SAMPLE_VERSIONS)
@@ -153,10 +118,6 @@ function sampleBlock(version: Version): Shown {
       })
     case "workspace":
       return showWorkspace(SAMPLE_VERSIONS)
-    case "pack":
-      return showPack(excerpts, SAMPLE_PACK, [])
-    case "wide-pack":
-      return showPack(withLineDays(wideHits(SAMPLE_EXCERPTS, [SAMPLE_DOCUMENT]), days), SAMPLE_PACK, [])
     case "deep":
     case "picked":
       return showLineDays(withinBudget(excerpts, days), days)

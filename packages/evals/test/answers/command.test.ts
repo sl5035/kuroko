@@ -10,11 +10,10 @@ import { DEFAULT_CONCURRENCY, DEFAULT_LIMIT_USD, parseAnswersArgs, runAnswers, t
 import { ANSWER_LINE_SCHEMA, VERSION_NAMES, type AnswerLine, type VersionName } from "../../src/answers/line"
 import { EVERY_KIND_PROMPT_HASH } from "../../src/answers/everyKindHash"
 import { PROMPT_HASH, TODAY_MARK } from "../../src/answers/prompt"
-import { MOST_PACKED, PACKS } from "../../src/answers/shown"
 import { run, SMALL_WORKSPACE_DIR } from "../../src/cli"
 import { DEFAULT_PREPARE_CONCURRENCY, runPrepare } from "../../src/prepare/command"
 import { homeFiles } from "../../src/prepare/homes"
-import { decidingTheCap, readForFacts, settlingTheCap } from "../prepare/support"
+import { settlingTheCap } from "../prepare/support"
 import { both, fakeHost, only, ownTempFolder } from "../support"
 import { answerReply, isCheck, MadeUpRunner, messageOf, SUPPORTED_REPLY, type Call, type MadeUpReply } from "./support"
 
@@ -460,67 +459,38 @@ describe("pnpm eval answers", () => {
     expect(found).not.toHaveProperty("packs")
   })
 
-  test("answers on the homes prepare made: a timeline version is shown its home's hits, then the records its pack brings", async () => {
+  test("answers on the home prepare made of each workspace, and says in the meta file what that home's preparation came to", async () => {
     const homes = ownTempFolder()
     const out = path.join(ownTempFolder(), "answers.jsonl")
-    const dir = ownWorkspace("prepared", FOUR_QUESTIONS.slice(2, 3))
+    const dir = ownWorkspace("ready", FOUR_QUESTIONS.slice(2, 3))
     await preparedHomes(dir, homes)
-    const versions: VersionName[] = ["rag-history", "timeline-built", "timeline-full"]
-    const citingTheRecord = (call: Call): MadeUpReply => ({ text: isCheck(call) ? SUPPORTED_REPLY : answerReply("3.", ["R1"]) })
+    const versions: VersionName[] = ["rag-history", "timeline-tracker"]
 
-    const { status, calls, stderr } = await ran(options({ workspaces: [dir], versions, out, homes }), citingTheRecord)
+    const { status, calls, stderr } = await ran(options({ workspaces: [dir], versions, out, homes }), EVERY_ANSWER_AND_CHECK)
 
     expect(stderr).toBe("")
     expect(status).toBe(0)
-    const [history, built, full] = calls.filter((call) => !isCheck(call)).map(messageOf) as [string, string, string]
-    expect(history).not.toContain("[R1]")
-    for (const shown of [built, full]) expect(shown).toMatch(/^\[R1\] the record of a decision\n.*cap webhook retries at 3/m)
-    const cited = Object.fromEntries(linesOf(out).map(({ version, citations }) => [version, citations]))
-    expect(cited["rag-history"]).toEqual([])
-    // R1 stands for the objects of the chunk the record is cited as: the messages of the thread that settles the cap.
-    expect(cited["timeline-built"]?.length).toBeGreaterThan(0)
-    expect(cited["timeline-built"]?.every(({ source, objectId }) => source === "slack" && objectId.startsWith("message:"))).toBe(true)
-    expect(cited["timeline-full"]).toEqual(cited["timeline-built"])
-    const found = z
-      .looseObject({
-        sameHits: z.boolean(),
-        packs: z.array(
-          z.looseObject({ versions: z.array(z.string()), home: z.string(), excerpts: z.array(z.looseObject({ kind: z.string() })) })
-        )
-      })
-      .parse(JSON.parse(fs.readFileSync(`${out}.evidence.jsonl`, "utf8")))
-    expect(found.sameHits).toBe(true)
-    expect(found.packs.map(({ versions: shown, home }) => ({ shown, home }))).toEqual([
-      { shown: ["timeline-built"], home: "off" },
-      { shown: ["timeline-full"], home: "on" }
-    ])
-    for (const { excerpts } of found.packs) {
-      expect(excerpts).toContainEqual(
-        expect.objectContaining({ kind: "topic_record", text: expect.stringContaining("cap webhook retries at 3") })
-      )
-    }
+    // An answer and its check for rag-history, an answer alone for timeline-tracker.
+    expect(calls).toHaveLength(3)
+    expect(keysOf(linesOf(out))).toEqual(["ready retries rag-history", "ready retries timeline-tracker"])
+    const found = z.looseObject({}).parse(JSON.parse(fs.readFileSync(`${out}.evidence.jsonl`, "utf8")))
+    expect(Object.keys(found)).not.toContain("packs")
+    expect(Object.keys(found)).not.toContain("sameHits")
     const meta = z.looseObject({ homes: z.unknown() }).parse(JSON.parse(fs.readFileSync(`${out}.meta.json`, "utf8")))
-    expect(meta.homes).toEqual({
-      dir: homes,
-      prepared: { "prepared on": expect.stringMatching(/^[0-9a-f]{64}$/), "prepared off": expect.stringMatching(/^[0-9a-f]{64}$/) },
-      mostPacked: MOST_PACKED,
-      packs: PACKS
-    })
+    const prepared = fs.readFileSync(homeFiles(homes, "ready").prepared)
+    expect(meta.homes).toEqual({ dir: homes, prepared: { ready: createHash("sha256").update(prepared).digest("hex") } })
   })
 
-  test("refuses a version shown the product's pack without prepared homes, and homes not prepared, before it starts a core", async () => {
+  test("refuses homes not prepared, before it starts a core", async () => {
     const out = path.join(ownTempFolder(), "answers.jsonl")
     const dir = ownWorkspace("unprepared", FOUR_QUESTIONS.slice(2, 3))
     const homes = ownTempFolder()
 
-    const homeless = await ran(options({ workspaces: [dir], versions: ["rag", "timeline-full"], out }), EVERY_ANSWER_AND_CHECK)
-    const unprepared = await ran(options({ workspaces: [dir], versions: ["timeline-built"], out, homes }), EVERY_ANSWER_AND_CHECK)
+    const unprepared = await ran(options({ workspaces: [dir], versions: ["rag-history"], out, homes }), EVERY_ANSWER_AND_CHECK)
 
-    expect(homeless.status).toBe(1)
-    expect(homeless.stderr).toBe("timeline-full is shown the product's pack, which is made only on the homes prepare made: give --homes\n")
     expect(unprepared.status).toBe(1)
-    expect(unprepared.stderr).toBe(`${homeFiles(homes, "unprepared", "off").home} is not prepared: prepare it first\n`)
-    expect([...homeless.calls, ...unprepared.calls]).toEqual([])
+    expect(unprepared.stderr).toBe(`${homeFiles(homes, "unprepared").home} is not prepared: prepare it first\n`)
+    expect(unprepared.calls).toEqual([])
     expect(fs.existsSync(out)).toBe(false)
     expect(fs.readdirSync(homes)).toEqual([])
   })
@@ -622,11 +592,11 @@ describe("pnpm eval answers", () => {
 })
 
 describe("pnpm eval answers with the versions a core answers by itself", () => {
-  test("agent is the core's deeper search on the home that links by meaning, offered search and read, and shown no mark of the timeline", async () => {
+  test("agent is the core's deeper search on the prepared home, offered search and read, and shown no mark of the timeline", async () => {
     const homes = ownTempFolder()
     const out = path.join(ownTempFolder(), "answers.jsonl")
-    const dir = ownWorkspace("searched", FOUR_QUESTIONS.slice(2, 3))
-    await preparedHomes(dir, homes, capReplaced)
+    const dir = ownWorkspace("sought", FOUR_QUESTIONS.slice(2, 3))
+    await preparedHomes(dir, homes)
     const first = { inputTokens: 700, outputTokens: 30 }
     const last = { inputTokens: 1_100, outputTokens: 12 }
     const script = (llm: ScriptedLlm): void => {
@@ -655,13 +625,13 @@ describe("pnpm eval answers with the versions a core answers by itself", () => {
       ["search", "read"],
       ["search", "read"]
     ])
-    // The design document states a cap that the thread's decision replaced: the timeline would mark it so.
+    // The design document states a cap that the thread's decision replaced: it is shown as it is written, with no mark.
     const shown = resultsIn(offered[1])
     expect(shown).toContain(DESIGN_CAP)
     expect(shown).not.toContain("superseded")
     const line = only(linesOf(out))
     expect(line).toMatchObject({
-      workspace: "searched",
+      workspace: "sought",
       questionId: "retries",
       version: "agent",
       model: DEEP,
@@ -738,7 +708,7 @@ describe("pnpm eval answers with the versions a core answers by itself", () => {
     const dir = ownWorkspace("held", FOUR_QUESTIONS.slice(2, 3))
     await preparedHomes(dir, homes)
     // With no money for the work nobody asked for, the deeper search the fast path calls for does not start.
-    await withCore({ home: homeFiles(homes, "held", "on").home, client: "test", platform: createTestPlatform() }, (client) =>
+    await withCore({ home: homeFiles(homes, "held").home, client: "test", platform: createTestPlatform() }, (client) =>
       client.call("settings.set", { changes: { "cost.dailyCapUsd": 0 } })
     )
     const script = (llm: ScriptedLlm): void => void llm.reply(["NEEDS_DEEP\n"])
@@ -766,34 +736,15 @@ function resultsIn(request: ScriptedLlm["requests"][number] | undefined): string
 }
 
 /** A reading for search that finds the cap settled in the design document and in the thread's decision, and nothing anywhere else. */
-function settlingBothCaps(request: ScriptedLlm["extractRequests"][number]): ReplyStep[] {
+function settlingBothCaps(request: ScriptedLlm["noteRequests"][number]): ReplyStep[] {
   if (!(request.messages[0]?.text ?? "").includes(DESIGN_CAP)) return settlingTheCap(request)
   const statements = [{ says: `${DESIGN_CAP}.`, answers: "How many times is a failed webhook retried?" }]
   return [JSON.stringify({ statements }), { end: { inputTokens: 900, outputTokens: 30 } }]
 }
 
-/**
- * A reply of the extraction model that finds the cap the design document states, on the topic the thread's decision then settles
- * otherwise, and the decision itself: the timeline marks the document's statement as replaced.
- */
-function capReplaced(request: ScriptedLlm["extractRequests"][number]): ReplyStep[] {
-  const found = new RegExp(`^\\[(\\d+)\\] .*${DESIGN_CAP}`, "m").exec(request.messages[0]?.text ?? "")
-  if (found?.[1] === undefined) return decidingTheCap(request)
-  const empty = { basis: "", person: "", date_phrase: "", date_iso: "", since_phrase: "", since_iso: "", replaces: "" }
-  const claim = {
-    line: Number(found[1]),
-    quote: DESIGN_CAP,
-    speech_act: "states",
-    subject: "new",
-    predicate: "decision",
-    value: DESIGN_CAP
-  }
-  return [JSON.stringify({ claims: [{ ...claim, new_topic: "What is the webhook retry cap?", ...empty }] })]
-}
-
 /** The chunks a search on a workspace's prepared home brings, best first, each with the objects it was cut from. */
 async function chunksOn(homes: string, workspace: string, query: string): Promise<{ chunkId: string; objectIds: string[] }[]> {
-  const home = homeFiles(homes, workspace, "on").home
+  const home = homeFiles(homes, workspace).home
   return withCore({ home, client: "test", platform: createTestPlatform() }, async (client) => {
     const { hits } = await client.call("search.query", { query, limit: 5 })
     const chunks: { chunkId: string; objectIds: string[] }[] = []
@@ -806,13 +757,13 @@ async function chunksOn(homes: string, workspace: string, query: string): Promis
 }
 
 /**
- * Prepares both homes of a workspace folder on cores of test doubles, then puts every unit of each to an extraction model that reads
- * the cap's decision, as prepare no longer does, so that a timeline version has the records it is shown.
+ * Prepares the home of a workspace folder on a core of test doubles. The folder's name is short: the socket of its home's core, in the
+ * system's temporary folder, must fit in 103 bytes.
  */
-async function preparedHomes(dir: string, homes: string, read: typeof decidingTheCap = decidingTheCap): Promise<void> {
+async function preparedHomes(dir: string, homes: string): Promise<void> {
   const clock = new FakeClock(AFTER_THE_WORKSPACE)
   // The reading for search finds each cap the workspace states, as a real model would, so that an answer's search ranks their chunks up.
-  const llm = new ScriptedLlm({ clock }).extractReplyAlways(read).noteReplyAlways(settlingBothCaps)
+  const llm = new ScriptedLlm({ clock }).noteReplyAlways(settlingBothCaps)
   const core = { platform: createTestPlatform({ clock }), adapters: { openai: () => llm, anthropic: () => llm } }
   // A meeting's stretches are read a minute after its last line, so each wait moves the clock as far as it lasts.
   const pause = async (ms: number): Promise<void> => {
@@ -820,9 +771,8 @@ async function preparedHomes(dir: string, homes: string, read: typeof decidingTh
     await clock.turn()
   }
   const { host } = fakeHost(ENV)
-  const prepare = { workspaces: [dir], homes, linkings: ["on", "off"] as const, concurrency: DEFAULT_PREPARE_CONCURRENCY, limitUsd: 5 }
-  expect(await runPrepare({ ...prepare, linkings: [...prepare.linkings], again: false }, host, { clock, core, pause })).toBe(0)
-  await readForFacts(homes, path.basename(dir), prepare.linkings, core)
+  const prepare = { workspaces: [dir], homes, concurrency: DEFAULT_PREPARE_CONCURRENCY, limitUsd: 5 }
+  expect(await runPrepare({ ...prepare, again: false }, host, { clock, core, pause })).toBe(0)
 }
 
 describe("the arguments of answers", () => {
@@ -865,6 +815,8 @@ describe("the arguments of answers", () => {
     [["--workspace", "one", "--versions", "rag"]],
     [["--workspace", "one", "--versions", "rag,rag", "--out", "answers.jsonl"]],
     [["--workspace", "one", "--versions", "rag,graph", "--out", "answers.jsonl"]],
+    [["--workspace", "one", "--versions", "rag,timeline-full", "--out", "answers.jsonl"]],
+    [["--workspace", "one", "--versions", "wide-full", "--out", "answers.jsonl"]],
     [["--workspace", "one", "--versions", "", "--out", "answers.jsonl"]],
     [[...needed, "--limit-usd", "-1"]],
     [[...needed, "--limit-usd", "five"]],

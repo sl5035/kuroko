@@ -1,5 +1,5 @@
 import type { Clock } from "@kuroko/core/clock"
-import type { Client, MethodParams } from "@kuroko/protocol"
+import type { Client } from "@kuroko/protocol"
 
 /** How many hits of a question's search every version is shown. */
 export const TOP_HITS = 8
@@ -12,7 +12,7 @@ export const MOST_SEARCHES = 5
 
 /** One hit of the search, opened. */
 export interface Excerpt {
-  /** The chunk it was opened from: what tells two hits apart, and what the core's pack names a hit by. */
+  /** The chunk it was opened from: what tells two hits apart. */
   chunkId: string
   source: string
   title: string
@@ -48,8 +48,6 @@ export interface TrackerItem {
 /** The hits of one search, opened, with what the search answered of them. */
 export interface Searched {
   excerpts: Excerpt[]
-  /** Each hit's chunk and the legs that found it, and how each leg ended: what the core's pack is handed. */
-  found: Pick<MethodParams<"dev.packEvidence">, "hits" | "legs">
   retrievalMs: number
   /** How often the question was searched for until every leg had taken part; the time is the last search's. */
   searches: number
@@ -97,8 +95,7 @@ export async function searchExcerpts(
     if (legs.every(([, status]) => status === "ok")) {
       const excerpts: Excerpt[] = []
       for (const { chunkId } of hits) excerpts.push(await openExcerpt(client, chunkId))
-      const found = { hits: hits.map(({ chunkId, legs: by }) => ({ chunkId, legs: by })), legs: ended }
-      return { excerpts, found, retrievalMs: clock.monotonic() - began, searches }
+      return { excerpts, retrievalMs: clock.monotonic() - began, searches }
     }
     // Answers that rest on keys and words alone would be compared as if they rested on the whole search.
     if (searches === MOST_SEARCHES) {

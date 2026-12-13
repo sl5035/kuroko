@@ -6,20 +6,17 @@ import { ANALYSIS_USAGE, ANALYZE, parseAnalyzeArgs, runAnalyze } from "./analysi
 import { parseAnswersArgs, runAnswers } from "./answers/command"
 import { BENCH_RESULT_FILE, parseBenchArgs, runSearchBench } from "./bench/command"
 import { ownTimingCore, parseEmbeddingTimesArgs, runEmbeddingTimes, TIME_EMBEDDINGS, type TimingCore } from "./embeddings/command"
-import { recordExtraction } from "./extraction/command"
 import { GENERATED_DIR, isGeneratedSet, runGenerate } from "./generate/command"
 import { parseTeamArgs, runTeamGenerate } from "./generate/team/command"
 import type { generateTeamWorkspace } from "./generate/team/workspace"
 import { recordLineChecks, RECORDINGS_DIR, type LineCheckSeams } from "./lines/command"
 import { recordMeeting } from "./meeting/command"
 import { parsePrepareArgs, runPrepare } from "./prepare/command"
-import { parseReadingArgs, READING, runReading } from "./reading/command"
 import { LABELS_FILE, MEETING_FILE } from "./meeting/labels"
 import { NOTES_RECORDING, parseRecordNotesArgs, RECORD_NOTES, recordNotes } from "./notes/command"
 import { RETRIEVAL_RESULT_DIR, runRetrieval } from "./retrieval/command"
 import { runScoring, SCORING_USAGE, type ScoringSeams } from "./scoring/command"
 import type { KeyInput } from "./scoring/handGrade"
-import { recordVerdicts } from "./verdicts/command"
 import { workspaceFiles } from "./workspaces/emit"
 import { SMALL_WORLD } from "./workspaces/small"
 
@@ -29,7 +26,7 @@ export interface EvalHost {
   stderr: { write(text: string): unknown }
   /**
    * The environment the recorder reads a throwaway account's secret from, and `time-embeddings`, `record-checks`, `record-meeting`,
-   * `record-extraction`, `record-verdicts`, `record-notes`, `answers`, `prepare` and `grade` a model's key; no other command reads it.
+   * `record-notes`, `answers`, `prepare` and `grade` a model's key; no other command reads it.
    */
   env: Record<string, string | undefined>
   /** The terminal's input, for `hand-grade`, which reads keys as they are pressed. */
@@ -41,7 +38,7 @@ export interface EvalHost {
  * real seams and adapters of the core that a recording or an answer is made on, of the meeting it replays, and of the grader.
  */
 export interface RunSeams extends ScoringSeams {
-  /** The clock a benchmark times its work on, and the one the core of a recording of the extraction model keeps. */
+  /** The clock a benchmark times its work on. */
   clock?: Clock
   /** The file the search benchmark's result is written to. */
   resultFile?: string
@@ -51,7 +48,7 @@ export interface RunSeams extends ScoringSeams {
   recorder?: typeof runRecorder
   /** What starts the core `time-embeddings` asks, in place of one of its own, which asks a model provider. */
   timingCore?: () => Promise<TimingCore>
-  /** The folder a recording of the checker, of the labelled meeting, of the extraction model or of the verdict is written into. */
+  /** The folder a recording of the checker or of the labelled meeting is written into. */
   recordingDir?: string
   /** What a recording or an answer starts its core with, and the grader builds its client with, in place of the real seams and adapters. */
   core?: LineCheckSeams["core"]
@@ -87,15 +84,6 @@ const USAGE = `usage: pnpm eval <command>
                      the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, and write its replies to
                      packages/evals/recordings/line-check-<provider>.jsonl and their score to
                      packages/evals/results/line-check-<provider>.json
-  record-extraction  put every labelled unit of what people write and say to the model that reads them for facts, with
-                     the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, print whether that model stays or the role moves up
-                     a tier, and write its replies to packages/evals/recordings/extraction-<provider>.jsonl and their
-                     score to packages/evals/results/extraction-<provider>.json
-  record-verdicts    put every pair of decisions written by hand to the model that judges whether the later replaces
-                     the earlier, with the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, print whether the verdict stays
-                     on that model or moves to the deep one, and write its replies to
-                     packages/evals/recordings/verdict-<provider>.jsonl and their score to
-                     packages/evals/results/verdict-<provider>.json
   record-notes --limit-usd <n>
                      load the small workspace into a core of its own that reads every chunk it reads for search with
                      OpenAI's model and the key in OPENAI_API_KEY, and write every call with its raw reply to
@@ -115,50 +103,38 @@ const USAGE = `usage: pnpm eval <command>
                      the median, the 95th percentile and the slowest of each, and keep no reply
   answers --workspace <dir> [--workspace <dir> …] --versions <a,b,…> --out <file> [--limit-usd <n>] [--concurrency <n>] [--homes <dir>]
           [--picks <file>] [--primary]
-                     load each workspace folder into a core of its own, or with --homes start a core on each home of it
-                     that prepare made, with the key in OPENAI_API_KEY, put every question of its questions.json to each
-                     named version of the answerer (rag, rag-recheck, rag-history, timeline, timeline-nocheck,
-                     timeline-nodates, timeline-small, rag-lines, rag-wide, same-layout, read-all, timeline-built,
-                     timeline-full, full-no-spoken, full-no-marks, full-no-linking, and the small model's rag-small,
-                     rag-history-small, rag-lines-small, rag-wide-small, same-layout-small, read-all-small,
-                     timeline-built-small and timeline-full-small, and rag-new, rag-history-new and timeline-tracker, shown
-                     what rag, rag-history and timeline are under the later versions' prompt, and wide-full, shown what
-                     rag-wide is with the records and marks of timeline-full's pack; those shown the product's
-                     pack only with --homes; rag-deep, shown as many of the 50 top hits as fit 12000 characters, and
+                     load each workspace folder into a core of its own, or with --homes start a core on its home that
+                     prepare made, with the key in OPENAI_API_KEY, put every question of its questions.json to each named
+                     version of the answerer (rag, rag-recheck, rag-history, timeline, timeline-nocheck, timeline-nodates,
+                     timeline-small, rag-lines, rag-wide, same-layout, read-all, and the small model's rag-small,
+                     rag-history-small, rag-lines-small, rag-wide-small, same-layout-small and read-all-small, and rag-new,
+                     rag-history-new and timeline-tracker, shown what rag, rag-history and timeline are under the later
+                     versions' prompt; rag-deep, shown as many of the 50 top hits as fit 12000 characters, and
                      decision-index, shown as many of the chunks <file> names for the question as fit them, a JSON line
                      for each question with its workspace, its questionId and its chunkIds in a home, best first, only
-                     with --homes and --picks; and agent and product, answered by the core of the home that links by meaning
-                     with its own models, only with --homes: agent by its deeper search offered search and read alone, and
-                     product by its own answer to the question typed),
+                     with --homes and --picks; and agent and product, answered by the core of that home with its own
+                     models, only with --homes: agent by its deeper search offered search and read alone, and product by
+                     its own answer to the question typed),
                      <n> questions at a time, 4 unless told otherwise, and append a line for each answer to <file>; what
                      the file holds an answer of is not asked again, and the run stops once the answers it wrote cost more
                      than <n> dollars, 5 unless told otherwise; with --primary, only the questions whose labels mark
                      them primary are put
   answers --workspace <dir> --versions <a,b,…> --question "<text or id>"
                      put that one question to the versions and print their answers under each other; nothing is kept
-  prepare --workspace <dir> [--workspace <dir> …] --homes <dir> [--linking on|off|both] [--concurrency <n>] --limit-usd <n> [--again]
-                     load each workspace into a core of its own on <dir>/<workspace>/on and, or, off, where a decision whose
-                     question names no topic is looked up by meaning or not, on unless told otherwise, with the key in
+  prepare --workspace <dir> [--workspace <dir> …] --homes <dir> [--concurrency <n>] --limit-usd <n> [--again]
+                     load each workspace into a core of its own on <dir>/<workspace>/home, with the key in
                      OPENAI_API_KEY; the core reads every chunk it reads for search; wait until every chunk has its vector,
                      every chunk read its reading and every note its vector, and keep every model call in
-                     <dir>/<workspace>/<on|off>.cassette.jsonl and what came of it in <dir>/<workspace>/<on|off>.prepared.json;
-                     <n> homes at a time, 4 unless told otherwise; a home prepared already is left as it is unless --again
-                     says to prepare it again from scratch, a half-prepared one is prepared again from scratch, and a home's
-                     core is stopped once this run's calls have cost more than the limit
-  reading --workspace <dir> [--workspace <dir> …] --homes <dir> --out <path>
-                     measure how the core read each team workspace into its on and off homes that prepare made, against the
-                     truth its generator holds for the workspace's seed: the statements of a decision's value a claim was read
-                     from, by place and wording, the look-alike lines read as a decision and with what speech act, and how the
-                     claims of each decision were filed on topics; write <path>.json and its tables to <path>.md, print the
-                     tables, and refuse a workspace the generator does not write or a home not prepared from it; no model is called
+                     <dir>/<workspace>/cassette.jsonl and what came of it in <dir>/<workspace>/prepared.json; <n> homes at a
+                     time, 4 unless told otherwise; a home prepared already is left as it is unless --again says to prepare it
+                     again from scratch, a half-prepared one is prepared again from scratch, and a home's core is stopped once
+                     this run's calls have cost more than the limit
 ${SCORING_USAGE}
 ${ANALYSIS_USAGE}
 ${RECORDER_USAGE}`
 const BENCH_SEARCH = "bench-search"
 const RETRIEVAL = "retrieval"
 const RECORD_CHECKS = "record-checks"
-const RECORD_EXTRACTION = "record-extraction"
-const RECORD_VERDICTS = "record-verdicts"
 const RECORD_MEETING = "record-meeting"
 const GENERATE = "generate"
 const ANSWERS = "answers"
@@ -197,8 +173,6 @@ export async function run(argv: string[], host: EvalHost, dir: string = SMALL_WO
     const clock = seams.clock ?? systemClock()
     return recordNotes(notesOptions, host, { workspaceDir: dir, recordingFile: NOTES_RECORDING, clock, core: seams.core })
   }
-  const readingOptions = argv[0] === READING ? parseReadingArgs(argv.slice(1)) : undefined
-  if (readingOptions !== undefined) return runReading(readingOptions, host)
   if (argv.length === 2 && argv[0] === GENERATE && isGeneratedSet(argv[1])) {
     return runGenerate(argv[1], host, seams.generatedDir ?? GENERATED_DIR)
   }
@@ -212,21 +186,6 @@ export async function run(argv: string[], host: EvalHost, dir: string = SMALL_WO
   if (argv.length === 1 && argv[0] === RECORD_CHECKS) {
     return recordLineChecks(host, {
       workspaceDir: dir,
-      recordingDir: seams.recordingDir ?? RECORDINGS_DIR,
-      resultDir: seams.resultDir ?? RETRIEVAL_RESULT_DIR,
-      core: seams.core
-    })
-  }
-  if (argv.length === 1 && argv[0] === RECORD_EXTRACTION) {
-    return recordExtraction(host, {
-      recordingDir: seams.recordingDir ?? RECORDINGS_DIR,
-      resultDir: seams.resultDir ?? RETRIEVAL_RESULT_DIR,
-      clock: seams.clock ?? systemClock(),
-      core: seams.core
-    })
-  }
-  if (argv.length === 1 && argv[0] === RECORD_VERDICTS) {
-    return recordVerdicts(host, {
       recordingDir: seams.recordingDir ?? RECORDINGS_DIR,
       resultDir: seams.resultDir ?? RETRIEVAL_RESULT_DIR,
       core: seams.core

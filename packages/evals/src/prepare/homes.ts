@@ -3,11 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { z } from "zod"
 
-/** Whether the core of a home looks a decision whose question names no topic up by meaning (`topicsByMeaning`). */
-export const LINKINGS = ["on", "off"] as const
-export type Linking = (typeof LINKINGS)[number]
-
-/** Where one prepared home of a workspace is kept, and what is kept beside it. */
+/** Where the prepared home of a workspace is kept, and what is kept beside it. */
 export interface HomeFiles {
   /** The core's data folder. */
   home: string
@@ -20,7 +16,6 @@ export interface HomeFiles {
 /** What a home's preparation came to, kept beside it once it was done. */
 export const PREPARED_SCHEMA = z.strictObject({
   workspace: z.string(),
-  linking: z.enum(LINKINGS),
   /** A hash of the files the workspace was loaded from: a home prepared from other files is not that workspace's. */
   workspaceHash: z.string(),
   chunks: z.int().nonnegative(),
@@ -44,16 +39,12 @@ export type Prepared = z.infer<typeof PREPARED_SCHEMA>
 const LOADED_FILE = /\.jsonl$|^workspace\.json$/
 
 /**
- * The files of a workspace's home prepared under one setting of linking, in the folder of homes: `<homes>/<workspace>/on` or `off`.
+ * The files of a workspace's prepared home, in the folder of homes: `<homes>/<workspace>/home`, and its cassette and record beside it.
  * The names are short because a core's socket lies inside its home, and macOS holds a socket's path in 103 bytes.
  */
-export function homeFiles(homes: string, workspace: string, linking: Linking): HomeFiles {
+export function homeFiles(homes: string, workspace: string): HomeFiles {
   const dir = path.join(path.resolve(homes), workspace)
-  return {
-    home: path.join(dir, linking),
-    cassette: path.join(dir, `${linking}.cassette.jsonl`),
-    prepared: path.join(dir, `${linking}.prepared.json`)
-  }
+  return { home: path.join(dir, "home"), cassette: path.join(dir, "cassette.jsonl"), prepared: path.join(dir, "prepared.json") }
 }
 
 /**

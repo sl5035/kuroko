@@ -25,7 +25,7 @@ export interface Asked {
 /** What a version is shown of a question, how long the searches it rests on took, and how long it waited for besides them. */
 export interface ShownEvidence extends Shown {
   retrievalMs: number
-  /** The reading of tracker histories or the making of a pack, which a version shown them waited for before its model was asked. */
+  /** The reading of tracker histories, which a version shown them waited for before its model was asked. */
   factsMs: number
 }
 
@@ -72,7 +72,7 @@ export async function answerVersion(
     ...answered,
     draft,
     retrievalMs: Math.round(shown.retrievalMs),
-    // The histories were read, or the pack made, once for the question: a version that is shown them has waited for them.
+    // The histories were read once for the question: a version that is shown them has waited for them.
     ms: Math.round(clock.monotonic() - began + shown.factsMs),
     ...used
   })
