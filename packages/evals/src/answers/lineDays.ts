@@ -63,7 +63,7 @@ export function showWide(first: readonly Excerpt[], later: readonly Excerpt[], d
 }
 
 /** The hits of the wider search: the first search's, then those of the later search that are not among them already. */
-export function wideHits(first: readonly Excerpt[], later: readonly Excerpt[]): Excerpt[] {
+function wideHits(first: readonly Excerpt[], later: readonly Excerpt[]): Excerpt[] {
   const taken = new Set(first.map(({ chunkId }) => chunkId))
   return [...first, ...later.filter(({ chunkId }) => !taken.has(chunkId))]
 }

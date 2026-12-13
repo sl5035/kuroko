@@ -3,7 +3,7 @@ import { KurokoError } from "../platform/errors"
 /** Whose word a claim is, strongest first. */
 export const TIERS = { user: 0, tracker: 1 } as const
 
-export type Tier = (typeof TIERS)[keyof typeof TIERS]
+type Tier = (typeof TIERS)[keyof typeof TIERS]
 
 /** What the timeline holds about one property of a subject. */
 export interface PredicateRule {

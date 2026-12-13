@@ -187,7 +187,7 @@ export async function mentionBench(): Promise<Bench> {
 }
 
 /** The tracked ticket, as an object of its tracker's account and as the subject of its facts. */
-export const TRACKED_TICKET: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "issue-142" }
+const TRACKED_TICKET: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "issue-142" }
 export const TRACKED_SUBJECT = entityIdOf(TRACKED_TICKET)
 /** The id of the stored chunk with this title. */
 export function chunkTitled(db: Db, title: string): string {

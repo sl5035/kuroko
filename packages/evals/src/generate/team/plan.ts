@@ -22,7 +22,7 @@ const DOCUMENT_KINDS = ["design", "design notes", "plan", "proposal"] as const
 export type Place = "chat" | "meeting" | "document"
 export type Spoken = Exclude<Place, "document">
 export type Wording = "same" | "other" | "reference"
-export type LookAlikeKind = "echo" | "proposal" | "narrower"
+type LookAlikeKind = "echo" | "proposal" | "narrower"
 
 export interface ChangePlan {
   day: number
