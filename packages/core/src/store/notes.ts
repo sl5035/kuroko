@@ -241,9 +241,9 @@ export function restReadings(db: Db, until: string): void {
   db.run("UPDATE note_queue SET due_at = ? WHERE due_at < ?", until, until)
 }
 
-/** Makes every chunk that waits after a failed try due at `now`, and returns how many. */
+/** Makes every chunk that waits due at `now`, one put off after a failed try, set aside or rested alike, and returns how many. */
 export function restartReadingWaits(db: Db, now: string): number {
-  return db.run("UPDATE note_queue SET due_at = ? WHERE attempts > 0 AND due_at > ?", now, now).changes
+  return db.run("UPDATE note_queue SET due_at = ? WHERE due_at > ?", now, now).changes
 }
 
 /** When the queue of chunks to read next has one due: a time that has come while some are due, undefined while it is empty. */

@@ -7,6 +7,7 @@ import type { Clock } from "../platform/clock"
 import type { Logger } from "../platform/logger"
 import type { Random } from "../platform/random"
 import type { Db } from "../store/database"
+import { openJob, rescheduleJob } from "../store/jobs"
 import { TURNED_AWAY } from "../store/modelCalls"
 import {
   dueReadings,
@@ -215,7 +216,7 @@ export function noteHandlers(seams: NoteSeams, afterRun: () => void = () => {}):
 }
 
 /**
- * Asks for the reading when a model serves the role and a chunk waits: at once when one is due, else when the first will be. Returns
+ * Asks for the reading when a model serves the role and a chunk waits, due when the first chunk is: at once when one is due. Returns
  * whether it asked.
  */
 export function notesMayWait(seams: Pick<NoteSeams, "db" | "clock" | "random" | "readingModel">): boolean {
@@ -223,7 +224,12 @@ export function notesMayWait(seams: Pick<NoteSeams, "db" | "clock" | "random" | 
   if (seams.readingModel() === null) return false
   const next = nextReadingAt(db)
   if (next === undefined) return false
-  enqueue(seams, { kind: NOTE_JOB, key: NOTE_JOB, payload: {}, delayMs: Math.max(0, Date.parse(next) - clock.now()) })
+  const now = clock.now()
+  const delayMs = Math.max(0, Date.parse(next) - now)
+  const waiting = openJob(db, NOTE_JOB, NOTE_JOB)
+  // Asked again with a delay, a job that waits would only be put off: it is set to the first chunk's time, sooner or later.
+  if (waiting?.status === "pending") rescheduleJob(db, waiting.id, { runAt: isoTime(now + delayMs), at: isoTime(now) })
+  else enqueue(seams, { kind: NOTE_JOB, key: NOTE_JOB, payload: {}, delayMs })
   return true
 }
 
@@ -233,7 +239,10 @@ export function readingDue(clock: Clock): ReadingDue {
   return { dueAt: isoTime(now), meetingDueAt: isoTime(now + STRETCH_QUIET_MS) }
 }
 
-/** Makes every chunk that waits after a failed try due at once, and asks for the reading: the Mac woke, or a key or setting changed. */
+/**
+ * Makes every chunk that waits due at once, one put off after a failed try, set aside or rested alike, and asks for the reading: the
+ * core started, the Mac woke, or a key or setting changed.
+ */
 export function retryFailedReadings(seams: Pick<NoteSeams, "db" | "clock" | "random" | "readingModel">): boolean {
   restartReadingWaits(seams.db, isoTime(seams.clock.now()))
   return notesMayWait(seams)

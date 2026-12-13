@@ -386,7 +386,7 @@ describe("a try that needs room for a long reply, or failed", () => {
     expect(nextReadingAt(db)).toBe(at(0))
   })
 
-  test("a rest puts off every chunk due before its end to then, and no later one; a restart makes every failed one due at once", () => {
+  test("a rest puts off every chunk due before its end to then, and no later one; a restart makes every chunk that waits due at once", () => {
     const { db } = openReadingBench()
     const chunks = stored(db, [ran("keys are rotated every quarter"), ran("lunch is pizza on friday"), ran("rollout starts on monday")])
     for (const chunk of chunks) queueUnitForNotes(db, chunk, DUE, CORE_ONLY, VERSION)
@@ -402,11 +402,12 @@ describe("a try that needs room for a long reply, or failed", () => {
       { chunkId: "rollout", dueAt: at(5) },
       { chunkId: "lunch", dueAt: at(9) }
     ])
-    expect(restarted).toBe(2)
+    // The rest put off a chunk that never failed: it is due again as the failed ones are.
+    expect(restarted).toBe(3)
     expect(queue(db)).toEqual([
       { chunkId: "keys", dueAt: at(1) },
       { chunkId: "lunch", dueAt: at(1) },
-      { chunkId: "rollout", dueAt: at(5) }
+      { chunkId: "rollout", dueAt: at(1) }
     ])
   })
 })

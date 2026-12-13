@@ -36,7 +36,7 @@ import { writeChunk, type ChunkRow } from "../../src/store/chunks"
 import type { Db } from "../../src/store/database"
 import { openJob } from "../../src/store/jobs"
 import { MEETINGS_ACCOUNT } from "../../src/store/meetings"
-import { countReadings, queueUnitForNotes, readReading, writeReading } from "../../src/store/notes"
+import { countReadings, postponeReadings, queueUnitForNotes, readReading, restReadings, writeReading } from "../../src/store/notes"
 import type { ScriptedReply } from "../../src/testing/index"
 import { chunkOf, rowidOf } from "../index/support"
 import { calls, openModelBench, START as MODEL_START, type ModelBenchOptions } from "../models/support"
@@ -613,6 +613,30 @@ describe("the reading of the chunks that wait", () => {
     expect([asked, tries(db)[0]?.dueAt, openJob(db, NOTE_JOB, NOTE_JOB)?.runAt]).toEqual([true, after(0), after(0)])
   })
 
+  test("makes a chunk set aside and one the queue's rest put off due at once too, though the second never failed, when told to", () => {
+    const { seams, db } = openReadingBench()
+    const ops = chunkOf("ops the pager rota is weekly", { accountId: RUN })
+    waiting(seams, [KEYS, LUNCH, ops])
+    postponeReadings(db, [{ chunkRowid: rowidOf(db, "keys"), dueAt: after(SET_ASIDE_MS), failure: "auth" }], after(0))
+    postponeReadings(db, [{ chunkRowid: rowidOf(db, "lunch"), dueAt: after(30_000), failure: "auth" }], after(0))
+    restReadings(db, after(OPEN_MS))
+    const waited = tries(db).map(({ chunkId, dueAt, attempts }) => [chunkId, dueAt, attempts])
+
+    const asked = retryFailedReadings(seams)
+
+    expect(waited).toEqual([
+      ["lunch", after(OPEN_MS), 1],
+      ["ops", after(OPEN_MS), 0],
+      ["keys", after(SET_ASIDE_MS), 1]
+    ])
+    expect(asked).toBe(true)
+    expect(tries(db).map(({ chunkId, dueAt }) => [chunkId, dueAt])).toEqual([
+      ["keys", after(0)],
+      ["lunch", after(0)],
+      ["ops", after(0)]
+    ])
+  })
+
   test("reads nothing, asks for no run and keeps every chunk queued while no model serves the role", async () => {
     const { seams, openai, db } = openReadingBench({ model: null })
     waiting(seams, [KEYS])
@@ -718,6 +742,22 @@ describe("the reading of the chunks that wait", () => {
     expect([asked, runAt]).toEqual([true, new Date(MODEL_START + 60_000).toISOString()])
     expect(early).toBe(0)
     expect(openai.noteRequests).toHaveLength(1)
+  })
+
+  test("asks for the run when the first chunk is due, sooner than the run it had asked for while only a chunk set aside waited", () => {
+    const { seams, db, clock } = openReadingBench()
+    connect(db, MEETINGS_ACCOUNT)
+    waiting(seams, [KEYS])
+    postponeReadings(db, [{ chunkRowid: rowidOf(db, "keys"), dueAt: after(SET_ASIDE_MS), failure: "auth" }], after(0))
+    notesMayWait(seams)
+    const setAside = openJob(db, NOTE_JOB, NOTE_JOB)?.runAt
+    clock.advance(1_000)
+
+    waiting(seams, [chunkOf("we ship the beta in may", { accountId: MEETINGS_ACCOUNT, unitKind: "meeting" })])
+    notesMayWait(seams)
+
+    expect(setAside).toBe(after(SET_ASIDE_MS))
+    expect(openJob(db, NOTE_JOB, NOTE_JOB)?.runAt).toBe(after(1_000 + STRETCH_QUIET_MS))
   })
 
   test("asks for no run while no chunk waits", () => {
