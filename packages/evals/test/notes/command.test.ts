@@ -62,7 +62,6 @@ describe("pnpm eval record-notes", () => {
     expect(calls.filter(({ events }) => events.some(({ text }) => text?.includes(CAP_SETTLED) === true))).toHaveLength(1)
     // No vector extension: nothing is embedded, and nothing but readings is asked.
     expect(llm.embedRequests).toEqual([])
-    expect(llm.extractRequests).toEqual([])
     expect(llm.requests).toEqual([])
     const [counts, cost, wrote, rest] = stdout.split("\n")
     expect(counts).toBe(`${calls.length} chunks read, 0 unanswered, 2 notes, in ${calls.length} calls`)

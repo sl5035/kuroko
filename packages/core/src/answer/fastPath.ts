@@ -13,20 +13,17 @@ import { erasedSince, eventTimes, type ObjectRef } from "../store/events"
 import type { DatedFact } from "../store/facts"
 import type { BudgetClass } from "../store/modelCalls"
 import { readSettings } from "../store/settings"
-import { chunkTopics } from "../store/topics"
 import { checkLine } from "./checkLine"
 import { failedCheck, type CheckName } from "./checks"
 import { CLAIM_UNAVAILABLE, type ClaimState, type SettledClaim } from "./claimCheck"
 import { itemRecord, recordedLine, type BringUpToDate, type RecordSeams } from "./entityRoute"
-import { buildEvidencePack, escapeWrapper, type EvidencePack, type PackedRecord, type TopicRecord } from "./evidence"
+import { buildEvidencePack, escapeWrapper, type EvidencePack } from "./evidence"
 import { recordStretches, type FactLine, type StretchLine } from "./factLine"
 import { factQuestion } from "./factQuestion"
 import { fillEvidence, MOST_OPENED } from "./fill"
 import { createReplyReader, type ReplyLine, type ReplyPart, type ReplyWord } from "./parse"
 import { FAST_PROMPT, fastBrief, fastMessage, fastNotes } from "./prompts/fast"
 import { segmentPack, type SegmentedExcerpt } from "./segments"
-import { supersededOf } from "./superseded"
-import { topicRecord } from "./topicRecord"
 
 // The answer's looks read what the store erases an answer for, from the one place that says it.
 export { erasedSince }
@@ -104,10 +101,7 @@ export interface FastPathProgress {
   withdraw: boolean
   /** The numbers of the pack's excerpts only search by meaning found, and of the records only those name; empty while `withdraw` is off. */
   byMeaning: ReadonlySet<number>
-  /**
-   * What reading the record took, each item brought up to date first: the question's, and the build of a pack whose excerpts name a key or
-   * state a topic, or that asks of a chunk stating an item's value, packed or not. Null where no key, topic or such chunk was read.
-   */
+  /** What reading the record of the question's item took, the item brought up to date first; null where no record was read. */
   factsMs: number | null
   retrievalMs: number | null
   /** What of the search the ranking itself took, without the wait for the question's vector; null until the search has answered. */
@@ -166,8 +160,6 @@ export interface FastPathHooks {
 /** Raised when a search found nothing and none of its legs ended well: it has not looked, so nothing can be said of what is recorded. */
 export class SearchFailedError extends KurokoError {}
 
-/** How many hits an older pack of the evaluation's is built from at most. */
-export const PACK_HITS = 12
 // Room for a short reply and for what a model thinks before it: a provider counts both against the limit.
 const MAX_OUTPUT_TOKENS = 1_024
 const READ_ACTOR = "answer"
@@ -246,7 +238,12 @@ export async function runFastPath(
  * The excerpts the hits fill the budget with, and why the sources give nothing to answer from where they give nothing: every chunk
  * found had changed since it was cut, or nothing was found.
  */
-function filled(db: Db, clock: Clock, { hits }: Hits, progress: FastPathProgress): Pick<PackedHits, "pack" | "nothing"> {
+function filled(
+  db: Db,
+  clock: Clock,
+  { hits }: Hits,
+  progress: FastPathProgress
+): { pack: EvidencePack; nothing: Extract<AbstainReason, "source_stale" | "nothing_found"> | undefined } {
   const filledAt = clock.monotonic()
   const fill = fillEvidence(db, hits)
   progress.fill = { ms: Math.round(clock.monotonic() - filledAt), opened: fill.opened, shown: fill.pack.excerpts.length, chars: fill.used }
@@ -317,7 +314,7 @@ export function chunkSays(chunk: ChunkRow, { text, values }: Pick<FactLine, "tex
   return failedCheck(line, buildEvidencePack([chunk]), false) === undefined && valuesAppear(values, [chunk.text])
 }
 
-/** The tracker's record of the one item a key names, as `packedRecord` reads it, each line the chunk says beside its stretch. */
+/** The tracker's record of the one item a key names, each line the chunk says beside its stretch. */
 export interface SaidRecord {
   /** The chunk of the item's own text that says every line: the record is cited as it. */
   chunk: ChunkRow
@@ -329,7 +326,11 @@ export interface SaidRecord {
   facts: DatedFact[]
 }
 
-/** `packedRecord`'s reading, the item brought up to date first: "behind" and undefined exactly where it gives them. */
+/**
+ * The tracker's record of the one item a key names, brought up to date first, cited as the last of its chunks that says every value
+ * holding today, with the lines that chunk says. "behind" while the item has no chunk or one not cut from its live version; undefined
+ * where nothing holds or is said.
+ */
 export function saidRecord(seams: RecordSeams, key: string): SaidRecord | "behind" | undefined {
   const record = itemRecord(seams, key)
   if (record === undefined) return undefined
@@ -342,113 +343,10 @@ export function saidRecord(seams: RecordSeams, key: string): SaidRecord | "behin
   return { chunk, label: record.label, lines: lines.filter(({ line }) => line.holds || chunkSays(chunk, line)), facts: record.facts }
 }
 
-/**
- * The tracker's record of the one item a key names, cited as the last of its chunks that says every value holding today, with the lines
- * that chunk says. "behind" while the item has no chunk or one not cut from its live version; undefined where nothing holds or is said.
- */
-export function packedRecord(seams: RecordSeams, key: string): PackedRecord | "behind" | undefined {
-  const said = saidRecord(seams, key)
-  if (said === "behind" || said === undefined) return said
-  return { chunk: said.chunk, lines: said.lines.map(({ line: { text, at, ownTime } }) => ({ text, at, ownTime })) }
-}
-
 /** What the fast path packs from: each hit's chunk by its id, the legs that found it, and how each leg of the search ended. */
 export interface Hits {
   hits: readonly Pick<RetrievedChunk, "chunkId" | "legs">[]
   legs: Retrieval["legs"]
-}
-
-/** What the fast path made of a search's hits: its pack, the hits' chunks that are current, and why it packed none where it did. */
-export interface PackedHits {
-  pack: EvidencePack
-  /** The chunks of the hits that are neither gone nor cut from a version that is no longer live, in the hits' order. */
-  current: ChunkRow[]
-  /** Why the sources give nothing to answer from, where they give nothing. */
-  nothing: Extract<AbstainReason, "source_stale" | "nothing_found"> | undefined
-}
-
-/** The seams the evaluation's older packs read the store and the records through. */
-export interface PackSeams extends Pick<FastPathSeams, "db" | "clock" | "bringUpToDate"> {
-  /** Whether a chunk that states a decision a later written one replaced is marked as stating it, as it is when omitted. */
-  replacedDecisionMarks?: boolean
-  /** Whether a decision's record lists the proposals still open after it, as it does when omitted. */
-  spokenInRecords?: boolean
-}
-
-/**
- * Packs a search's hits as the evaluation's older versions are shown them: none once a hit has changed since it was cut, nor where none
- * counts as found, as `grounded` says unless `withdraw` is on; else each hit's chunk in order, marked, and the records they bring, none
- * cited in the meeting asked in. An evaluation may give the pack room for more excerpts than its own eight (`mostExcerpts`).
- */
-export function packHits(
-  seams: PackSeams,
-  { hits, legs }: Hits,
-  { withdraw, meetingId, mostExcerpts }: { withdraw: boolean; meetingId: string | undefined; mostExcerpts?: number },
-  progress: FastPathProgress
-): PackedHits {
-  const current = currentChunks(seams.db, hits)
-  progress.stale = hits.length - current.length
-  // Once a line that rests on meaning alone waits for its check, what search by meaning alone found can be asked about.
-  const found = withdraw ? hits.length > 0 : grounded(hits, legs)
-  // A hit that has changed since it was cut is not answered around: what is left may be the older word on the very same thing.
-  const chunks = found && progress.stale === 0 ? current : []
-  // Why the sources give nothing to answer from, when they give nothing: what was found has changed since, or nothing was.
-  const nothing: PackedHits["nothing"] = chunks.length > 0 ? undefined : found ? "source_stale" : "nothing_found"
-  return { pack: packWithRecords(seams, chunks, { meetingId, mostExcerpts }, progress), current, nothing }
-}
-
-/**
- * Packs the chunks, each marked with what it states that later changes replaced, with the record of each item they name, each brought up
- * to date first: an item whose text is behind gives none. Then the record of each topic whose decision they state, each read once a pack.
- */
-function packWithRecords(
-  seams: PackSeams,
-  chunks: readonly ChunkRow[],
-  { meetingId, mostExcerpts }: { meetingId: string | undefined; mostExcerpts: number | undefined },
-  progress: FastPathProgress
-): EvidencePack {
-  let named = false
-  let stated = false
-  const topics = new Map<string, TopicRecord | undefined>()
-  const proposals = seams.spokenInRecords !== false
-  const packedAt = seams.clock.monotonic()
-  try {
-    const recordOf = (key: string): PackedRecord | undefined => {
-      named = true
-      const record = packedRecord(seams, key)
-      // A record adds to an answer and never ends one: the item's own chunk, where the search found it behind, ends it as stale.
-      return record === "behind" ? undefined : record
-    }
-    const topicsOf = (chunk: ChunkRow): TopicRecord[] =>
-      chunkTopics(seams.db, chunk).flatMap((topicId) => {
-        named = true
-        if (!topics.has(topicId)) {
-          const record = topicRecord(seams.db, topicId, { proposals })
-          // One with no decision written is cited where its latest proposal was made, which can be this very meeting.
-          topics.set(topicId, record !== undefined && ofMeeting(record.chunk, meetingId) ? undefined : record)
-        }
-        return topics.get(topicId) ?? []
-      })
-    // Called only for an item a chunk the pack asks of states a value of, packed or not: a pack none of whose chunks states one is timed
-    // for its keys and topics alone.
-    const bringUpToDate: BringUpToDate = (subjectId) => {
-      stated = true
-      seams.bringUpToDate(subjectId)
-    }
-    const marks = supersededOf({ db: seams.db, bringUpToDate }, seams.replacedDecisionMarks !== false)
-    return buildEvidencePack(chunks, recordOf, topicsOf, marks, mostExcerpts)
-  } finally {
-    if (named || stated) progress.factsMs = (progress.factsMs ?? 0) + Math.round(seams.clock.monotonic() - packedAt)
-  }
-}
-
-/**
- * Whether the search found a chunk the question can be held to. Search by meaning brings its nearest chunks however far
- * they lie, so what it alone found counts only while no search by word ended well: only that can say no word was found.
- */
-function grounded(hits: Hits["hits"], legs: Retrieval["legs"]): boolean {
-  if (hits.some((hit) => hit.legs.includes("exact") || hit.legs.includes("keyword"))) return true
-  return hits.length > 0 && legs.keyword !== "ok"
 }
 
 /** The numbers of the excerpts whose chunk no leg but the search by meaning found, and of the records only those name. */
@@ -471,14 +369,6 @@ export function ofMeeting({ source, unitKey }: ChunkRow, meetingId: string | und
   return meetingId !== undefined && source === "meeting" && unitKey.startsWith(`meeting:${meetingId}:`)
 }
 
-/** The chunks of the hits, in their order, without those that are gone or were cut from a version that is no longer live. */
-function currentChunks(db: Db, hits: Hits["hits"]): ChunkRow[] {
-  return hits.flatMap((hit) => {
-    const chunk = readChunk(db, hit.chunkId)
-    return chunk !== undefined && cutFromLive(db, chunk) ? [chunk] : []
-  })
-}
-
 /** Whether a chunk is still stored as it was read, and still says what its objects say now. */
 export function unchanged(db: Db, read: ChunkRow): boolean {
   const stored = readChunk(db, read.id)
@@ -486,9 +376,8 @@ export function unchanged(db: Db, read: ChunkRow): boolean {
 }
 
 /**
- * Every object the model was sent words of, cited or not: each its chunks, topics' records and brief hold words of, its event's included,
- * each item a mark names and each object a decision's mark rests on; or the item a line code composed is cited as. Only a line's names and
- * numbers are held to what it cites.
+ * Every object the model was sent words of, cited or not: each its chunks and brief hold words of, its event's included; or the item a
+ * line code composed is cited as. Only a line's names and numbers are held to what it cites.
  */
 export function sentObjects({ pack, brief }: Pick<FastPathProgress, "pack" | "brief">): ObjectRef[] {
   const chunks = pack?.excerpts.map((excerpt) => excerpt.chunk) ?? []
@@ -496,10 +385,7 @@ export function sentObjects({ pack, brief }: Pick<FastPathProgress, "pack" | "br
     const objectIds = spans.map((span) => span.objectId).concat(titleObjectId ?? [])
     return objectIds.map((objectId) => ({ accountId, source, objectId }))
   })
-  const records = pack?.excerpts.flatMap((excerpt) => excerpt.objects ?? []) ?? []
-  const marks = pack?.excerpts.flatMap((excerpt) => excerpt.superseded ?? []) ?? []
-  const marked = marks.flatMap((value) => (value.field === "decision" ? value.objects : [value.object]))
-  return [...excerpts, ...records, ...marked, ...(brief?.objects ?? [])]
+  return [...excerpts, ...(brief?.objects ?? [])]
 }
 
 /** The objects, each once, in the order they are first named. */
@@ -625,8 +511,8 @@ export function checkedReply(
   const sent = eachOnce(sentObjects({ pack, brief: brief ?? null }))
 
   /**
-   * Whether what the answer was sent still stands. A check is sent every excerpt, a record's quotes of a replaced decision among
-   * them, so once anything the answer was sent is deleted, or its account removed, no line of it is shown or checked.
+   * Whether what the answer was sent still stands. A check is sent every excerpt, so once anything the answer was sent is deleted, or
+   * its account removed, no line of it is shown or checked.
    */
   function current(): boolean {
     return pack.excerpts.every(({ chunk }) => unchanged(db, chunk)) && !erasedSince(db, sent, askedAt)

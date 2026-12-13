@@ -12,10 +12,17 @@ import { CHECK_JOB, checkHandlers } from "./ingest/check"
 import { derivationHandlers } from "./ingest/derive"
 import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
 import { isoTime } from "./ingest/encoding"
-import { EXTRACT_JOB, extractionAfterCut, extractionHandlers, servingExtractionModel, servingRoleModel } from "./ingest/extract"
 import { bringFactsUpToDate, enqueueFactsOwed, factDerivationHandlers } from "./ingest/facts"
 import { createFolderWatches } from "./ingest/folderWatches"
-import { NOTE_JOB, NOTE_VERSION, noteHandlers, notesMayWait, queueAllChunksOwedNotes, retryFailedReadings } from "./ingest/notes"
+import {
+  NOTE_JOB,
+  NOTE_VERSION,
+  noteHandlers,
+  notesMayWait,
+  queueAllChunksOwedNotes,
+  retryFailedReadings,
+  servingExtractionModel
+} from "./ingest/notes"
 import { pruneHandlers, queuePruneIfDue, startPruneLooks } from "./ingest/prune"
 import { refetchHandlers } from "./ingest/refetch"
 import { onSchedule, queueDailyCheck, queueReads } from "./ingest/schedule"
@@ -23,7 +30,6 @@ import { createSourceHosts } from "./ingest/sourceHosts"
 import { sweepHandlers, sweepNow } from "./ingest/sweep"
 import { createAccountStops, isRead, syncHandlers, type SyncJobSeams } from "./ingest/syncJob"
 import { TRUNCATE_LOG_JOB, truncateLogSoon, truncationHandlers } from "./ingest/truncate"
-import { VERDICT_ROLE } from "./ingest/verdictPrompt"
 import { STT_PROVIDERS } from "./live/stt/index"
 import { createAnthropicProvider } from "./models/anthropic"
 import { createBudget, type Budget } from "./models/budget"
@@ -119,15 +125,6 @@ export interface StartCoreOptions {
    * that runs nothing, whatever its platform brings, which a run from the source tree asks for so that the tests of the whole app run none.
    */
   tmutil?: boolean
-  /**
-   * Whether `dev.packEvidence` marks an excerpt that states a decision a later written one replaced, as it does when omitted; an answer
-   * marks none.
-   */
-  replacedDecisionMarks?: boolean
-  /** Whether a decision whose question names no topic is looked for by search, as when omitted: false, for an evaluation, by name alone. */
-  topicsByMeaning?: boolean
-  /** Evaluation only: false lists no open proposal in a decision's record, and gives none while one is open; true when omitted. */
-  spokenInRecords?: boolean
   /** Evaluation only: true has a loaded workspace's chunks read for search, as those of the accounts the core runs are; false when omitted. */
   readLoadedWorkspaces?: boolean
 }
@@ -159,10 +156,6 @@ interface Parts {
   keepsBackups: boolean
   /** Whether the start put a backup in place of the database: one it was asked to restore, or one a start cut short had swapped in. */
   restored: boolean
-  replacedDecisionMarks: boolean
-  /** Whether a reading looks a decision whose question names no topic up by search. */
-  topicsByMeaning: boolean
-  spokenInRecords: boolean
   readLoadedWorkspaces: boolean
 }
 
@@ -192,10 +185,9 @@ const INTERRUPTED = "interrupted"
 // How often `withCore` tries while another core takes the folder up or gives it up, and how long it waits between two tries.
 const HANDOVER_TRIES = 50
 const HANDOVER_WAIT_MS = 100
-// Each kind of job that calls a model unasked, with the role whose model it calls. A gone unit's job calls none, and is never held.
+// Each kind of job that calls a model unasked, with the role whose model it calls.
 const UNPROMPTED_JOBS = [
   { kind: EMBED_JOB, role: "embed" },
-  { kind: EXTRACT_JOB, role: "extract" },
   { kind: NOTE_JOB, role: "extract" }
 ] as const satisfies readonly { kind: string; role: ModelRole }[]
 // A swap that an earlier start made waits for an open to confirm or undo it, which any start does before it serves.
@@ -319,9 +311,6 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       connectors = CONNECTORS,
       cassette,
       backups = false,
-      replacedDecisionMarks = true,
-      topicsByMeaning = true,
-      spokenInRecords = true,
       readLoadedWorkspaces = false
     } = options
     return await serve({
@@ -338,9 +327,6 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       connectors,
       keepsBackups: backups,
       restored: swap !== undefined,
-      replacedDecisionMarks,
-      topicsByMeaning,
-      spokenInRecords,
       readLoadedWorkspaces
     })
   } catch (err) {
@@ -489,14 +475,12 @@ async function serve(parts: Parts): Promise<Core> {
   const budget = createBudget({ db, clock, logger, secrets, catalog: CATALOG, costOf })
   // Asked at every reading, and not through `settings`, which logs every stored setting that no longer fits at each call.
   const extractionModel = (): string | null => servingExtractionModel(db, secrets, CATALOG)
-  const verdictModel = (): string | null => servingRoleModel(db, secrets, CATALOG, VERDICT_ROLE)
   const embedding = createEmbeddingWork({ ...seams, models })
   const noteSeams = { db, clock, random, logger, models, readingModel: extractionModel }
   const readingScope = { loadedWorkspaces: parts.readLoadedWorkspaces }
   const retrieve = createRetriever({ db, clock, logger, models, backlogPending: embedding.backlogPending })
   const rank = createRanker({ db, clock, logger, models, backlogPending: embedding.backlogPending })
   const embedQueries = createQueryEmbedder({ db, clock, logger, models })
-  const topicSearch = parts.topicsByMeaning ? { retrieve, embedQueries } : undefined
   const meetingLog = createMeetingLog({
     db,
     clock,
@@ -551,8 +535,8 @@ async function serve(parts: Parts): Promise<Core> {
     // short, and reads and cuts are many.
     first: [CHECK_JOB, DISCONNECT_JOB, TRUNCATE_LOG_JOB],
     inMeeting,
-    // The embedding of chunks and notes, the reading of units for facts and of chunks for search are the jobs that call a model unasked:
-    // each waits while the cap holds work on its role's model.
+    // The embedding of chunks and notes and the reading of chunks for search are the jobs that call a model unasked: each waits while the
+    // cap holds work on its role's model.
     held() {
       const capped = UNPROMPTED_JOBS.map(({ kind, role }) => ({ kind, ...budget.standing(role) })).filter(({ paused }) => paused !== null)
       // A live meeting's answers share the reading's provider and key: it waits for the meeting's end, whose new state wakes the queue.
@@ -562,20 +546,11 @@ async function serve(parts: Parts): Promise<Core> {
       return { kinds: [...kinds], until: ends.length === 0 ? null : Math.min(...ends) }
     },
     handlers: {
-      // A unit that was cut again may hold chunks that wait for their vectors and to be read, and text to read for facts.
-      ...followedBy(
-        derivationHandlers({
-          db,
-          clock,
-          models,
-          onCut: (unit, kind) => extractionAfterCut({ db, clock, random }, unit, kind),
-          readLoadedWorkspaces: parts.readLoadedWorkspaces
-        }),
-        () => {
-          embedding.chunksMayWait()
-          notesMayWait(noteSeams)
-        }
-      ),
+      // A unit that was cut again may hold chunks that wait for their vectors and to be read.
+      ...followedBy(derivationHandlers({ db, clock, models, readLoadedWorkspaces: parts.readLoadedWorkspaces }), () => {
+        embedding.chunksMayWait()
+        notesMayWait(noteSeams)
+      }),
       ...factDerivationHandlers({
         db,
         clock,
@@ -610,16 +585,6 @@ async function serve(parts: Parts): Promise<Core> {
         rowsChanged: () => meetings.meetingCalendar.changed()
       }),
       ...embedding.handlers,
-      ...extractionHandlers({
-        db,
-        clock,
-        logger,
-        models,
-        extractionModel,
-        verdictModel,
-        topicSearch,
-        onFactsChanged: (subjectIds) => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
-      }),
       ...meetingLog.handlers,
       // A chunk that was read may have notes that wait for their vectors, also after a run that failed.
       ...noteHandlers(noteSeams, embedding.chunksMayWait)
@@ -710,10 +675,6 @@ async function serve(parts: Parts): Promise<Core> {
     retrieve,
     answers,
     extractionModel,
-    verdictModel,
-    topicSearch,
-    replacedDecisionMarks: parts.replacedDecisionMarks,
-    spokenInRecords: parts.spokenInRecords,
     readLoadedWorkspaces: parts.readLoadedWorkspaces,
     rank,
     deepSearch: { retrieve: rank, embedQueries, deepTakesTools },

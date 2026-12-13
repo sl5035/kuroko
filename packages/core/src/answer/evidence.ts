@@ -1,9 +1,6 @@
-import { namedKeys } from "../index/keyword"
 import type { ChunkRow } from "../store/chunks"
 import { lineWords, type LineTimes } from "../store/documentLines"
-import type { ObjectRef, Visibility } from "../store/events"
-import { FIELD_NAMES } from "./factLine"
-import type { AskedPredicate } from "./factQuestion"
+import type { Visibility } from "../store/events"
 import { UNSEEN } from "./parse"
 
 /** A chunk as a model is given it, or a tracker's record of an item, cited as one of the item's chunks. */
@@ -21,45 +18,13 @@ export interface Excerpt {
   record?: readonly DatedLine[]
   /** For a tracker's record, the numbers of the chunk excerpts that name its item by key: it was found as they were. */
   namedBy?: readonly number[]
-  /** For a topic's record, the objects of the claims its lines rest on; an answer names them beside its chunks' objects. */
-  objects?: readonly ObjectRef[]
-  /** For a topic's record, the narrowest visibility of those objects: its label and its citation say this, not its chunk's. */
-  visibility?: Visibility
-  /** For a chunk's excerpt, what its text states that later changes replaced; absent where it states nothing so, and on a record. */
-  superseded?: readonly SupersededValue[]
   /** For a chunk of one document, since when each of its lines has stood in it: each such line opens with that day. */
   written?: LineTimes
 }
 
-/** What an excerpt of a chunk is shown with beside its text: marks of what it states that later changes replaced, and its lines' days. */
+/** What an excerpt of a chunk is shown with beside its text: its lines' days. */
 export interface ExcerptMarks {
-  superseded?: readonly SupersededValue[]
   written?: LineTimes
-}
-
-/** What a chunk's text states that a later change replaced: a value of an issue or a pull request, or a decision. */
-export type SupersededValue = ReplacedValue | ReplacedDecision
-
-/** A value a chunk's text states of an issue or a pull request that a later change of the item replaced. */
-export interface ReplacedValue {
-  field: AskedPredicate
-  /** The item's key as it is called now. */
-  item: string
-  /** The item as an object of its source: the answer was sent words of it. */
-  object: ObjectRef
-  /** The UTC day the value stopped holding, YYYY-MM-DD, where the item's source recorded the change; null where it did not. */
-  changedOn: string | null
-}
-
-/** A decision a chunk's text states that a later written decision on its topic replaced. */
-export interface ReplacedDecision {
-  field: "decision"
-  /** The topic's label: the question its decisions settle. */
-  topic: string
-  /** The objects of the claims the label and the replacing decision were read from: the answer was sent words of each. */
-  objects: readonly ObjectRef[]
-  /** The UTC day the replacing decision was written, YYYY-MM-DD, as a decision's record dates the replacement. */
-  changedOn: string
 }
 
 /** A line of a tracker's record, and when a checker dates it. */
@@ -78,25 +43,6 @@ export interface PackedRecord {
   lines: readonly DatedLine[]
 }
 
-/** What a topic's record brings to a pack: its latest decision and the one it replaced, cited as the chunk where the latest stands. */
-export interface TopicRecord extends PackedRecord {
-  /** The topic it is the record of: a pack takes each topic once, whatever chunk it is cited as. */
-  topicId: string
-  /** Every object a claim behind its lines was read from: an answer that was sent the record names each, and goes with any. */
-  objects: readonly ObjectRef[]
-  /** The narrowest visibility among those objects. */
-  visibility: Visibility
-}
-
-/** Gives the record of the item a key names, or undefined where none is to join the pack. */
-export type RecordOf = (key: string) => PackedRecord | undefined
-
-/** Gives the records of the topics whose decisions a chunk states, in order. */
-export type TopicsOf = (chunk: ChunkRow) => readonly TopicRecord[]
-
-/** Gives what a chunk states that later changes replaced, in the order to write it: none for a chunk that states nothing so. */
-export type SupersededOf = (chunk: ChunkRow) => readonly SupersededValue[]
-
 /** What an answer may rest on. */
 export interface EvidencePack {
   excerpts: Excerpt[]
@@ -105,8 +51,6 @@ export interface EvidencePack {
 }
 
 export const MAX_EXCERPTS = 8
-/** The most excerpts of a pack that are a tracker's record of an item rather than a chunk's text. */
-export const MAX_RECORDS = 3
 /** The most characters the excerpts take together, their label lines included. */
 export const MAX_PACK_CHARS = 8_000
 
@@ -146,96 +90,41 @@ export function wrapExcerpts(excerpts: readonly Excerpt[]): string {
 }
 
 /**
- * Packs chunks as numbered excerpts, in the order given, until there are `most`, records included, or the room is used up: the chunk
- * that no longer fits is cut at a line break and is the last. After them, three at most, the record of each item an excerpt names by
- * key and each topic it states.
+ * Packs chunks as numbered excerpts, in the order given, until there are `MAX_EXCERPTS` or the room is used up: the chunk that no longer
+ * fits is cut at a line break and is the last.
  */
-export function buildEvidencePack(
-  chunks: readonly ChunkRow[],
-  recordOf: RecordOf = () => undefined,
-  topicsOf: TopicsOf = () => [],
-  supersededOf: SupersededOf = () => [],
-  most: number = MAX_EXCERPTS
-): EvidencePack {
+export function buildEvidencePack(chunks: readonly ChunkRow[]): EvidencePack {
   const excerpts: Excerpt[] = []
-  const records: JoinedRecord[] = []
-  // Each key asked for, in small letters, and the record it joined as: a key is asked for once, however it is written.
-  const given = new Map<string, JoinedRecord | undefined>()
-  // Each topic met, and the record it joined as: two topics decided in one message are cited as one chunk, so they go by their ids.
-  const topics = new Map<string, JoinedRecord | undefined>()
-  const room = (): number => {
-    const packed = [...excerpts, ...records.map(({ excerpt }) => excerpt)]
-    return MAX_PACK_CHARS - body(packed).length - (packed.length === 0 ? 0 : SEPARATOR.length)
-  }
-  const full = (): boolean => excerpts.length + records.length === most
-  const add = (excerpt: Excerpt | undefined): JoinedRecord | undefined => {
-    if (excerpt === undefined) return undefined
-    const added: JoinedRecord = { excerpt, namedBy: [] }
-    records.push(added)
-    return added
-  }
-  const join = (record: PackedRecord | undefined): JoinedRecord | undefined => {
-    if (record === undefined) return undefined
-    // Two keys can name one item, as its key before a move does: it joins once, beside a topic's record cited as the same chunk.
-    const joined = [...given.values()].find((each) => each?.excerpt.chunk.id === record.chunk.id)
-    // Numbered for now as the last of the pack, whose number has as many digits as any, so its room is never less than it will take.
-    return joined ?? add(recordExcerpt(record, most, room()))
-  }
   for (const chunk of chunks) {
-    if (full()) break
-    // Asked once a chunk fits without a mark: reading it brings items up to date, which a chunk the pack never reaches must not cost.
-    const plain = excerptOf(chunk, excerpts.length + 1, room())
-    if (plain === undefined) break
-    const marks = supersededOf(chunk)
-    const excerpt = marks.length === 0 ? plain : excerptOf(chunk, excerpts.length + 1, room(), { superseded: marks })
+    if (excerpts.length === MAX_EXCERPTS) break
+    const room = MAX_PACK_CHARS - body(excerpts).length - (excerpts.length === 0 ? 0 : SEPARATOR.length)
+    const excerpt = excerptOf(chunk, excerpts.length + 1, room)
     if (excerpt === undefined) break
     excerpts.push(excerpt)
     if (excerpt.cut) break
-    for (const key of namedKeys(`${chunk.title}\n${excerpt.text}`)) {
-      const folded = key.toLowerCase()
-      if (!given.has(folded) && records.length < MAX_RECORDS && !full()) given.set(folded, join(recordOf(key)))
-      const record = given.get(folded)
-      if (record !== undefined && !record.namedBy.includes(excerpt.n)) record.namedBy.push(excerpt.n)
-    }
-    for (const topic of topicsOf(chunk)) {
-      if (!topics.has(topic.topicId) && records.length < MAX_RECORDS && !full()) {
-        topics.set(topic.topicId, add(topicExcerpt(topic, most, room())))
-      }
-      const joined = topics.get(topic.topicId)
-      if (joined !== undefined && !joined.namedBy.includes(excerpt.n)) joined.namedBy.push(excerpt.n)
-    }
   }
-  const numbered = [...excerpts, ...records.map(({ excerpt, namedBy }, index) => ({ ...excerpt, n: excerpts.length + index + 1, namedBy }))]
-  return { excerpts: numbered, text: wrapExcerpts(numbered) }
-}
-
-/** A record as it joins a pack: its excerpt, and the numbers of the chunk excerpts that name its item or state its topic. */
-interface JoinedRecord {
-  excerpt: Excerpt
-  namedBy: number[]
+  return { excerpts, text: wrapExcerpts(excerpts) }
 }
 
 function body(excerpts: readonly Excerpt[]): string {
   return excerpts.map(excerptBlock).join(SEPARATOR)
 }
 
-/** An excerpt as a model reads it: its number and label line, marked with what it states that later changes replaced, then its text. */
-export function excerptBlock({ n, label, text, superseded }: Pick<Excerpt, "n" | "label" | "text" | "superseded">): string {
-  // The mark is the answer model's alone: kept out of `label`, which the checks hold a line's names and numbers to.
-  const mark = superseded === undefined ? "" : `${FIELD_SEPARATOR}superseded: ${superseded.map(markPart).join(", ")}`
-  return `[E${n}] ${label}${mark}\n${text}`
+/** An excerpt as a model reads it: its number and label line, then its text. */
+export function excerptBlock({ n, label, text }: Pick<Excerpt, "n" | "label" | "text">): string {
+  return `[E${n}] ${label}\n${text}`
 }
 
-/** The chunk as an excerpt that takes at most `room` characters, its mark included, or undefined when not even its first line fits. */
-export function excerptOf(chunk: ChunkRow, n: number, room: number, { superseded = [], written }: ExcerptMarks = {}): Excerpt | undefined {
+/** The chunk as an excerpt that takes at most `room` characters, or undefined when not even its first line fits. */
+export function excerptOf(chunk: ChunkRow, n: number, room: number, { written }: ExcerptMarks = {}): Excerpt | undefined {
   // A section of a document ends in blank lines, and the room is not for those.
   const text = shownText(chunk.text, written).trimEnd()
-  const marked = { ...(superseded.length === 0 ? {} : { superseded }), ...(written === undefined ? {} : { written }) }
+  const marked = written === undefined ? {} : { written }
   const whole: Excerpt = { n, chunk, label: labelOf(chunk, false), text, cut: false, ...marked }
   if (excerptBlock(whole).length <= room) return whole
   const label = labelOf(chunk, true)
   // Cut at a line break, never inside a line: half a line can say something else, and half a number is another number.
-  const end = text.lastIndexOf("\n", room - excerptBlock({ n, label, text: "", ...marked }).length)
+  const end = text.lastIndexOf("\n", room - excerptBlock({ n, label, text: "" }).length)
   const kept = end <= 0 ? "" : text.slice(0, end).trimEnd()
   return kept === "" ? undefined : { n, chunk, label, text: kept, cut: true, ...marked }
 }
@@ -262,12 +151,6 @@ export function writtenMarker(instant: string): string {
   return `[first written ${dayOf(instant)}] `
 }
 
-function markPart(value: SupersededValue): string {
-  if (value.field === "decision") return `decision on ${oneLine(value.topic)}, replaced on ${value.changedOn}`
-  const { field, item, changedOn } = value
-  return `${FIELD_NAMES[field]} of ${oneLine(item)}${changedOn === null ? "" : ` on ${changedOn}`}`
-}
-
 /**
  * A tracker's record as an excerpt that takes at most `room` characters, or undefined when it does not fit whole. With `on`, its label
  * names the day the record was looked up for, a day in the user's time zone.
@@ -281,15 +164,6 @@ export function recordExcerpt({ chunk, lines }: PackedRecord, n: number, room: n
     `visibility: ${VISIBILITY_WORDS[visibility]}`
   ].join(FIELD_SEPARATOR)
   const excerpt: Excerpt = { n, chunk, label, text: lines.map((line) => escapeWrapper(line.text)).join("\n"), cut: false, record: lines }
-  return excerptBlock(excerpt).length <= room ? excerpt : undefined
-}
-
-/** A topic's record as an excerpt that takes at most `room` characters, or undefined when it does not fit whole. */
-function topicExcerpt({ chunk, lines, objects, visibility }: TopicRecord, n: number, room: number): Excerpt | undefined {
-  // Every word of it is a decision's own quote, a source's name or a day: the question a model read it with is no part of it.
-  const label = ["record of a decision", `visibility: ${VISIBILITY_WORDS[visibility]}`].join(FIELD_SEPARATOR)
-  const text = lines.map((line) => escapeWrapper(line.text)).join("\n")
-  const excerpt: Excerpt = { n, chunk, label, text, cut: false, record: lines, objects, visibility }
   return excerptBlock(excerpt).length <= room ? excerpt : undefined
 }
 

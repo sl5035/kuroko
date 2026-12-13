@@ -65,8 +65,6 @@ import {
   said,
   ScriptedRunner,
   seededBench,
-  STATED_OWNER,
-  statedBench,
   threw,
   Told,
   TRACKED_LINE,
@@ -74,8 +72,6 @@ import {
   TRACKED_TITLE,
   trackedBench,
   trackedTicket,
-  UNKEYED_MESSAGE,
-  UNKEYED_TITLE,
   upToDateOn,
   verdict,
   type EngineOptions,
@@ -4883,37 +4879,6 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
       "Sam Whitlock",
       "2026-11-28"
     ])
-  })
-
-  test("shows unmarked a chunk its search found that states a value a later change replaced, and goes only with the objects it was sent", async () => {
-    // Words that find the message that states the ticket's owner and names no key: no excerpt is of the ticket.
-    const rotationWords = "who rotates the keys"
-    const bench = await statedBench(UNKEYED_MESSAGE, [OWNER_ISSUE, KICKOFF_MESSAGE, DESIGN_DOCUMENT])
-    const { engine, runner, told, logger } = await followingUp({
-      bench,
-      byQuery: { [rotationWords]: [chunkTitled(bench.db, UNKEYED_TITLE)] }
-    })
-    runner.reply(...NEEDS_DEEP)
-    runner.reply(...asking([searchCall("call-1", rotationWords)]))
-    runner.reply(said(`Maya Okafor is leading the billing migration [E1]\n- ${STATED_OWNER} [E2]\n`), ended())
-
-    const id = engine.ask({ question: ROTATION, trigger: "typed" })
-    const end = await told.end(id)
-    const objects = bench.db.all(
-      "SELECT account_id AS accountId, source, object_id AS objectId FROM answer_object WHERE answer_id = ? ORDER BY source, object_id",
-      id
-    )
-    const deleted = append(bench, [removal("tombstone", trackedTicket(1), "2026-12-04T15:01:00.000Z")])
-
-    expect(end).toMatchObject({ outcome: "cited", reason: null })
-    expect(runner.callsTo("answer.deep")[1]?.request.toolRounds?.[0]?.results[0]?.text).not.toContain(" · superseded: ")
-    expect(objects).toEqual([
-      { accountId: ACCOUNT, source: "slack", objectId: "m-kickoff" },
-      { accountId: ACCOUNT, source: "slack", objectId: "m-unkeyed" }
-    ])
-    expect(logged(logger)).toMatchObject({ excerpts: 2, lines: 2, rounds: 1 })
-    expect(deleted.erasedAnswers).toEqual([])
-    expect(readAnswer(bench.db, id)?.text).toBe(`Maya Okafor is leading the billing migration [E1]\n- ${STATED_OWNER} [E2]`)
   })
 
   test("hands the deeper search the moment the question was asked, so a deletion during the fast path ends it before its first turn", async () => {

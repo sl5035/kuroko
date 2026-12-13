@@ -151,9 +151,8 @@ async function trackerItems(client: Client, question: string, excerpts: readonly
     if (subject === null || subject.source !== item.source) continue
     const fields = facts.map(({ predicate, history }) => ({
       name: predicate.replaceAll("_", " "),
-      // Only an asserted stretch is a value the field had; the timeline lists the newest first.
+      // The timeline lists the newest first.
       values: history
-        .filter((fact) => fact.status === "asserted")
         .map((fact) => ({
           text: fact.text === "" ? NO_VALUE : fact.text,
           from: fact.validFrom.slice(0, DAY_LENGTH),

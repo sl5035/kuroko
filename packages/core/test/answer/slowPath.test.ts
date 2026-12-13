@@ -1,15 +1,6 @@
 import { describe, expect, test } from "vitest"
 import type { BringUpToDate } from "../../src/answer/entityRoute"
-import {
-  buildEvidencePack,
-  escapeWrapper,
-  excerptOf,
-  wrapExcerpts,
-  type EvidencePack,
-  type Excerpt,
-  type SupersededValue,
-  type TopicRecord
-} from "../../src/answer/evidence"
+import { buildEvidencePack, escapeWrapper, excerptOf, wrapExcerpts, type EvidencePack, type Excerpt } from "../../src/answer/evidence"
 import { newProgress, sentObjects, type FastPathRequest, type HandedLine } from "../../src/answer/fastPath"
 import { writtenOf } from "../../src/answer/fill"
 import { fastNotes } from "../../src/answer/prompts/fast"
@@ -34,29 +25,23 @@ import {
   TURN_OUTPUT_TOKENS,
   type SlowPathHooks
 } from "../../src/answer/slowPath"
-import { supersededOf } from "../../src/answer/superseded"
 import { FOLLOW_UP_TOOLS } from "../../src/answer/tools"
-import type { SourceEvent } from "../../src/connectors/contract"
 import type { MeetingBrief } from "../../src/ledger/brief"
-import { recomputeKey } from "../../src/ledger/facts"
 import { entityIdOf } from "../../src/ledger/ids"
 import { ProviderError, type LlmReplay, type LlmToolCall, type LlmUsage } from "../../src/models/types"
-import { KurokoError } from "../../src/platform/errors"
 import { setAccountStatus } from "../../src/store/accounts"
 import type { TrailStep } from "../../src/store/answers"
 import { readChunk, type ChunkRow } from "../../src/store/chunks"
 import { isErased } from "../../src/store/events"
 import { writeSetting } from "../../src/store/settings"
-import { foundTopic } from "../../src/store/topics"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
-import { ACCOUNT, append, deriveQueued, document, message, openBench, removal, type Bench } from "../ingest/support"
+import { ACCOUNT, append, deriveQueued, document, openBench, removal, type Bench } from "../ingest/support"
 import { eventLoopTurn } from "../server/support"
 import {
   askedFor,
   called,
   chunkRow,
   chunkTitled,
-  decideOn,
   DESIGN_DOCUMENT,
   DESIGN_TITLE,
   embedderOf,
@@ -73,14 +58,8 @@ import {
   said,
   ScriptedRunner,
   seededBench,
-  STATED_OWNER,
-  statedBench,
-  STATING_MESSAGE,
-  STATING_TITLE,
-  TRACKED_TICKET,
   TRACKED_TITLE,
   trackedTicket,
-  upToDateAfter,
   upToDateOn,
   verdict,
   type ReplyStep,
@@ -1014,105 +993,6 @@ describe("the checks of a deeper search's reply", () => {
   })
 })
 
-describe("a chunk a deeper search's tools show that states a value a later change replaced", () => {
-  /** What the stated item's mark says: Maya Okafor's ownership ended when Theo Brandt took the ticket over. */
-  const MARK: SupersededValue = { field: "owner", item: "ENG-142", object: TRACKED_TICKET, changedOn: "2026-12-01" }
-
-  /** The bench of a message that states the ticket's owner, with the three made-up sources a deeper search here may find beside it. */
-  function statingBench(...others: SourceEvent[]): Promise<Bench> {
-    return statedBench(STATING_MESSAGE, [...others, OWNER_ISSUE, KICKOFF_MESSAGE, DESIGN_DOCUMENT])
-  }
-
-  test("is shown as stored, unmarked, and no item is brought up to date for it", async () => {
-    const bench = await statingBench()
-    const run = followUpOver(bench, {
-      bringUpToDate: () => {
-        throw new KurokoError("no item is brought up to date for a search's excerpts")
-      },
-      byQuery: { keys: [chunkTitled(bench.db, STATING_TITLE)] }
-    })
-    run.runner.reply(...asking([searchCall("call-1", "keys")], NO_NEW_ROUND_FROM_MS))
-    run.runner.reply(...replyOf(`${STATED_OWNER} [E2]`))
-
-    expect(await run.start()).toEqual(CITED)
-
-    expect(run.turns()[1]?.toolRounds?.[0]?.results).toEqual([
-      { callId: "call-1", text: searchResult(shownAs(stored(bench, STATING_TITLE), 2)) }
-    ])
-    expect(run.progress.pack?.excerpts.map(({ superseded }) => superseded)).toEqual([undefined, undefined])
-    expect(run.handed.map(({ text }) => text)).toEqual([STATED_OWNER])
-  })
-
-  test("is marked in the first message as an older pack of the evaluation's marked it, and a search that finds it again asks nothing of it", async () => {
-    const bench = await statingBench()
-    const first = buildEvidencePack([stored(bench, STATING_TITLE)], undefined, undefined, supersededOf(upToDateAfter(bench).seams))
-    const { bringUpToDate, broughtUpToDate } = upToDateAfter(bench)
-    const run = followUpOver(bench, { first, bringUpToDate, byQuery: { keys: [chunkTitled(bench.db, STATING_TITLE)] } })
-    run.runner.reply(...asking([searchCall("call-1", "keys")], NO_NEW_ROUND_FROM_MS))
-    run.runner.reply(...replyOf("NOT_RECORDED"))
-
-    expect(await run.start()).toEqual(MODEL_SAID_SO)
-
-    expect(first.excerpts.map(({ superseded }) => superseded)).toEqual([[MARK]])
-    expect(run.turns()[0]?.messages[0]?.text).toContain(
-      `\n[E1] source: slack · title: ${STATING_TITLE} · date: 2026-11-25 · visibility: public · superseded: owner of ENG-142 on 2026-12-01\n`
-    )
-    expect(run.turns()[0]?.messages[0]?.text).toContain(first.text)
-    expect(run.turns()[1]?.toolRounds?.[0]?.results).toEqual([
-      { callId: "call-1", text: `${wrapExcerpts([])}\n${searchSummary({ fresh: 0, again: [1], byWordsOnly: false, full: false })}` }
-    ])
-    expect(run.progress.pack?.excerpts).toStrictEqual(first.excerpts)
-    expect(broughtUpToDate).toEqual([])
-  })
-})
-
-describe("a chunk a deeper search's tools show that states a decision a later written decision replaced", () => {
-  const TOPIC = "topic-retry-cap"
-  const QUESTION_KEPT = "What is the webhook retry cap?"
-  const DESIGN_SAYS = "The cap on webhook retries is 3"
-  /** A message in a channel of its own that decides another cap after the design document stated one. */
-  const LATER = message("m-cap", {
-    containerId: "C-ops",
-    containerName: "ops",
-    createdAt: "2026-11-02T09:00:00.000Z",
-    text: "Decision: cap webhook retries at 5."
-  })
-
-  test("is shown unmarked, as the fast path shows it", async () => {
-    const bench = await seededBench()
-    append(bench, [LATER])
-    await deriveQueued(bench)
-    foundTopic(bench.db, { id: TOPIC, createdAt: DESIGN_DOCUMENT.occurredAt })
-    decideOn(bench, {
-      topicId: TOPIC,
-      event: DESIGN_DOCUMENT,
-      words: DESIGN_SAYS,
-      at: DESIGN_DOCUMENT.occurredAt,
-      valueKey: "number:3",
-      question: QUESTION_KEPT
-    })
-    decideOn(bench, {
-      topicId: TOPIC,
-      event: LATER,
-      words: "cap webhook retries at 5",
-      at: LATER.occurredAt,
-      valueKey: "number:5",
-      question: QUESTION_KEPT
-    })
-    recomputeKey(bench.db, { subjectId: TOPIC, predicate: "decision" }, new Date(NOW).toISOString())
-    const run = followUpOver(bench)
-    run.runner.reply(...asking([searchCall("call-1", "design")], NO_NEW_ROUND_FROM_MS))
-    run.runner.reply(...replyOf("NOT_RECORDED"))
-
-    expect(await run.start()).toEqual(MODEL_SAID_SO)
-
-    expect(run.progress.pack?.excerpts.map(({ chunk, superseded }) => [chunk.title, superseded])).toEqual([
-      [KICKOFF_TITLE, undefined],
-      [DESIGN_TITLE, undefined]
-    ])
-  })
-})
-
 describe("a document's lines a deeper search's tools show", () => {
   test("are each opened by the day since which the line has stood, a line kept through a rewrite by the day of the version that first held it", async () => {
     const bench = await seededBench()
@@ -1134,7 +1014,6 @@ describe("a document's lines a deeper search's tools show", () => {
 describe("a deeper search when something it was sent is deleted while it runs", () => {
   const SOURCE_STALE = { state: "not_recorded", reason: "source_stale" }
   const KICKOFF = { accountId: ACCOUNT, source: KICKOFF_MESSAGE.source, objectId: KICKOFF_MESSAGE.objectId }
-  const DESIGN = { accountId: ACCOUNT, source: DESIGN_DOCUMENT.source, objectId: DESIGN_DOCUMENT.objectId }
   /** When the deletions here happened at their sources: the moment the questions are asked. */
   const DELETED_AT = new Date(NOW).toISOString()
 
@@ -1146,19 +1025,6 @@ describe("a deeper search when something it was sent is deleted while it runs", 
     }
   }
 
-  /** A topic's record cited as the kick-off's chunk that rests on the design document alone, which no span of that chunk names. */
-  function onTheDesign(kickoff: ChunkRow): TopicRecord {
-    return {
-      chunk: kickoff,
-      lines: [
-        { text: "decision (gdrive), written 2026-10-10, the latest read: The cap on webhook retries is 3", at: "2026-10-10", ownTime: true }
-      ],
-      topicId: "topic-made-up",
-      objects: [DESIGN],
-      visibility: "public"
-    }
-  }
-
   /** The kick-off message deleted at its source, then written there again, both as the bench receives them now. */
   function deleteAndWriteAgain(bench: Bench): void {
     const again = "2026-12-04T14:59:00.000Z"
@@ -1167,22 +1033,6 @@ describe("a deeper search when something it was sent is deleted while it runs", 
       { ...KICKOFF_MESSAGE, sourceVersion: again, occurredAt: again }
     ])
   }
-
-  test("does not send a turn begun after the item a first-pack mark names was deleted", async () => {
-    const bench = await statedBench(STATING_MESSAGE, [OWNER_ISSUE, KICKOFF_MESSAGE, DESIGN_DOCUMENT])
-    const first = buildEvidencePack([stored(bench, STATING_TITLE)], undefined, undefined, supersededOf(upToDateAfter(bench).seams))
-    const run = followUpOver(bench, {
-      first,
-      onCall: atTheFirstTurn(() => append(bench, [removal("tombstone", trackedTicket(1), DELETED_AT)]))
-    })
-    run.runner.reply(...asking([searchCall("call-1", "owner")], NO_NEW_ROUND_FROM_MS))
-
-    expect(await run.start()).toEqual(SOURCE_STALE)
-
-    expect(first.excerpts.map(({ superseded }) => superseded)).toMatchObject([[{ object: TRACKED_TICKET }]])
-    expect(run.turns()).toHaveLength(1)
-    expect(run.told).not.toContain("state generating")
-  })
 
   test("does not send a turn begun after an excerpt's own object was deleted", async () => {
     const bench = await seededBench()
@@ -1229,40 +1079,6 @@ describe("a deeper search when something it was sent is deleted while it runs", 
 
     expect(run.turns()).toEqual([])
     expect(run.told).toEqual([])
-  })
-
-  test("ends before its next turn when an object behind a topic's record it was sent is deleted", async () => {
-    const bench = await seededBench()
-    const kickoff = stored(bench, KICKOFF_TITLE)
-    const first = buildEvidencePack([kickoff], undefined, () => [onTheDesign(kickoff)])
-    const run = followUpOver(bench, {
-      first,
-      onCall: atTheFirstTurn(() => append(bench, [removal("tombstone", DESIGN_DOCUMENT, DELETED_AT)]))
-    })
-    run.runner.reply(...asking([searchCall("call-1", "owner")]))
-
-    expect(await run.start()).toEqual(SOURCE_STALE)
-
-    expect(kickoff.spans.map(({ objectId }) => objectId)).not.toContain(DESIGN.objectId)
-    expect(first.excerpts.map(({ objects }) => objects)).toEqual([undefined, [DESIGN]])
-    expect(run.turns()).toHaveLength(1)
-  })
-
-  // The turn answers with no call, after the look before it: the line that cites the record is read as the deletion left things.
-  test("puts no line of a turn's reply to its check once an object behind a topic's record it was sent was deleted during the turn", async () => {
-    const bench = await seededBench()
-    const kickoff = stored(bench, KICKOFF_TITLE)
-    const run = followUpOver(bench, {
-      first: buildEvidencePack([kickoff], undefined, () => [onTheDesign(kickoff)]),
-      onCall: atTheFirstTurn(() => append(bench, [removal("tombstone", DESIGN_DOCUMENT, DELETED_AT)]))
-    })
-    run.runner.reply(...replyOf("The cap on webhook retries is 3 [E2]"))
-
-    expect(await run.start()).toEqual(SOURCE_STALE)
-
-    expect(run.runner.callsTo("classify")).toEqual([])
-    expect(run.handed).toEqual([])
-    expect(run.progress.droppedStale).toBe(1)
   })
 
   // No turn of its own is sent the brief, but the answer goes with all the fast path's model was sent: here the issue the brief links.
@@ -1324,22 +1140,6 @@ describe("a deeper search when something it was sent is deleted while it runs", 
     // Written again, it is live: only the deletion's receipt, in the question's own millisecond, tells of it.
     expect(isErased(bench.db, KICKOFF)).toBe(false)
     expect(run.turns()).toHaveLength(1)
-  })
-
-  // Out of sight is not deleted: the answer keeps its text for such an object, so the run asks its next turn.
-  test("goes on when an object behind a topic's record it was sent goes out of sight", async () => {
-    const bench = await seededBench()
-    const kickoff = stored(bench, KICKOFF_TITLE)
-    const run = followUpOver(bench, {
-      first: buildEvidencePack([kickoff], undefined, () => [onTheDesign(kickoff)]),
-      onCall: atTheFirstTurn(() => append(bench, [removal("absent", DESIGN_DOCUMENT, DELETED_AT)]))
-    })
-    run.runner.reply(...asking([searchCall("call-1", "owner")]))
-    run.runner.reply(...replyOf("NOT_RECORDED"))
-
-    expect(await run.start()).toEqual(MODEL_SAID_SO)
-
-    expect(run.turns()).toHaveLength(2)
   })
 
   test("goes on when the object was deleted and written again one millisecond before the question was asked", async () => {

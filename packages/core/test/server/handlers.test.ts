@@ -6,12 +6,10 @@ import { createAnswerEngine } from "../../src/answer/engine"
 import { CONNECTORS } from "../../src/connectors/registry"
 import { createRanker } from "../../src/index/ranking"
 import { createRetriever } from "../../src/index/retrieval"
-import { servingExtractionModel } from "../../src/ingest/extract"
-import { VERDICT_ROLE } from "../../src/ingest/verdictPrompt"
 import { enqueue } from "../../src/ingest/jobs"
+import { servingExtractionModel } from "../../src/ingest/notes"
 import { createBudget } from "../../src/models/budget"
 import { CATALOG, costOf } from "../../src/models/catalog"
-import { servingModel } from "../../src/models/config"
 import { homePaths } from "../../src/platform/paths"
 import { createBackups } from "../../src/server/backups"
 import { createHandlers, type HandlerDependencies } from "../../src/server/handlers"
@@ -24,7 +22,6 @@ import {
   openJob,
   queueUnit,
   readAccount,
-  readSettings,
   recordJobFailure,
   startBackupState,
   writeChunk,
@@ -97,7 +94,6 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     retrieve,
     rank,
     extractionModel: () => servingExtractionModel(bench.db, secrets, CATALOG),
-    verdictModel: () => servingModel(VERDICT_ROLE, readSettings(bench.db, bench.logger), secrets, CATALOG)?.model ?? null,
     answers: createAnswerEngine({
       ...bench,
       runner: models,

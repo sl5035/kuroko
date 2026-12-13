@@ -240,10 +240,6 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "dev.seed": () => SEEDED,
   "dev.embedQuestion": () => ({ model: "text-embedding-3-small", dimensions: 512, ms: 0 }),
   "dev.checkLine": () => ({ outcome: "dropped", check: "citation", chunks: ["made-up-chunk"] }),
-  "dev.extractUnit": () => ({ outcome: "skipped", why: "no_model" }),
-  "dev.judgeDecisions": () => ({ outcome: "skipped", why: "no_model" }),
-  "dev.listUnits": () => ({ units: [] }),
-  "dev.packEvidence": () => ({ excerpts: [], evidence: "", dropped: [] }),
   "dev.rankEvidence": () => ({ hits: [], legs: { exact: "ok", keyword: "ok", vector: "off" }, shown: [], opened: 0, stale: 0, rankMs: 0 }),
   "dev.deepAnswer": () => ({
     answerId: "made-up-answer",

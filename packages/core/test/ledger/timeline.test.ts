@@ -10,10 +10,9 @@ import type { ObjectRef } from "../../src/store/events"
 import { ACCOUNT, CHANGED, CREATED, ISSUE, RECORDED, timelineDatabase } from "../store/timelineTables/support"
 import { ISSUE_OBJECT, OWNER, said, type Said } from "./support"
 
-/** The issue's state, its due date and what was decided about it: three more keys of the same subject. */
+/** The issue's state and its due date: two more keys of the same subject. */
 const STATUS: FactKey = { subjectId: ISSUE, predicate: "status" }
 const DUE: FactKey = { subjectId: ISSUE, predicate: "due_date" }
-const DECISION: FactKey = { subjectId: ISSUE, predicate: "decision" }
 /** When the issue's due date moved, and a moment after everything else the tests say happened. */
 const MOVED = "2026-11-05T09:10:00.000Z"
 const LATER = "2026-11-20T09:00:00.000Z"
@@ -28,11 +27,6 @@ const THEO = identityIdOf(THEO_REF.accountId, THEO_REF.source, THEO_REF.ref)
 const SUBJECT = { id: ISSUE, type: "issue", ...ISSUE_OBJECT, label: "ENG-101", createdAt: CREATED }
 /** A pull request on github: there an owner is one of several at once. */
 const PULL_REQUEST: ObjectRef = { accountId: "acct-code", source: "github", objectId: "pull_request:tallybrook/ledger-service#214" }
-
-/** What a message says: written text, one tier below a tracker's own word. Each message is an object of its own. */
-function written(value: string, at: string, message: string): Said {
-  return { value, at, tier: 2, object: { accountId: ACCOUNT, source: "slack", objectId: `message:C01/${message}` } }
-}
 
 /** The issue as its tracker has it: Maya's when it was made and Theo's since, in review, and due a week later than at first. */
 function tracked(db: Db): void {
@@ -94,9 +88,6 @@ describe("a subject's timeline", () => {
   test("gives, for each property in the order they are declared, what holds now, what that replaced, and every stretch newest first", () => {
     const db = timelineDatabase()
     tracked(db)
-    // A message decided something about the issue: the one property that written text decides.
-    insertClaim(db, said({ ...written("3", MOVED, "1"), kind: "text", text: "Retry three times", key: DECISION }))
-    recomputeKey(db, DECISION, RECORDED)
     const theo = shown({ valueKind: "identity", valueKey: THEO, text: "Theo Brandt", validFrom: CHANGED })
     const maya = shown({
       valueKind: "identity",
@@ -116,7 +107,6 @@ describe("a subject's timeline", () => {
     })
     const later = shown({ valueKind: "date", valueKey: "2026-11-21", validFrom: MOVED })
     const sooner = shown({ valueKind: "date", valueKey: "2026-11-14", validFrom: CREATED, validTo: MOVED, basis: "created" })
-    const decided = shown({ valueKind: "text", valueKey: "3", text: "Retry three times", validFrom: MOVED, basis: "said" })
 
     // The whole of it: a stretch leaves with no id of its own, and with none of what ended it.
     expect(subjectTimeline(db, ISSUE)).toEqual({
@@ -124,33 +114,9 @@ describe("a subject's timeline", () => {
       keys: [
         { predicate: "owner", single: true, current: [theo], replaced: maya, history: [theo, maya] },
         { predicate: "status", single: true, current: [state], replaced: null, history: [state] },
-        { predicate: "due_date", single: true, current: [later], replaced: sooner, history: [later, sooner] },
-        { predicate: "decision", single: true, current: [decided], replaced: null, history: [decided] }
+        { predicate: "due_date", single: true, current: [later], replaced: sooner, history: [later, sooner] }
       ]
     })
-  })
-
-  test("takes for what the current value replaced the stretch it ended, and never a proposal or a disputed stretch that lies beside it", () => {
-    const db = timelineDatabase()
-    tracked(db)
-    // Three messages name others: Jonas in Maya's time, against the tracker, and after Theo first Wren and a day later Ines.
-    insertClaim(db, said(written("jonas", "2026-10-05T09:00:00.000Z", "1")))
-    insertClaim(db, said(written("wren", "2026-11-01T09:00:00.000Z", "2")))
-    insertClaim(db, said(written("ines", "2026-11-02T09:00:00.000Z", "3")))
-    recomputeKey(db, OWNER, RECORDED)
-
-    const owner = ownerOf(db)
-
-    // Wren's stretch was ended too, by Ines's: a proposal that another replaced, newer than the value the current one replaced.
-    expect(owner?.history.map((fact) => `${fact.text}:${fact.status}:${fact.validTo === null ? "open" : "ended"}`)).toEqual([
-      "ines:proposed:open",
-      "wren:proposed:ended",
-      "Theo Brandt:asserted:open",
-      "jonas:disputed:ended",
-      "Maya Okafor:asserted:ended"
-    ])
-    expect(owner?.current.map((fact) => fact.text)).toEqual(["Theo Brandt"])
-    expect(owner?.replaced).toMatchObject({ text: "Maya Okafor", status: "asserted", validTo: CHANGED })
   })
 
   test("names an owner as the accounts in use name the person now, and by the item's own word while nobody has named them", () => {

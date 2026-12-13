@@ -437,7 +437,7 @@ describe("an address a source vouches for", () => {
     recordPerson(db, version(MAYA))
     // The chat's account is removed, and its identity with it: the person stays, for the tracker's.
     setAccountStatus(db, CHAT, "disconnected")
-    removeTimelineStep(db, CHAT, LATER)
+    removeTimelineStep(db, CHAT)
     expect(readIdentity(db, idOf(MAYA_CHAT))).toBeUndefined()
     recordPerson(db, version(MAYA_CODE, { ...LOGIN, email: "mo@example.test" }))
 

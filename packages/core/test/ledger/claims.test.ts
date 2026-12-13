@@ -221,7 +221,7 @@ describe("the claims of an item that holds one owner", () => {
     const name = { ...ISSUE, subjectId, predicate: "owner", op: "set" } as const
     // What the two claims share: the tracker's own word on the owner, read by code from the one version.
     const owned = { subjectId, predicate: "owner", op: "set", eventSeq: 7, valueKind: "identity", valueCategory: null }
-    const byCode = { tier: 1, method: "code", quote: null, derivationId: "derivation-1" }
+    const byCode = { tier: 1, method: "code", derivationId: "derivation-1" }
 
     const { claims, disagreements } = claimsOfItem(record([version(7, day(9, 10), { changes: [owner(MAYA, THEO, day(9, 10), MAYA)] })]))
 
@@ -896,7 +896,6 @@ describe("the claims of an item that holds several owners", () => {
       actorIdentityId: maya,
       tier: 1,
       method: "code",
-      quote: null,
       derivationId: "derivation-1"
     })
     expect(disagreements).toBe(0)

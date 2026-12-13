@@ -110,17 +110,6 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
     line: { text: "The okapi-word team owns it.", cites: [2] },
     pack: [{ source: "linear", objectId: "issue:ENG-101" }]
   }),
-  // The decision in the loaded workspace's thread on webhook retries: the loaded core holds no key, so no model is asked.
-  "dev.extractUnit": () => ({ accountId: "fixture-small", source: "slack", objectId: "message:C01/1793197800.000000" }),
-  // Two decisions on one question, which the loaded core skips: it holds no key, so no model judges them.
-  "dev.judgeDecisions": () => ({
-    question: "How often is the okapi-word count taken?",
-    older: { line: "The okapi-word count is taken every week.", day: "2026-10-05" },
-    newer: { line: "From now on the okapi-word count is taken every day.", day: "2026-10-28" }
-  }),
-  "dev.listUnits": () => ({ accountId: "fixture-small" }),
-  // The hit the loaded core's search found, packed as the fast path would pack it: no model is asked.
-  "dev.packEvidence": ({ chunkId }) => ({ hits: [{ chunkId, legs: ["keyword"] }], legs: { exact: "ok", keyword: "ok", vector: "ok" } }),
   // The loaded core holds no key, so its question has no vector: the ranking orders what the words found, and no model is asked.
   "dev.rankEvidence": () => ({ question: "Who owns the okapi-word migration?" }),
   // The loaded core holds no key, so its model for deep answers cannot be offered tools: nothing is recorded, and no model is asked.
@@ -303,18 +292,7 @@ describe("dev.checkLine, called on a core over its socket with the valid call ab
 
 describe("the protocol's development methods", () => {
   test("are only the ones this file expects, so a new one cannot slip past it unseen", () => {
-    expect(DEV_METHODS).toEqual([
-      "dev.seed",
-      "dev.embedQuestion",
-      "dev.checkLine",
-      "dev.extractUnit",
-      "dev.judgeDecisions",
-      "dev.listUnits",
-      "dev.packEvidence",
-      "dev.rankEvidence",
-      "dev.deepAnswer",
-      "dev.answerCalls"
-    ])
+    expect(DEV_METHODS).toEqual(["dev.seed", "dev.embedQuestion", "dev.checkLine", "dev.rankEvidence", "dev.deepAnswer", "dev.answerCalls"])
   })
 })
 

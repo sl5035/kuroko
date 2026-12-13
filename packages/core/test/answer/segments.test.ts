@@ -1,13 +1,6 @@
 import { describe, expect, test } from "vitest"
-import {
-  buildEvidencePack,
-  escapeWrapper,
-  excerptOf,
-  type DatedLine,
-  type EvidencePack,
-  type Excerpt,
-  type SupersededValue
-} from "../../src/answer/evidence"
+import { buildEvidencePack, escapeWrapper, excerptOf, type DatedLine, type EvidencePack, type Excerpt } from "../../src/answer/evidence"
+import { createExcerptRegistry } from "../../src/answer/registry"
 import {
   isLater,
   MAX_SEGMENT_CHARS,
@@ -127,28 +120,6 @@ describe("renderSegments", () => {
 
   test("writes nothing for no excerpt", () => {
     expect(renderSegments([])).toBe("")
-  })
-
-  test("writes a marked excerpt's label line without the mark: what the excerpt states that later changes replaced is the answer model's alone", () => {
-    const mark: SupersededValue = {
-      field: "owner",
-      item: "ENG-142",
-      object: { accountId: "acct-work", source: "linear", objectId: "issue:ENG-142" },
-      changedOn: "2026-12-01"
-    }
-    const chunk = chunkOf(["Maya Okafor is rotating the signing keys."], {
-      title: "#keys, 2026-11-25 09:00",
-      ts: "2026-11-25T09:00:00.000Z"
-    })
-    const pack = buildEvidencePack([chunk], undefined, undefined, () => [mark])
-
-    const [segmented] = segmentPack(pack, ONE_EVENT)
-
-    expect(pack.text).toContain(" · superseded: owner of ENG-142 on 2026-12-01\n")
-    expect(segmented?.label).toBe("source: slack · title: #keys, 2026-11-25 09:00 · date: 2026-11-25 · visibility: public")
-    expect(renderSegments(segmented === undefined ? [] : [segmented])).toBe(
-      "[E1] source: slack · title: #keys, 2026-11-25 09:00 · date: 2026-11-25 · visibility: public\n[E1.1] Maya Okafor is rotating the signing keys."
-    )
   })
 })
 
@@ -687,9 +658,11 @@ describe("segmentExcerpt of a record", () => {
     { text: "status: In Review, holds today", at: "2026-12-03", ownTime: false }
   ]
 
-  /** The chunks packed with the ticket's record of these lines, which joins once an excerpt names its key. */
+  /** The chunks a search found, and then the ticket's record of these lines, as a look-up shows it. */
   function packed(chunks: readonly ChunkRow[], lines: readonly DatedLine[] = LINES): EvidencePack {
-    return buildEvidencePack(chunks, (key) => (key === "ENG-142" ? { chunk: TICKET_CHUNK, lines } : undefined))
+    const shown = createExcerptRegistry(buildEvidencePack(chunks), new Set())
+    shown.showRecord({ record: { chunk: TICKET_CHUNK, lines }, on: null, namedBy: [] })
+    return shown.pack()
   }
 
   /** The excerpt of a pack that is a record. */
@@ -714,7 +687,7 @@ describe("segmentExcerpt of a record", () => {
   })
 
   test("never cuts the record's chunk: packed as an excerpt too, the chunk is cut at its own lines and the record at none of them", () => {
-    // The ticket's own chunk names its key in its title: it is packed as its text, and then as its record.
+    // The ticket's own chunk is shown as its text, and then a look-up shows its record.
     const [own, record] = segmentPack(packed([TICKET_CHUNK]), TIMES)
     const chunkLines = TICKET_CHUNK.text.split("\n")
 

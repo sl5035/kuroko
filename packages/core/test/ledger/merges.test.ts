@@ -12,7 +12,7 @@ import type { Db } from "../../src/store/database"
 import type { IdentityDecision } from "../../src/store/identityDecisions"
 import { peopleNamedSince } from "../../src/store/keyterms"
 import { deleteIdentity, readIdentity, readPrincipal, type Identity } from "../../src/store/people"
-import { insert, rowsOf, TIMELINE_TABLES } from "../store/migrations/support"
+import { insert, rowsOf, TIMELINE_TABLES_NOW } from "../store/migrations/support"
 import { ACCOUNT, CHANGED, CREATED, ISSUE, RECORDED, timelineDatabase } from "../store/timelineTables/support"
 import { OWNER, said } from "./support"
 
@@ -156,7 +156,7 @@ function owners(db: Db): string[] | undefined {
 function removeAccount(db: Db, accountId: string): void {
   setAccountStatus(db, accountId, "disconnected")
   let taken = true
-  while (taken) taken = removeTimelineStep(db, accountId, LATER).taken
+  while (taken) taken = removeTimelineStep(db, accountId).taken
 }
 
 /** Maya as the chat knows her, seen first, as the tracker does, and as the drive does, seen last, each a person of their own. */
@@ -313,7 +313,7 @@ describe("a merge", () => {
     recordPerson(db, version(MAYA_CHAT, "Maya O.", { email: "maya@chat.test" }))
     recordPerson(db, version(MAYA_DRIVE, "Maya Okafor", { email: "maya@chat.test", at: CHANGED }))
     nameByUser(db, ownPerson(MAYA_CHAT), "Mo")
-    const before = rowsAsText(db, TIMELINE_TABLES)
+    const before = rowsAsText(db, TIMELINE_TABLES_NOW)
     // The table lets the chat's identity move, and refuses the drive's, which the merge moves second: it was seen later.
     db.exec(
       `CREATE TRIGGER refuse_the_second BEFORE UPDATE ON identity WHEN NEW.id = '${idOf(MAYA_DRIVE)}'
@@ -322,7 +322,7 @@ describe("a merge", () => {
 
     expect(() => mergePeople(db, ownPerson(MAYA_CHAT), ownPerson(MAYA), MERGED)).toThrow("refused by the test")
 
-    expect(rowsAsText(db, TIMELINE_TABLES)).toBe(before)
+    expect(rowsAsText(db, TIMELINE_TABLES_NOW)).toBe(before)
   })
 })
 
@@ -374,7 +374,7 @@ describe("an undo", () => {
     expect(undoMerge(db, 1, UNDONE)).toBe("undone")
     removeAccount(db, ACCOUNT)
 
-    expect(rowsAsText(db, TIMELINE_TABLES).toLowerCase()).not.toContain("quokka")
+    expect(rowsAsText(db, TIMELINE_TABLES_NOW).toLowerCase()).not.toContain("quokka")
     expect(nameOf(db, into)).toEqual(named("Wren Quoka"))
   })
 
@@ -450,7 +450,7 @@ describe("an undo", () => {
     recordPerson(db, version(MAYA_CHAT, "Maya O."))
     recordPerson(db, version(MAYA, "Maya Okafor"))
     mergePeople(db, ownPerson(MAYA_CHAT), ownPerson(MAYA), MERGED)
-    const before = rowsAsText(db, TIMELINE_TABLES)
+    const before = rowsAsText(db, TIMELINE_TABLES_NOW)
     // The table refuses the undo's row, which comes after the person is made again and the identity is moved.
     db.exec(
       `CREATE TRIGGER refuse_the_undo BEFORE INSERT ON identity_decision WHEN NEW.action = 'undo'
@@ -459,7 +459,7 @@ describe("an undo", () => {
 
     expect(() => undoMerge(db, 1, UNDONE)).toThrow("refused by the test")
 
-    expect(rowsAsText(db, TIMELINE_TABLES)).toBe(before)
+    expect(rowsAsText(db, TIMELINE_TABLES_NOW)).toBe(before)
     expect(readPrincipal(db, ownPerson(MAYA_CHAT))).toBeUndefined()
   })
 

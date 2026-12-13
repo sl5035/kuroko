@@ -438,10 +438,9 @@ export function keptLines(
 function citedExcerpts(lines: readonly ReplyLine[], pack: EvidencePack | null): CitedExcerpt[] {
   const cited = new Set(lines.flatMap((line) => line.excerpts))
   const excerpts = pack?.excerpts.filter((excerpt) => cited.has(excerpt.n)) ?? []
-  return excerpts.map(({ n, chunk, visibility = chunk.visibility }) => {
-    const { id: chunkId, source, title, url, ts } = chunk
+  return excerpts.map(({ n, chunk }) => {
+    const { id: chunkId, source, title, url, ts, visibility } = chunk
     const [first] = chunk.spans
-    // A topic's record can rest on a private channel's words while it is cited as a public one's chunk: it shows the narrower.
     return { n, chunkId, source, objectId: first?.objectId ?? null, eventSeq: first?.eventSeq ?? null, title, url, ts, visibility }
   })
 }

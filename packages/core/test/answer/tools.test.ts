@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest"
 import type { BringUpToDate } from "../../src/answer/entityRoute"
-import { buildEvidencePack, wrapExcerpts, type DatedLine, type Excerpt, type PackedRecord, type RecordOf } from "../../src/answer/evidence"
-import { packedRecord, unchanged } from "../../src/answer/fastPath"
+import { buildEvidencePack, wrapExcerpts, type DatedLine, type Excerpt, type PackedRecord } from "../../src/answer/evidence"
+import { unchanged } from "../../src/answer/fastPath"
 import { NOT_RUN, READ_TOOL, SEARCH_FAILED, SEARCH_TOOL, TIMELINE_TOOL } from "../../src/answer/prompts/slow"
 import { createExcerptRegistry, MAX_RUN_EXCERPTS, type ExcerptRegistry } from "../../src/answer/registry"
 import {
@@ -54,6 +54,7 @@ import {
   seededBench,
   TRACKED_RECORD,
   TRACKED_TITLE,
+  shownRecord,
   trackedBench,
   trackedTicket,
   upToDateOn
@@ -139,8 +140,15 @@ function meetingChunk(bench: Bench): ChunkRow {
 }
 
 /** A registry seeded with the first search's pack of these chunks, under the numbers that pack gives them. */
-function registryOf(first: readonly ChunkRow[], recordOf?: RecordOf): ExcerptRegistry {
-  return createExcerptRegistry(buildEvidencePack(first, recordOf), new Set())
+function registryOf(first: readonly ChunkRow[]): ExcerptRegistry {
+  return createExcerptRegistry(buildEvidencePack(first), new Set())
+}
+
+/** A registry of `registryOf` that then showed an item's whole record, found as the excerpts it names were. */
+function holdingRecord(first: readonly ChunkRow[], record: PackedRecord, namedBy: readonly number[]): ExcerptRegistry {
+  const registry = registryOf(first)
+  registry.showRecord({ record, on: null, namedBy })
+  return registry
 }
 
 /** The excerpt under a number the test has had the registry issue. */
@@ -827,7 +835,7 @@ describe("a read", () => {
       chunk: owner,
       lines: [{ text: "owner: Theo Brandt, from 2026-10-10, holds today", at: "2026-10-10", ownTime: true }]
     }
-    const registry = registryOf([stored(bench, "#launch, 2026-10-10 09:00")], (key) => (key === "ENG-101" ? record : undefined))
+    const registry = holdingRecord([stored(bench, "#launch, 2026-10-10 09:00")], record, [1])
 
     const run = await readAround(2).run(contextOf(bench, registry))
 
@@ -909,7 +917,7 @@ describe("a read whose chunks have changed at their source since they were cut",
     const bench = await seededBench()
     const owner = stored(bench, OWNER_TITLE)
     const record: PackedRecord = { chunk: owner, lines: [{ text: "status: In Review, holds today", at: "2026-11-03", ownTime: false }] }
-    const registry = registryOf([owner], (key) => (key === "ENG-101" ? record : undefined))
+    const registry = holdingRecord([owner], record, [1])
     append(bench, [
       issue("issue-101", { key: "ENG-101", title: "Migrate billing to the new ledger service" }, { occurredAt: "2026-12-01T10:00:00.000Z" })
     ])
@@ -1067,11 +1075,11 @@ describe("a look-up in an item's record", () => {
     expect(reads(bench)).toEqual([])
   })
 
-  test("with no day and no field, shows the record the pack would be sent, and one held already comes again by its number alone", async () => {
+  test("with no day and no field, shows the whole record, and one held already comes again by its number alone", async () => {
     const bench = await trackedBench()
-    const record = packedRecord({ db: bench.db, bringUpToDate: upToDateOn(bench) }, "ENG-142")
+    const record = shownRecord({ db: bench.db, bringUpToDate: upToDateOn(bench) }, "ENG-142")
     if (record === undefined || record === "behind") throw new Error(`the record of ENG-142 is ${record}`)
-    const holding = registryOf([ticketChunk(bench)], (key) => (key === "ENG-142" ? record : undefined))
+    const holding = holdingRecord([ticketChunk(bench)], record, [1])
     const fresh = registryOf([stored(bench, KICKOFF_TITLE)])
 
     const again = await lookUp("ENG-142", null, null).run(contextOf(bench, holding))
@@ -1200,9 +1208,10 @@ describe("a look-up in an item's record", () => {
 
   test("counts a view as found as the chunk excerpts its model was shown that name its item were, and with none, as found by meaning alone", async () => {
     const bench = await trackedBench()
-    const record = packedRecord({ db: bench.db, bringUpToDate: upToDateOn(bench) }, "ENG-142")
-    // The pack joins the item's whole record after its chunk: a record's label names the item too, and is no chunk's excerpt.
-    const named = registryOf([ticketChunk(bench)], (key) => (key === "ENG-142" && record !== "behind" ? record : undefined))
+    const record = shownRecord({ db: bench.db, bringUpToDate: upToDateOn(bench) }, "ENG-142")
+    if (record === undefined || record === "behind") throw new Error(`the record of ENG-142 is ${record}`)
+    // The item's whole record shown after its chunk: a record's label names the item too, and is no chunk's excerpt.
+    const named = holdingRecord([ticketChunk(bench)], record, [1])
     const unnamed = registryOf([stored(bench, KICKOFF_TITLE)])
 
     await lookUp("ENG-142", "owner", "2026-12-01").run(contextOf(bench, named))

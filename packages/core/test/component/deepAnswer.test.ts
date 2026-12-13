@@ -6,7 +6,7 @@ import { ProviderError, type LlmRequest, type LlmToolCall } from "../../src/mode
 import { memorySecrets } from "../../src/platform/secrets"
 import { confirming, type ReplyStep } from "../../src/testing/index"
 import { clockAfter, greetedPeer, ownTestCore, SMALL_WORKSPACE } from "../server/support"
-import { ownConnection, readEveryUnit, until } from "./support"
+import { ownConnection, until } from "./support"
 
 // Words whose search finds the kickoff, which states an owner and a due date of ENG-101 that the ticket's record has since replaced,
 // and the design document, which states a cap on webhook retries that a later written decision replaced.
@@ -16,7 +16,7 @@ const QUESTION = "What is the cap on webhook retries?"
 const KICK_OFF_LABEL = "source: slack · title: #billing-migration, 2026-10-01 09:45 · date: 2026-10-01 · visibility: public"
 const NOT_RECORDED: ReplyStep[] = ["NOT_RECORDED\n"]
 
-/** A whole core with the small workspace loaded and a key for the scripted OpenAI, which nothing has read for claims. */
+/** A whole core with the small workspace loaded and a key for the scripted OpenAI. */
 async function loadedCore() {
   const secrets = memorySecrets({ "openai.apiKey": "made-up-openai-key-0123456789" })
   const testCore = await ownTestCore({ devMethods: true, clock: clockAfter(SMALL_WORKSPACE), secrets })
@@ -39,10 +39,9 @@ function resultsIn(request: LlmRequest | undefined): string {
   return (request?.toolRounds ?? []).flatMap((round) => round.results.map(({ text }) => text)).join("\n")
 }
 
-describe("dev.deepAnswer on the small workspace with every unit read for claims", () => {
+describe("dev.deepAnswer's tools on the small workspace", () => {
   test("offers only search and read when the timeline is withheld, and its tools show no record and no mark the fact timeline adds", async () => {
     const testCore = await loadedCore()
-    await readEveryUnit(testCore)
     testCore.llm.reply([searching("call-1", QUERY)]).reply(NOT_RECORDED)
 
     const answer = await testCore.client.call("dev.deepAnswer", { question: QUESTION, tools: ["search", "read"] })
@@ -61,9 +60,8 @@ describe("dev.deepAnswer on the small workspace with every unit read for claims"
     expect(answer.trail).toEqual([{ round: 1, tool: "search", say: QUERY, found: expect.any(Number) }])
   })
 
-  test("with every tool, shows the same search's kickoff unmarked as well, though every unit was read for claims", async () => {
+  test("with every tool, shows the same search's kickoff unmarked as well", async () => {
     const testCore = await loadedCore()
-    await readEveryUnit(testCore)
     testCore.llm.reply([searching("call-1", QUERY)]).reply(NOT_RECORDED)
 
     await testCore.client.call("dev.deepAnswer", { question: QUESTION, tools: ["search", "read", "timeline"] })

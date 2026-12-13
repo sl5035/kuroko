@@ -2058,9 +2058,9 @@ describe("kuroko facts", () => {
     expect(unknown.stderr() + person.stderr() + project.stderr()).toBe("")
   })
 
-  test("says of a stretch what it is when it is no value the thing had: one that is proposed or disputed, no owner, and an owner nobody has named", async () => {
-    // Newest first, as the core answers: what somebody said of a next owner, the owner the tracker names by an id alone,
-    // the day nobody had the issue, a name a text gave while the tracker said another, and the first owner a version showed.
+  test("says of a stretch what it is when it is no value the thing had: no owner, and an owner nobody has named", async () => {
+    // Newest first, as the core answers: the owner the tracker names by an id alone, the day nobody had the issue, and the
+    // first owner a version showed.
     const nobody = {
       ...STRETCH,
       valueKind: "none",
@@ -2071,17 +2071,8 @@ describe("kuroko facts", () => {
     }
     const unnamed = { ...STRETCH, text: "", validFrom: "2026-11-03T10:00:00.000Z" }
     const owners = [
-      { ...STRETCH, text: "Ines Calder", validFrom: "2026-11-04T10:00:00.000Z", status: "proposed", basis: "said" },
       unnamed,
       nobody,
-      {
-        ...STRETCH,
-        text: "Jonas Reiter",
-        validFrom: "2026-11-01T10:00:00.000Z",
-        validTo: "2026-11-02T10:00:00.000Z",
-        status: "disputed",
-        basis: "stated"
-      },
       { ...STRETCH, text: "Sam Whitlock", validFrom: "2026-10-27T11:00:00.000Z", validTo: "2026-11-02T10:00:00.000Z", basis: "observed" }
     ]
     // A state the source gave an id and a category, and no name.
@@ -2109,37 +2100,23 @@ describe("kuroko facts", () => {
       "ENG-7: issue, linear",
       "owner:",
       "  Sam Whitlock: 2026-10-27 to 2026-11-02, first shown by a version of that day",
-      "  Jonas Reiter: 2026-11-01 to 2026-11-02, as a text stated, disputed",
       "  none: 2026-11-02 to 2026-11-03",
       "  no name on record: since 2026-11-03",
-      "  Ines Calder: since 2026-11-04, as was said, proposed",
       "status:",
       "  no name on record (started): since 2026-11-02",
       ""
     ])
   })
 
-  test("names a thing that no source holds by its label and its kind alone, and sends the key as it was typed", async () => {
-    const decided = {
-      ...STRETCH,
-      valueKind: "text",
-      valueKey: "cap retries at 3",
-      text: "Cap retries at 3.",
-      validFrom: "2026-10-28T15:00:00.000Z",
-      basis: "stated"
-    }
-    const held = {
-      subject: { id: "made-up-topic", type: "topic", label: "Webhook retries", source: null },
-      facts: [{ predicate: "decision", single: true, current: [decided], replaced: null, history: [decided] }]
-    }
-    const standIn = await answeringCore({ "facts.get": held })
+  test("sends the key as it was typed", async () => {
+    const standIn = await answeringCore({ "facts.get": { subject: ISSUE, facts: [] } })
     const host = ownHost()
 
-    expect(await runCommand(["facts", " Webhook  retries ", ...homeFlag(standIn.home)], host)).toBe(0)
+    expect(await runCommand(["facts", " eng  7 ", ...homeFlag(standIn.home)], host)).toBe(0)
 
-    expect(host.stdout()).toBe("Webhook retries: topic\ndecision:\n  Cap retries at 3.: since 2026-10-28, as a text stated\n")
+    expect(host.stdout()).toBe("ENG-7: issue, linear\n  not recorded: the timeline holds no fact of it\n")
     // The key goes to the core as it was typed: how a name is compared is the core's to know.
-    expect(standIn.calls()).toEqual([{ method: "facts.get", params: { key: " Webhook  retries " } }])
+    expect(standIn.calls()).toEqual([{ method: "facts.get", params: { key: " eng  7 " } }])
   })
 
   test("--json prints the whole result as one line of JSON that fits the method's schema", async () => {

@@ -7,8 +7,7 @@ import {
   type DatedLine,
   type EvidencePack,
   type Excerpt,
-  type PackedRecord,
-  type TopicRecord
+  type PackedRecord
 } from "../../src/answer/evidence"
 import {
   createExcerptRegistry,
@@ -79,9 +78,11 @@ const NAMING = madeUp("naming", "Maya Okafor is rotating the signing keys, track
 const ALSO_NAMING = madeUp("also-naming", "Theo Brandt took ENG-142 over on 2026-12-01.")
 const OTHER = madeUp("other")
 
-/** The first search's pack: E1 and E2 name the ticket, E3 does not, and E4 is the ticket's record. */
+/** A pack of an answer that showed the ticket's record after a search: E1 and E2 name the ticket, E3 does not, and E4 is the record. */
 function firstPack(): EvidencePack {
-  return buildEvidencePack([NAMING, ALSO_NAMING, OTHER], (key) => (key === "ENG-142" ? RECORD : undefined))
+  const shown = createExcerptRegistry(buildEvidencePack([NAMING, ALSO_NAMING, OTHER]), new Set())
+  shown.showRecord({ record: RECORD, on: null, namedBy: [1, 2] })
+  return shown.pack()
 }
 
 describe("the numbers of an answer's excerpts", () => {
@@ -402,28 +403,6 @@ describe("the pack of an answer's excerpts", () => {
     expect(pack.text.match(/^\[E\d+\] /gm)).toHaveLength(12)
     expect(named("Ingrid Solberg runs the cutover.")).toBeUndefined()
     expect(named("Maya Okafor runs the cutover.")).toBe("name")
-  })
-
-  test("keeps a topic's record of the first search as it was, the objects its lines rest on and its visibility among it, after a tool shows more", () => {
-    const decision: TopicRecord = {
-      chunk: NAMING,
-      lines: [
-        { text: "decision (slack), written 2026-12-01, the latest read: Theo Brandt takes ENG-142", at: "2026-12-01", ownTime: true }
-      ],
-      topicId: "topic-made-up",
-      objects: [
-        { accountId: NAMING.accountId, source: "gdrive", objectId: "doc-rotation" },
-        { accountId: NAMING.accountId, source: "slack", objectId: "naming" }
-      ],
-      visibility: "private"
-    }
-    const first = buildEvidencePack([NAMING, OTHER], undefined, (chunk) => (chunk.id === NAMING.id ? [decision] : []))
-    const registry = createExcerptRegistry(first, new Set())
-
-    registry.show(madeUp("fresh"), BY_WORDS)
-
-    expect(registry.pack().excerpts.slice(0, 3)).toStrictEqual(first.excerpts)
-    expect(registry.excerpt(3)).toMatchObject({ chunk: NAMING, objects: decision.objects, visibility: "private", namedBy: [1] })
   })
 })
 

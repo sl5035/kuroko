@@ -3,8 +3,8 @@ import { RpcError, type MethodParams, type MethodResult } from "@kuroko/protocol
 import { checkLine } from "../answer/checkLine"
 import { failedCheck } from "../answer/checks"
 import { failureCodeOf, keptLines, shownLines, type FailureCode, type FollowUpSeams } from "../answer/engine"
-import { buildEvidencePack, excerptBlock, type Excerpt } from "../answer/evidence"
-import { newProgress, PACK_HITS, packHits, type FastPathEnding, type HandedLine, type PackedHits } from "../answer/fastPath"
+import { buildEvidencePack } from "../answer/evidence"
+import { newProgress, type FastPathEnding, type HandedLine } from "../answer/fastPath"
 import { fillEvidence, MOST_OPENED } from "../answer/fill"
 import type { ReplyLine } from "../answer/parse"
 import { segmentPack } from "../answer/segments"
@@ -15,14 +15,9 @@ import { createFixtureConnector } from "../connectors/fixture/index"
 import { forgetOtherFailures, itemKey } from "../ingest/append"
 import { derivationHandlers } from "../ingest/derive"
 import { isoTime } from "../ingest/encoding"
-import { extractUnit, type ExtractOutcome } from "../ingest/extract"
-import { EXTRACTED_UNIT_KINDS } from "../ingest/extractContext"
 import { bringFactsUpToDate, factDerivationHandlers } from "../ingest/facts"
 import { drain } from "../ingest/jobs"
 import { syncStream } from "../ingest/sync"
-import type { TopicSearch } from "../ingest/topicSearch"
-import { hasUnit, unitKeyOf } from "../ingest/units"
-import { judgeDecisions, type HeldSide } from "../ingest/verdict"
 import type { Ranked } from "../index/ranking"
 import type { Rank, RetrieveInput } from "../index/types"
 import { NO_EMBEDDING_MODEL } from "../models/run"
@@ -43,9 +38,9 @@ import {
   type SourceAccount
 } from "../store/accounts"
 import { recordReads } from "../store/answers"
-import { chunksHolding, cutFromLive, unitsByAge, type ChunkRow } from "../store/chunks"
+import { chunksHolding, cutFromLive, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
-import { eventTimes, readPlacement } from "../store/events"
+import { eventTimes } from "../store/events"
 import { callsMadeFor } from "../store/modelCalls"
 import { readSettings } from "../store/settings"
 import { lineOf, tellAnswersChanged } from "./answers"
@@ -59,23 +54,13 @@ export interface DevDependencies {
   logger: Logger
   /**
    * Says which embedding model is in use, so that the chunks a load cuts are queued for their vectors, embeds a timed
-   * question, and asks the model that checks a line, the one that reads a unit and the one that judges two decisions.
+   * question, and asks the model that checks a line.
    */
   models: ModelRunner
   /** Opens the folder a client names, as the platform's `files` does. */
   files(root: string): Files
-  /** The model that serves the `extract` role now, or null while none does. */
-  extractionModel(): string | null
-  /** The model that serves the verdict's role now, or null while none does. */
-  verdictModel(): string | null
-  /** The core's search, by which a unit's decision whose question names no topic looks for one, as in the background. */
-  topicSearch?: TopicSearch
   /** Tells the background work that chunks were cut, and that jobs may have been queued. */
   wake(): void
-  /** Whether a pack marks an excerpt that states a decision a later written one replaced, as when omitted, unless a call says otherwise. */
-  replacedDecisionMarks?: boolean
-  /** Whether a pack's record of a decision lists the proposals still open after it, as when omitted, unless a call says otherwise. */
-  spokenInRecords?: boolean
   /** Whether the chunks a load cuts are queued to be read for search, as those of the accounts the core runs are; not when omitted. */
   readLoadedWorkspaces?: boolean
   /** The ranking an answer's search runs, with the reasons of each hit. */
@@ -104,27 +89,13 @@ export function devHandlers({
   logger,
   models,
   files,
-  extractionModel,
-  verdictModel,
-  topicSearch,
   wake,
-  replacedDecisionMarks,
-  spokenInRecords,
   readLoadedWorkspaces,
   rank,
   deepSearch
 }: DevDependencies): Pick<
   ServiceHandlers,
-  | "dev.seed"
-  | "dev.embedQuestion"
-  | "dev.checkLine"
-  | "dev.extractUnit"
-  | "dev.judgeDecisions"
-  | "dev.listUnits"
-  | "dev.packEvidence"
-  | "dev.rankEvidence"
-  | "dev.deepAnswer"
-  | "dev.answerCalls"
+  "dev.seed" | "dev.embedQuestion" | "dev.checkLine" | "dev.rankEvidence" | "dev.deepAnswer" | "dev.answerCalls"
 > {
   const seams = { db, clock, random, logger }
   return {
@@ -175,66 +146,6 @@ export function devHandlers({
       // What is measured is the checker, so a line it objects to is told as taken away, not as merely unconfirmed.
       const settled = await checkLine(models, { question, above: [], line, excerpts }, { withdraw: true, budget: "asked" })
       return { outcome: "settled", ...settled, chunks: chunkIds }
-    },
-    async "dev.extractUnit"({ accountId, source, objectId }, { publish, signal }) {
-      const placement = readPlacement(db, { accountId, source, objectId })
-      if (placement === undefined) return { outcome: "skipped", why: "gone" }
-      // A person is stored and never cut, so no unit holds one.
-      if (!hasUnit(placement.kind)) return { outcome: "skipped", why: "not_read" }
-      const onFactsChanged = (subjectIds: string[]): void => tellFactsChanged(publish, subjectIds)
-      const unit = { accountId, source, unitKey: unitKeyOf(placement) }
-      let reading: ExtractOutcome
-      try {
-        const reader = { ...seams, models, extractionModel, verdictModel, topicSearch, onFactsChanged }
-        reading = await extractUnit(reader, unit, { budget: "asked", again: true, signal })
-      } catch (err) {
-        // Refused with the code an answer that failed so is given, in the provider error's words, which name no text.
-        if (err instanceof ProviderError) throw new RpcError(failureCodeOf(err), err.message)
-        throw err
-      }
-      return devReading(reading)
-    },
-    async "dev.judgeDecisions"(pair, { signal }) {
-      if (verdictModel() === null) return { outcome: "skipped", why: "no_model" }
-      try {
-        return await judgeDecisions(
-          models,
-          { ...pair, older: wholeLine(pair.older), newer: wholeLine(pair.newer) },
-          { budget: "asked", signal }
-        )
-      } catch (err) {
-        // Asked again, the pair may be judged: refused in the provider error's words, which name the failure and no text.
-        if (err instanceof ProviderError) throw new RpcError("unavailable", err.message)
-        throw err
-      }
-    },
-    "dev.listUnits"({ accountId }) {
-      if (readAccount(db, accountId) === undefined) {
-        throw new RpcError("not_found", "dev.listUnits was given an account the core does not hold")
-      }
-      return { units: unitsByAge(db, accountId, EXTRACTED_UNIT_KINDS) }
-    },
-    "dev.packEvidence"(params, { publish }) {
-      const { hits, legs } = params
-      if (hits.length > PACK_HITS) {
-        throw new RpcError(
-          "invalid_params",
-          `dev.packEvidence was given ${hits.length} hits, more than the ${PACK_HITS} a pack is built from`
-        )
-      }
-      // Sent twice, a chunk would be two excerpts with one text: no search answers one hit twice.
-      if (new Set(hits.map((hit) => hit.chunkId)).size < hits.length) {
-        throw new RpcError("invalid_params", "dev.packEvidence was given one hit twice")
-      }
-      const onFactsChanged = (subjectIds: string[]): void => tellFactsChanged(publish, subjectIds)
-      const bringUpToDate = (subjectId: string): void => bringFactsUpToDate({ db, clock, logger, onFactsChanged }, subjectId)
-      const withdraw = readSettings(db, logger)["answer.withdraw"]
-      const marks = params.replacedDecisionMarks ?? replacedDecisionMarks
-      const proposals = params.spokenInRecords ?? spokenInRecords
-      const packSeams = { db, clock, bringUpToDate, replacedDecisionMarks: marks, spokenInRecords: proposals }
-      // No meeting asks: a record cited as a meeting's chunk joins as it would for a question typed outside one.
-      const options = { withdraw, meetingId: undefined, mostExcerpts: params.mostExcerpts }
-      return devPack(hits, packHits(packSeams, { hits, legs }, options, newProgress()))
     },
     async "dev.rankEvidence"({ question }, { signal }) {
       const ranked = await rank({ query: question, limit: MOST_OPENED, budget: "asked", signal })
@@ -301,59 +212,6 @@ export function devHandlers({
       return ended(ending)
     },
     "dev.answerCalls": ({ answerId }) => ({ calls: callsMadeFor(db, answerId) })
-  }
-}
-
-/** What a developer's call is told of a pack: each excerpt as the model reads it, and each hit that was not packed, with why. */
-function devPack(hits: readonly { chunkId: string }[], { pack, current, nothing }: PackedHits): MethodResult<"dev.packEvidence"> {
-  const excerpts = pack.excerpts.map((excerpt) => {
-    const { n, chunk, label, text, cut } = excerpt
-    const kind = excerpt.record === undefined ? "hit" : excerpt.objects === undefined ? "item_record" : "topic_record"
-    return { n, kind, chunkId: chunk.id, label, marks: marksOf(excerpt), text, cut } as const
-  })
-  const packed = new Set(excerpts.flatMap(({ kind, chunkId }) => (kind === "hit" ? [chunkId] : [])))
-  const live = new Set(current.map((chunk) => chunk.id))
-  const dropped = hits.flatMap(({ chunkId }) => {
-    if (packed.has(chunkId)) return []
-    // A current hit left out of a pack of the others came after where it ended: its most excerpts, a chunk cut short, or no room.
-    return [{ chunkId, why: live.has(chunkId) ? (nothing ?? "no_room") : "changed" } as const]
-  })
-  return { excerpts, evidence: pack.text, dropped }
-}
-
-/** What the label line a model reads of an excerpt adds after its number and its label: the marks the fast path writes there. */
-function marksOf(excerpt: Excerpt): string {
-  const [labelLine = ""] = excerptBlock(excerpt).split("\n", 1)
-  const opening = `[E${excerpt.n}] ${excerpt.label}`
-  if (!labelLine.startsWith(opening)) throw new KurokoError("an excerpt's label line does not open with its number and its label")
-  return labelLine.slice(opening.length)
-}
-
-/** A side of a pair a developer sends, whose line states its one decision: the decision is the whole line. */
-function wholeLine({ line, day }: MethodParams<"dev.judgeDecisions">["older"]): HeldSide {
-  return { line, day, quote: { start: 0, end: line.length } }
-}
-
-/** What a developer's call is told of a reading: each passed statement's item by its key, and its value as code read it. */
-function devReading(reading: ExtractOutcome): MethodResult<"dev.extractUnit"> {
-  switch (reading.outcome) {
-    case "read": {
-      const { proposed, passed, stored, dropped } = reading
-      const statements = passed.map(({ line, speechAct, subject, predicate, value }) => ({
-        line,
-        speechAct,
-        subject: "item" in subject ? subject.item.key : null,
-        predicate,
-        value: value.shown
-      }))
-      return { outcome: "read", proposed, passed: statements, stored, dropped }
-    }
-    case "unanswered":
-      return { outcome: "unanswered", why: reading.why }
-    case "skipped":
-      // Read again whatever its state, a unit is never found already read: only the type cannot say so.
-      if (reading.why === "already_read") throw new KurokoError("a unit read again was found already read")
-      return { outcome: "skipped", why: reading.why }
   }
 }
 

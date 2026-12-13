@@ -1,11 +1,9 @@
 import { describe, expect, test } from "vitest"
 import { insertAccount, setAccountStatus } from "../../src/store/accounts"
-import { deleteAliases, deleteAliasesReadAbout, deleteAliasesReadFrom, type AliasTarget } from "../../src/store/aliases"
-import { accountSpeakers, insertClaim, type FactKey } from "../../src/store/claims"
+import { deleteAliases, type AliasTarget } from "../../src/store/aliases"
+import { insertClaim } from "../../src/store/claims"
 import type { Db } from "../../src/store/database"
-import { accountEntityIds, deleteEntity, deleteUnspokenTopic, objectEntityId, readEntity } from "../../src/store/entities"
-import type { ObjectRef } from "../../src/store/events"
-import { deleteAccountExtractionRuns } from "../../src/store/extractionRuns"
+import { accountEntityIds, deleteEntity, objectEntityId, readEntity } from "../../src/store/entities"
 import { deleteKeyFacts } from "../../src/store/facts"
 import { accountIdentities, deleteIdentity, deletePrincipal, hasIdentity } from "../../src/store/people"
 import { ISSUE_OBJECT, OWNER, said } from "../ledger/support"
@@ -15,31 +13,34 @@ import { ACCOUNT, CHANGED, CREATED, insertFact, ISSUE, plainChange, RECORDED, re
 
 /** A second workspace of the same tracker. */
 const SIDE = "acct-side"
-/** A question that came up: a subject of no account. */
-const TOPIC = "topic-retries"
-const DECISION: FactKey = { subjectId: TOPIC, predicate: "decision" }
+/** An issue of the second workspace, under the first one's key. */
+const SIDE_ISSUE = "entity-side-eng-101"
 // The index's own check of itself against the table of names: it throws when the two disagree.
 const CHECK_INDEX = "INSERT INTO alias_tri(alias_tri, rank) VALUES ('integrity-check', 1)"
 
-/** The database with the second workspace and the topic in it. */
-function withSideAndTopic(): Db {
+/** The database with the second workspace in it. */
+function withSide(): Db {
   const db = timelineDatabase()
   insertAccount(db, { id: SIDE, source: "linear", label: "Another made-up workspace", config: {}, status: "connected", createdAt: CREATED })
-  insert(db, "entity", { id: TOPIC, type: "topic", label: "What is the cap?", created_at: CREATED })
   return db
 }
 
-/** Stores a name of a target, which a model read from a claim when the claim's id is given. */
-function name(db: Db, target: AliasTarget, id: string, alias: string, claimId: string | null = null): void {
-  insert(db, "alias", {
-    target_kind: target,
-    target_id: id,
-    alias,
-    alias_norm: alias.toLowerCase(),
-    kind: "phrase",
-    origin: claimId === null ? "code" : "llm",
-    claim_id: claimId
+/** Stores an issue of the second workspace under the first one's key. */
+function sideIssue(db: Db): void {
+  insert(db, "entity", {
+    id: SIDE_ISSUE,
+    type: "issue",
+    account_id: SIDE,
+    source: "linear",
+    object_id: "issue:ENG-101",
+    label: "ENG-101",
+    created_at: CREATED
   })
+}
+
+/** Stores a name of a target. */
+function name(db: Db, target: AliasTarget, id: string, alias: string): void {
+  insert(db, "alias", { target_kind: target, target_id: id, alias, alias_norm: alias.toLowerCase(), kind: "phrase", origin: "code" })
 }
 
 /** Every stored name, in the order of the names. */
@@ -68,7 +69,7 @@ function identity(db: Db, id: string, accountId: string, principalId: string, di
   })
 }
 
-function count(db: Db, table: "claim" | "fact" | "fact_claim" | "extraction_run"): number {
+function count(db: Db, table: "claim" | "fact" | "fact_claim"): number {
   return db.get<{ total: number }>(`SELECT count(*) AS total FROM ${table}`)?.total ?? -1
 }
 
@@ -89,105 +90,47 @@ describe("the names", () => {
     expect(deleteAliases(db, "entity", "x-1")).toBe(0)
     expect(() => db.exec(CHECK_INDEX)).not.toThrow()
   })
-
-  test("read from an object's claims go, and a name read from the same id in another account, or under another source, stays", () => {
-    const db = withSideAndTopic()
-    const comment: ObjectRef = { ...ISSUE_OBJECT, objectId: "comment:c-1" }
-    // Three comments of one id, each with a claim a name was read from: the tracker's, and two that only share its id.
-    const readFrom: [alias: string, object: ObjectRef][] = [
-      ["read from the comment", comment],
-      ["read in another account", { ...comment, accountId: SIDE }],
-      ["read under another source", { ...comment, source: "github" }]
-    ]
-    for (const [alias, object] of readFrom) {
-      const claim = said({ value: "theo", at: CREATED, object })
-      insertClaim(db, claim)
-      name(db, "entity", TOPIC, alias, claim.id)
-    }
-    name(db, "entity", TOPIC, "read from no claim")
-
-    expect(deleteAliasesReadFrom(db, comment)).toBe(1)
-
-    expect(names(db)).toEqual(["read from no claim", "read in another account", "read under another source"])
-  })
-
-  test("read from the claims about a subject go, whoever made the claims, and a name read from a claim about another subject stays", () => {
-    const db = withSideAndTopic()
-    const own = said({ value: "theo", at: CREATED })
-    const fromSide = said({ value: "maya", at: CHANGED, object: { accountId: SIDE, source: "linear", objectId: "comment:c-2" } })
-    const ofTopic = said({ value: "5", at: CREATED, kind: "text", key: DECISION })
-    for (const claim of [own, fromSide, ofTopic]) insertClaim(db, claim)
-    // Whose name it is does not decide: two names of the topic were read from claims about the issue, and one the other way round.
-    name(db, "entity", TOPIC, "about the issue", own.id)
-    name(db, "entity", TOPIC, "about it from another account", fromSide.id)
-    name(db, "entity", ISSUE, "about the topic", ofTopic.id)
-
-    expect(deleteAliasesReadAbout(db, ISSUE)).toBe(2)
-
-    expect(names(db)).toEqual(["about the topic"])
-  })
 })
 
 describe("an entity", () => {
   test("of an object is found by its account, its source and its id, all three, whatever the state of its account", () => {
-    const db = withSideAndTopic()
-    insert(db, "entity", {
-      id: "entity-side-eng-101",
-      type: "issue",
-      account_id: SIDE,
-      source: "linear",
-      object_id: "issue:ENG-101",
-      label: "ENG-101",
-      created_at: CREATED
-    })
+    const db = withSide()
+    sideIssue(db)
 
     setAccountStatus(db, ACCOUNT, "disconnected")
 
     // The read of an entity gives the issue no more: an erasure has to find it all the same.
     expect(readEntity(db, ISSUE)).toBeUndefined()
     expect(objectEntityId(db, ISSUE_OBJECT)).toBe(ISSUE)
-    expect(objectEntityId(db, { ...ISSUE_OBJECT, accountId: SIDE })).toBe("entity-side-eng-101")
+    expect(objectEntityId(db, { ...ISSUE_OBJECT, accountId: SIDE })).toBe(SIDE_ISSUE)
     expect(objectEntityId(db, { ...ISSUE_OBJECT, source: "github" })).toBeUndefined()
     expect(objectEntityId(db, { ...ISSUE_OBJECT, objectId: "issue:ENG-999" })).toBeUndefined()
   })
 
   test("goes with every claim and every fact about it and their links, and takes nothing of another entity", () => {
-    const db = withSideAndTopic()
+    const db = withSide()
+    sideIssue(db)
     const owner = said({ value: "theo", at: CREATED })
     insertClaim(db, owner)
-    insertClaim(db, said({ value: "5", at: CREATED, kind: "text", key: DECISION }))
+    const sideObject = { ...ISSUE_OBJECT, accountId: SIDE }
+    insertClaim(db, said({ value: "maya", at: CREATED, key: { subjectId: SIDE_ISSUE, predicate: "owner" }, object: sideObject }))
     const fact = insertFact(db, { episode: "theo-1", value: "theo", from: CREATED })
     insert(db, "fact_claim", { fact_id: fact, claim_id: owner.id, role: "basis" })
 
     deleteEntity(db, ISSUE)
 
-    expect(db.all("SELECT id FROM entity")).toEqual([{ id: TOPIC }])
-    expect(db.all("SELECT subject_id FROM claim")).toEqual([{ subject_id: TOPIC }])
+    expect(db.all("SELECT id FROM entity")).toEqual([{ id: SIDE_ISSUE }])
+    expect(db.all("SELECT subject_id FROM claim")).toEqual([{ subject_id: SIDE_ISSUE }])
     expect([count(db, "fact"), count(db, "fact_claim")]).toEqual([0, 0])
   })
 
-  test("that is a topic goes once no claim speaks of it, and not before; an entity of another kind stays whatever speaks of it", () => {
-    const db = withSideAndTopic()
-    const decision = said({ value: "5", at: CREATED, kind: "text", key: DECISION })
-    insertClaim(db, decision)
-
-    expect(deleteUnspokenTopic(db, TOPIC)).toBe(false)
-    db.run("DELETE FROM claim WHERE id = ?", decision.id)
-    // Nothing speaks of the issue either, and it is no topic.
-    expect(deleteUnspokenTopic(db, ISSUE)).toBe(false)
-    expect(deleteUnspokenTopic(db, TOPIC)).toBe(true)
-    expect(deleteUnspokenTopic(db, TOPIC)).toBe(false)
-
-    expect(db.all("SELECT id FROM entity")).toEqual([{ id: ISSUE }])
-  })
-
   test("of an account is listed for its removal, so many at most, and none of another account or of none", () => {
-    const db = withSideAndTopic()
-    // Two more issues of the workspace, and one of the second workspace under the first one's key. The topic is of no account.
+    const db = withSide()
+    // Two more issues of the workspace, and one of the second workspace under the first one's key.
     const issues: [id: string, accountId: string, key: string][] = [
       ["entity-eng-102", ACCOUNT, "ENG-102"],
       ["entity-eng-103", ACCOUNT, "ENG-103"],
-      ["entity-side-eng-101", SIDE, "ENG-101"]
+      [SIDE_ISSUE, SIDE, "ENG-101"]
     ]
     for (const [id, accountId, key] of issues) {
       insert(db, "entity", {
@@ -205,7 +148,7 @@ describe("an entity", () => {
 
     expect(accountEntityIds(db, ACCOUNT, 2)).toHaveLength(2)
     expect(accountEntityIds(db, ACCOUNT, 50).toSorted()).toEqual([ISSUE, "entity-eng-102", "entity-eng-103"])
-    expect(accountEntityIds(db, SIDE, 50)).toEqual(["entity-side-eng-101"])
+    expect(accountEntityIds(db, SIDE, 50)).toEqual([SIDE_ISSUE])
     expect(accountEntityIds(db, "acct-nobody", 50)).toEqual([])
   })
 })
@@ -231,32 +174,9 @@ describe("the versions of a key", () => {
   })
 })
 
-describe("the objects of an account that spoke of a key", () => {
-  test("are listed for its removal, each once, by source and then id, so many at most, and none of another account", () => {
-    const db = withSideAndTopic()
-    const from = (accountId: string, source: string, objectId: string): ObjectRef => ({ accountId, source, objectId })
-    // Five claims of four objects, stored in another order than they are listed in. One message made two of them, and the
-    // pull request, which is first by its source, would be last by its id.
-    insertClaim(db, said({ value: "theo", at: CREATED, object: from(ACCOUNT, "slack", "message:2") }))
-    insertClaim(db, said({ value: "maya", at: CHANGED, object: from(ACCOUNT, "slack", "message:2") }))
-    insertClaim(db, said({ value: "sam", at: CREATED, object: from(ACCOUNT, "slack", "message:1") }))
-    insertClaim(db, said({ value: "ines", at: CREATED, object: from(ACCOUNT, "github", "pull_request:7") }))
-    insertClaim(db, said({ value: "wren", at: CREATED, object: from(SIDE, "linear", "issue:ENG-7") }))
-
-    expect(accountSpeakers(db, ACCOUNT, 50)).toEqual([
-      from(ACCOUNT, "github", "pull_request:7"),
-      from(ACCOUNT, "slack", "message:1"),
-      from(ACCOUNT, "slack", "message:2")
-    ])
-    expect(accountSpeakers(db, ACCOUNT, 2)).toEqual([from(ACCOUNT, "github", "pull_request:7"), from(ACCOUNT, "slack", "message:1")])
-    expect(accountSpeakers(db, SIDE, 50)).toEqual([from(SIDE, "linear", "issue:ENG-7")])
-    expect(accountSpeakers(db, "acct-nobody", 50)).toEqual([])
-  })
-})
-
 describe("the people", () => {
   test("an account knows are listed for its removal with the person each is, so many at most, and none of another account", () => {
-    const db = withSideAndTopic()
+    const db = withSide()
     person(db, "theo", "Theo Brandt")
     person(db, "maya", "Maya Okafor")
     identity(db, "theo-work", ACCOUNT, "theo", "Theo Brandt")
@@ -273,7 +193,7 @@ describe("the people", () => {
   })
 
   test("a person is known while an identity names them, and the table refuses to let the person go before the last one has", () => {
-    const db = withSideAndTopic()
+    const db = withSide()
     person(db, "theo", "Theo Brandt")
     identity(db, "theo-work", ACCOUNT, "theo", "Theo Brandt")
     identity(db, "theo-side", SIDE, "theo", "theo-b")
@@ -294,50 +214,11 @@ describe("the people", () => {
   })
 })
 
-describe("the notes that an extraction ran", () => {
-  test("go for one account, so many at most, and those of another account stay", () => {
-    const db = withSideAndTopic()
-    const runs: [accountId: string, units: string[]][] = [
-      [ACCOUNT, ["m1", "m2", "m3"]],
-      [SIDE, ["m1", "m2"]]
-    ]
-    for (const [accountId, units] of runs) {
-      for (const unit of units) {
-        insert(db, "extraction_run", {
-          derivation_id: `${accountId}/${unit}`,
-          account_id: accountId,
-          source: "slack",
-          unit_key: `thread:${unit}`,
-          model: "made-up-model",
-          prompt_version: "made-up-prompt-1",
-          proposed: 1,
-          kept: 0,
-          at: CREATED
-        })
-      }
-    }
-
-    expect(deleteAccountExtractionRuns(db, ACCOUNT, 2)).toBe(2)
-    expect(deleteAccountExtractionRuns(db, ACCOUNT, 2)).toBe(1)
-    expect(deleteAccountExtractionRuns(db, ACCOUNT, 2)).toBe(0)
-
-    expect(db.all("SELECT DISTINCT account_id AS accountId FROM extraction_run")).toEqual([{ accountId: SIDE }])
-    expect(count(db, "extraction_run")).toBe(2)
-  })
-})
-
 describe("the statements of an erasure and of a removal", () => {
   // Each statement is its function's own, explained as the function runs it. The one that names a person again after a
   // removal puts that person's identities in order, and is held with the tests of a person's name.
   const STATEMENTS: [what: string, work: (db: Db) => unknown, index: string][] = [
     ["the names of a target", (db) => deleteAliases(db, "entity", ISSUE), "sqlite_autoindex_alias_1 (target_kind=? AND target_id=?)"],
-    ["the names read from an object", (db) => deleteAliasesReadFrom(db, ISSUE_OBJECT), "alias_claim (claim_id=?)"],
-    [
-      "the claims of an object, for the names read from them",
-      (db) => deleteAliasesReadFrom(db, ISSUE_OBJECT),
-      "claim_object (account_id=? AND source=? AND object_id=?)"
-    ],
-    ["the names read about a subject", (db) => deleteAliasesReadAbout(db, ISSUE), "alias_claim (claim_id=?)"],
     [
       "the entity of an object",
       (db) => objectEntityId(db, ISSUE_OBJECT),
@@ -345,18 +226,11 @@ describe("the statements of an erasure and of a removal", () => {
     ],
     ["every version of a key", (db) => deleteKeyFacts(db, OWNER), "fact_key (subject_id=? AND predicate=?)"],
     ["an entity's own row", (db) => deleteEntity(db, ISSUE), "sqlite_autoindex_entity_1 (id=?)"],
-    ["a topic nothing speaks of", (db) => deleteUnspokenTopic(db, TOPIC), "claim_key (subject_id=?)"],
     ["an account's entities", (db) => accountEntityIds(db, ACCOUNT, 2), "sqlite_autoindex_entity_2 (account_id=?)"],
-    [
-      "the objects of an account that spoke of a key",
-      (db) => accountSpeakers(db, ACCOUNT, 2),
-      "object_key USING PRIMARY KEY (account_id=?)"
-    ],
     ["an account's identities", (db) => accountIdentities(db, ACCOUNT, 4), "sqlite_autoindex_identity_2 (account_id=?)"],
     ["whether a person is known", (db) => hasIdentity(db, "principal-theo"), "identity_principal (principal_id=?)"],
     ["an identity's own row", (db) => deleteIdentity(db, "identity-theo"), "sqlite_autoindex_identity_1 (id=?)"],
-    ["a person's own row", (db) => deletePrincipal(db, "principal-theo"), "sqlite_autoindex_principal_1 (id=?)"],
-    ["an account's extraction runs", (db) => deleteAccountExtractionRuns(db, ACCOUNT, 100), "extraction_run_unit (account_id=?)"]
+    ["a person's own row", (db) => deletePrincipal(db, "principal-theo"), "sqlite_autoindex_principal_1 (id=?)"]
   ]
 
   test.each(STATEMENTS)("%s: found through an index, and no table is read whole or sorted for it", (_what, work, index) => {

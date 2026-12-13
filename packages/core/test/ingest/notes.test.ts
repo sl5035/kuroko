@@ -24,21 +24,26 @@ import {
   readingDue,
   readNoteReply,
   retryFailedReadings,
+  servingExtractionModel,
   SET_ASIDE_MS,
   STRETCH_QUIET_MS,
   type NoteSeams
 } from "../../src/ingest/notes"
 import { OPEN_MS } from "../../src/models/breaker"
+import { CATALOG as SHIPPED_CATALOG } from "../../src/models/catalog"
+import { servingModel } from "../../src/models/config"
 import { LONG_REPLY_MS } from "../../src/models/run"
 import { ProviderError } from "../../src/models/types"
 import { seededRandom } from "../../src/platform/random"
+import { memorySecrets } from "../../src/platform/secrets"
 import { insertManagedAccount, setAccountStatus } from "../../src/store/accounts"
 import { writeChunk, type ChunkRow } from "../../src/store/chunks"
 import type { Db } from "../../src/store/database"
 import { openJob } from "../../src/store/jobs"
 import { MEETINGS_ACCOUNT } from "../../src/store/meetings"
 import { countReadings, postponeReadings, queueUnitForNotes, readReading, restReadings, writeReading } from "../../src/store/notes"
-import type { ScriptedReply } from "../../src/testing/index"
+import { readSettings, writeSetting } from "../../src/store/settings"
+import { MemoryLogger, type ScriptedReply } from "../../src/testing/index"
 import { chunkOf, rowidOf } from "../index/support"
 import { calls, openModelBench, START as MODEL_START, type ModelBenchOptions } from "../models/support"
 import { ACCOUNT, append, at, connect, line, message, openBench, START, TurnCountingClock, type Bench } from "./support"
@@ -938,5 +943,41 @@ describe("queueAllChunksOwedNotes", () => {
 
     expect([queued, clock.turns]).toEqual([1_001, 2])
     expect(countReadings(bench.db, CURRENT)).toEqual({ read: 0, waiting: 1_001, failing: 0, failure: null })
+  })
+})
+
+describe("servingExtractionModel", () => {
+  const OPENAI_KEY = { "openai.apiKey": "made-up-openai-key" }
+  const BOTH_KEYS = { ...OPENAI_KEY, "anthropic.apiKey": "made-up-anthropic-key" }
+
+  test("names none while no key is set, and the catalog's model for the role with a key for OpenAI", () => {
+    const { db } = openBench()
+
+    expect(servingExtractionModel(db, memorySecrets(), SHIPPED_CATALOG)).toBeNull()
+    expect(servingExtractionModel(db, memorySecrets(OPENAI_KEY), SHIPPED_CATALOG)).toBe("gpt-6-luna")
+  })
+
+  test("names the model the settings choose for the role where its key is set, and none where it is not", () => {
+    const { db } = openBench()
+    const extract = { provider: "anthropic", model: "claude-sonnet-5-5", effort: "low" }
+    writeSetting(db, "models.roles", { "answer.fast": null, "answer.deep": null, classify: null, extract })
+
+    expect(servingExtractionModel(db, memorySecrets(BOTH_KEYS), SHIPPED_CATALOG)).toBe("claude-sonnet-5-5")
+    expect(servingExtractionModel(db, memorySecrets(OPENAI_KEY), SHIPPED_CATALOG)).toBeNull()
+  })
+
+  test("reads a stored choice that no longer fits as the settings give it, with no logger to say so at every cut", () => {
+    const { db } = openBench()
+    writeSetting(db, "models.roles", -1)
+    const logger = new MemoryLogger()
+    const keys = memorySecrets(OPENAI_KEY)
+
+    const asTheSettingsGiveIt = servingModel("extract", readSettings(db, logger), keys, SHIPPED_CATALOG)?.model
+
+    expect(servingExtractionModel(db, keys, SHIPPED_CATALOG)).toBe("gpt-6-luna")
+    expect(asTheSettingsGiveIt).toBe("gpt-6-luna")
+    expect(logger.records).toEqual([{ level: "warn", scope: "store", event: "setting_invalid", fields: { key: "models.roles" } }])
+    // The store, the keys and the catalog: nothing it could log with.
+    expect(servingExtractionModel).toHaveLength(3)
   })
 })

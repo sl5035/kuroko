@@ -71,7 +71,6 @@ describe("pnpm eval prepare", () => {
     // The home read each chunk once, and nothing else was asked of a model but vectors.
     expect(llm.noteRequests).toHaveLength(done?.read ?? 0)
     expect(llm.noteRequests.filter((request) => request.messages[0]?.text.includes("cap webhook retries at 3"))).toHaveLength(1)
-    expect(llm.extractRequests).toEqual([])
     expect(llm.requests).toEqual([])
     expect(stdout).toMatch(/^small: \d+ chunks \(\d+ read, 0 unanswered\), 2 notes, \d+ s, \$\d+\.\d{4}$/m)
     expect(stdout).toMatch(/^prepared 1 of 1 homes; this run's model calls cost \$\d+\.\d{4}$/m)

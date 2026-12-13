@@ -71,6 +71,8 @@ export interface HandlerDependencies extends DevDependencies {
   meetingLog: MeetingLog
   /** The models each provider has: with the keys and the settings, it says whether a model answers. */
   catalog: ModelCatalog
+  /** The model that serves the `extract` role now, or null while none does. */
+  extractionModel(): string | null
   /** Where the cap on what Kuroko spends by itself stands. */
   budget: Budget
   /** What builds each provider's client with its key and allows its hosts. */
