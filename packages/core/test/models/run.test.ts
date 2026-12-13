@@ -344,7 +344,7 @@ describe("the limits on a reply", () => {
     })
   })
 
-  test("give a reply with room to be long 40 seconds in all where its role's own limit is shorter, to the millisecond", async () => {
+  test("give a reply with room to be long 35 seconds in all where its role's own limit is shorter, to the millisecond", async () => {
     const { runner, openai, clock, db } = openModelBench()
     // A piece every nine seconds: never silent for ten, and never done.
     openai.reply(Array.from({ length: 20 }, (_, n) => [`piece ${n} `, { pauseMs: 9_000 }]).flat())
@@ -358,7 +358,7 @@ describe("the limits on a reply", () => {
     clock.advance(1)
     await clock.turn()
 
-    expect(LONG_REPLY_MS).toBe(40_000)
+    expect(LONG_REPLY_MS).toBe(35_000)
     expect(justBefore).toEqual([])
     expect(await reply.ended).toMatchObject({ provider: "openai", failure: "timeout" })
     expect(calls(db)).toMatchObject([{ role: "extract", outcome: "timeout", errorCode: "overall", totalMs: LONG_REPLY_MS }])

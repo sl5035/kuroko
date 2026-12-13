@@ -29,6 +29,7 @@ import {
   type NoteSeams
 } from "../../src/ingest/notes"
 import { OPEN_MS } from "../../src/models/breaker"
+import { LONG_REPLY_MS } from "../../src/models/run"
 import { ProviderError } from "../../src/models/types"
 import { seededRandom } from "../../src/platform/random"
 import { insertManagedAccount, setAccountStatus } from "../../src/store/accounts"
@@ -527,13 +528,37 @@ describe("the reading of the chunks that wait", () => {
     expect(countReadings(db)).toEqual({ read: 3, waiting: 0, failing: 0, failure: null })
   })
 
+  test("ends a long reply that keeps coming as a timeout of its own, before the run's limit, and tries that chunk again later", async () => {
+    const { seams, openai, db, clock } = openReadingBench()
+    waiting(seams, [KEYS])
+    openai.noteReply(["no JSON at all"])
+    await readOnce(seams)
+    // A long reply that brings a word at once and then every five seconds, for a minute.
+    openai.noteReply(Array.from({ length: 12 }, () => [" word", { pauseMs: 5_000 }]).flat())
+
+    const run = readOnce(seams)
+    for (let ms = 0; ms < READING_RUN_MS + 5_000; ms += 1_000) {
+      await clock.turn()
+      clock.advance(1_000)
+    }
+    await run
+
+    expect(LONG_REPLY_MS).toBeLessThan(READING_RUN_MS)
+    expect(calls(db).map(({ outcome, errorCode, totalMs }) => [outcome, errorCode, totalMs])).toEqual([
+      ["ok", null, 0],
+      ["timeout", "overall", LONG_REPLY_MS]
+    ])
+    expect(tries(db)).toEqual([expect.objectContaining({ chunkId: "keys", longReply: 1, attempts: 1, lastError: "timeout" })])
+  })
+
   test("calls off what a run still waits for after 40,000 ms, and not a millisecond sooner, and tries that chunk again later", async () => {
     const { seams, openai, db, clock } = openReadingBench()
     waiting(seams, [KEYS])
     openai.noteReply(["no JSON at all"])
     await readOnce(seams)
-    // A long reply that brings a word at once and then every five seconds, for a minute: the runner would wait for all of it.
-    openai.noteReply(Array.from({ length: 12 }, () => [" word", { pauseMs: 5_000 }]).flat())
+    // A long reply whose first try brings nothing in time, and whose retry brings a word at once and then every five seconds: the
+    // retry's own limit would end it after the run's.
+    openai.noteReply([{ pauseMs: 6_000 }]).noteReply(Array.from({ length: 12 }, () => [" word", { pauseMs: 5_000 }]).flat())
     let ended = false
 
     const run = readOnce(seams).then(() => {
@@ -551,6 +576,11 @@ describe("the reading of the chunks that wait", () => {
     expect(READING_RUN_MS).toBe(40_000)
     expect(early).toBe(false)
     expect(ended).toBe(true)
+    expect(calls(db).map(({ outcome, errorCode }) => [outcome, errorCode])).toEqual([
+      ["ok", null],
+      ["timeout", "first_token"],
+      ["cancelled", null]
+    ])
     expect(tries(db)).toEqual([
       { chunkId: "keys", dueAt: new Date(clock.now() + 30_000).toISOString(), longReply: 1, attempts: 1, lastError: "timeout" }
     ])
