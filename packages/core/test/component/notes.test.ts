@@ -1,7 +1,9 @@
 import { describe, expect, test } from "vitest"
 import { CONNECTORS } from "../../src/connectors/registry"
+import { NOTE_JOB } from "../../src/ingest/notes"
 import { ProviderError, type LlmRequest } from "../../src/models/types"
 import { memorySecrets, type Secrets } from "../../src/platform/secrets"
+import { MEETING_REST_MS } from "../../src/server/scheduler"
 import { openDatabase, type Db } from "../../src/store/index"
 import { ScriptedSource, type TestCore } from "../../src/testing/index"
 import { message } from "../ingest/support"
@@ -111,6 +113,37 @@ describe("a core that reads for search what people write in an account it runs",
     expect((await client.call("health", {})).notes).toEqual({ read: 1, waiting: 0, failing: 0, failure: null, unembedded: 0 })
     expect(noteVectorsHeld(testCore)).toEqual([2, 2])
     testCore.platform.logger.assertNoContent([STATEMENT.says, STATEMENT.answers])
+  })
+
+  test("holds the reading while a meeting is live, embeds meanwhile, and reads once the meeting ends", async () => {
+    const { testCore, db, accountId } = await coreOverTheChat(memorySecrets({ "openai.apiKey": KEY }))
+    const { client, platform, providers } = testCore
+    // Kept, and with no line: nothing but the meeting's end wakes the queue, which lets the reading go.
+    await client.call("session.start", { title: "Quorum check", keep: true, source: "transcript" })
+    await client.call("sources.configure", { accountId, containers: ["messages"], since: null })
+    // The meeting's rest passes at each turn: twenty seconds, past the ten the chat's cut waits for its quiet.
+    for (let turn = 0; turn < 100; turn++) {
+      platform.clock.advance(MEETING_REST_MS)
+      await client.call("health", {})
+    }
+    const live = await client.call("health", {})
+    const asked = providers.openai.noteRequests.length
+
+    await client.call("session.finish", {})
+    await caughtUp(testCore, db)
+
+    expect({ session: live.session, embedded: live.vectors.embedded > 0, notes: live.notes, asked }).toEqual({
+      session: "live",
+      embedded: true,
+      notes: { read: 0, waiting: 1, failing: 0, failure: null, unembedded: 0 },
+      asked: 0
+    })
+    expect(providers.openai.noteRequests).toHaveLength(1)
+    expect((await client.call("health", {})).notes).toEqual({ read: 1, waiting: 0, failing: 0, failure: null, unembedded: 0 })
+    expect(platform.logger.records.filter(({ scope, event }) => scope === "jobs" && (event === "held" || event === "hold_ended"))).toEqual([
+      { level: "info", scope: "jobs", event: "held", fields: { kinds: NOTE_JOB, until: null } },
+      { level: "info", scope: "jobs", event: "hold_ended", fields: { kinds: NOTE_JOB } }
+    ])
   })
 
   test("counts in its health only a reading by its instructions now, not one by those it had before", async () => {

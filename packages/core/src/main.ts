@@ -539,6 +539,8 @@ async function serve(parts: Parts): Promise<Core> {
     onFactsChanged: (subjectIds) => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds),
     onChanged: tellSourcesChanged
   }
+  // Live alone: a paused meeting hears nothing, and one left paused must not hold a first read to five jobs a second.
+  const inMeeting = (): boolean => meetings.sessionService.standing().state === "live"
   const scheduler = createScheduler({
     db,
     clock,
@@ -546,15 +548,16 @@ async function serve(parts: Parts): Promise<Core> {
     // Somebody waits for a check, and what a removal or an erasure takes away was asked to go, from the log file too: each is
     // short, and reads and cuts are many.
     first: [CHECK_JOB, DISCONNECT_JOB, TRUNCATE_LOG_JOB],
-    // Live alone: a paused meeting hears nothing, and one left paused must not hold a first read to five jobs a second.
-    inMeeting: () => meetings.sessionService.standing().state === "live",
+    inMeeting,
     // The embedding of chunks and notes, the reading of units for facts and of chunks for search are the jobs that call a model unasked:
     // each waits while the cap holds work on its role's model.
     held() {
-      const held = UNPROMPTED_JOBS.map(({ kind, role }) => ({ kind, ...budget.standing(role) })).filter(({ paused }) => paused !== null)
-      if (held.length === 0) return NOTHING_HELD
-      const ends = held.flatMap(({ nextLookAt }) => (nextLookAt === null ? [] : [nextLookAt]))
-      return { kinds: held.map(({ kind }) => kind), until: ends.length === 0 ? null : Math.min(...ends) }
+      const capped = UNPROMPTED_JOBS.map(({ kind, role }) => ({ kind, ...budget.standing(role) })).filter(({ paused }) => paused !== null)
+      // A live meeting's answers share the reading's provider and key: it waits for the meeting's end, whose new state wakes the queue.
+      const kinds = new Set([...capped.map(({ kind }) => kind), ...(inMeeting() ? [NOTE_JOB] : [])])
+      if (kinds.size === 0) return NOTHING_HELD
+      const ends = capped.flatMap(({ nextLookAt }) => (nextLookAt === null ? [] : [nextLookAt]))
+      return { kinds: [...kinds], until: ends.length === 0 ? null : Math.min(...ends) }
     },
     handlers: {
       // A unit that was cut again may hold chunks that wait for their vectors and to be read, and text to read for facts.
@@ -670,7 +673,11 @@ async function serve(parts: Parts): Promise<Core> {
   const meetings = prepareMeetings(
     { platform, db, sttProviders },
     meetingLog,
-    (event, params) => rpc.publish(event, params),
+    (event, params) => {
+      rpc.publish(event, params)
+      // A meeting that begins or ends holds the reading for search or lets it go.
+      if (event === "session.state") scheduler.wake()
+    },
     models,
     answers,
     budget
