@@ -2,6 +2,7 @@ import type { Clock } from "@kuroko/core/clock"
 import type { Client } from "@kuroko/protocol"
 import { LINKINGS, type Linking } from "../prepare/homes"
 import type { ShownEvidence } from "./answer"
+import { DEEP_HITS, MOST_PICKED, withinBudget } from "./budget"
 import { gatherEvidence, openExcerpt, searchExcerpts, type Evidence, type Excerpt, type Searched } from "./evidence"
 import { isPromptedVersion, VERSIONS, type PromptedVersionName, type VersionName } from "./line"
 import { firstWrittenDays, newestDate, showLineDays, showWide, WIDE_HITS, wideHits, withLineDays, type LineDays } from "./lineDays"
@@ -61,7 +62,17 @@ export interface Gathered {
   evidence: Partial<Record<Linking, Evidence>>
   /** The hits of a wider search, and those of what is dated from the newest of them on, for a version shown more than the top. */
   wide: { first: Searched; later: Searched | undefined } | undefined
+  /** The hits of the widest search the core answers, for a version filled to a budget from them. */
+  deep: Searched | undefined
+  /** The chunks picked for the question, opened in their order, for a version filled to a budget from them. */
+  picked: Opened | undefined
   packs: Packed[]
+}
+
+/** Chunks opened as excerpts in a given order, and how long their opening took. */
+export interface Opened {
+  excerpts: Excerpt[]
+  retrievalMs: number
 }
 
 /** The home a version answers on when there are prepared homes: its pack's, and the home that links by meaning for the rest. */
@@ -85,10 +96,17 @@ export function workspaceView(dir: string): WorkspaceView {
 }
 
 /**
- * Gathers what the versions of a question are shown: the top hits on each home they answer on, the wider search of the versions
- * shown more, and each distinct pack, made by the core of its home from that home's hits and timed.
+ * Gathers what the versions of a question are shown: the top hits on each home they answer on, the wider and the widest search of
+ * the versions shown more, the chunks picked for the question, and each distinct pack, made by the core of its home from that home's
+ * hits and timed.
  */
-export async function gatherFor(cores: Cores, clock: Clock, question: string, versions: readonly VersionName[]): Promise<Gathered> {
+export async function gatherFor(
+  cores: Cores,
+  clock: Clock,
+  question: string,
+  versions: readonly VersionName[],
+  pickedIds?: readonly string[]
+): Promise<Gathered> {
   const prompted = versions.filter(isPromptedVersion)
   const withTracker = prompted.some((version) => VERSIONS[version].tracker !== "none")
   const evidence: Partial<Record<Linking, Evidence>> = {}
@@ -106,12 +124,30 @@ export async function gatherFor(cores: Cores, clock: Clock, question: string, ve
       later: since === undefined ? undefined : await searchExcerpts(client, clock, { query: question, limit: WIDE_HITS, since })
     }
   }
+  const deep = kinds.has("deep") ? await searchExcerpts(coreOf(cores, "on"), clock, { query: question, limit: DEEP_HITS }) : undefined
+  const picked = kinds.has("picked") ? await openPicked(coreOf(cores, "on"), clock, pickedIds) : undefined
   const packs: Packed[] = []
   for (const setting of versions.flatMap((version) => PACKS[version] ?? [])) {
     if (packs.some((packed) => samePack(packed.setting, setting))) continue
     packs.push(await packed(coreOf(cores, setting.home), clock, evidenceOn(evidence, setting.home), setting))
   }
-  return { evidence, wide, packs }
+  return { evidence, wide, deep, picked, packs }
+}
+
+/** Opens the first of the chunks picked for a question, in their order; a question no chunks were picked for cannot be answered. */
+async function openPicked(client: Client, clock: Clock, chunkIds: readonly string[] | undefined): Promise<Opened> {
+  if (chunkIds === undefined) throw new Error("the picks file names no chunks for the question")
+  const began = clock.monotonic()
+  const excerpts: Excerpt[] = []
+  for (const chunkId of chunkIds.slice(0, MOST_PICKED)) excerpts.push(await openExcerpt(client, chunkId))
+  return { excerpts, retrievalMs: clock.monotonic() - began }
+}
+
+/** The excerpts a version filled to the budget is shown of a question: those of the widest search, or of the picked chunks, that fit. */
+export function budgetedFor(evidence: "deep" | "picked", gathered: Gathered, days: LineDays): Excerpt[] {
+  const from = evidence === "deep" ? gathered.deep : gathered.picked
+  if (from === undefined) throw new Error(`nothing was gathered for a version shown ${evidence} evidence`)
+  return withinBudget(from.excerpts, days)
 }
 
 /** What a version is shown of a question, with the time of the searches it rests on and of what it waited for besides them. */
@@ -135,6 +171,11 @@ export function shownFor(version: PromptedVersionName, question: string, gathere
     }
     case "workspace":
       return { ...view.everything(), retrievalMs: 0, factsMs: 0 }
+    case "deep":
+    case "picked": {
+      const retrievalMs = (shown === "deep" ? gathered.deep : gathered.picked)?.retrievalMs ?? 0
+      return { ...showLineDays(budgetedFor(shown, gathered, view.days()), view.days()), retrievalMs, factsMs: 0 }
+    }
     case "pack": {
       const setting = packOf(version)
       const hits = evidenceOn(gathered.evidence, setting.home)

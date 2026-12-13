@@ -1,10 +1,11 @@
 import { describe, expect, test } from "vitest"
+import { EVIDENCE_BUDGET } from "../../src/answers/budget"
 import type { Evidence, Excerpt, Searched } from "../../src/answers/evidence"
 import { PROMPTED_VERSION_NAMES, VERSION_NAMES, VERSIONS } from "../../src/answers/line"
 import { showLineDays, showWide, wideHits } from "../../src/answers/lineDays"
 import { showPack, type EvidencePack } from "../../src/answers/pack"
 import { showEvidence } from "../../src/answers/prompt"
-import { homeOf, homesOf, PACKS, shownFor, type Gathered, type PackSetting, type WorkspaceView } from "../../src/answers/shown"
+import { budgetedFor, homeOf, homesOf, PACKS, shownFor, type Gathered, type PackSetting, type WorkspaceView } from "../../src/answers/shown"
 import { showSameLayout } from "../../src/answers/statements"
 import { EXCERPTS, ITEMS } from "./support"
 
@@ -69,9 +70,15 @@ const FIRST = searched([...EXCERPTS, DECISION_CHUNK], 90)
 const LATER = searched([DECISION_CHUNK], 30)
 const BUILT_PACK = pack(OFF.excerpts, "decision (slack), written 2026-10-28, the latest read: Decision: cap webhook retries at 3")
 const FULL_PACK = pack(ON.excerpts, "proposal (meeting), decided aloud in a meeting on 2026-11-02, not written down yet: let's make it 4")
+// The widest search and the picked chunks: each brings an excerpt too long for the budget between two that fit it.
+const TOO_LONG: Excerpt = { ...DECISION_CHUNK, chunkId: "chunk-long-0", text: "long ".repeat(EVIDENCE_BUDGET / 5) }
+const DEEP = searched([CHANNEL, TOO_LONG, ISSUE], 70)
+const PICKED = { excerpts: [DECISION_CHUNK, TOO_LONG, CHANNEL], retrievalMs: 4 }
 const GATHERED: Gathered = {
   evidence: { on: ON, off: OFF },
   wide: { first: FIRST, later: LATER },
+  deep: DEEP,
+  picked: PICKED,
   packs: [
     { setting: BUILT, pack: BUILT_PACK, opened: [DECISION_CHUNK], ms: 12 },
     { setting: FULL, pack: FULL_PACK, opened: [DECISION_CHUNK], ms: 18 }
@@ -166,5 +173,28 @@ describe("what a version is shown", () => {
 
   test("a version shown a pack that was not made for it is not answered on another", () => {
     expect(() => shownFor("full-no-marks", QUESTION, GATHERED, VIEW)).toThrow("no pack was made for full-no-marks")
+  })
+
+  test("rag-deep is shown the hits of the widest search that fit the budget, in the time of that search", () => {
+    const shown = shownFor("rag-deep", QUESTION, GATHERED, VIEW)
+
+    expect(shown).toEqual({ ...showLineDays([CHANNEL, ISSUE], VIEW.days()), retrievalMs: 70, factsMs: 0 })
+    expect(budgetedFor("deep", GATHERED, VIEW.days())).toEqual([CHANNEL, ISSUE])
+  })
+
+  test("decision-index is shown the picked chunks that fit the budget, in their order and in the time of their opening", () => {
+    const shown = shownFor("decision-index", QUESTION, GATHERED, VIEW)
+
+    expect(shown).toEqual({ ...showLineDays([DECISION_CHUNK, CHANNEL], VIEW.days()), retrievalMs: 4, factsMs: 0 })
+    expect(budgetedFor("picked", GATHERED, VIEW.days())).toEqual([DECISION_CHUNK, CHANNEL])
+  })
+
+  test.each([
+    ["rag-deep", "deep"],
+    ["decision-index", "picked"]
+  ] as const)("%s is not answered where nothing was gathered for it", (version, evidence) => {
+    const without = { ...GATHERED, deep: undefined, picked: undefined }
+
+    expect(() => shownFor(version, QUESTION, without, VIEW)).toThrow(`nothing was gathered for a version shown ${evidence} evidence`)
   })
 })
