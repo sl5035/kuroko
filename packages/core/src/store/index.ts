@@ -16,6 +16,7 @@ import { noteOwedLineTimes } from "./documentLines"
 import { clearErasedHashes } from "./events"
 import { migrate, schemaVersion, type Migration } from "./migrate"
 import { MIGRATIONS } from "./migrations"
+import { ensureNoteVectorTables } from "./vectors"
 
 export {
   clearFailure,
@@ -444,27 +445,38 @@ export {
 } from "./topics"
 export {
   correctVectorTimes,
+  countNoteVectors,
   countVectors,
   dueEmbeddings,
+  dueNoteEmbeddings,
+  ensureNoteVectorTables,
   ensureVectorIndex,
   findVectorIndex,
   fullTable,
   hasVectors,
   nextEmbeddingAt,
+  notesTable,
   otherIndexes,
   postponeEmbeddings,
+  postponeNoteEmbeddings,
+  queueNoteEmbeddings,
   queueUnembedded,
+  queueUnembeddedNotes,
   queueUnit,
   removeIndexPart,
   removeOrphanVectors,
+  removeReadings,
   removeVectors,
   signBits,
   syncChunkVectors,
   timeKey,
   vectorBytes,
+  writeNoteVectors,
   writeVectors,
   type DueEmbedding,
+  type DueNoteEmbedding,
   type EmbeddingModel,
+  type NewNoteVector,
   type NewVector,
   type VectorCounts,
   type VectorIndex
@@ -492,6 +504,8 @@ export function openStore({ paths, clock, logger, vecExtensionPath, migrations =
     const started = clock.now()
     const documents = noteOwedLineTimes(db)
     if (documents > 0) logger.info("store", "line_times_noted", { documents, ms: clock.now() - started })
+    // An index made before notes were read has no tables for their vectors, and a migration cannot make one without the extension.
+    ensureNoteVectorTables(db)
   } catch (err) {
     db.close()
     throw err

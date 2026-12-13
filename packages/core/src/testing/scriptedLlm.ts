@@ -1,5 +1,6 @@
 import { CHECK_PROMPT } from "../answer/prompts/check"
 import { EXTRACT_PROMPT } from "../ingest/extractPrompt"
+import { NOTE_SCHEMA } from "../ingest/notes"
 import { VERDICT_PROMPT } from "../ingest/verdictPrompt"
 import {
   asksForTools,
@@ -52,6 +53,8 @@ const NOTHING_STATED: ReplyStep[] = [JSON.stringify({ support: [], against: [], 
 const NO_STATEMENT: ReplyStep[] = [JSON.stringify({ claims: [] })]
 // What a verdict that no test scripted is answered: a stand-in finds no two decisions at odds by itself.
 const BOTH_HOLD: ReplyStep[] = [JSON.stringify({ new_quote: "", old_quote: "", basis: "", verdict: "compatible" })]
+// What a reading of a chunk for search that no test scripted is answered: a stand-in finds nothing settled by itself.
+const SETTLES_NOTHING: ReplyStep[] = [JSON.stringify({ statements: [] })]
 
 /** Whether a request puts a line of an answer to the checker: it alone asks for a reply under the checker's schema. */
 export function isLineCheck(request: Pick<LlmRequest, "jsonSchema">): boolean {
@@ -61,6 +64,11 @@ export function isLineCheck(request: Pick<LlmRequest, "jsonSchema">): boolean {
 /** Whether a request puts a unit to the extraction model: it alone asks for a reply under the extraction's schema. */
 export function isExtraction(request: Pick<LlmRequest, "jsonSchema">): boolean {
   return request.jsonSchema?.name === EXTRACT_PROMPT.name
+}
+
+/** Whether a request puts a chunk to the reading for search: it alone asks for a reply under the reading's schema. */
+export function isNoteReading(request: Pick<LlmRequest, "jsonSchema">): boolean {
+  return request.jsonSchema?.name === NOTE_SCHEMA.name
 }
 
 /** Whether a request puts a pair of decisions to the verdict: it alone asks for a reply under the verdict's schema. */
@@ -95,12 +103,15 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
   private everyExtractReply: ScriptedReply = NO_STATEMENT
   private readonly verdictReplies: ScriptedReply[] = []
   private everyVerdictReply: ScriptedReply = BOTH_HOLD
+  private readonly noteReplies: ScriptedReply[] = []
+  private everyNoteReply: ScriptedReply = SETTLES_NOTHING
   private readonly embedSteps: EmbedStep[][] = []
   private listed: ListedModel[] = []
   private listSteps: ModelListStep[] = []
   private readonly seen: LlmRequest[] = []
   private readonly seenExtractions: LlmRequest[] = []
   private readonly seenVerdicts: LlmRequest[] = []
+  private readonly seenNotes: LlmRequest[] = []
   private readonly seenEmbeds: EmbedRequest[] = []
   private readonly seenListings: AbortSignal[] = []
 
@@ -111,7 +122,10 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
     this.embedder = new HashEmbedder(name)
   }
 
-  /** Every request `stream` was called with but an extraction or a verdict, in order, whether or not a reply was scripted for it. */
+  /**
+   * Every request `stream` was called with but an extraction, a verdict or a reading for search, in order, whether or not a reply was
+   * scripted for it.
+   */
   get requests(): readonly LlmRequest[] {
     return this.seen
   }
@@ -124,6 +138,11 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
   /** Every verdict `stream` was called with, in order; `requests` holds none of them. */
   get verdictRequests(): readonly LlmRequest[] {
     return this.seenVerdicts
+  }
+
+  /** Every reading of a chunk for search `stream` was called with, in order; `requests` holds none of them. */
+  get noteRequests(): readonly LlmRequest[] {
+    return this.seenNotes
   }
 
   /** Every request `embed` was called with, in order. */
@@ -184,6 +203,18 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
     return this
   }
 
+  /** Scripts the reply to one reading for search: the first that has none yet. No reply scripted by `reply` goes to such a reading. */
+  noteReply(reply: ScriptedReply): this {
+    this.noteReplies.push(reply)
+    return this
+  }
+
+  /** Scripts the reply to every reading for search that no reply of its own is left for; until then one is answered with no statement. */
+  noteReplyAlways(reply: ScriptedReply): this {
+    this.everyNoteReply = reply
+    return this
+  }
+
   /** Scripts what one embedding call does: the first that has nothing scripted yet. */
   embedReply(steps: EmbedStep[]): this {
     this.embedSteps.push(steps)
@@ -202,7 +233,13 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
    * that asks for tools of a provider whose adapter takes none is refused at once instead, as that adapter refuses it, and takes no reply.
    */
   stream(request: LlmRequest): AsyncIterable<LlmEvent> {
-    const seen = isExtraction(request) ? this.seenExtractions : isVerdict(request) ? this.seenVerdicts : this.seen
+    const seen = isExtraction(request)
+      ? this.seenExtractions
+      : isVerdict(request)
+        ? this.seenVerdicts
+        : isNoteReading(request)
+          ? this.seenNotes
+          : this.seen
     seen.push(request)
     if (!TAKES_TOOLS.has(this.name) && asksForTools(request)) throw new ProviderError(this.name, "bad_request")
     return this.play(request, seen.length, this.scriptedFor(request))
@@ -211,6 +248,7 @@ export class ScriptedLlm implements LlmProvider, EmbeddingProvider {
   private scriptedFor(request: LlmRequest): ScriptedReply | undefined {
     if (isExtraction(request)) return this.extractReplies.shift() ?? this.everyExtractReply
     if (isVerdict(request)) return this.verdictReplies.shift() ?? this.everyVerdictReply
+    if (isNoteReading(request)) return this.noteReplies.shift() ?? this.everyNoteReply
     if (isLineCheck(request)) return this.checkReplies.shift() ?? this.everyCheckReply
     return this.replies.shift() ?? this.everyReply
   }

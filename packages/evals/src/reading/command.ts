@@ -23,9 +23,9 @@ export interface ReadingOptions {
   out: string
 }
 
-/** What a home's reading came to, with how its preparation's units were read. */
+/** What a home's reading came to, with how its preparation read its chunks for search. */
 export interface HomeReading extends ReadingScore {
-  units: Pick<Prepared, "units" | "read" | "unanswered" | "skipped">
+  chunks: Pick<Prepared, "chunks" | "read" | "unanswered" | "notes">
 }
 
 /** What every home of a workspace read, against the truth of the seed and chatter that generate it. */
@@ -99,8 +99,8 @@ export function runReading(options: ReadingOptions, host: EvalHost): number {
     const truth = readingTruth(team)
     const read = (linking: Linking): HomeReading => {
       const { home, prepared } = homes[linking]
-      const { units, read: unitsRead, unanswered, skipped } = prepared
-      return { ...scoreReading(truth, readDecisionClaims(homePaths(home).dbFile)), units: { units, read: unitsRead, unanswered, skipped } }
+      const { chunks, read: chunksRead, unanswered, notes } = prepared
+      return { ...scoreReading(truth, readDecisionClaims(homePaths(home).dbFile)), chunks: { chunks, read: chunksRead, unanswered, notes } }
     }
     return { workspace: name, seed, set, chatter, homes: { on: read("on"), off: read("off") } }
   })

@@ -13,6 +13,7 @@ import { parseReadingArgs } from "../../src/reading/command"
 import { pooledScore, scoreReading } from "../../src/reading/score"
 import { readingTruth, type TrueLookAlike, type TrueStatement } from "../../src/reading/truth"
 import { emitWorkspace, workspaceFiles } from "../../src/workspaces/emit"
+import { readForFacts } from "../prepare/support"
 import { fakeHost, ownTempFolder } from "../support"
 
 // The last test prepares two homes of a whole team workspace, each on a core of its own that reads every unit.
@@ -47,13 +48,9 @@ function keptPrepared(homes: string, linking: Linking, hash: string): void {
     linking,
     workspaceHash: hash,
     chunks: 1,
-    units: 1,
     read: 1,
     unanswered: 0,
-    skipped: 0,
-    statements: 0,
-    stored: 0,
-    topics: 0,
+    notes: 0,
     seconds: 1,
     costUsd: null,
     models: [],
@@ -170,14 +167,16 @@ describe("pnpm eval reading on homes prepare made", () => {
     const clock = new FakeClock(Date.parse(TEAM.world.end) + 86_400_000)
     const llm = new ScriptedLlm({ clock }).extractReplyAlways((request) => decisionsOf(request, read))
     const core = { platform: createTestPlatform({ clock }), adapters: { openai: () => llm, anthropic: () => llm } }
-    const pause = async (): Promise<void> => {
-      clock.advance(0)
+    // A meeting's stretches are read a minute after its last line, so each wait moves the clock as far as it lasts.
+    const pause = async (ms: number): Promise<void> => {
+      clock.advance(ms)
       await clock.turn()
     }
     const options = { workspaces: [dir], homes, linkings: ["on", "off"] as Linking[], concurrency: 2, limitUsd: 5, again: false }
     const preparing = fakeHost(ENV)
     const prepared = await runPrepare(options, preparing.host, { clock, core, pause })
     expect({ prepared, stderr: preparing.stderr() }).toEqual({ prepared: 0, stderr: "" })
+    await readForFacts(homes, `team-${SEED}`, options.linkings, core)
     const out = path.join(ownTempFolder(), "results", "practice")
     const { host, stdout, stderr } = fakeHost()
 

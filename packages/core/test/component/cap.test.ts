@@ -3,6 +3,7 @@ import type { SourceEvent } from "../../src/connectors/contract"
 import { CONNECTORS } from "../../src/connectors/registry"
 import { isoTime } from "../../src/ingest/encoding"
 import { enqueueExtractionOwed, EXTRACT_JOB } from "../../src/ingest/extract"
+import { NOTE_JOB } from "../../src/ingest/notes"
 import { ECHO_HOLD_MS } from "../../src/live/echo"
 import { BUDGET_WINDOW_MS } from "../../src/models/budget"
 import type { LlmRequest } from "../../src/models/types"
@@ -114,10 +115,11 @@ async function readingsLeftQueued(core: TestCore, db: Db): Promise<number> {
 /** Whether every job whose time has come has run, but those of the kinds that the cap holds. */
 function onlyHeldLeft({ platform }: TestCore, db: Db): boolean {
   const due = db.get(
-    `SELECT 1 FROM job WHERE status = 'running' OR (status = 'pending' AND run_at <= ? AND kind NOT IN (?, ?)) LIMIT 1`,
+    `SELECT 1 FROM job WHERE status = 'running' OR (status = 'pending' AND run_at <= ? AND kind NOT IN (?, ?, ?)) LIMIT 1`,
     isoTime(platform.clock.now()),
     EMBED_JOB,
-    EXTRACT_JOB
+    EXTRACT_JOB,
+    NOTE_JOB
   )
   return due === undefined
 }
@@ -194,10 +196,10 @@ describe("the cap on what Kuroko spends by itself, on a whole core", () => {
 
     platform.clock.advance(spentAt + BUDGET_WINDOW_MS - 1 - platform.clock.now())
     // Every other job that fell due over the day runs first, so that nothing but the held work is left to wake the queue: the
-    // embedding of the meeting's chunk.
+    // embedding of the meeting's chunk and the reading of its stretch for search.
     await until(core, async () => {
       const { jobs } = await client.call("health", {})
-      return jobs.pending === 1 && jobs.running === 0
+      return jobs.pending === 2 && jobs.running === 0
     })
     // The pass after the last of them rests on a timer of no length: it runs now, and finds the embedding still held.
     for (let turn = 0; turn < 3; turn++) {
@@ -222,15 +224,15 @@ describe("the cap on what Kuroko spends by itself, on a whole core", () => {
     expect((await client.call("usage.budget", {})).paused).toBeNull()
     expect(jobs.failed).toBe(0)
     // The hold was aimed at the moment the five dollars left the 24 hours, and ended there. It holds every kind of work that calls a
-    // model unasked, the reading for facts among them.
+    // model unasked, the reading for facts among them: the reading of the meeting's stretch for search waited beside the embedding.
     expect(holds(core)).toEqual([
       {
         level: "info",
         scope: "jobs",
         event: "held",
-        fields: { kinds: "embed,extract", until: new Date(spentAt + BUDGET_WINDOW_MS).toISOString() }
+        fields: { kinds: "embed,extract,note", until: new Date(spentAt + BUDGET_WINDOW_MS).toISOString() }
       },
-      { level: "info", scope: "jobs", event: "hold_ended", fields: { kinds: "embed,extract" } }
+      { level: "info", scope: "jobs", event: "hold_ended", fields: { kinds: "embed,extract,note" } }
     ])
   })
 
@@ -301,7 +303,12 @@ describe("the cap on the reading of what people write, on a whole core over an a
     await client.call("sources.syncNow", { accountId })
     const queued = await readingsLeftQueued(core, db)
     await until(core, () => readingJobs(db).length === 1 && onlyHeldLeft(core, db))
-    const atTheCap = { reading: readingJobs(db), asked: providers.openai.extractRequests.length, facts: await dueDates(core) }
+    const atTheCap = {
+      reading: readingJobs(db),
+      asked: providers.openai.extractRequests.length,
+      readForSearch: providers.openai.noteRequests.length,
+      facts: await dueDates(core)
+    }
 
     platform.clock.advance(spentAt + BUDGET_WINDOW_MS - 1 - platform.clock.now())
     // Every other job that fell due over the day runs first, so that nothing but the held work is left to wake the queue.
@@ -310,15 +317,24 @@ describe("the cap on the reading of what people write, on a whole core over an a
       platform.clock.advance(0)
       await client.call("health", {})
     }
-    const lastMillisecond = { reading: readingJobs(db), asked: providers.openai.extractRequests.length }
+    const lastMillisecond = {
+      reading: readingJobs(db),
+      asked: providers.openai.extractRequests.length,
+      readForSearch: providers.openai.noteRequests.length
+    }
     platform.clock.advance(1)
-    await until(core, () => readingJobs(db).length === 0 && onlyHeldLeft(core, db))
+    await until(
+      core,
+      async () => readingJobs(db).length === 0 && onlyHeldLeft(core, db) && (await client.call("health", {})).notes.waiting === 0
+    )
 
     expect(pausedByTheItem).toBe("over_cap")
     expect(queued).toBe(1)
-    expect(atTheCap).toEqual({ reading: ["pending"], asked: 0, facts: ["2026-11-21 asserted"] })
-    expect(lastMillisecond).toEqual({ reading: ["pending"], asked: 0 })
+    // The comment's reading for search waits as its reading for facts does; the item's own record is never put to it.
+    expect(atTheCap).toEqual({ reading: ["pending"], asked: 0, readForSearch: 0, facts: ["2026-11-21 asserted"] })
+    expect(lastMillisecond).toEqual({ reading: ["pending"], asked: 0, readForSearch: 0 })
     expect(providers.openai.extractRequests).toHaveLength(1)
+    expect(providers.openai.noteRequests.map(({ messages }) => messages[0]?.text.split("\n")[0])).toEqual([expect.any(String)])
     expect(await dueDates(core)).toEqual(["2026-10-16 proposed", "2026-11-21 asserted"])
     expect((await client.call("health", {})).jobs.failed).toBe(0)
     expect(holds(core)).toEqual([
@@ -326,9 +342,9 @@ describe("the cap on the reading of what people write, on a whole core over an a
         level: "info",
         scope: "jobs",
         event: "held",
-        fields: { kinds: "embed,extract", until: new Date(spentAt + BUDGET_WINDOW_MS).toISOString() }
+        fields: { kinds: "embed,extract,note", until: new Date(spentAt + BUDGET_WINDOW_MS).toISOString() }
       },
-      { level: "info", scope: "jobs", event: "hold_ended", fields: { kinds: "embed,extract" } }
+      { level: "info", scope: "jobs", event: "hold_ended", fields: { kinds: "embed,extract,note" } }
     ])
   })
 
@@ -349,6 +365,7 @@ describe("the cap on the reading of what people write, on a whole core over an a
     const whileHeld = {
       reading: readingJobs(db),
       asked: providers.openai.extractRequests.length,
+      readForSearch: providers.openai.noteRequests.length,
       paused: (await client.call("usage.budget", {})).paused,
       holds: holds(core)
     }
@@ -361,11 +378,15 @@ describe("the cap on the reading of what people write, on a whole core over an a
       reading: ["pending"],
       asked: 0,
       paused: null,
-      holds: [{ level: "info", scope: "jobs", event: "held", fields: { kinds: "extract", until: null } }]
+      readForSearch: 0,
+      holds: [{ level: "info", scope: "jobs", event: "held", fields: { kinds: "extract,note", until: null } }]
     })
     expect(providers.openai.extractRequests.map(({ model }) => model)).toEqual(["gpt-6-luna"])
     expect(await dueDates(core)).toEqual(["2026-10-16 proposed", "2026-11-21 asserted"])
-    expect(holds(core)).toEqual([...whileHeld.holds, { level: "info", scope: "jobs", event: "hold_ended", fields: { kinds: "extract" } }])
+    expect(holds(core)).toEqual([
+      ...whileHeld.holds,
+      { level: "info", scope: "jobs", event: "hold_ended", fields: { kinds: "extract,note" } }
+    ])
   })
 
   test("takes what a comment hidden at its source was read to while the cap holds every reading: its claim is believed no more", async () => {
@@ -392,13 +413,13 @@ describe("the cap on the reading of what people write, on a whole core over an a
     expect(db.get("SELECT count(*) AS readings FROM extraction_run")).toEqual({ readings: 0 })
     expect(db.get("SELECT count(*) AS retracted FROM fact WHERE retracted_at IS NOT NULL")).toEqual({ retracted: 1 })
     expect(providers.openai.extractRequests).toHaveLength(1)
-    // Held over the cap: every reading of a unit, and never the job that takes what a gone unit gave.
+    // Held over the cap: every reading of a unit or a chunk, and never the job that takes what a gone unit gave.
     expect(holds(core)).toEqual([
       {
         level: "info",
         scope: "jobs",
         event: "held",
-        fields: { kinds: "embed,extract", until: new Date(spentAt + BUDGET_WINDOW_MS).toISOString() }
+        fields: { kinds: "embed,extract,note", until: new Date(spentAt + BUDGET_WINDOW_MS).toISOString() }
       }
     ])
   })

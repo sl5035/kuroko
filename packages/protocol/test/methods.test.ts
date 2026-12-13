@@ -223,6 +223,7 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       session: "live",
       models: { answer: true, embedding: false },
       vectors: { embedded: 31, waiting: 2 },
+      notes: { read: 30, waiting: 3, failing: 1, failure: "bad_request", unembedded: 4 },
       backups: { newestAt: TIME, owed: true, failed: false, secondFolder: "behind" }
     }
   },
@@ -983,6 +984,28 @@ describe("the method table", () => {
     ["vectors without the count of chunks that wait", { ...SAMPLES.health.result, vectors: { embedded: 31 } }],
     ["a negative count of vectors", { ...SAMPLES.health.result, vectors: { embedded: -1, waiting: 2 } }],
     ["a fractional count of chunks that wait", { ...SAMPLES.health.result, vectors: { embedded: 31, waiting: 0.5 } }],
+    ["no count of chunks read for search", { ...SAMPLES.health.result, notes: undefined }],
+    ["readings without the count of notes that wait for a vector", { ...SAMPLES.health.result, notes: { read: 30, waiting: 3 } }],
+    [
+      "a negative count of chunks read",
+      { ...SAMPLES.health.result, notes: { read: -1, waiting: 3, failing: 0, failure: null, unembedded: 4 } }
+    ],
+    [
+      "a fractional count of chunks that wait to be read",
+      { ...SAMPLES.health.result, notes: { read: 30, waiting: 0.5, failing: 0, failure: null, unembedded: 4 } }
+    ],
+    [
+      "a reading's failure told in words",
+      { ...SAMPLES.health.result, notes: { read: 30, waiting: 3, failing: 1, failure: "the request was rejected", unembedded: 4 } }
+    ],
+    [
+      "a fractional count of chunks that wait after a failed try",
+      { ...SAMPLES.health.result, notes: { read: 30, waiting: 3, failing: 1.5, failure: "timeout", unembedded: 4 } }
+    ],
+    [
+      "an unknown key among the readings",
+      { ...SAMPLES.health.result, notes: { read: 30, waiting: 3, failing: 0, failure: null, unembedded: 4, settled: 2 } }
+    ],
     ["no word on the backups", { ...SAMPLES.health.result, backups: undefined }],
     ["a newest backup taken on a day with no time", { ...SAMPLES.health.result, backups: { ...BACKUPS, newestAt: "2026-03-02" } }],
     ["no word on whether a fresh backup is owed", { ...SAMPLES.health.result, backups: { ...BACKUPS, owed: undefined } }],
@@ -3608,6 +3631,7 @@ describe("the method table", () => {
       session: SessionState
       models: { answer: boolean; embedding: boolean }
       vectors: { embedded: number; waiting: number }
+      notes: { read: number; waiting: number; failing: number; failure: string | null; unembedded: number }
       backups: { newestAt: string | null; owed: boolean; failed: boolean; secondFolder: "none" | "current" | "behind" | "unreachable" }
     }>()
     expectTypeOf<MethodParams<"shutdown">>().toEqualTypeOf<Record<string, never>>()

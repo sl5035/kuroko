@@ -83,7 +83,7 @@ const USAGE_ROLES: ReadonlyArray<{ role: string; label: string }> = [
   { role: "answer.fast", label: "Fast answers" },
   { role: "answer.deep", label: "Deep answers" },
   { role: "classify", label: "Classifying" },
-  { role: "extract", label: "Extracting" },
+  { role: "extract", label: "Reading for search" },
   { role: "embed", label: "Embedding" }
 ]
 
@@ -343,7 +343,7 @@ test("the Keys, Models and Notes sections show what the core holds, and what is 
 
   // Models has a row for every role the core has and one for the embedding model, each left to the core.
   await showSection(settings, "Models")
-  const rows = ["Fast answers", "Deep answers", "Classifying", "Extracting", "Embedding"]
+  const rows = ["Fast answers", "Deep answers", "Classifying", "Reading for search", "Embedding"]
   await expect(settings.getByRole("group").getByRole("heading")).toHaveText(rows)
   for (const row of rows) await expect(settings.getByRole("group", { name: row }).getByLabel("Provider")).toHaveValue("default")
   // The section asked the core which keys it holds before this question was put, so that answer is in by now.
@@ -655,7 +655,7 @@ test("the Sources section lists a source once the core holds it and keeps it thr
   ).toBeVisible()
   await expect(
     settings.getByText(
-      "What Kuroko did by itself in the last 24 hours is under the cap. The cap holds that work: embedding new and changed items and reading what people write and say for facts, judging the other side's questions and preparing their suggestions while suggestions are on, and searching further for an answer. None of it runs on a model Kuroko has no price for.",
+      "What Kuroko did by itself in the last 24 hours is under the cap. The cap holds that work: embedding new and changed items and reading what people write and say for search, judging the other side's questions and preparing their suggestions while suggestions are on, and searching further for an answer. None of it runs on a model Kuroko has no price for.",
       { exact: true }
     )
   ).toBeVisible()

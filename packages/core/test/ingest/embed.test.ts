@@ -5,11 +5,13 @@ import { EMBED_BATCH_SIZE, embedBatch, embeddingText, queueAllUnembedded, vector
 import { drain } from "../../src/ingest/jobs"
 import { ProviderError } from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
-import { countVectors, findVectorIndex, writeChunk, type VectorIndex } from "../../src/store"
+import { countNoteVectors, countVectors, findVectorIndex, writeChunk, type ChunkRow, type Db, type VectorIndex } from "../../src/store"
+import { writeReading } from "../../src/store/notes"
 import {
   chunkOf,
   embeddings,
   fullVectorRows,
+  noteVectorRows,
   openVectorBench,
   queued,
   rowidOf,
@@ -793,6 +795,93 @@ describe("embedBatch", () => {
       expect(await step).toEqual({ embedded: 0, more: false, retryAt: at(0, 30) })
       expect(queued(bench.db)).toMatchObject([{ attempts: 1, nextAt: at(0, 30) }])
     })
+  })
+})
+
+describe("the vectors of chunks' notes", () => {
+  /** Stores a chunk and a reading of it whose notes are these sentences; with an index, they are queued for it. */
+  function readAs(db: Db, chunk: ChunkRow, sentences: string[], index?: VectorIndex): void {
+    writeChunk(db, chunk)
+    const notes = sentences.map((text, place) => ({ place, side: "says" as const, text, textHash: `hash of ${text}` }))
+    const reading = { chunkRowid: rowidOf(db, chunk.id), textHash: chunk.textHash, version: "find-1", model: "made-up-quoll-mini" }
+    writeReading(db, { ...reading, outcome: "read", notes, readAt: at(0) }, index)
+  }
+
+  test("are embedded once no chunk is due, each note as its sentence alone, at most 64 to a step", async () => {
+    const bench = openVectorBench()
+    const models = new WordModels()
+    const index = wordIndex(bench.db)
+    const sentences = Array.from({ length: EMBED_BATCH_SIZE + 6 }, (_, n) => `Limit ${n} is ${n} requests.`)
+    readAs(bench.db, chunkOf("limits are set for each tier"), sentences, index)
+    await queueAllUnembedded({ ...bench, models })
+
+    const steps = []
+    for (let step = 0; step < 4; step++) steps.push(await embedBatch({ ...bench, models }))
+
+    expect(steps).toEqual([
+      { embedded: 1, more: true, retryAt: null },
+      { embedded: 64, more: true, retryAt: null },
+      { embedded: 6, more: false, retryAt: null },
+      NOTHING_TO_DO
+    ])
+    expect(models.calls.map((call) => call.texts.length)).toEqual([1, 64, 6])
+    expect(models.calls[1]?.texts.slice(0, 2)).toEqual(["Limit 0 is 0 requests.", "Limit 1 is 1 requests."])
+    expect(models.calls.map((call) => call.budget)).toEqual(["unprompted", "unprompted", "unprompted"])
+    expect(countNoteVectors(bench.db, index)).toEqual({ embedded: 70, waiting: 0 })
+    expect(noteVectorRows(bench.db, index).scanned).toHaveLength(70)
+    expect(bench.logger.records.map((record) => record.fields)).toEqual([
+      { model: "word-hash-1", chunks: 1, embedded: 1, durationMs: 0 },
+      { model: "word-hash-1", notes: 64, embedded: 64, durationMs: 0 },
+      { model: "word-hash-1", notes: 6, embedded: 6, durationMs: 0 }
+    ])
+    bench.logger.assertNoContent(["requests", "limits are set"])
+  })
+
+  test("are put off after a failure, and the chunks' queue rests with them: nothing is asked of the provider till then", async () => {
+    const bench = openVectorBench()
+    const models = new WordModels()
+    const index = wordIndex(bench.db)
+    readAs(bench.db, chunkOf("keys are rotated every quarter"), ["Keys rotate quarterly."], index)
+    models.script.push(new ProviderError("openai", "unavailable", 503))
+
+    const failed = await embedBatch({ ...bench, models })
+    writeChunk(bench.db, chunkOf("lunch is pizza on friday"))
+    await queueAllUnembedded({ ...bench, models })
+    bench.clock.advance(29 * SECOND)
+    const resting = await embedBatch({ ...bench, models })
+    bench.clock.advance(SECOND)
+    const chunks = await embedBatch({ ...bench, models })
+    const notes = await embedBatch({ ...bench, models })
+
+    expect(failed).toEqual({ embedded: 0, more: false, retryAt: at(0, 30) })
+    expect(bench.logger.records.find((record) => record.event === "embed_failed")?.fields).toEqual({
+      model: "word-hash-1",
+      notes: 1,
+      failure: "unavailable",
+      status: 503,
+      waitMs: 30_000
+    })
+    expect(resting).toEqual({ embedded: 0, more: false, retryAt: at(0, 30) })
+    expect([chunks, notes]).toEqual([
+      { embedded: 2, more: true, retryAt: null },
+      { embedded: 1, more: false, retryAt: null }
+    ])
+    expect(models.calls.map((call) => call.texts)).toEqual([
+      ["Keys rotate quarterly."],
+      ["keys\nkeys are rotated every quarter", "lunch\nlunch is pizza on friday"],
+      ["Keys rotate quarterly."]
+    ])
+  })
+
+  test("of a reading stored while no index was in use are queued by the pass over everything with no vector", async () => {
+    const bench = openVectorBench()
+    const models = new WordModels()
+    readAs(bench.db, chunkOf("keys are rotated every quarter"), ["Keys rotate quarterly.", "Ines rotates them."])
+
+    const queuedNow = await queueAllUnembedded({ ...bench, models })
+
+    expect(queuedNow).toBe(3)
+    expect(countNoteVectors(bench.db, wordIndex(bench.db))).toEqual({ embedded: 0, waiting: 2 })
   })
 })
 

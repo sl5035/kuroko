@@ -30,6 +30,7 @@ export {
   type StandIn,
   type UnreachableExchange
 } from "./recordedHttp"
+export { recordedNotes } from "./recordedNotes"
 export {
   loadRecordedSource,
   recordedSourceFileSchema,
@@ -44,6 +45,7 @@ export {
   confirming,
   isExtraction,
   isLineCheck,
+  isNoteReading,
   isVerdict,
   ScriptedLlm,
   UnscriptedCallError,

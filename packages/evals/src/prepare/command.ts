@@ -1,12 +1,12 @@
 import fs from "node:fs"
 import { parseArgs } from "node:util"
 import { startCore, type StartCoreOptions } from "@kuroko/core"
-import { countTopics, openStore, secretsFromEnv } from "@kuroko/core/bench"
+import { openStore, secretsFromEnv, tallyReadings, type ReadingTally } from "@kuroko/core/bench"
 import { connectCore, homePaths } from "@kuroko/core/client"
 import type { Clock } from "@kuroko/core/clock"
-import { RpcError, type Client, type MethodResult } from "@kuroko/protocol"
+import type { Client } from "@kuroko/protocol"
 import { z } from "zod"
-import { commitNow, EMBED_POLL_MS, inLanes, untilEmbedded } from "../answers/command"
+import { commitNow, EMBED_POLL_MS, inLanes } from "../answers/command"
 import { KEY_NAME } from "../answers/models"
 import { readWorkspace, type Workspace } from "../answers/workspace"
 import { SILENT } from "../bench/search"
@@ -17,12 +17,10 @@ import { homeFiles, readPrepared, workspaceHash, type HomeFiles, type Linking, t
 /** How many homes are prepared at a time unless a run is told otherwise. */
 export const DEFAULT_PREPARE_CONCURRENCY = 4
 /**
- * How often a unit whose reading the provider failed is put to the model at most, the first time included: its waits add up to more
- * than the minute a core keeps calls from a model that failed three times in a row.
+ * How many looks at a core in a row may find its work where it was before it is given up: twenty minutes of them, past the core's
+ * own first three tries again of a reading the provider failed.
  */
-export const MOST_READINGS = 7
-/** How long the first wait is before a unit is put to the model again; each later wait is twice the one before. */
-export const FIRST_RETRY_WAIT_MS = 2_000
+export const MOST_STILL_POLLS = 4_800
 
 export interface PrepareOptions {
   workspaces: string[]
@@ -38,7 +36,7 @@ export interface PrepareSeams {
   clock: Clock
   /** What a test starts each home's core with in place of the real seams and adapters. */
   core?: Pick<StartCoreOptions, "platform" | "adapters">
-  /** Waits while a core's background work goes on, or before a unit is asked again; a test moves its own clock here. */
+  /** Waits while a core's background work goes on; a test moves its own clock here. */
   pause?: (ms: number) => Promise<void>
 }
 
@@ -67,8 +65,6 @@ const EXIT_NOT_DONE = 1
 const CLIENT_NAME = "evals"
 const NO_KEY = "no key to prepare with: set OPENAI_API_KEY"
 const LINKING_CHOICES: Readonly<Record<string, Linking[]>> = { on: ["on"], off: ["off"], both: ["on", "off"] }
-// The codes a reading is refused with that a later try can get past: a provider that failed, was slow or turned it away for a while.
-const RETRIED: ReadonlySet<string> = new Set(["unavailable", "rate_limited", "provider_error"])
 // macOS holds a socket's path in 104 bytes, and one of them ends the string; a core's socket lies inside its home.
 const MOST_SOCKET_PATH_BYTES = 103
 const CASSETTE_LINE_SCHEMA = z.looseObject({ model: z.string() })
@@ -94,7 +90,7 @@ export function parsePrepareArgs(args: string[]): PrepareOptions | undefined {
     if (err instanceof Error && "code" in err && typeof err.code === "string" && err.code.startsWith("ERR_PARSE_ARGS_")) return undefined
     throw err
   }
-  const { workspace: workspaces = [], homes, linking = "both", concurrency = String(DEFAULT_PREPARE_CONCURRENCY) } = values
+  const { workspace: workspaces = [], homes, linking = "on", concurrency = String(DEFAULT_PREPARE_CONCURRENCY) } = values
   const limit = values["limit-usd"]
   if (!Array.isArray(workspaces) || typeof homes !== "string" || typeof linking !== "string" || typeof concurrency !== "string")
     return undefined
@@ -105,11 +101,8 @@ export function parsePrepareArgs(args: string[]): PrepareOptions | undefined {
 }
 
 /**
- * Prepares a home for each workspace under each setting of linking asked for: loads the workspace into a core of its own on that
- * folder, waits for every vector, reads every unit once in the order the core lists them, and keeps the core's model calls and what
- * came of it beside the folder. A home prepared already is left as it is unless the run is to prepare it again, and a half-prepared
- * one is prepared again from scratch.
- * Resolves to 0 once every home asked for is prepared.
+ * Prepares a home for each workspace and linking asked for, a core of its own reading and embedding every chunk and note, its calls kept
+ * beside it; a prepared home is kept unless asked again, a half-prepared one redone. Resolves to 0 once every home is prepared.
  */
 export async function runPrepare(options: PrepareOptions, host: EvalHost, seams: PrepareSeams): Promise<number> {
   const apiKey = secretsFromEnv(host.env)[KEY_NAME]
@@ -144,7 +137,7 @@ export async function runPrepare(options: PrepareOptions, host: EvalHost, seams:
     try {
       const outcome = await prepared(run, job)
       if (outcome === undefined) {
-        host.stdout.write(`${name}: stopped at the limit before every unit was read, so it is prepared again from scratch\n`)
+        host.stdout.write(`${name}: stopped at the limit before every chunk was read, so it is prepared again from scratch\n`)
         return
       }
       done.add(job.files.home)
@@ -160,9 +153,9 @@ export async function runPrepare(options: PrepareOptions, host: EvalHost, seams:
 }
 
 /** The numbers a prepared home is told by. */
-function numbers({ units, read, statements, topics, seconds, costUsd }: Prepared): string {
+function numbers({ chunks, read, unanswered, notes, seconds, costUsd }: Prepared): string {
   const cost = costUsd === null ? "an unknown cost" : `$${costUsd.toFixed(4)}`
-  return `${units} units (${read} read), ${statements} statements kept, ${topics} topics, ${Math.round(seconds)} s, ${cost}`
+  return `${chunks} chunks (${read} read, ${unanswered} unanswered), ${notes} notes, ${Math.round(seconds)} s, ${cost}`
 }
 
 /**
@@ -171,22 +164,23 @@ function numbers({ units, read, statements, topics, seconds, costUsd }: Prepared
  */
 async function prepared(run: Run, { workspace, linking, files }: Job): Promise<{ prepared: Prepared; already: boolean } | undefined> {
   const hash = workspaceHash(workspace.dir)
-  const kept = readPrepared(files)
-  if (kept !== undefined && !run.again) {
+  // Read only to be kept: a home prepared again is never asked what an earlier preparation of it came to.
+  const kept = run.again ? undefined : readPrepared(files)
+  if (kept !== undefined) {
     if (kept.workspaceHash !== hash)
       throw new Error(`it was prepared from other files of the workspace: remove ${files.home} or give --again to prepare it`)
     return { prepared: kept, already: true }
   }
-  if (kept !== undefined || fs.existsSync(files.home) || fs.existsSync(files.cassette)) {
+  const wasPrepared = fs.existsSync(files.prepared)
+  if (wasPrepared || fs.existsSync(files.home) || fs.existsSync(files.cassette)) {
     await refuseIfServed(run, files.home)
     // What says a home is prepared goes first: a run stopped in between leaves the home half-prepared.
     fs.rmSync(files.prepared, { force: true })
     fs.rmSync(files.home, { recursive: true, force: true })
     fs.rmSync(files.cassette, { force: true })
-    const why =
-      kept === undefined
-        ? "half-prepared, so it is prepared again from scratch"
-        : "prepared already, and prepared again from scratch as asked"
+    const why = wasPrepared
+      ? "prepared already, and prepared again from scratch as asked"
+      : "half-prepared, so it is prepared again from scratch"
     run.host.stdout.write(`${workspace.name} ${linking}: ${why}\n`)
   }
   const began = run.seams.clock.monotonic()
@@ -196,9 +190,10 @@ async function prepared(run: Run, { workspace, linking, files }: Job): Promise<{
     workspace: workspace.name,
     linking,
     workspaceHash: hash,
-    ...reading,
-    topics: topicsIn(files.home, run.seams.clock),
+    chunks: reading.chunks,
+    ...readingsIn(files.home, run.seams.clock),
     seconds: (run.seams.clock.monotonic() - began) / 1_000,
+    costUsd: reading.costUsd,
     models: modelsIn(files.cassette),
     commit: run.commit
   }
@@ -216,43 +211,36 @@ async function refuseIfServed({ seams }: Run, home: string): Promise<void> {
 }
 
 /**
- * Loads the workspace into a core of its own on the home, with every model call recorded beside it, waits for every vector, and puts
- * each unit the core lists to the extraction model in turn; resolves to what came of it, or to undefined once the run's limit stopped it.
+ * Loads the workspace into a core of its own on the home that reads its chunks for search, every model call recorded beside it, and
+ * waits for that work; resolves to the chunks loaded and the calls' cost, or to undefined once the run's limit stopped it.
  */
-async function readOnOwnCore(
-  run: Run,
-  { workspace, linking, files }: Job
-): Promise<Omit<Prepared, "workspace" | "linking" | "workspaceHash" | "topics" | "seconds" | "models" | "commit"> | undefined> {
+async function readOnOwnCore(run: Run, { workspace, linking, files }: Job): Promise<Pick<Prepared, "chunks" | "costUsd"> | undefined> {
   const { seams, apiKey } = run
   const pause = seams.pause ?? ((ms: number) => seams.clock.sleep(ms))
   fs.mkdirSync(files.home, { recursive: true })
   const cassette = { record: (line: string) => fs.appendFileSync(files.cassette, `${line}\n`) }
-  // A unit's lines are sent with their days, read in one zone on every Mac.
+  // The days of a home's lines are read in one zone on every Mac, as the answers on it are.
   const platform = { ...seams.core?.platform, clock: inCalendarZone(seams.clock) }
-  const own = { home: files.home, devMethods: true, cassette, topicsByMeaning: linking === "on", ...seams.core, platform }
+  const own = {
+    home: files.home,
+    devMethods: true,
+    cassette,
+    topicsByMeaning: linking === "on",
+    readLoadedWorkspaces: true,
+    ...seams.core,
+    platform
+  }
   const core = await startCore(own)
   try {
     const client = await connectCore({ socketPath: core.socketPath, client: CLIENT_NAME })
     try {
       await client.call("secrets.set", { name: KEY_NAME, value: apiKey })
-      const { accountId, chunks, heldBack } = await client.call("dev.seed", { path: workspace.dir })
+      const { chunks, heldBack } = await client.call("dev.seed", { path: workspace.dir })
       if (heldBack > 0) throw new Error(`${heldBack} events are dated after now and were not loaded`)
-      await untilEmbedded(client, chunks, () => pause(EMBED_POLL_MS))
-      const { units } = await client.call("dev.listUnits", { accountId })
-      const tally = { chunks, units: units.length, read: 0, unanswered: 0, skipped: 0, statements: 0, stored: 0, costUsd: 0 }
-      for (const unit of units) {
-        run.spent.set(files.home, (await costOf(client)) ?? 0)
-        if (run.pastLimit()) return undefined
-        const reading = await readUntilAnswered(client, { accountId, ...unit }, pause)
-        if (reading.outcome === "read") {
-          tally.read += 1
-          tally.statements += reading.passed.length
-          tally.stored += reading.stored
-        } else tally[reading.outcome] += 1
-      }
+      if (!(await untilReadAndEmbedded(run, client, { home: files.home, chunks }, pause))) return undefined
       const costUsd = await costOf(client)
       run.spent.set(files.home, costUsd ?? 0)
-      return { ...tally, costUsd }
+      return { chunks, costUsd }
     } finally {
       client.close()
     }
@@ -261,34 +249,46 @@ async function readOnOwnCore(
   }
 }
 
-/** Puts a unit to the extraction model, and again after a wait that doubles each time while the provider failed it, seven times at most. */
-async function readUntilAnswered(
+/**
+ * Waits until every chunk has its vector, every chunk the core reads its reading and every note its vector; false once the run's
+ * limit stopped it. Throws when the core cannot search by meaning, and when its work has not moved in `MOST_STILL_POLLS` looks.
+ */
+async function untilReadAndEmbedded(
+  run: Run,
   client: Client,
-  unit: { accountId: string; source: string; objectId: string },
+  { home, chunks }: { home: string; chunks: number },
   pause: (ms: number) => Promise<void>
-): Promise<MethodResult<"dev.extractUnit">> {
-  for (let readings = 1; ; readings += 1) {
-    try {
-      return await client.call("dev.extractUnit", unit)
-    } catch (err) {
-      if (!(err instanceof RpcError) || !RETRIED.has(err.code) || readings === MOST_READINGS) throw err
-      await pause(FIRST_RETRY_WAIT_MS * 2 ** (readings - 1))
-    }
+): Promise<boolean> {
+  let last = ""
+  let still = 0
+  for (;;) {
+    run.spent.set(home, (await costOf(client)) ?? 0)
+    if (run.pastLimit()) return false
+    const { vectorSearch, models, vectors, notes } = await client.call("health", {})
+    if (!vectorSearch || !models.embedding)
+      throw new Error("the core cannot search by meaning: it has no vector index or no embedding model")
+    if (vectors.embedded === chunks && vectors.waiting === 0 && notes.waiting === 0 && notes.unembedded === 0) return true
+    // What is embedded and read: failed tries that are counted are no work done.
+    const now = JSON.stringify([vectors, notes.read, notes.waiting, notes.unembedded])
+    still = now === last ? still + 1 : 0
+    last = now
+    if (still === MOST_STILL_POLLS) throw new Error(`the core's reading and embedding did not move in ${MOST_STILL_POLLS} looks at it`)
+    await pause(EMBED_POLL_MS)
   }
 }
 
 /** What every model call the core has metered cost together; null while none of them has a price. */
-async function costOf(client: Client): Promise<number | null> {
+export async function costOf(client: Client): Promise<number | null> {
   const { usage } = await client.call("usage.summary", {})
   const priced = usage.flatMap(({ costUsd }) => (costUsd === null ? [] : [costUsd]))
   return priced.length === 0 ? null : priced.reduce((sum, cost) => sum + cost, 0)
 }
 
-/** How many topics a stopped core's store holds. */
-function topicsIn(home: string, clock: Clock): number {
+/** How the readings for search a stopped core's store holds came out. */
+export function readingsIn(home: string, clock: Clock): ReadingTally {
   const db = openStore({ paths: homePaths(home), clock, logger: SILENT, vecExtensionPath: null })
   try {
-    return countTopics(db)
+    return tallyReadings(db)
   } finally {
     db.close()
   }

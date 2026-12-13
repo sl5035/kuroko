@@ -196,24 +196,32 @@ function pausedInWords({ capUsd, paused }: MethodResult<"usage.budget">): string
   switch (paused) {
     case null:
       return t(
-        "What Kuroko did by itself in the last 24 hours is under the cap. The cap holds that work: embedding new and changed items and reading what people write and say for facts, judging the other side's questions and preparing their suggestions while suggestions are on, and searching further for an answer. None of it runs on a model Kuroko has no price for."
+        "What Kuroko did by itself in the last 24 hours is under the cap. The cap holds that work: embedding new and changed items and reading what people write and say for search, judging the other side's questions and preparing their suggestions while suggestions are on, and searching further for an answer. None of it runs on a model Kuroko has no price for."
       )
     case "over_cap":
       // At a cap of 0 no spending that passes out of the 24 hours ends the pause: only a raised cap does.
       if (capUsd === 0) {
         return t(
-          "Paused: the cap is {cap}, so Kuroko embeds nothing new or changed and does not read what people write and say for facts by itself until the cap is raised, and search finds new items by their words alone. Meanwhile no question of the other side is judged, no suggestion is prepared and no answer is searched further. Answers you ask for are still given, with no further search, and listening is never paused.",
+          "Paused: the cap is {cap}, so Kuroko embeds nothing new or changed and does not read what people write and say for search by itself until the cap is raised, and search finds new items by their words alone. Meanwhile no question of the other side is judged, no suggestion is prepared and no answer is searched further. Answers you ask for are still given, with no further search, and listening is never paused.",
           { cap: capInDollars(capUsd) }
         )
       }
       return t(
-        "Paused: what Kuroko did by itself in the last 24 hours reached the cap, so it is not embedding new or changed items or reading what people write and say for facts, and search finds those items by their words alone. Meanwhile no question of the other side is judged, no suggestion is prepared and no answer is searched further. Embedding and the reading of what people write and say go on by themselves as that spending passes out of the last 24 hours. Answers you ask for are still given, with no further search, and listening is never paused."
+        "Paused: what Kuroko did by itself in the last 24 hours reached the cap, so it is not embedding new or changed items or reading what people write and say for search, and search finds those items by their words alone. Meanwhile no question of the other side is judged, no suggestion is prepared and no answer is searched further. Embedding and the reading of what people write and say go on by themselves as that spending passes out of the last 24 hours. Answers you ask for are still given, with no further search, and listening is never paused."
       )
     case "unpriced_model":
       return t(
         "Paused: Kuroko has no price for the embedding model in use, so the cap could not count what embedding costs, and Kuroko is not embedding new or changed items: search finds them by their words alone. Meanwhile no suggestion is prepared and no answer is searched further. Under Models, choose Default for Embedding, or a model Kuroko has a price for. Answers you ask for are still given, with no further search, and listening is never paused."
       )
   }
+}
+
+/** How many excerpts of the sources and meetings are read for search, and how many wait to be, as the core's health says. */
+export type ReadingCounts = Pick<MethodResult<"health">["notes"], "read" | "waiting">
+
+/** How far the reading for search has come: the excerpts read so far, and those left to read. */
+export function readingInWords({ read, waiting }: ReadingCounts): string {
+  return t("Excerpts read for search so far: {read}. Left to read: {waiting}.", { read: counted(read), waiting: counted(waiting) })
 }
 
 /** The lines Usage shows of the cap, from what the core answers. */

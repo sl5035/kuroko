@@ -9,8 +9,9 @@ import { homePaths, type HomePaths } from "../../src/platform/paths"
 import { seededRandom, type Random } from "../../src/platform/random"
 import { createBackups, type Backups } from "../../src/server/backups"
 import { deleteAliases, insertClaim, startBackupState, type Db } from "../../src/store/index"
+import { writeReading } from "../../src/store/notes"
 import { MemoryTimeMachine } from "../../src/testing/index"
-import { ACCOUNT, append, at, deriveQueued, issue, message, openBench, removal, search, type Bench } from "../ingest/support"
+import { ACCOUNT, append, at, deriveQueued, document, issue, message, openBench, removal, search, type Bench } from "../ingest/support"
 import { said } from "../ledger/support"
 import { insert } from "../store/migrations/support"
 import { tempDir } from "../store/support"
@@ -323,5 +324,52 @@ describe("the backups' run after an erasure", () => {
 
     expect(backupsIn(bench)).toEqual([[fresh], [fresh]])
     expect(filesHoldingAny(bench, deleted)).toEqual([])
+  })
+
+  test("leaves no note a reading for search wrote of a deleted document in any file of either folder", async () => {
+    const bench = backingUp(openBench())
+    // 20 of 40 documents deleted by their source in two batches, each read with a note no text of a document holds.
+    const seed = 41
+    const documents = Array.from({ length: 40 }, (_, n) => ({
+      noted: `nq${seed}x${n}quokkanote`,
+      event: document(`doc-${n}`, { title: `Plan ${n}`, text: `Plan ${n} of the launch.` })
+    }))
+    append(
+      bench,
+      documents.map(({ event }) => event)
+    )
+    await deriveQueued(bench)
+    const chunks = bench.db.all<{ rowid: number; textHash: string; objectId: string }>(
+      `SELECT c.rowid, c.text_hash AS textHash, o.object_id AS objectId FROM chunk c JOIN chunk_object o ON o.chunk_rowid = c.rowid`
+    )
+    for (const { noted, event } of documents) {
+      const chunk = chunks.find(({ objectId }) => objectId === event.objectId)
+      if (chunk === undefined) throw new Error(`no chunk was cut of ${event.objectId}`)
+      const note = { place: 0, side: "says" as const, text: `The ${noted} is settled.`, textHash: `hash of ${noted}` }
+      const reading = { chunkRowid: chunk.rowid, textHash: chunk.textHash, version: "find-1", model: "made-up-quoll-mini" }
+      if (!writeReading(bench.db, { ...reading, outcome: "read", notes: [note], readAt: at(2) }, undefined)) {
+        throw new Error(`the reading of ${event.objectId} was not stored`)
+      }
+    }
+    const daily = await dailyBackup(bench)
+    const every = documents.map(({ noted }) => noted)
+    expect(copiesOf(bench, daily).map((copy) => heldBy(copy, every).length)).toEqual([40, 40])
+    await after(bench, 7_200_000)
+    const gone = drawn(seededRandom(seed), documents, 20)
+    for (const batch of [gone.slice(0, 10), gone.slice(10)]) {
+      const deletedAt = new Date(bench.clock.now()).toISOString()
+      append(
+        bench,
+        batch.map(({ event }) => removal("tombstone", event, deletedAt))
+      )
+      await emptyLog(bench)
+    }
+    const deleted = gone.map(({ noted }) => noted)
+
+    const fresh = await runFiveMinutesOn(bench)
+
+    expect(backupsIn(bench)).toEqual([[fresh], [fresh]])
+    expect(filesHoldingAny(bench, deleted)).toEqual([])
+    expect(heldBy(bench.db.file, every)).toHaveLength(20)
   })
 })

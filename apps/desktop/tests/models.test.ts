@@ -67,7 +67,7 @@ describe("the rows of the Models section", () => {
     const rows = roleRows(UNCHANGED["models.roles"])
 
     expect(rows.map(({ role }) => role)).toEqual(Object.keys(ROLES_SCHEMA.shape))
-    expect(rows.map(({ label }) => label)).toEqual(["Fast answers", "Deep answers", "Classifying", "Extracting"])
+    expect(rows.map(({ label }) => label)).toEqual(["Fast answers", "Deep answers", "Classifying", "Reading for search"])
     expect(rows.every(({ about }) => about.length > 0)).toBe(true)
   })
 
@@ -83,7 +83,13 @@ describe("the names the core counts its model calls under", () => {
   // The embedding model's calls are counted under a name of their own, which no setting has.
   it("are the roles of the protocol's setting, in its order and in the section's words, then the embedding model's", () => {
     expect(METERED_ROLES.map(({ role }) => role)).toEqual([...Object.keys(ROLES_SCHEMA.shape), "embed"])
-    expect(METERED_ROLES.map(({ label }) => label)).toEqual(["Fast answers", "Deep answers", "Classifying", "Extracting", "Embedding"])
+    expect(METERED_ROLES.map(({ label }) => label)).toEqual([
+      "Fast answers",
+      "Deep answers",
+      "Classifying",
+      "Reading for search",
+      "Embedding"
+    ])
   })
 })
 

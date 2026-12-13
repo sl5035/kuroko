@@ -1,6 +1,7 @@
 import { describe, expect, expectTypeOf, test } from "vitest"
 import type { ExtractContext } from "../../src/ingest/extractContext"
 import { extractRequest } from "../../src/ingest/extractPrompt"
+import { noteRequest, readNoteReply } from "../../src/ingest/notes"
 import { readVerdictReply, verdictRequest, type DecisionPair } from "../../src/ingest/verdictPrompt"
 import {
   ProviderError,
@@ -20,6 +21,7 @@ import {
   hashEmbedding,
   isExtraction,
   isLineCheck,
+  isNoteReading,
   isVerdict,
   ScriptedLlm,
   UnscriptedCallError,
@@ -87,6 +89,16 @@ const VERDICT: LlmRequest = {
   jsonSchema: { name: "judge_decisions", schema: { type: "object" } }
 }
 const COMPATIBLE = '{"new_quote":"","old_quote":"","basis":"","verdict":"compatible"}'
+/** A request as the reading of a chunk for search makes one: what tells it from every other is the name of its reply's schema. */
+const NOTE_READING: LlmRequest = {
+  ...ASK,
+  model: "made-up-quoll-mini",
+  effort: "none",
+  system: "List what the excerpt settles.",
+  messages: [{ role: "user", text: "#platform\nRavi Menon (2026-11-04 09:00): Signing keys rotate every 30 days." }],
+  jsonSchema: { name: "indexed_excerpt", schema: { type: "object" } }
+}
+const SETTLES_NOTHING = '{"statements":[]}'
 /** Two calls a turn may ask for side by side; every word of them is made up. */
 const SEARCH: LlmToolCall = { id: "call_1", name: "search", input: { query: "rollout start" } }
 const READ: LlmToolCall = { id: "call_2", name: "read", input: { excerpt: "E2" } }
@@ -795,6 +807,40 @@ describe("ScriptedLlm, asked for a verdict", () => {
   })
 })
 
+describe("ScriptedLlm, asked to read a chunk for search", () => {
+  test("answers a reading that nothing was scripted for with no statement, which the reading takes as settling nothing", async () => {
+    const { llm } = setup()
+
+    const events = await eventsOf(llm.stream(NOTE_READING))
+
+    expect(events).toEqual([{ type: "text", text: SETTLES_NOTHING }, PLAIN_END])
+    expect(readNoteReply(SETTLES_NOTHING)).toEqual([])
+  })
+
+  test("gives one reading the reply scripted for a reading, and every other the reply scripted for all, which is handed the request", async () => {
+    const { llm } = setup()
+    llm.noteReplyAlways((request) => [`read by ${request.model}`]).noteReply(["just once"])
+
+    const texts = []
+    for (const model of ["made-up-quoll-mini", "made-up-potoroo-5"]) texts.push(await textOf(llm.stream({ ...NOTE_READING, model })))
+
+    expect(texts).toEqual(["just once", "read by made-up-potoroo-5"])
+  })
+
+  test("keeps readings to their own lane: none takes another call's reply, none of theirs goes to another, and none is among the requests", async () => {
+    const { llm } = setup()
+    llm.reply(["A"]).extractReplyAlways(["R"]).verdictReplyAlways(["J"]).noteReply(["N"])
+
+    const texts = []
+    for (const request of [ASK, NOTE_READING, EXTRACTION, VERDICT, NOTE_READING]) texts.push(await textOf(llm.stream(request)))
+
+    expect(texts).toEqual(["A", "N", "R", "J", SETTLES_NOTHING])
+    expect(llm.noteRequests).toEqual([NOTE_READING, NOTE_READING])
+    expect(llm.requests).toEqual([ASK])
+    expect([llm.extractRequests, llm.verdictRequests]).toEqual([[EXTRACTION], [VERDICT]])
+  })
+})
+
 describe("isLineCheck", () => {
   test("is true of a request that asks for its reply under the schema named line_check, and of no other", () => {
     expect(isLineCheck({ jsonSchema: { name: "line_check", schema: {} } })).toBe(true)
@@ -853,6 +899,17 @@ describe("isVerdict", () => {
   test("is true of the request that puts a pair of decisions to the verdict's model, whichever class it is counted under", () => {
     expect(isVerdict(verdictRequest(PAIR, "unprompted"))).toBe(true)
     expect(isVerdict(verdictRequest(PAIR, "asked"))).toBe(true)
+  })
+})
+
+describe("isNoteReading", () => {
+  test("is true of a request that asks for its reply under the schema named indexed_excerpt, and of no other", () => {
+    expect(isNoteReading({ jsonSchema: { name: "indexed_excerpt", schema: {} } })).toBe(true)
+    expect([{}, ASK, CHECK, EXTRACTION, VERDICT].map((request) => isNoteReading(request))).toEqual([false, false, false, false, false])
+  })
+
+  test("is true of the request that puts a chunk to the reading's model", () => {
+    expect(isNoteReading(noteRequest({ title: "#platform", text: "Signing keys rotate every 30 days." }, 600))).toBe(true)
   })
 })
 

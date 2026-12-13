@@ -782,7 +782,8 @@ describe("the migration that rids a database of the chunks a removal had left to
     const written = writeVectors(left, index, vectors, TIME)
     left.close()
 
-    const db = closing(openStore({ ...seams, migrations: MIGRATIONS.slice(0, BEFORE + 1) }))
+    // Opened by this build, as a core's start opens it: the migration runs, with every one after it.
+    const db = closing(openStore(seams))
     const vectorRows = (): number[] => storedVectors(db, index).map((vector) => vector.rowid)
     const afterMigration = { chunks: chunkIds(db), vectors: vectorRows(), whole: fullVectorRows(db, index) }
     const removed = removeOrphanVectors(db)

@@ -18,6 +18,7 @@ const QUESTIONS =
   "Questions to answer, with numbered excerpts from your sources, your notes, a meeting's last lines when asked in one, the meeting's brief when it is matched to an event of your Google calendar while the brief is on, and a picture of your screen when you asked about it"
 const CHECKS = "Lines of answers, with their excerpts, to check them, and lines of meetings, to tell a question"
 const EMBEDDINGS = "The text of your sources' items and meetings, and questions, to search by meaning"
+const READING = "Excerpts of what people write and say, to list what each settles for search"
 const NOTHING_SENT = "Nothing sent in the last seven days."
 /** The settings while every provider's requests go to its own address. */
 const OWN_ADDRESSES = { "models.endpoints": {}, "stt.endpoints": {} }
@@ -83,7 +84,7 @@ function addresses(models: Record<string, string>, speech: Record<string, string
 
 /** What Activity shows of the calls of one role, or of the streams of one channel, while no key is saved and no address set. */
 function sentRow(sends: Sends): SentRow {
-  const [shown] = sentRows(sends, holding(), OWN_ADDRESSES, NOW)
+  const [shown] = sentRows(sends, holding(), OWN_ADDRESSES, NOW, null)
   return shown
 }
 
@@ -174,7 +175,7 @@ describe("what Activity says was sent from this Mac", () => {
   // One answer over its excerpts: one call of the answer model, one check of each of its two lines, and its question's embedding.
   it("is a row to OpenAI for each kind of call one answer made, with what each carries and how many there were", () => {
     const sends = sent([calls({ role: "answer.fast" }), calls({ role: "classify", calls: 2 }), calls({ role: "embed" })])
-    expect(sentRows(sends, holding("openai.apiKey"), OWN_ADDRESSES, NOW)).toEqual([
+    expect(sentRows(sends, holding("openai.apiKey"), OWN_ADDRESSES, NOW, null)).toEqual([
       { to: "OpenAI", what: QUESTIONS, count: "1 call", last: expect.stringMatching(SENT_TODAY), note: null },
       { to: "OpenAI", what: CHECKS, count: "2 calls", last: expect.stringMatching(SENT_TODAY), note: null },
       { to: "OpenAI", what: EMBEDDINGS, count: "1 call", last: expect.stringMatching(SENT_TODAY), note: null }
@@ -186,15 +187,27 @@ describe("what Activity says was sent from this Mac", () => {
       sent([calls({ provider: "anthropic", role: "answer.deep" }), calls({ role: "extract" })]),
       holding(),
       OWN_ADDRESSES,
-      NOW
+      NOW,
+      null
     )
     expect(rows.map(({ to, what }) => ({ to, what }))).toEqual([
       {
         to: "Anthropic",
         what: "Questions for a deeper answer, with numbered excerpts from your sources, your notes, a meeting's last lines when asked in one, and a picture of your screen when you asked about it"
       },
-      { to: "OpenAI", what: "Items from your sources, to read facts from" }
+      { to: "OpenAI", what: READING }
     ])
+  })
+
+  it("notes on the row of what was sent to be read for search how many excerpts are read and how many are left, once the core said", () => {
+    const sends = sent([calls({ role: "extract" }), calls({ role: "embed" })])
+    const reading = METHODS.health.result.shape.notes.parse({ read: 1_380, waiting: 7, failing: 0, failure: null, unembedded: 2 })
+
+    const told = sentRows(sends, holding(), OWN_ADDRESSES, NOW, reading).map(({ note }) => note)
+    const untold = sentRows(sends, holding(), OWN_ADDRESSES, NOW, null).map(({ note }) => note)
+
+    expect(told).toEqual(["Excerpts read for search so far: 1,380. Left to read: 7.", null])
+    expect(untold).toEqual([null, null])
   })
 
   it("counts the calls that failed among them, and one call in the singular", () => {
@@ -210,7 +223,7 @@ describe("what Activity says was sent from this Mac", () => {
 
   it("names a provider and a role it has no words for as the core names them, names every object has among them", () => {
     const sends = sent([calls({ provider: "mistral", role: "summarize" }), calls({ provider: "toString", role: "constructor" })])
-    expect(sentRows(sends, holding(), OWN_ADDRESSES, NOW).map(({ to, what }) => ({ to, what }))).toEqual([
+    expect(sentRows(sends, holding(), OWN_ADDRESSES, NOW, null).map(({ to, what }) => ({ to, what }))).toEqual([
       { to: "mistral", what: "summarize" },
       { to: "toString", what: "constructor" }
     ])
@@ -218,7 +231,7 @@ describe("what Activity says was sent from this Mac", () => {
 
   it("says how much of a meeting's audio each channel sent, in digits as Usage says it, and in how many streams", () => {
     const sends = sent([], [streams({ channel: "microphone" }), streams({ channel: "system", streams: 1, audioMs: 3_723_000 })])
-    expect(sentRows(sends, holding("deepgram.apiKey"), OWN_ADDRESSES, NOW)).toEqual([
+    expect(sentRows(sends, holding("deepgram.apiKey"), OWN_ADDRESSES, NOW, null)).toEqual([
       {
         to: "Deepgram",
         what: "Meeting audio from your microphone: 1:30",
@@ -246,7 +259,7 @@ describe("what Activity says was sent from this Mac", () => {
   })
 
   it("is a row saying that nothing was sent for each provider whose key is saved and that was sent nothing, after the others", () => {
-    const rows = sentRows(sent([calls()]), holding("openai.apiKey", "anthropic.apiKey", "deepgram.apiKey"), OWN_ADDRESSES, NOW)
+    const rows = sentRows(sent([calls()]), holding("openai.apiKey", "anthropic.apiKey", "deepgram.apiKey"), OWN_ADDRESSES, NOW, null)
     expect(rows.slice(1)).toEqual([
       { to: "Anthropic", what: NOTHING_SENT, count: null, last: null, note: null },
       { to: "Deepgram", what: NOTHING_SENT, count: null, last: null, note: null }
@@ -254,8 +267,8 @@ describe("what Activity says was sent from this Mac", () => {
   })
 
   it("is no row for a provider that was sent nothing and whose key is not saved, and none at all while that is every provider", () => {
-    expect(sentRows(sent([calls()]), holding(), OWN_ADDRESSES, NOW).map(({ to }) => to)).toEqual(["OpenAI"])
-    expect(sentRows(sent([]), holding(), OWN_ADDRESSES, NOW)).toEqual([])
+    expect(sentRows(sent([calls()]), holding(), OWN_ADDRESSES, NOW, null).map(({ to }) => to)).toEqual(["OpenAI"])
+    expect(sentRows(sent([]), holding(), OWN_ADDRESSES, NOW, null)).toEqual([])
   })
 
   // The core records no address with a call or a stream, and the settings may have named another when those of a row went.
@@ -265,7 +278,7 @@ describe("what Activity says was sent from this Mac", () => {
       { deepgram: "wss://stt-proxy.example.com/deepgram/stream" }
     )
     const sends = sent([calls({ role: "answer.fast", lastAt: at(2, 10) }), calls({ role: "embed" })], [streams({ keyterms: 1 })])
-    const notes = sentRows(sends, holding("anthropic.apiKey"), settings, NOW).map(({ note }) => note)
+    const notes = sentRows(sends, holding("anthropic.apiKey"), settings, NOW, null).map(({ note }) => note)
     expect(notes).toEqual([
       "Kuroko's settings now send its requests to llm-proxy.example.com, not to OpenAI's own address. Those counted here may have gone to either.",
       "Kuroko's settings now send its requests to llm-proxy.example.com, not to OpenAI's own address. Those counted here may have gone to either.",

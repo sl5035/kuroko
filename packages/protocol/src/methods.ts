@@ -400,6 +400,15 @@ export const METHODS = {
       models: z.strictObject({ answer: z.boolean(), embedding: z.boolean() }),
       // The chunks whose vector the embedding model's index holds, and the chunks that wait for one.
       vectors: z.strictObject({ embedded: COUNT_SCHEMA, waiting: COUNT_SCHEMA }),
+      // The chunks read for search, those that wait to be, those of them that wait after a failed try with the latest failure's code,
+      // and the notes those readings wrote that wait for their vector in the embedding model's index.
+      notes: z.strictObject({
+        read: COUNT_SCHEMA,
+        waiting: COUNT_SCHEMA,
+        failing: COUNT_SCHEMA,
+        failure: PLAIN_CODE_SCHEMA.nullable(),
+        unembedded: COUNT_SCHEMA
+      }),
       // When the newest backup was taken, whether an erasure still waits for a fresh one, whether the latest rewrite or copy
       // failed, and how the second folder stands.
       backups: z.strictObject({
