@@ -61,7 +61,7 @@ const COLUMNS = {
 const LINE = { account_id: ACCOUNT, source: "gdrive", object_id: "doc-1", line_hash: "made-up-line-hash", first_at: TIME }
 const SEEN = { account_id: ACCOUNT, source: "gdrive", object_id: "doc-1", through_seq: 1 }
 
-/** A database as the build before this migration left it, holding the rows of every helper, each filled at the schema it was written for. */
+/** A database as the build before this migration left it, holding every helper's rows, each filled at the schema it was written for. */
 function filledDatabase(): Db {
   const db = databaseAt(FILLED_AT)
   fillKnowledge(db)
@@ -126,7 +126,7 @@ describe("the migration that keeps when each line of a document was first writte
     expect(held(db)).toEqual({ lines: [], seen: [] })
   })
 
-  test("adds the two tables, strict and with row ids, by which an account's removal takes their rows a step at a time, and no other", () => {
+  test("adds the two tables, strict and with row ids, by which a removal takes their rows a few at a time, and no other", () => {
     const db = filledDatabase()
     const before = { tables: tableNames(db), strict: strictTableNames(db) }
 

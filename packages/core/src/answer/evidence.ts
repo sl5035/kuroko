@@ -31,7 +31,7 @@ export interface Excerpt {
   written?: LineTimes
 }
 
-/** What an excerpt of a chunk is shown with beside its text: the marks of what it states that later changes replaced, and its lines' days. */
+/** What an excerpt of a chunk is shown with beside its text: marks of what it states that later changes replaced, and its lines' days. */
 export interface ExcerptMarks {
   superseded?: readonly SupersededValue[]
   written?: LineTimes

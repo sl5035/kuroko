@@ -59,7 +59,7 @@ export function noteLineTimes(db: Db, { accountId, source, objectId }: ObjectRef
   return versions.length
 }
 
-/** When each of the lines given was first written in the document, by its words; a line the document's kept versions never held has none. */
+/** When each of the lines given was first written in the document, by its words; a line no kept version of it held has none. */
 export function lineTimes(db: Db, { accountId, source, objectId }: ObjectRef, lines: readonly string[]): Map<string, string> {
   const byHash = new Map([...new Set(lines.map(lineWords))].filter((line) => line !== "").map((line) => [lineHash(line), line]))
   if (byHash.size === 0) return new Map()

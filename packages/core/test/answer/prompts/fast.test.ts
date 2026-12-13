@@ -84,7 +84,7 @@ function shown(chunk: ChunkRow, n: number, written?: LineTimes): Excerpt {
   return excerpt
 }
 
-/** The made-up items, the message and the plan as the answer model reads them: each chunk whole, the plan's lines opened with their days. */
+/** The made-up items, message and document as the model reads them: each chunk whole, the document's lines opened with their days. */
 function samplePack(): EvidencePack {
   const excerpts = [shown(ISSUE, 1), shown(PULL_REQUEST, 2), shown(MESSAGE, 3), shown(PLAN, 4, PLAN_LINES)]
   return { excerpts, text: wrapExcerpts(excerpts) }
