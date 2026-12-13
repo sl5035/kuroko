@@ -36,15 +36,7 @@ async function ranking(events = [KEYS, LAUNCH, TICKET]) {
   read("Signing keys", [])
   models.calls.length = 0
   const rank = createRanker({ ...bench, models, logger: new MemoryLogger() })
-  const handlers = devHandlers({
-    ...bench,
-    models,
-    rank,
-    files: createTestPlatform().files,
-    extractionModel: () => null,
-    verdictModel: () => null,
-    wake: () => {}
-  })
+  const handlers = devHandlers({ ...bench, models, rank, files: createTestPlatform().files, wake: () => {} })
   const { socketPath, logger } = await serveRpc(handlers, undefined, { devMethods: true })
   const peer = await greetedPeer(socketPath)
   const titleOf = (chunkId: string): string => readChunk(bench.db, chunkId)?.title ?? "(gone)"

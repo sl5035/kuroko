@@ -1,30 +1,28 @@
-import { deleteAliases, deleteAliasesReadAbout, deleteAliasesReadFrom, deleteAliasesReadFromRuns } from "../store/aliases"
-import {
-  deleteDerivationClaims,
-  deleteObjectClaims,
-  deleteObjectKeys,
-  derivationSpeakers,
-  eachKeyOnce,
-  objectKeys,
-  type FactKey
-} from "../store/claims"
+import { deleteAliases } from "../store/aliases"
+import { deleteObjectClaims, deleteObjectKeys, eachKeyOnce, objectKeys, type FactKey } from "../store/claims"
 import type { Db } from "../store/database"
-import { deleteEntity, deleteUnspokenTopic, objectEntityId } from "../store/entities"
+import { deleteEntity, objectEntityId } from "../store/entities"
 import type { ObjectRef } from "../store/events"
-import { deleteExtractionRuns, runsSentObject } from "../store/extractionRuns"
 import { deleteKeyFacts } from "../store/facts"
 import { recomputeKey } from "./facts"
 import { isPredicate } from "./predicates"
 
 /**
- * Erases what the timeline holds of an object its source deleted, every key it ever spoke of and what the readings sent it gave, in the
- * deletion's transaction at its clock `at`; returns the ids of the subjects whose facts changed, in order: none when it held nothing.
+ * Erases what the timeline holds of an object its source deleted, every key it ever spoke of, in the deletion's transaction at its
+ * clock `at`; returns the ids of the subjects whose facts changed, in order: none when it held nothing.
  */
 export function eraseTimelineOf(db: Db, object: ObjectRef, at: string): string[] {
   return db.transaction(() => {
     const own = objectEntityId(db, object)
-    // A reading goes whole: its model read every line with the object's words in front of it.
-    const subjects = eraseReached(db, runsSentObject(db, object), { object, own }, at)
+    const keys = [...objectKeys(db, object), ...deleteObjectClaims(db, object)]
+    // Only the deleted object's: another keeps the keys it spoke of named, for its own deletion to find.
+    deleteObjectKeys(db, object)
+    const subjects = new Set<string>()
+    for (const key of eachKeyOnce(keys)) {
+      subjects.add(key.subjectId)
+      // What is said of the object itself goes with its entity.
+      if (key.subjectId !== own) refoldErased(db, key, at)
+    }
     if (own !== undefined) {
       eraseEntity(db, own)
       subjects.add(own)
@@ -33,53 +31,12 @@ export function eraseTimelineOf(db: Db, object: ObjectRef, at: string): string[]
   })
 }
 
-/**
- * Erases the readings named, their claims with the names read from them, and every version of each key the claims or the objects they were
- * read from ever spoke of, folded again from what is left at this installation's time `at`; returns the subjects changed, in order.
- */
-export function eraseReadings(db: Db, derivationIds: readonly string[], at: string): string[] {
-  return db.transaction(() => [...eraseReached(db, derivationIds, undefined, at)].sort())
-}
-
-/** Erases an entity with its names, every claim and fact about it, and the names read from those claims. */
+/** Erases an entity with its names, and every claim and fact about it. */
 export function eraseEntity(db: Db, id: string): void {
   db.transaction(() => {
-    deleteAliasesReadAbout(db, id)
     deleteAliases(db, "entity", id)
     deleteEntity(db, id)
   })
-}
-
-/** Erases the readings, and the deleted object's claims where there is one, and returns every subject it reached. */
-function eraseReached(
-  db: Db,
-  readings: readonly string[],
-  deleted: { object: ObjectRef; own: string | undefined } | undefined,
-  at: string
-): Set<string> {
-  // A retracted version can hold what a line said before it was last read again: only the keys it spoke of lead there.
-  const speakers = derivationSpeakers(db, readings)
-  if (deleted !== undefined) speakers.push(deleted.object)
-  const keys = speakers.flatMap((speaker) => objectKeys(db, speaker))
-  deleteAliasesReadFromRuns(db, readings)
-  if (deleted !== undefined) deleteAliasesReadFrom(db, deleted.object)
-  keys.push(...deleteDerivationClaims(db, readings))
-  if (deleted !== undefined) {
-    keys.push(...deleteObjectClaims(db, deleted.object))
-    // Only the deleted object's: another keeps the keys it spoke of named, for its own deletion to find.
-    deleteObjectKeys(db, deleted.object)
-  }
-  deleteExtractionRuns(db, readings)
-  const subjects = new Set<string>()
-  for (const key of eachKeyOnce(keys)) {
-    subjects.add(key.subjectId)
-    // What is said of the object itself goes with its entity.
-    if (key.subjectId !== deleted?.own) refoldErased(db, key, at)
-  }
-  for (const subjectId of subjects) {
-    if (subjectId !== deleted?.own && deleteUnspokenTopic(db, subjectId)) deleteAliases(db, "entity", subjectId)
-  }
-  return subjects
 }
 
 // Every version, not only those that rest on the object's claims: another can end at a time such a claim gave,

@@ -1,13 +1,4 @@
-import { deleteAliasesReadFrom, deleteAliasesReadFromRuns } from "../store/aliases"
-import {
-  deleteDerivationClaims,
-  deleteObjectClaims,
-  eachKeyOnce,
-  insertClaim,
-  keyClaims,
-  type FactKey,
-  type NewClaim
-} from "../store/claims"
+import { deleteObjectClaims, eachKeyOnce, insertClaim, keyClaims, type FactKey, type NewClaim } from "../store/claims"
 import type { Db } from "../store/database"
 import { readEntity, upsertEntity, type EntityType } from "../store/entities"
 import type { ObjectRef } from "../store/events"
@@ -18,7 +9,7 @@ import { holdsOneValue, predicateRule } from "./predicates"
 
 /** An object of a source as something facts can be about: what kind of thing it is, and what a person calls it. */
 export interface SourceEntity extends ObjectRef {
-  type: Exclude<EntityType, "topic">
+  type: EntityType
   label: string
 }
 
@@ -72,34 +63,14 @@ function foldKey(db: Db, key: FactKey, authoritativeTier: number): { single: boo
 export type ObjectClaim = Omit<NewClaim, keyof ObjectRef>
 
 /**
- * Replaces every claim read from one object by `claims`, takes the names read from those it replaces, and brings every key the old
- * or the new ones speak of up to date, in one transaction. Returns the keys whose facts changed, in the order of subject and predicate.
+ * Replaces every claim read from one object by `claims`, and brings every key the old or the new ones speak of up to date, in one
+ * transaction. Returns the keys whose facts changed, in the order of subject and predicate.
  */
 export function replaceObjectClaims(db: Db, object: ObjectRef, claims: readonly ObjectClaim[], at: string): FactKey[] {
   const { accountId, source, objectId } = object
   return db.transaction(() => {
-    deleteAliasesReadFrom(db, object)
     const replaced = deleteObjectClaims(db, object)
     for (const claim of claims) insertClaim(db, { ...claim, accountId, source, objectId })
-    return foldChanged(db, [...replaced, ...claims], at)
-  })
-}
-
-/**
- * Replaces every claim of the readings `previous` by `claims` in one transaction, taking the names read from each it replaces (even one
- * stored again) and folding every key either speaks of; returns the keys whose facts changed, in the order of subject and predicate.
- */
-export function replaceReadingClaims(db: Db, previous: readonly string[], claims: readonly NewClaim[], at: string): FactKey[] {
-  return db.transaction(() => {
-    deleteAliasesReadFromRuns(db, previous)
-    const replaced = deleteDerivationClaims(db, previous)
-    const stored = new Set<string>()
-    for (const claim of claims) {
-      // Two statements of one reply can make one claim: the same words of a line, of the same key and value.
-      if (stored.has(claim.id)) continue
-      stored.add(claim.id)
-      insertClaim(db, claim)
-    }
     return foldChanged(db, [...replaced, ...claims], at)
   })
 }

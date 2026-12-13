@@ -2,7 +2,7 @@ import { namedKeys } from "../index/keyword"
 import type { Predicate } from "../ledger/predicates"
 
 /** The properties of an issue or a pull request that a plain question can ask for, as the fact timeline names them. */
-export type AskedPredicate = Exclude<Predicate, "decision">
+export type AskedPredicate = Predicate
 
 /** What a plain question asks: one property of the one thing it names by its key. */
 export interface FactQuestion {

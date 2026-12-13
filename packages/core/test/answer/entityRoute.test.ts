@@ -1,14 +1,12 @@
 import { describe, expect, test } from "vitest"
 import { itemRecord, recordedLine, type BringUpToDate, type RecordSeams } from "../../src/answer/entityRoute"
 import type { FactQuestion } from "../../src/answer/factQuestion"
-import { personRef, type SourceEvent } from "../../src/connectors/contract"
+import { type SourceEvent } from "../../src/connectors/contract"
 import { disconnectAccount } from "../../src/ingest/disconnect"
-import { replaceObjectClaims } from "../../src/ledger/facts"
-import { entityIdOf, identityIdOf } from "../../src/ledger/ids"
-import { TIERS } from "../../src/ledger/predicates"
+import { entityIdOf } from "../../src/ledger/ids"
 import { subjectTimeline } from "../../src/ledger/timeline"
 import { KurokoError } from "../../src/platform/errors"
-import { resolveName, subjectFacts, type Db, type ObjectRef } from "../../src/store/index"
+import { resolveName, type ObjectRef } from "../../src/store/index"
 import { FakeClock } from "../../src/testing/index"
 import {
   ACCOUNT,
@@ -22,8 +20,7 @@ import {
   removal,
   type Bench
 } from "../ingest/support"
-import { said } from "../ledger/support"
-import { KICKOFF_MESSAGE, NOW, TRACKED_LINE, trackedBench, trackedTicket, upToDateOn } from "./support"
+import { NOW, TRACKED_LINE, trackedBench, trackedTicket, upToDateOn } from "./support"
 
 const TICKET: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "issue-142" }
 const SUBJECT = entityIdOf(TICKET)
@@ -50,13 +47,6 @@ function reading(bench: Bench): { seams: RecordSeams; broughtUpToDate: string[] 
     upToDate(subjectId)
   }
   return { seams: { db: bench.db, bringUpToDate }, broughtUpToDate }
-}
-
-/** The believed stretches of the ticket's owner, newest first: the status, the value and the end of each. */
-function ownerHistory(db: Db): [string, string, string | null][] {
-  return subjectFacts(db, SUBJECT)
-    .filter(({ predicate }) => predicate === "owner")
-    .map(({ status, valueText, validTo }) => [status, valueText, validTo])
 }
 
 describe("itemRecord", () => {
@@ -121,38 +111,6 @@ describe("recordedLine", () => {
 
     expect(before).toEqual(OWNED)
     expect(owner?.current.map(({ text }) => text)).toEqual(["theodor brandt"])
-    expect(recordedLine(seams, OWNER)).toEqual(OWNED)
-  })
-
-  test("says the record's owner while a weaker source proposes a newer one, and names what was replaced past a disputed stretch that ended", async () => {
-    const bench = await trackedBench()
-    const { seams } = reading(bench)
-    const message: ObjectRef = { accountId: ACCOUNT, source: KICKOFF_MESSAGE.source, objectId: KICKOFF_MESSAGE.objectId }
-    const jonas = identityIdOf(ACCOUNT, message.source, personRef(message.source, "u-jonas"))
-    const key = { subjectId: SUBJECT, predicate: "owner" }
-    // Read from the message: Jonas Keller owns the ticket from a moment on, in written words, which are weaker than the tracker's.
-    const claimFrom = (at: string) => said({ key, object: message, value: jonas, text: "Jonas Keller", at, tier: TIERS.written })
-    const now = new Date(NOW).toISOString()
-    const before = recordedLine(seams, OWNER)
-
-    replaceObjectClaims(bench.db, message, [claimFrom("2026-12-02T09:00:00.000Z")], now)
-    const proposed = { history: ownerHistory(bench.db), line: recordedLine(seams, OWNER) }
-    replaceObjectClaims(bench.db, message, [claimFrom("2026-11-25T09:00:00.000Z")], now)
-
-    expect(before).toEqual(OWNED)
-    expect(proposed).toEqual({
-      history: [
-        ["proposed", "Jonas Keller", null],
-        ["asserted", "Theo Brandt", null],
-        ["asserted", "Maya Okafor", HANDED_OVER]
-      ],
-      line: OWNED
-    })
-    expect(ownerHistory(bench.db)).toEqual([
-      ["asserted", "Theo Brandt", null],
-      ["disputed", "Jonas Keller", HANDED_OVER],
-      ["asserted", "Maya Okafor", HANDED_OVER]
-    ])
     expect(recordedLine(seams, OWNER)).toEqual(OWNED)
   })
 

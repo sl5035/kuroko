@@ -1,17 +1,15 @@
 import { deleteAliases } from "../store/aliases"
-import { accountSpeakers } from "../store/claims"
 import type { Db } from "../store/database"
 import { accountEntityIds } from "../store/entities"
-import { deleteAccountExtractionRuns, runsSentAccount } from "../store/extractionRuns"
 import { deleteIdentityDecisions } from "../store/identityDecisions"
 import { accountIdentities, deleteIdentity, settlePerson, type IdentityRef } from "../store/people"
-import { eraseEntity, eraseReadings, eraseTimelineOf } from "./erasure"
+import { eraseEntity } from "./erasure"
 
 /**
  * The most one step of an account's removal takes of the timeline, of one kind only: an entity and a person cost by their names, each
- * part of which rewrites a page of the index of name parts, and a reading and an object by the keys folded again.
+ * part of which rewrites a page of the index of name parts.
  */
-export const TIMELINE_STEP = { entities: 2, readings: 4, objects: 2, identities: 4, extractionRuns: 100 } as const
+export const TIMELINE_STEP = { entities: 2, identities: 4 } as const
 
 /** What one step of a removal took of the timeline. */
 export interface TimelineStep {
@@ -22,26 +20,17 @@ export interface TimelineStep {
 }
 
 /**
- * Takes the next part of what the timeline holds of an account on its way out, at this installation's time `at`: its entities, then the
- * readings sent any of its objects, then what its other objects ever said of others' subjects, then its people, then its extraction notes.
+ * Takes the next part of what the timeline holds of an account on its way out: its entities, with what was said of them, then its
+ * people.
  */
-export function removeTimelineStep(db: Db, accountId: string, at: string): TimelineStep {
+export function removeTimelineStep(db: Db, accountId: string): TimelineStep {
   return db.transaction(() => {
     const entities = accountEntityIds(db, accountId, TIMELINE_STEP.entities)
     for (const id of entities) eraseEntity(db, id)
     if (entities.length > 0) return { taken: true, subjectIds: entities.toSorted() }
-    // A reading goes whole, of whichever account's unit: its model read every line with the account's words in front of it.
-    const readings = runsSentAccount(db, accountId, TIMELINE_STEP.readings)
-    if (readings.length > 0) return { taken: true, subjectIds: eraseReadings(db, readings, at) }
-    // With its entities gone, what the account's objects spoke of, now or before they were read again, is a topic or another
-    // account's item. Each erasure forgets the keys its object spoke of, so the next step finds the next objects.
-    const objects = accountSpeakers(db, accountId, TIMELINE_STEP.objects)
-    const subjects = new Set(objects.flatMap((object) => eraseTimelineOf(db, object, at)))
-    if (objects.length > 0) return { taken: true, subjectIds: [...subjects].sort() }
     const identities = accountIdentities(db, accountId, TIMELINE_STEP.identities)
     for (const identity of identities) removeIdentity(db, identity)
-    if (identities.length > 0) return { taken: true, subjectIds: [] }
-    return { taken: deleteAccountExtractionRuns(db, accountId, TIMELINE_STEP.extractionRuns) > 0, subjectIds: [] }
+    return { taken: identities.length > 0, subjectIds: [] }
   })
 }
 

@@ -1,11 +1,13 @@
-import { RpcError } from "@kuroko/protocol"
+import { RpcError, SETTINGS } from "@kuroko/protocol"
 import { z } from "zod"
 import { UNSEEN } from "../index/words"
 import { OPEN_MS } from "../models/breaker"
+import { servingModel, type ModelCatalog } from "../models/config"
 import { ProviderError, TurnedAwayError, type ModelRunner, type RoleRequest } from "../models/types"
 import type { Clock } from "../platform/clock"
 import type { Logger } from "../platform/logger"
 import type { Random } from "../platform/random"
+import type { Secrets } from "../platform/secrets"
 import type { Db } from "../store/database"
 import { openJob, rescheduleJob } from "../store/jobs"
 import { TURNED_AWAY } from "../store/modelCalls"
@@ -24,6 +26,7 @@ import {
   type ReadingScope,
   type ReadingTarget
 } from "../store/notes"
+import { readProductSetting } from "../store/settings"
 import { vectorIndexInUse } from "./embed"
 import { failureCode, isoTime, sha256 } from "./encoding"
 import { enqueue, type JobHandlers } from "./jobs"
@@ -147,6 +150,15 @@ const MARKER = /<(?=\s*\/?\s*material)/gi
 // A provider's wait is kept to this at the least, as the embedding queue keeps it.
 const SHORTEST_READING_WAIT_MS = 1_000
 const NOTHING_DUE: RunEnd = { served: true, rests: undefined, unexpected: undefined }
+
+/**
+ * The model that serves the `extract` role now, or null while none does. Its setting alone is read, and one that no longer fits goes
+ * unlogged: each queued reading asks this when it runs, and each call of the model logs it already.
+ */
+export function servingExtractionModel(db: Db, secrets: Secrets, catalog: ModelCatalog): string | null {
+  const roles = readProductSetting(db, "models.roles", SETTINGS["models.roles"]).value
+  return servingModel("extract", { "models.roles": roles }, secrets, catalog)?.model ?? null
+}
 
 /** The request a chunk is read with: the instructions, then its title and text inside the material, under the schema, `room` tokens. */
 export function noteRequest(chunk: { title: string; text: string }, room: number, signal?: AbortSignal): RoleRequest {

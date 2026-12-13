@@ -11,7 +11,7 @@ export const TOPIC_COOL_DOWN_MS = 600_000
 /** This many chips in a row dismissed or expired pause chips; a replaced chip counts neither way. */
 export const UNOPENED_BEFORE_PAUSE = 3
 /** How long chips pause then. */
-export const PAUSE_MS = 600_000
+const PAUSE_MS = 600_000
 /** A chip appears only once this long has passed since the user's last word. */
 export const QUIET_BEFORE_CHIP_MS = 1_500
 /** A chip that has waited this long for the user to stop speaking is dropped. */

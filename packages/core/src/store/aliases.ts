@@ -1,6 +1,5 @@
 import type { Db } from "./database"
 import type { EntityType } from "./entities"
-import type { ObjectRef } from "./events"
 
 export type AliasTarget = "principal" | "identity" | "entity"
 
@@ -26,13 +25,7 @@ interface MatchRow {
 }
 
 const IN_USE = "status <> 'disconnected'"
-// Whether the account of the claim `c` is on its way out.
-const CLAIM_GOING = "EXISTS (SELECT 1 FROM source_account cs WHERE cs.id = c.account_id AND cs.status = 'disconnected')"
-// A topic has no account, and is found as it is read: while an account in use speaks of it, or no account on its way out does.
-const TOPIC_READ = `(EXISTS (SELECT 1 FROM claim c WHERE c.subject_id = e.id AND NOT ${CLAIM_GOING})
-    OR NOT EXISTS (SELECT 1 FROM claim c WHERE c.subject_id = e.id AND ${CLAIM_GOING}))`
-// One arm for each kind of target, each found through the index on the folded name, and a topic by its claims' questions too. A person
-// reached through two identities comes once. A question's claim of an account in use speaks of its topic, so the topic is read.
+// One arm for each kind of target, each found through the index on the folded name. A person reached through two identities comes once.
 const RESOLVE = `
   SELECT 'person' AS kind, i.principal_id AS id, NULL AS type
   FROM alias a INDEXED BY alias_norm JOIN identity i ON i.id = a.target_id JOIN source_account s ON s.id = i.account_id
@@ -45,13 +38,8 @@ const RESOLVE = `
   )
   UNION
   SELECT 'entity', e.id, e.type
-  FROM alias a INDEXED BY alias_norm JOIN entity e ON e.id = a.target_id LEFT JOIN source_account s ON s.id = e.account_id
-  WHERE a.alias_norm = ?1 AND a.target_kind = 'entity' AND CASE WHEN e.account_id IS NULL THEN ${TOPIC_READ} ELSE s.${IN_USE} END
-    AND (a.claim_id IS NULL OR NOT EXISTS (SELECT 1 FROM claim c WHERE c.id = a.claim_id AND ${CLAIM_GOING}))
-  UNION
-  SELECT 'entity', e.id, e.type
-  FROM decision_question q INDEXED BY decision_question_name JOIN claim c ON c.id = q.claim_id JOIN entity e ON e.id = c.subject_id
-  WHERE q.question_norm = ?1 AND q.names = 1 AND e.type = 'topic' AND NOT ${CLAIM_GOING}
+  FROM alias a INDEXED BY alias_norm JOIN entity e ON e.id = a.target_id JOIN source_account s ON s.id = e.account_id
+  WHERE a.alias_norm = ?1 AND a.target_kind = 'entity' AND s.${IN_USE}
   ORDER BY 1 DESC, 2`
 // A person's names: their identities' in accounts in use, first seen first, then the user's while such an account knows them.
 const NAMES_OF_PERSON = `
@@ -104,32 +92,6 @@ export function hasAliases(db: Db, targetKind: AliasTarget, targetId: string): b
 /** Deletes every name of one target, and returns how many it had. */
 export function deleteAliases(db: Db, targetKind: AliasTarget, targetId: string): number {
   return db.run("DELETE FROM alias WHERE target_kind = ? AND target_id = ?", targetKind, targetId).changes
-}
-
-/**
- * Deletes, before those claims go, the names a model proposed from the claims read from one object, and returns how many:
- * nothing ties a name to its claim, whose id holds a hash of what the claim said.
- */
-export function deleteAliasesReadFrom(db: Db, { accountId, source, objectId }: ObjectRef): number {
-  return db.run(
-    "DELETE FROM alias WHERE claim_id IN (SELECT id FROM claim WHERE account_id = ? AND source = ? AND object_id = ?)",
-    accountId,
-    source,
-    objectId
-  ).changes
-}
-
-/** Deletes, before those claims go, the names a model proposed from the claims of the readings named, and returns how many. */
-export function deleteAliasesReadFromRuns(db: Db, derivationIds: readonly string[]): number {
-  return db.run(
-    "DELETE FROM alias WHERE claim_id IN (SELECT id FROM claim WHERE derivation_id IN (SELECT value FROM json_each(?)))",
-    JSON.stringify(derivationIds)
-  ).changes
-}
-
-/** Deletes, before the subject goes, the names a model proposed from the claims about it, whoever made them, and returns how many. */
-export function deleteAliasesReadAbout(db: Db, subjectId: string): number {
-  return db.run("DELETE FROM alias WHERE claim_id IN (SELECT id FROM claim WHERE subject_id = ?)", subjectId).changes
 }
 
 /**

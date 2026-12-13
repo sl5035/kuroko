@@ -261,7 +261,6 @@ The installed, signed app was run by hand with real keys on 2026-12-05 and 2026-
 - Not yet tried: echo with loudspeakers, and a real call.
 - The check of what a line claims has not been run against a provider.
 - Key terms have not been run against a provider. The check by hand in [checks/key-terms.md](checks/key-terms.md) writes its two counts here, with the provider and the date.
-- Reading what people write and say for facts, and the verdict between two decisions, have not been run against a provider.
 - Not yet run by hand: Settings, People on the installed app.
 - Not yet run by hand: the app on Electron 45.6.1, or before it on 44.12.1, and the vault's sealing through the asynchronous calls on the real Keychain, where a key saved before must still open. The runs above were on 44.8.0, with the synchronous calls.
 - Not yet run by hand: an account of a real Linear, GitHub, Slack or Notion workspace or repository in Settings, Sources, and a source's credential sealed with the real Keychain. The tests of the whole app draw a Linear account's row, its controls and its forms, and a Slack account's row and the conversations it offers, each on a stand-in (`e2e/sources.spec.ts`), and Notion's form up to its agreement (`e2e/settings.spec.ts`). [testing.md](testing.md) says what they leave out.

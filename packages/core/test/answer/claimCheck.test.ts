@@ -21,6 +21,7 @@ import { recordLines } from "../../src/answer/factLine"
 import { writtenOf } from "../../src/answer/fill"
 import type { ReplyLine } from "../../src/answer/parse"
 import { CHECK_PROMPT, checkMessage } from "../../src/answer/prompts/check"
+import { createExcerptRegistry } from "../../src/answer/registry"
 import { renderSegments, segmentPack, type Segment, type SegmentedExcerpt } from "../../src/answer/segments"
 import type { RoleRequest } from "../../src/models/types"
 import { readChunk } from "../../src/store/chunks"
@@ -766,10 +767,10 @@ describe("settleClaim against a record's lines", () => {
       basis: "created"
     })
     const lines = recordLines([theo, maya, ...DUE_DATES])
-    return segmentPack(
-      buildEvidencePack([CHANNEL_CHUNK], (key) => (key === "ENG-101" ? { chunk: ISSUE_CHUNK, lines } : undefined)),
-      CHUNK_EVENT_TIMES
-    )
+    // The record a look-up showed after the search that found the channel.
+    const shown = createExcerptRegistry(buildEvidencePack([CHANNEL_CHUNK]), new Set())
+    shown.showRecord({ record: { chunk: ISSUE_CHUNK, lines }, on: null, namedBy: [1] })
+    return segmentPack(shown.pack(), CHUNK_EVENT_TIMES)
   }
 
   function segmentNamed(excerpts: readonly SegmentedExcerpt[], id: string): Segment | undefined {

@@ -173,7 +173,8 @@ describe("doctor.run, on the database", () => {
   test("counts the pages still in the log file as the database's, and gives the size that file has", async () => {
     const bench = openBench()
     truncateLog(bench.db)
-    writeChunk(bench.db, chunkOf(`heron ${"count ".repeat(2_000)}`))
+    // More words than the pages a new store keeps free would hold, so that the file has to grow.
+    writeChunk(bench.db, chunkOf(`heron ${"count ".repeat(20_000)}`))
     const run = await doctorOver(bench)
     const logged = fs.statSync(`${bench.db.file}-wal`).size
     const before = fs.statSync(bench.db.file).size

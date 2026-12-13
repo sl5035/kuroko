@@ -68,9 +68,7 @@ const RESTORED =
 const BEGAN: Readonly<Record<Fact["basis"], string>> = {
   recorded: "",
   created: ", from when it was made",
-  observed: ", first shown by a version of that day",
-  stated: ", as a text stated",
-  said: ", as was said"
+  observed: ", first shown by a version of that day"
 }
 
 /**
@@ -215,7 +213,7 @@ export function describeAnswerFailure(error: NonNullable<AnswerEnd["error"]>, ke
 export function describeFacts(key: string, { subject, facts }: Facts): string {
   if (subject === null) return lines([`not recorded: ${printable(JSON.stringify(key))} names no one issue or pull request`])
   const { label, type, source } = subject
-  const named = `${printable(label)}: ${type.replaceAll("_", " ")}${source === null ? "" : `, ${printable(source)}`}`
+  const named = `${printable(label)}: ${type.replaceAll("_", " ")}, ${printable(source)}`
   if (facts.length === 0) return lines([named, "  not recorded: the timeline holds no fact of it"])
   const held = facts.flatMap(({ predicate, history }) => {
     return [`${printable(predicate.replaceAll("_", " "))}:`, ...history.toReversed().map(factLine)]
@@ -376,11 +374,11 @@ function accountLines({ accountId, source, label, status, streams, events, chunk
 }
 
 /** A stretch on one line: its value, its days, how its first day is known, and what it is when it is no value the thing had. */
-function factLine({ status, valueKind, text, category, validFrom, validTo, basis }: Fact): string {
+function factLine({ valueKind, text, category, validFrom, validTo, basis }: Fact): string {
   // A value the source gave no name is still a value: said so, and never printed as an empty name.
   const named = `${text === "" ? "no name on record" : printable(text)}${category === null ? "" : ` (${printable(category)})`}`
   const days = validTo === null ? `since ${validFrom.slice(0, 10)}` : `${validFrom.slice(0, 10)} to ${validTo.slice(0, 10)}`
-  return `  ${valueKind === "none" ? "none" : named}: ${days}${BEGAN[basis]}${status === "asserted" ? "" : `, ${status}`}`
+  return `  ${valueKind === "none" ? "none" : named}: ${days}${BEGAN[basis]}`
 }
 
 /** When the newest backup was taken; that an erasure waits for a fresh one, and that the latest failed, only when so; the second folder. */

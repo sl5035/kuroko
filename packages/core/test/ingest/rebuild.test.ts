@@ -652,7 +652,7 @@ describe("rebuildTimeline", () => {
     const bench = await sixIssues()
     const due: FactKey = { subjectId: subjectOf(6), predicate: "due_date" }
     const chatMessage: ObjectRef = { accountId: ACCOUNT, source: "slack", objectId: "message-1" }
-    insertClaim(bench.db, said({ value: "2026-11-14", kind: "date", at: at(3), tier: 2, key: due, object: chatMessage }))
+    insertClaim(bench.db, said({ value: "2026-11-14", kind: "date", at: at(3), key: due, object: chatMessage }))
     recomputeKey(bench.db, due, isoTime(bench.clock.now()))
     bench.clock.advance(10 * MINUTE)
     // The message's claim taken away by hand: the version it opened is believed still, and only folding its key again can find that.
@@ -674,31 +674,12 @@ describe("rebuildTimeline", () => {
     expect(await rebuildTimeline(bench)).toEqual(nothingDiffered(6, KEYS_OF_SIX + 1))
   })
 
-  test("folds the claims a model read with the rest and finds them as they were folded: they are no item's, and are never read again", async () => {
-    const bench = await sixIssues()
-    const messageOf = (objectId: string): ObjectRef => ({ accountId: ACCOUNT, source: "slack", objectId })
-    const due: FactKey = { subjectId: subjectOf(6), predicate: "due_date" }
-    const owner: FactKey = { subjectId: subjectOf(6), predicate: "owner" }
-    // Written in a chat, one tier below the tracker's own word, each message an object of its own.
-    insertClaim(bench.db, said({ value: "2026-11-14", kind: "date", at: at(3), tier: 2, key: due, object: messageOf("message-1") }))
-    insertClaim(bench.db, said({ value: "sam", text: "Sam Whitlock", at: at(4), tier: 2, key: owner, object: messageOf("message-2") }))
-    for (const key of [due, owner]) recomputeKey(bench.db, key, isoTime(bench.clock.now()))
-    const before = timelineRows(bench)
-
-    // Handed no model: what a model read is a recorded input, which a rebuild folds and never reads again.
-    const rebuilt = await rebuildTimeline(bench)
-
-    // The sixth issue's due date is a key of the timeline only by what a model read.
-    expect(rebuilt).toEqual(nothingDiffered(6, KEYS_OF_SIX + 1))
-    expect(timelineRows(bench)).toEqual(before)
-  })
-
   test("counts as failed a key it cannot fold, which keeps what it had, logs its error's name and nothing else of it, and folds every other", async () => {
     const bench = await sixIssues()
     const wombat: FactKey = { subjectId: subjectOf(6), predicate: "wombat" }
-    // As a model's reply might name one: under a message, which is no item.
+    // As a claim an earlier build stored could name one: under a message, which is no item.
     const message = { accountId: ACCOUNT, source: "slack", objectId: "message-1" }
-    insertClaim(bench.db, said({ value: "yes", kind: "text", at: at(3), tier: 2, key: wombat, object: message }))
+    insertClaim(bench.db, said({ value: "yes", kind: "text", at: at(3), key: wombat, object: message }))
     const before = timelineRows(bench)
     const logger = new MemoryLogger()
 
@@ -713,7 +694,7 @@ describe("rebuildTimeline", () => {
     const bench = await sixIssues()
     const wombat: FactKey = { subjectId: subjectOf(6), predicate: "wombat" }
     // The same claim under the sixth issue's own object: reading the issue again folds the key of every claim it replaces.
-    insertClaim(bench.db, said({ value: "yes", kind: "text", at: at(3), tier: 2, key: wombat, object: itemOf(6) }))
+    insertClaim(bench.db, said({ value: "yes", kind: "text", at: at(3), key: wombat, object: itemOf(6) }))
     const before = timelineRows(bench)
     const logger = new MemoryLogger()
 

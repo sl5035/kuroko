@@ -14,15 +14,12 @@ import type { ObjectRef } from "../../src/store/events"
 import { factsAsOf, subjectFacts, type Fact } from "../../src/store/facts"
 import { appendIdentityDecision, type IdentityDecision } from "../../src/store/identityDecisions"
 import { MemoryLogger } from "../../src/testing/index"
-import { said, type Said } from "../ledger/support"
-import { insert, rowsOf, TIMELINE_TABLES } from "../store/migrations/support"
+import { said } from "../ledger/support"
+import { insert, rowsOf, TIMELINE_TABLES_NOW } from "../store/migrations/support"
 import { closing } from "../store/support"
 import { believedOf } from "../store/timelineTables/support"
 import { ACCOUNT, append, at, connect, deriveQueued, document, MINUTE, openBench, OTHER_ACCOUNT, SECOND, type Bench } from "./support"
 
-/** A question that came up in the chat: a subject of no account. */
-const TOPIC = "topic-retries"
-const DECISION: FactKey = { subjectId: TOPIC, predicate: "decision" }
 /** A moment after everything the tests say happened, on either clock. */
 const TODAY = "2026-12-06T00:00:00.000Z"
 // The word that marks everything the account brought, as it is written and as a name is folded, and three letters of
@@ -49,11 +46,6 @@ function object(accountId: string, source: string, objectId: string): ObjectRef 
 /** Who owns an issue: the one key each issue has. */
 function ownerOf(subjectId: string): FactKey {
   return { subjectId, predicate: "owner" }
-}
-
-/** What written text decided about the topic. */
-function decided(value: string, at: string, object: ObjectRef): Said {
-  return { value, at, tier: 2, kind: "text", key: DECISION, object }
 }
 
 /** Stores a name of a target: one of the kind `given` is the user's own, and code read every other. */
@@ -87,15 +79,13 @@ function known(db: Db, accountId: string, principalId: string, displayName: stri
 }
 
 /**
- * An account with three issues that each have an owner and a title as a name, two messages that spoke of the other account's
- * issue and of a topic, and two people; the other account has its issue, a comment that decided the topic first, and one of the two.
+ * An account with three issues that each have an owner and a title as a name, and two people; the other account has its issue and one
+ * of the two.
  */
 function filled(): Filled {
   const bench = openBench()
   const { db } = bench
   connect(db, OTHER_ACCOUNT)
-  // The topic's label is not the account's word.
-  insert(db, "entity", { id: TOPIC, type: "topic", label: "What is the retry cap?", created_at: at(0) })
   const issues = [1, 2, 3].map((n) => {
     const issue = object(ACCOUNT, "linear", `issue-${n}`)
     const id = ensureEntity(db, { ...issue, type: "issue", label: `ENG-${n}` }, at(0))
@@ -106,15 +96,9 @@ function filled(): Filled {
   })
   const keptIssue = object(OTHER_ACCOUNT, "linear", "issue-1")
   const kept = ensureEntity(db, { ...keptIssue, type: "issue", label: "OPS-1" }, at(0))
-  // The other account's own word: who owns its issue, and what a comment on its tracker decided about the topic.
+  // The other account's own word: who owns its issue.
   insertClaim(db, said({ key: ownerOf(kept), value: "theo", text: "Theo Brandt", at: at(1), object: keptIssue }))
-  insertClaim(db, said(decided("3", at(1), object(OTHER_ACCOUNT, "linear", "comment-1"))))
-  // Two messages of the account speak later of what is not its own: that issue, and the topic.
-  const [first, second] = [object(ACCOUNT, "slack", "m1"), object(ACCOUNT, "slack", "m2")]
-  insertClaim(db, said({ key: ownerOf(kept), value: "wren", text: "Wren Wombat", at: at(3), tier: 2, object: first }))
-  insertClaim(db, said({ ...decided("wombat", at(3), second), text: "The wombat cap is 5" }))
-  recomputeKey(db, ownerOf(kept), at(4))
-  recomputeKey(db, DECISION, at(4))
+  recomputeKey(db, ownerOf(kept), at(2))
   // The account alone knows Wren, whom the user gave a name of their own, and both accounts know Theo.
   insert(db, "principal", { id: "wren", display_name: "Wren Wombat", created_at: at(0) })
   insert(db, "principal", { id: "theo", display_name: "Theo Brandt", created_at: at(0) })
@@ -130,11 +114,9 @@ function count({ db }: Bench, rows: string, ...params: SqlValue[]): number {
   return db.get<{ total: number }>(`SELECT count(*) AS total FROM ${rows}`, ...params)?.total ?? -1
 }
 
-/** How many rows of the account four tables of the timeline hold, and then its chunks and its events. */
+/** How many rows of the account three tables of the timeline hold, and then its chunks and its events. */
 function held(bench: Bench): number[] {
-  return ["entity", "claim", "identity", "extraction_run", "chunk", "source_event"].map((table) =>
-    count(bench, `${table} WHERE account_id = ?`, ACCOUNT)
-  )
+  return ["entity", "claim", "identity", "chunk", "source_event"].map((table) => count(bench, `${table} WHERE account_id = ?`, ACCOUNT))
 }
 
 /** Every row of what the user decided about who is who, oldest first, as the table holds it whatever became of the identity. */
@@ -168,12 +150,11 @@ function everyRead(db: Db, key: FactKey): string[][] {
   ]
 }
 
-/** What is read of each of the account's issues, of the other account's issue and of the topic. */
+/** What is read of each of the account's issues, and of the other account's issue. */
 function read({ db, issues, kept }: Filled) {
   return {
     own: issues.map((id) => ({ entity: readEntity(db, id)?.label, owner: everyRead(db, ownerOf(id)) })),
-    otherIssue: everyRead(db, ownerOf(kept)),
-    topic: everyRead(db, DECISION)
+    otherIssue: everyRead(db, ownerOf(kept))
   }
 }
 
@@ -184,7 +165,7 @@ function tracesInFile({ db }: Bench): string[] {
 }
 
 describe("the removal of an account, and the timeline", () => {
-  test("from the moment it is asked for, and before any step has run, no fact of the account is read, nor a key it has spoken of", () => {
+  test("from the moment it is asked for, and before any step has run, no fact of the account is read, and the other account's are", () => {
     const bench = filled()
     const before = read(bench)
 
@@ -192,40 +173,26 @@ describe("the removal of an account, and the timeline", () => {
 
     expect(before).toEqual({
       own: [1, 2, 3].map((n) => ({ entity: `ENG-${n}`, owner: threeTimes("wren") })),
-      // The account's messages proposed its own person for the other account's issue, and decided the topic last.
-      otherIssue: [["wren", "theo"], ["theo"], ["theo"]],
-      topic: [["wombat", "3"], ["wombat"], ["wombat"]]
+      otherIssue: threeTimes("theo")
     })
-    expect(read(bench)).toEqual({ own: [UNREAD, UNREAD, UNREAD], otherIssue: threeTimes(), topic: threeTimes() })
+    expect(read(bench)).toEqual({ own: [UNREAD, UNREAD, UNREAD], otherIssue: threeTimes("theo") })
     // Nothing went yet: the rows are all there, and only not read.
-    expect([count(bench, "fact"), count(bench, "claim"), count(bench, "entity")]).toEqual([7, 7, 5])
+    expect([count(bench, "fact"), count(bench, "claim"), count(bench, "entity")]).toEqual([4, 4, 4])
     expect(jobs(bench)).toEqual([DISCONNECT_JOB])
   })
 
   test("takes the timeline's part first, one kind to a run, then the tables, and the last run the account", async () => {
     const bench = filled()
-    // A stored document with its chunk, and the note of an extraction: the account's rows outside the timeline, and the
-    // last kind of its rows in it.
+    // A stored document with its chunk: the account's rows outside the timeline.
     append(bench, [document("doc-1")])
     await deriveQueued(bench)
-    insert(bench.db, "extraction_run", {
-      derivation_id: "derivation-2",
-      account_id: ACCOUNT,
-      source: "slack",
-      unit_key: "thread:m1",
-      model: "made-up-model",
-      prompt_version: "made-up-prompt-1",
-      proposed: 2,
-      kept: 1,
-      at: at(4)
-    })
     const handlers = disconnectHandlers(bench)
     disconnectAccount(bench, ACCOUNT)
     const left = [held(bench)]
     const queued: string[][] = []
 
-    // Six runs: five of the timeline, of which the three entities take two, and the first of the tables.
-    for (let run = 1; run <= 6; run += 1) {
+    // Four runs: three of the timeline, of which the three entities take two, and the first of the tables.
+    for (let run = 1; run <= 4; run += 1) {
       await runDue(bench, handlers, { limit: 1 })
       left.push(held(bench))
       queued.push(jobs(bench))
@@ -233,15 +200,13 @@ describe("the removal of an account, and the timeline", () => {
     const marked = readAccount(bench.db, ACCOUNT)?.status
     const rest = await drain(bench, handlers)
 
-    expect([TIMELINE_STEP.entities, TIMELINE_STEP.readings, TIMELINE_STEP.objects, TIMELINE_STEP.identities]).toEqual([2, 4, 2, 4])
+    expect([TIMELINE_STEP.entities, TIMELINE_STEP.identities]).toEqual([2, 4])
     expect(left).toEqual([
-      [3, 5, 2, 1, 1, 1],
-      [1, 3, 2, 1, 1, 1],
-      [0, 2, 2, 1, 1, 1],
-      [0, 0, 2, 1, 1, 1],
-      [0, 0, 0, 1, 1, 1],
-      [0, 0, 0, 0, 1, 1],
-      [0, 0, 0, 0, 0, 1]
+      [3, 3, 2, 1, 1],
+      [1, 1, 2, 1, 1],
+      [0, 0, 2, 1, 1],
+      [0, 0, 0, 1, 1],
+      [0, 0, 0, 0, 1]
     ])
     expect(REMOVAL_STEPS.map((step) => step.table)).toEqual([
       "chunk",
@@ -259,30 +224,27 @@ describe("the removal of an account, and the timeline", () => {
     // The account's own row, which would have taken its entities and its claims with it, is still there when they are gone.
     expect(marked).toBe("disconnected")
     expect(rest).toMatchObject({ failed: 0 })
-    expect(held(bench)).toEqual([0, 0, 0, 0, 0, 0])
+    expect(held(bench)).toEqual([0, 0, 0, 0, 0])
     expect(readAccount(bench.db, ACCOUNT)).toBeUndefined()
     // No step of the timeline asks for the log to be emptied: the run that takes the account does, as it did.
     expect(queued).toEqual(queued.map(() => [DISCONNECT_JOB]))
     expect(jobs(bench)).toEqual([TRUNCATE_LOG_JOB])
   })
 
-  test("between two steps nothing of the account is read, and what the other account said is read again once its keys are folded", async () => {
+  test("between two steps nothing of the account is read, and the other account's issue is read throughout", async () => {
     const bench = filled()
     const handlers = disconnectHandlers(bench)
     disconnectAccount(bench, ACCOUNT)
     const seen: ReturnType<typeof read>[] = []
 
-    // Five runs: two take the account's issues, one what its two messages said, one its people, and the last the account.
-    for (let run = 1; run <= 5; run += 1) {
+    // Four runs: two take the account's issues, one its people, and the last the account.
+    for (let run = 1; run <= 4; run += 1) {
       await runDue(bench, handlers, { limit: 1 })
       seen.push(read(bench))
     }
 
     expect(seen.map((reads) => reads.own)).toEqual(seen.map(() => [UNREAD, UNREAD, UNREAD]))
-    // The two runs that take entities leave the other account's keys waiting; the run that erases the two messages folds them again.
-    const waiting = { otherIssue: threeTimes(), topic: threeTimes() }
-    const folded = { otherIssue: threeTimes("theo"), topic: threeTimes("3") }
-    expect(seen.map(({ otherIssue, topic }) => ({ otherIssue, topic }))).toEqual([waiting, waiting, folded, folded, folded])
+    expect(seen.map(({ otherIssue }) => otherIssue)).toEqual(seen.map(() => threeTimes("theo")))
     expect(readAccount(bench.db, ACCOUNT)).toBeUndefined()
   })
 
@@ -299,20 +261,12 @@ describe("the removal of an account, and the timeline", () => {
 
     const ran = await drain(bench, disconnectHandlers({ ...bench, onFactsChanged }))
 
-    // Five runs, and three of them changed a subject's facts: the two that took the people and the account told of none.
-    expect(ran).toEqual({ done: 5, failed: 0 })
-    expect(told.map((step) => step.subjectIds.length)).toEqual([2, 1, 2])
-    expect(
-      told
-        .slice(0, 2)
-        .flatMap((step) => step.subjectIds)
-        .toSorted()
-    ).toEqual(bench.issues.toSorted())
-    // An entity's id is a hash, of digits and of letters up to f: it comes before the topic's.
-    expect(told[2]?.subjectIds).toEqual([bench.kept, TOPIC])
+    // Four runs, and two of them changed a subject's facts: the two that took the people and the account told of none.
+    expect(ran).toEqual({ done: 4, failed: 0 })
+    expect(told.map((step) => step.subjectIds.length)).toEqual([2, 1])
+    expect(told.flatMap((step) => step.subjectIds).toSorted()).toEqual(bench.issues.toSorted())
     expect(told.map(({ entities, claims }) => [entities, claims])).toEqual([
-      [1, 3],
-      [0, 2],
+      [1, 1],
       [0, 0]
     ])
   })
@@ -339,17 +293,15 @@ describe("the removal of an account, and the timeline", () => {
     expect(asked).toEqual([TRUNCATE_LOG_JOB])
     expect(untilEmptied).toEqual(TRACES)
     expect(emptied).toEqual({ done: 1, failed: 0 })
-    const rows = JSON.stringify(rowsOf(bench.db, TIMELINE_TABLES))
+    const rows = JSON.stringify(rowsOf(bench.db, TIMELINE_TABLES_NOW))
     expect(rows.toLowerCase()).not.toContain("wombat")
     expect(rows).not.toContain(ACCOUNT)
     expect(count(bench, "alias_tri WHERE alias_tri MATCH ?", '"wombat"')).toBe(0)
     expect(() => bench.db.exec(CHECK_INDEX)).not.toThrow()
     expect(tracesInFile(bench)).toEqual([])
-    // What is left is the other account's own word, folded again at this installation's time by the step that erased
-    // what the account had said of the two keys.
+    // What is left is the other account's own word, as it was.
     expect(believedOf(bench.db, ownerOf(bench.kept))).toBe("theo[10-10T09:01,open)")
-    expect(believedOf(bench.db, DECISION)).toBe("3[10-10T09:01,open)")
-    expect(bench.db.all("SELECT DISTINCT recorded_at AS recordedAt FROM fact")).toEqual([{ recordedAt: at(9) }])
+    expect(bench.db.all("SELECT DISTINCT recorded_at AS recordedAt FROM fact")).toEqual([{ recordedAt: at(2) }])
     expect(bench.db.all("SELECT id, display_name AS name FROM principal")).toEqual([{ id: "theo", name: "Theo Brandt" }])
     expect(bench.db.all("SELECT target_id AS target, alias FROM alias")).toEqual([
       { target: `theo-of-${OTHER_ACCOUNT}`, alias: "Theo Brandt" }
@@ -408,7 +360,7 @@ describe("the removal of an account, and the timeline", () => {
     expect(left).toEqual(before)
     expect(request).toEqual([{ status: "pending", attempts: 1, runAt: at(0, 30), lastError: "ERR_SQLITE_ERROR" }])
     expect(tooEarly).toEqual({ done: 0, failed: 0 })
-    expect(ran).toEqual({ done: 5, failed: 0 })
+    expect(ran).toEqual({ done: 4, failed: 0 })
     expect(readAccount(bench.db, ACCOUNT)).toBeUndefined()
     expect(count(bench, "alias")).toBe(1)
   })
@@ -425,6 +377,6 @@ describe("the removal of an account, and the timeline", () => {
     expect(failed).toEqual({ done: 0, failed: 1 })
     expect(readAccount(bench.db, ACCOUNT)?.status).toBe("connected")
     expect(read(bench)).toEqual(before)
-    expect([count(bench, "fact"), count(bench, "claim"), count(bench, "entity"), count(bench, "alias")]).toEqual([7, 7, 5, 7])
+    expect([count(bench, "fact"), count(bench, "claim"), count(bench, "entity"), count(bench, "alias")]).toEqual([4, 4, 4, 7])
   })
 })

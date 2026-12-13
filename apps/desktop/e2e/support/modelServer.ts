@@ -59,8 +59,6 @@ export interface ScriptedModelServer {
   refused(): number
   /** How many times it listed its models for the key. */
   listings(): number
-  /** How many readings of a unit for claims it answered, each with none, at once: none is among the requests it served. */
-  extractions(): number
   /** How many readings of a chunk for search it answered, each with no statement, at once: none is among the requests it served. */
   noteReadings(): number
   /**
@@ -142,11 +140,7 @@ const LABEL_LINE = /^\[E(\d+)\] (.*)$/
 const CHECK_REPLY = "line_check"
 /** How it names the classifier's, on whether the line heard asks what the records could answer or what something is. */
 const VERDICT_REPLY = "question_verdict"
-/** How it names the list of what a unit of the team's writing or speech states. Any other request is a question. */
-const EXTRACT_REPLY = "extract_claims"
-/** The list this provider gives every such reading: no statement, so that no reading changes what a test of the whole app sees. */
-const NO_CLAIMS = '{"claims":[]}'
-/** How it names the list of what a chunk settles, read for search. */
+/** How it names the list of what a chunk settles, read for search. Any other request is a question. */
 const NOTE_REPLY = "indexed_excerpt"
 /** The list this provider gives every such reading: nothing settled, so that no reading changes what a test of the whole app sees. */
 const NO_STATEMENTS = '{"statements":[]}'
@@ -339,10 +333,9 @@ interface TextRequest {
   /** The text of every input item in the order sent: the instructions, each part of what is cached, and the message. */
   sent: string
   /**
-   * What it wants back: an answer to a question, a line's check, the classifier's verdict on a line heard, a unit's statements, or
-   * what a chunk settles.
+   * What it wants back: an answer to a question, a line's check, the classifier's verdict on a line heard, or what a chunk settles.
    */
-  wants: "answer" | "check" | "verdict" | "extract" | "note"
+  wants: "answer" | "check" | "verdict" | "note"
 }
 
 /** What a text request asks for, or undefined for a body that is not one as OpenAI's client sends it for a streamed reply. */
@@ -360,16 +353,7 @@ function textRequest(body: unknown): TextRequest | undefined {
     return typeof item.content === "string" ? [item.content] : Array.isArray(item.content) ? item.content.map(textOf) : []
   })
   const format = isRecord(body.text) && isRecord(body.text.format) ? body.text.format.name : undefined
-  const wants =
-    format === CHECK_REPLY
-      ? "check"
-      : format === VERDICT_REPLY
-        ? "verdict"
-        : format === EXTRACT_REPLY
-          ? "extract"
-          : format === NOTE_REPLY
-            ? "note"
-            : "answer"
+  const wants = format === CHECK_REPLY ? "check" : format === VERDICT_REPLY ? "verdict" : format === NOTE_REPLY ? "note" : "answer"
   return { model: body.model, message: last.content, cached, sent: sent.join("\n"), wants }
 }
 
@@ -452,14 +436,13 @@ function refuse(response: ServerResponse, status: number, code: string, message:
 }
 
 /**
- * Plays OpenAI's part on a port of this Mac: it answers questions, a deeper search's turns, line checks and readings of a unit, makes
+ * Plays OpenAI's part on a port of this Mac: it answers questions, a deeper search's turns, line checks and readings for search, makes
  * vectors and lists three made-up models. It serves only a request that brings `key`, so no test reaches a real provider.
  */
 export async function scriptedModelServer(key: string): Promise<{ models: ScriptedModelServer; close(): Promise<void> }> {
   const served: ServedRequest[] = []
   let refused = 0
   let listings = 0
-  let extractions = 0
   let noteReadings = 0
   // Replies are sent once this resolves, which is at once unless a test holds them.
   let released: Promise<void> = Promise.resolve()
@@ -474,7 +457,6 @@ export async function scriptedModelServer(key: string): Promise<{ models: Script
     if (asked === undefined) return refuse(response, 400, "invalid_request", "This is no request for a streamed reply.")
     if (asked.wants === "check") return check(asked, response)
     if (asked.wants === "verdict") return verdict(asked, response)
-    if (asked.wants === "extract") return extract(asked, response)
     if (asked.wants === "note") return note(asked, response)
     const { question, excerpts, said } = evidenceOf(asked.message)
     const text = replyTo(question, excerpts)
@@ -527,12 +509,6 @@ export async function scriptedModelServer(key: string): Promise<{ models: Script
     response.writeHead(200, { "content-type": "text/event-stream" }).end(streamed(model, message, text))
   }
 
-  /** Answers a reading of a unit at once with no statement, also while a test holds the replies: the core reads units unasked. */
-  function extract({ model, message }: TextRequest, response: ServerResponse): void {
-    extractions += 1
-    response.writeHead(200, { "content-type": "text/event-stream" }).end(streamed(model, message, NO_CLAIMS))
-  }
-
   /** Answers a reading of a chunk for search at once with nothing settled, also while a test holds the replies: the core reads unasked. */
   function note({ model, message }: TextRequest, response: ServerResponse): void {
     noteReadings += 1
@@ -575,7 +551,6 @@ export async function scriptedModelServer(key: string): Promise<{ models: Script
       requests: () => [...served],
       refused: () => refused,
       listings: () => listings,
-      extractions: () => extractions,
       noteReadings: () => noteReadings,
       holdReplies() {
         released = new Promise((resolve) => (release = resolve))

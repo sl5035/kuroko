@@ -17,23 +17,15 @@ const LATER: Record<string, [string, string]> = {
   "rag-wide": ["wide-line-days", "fast"],
   "same-layout": ["statements", "fast"],
   "read-all": ["workspace", "fast"],
-  "timeline-built": ["pack", "fast"],
-  "timeline-full": ["pack", "fast"],
-  "full-no-spoken": ["pack", "fast"],
-  "full-no-marks": ["pack", "fast"],
-  "full-no-linking": ["pack", "fast"],
   "rag-small": ["hits", "small"],
   "rag-history-small": ["hits", "small"],
   "rag-lines-small": ["line-days", "small"],
   "rag-wide-small": ["wide-line-days", "small"],
   "same-layout-small": ["statements", "small"],
   "read-all-small": ["workspace", "small"],
-  "timeline-built-small": ["pack", "small"],
-  "timeline-full-small": ["pack", "small"],
   "rag-new": ["hits", "fast"],
   "rag-history-new": ["hits", "fast"],
   "timeline-tracker": ["hits", "fast"],
-  "wide-full": ["wide-pack", "fast"],
   "rag-deep": ["deep", "fast"],
   "decision-index": ["picked", "fast"]
 }
@@ -51,7 +43,7 @@ describe("the later versions", () => {
     }
   })
 
-  test.each(["rag-lines", "rag-wide", "same-layout", "read-all", "timeline-built", "timeline-full"] as const)(
+  test.each(["rag-lines", "rag-wide", "same-layout", "read-all"] as const)(
     "the small model's twin of %s is shown what it is shown",
     (version) => {
       expect(VERSIONS[`${version}-small`]).toEqual({ ...VERSIONS[version], model: "small" })
@@ -72,10 +64,6 @@ describe("the later versions", () => {
     const { evidence, excerptHistory, tracker, model } = VERSIONS[of]
 
     expect(VERSIONS[version]).toMatchObject({ evidence, excerptHistory, tracker, model, check: false })
-  })
-
-  test("wide-full is shown what rag-wide is shown, with the pack's records and marks beside it", () => {
-    expect(VERSIONS["wide-full"]).toEqual({ ...VERSIONS["rag-wide"], evidence: "wide-pack" })
   })
 
   test("rag-deep and decision-index are shown as rag-wide is, and differ from it and from each other in what fills them alone", () => {

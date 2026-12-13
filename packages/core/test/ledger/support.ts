@@ -26,7 +26,7 @@ export interface Said {
   object?: ObjectRef
 }
 
-/** A whole claim from what a test says of it. One that is weaker than a tracker's is a model's, with a quote. */
+/** A whole claim from what a test says of it. */
 export function said(claim: Said): NewClaim {
   const tier = claim.tier ?? 1
   const name = {
@@ -44,12 +44,11 @@ export function said(claim: Said): NewClaim {
     valueKind: claim.kind ?? (claim.value === "" ? "none" : "identity"),
     valueText: claim.text ?? claim.value,
     valueCategory: claim.category ?? null,
-    effectiveBasis: tier <= 1 ? "recorded" : "said",
+    effectiveBasis: "recorded",
     assertedAt: claim.at,
     actorIdentityId: null,
     tier,
-    method: tier <= 1 ? "code" : "llm",
-    quote: tier <= 1 ? null : { speechAct: "states", start: 0, end: 10 },
+    method: "code",
     derivationId: "derivation-1"
   }
 }

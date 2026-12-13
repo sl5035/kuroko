@@ -41,6 +41,9 @@ export const TIMELINE_TABLES = [
   "principal"
 ]
 
+/** The timeline's tables the build holds now: the notes of a model's readings of text were dropped with the reading. */
+export const TIMELINE_TABLES_NOW = TIMELINE_TABLES.filter((table) => table !== "extraction_run")
+
 /** A database as the build with the first `version` migrations left it, closed when the test finishes. */
 export function databaseAt(version: number): Db {
   const db = closing(openDatabase({ file: path.join(tempDir(), "kuroko.db"), vecExtensionPath: null, logger: new MemoryLogger() }))

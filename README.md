@@ -67,7 +67,7 @@ Work is branched from `dev` and merged back into it. `dev` goes to `main` only f
 
 ## The research question
 
-When a team's facts change (a task gets a new owner, a decision is reversed), does a timeline that tracks when each fact was true make answers more correct and less stale than hybrid retrieval (RAG) over the same data? It is to be tested on synthetic project histories with known answers. The timeline holds what a tracker's record says, and a plain question about one issue is answered from it; other answers read excerpts, each line of a document opened with its day. [course/](course/) holds the comparison that tested it, its results and its report.
+When a team's facts change (a task gets a new owner, a decision is reversed), what keeps answers correct? A timeline of facts a model read from what people write and say did not beat hybrid retrieval (RAG) over the same data. Notes did: a small model writes down once what each chunk settles, search ranks chunks by those notes, and the answer reads up to 12,000 characters of the chunks themselves, each line with the day it was first written. On 20 made-up team workspaces no run had seen, the app answered 90.8% of the questions the comparison is decided on, against 35.1% before. The timeline now holds only what a tracker's record says. [course/](course/) holds the studies, their results and the report.
 
 The work is a final project for COMS E6998-007 at Columbia University, Fall 2026.
 

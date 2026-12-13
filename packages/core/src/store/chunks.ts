@@ -119,21 +119,6 @@ export function ownUnitChunks(db: Db, { accountId, source, objectId }: ObjectRef
   return rows.map(chunkOf)
 }
 
-/** The chunks that hold words of one stored version of an object, in the order of unit and ordinal; none of an account on its way out. */
-export function versionChunks(db: Db, { accountId, source, objectId, eventSeq }: ObjectRef & { eventSeq: number }): ChunkRow[] {
-  // The names a chunk holds include the object its title was taken from, which holds no words of the chunk's text.
-  const rows = db.all<StoredChunk>(
-    `SELECT ${CHUNK_COLUMNS} FROM chunk
-     WHERE rowid IN (SELECT chunk_rowid FROM chunk_object WHERE account_id = ?1 AND source = ?2 AND object_id = ?3)
-       AND ?1 NOT IN (SELECT id FROM source_account WHERE status = 'disconnected')
-     ORDER BY unit_key, ordinal`,
-    accountId,
-    source,
-    objectId
-  )
-  return rows.map(chunkOf).filter((chunk) => chunk.spans.some((span) => span.objectId === objectId && span.eventSeq === eventSeq))
-}
-
 /** Whether a chunk was cut from the version that is its object's live one, for every object in it. */
 export function cutFromLive(db: Db, { accountId, source, spans }: ChunkRow): boolean {
   return spans.every(({ objectId, eventSeq }) => readHead(db, { accountId, source, objectId })?.latestSeq === eventSeq)
@@ -178,20 +163,6 @@ export function chunkedUnits(db: Db, page: { accountId: string; after?: Pick<Uni
     page.after?.source ?? "",
     page.after?.unitKey ?? "",
     page.limit
-  )
-}
-
-/**
- * The units of an account of these kinds that hold no direct message, found by their first chunk as a reading finds them: oldest first
- * by the time of their newest version, each by the first object of that chunk.
- */
-export function unitsByAge(db: Db, accountId: string, kinds: readonly string[]): { source: string; objectId: string }[] {
-  return db.all<{ source: string; objectId: string }>(
-    `SELECT source, json_extract(spans_json, '$[0].objectId') AS objectId FROM chunk
-     WHERE account_id = ? AND ordinal = 0 AND visibility <> 'dm' AND unit_kind IN (${kinds.map(() => "?").join(", ")})
-     ORDER BY ts, source, unit_key`,
-    accountId,
-    ...kinds
   )
 }
 

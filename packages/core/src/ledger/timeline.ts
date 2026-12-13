@@ -31,7 +31,7 @@ export interface KeyTimeline {
   current: ShownFact[]
   /** The value the current one took the place of: null where there was none, and for a property that holds several at once. */
   replaced: ShownFact | null
-  /** Every believed stretch, newest first: what holds, what held, and what is only proposed or disputed. */
+  /** Every believed stretch, newest first: what holds and what held. */
   history: ShownFact[]
 }
 
@@ -70,10 +70,10 @@ export function subjectTimeline(db: Db, subjectId: string): SubjectTimeline | un
 
 /**
  * Of one property's believed stretches, newest first: what is asserted now, and the stretch the first of those took the place
- * of. Not the stretch before it in time, which can be a proposal or a disputed one: the one that names it as what ended it.
+ * of, the one that names it as what ended it.
  */
 export function nowAndBefore(facts: readonly DatedFact[]): { current: DatedFact[]; replaced: DatedFact | undefined } {
-  const current = facts.filter((fact) => fact.status === "asserted" && fact.validTo === null)
+  const current = facts.filter((fact) => fact.validTo === null)
   // Where several values hold at once no stretch names another, so none is found.
   return { current, replaced: facts.find((fact) => fact.closedBy === current[0]?.episodeId) }
 }

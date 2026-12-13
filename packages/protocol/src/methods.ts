@@ -19,7 +19,6 @@ import {
   ANSWER_OUTCOMES,
   ANSWER_TIMINGS_SCHEMA,
   ANSWER_VERDICT_SCHEMA,
-  DECISION_VERDICTS,
   LEG_STATUSES_SCHEMA,
   RANK_LEGS,
   SEARCH_LEG_SCHEMA,
@@ -199,8 +198,8 @@ const ACCOUNT_SCHEMA = z.strictObject({
 
 // One stretch of a subject's timeline: a value, and from when to when it held.
 const FACT_SCHEMA = z.strictObject({
-  // Only an asserted stretch is a value the subject had: a proposed or a disputed one is what a weaker source said beside it.
-  status: z.enum(["asserted", "proposed", "disputed"]),
+  // Every stretch is asserted: a value the subject had.
+  status: z.enum(["asserted"]),
   valueKind: z.enum(["none", "identity", "category", "date", "text"]),
   // What code compares: an identity's id for an owner, a state's id or its name in lower case, a day; empty for no value.
   valueKey: z.string(),
@@ -212,8 +211,8 @@ const FACT_SCHEMA = z.strictObject({
   validFrom: TIME_SCHEMA,
   validTo: TIME_SCHEMA.nullable(),
   // How `validFrom` is known: `recorded` as a change, `created` with the item, `observed` in a version that says nothing
-  // of before, `stated` by a text, `said` by a speaker.
-  basis: z.enum(["recorded", "created", "observed", "stated", "said"])
+  // of before.
+  basis: z.enum(["recorded", "created", "observed"])
 })
 
 const PERSON_ID_SCHEMA = z.string().min(1).max(100)
@@ -361,15 +360,6 @@ export const PLAIN_CODE_SCHEMA = z.string().regex(/^[A-Za-z][A-Za-z0-9_.:-]{0,63
 const DAY_SCHEMA = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 // The middle and the 95th percentile of a set of durations in milliseconds, each a value of the set.
 const SPREAD_SCHEMA = z.strictObject({ p50: COUNT_SCHEMA, p95: COUNT_SCHEMA })
-// One side of a pair of written decisions: the line, on one line, and its day on the Mac's calendar.
-const DECISION_SIDE_SCHEMA = z.strictObject({
-  line: z
-    .string()
-    .min(1)
-    .max(2_000)
-    .regex(/^[^\n\r\f\v\u2028\u2029]*$/),
-  day: z.iso.date()
-})
 
 /** Every method the core serves. A method with no parameters takes an empty object, and no object accepts an unknown key. */
 export const METHODS = {
@@ -690,11 +680,10 @@ export const METHODS = {
       subject: z
         .strictObject({
           id: z.string(),
-          type: z.enum(["issue", "pull_request", "document", "project", "repository", "channel", "topic"]),
+          type: z.enum(["issue", "pull_request", "document", "project", "repository", "channel"]),
           // What a person calls it: an issue's key, a project's title.
           label: z.string(),
-          // Null for a topic, which no source holds.
-          source: z.string().nullable()
+          source: z.string()
         })
         .nullable(),
       // The properties that have a stretch, in the order they are declared in.
@@ -707,7 +696,7 @@ export const METHODS = {
           current: z.array(FACT_SCHEMA),
           // The value the current one took the place of: null where there was none, and for a property that holds several at once.
           replaced: FACT_SCHEMA.nullable(),
-          // Newest first: what holds, what held, and what is only proposed or disputed.
+          // Newest first: what holds and what held.
           history: z.array(FACT_SCHEMA)
         })
       )
@@ -1141,130 +1130,6 @@ export const METHODS = {
     window: false,
     dev: true
   },
-  // Puts the unit that holds an object to the extraction model, as the background work would but as asked work, and stores what code
-  // keeps of the reply as it does, also for a unit already read in its state. For measuring extraction on units written by hand.
-  "dev.extractUnit": {
-    params: z.strictObject({ accountId: z.string().min(1), source: z.string().min(1), objectId: z.string().min(1) }),
-    result: z.discriminatedUnion("outcome", [
-      z.strictObject({
-        outcome: z.literal("read"),
-        // The statements the model listed.
-        proposed: COUNT_SCHEMA,
-        // Those that passed every check made in code, in the reply's order, as code read them.
-        passed: z.array(
-          z.strictObject({
-            // The line's number in the unit, from 1.
-            line: z.int().min(1),
-            speechAct: z.enum(["states", "decides", "commits", "reports"]),
-            // An item by the key people name it by, or null for a decision on a question no known item covers.
-            subject: z.string().min(1).nullable(),
-            predicate: z.enum(["owner", "status", "due_date", "decision"]),
-            // The owner's name now, the status's category, the day as YYYY-MM-DD, or the decision's sentence.
-            value: z.string()
-          })
-        ),
-        // The claims stored of them: a decision's too, on its topic.
-        stored: COUNT_SCHEMA,
-        // How many statements each check dropped.
-        dropped: z.strictObject({
-          not_a_line: COUNT_SCHEMA,
-          quote: COUNT_SCHEMA,
-          speech_act: COUNT_SCHEMA,
-          subject: COUNT_SCHEMA,
-          owner: COUNT_SCHEMA,
-          due_date: COUNT_SCHEMA,
-          decision_words: COUNT_SCHEMA,
-          status: COUNT_SCHEMA,
-          duplicate: COUNT_SCHEMA
-        })
-      }),
-      // The model was asked and its reply gave nothing code could read, or the provider refused the request.
-      z.strictObject({ outcome: z.literal("unanswered"), why: z.enum(["unreadable", "refused", "bad_request"]) }),
-      // Nothing was asked: the object or its unit is gone, the object is in no unit (a person) or its unit is an item's own, a direct
-      // message's or too long, no model serves the role, its account is on its way out, or the unit changed while the model read it.
-      z.strictObject({
-        outcome: z.literal("skipped"),
-        why: z.enum(["gone", "not_read", "direct_message", "too_long", "no_model", "being_removed", "superseded"])
-      })
-    ]),
-    window: false,
-    dev: true
-  },
-  // Puts two decisions on one question to the model that judges whether the later replaces the earlier, as the background
-  // reading does, and answers with what code made of its reply. For measuring the verdict on pairs written by hand.
-  "dev.judgeDecisions": {
-    params: z.strictObject({
-      // The question both decide, as a topic is called.
-      question: z.string().min(1).max(300),
-      // The earlier decision, then the later: each the line it was written in, and its day.
-      older: DECISION_SIDE_SCHEMA,
-      newer: DECISION_SIDE_SCHEMA
-    }),
-    result: z.discriminatedUnion("outcome", [
-      // What code keeps of the verdict: compatible wherever a quote of the reply does not stand in its line.
-      z.strictObject({ outcome: z.literal("judged"), verdict: z.enum(DECISION_VERDICTS), quotesFound: z.boolean() }),
-      // The model was asked and its reply gave nothing code could read, or the provider refused the request.
-      z.strictObject({ outcome: z.literal("unanswered"), why: z.enum(["unreadable", "refused", "bad_request"]) }),
-      // Nothing was asked: no model serves the verdict's role.
-      z.strictObject({ outcome: z.literal("skipped"), why: z.literal("no_model") })
-    ]),
-    window: false,
-    dev: true
-  },
-  // The units of an account that the reading for claims reads, oldest first by the time of their newest version, each named by an object
-  // it holds as dev.extractUnit takes one: for having every unit of a loaded workspace read once, in the order it reached its state.
-  "dev.listUnits": {
-    params: z.strictObject({ accountId: z.string().min(1) }),
-    result: z.strictObject({ units: z.array(z.strictObject({ source: z.string().min(1), objectId: z.string().min(1) })) }),
-    window: false,
-    dev: true
-  },
-  // Packs the hits of a search as the fast path packs its own, with the records they bring and the marks they carry, and asks no model:
-  // for showing a model outside the core what the product adds to those hits.
-  "dev.packEvidence": {
-    params: z.strictObject({
-      // The hits in their order, as search.query answers them: each chunk's id and the legs that found it.
-      hits: z.array(z.strictObject({ chunkId: z.string().min(1), legs: z.array(SEARCH_LEG_SCHEMA).min(1) })).max(50),
-      // How each leg of that search ended.
-      legs: LEG_STATUSES_SCHEMA,
-      // Whether an excerpt that states a decision a later written one replaced is marked; the core's own setting when left out.
-      replacedDecisionMarks: z.boolean().optional(),
-      // Whether a decision's record lists the proposals still open after it, and so joins while one is; the core's own when left out.
-      spokenInRecords: z.boolean().optional(),
-      // How many excerpts the pack may hold, records included: the fast path's own eight when left out, so that an evaluation can show
-      // every hit beside the records they bring.
-      mostExcerpts: z.int().min(1).max(12).optional()
-    }),
-    result: z.strictObject({
-      // In the pack's order and under its numbers: the hits' chunks, then the records they brought.
-      excerpts: z
-        .array(
-          z.strictObject({
-            n: z.int().min(1).max(12),
-            // A hit's chunk, the record of an issue or a pull request a hit names, or the record of a topic whose decision a hit states.
-            kind: z.enum(["hit", "item_record", "topic_record"]),
-            // The chunk a hit is cut from, or the chunk a record is cited as.
-            chunkId: z.string().min(1),
-            // The label as the checks read it, without its number.
-            label: z.string(),
-            // What the label line the model reads adds after the label, such as the mark of a replaced value; empty for none.
-            marks: z.string(),
-            text: z.string(),
-            // Whether the pack had no room for all of the chunk's text.
-            cut: z.boolean()
-          })
-        )
-        .max(12),
-      // The evidence block as the fast path's request to its model holds it.
-      evidence: z.string(),
-      // The hits that were not packed, in their order: a hit whose chunk changed since it was cut, a hit beside one that changed, every
-      // hit where none was found by key or by word while the search by word ended well and answer.withdraw is off, and a hit the pack
-      // had no room for.
-      dropped: z.array(z.strictObject({ chunkId: z.string().min(1), why: z.enum(["changed", "source_stale", "nothing_found", "no_room"]) }))
-    }),
-    window: false,
-    dev: true
-  },
   // Ranks a question's chunks as an answer's search does, and fills the evidence from them as the fast path would, asking no model but the
   // embedding of the question: for measuring what the ranking puts before an answer's model. Nothing of it is stored.
   "dev.rankEvidence": {
@@ -1312,8 +1177,7 @@ export const METHODS = {
   "dev.deepAnswer": {
     params: z.strictObject({
       question: z.string().min(1).max(2_000).refine(saysSomething),
-      // Each once. Without timeline, the fact timeline has no part in what the tools show: no record, and no excerpt marked as
-      // stating a value or a decision that a later one replaced.
+      // Each once. Without timeline, the fact timeline has no part in what the tools show: no record.
       tools: z
         .array(z.enum(TRAIL_TOOLS))
         .min(1)
