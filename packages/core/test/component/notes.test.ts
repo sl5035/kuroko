@@ -113,6 +113,18 @@ describe("a core that reads for search what people write in an account it runs",
     testCore.platform.logger.assertNoContent([STATEMENT.says, STATEMENT.answers])
   })
 
+  test("counts in its health only a reading by its instructions now, not one by those it had before", async () => {
+    const { testCore, db, accountId } = await coreOverTheChat(memorySecrets({ "openai.apiKey": KEY }))
+    const { client } = testCore
+    await client.call("sources.configure", { accountId, containers: ["messages"], since: null })
+    await cutAndRead(testCore, db)
+    const current = (await client.call("health", {})).notes.read
+
+    db.run("UPDATE chunk_reading SET version = 'find-1'")
+
+    expect([current, (await client.call("health", {})).notes.read]).toEqual([1, 0])
+  })
+
   test("takes the readings, the notes and the notes' vectors with the account when it is removed", async () => {
     const { testCore, db, accountId } = await coreOverTheChat(memorySecrets({ "openai.apiKey": KEY }))
     const { client } = testCore

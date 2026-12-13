@@ -3,6 +3,7 @@ import type { AnswerEngine } from "../answer/engine"
 import type { ConnectorRegistry } from "../connectors/registry"
 import type { Retrieve } from "../index/types"
 import type { Candidates } from "../ingest/accounts"
+import { NOTE_VERSION } from "../ingest/notes"
 import type { Suggestions } from "../live/questions/suggestions"
 import type { Budget } from "../models/budget"
 import { type ModelCatalog, resolveRole } from "../models/config"
@@ -136,7 +137,8 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
   function readingCounts(): MethodResult<"health">["notes"] {
     const embedding = models.embedding()
     const index = embedding === null ? undefined : findVectorIndex(db, embedding)
-    return { ...countReadings(db), unembedded: index === undefined ? 0 : countNoteVectors(db, index).waiting }
+    const read = countReadings(db, { version: NOTE_VERSION, model: dependencies.extractionModel() })
+    return { ...read, unembedded: index === undefined ? 0 : countNoteVectors(db, index).waiting }
   }
 
   return {

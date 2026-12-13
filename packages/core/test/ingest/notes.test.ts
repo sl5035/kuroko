@@ -46,6 +46,8 @@ import { ACCOUNT, append, at, connect, line, message, openBench, START, TurnCoun
 // An account the core runs itself, whose chunks are read.
 const RUN = "acct-run"
 const MODEL = "made-up-quoll-mini"
+// What makes a reading current here: these instructions, and the model the seams serve.
+const CURRENT = { version: NOTE_VERSION, model: MODEL }
 const KEYS = chunkOf("keys are rotated every quarter", { accountId: RUN, unitKind: "thread" })
 const LUNCH = chunkOf("lunch is pizza on friday", { accountId: RUN, unitKind: "thread" })
 const STATEMENTS = [
@@ -259,7 +261,7 @@ describe("the reading of the chunks that wait", () => {
       ])
     })
     expect(readReading(db, "lunch")).toMatchObject({ outcome: "read", settles: false, notes: [] })
-    expect(countReadings(db)).toEqual({ read: 2, waiting: 0, failing: 0, failure: null })
+    expect(countReadings(db, CURRENT)).toEqual({ read: 2, waiting: 0, failing: 0, failure: null })
     expect(logger.records.filter((record) => record.event === "notes_read").map((record) => record.fields)).toEqual([
       { chunks: 2, read: 2, unanswered: 0, long: 0, notes: 4, stale: 0, failed: 0, unconfigured: 0, model: MODEL, durationMs: 0 }
     ])
@@ -293,7 +295,7 @@ describe("the reading of the chunks that wait", () => {
 
     expect(openai.noteRequests.map((request) => request.maxOutputTokens)).toEqual([600, 4_000])
     expect(readReading(db, "keys")).toMatchObject({ outcome: "unanswered", settles: false, notes: [] })
-    expect(countReadings(db)).toEqual({ read: 1, waiting: 0, failing: 0, failure: null })
+    expect(countReadings(db, CURRENT)).toEqual({ read: 1, waiting: 0, failing: 0, failure: null })
   })
 
   test("asks at most four chunks with room for a long reply in a run, and none on its first try with them", async () => {
@@ -350,7 +352,7 @@ describe("the reading of the chunks that wait", () => {
       ],
       job: after(30_000)
     })
-    expect(countReadings(db)).toEqual({ read: 0, waiting: 2, failing: 2, failure: "bad_request" })
+    expect(countReadings(db, CURRENT)).toEqual({ read: 0, waiting: 2, failing: 2, failure: "bad_request" })
     // After a rest one chunk goes alone: the rest of the queue waits with it.
     expect([early, openai.noteRequests.length]).toEqual([2, 3])
     expect(tries(db).map(({ chunkId, dueAt, attempts }) => [chunkId, dueAt, attempts])).toEqual([
@@ -383,7 +385,7 @@ describe("the reading of the chunks that wait", () => {
 
     expect([FIRST_READING_WAIT_MS, LONGEST_READING_WAIT_MS, MOST_READING_TRIES, SET_ASIDE_MS]).toEqual([30_000, 1_800_000, 5, 86_400_000])
     expect(waits).toEqual([30_000, 60_000, 120_000, 240_000, 86_400_000])
-    expect(countReadings(db)).toEqual({ read: 5, waiting: 1, failing: 1, failure: "auth" })
+    expect(countReadings(db, CURRENT)).toEqual({ read: 5, waiting: 1, failing: 1, failure: "auth" })
     expect(tries(db)).toEqual([
       { chunkId: "keys", dueAt: new Date(clock.now() + SET_ASIDE_MS).toISOString(), longReply: 0, attempts: 5, lastError: "auth" }
     ])
@@ -533,7 +535,7 @@ describe("the reading of the chunks that wait", () => {
     })
     expect(trial).toBe(4)
     expect(openai.noteRequests.map(titleOf)).toEqual(["alpha", "bravo", "charlie", "alpha", "bravo", "charlie"])
-    expect(countReadings(db)).toEqual({ read: 3, waiting: 0, failing: 0, failure: null })
+    expect(countReadings(db, CURRENT)).toEqual({ read: 3, waiting: 0, failing: 0, failure: null })
   })
 
   test("ends a long reply that keeps coming as a timeout of its own, before the run's limit, and tries that chunk again later", async () => {
@@ -754,7 +756,7 @@ describe("the reading of the chunks that wait", () => {
     const askedAtOnce = openai.noteRequests.length
     clock.advance(100)
     await run
-    const afterOne = { readings: countReadings(db), job: openJob(db, NOTE_JOB, NOTE_JOB)?.runAt }
+    const afterOne = { readings: countReadings(db, CURRENT), job: openJob(db, NOTE_JOB, NOTE_JOB)?.runAt }
     const second = readOnce(seams)
     await clock.turn()
     clock.advance(100)
@@ -767,7 +769,7 @@ describe("the reading of the chunks that wait", () => {
       job: new Date(MODEL_START + 100).toISOString()
     })
     expect(openai.noteRequests).toHaveLength(25)
-    expect(countReadings(db)).toEqual({ read: 25, waiting: 0, failing: 0, failure: null })
+    expect(countReadings(db, CURRENT)).toEqual({ read: 25, waiting: 0, failing: 0, failure: null })
   })
 
   test("sends no direct message, and no chunk of an account on its way out, and takes them off the queue", async () => {
@@ -879,7 +881,7 @@ describe("the chunks a cut queues to be read", () => {
     expect(first).toHaveLength(1)
     expect(unchanged).toEqual([])
     expect(queue(db)).toHaveLength(1)
-    expect(countReadings(db)).toEqual({ read: 0, waiting: 1, failing: 0, failure: null })
+    expect(countReadings(db, CURRENT)).toEqual({ read: 0, waiting: 1, failing: 0, failure: null })
   })
 
   test("are a loaded workspace's only when an evaluation asks for them to be", async () => {
@@ -935,6 +937,6 @@ describe("queueAllChunksOwedNotes", () => {
     const queued = await queueAllChunksOwedNotes(bench, { loadedWorkspaces: false }, { version: NOTE_VERSION, model: MODEL })
 
     expect([queued, clock.turns]).toEqual([1_001, 2])
-    expect(countReadings(bench.db)).toEqual({ read: 0, waiting: 1_001, failing: 0, failure: null })
+    expect(countReadings(bench.db, CURRENT)).toEqual({ read: 0, waiting: 1_001, failing: 0, failure: null })
   })
 })

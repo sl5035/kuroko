@@ -81,7 +81,7 @@ export interface StoredReading {
 }
 
 export interface ReadingCounts {
-  /** Chunks whose reading is stored: each is the reading of the chunk's text as it is. */
+  /** Chunks whose reading is current: of the chunk's text as it is, by these instructions, and by the model now if left unanswered. */
   read: number
   /** Chunks in the queue to be read. */
   waiting: number
@@ -302,12 +302,18 @@ export function readReading(db: Db, chunkId: string): StoredReading | undefined 
   return { ...reading, settles: settles === 1, notes }
 }
 
-/** How many chunks are read, how many wait to be, and how many of those wait after a failed try, with the latest failure. */
-export function countReadings(db: Db): ReadingCounts {
+/**
+ * How many chunks have a current reading by `target`, how many wait to be read, and how many of those wait after a failed try, with
+ * the latest failure.
+ */
+export function countReadings(db: Db, target: ReadingTarget): ReadingCounts {
+  const current = currentReading({ version: 1, model: target.model === null ? undefined : 2 })
   const counts = db.get<ReadingCounts>(
-    `SELECT (SELECT count(*) FROM chunk_reading) AS read, (SELECT count(*) FROM note_queue) AS waiting,
-       (SELECT count(*) FROM note_queue WHERE attempts > 0) AS failing,
-       (SELECT last_error FROM note_queue WHERE attempts > 0 ORDER BY failed_at DESC, chunk_rowid DESC LIMIT 1) AS failure`
+    `SELECT (SELECT count(*) FROM chunk_reading kept CROSS JOIN chunk c ON c.rowid = kept.chunk_rowid WHERE EXISTS (${current})) AS read,
+       (SELECT count(*) FROM note_queue) AS waiting, (SELECT count(*) FROM note_queue WHERE attempts > 0) AS failing,
+       (SELECT last_error FROM note_queue WHERE attempts > 0 ORDER BY failed_at DESC, chunk_rowid DESC LIMIT 1) AS failure`,
+    target.version,
+    ...(target.model === null ? [] : [target.model])
   )
   if (counts === undefined) throw new KurokoError("counting the readings returned no row")
   return counts

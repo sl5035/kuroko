@@ -282,6 +282,19 @@ describe("which readings are current", () => {
 
     expect(queueChunksOwedNotes(db, { afterRowid: 0, limit: 10 }, DUE, CORE_ONLY, ANY_MODEL)?.queued).toBe(1)
   })
+
+  test("only a current reading is counted as read: by these instructions, and by the model now if it was left unanswered", () => {
+    const { db } = openReadingBench()
+    const chunks = stored(db, [ran("keys are rotated every quarter"), ran("lunch is pizza on friday"), ran("rollout starts on monday")])
+    const [keys, lunch, rollout] = chunks
+    if (keys === undefined || lunch === undefined || rollout === undefined) throw new Error("no chunk was stored")
+    writeReading(db, readingOf(db, keys, ["Keys are rotated every quarter."]), undefined)
+    writeReading(db, readingOf(db, lunch, ["Lunch is pizza on friday."], { version: "made-up-reading-1" }), undefined)
+    writeReading(db, readingOf(db, rollout, [], { outcome: "unanswered", model: "made-up-quoll-old" }), undefined)
+
+    expect(countReadings(db, { version: VERSION, model: MODEL }).read).toBe(1)
+    expect(countReadings(db, ANY_MODEL).read).toBe(2)
+  })
 })
 
 describe("dueReadings and nextReadingAt", () => {
@@ -390,7 +403,7 @@ describe("a try that needs room for a long reply, or failed", () => {
       { chunkId: "lunch", dueAt: at(5), longReply: 0, attempts: 1, lastError: "bad_request", failedAt: at(2) },
       { chunkId: "keys", dueAt: at(6), longReply: 0, attempts: 2, lastError: "rate_limited", failedAt: at(2) }
     ])
-    expect(countReadings(db)).toEqual({ read: 0, waiting: 3, failing: 2, failure: "bad_request" })
+    expect(countReadings(db, { version: VERSION, model: MODEL })).toEqual({ read: 0, waiting: 3, failing: 2, failure: "bad_request" })
     expect(nextReadingAt(db)).toBe(at(0))
   })
 
@@ -426,7 +439,7 @@ describe("writeReading and readReading", () => {
     const [keys] = stored(db, [ran("keys are rotated every quarter")])
     if (keys === undefined) throw new Error("no chunk was stored")
     queueUnitForNotes(db, keys, DUE, CORE_ONLY, VERSION)
-    const before = countReadings(db)
+    const before = countReadings(db, { version: VERSION, model: MODEL })
     const notes = [
       { place: 0, side: "says" as const, text: "Keys are rotated every quarter.", textHash: "h1" },
       { place: 0, side: "answers" as const, text: "How often are keys rotated?", textHash: "h2" },
@@ -437,7 +450,7 @@ describe("writeReading and readReading", () => {
 
     expect(before).toEqual({ read: 0, waiting: 1, failing: 0, failure: null })
     expect(written).toBe(true)
-    expect(countReadings(db)).toEqual({ read: 1, waiting: 0, failing: 0, failure: null })
+    expect(countReadings(db, { version: VERSION, model: MODEL })).toEqual({ read: 1, waiting: 0, failing: 0, failure: null })
     expect(readReading(db, "keys")).toEqual({
       textHash: keys.textHash,
       version: VERSION,
