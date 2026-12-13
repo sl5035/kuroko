@@ -47,7 +47,7 @@ export function fillEvidence(db: Db, hits: readonly Pick<RetrievedChunk, "chunkI
   return { pack: { excerpts, text: wrapExcerpts(excerpts) }, opened: opened.length, stale, used: EVIDENCE_BUDGET - left }
 }
 
-/** When each line of a chunk of one document was first written; undefined for a chunk of anything else. */
+/** Since when each line of a chunk of one document has stood in it; undefined for a chunk of anything else. */
 export function writtenOf(db: Db, chunk: ChunkRow): LineTimes | undefined {
   const [objectId, ...others] = new Set(chunk.spans.map((span) => span.objectId))
   if (chunk.unitKind !== "document" || objectId === undefined || others.length > 0) return undefined

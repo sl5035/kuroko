@@ -15,7 +15,7 @@ export interface Segment {
   at: string
   /**
    * Whether `at` is when this very text was written or said: a message, a comment, a spoken line, a change record and a line of a document
-   * whose first writing is known have such a time.
+   * whose day is known have such a time.
    */
   ownTime: boolean
 }
@@ -36,7 +36,7 @@ type Piece = Omit<Segment, "id">
 
 // The three characters the pack ends a line at: a cut excerpt says how many lines it kept, so lines are counted as the pack counts them.
 const PACK_LINE_END = /[\n\f\v]/
-// Of those, the two that end no line of a document's versions: a line's first writing is looked up by the line they lie in.
+// Of those, the two that end no line of a document's versions: a line's day is looked up by the line they lie in.
 const PAGE_BREAK = /[\f\v]/
 // What else ends a line for whoever reads it: a segment is one line, and holds none of these.
 const OTHER_LINE_END = /[\r\u2028\u2029]/
@@ -49,8 +49,8 @@ const ID_OPENING = /^\[(?=\s*E\s*\d+(?:\s*\.\s*\d+)?\s*\])/i
 // The bracket of a line's own text that opens as the day a line was written does: the pack escapes it so, behind the real day.
 const WRITTEN_OPENING = /^\[(?=\s*first\s+written\b)/i
 const KINDS_WITH_HISTORY: ReadonlySet<string> = new Set(["issue", "pull_request"])
-// The kinds whose every part was written or said at the time of its own event. A document's line is dated by its first writing, where
-// that is known, and by its last edit where it is not.
+// The kinds whose every part was written or said at the time of its own event. A document's line is dated by the instant it has stood
+// since, where that is known, and by its last edit where it is not.
 const KINDS_OF_DATED_PARTS: ReadonlySet<string> = new Set(["thread", "window", "comment", "meeting"])
 const DAY_CHARS = 10
 
@@ -104,7 +104,7 @@ export function isLater(at: string, than: string): boolean {
 
 /**
  * The pieces of one line under the line's time: the event's, the chunk's when nothing says when the event happened, the day
- * a change record opens with, or when a document's line was first written. `known` is the event's time or, with `first`, the latter.
+ * a change record opens with, or since when a document's line has stood. `known` is the event's time or, with `first`, the latter.
  * Each piece of a document's line opens with its day, as the line does in the excerpt: a line is held to what the model was shown.
  */
 function piecesOf(line: string, chunk: ChunkRow, known: string | undefined, first: boolean): Piece[] {

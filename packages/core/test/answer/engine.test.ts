@@ -234,7 +234,7 @@ describe("ask", () => {
         text: null,
         lines: null,
         trail: null,
-        promptVersion: "fast-11",
+        promptVersion: "fast-12",
         checkVersion: null,
         timings: null,
         citations: [],
@@ -352,8 +352,8 @@ describe("ask", () => {
         { n: 2, kind: "bullet", state: "not_confirmed", reason: "not_stated" }
       ],
       trail: null,
-      promptVersion: "fast-11",
-      checkVersion: "check-1",
+      promptVersion: "fast-12",
+      checkVersion: "check-2",
       timings: NO_TIMINGS,
       citations: citations(bench).stored,
       verdict: null
@@ -2471,7 +2471,7 @@ describe("the check of what a line claims", () => {
     const noLine = engine.ask({ question: QUESTION, trigger: "typed" })
     await told.end(noLine)
 
-    expect([checked, screenAlone, noLine].map((id) => readAnswer(bench.db, id)?.checkVersion)).toEqual(["check-1", "check-1", null])
+    expect([checked, screenAlone, noLine].map((id) => readAnswer(bench.db, id)?.checkVersion)).toEqual(["check-2", "check-2", null])
   })
 
   // What keeps the name is that a checker was asked, whatever it found: a line that code composed is confirmed too, by the record.
@@ -2490,7 +2490,7 @@ describe("the check of what a line claims", () => {
       const id = engine.ask({ question: QUESTION, trigger: "typed" })
       await told.end(id)
 
-      expect(readAnswer(bench.db, id)).toMatchObject({ lines: [{ n: 1, kind: "headline", ...settled }], checkVersion: "check-1" })
+      expect(readAnswer(bench.db, id)).toMatchObject({ lines: [{ n: 1, kind: "headline", ...settled }], checkVersion: "check-2" })
     }
   )
 
@@ -2731,7 +2731,7 @@ describe("the check of what a line claims", () => {
     expect(cancelled).toBe(true)
     expect(atOnce.kinds).toEqual(["state", "state", "citations", "line", "check", "end"])
     expect(atOnce.aborted).toBe(true)
-    expect(atOnce.stored).toMatchObject({ state: "cancelled", reason: null, text: OWNER_LINE, checkVersion: "check-1" })
+    expect(atOnce.stored).toMatchObject({ state: "cancelled", reason: null, text: OWNER_LINE, checkVersion: "check-2" })
     expect(atOnce.stored?.lines).toEqual([{ n: 1, kind: "headline", ...UNAVAILABLE }])
     expect(told.kinds(id)).toEqual(atOnce.kinds)
     expect(readAnswer(bench.db, id)).toEqual(atOnce.stored)
@@ -4184,7 +4184,7 @@ describe("an answer that code composed from the record", () => {
       lines: [{ n: 1, kind: "headline", state: "confirmed", reason: "record" }],
       trail: null,
       // Written as the question is asked, before anything knows which path answers it.
-      promptVersion: "fast-11",
+      promptVersion: "fast-12",
       checkVersion: null,
       timings: { retrievalMs: null, firstTextMs: null, firstLineMs: 0, firstConfirmedMs: 0, totalMs: 0 },
       citations: [{ n: 1, chunkId: chunkTitled(bench.db, TRACKED_TITLE), source: "linear", objectId: "issue-142", eventSeq: 3 }],
@@ -4583,13 +4583,13 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
         text: SLOW_LINE,
         lines: [{ n: 1, kind: "headline", ...NOT_STATED }],
         trail: TRAIL,
-        promptVersion: "fast-11",
-        checkVersion: "check-1",
+        promptVersion: "fast-12",
+        checkVersion: "check-2",
         timings: NO_TIMINGS,
         citations: [{ ...stored, n: 2 }],
         verdict: null
       })
-      expect(followUpOf(bench, id)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-8" })
+      expect(followUpOf(bench, id)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-9" })
       // The fast path's call is the user's; the deeper search, which started by itself, is Kuroko's, its line's check among it.
       expect(runner.calls.map((call) => [call.role, call.purposeRef, call.request.toolChoice, call.request.budget])).toEqual([
         ["answer.fast", id, undefined, "asked"],
@@ -4769,10 +4769,10 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
       ["answer.deep", fourth.answerId]
     ])
     expect([first, second.answerId, third.answerId, fourth.answerId].map((id) => followUpOf(bench, id))).toEqual([
-      { followUpAt: ASKED_AT, followUpVersion: "slow-8" },
+      { followUpAt: ASKED_AT, followUpVersion: "slow-9" },
       { followUpAt: null, followUpVersion: null },
       { followUpAt: null, followUpVersion: null },
-      { followUpAt: ASKED_AT, followUpVersion: "slow-8" }
+      { followUpAt: ASKED_AT, followUpVersion: "slow-9" }
     ])
   })
 
@@ -4796,7 +4796,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     expect(justBefore).toMatchObject({ outcome: "not_recorded", reason: "needs_deep_search" })
     expect(followUpOf(bench, justBefore.answerId)).toEqual({ followUpAt: null, followUpVersion: null })
     expect(aDayLater).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
-    expect(followUpOf(bench, aDayLater.answerId)).toEqual({ followUpAt: "2026-12-05T15:00:00.000Z", followUpVersion: "slow-8" })
+    expect(followUpOf(bench, aDayLater.answerId)).toEqual({ followUpAt: "2026-12-05T15:00:00.000Z", followUpVersion: "slow-9" })
     expect(runner.callsTo("answer.deep")).toHaveLength(21)
   })
 
@@ -4973,7 +4973,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
       trail: [{ round: 1, tool: "search", say: ISSUE_WORDS, found: 1 }]
     })
     expect(next).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
-    expect(followUpOf(bench, next.answerId)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-8" })
+    expect(followUpOf(bench, next.answerId)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-9" })
     expect(logger.records.map((record) => [record.level, record.event, record.fields.reason])).toEqual([
       ["warn", "failed", "provider_error"],
       ["info", "timing", "provider_error"],
@@ -4993,7 +4993,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     expect(stagesTold(told, id)).toEqual(["retrieving", "generating", "following_up", "generating"])
     expect(readAnswer(bench.db, id)).toMatchObject({ text: null, trail: null })
     expect(bench.db.get("SELECT trail_json AS trailJson FROM answer WHERE id = ?", id)).toEqual({ trailJson: null })
-    expect(followUpOf(bench, id)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-8" })
+    expect(followUpOf(bench, id)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-9" })
   })
 
   test("notes that it started before it tells so, and sends nothing for an answer that whoever is told cancels as it is told", async () => {
@@ -5016,7 +5016,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     const end = await told.end(id)
     await eventLoopTurn()
 
-    expect(notedAsTold).toEqual([{ followUpAt: ASKED_AT, followUpVersion: "slow-8" }])
+    expect(notedAsTold).toEqual([{ followUpAt: ASKED_AT, followUpVersion: "slow-9" }])
     expect(end).toMatchObject({ outcome: "cancelled", reason: null })
     expect(told.kinds(id).at(-1)).toBe("end")
     expect(runner.calls.map((call) => call.role)).toEqual(["answer.fast"])

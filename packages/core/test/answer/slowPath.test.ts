@@ -146,7 +146,7 @@ function stored(bench: Bench, title: string): ChunkRow {
   return chunk
 }
 
-/** A chunk as a search shows it under a number, a stored document's lines each opened by the day it was first written. */
+/** A chunk as a search shows it under a number, a stored document's lines each opened by the day since which it has stood. */
 function shownAs(chunk: ChunkRow, n: number, bench?: Bench): Excerpt {
   const excerpt = excerptOf(chunk, n, MAX_SEARCH_EXCERPT_CHARS, { written: bench === undefined ? undefined : writtenOf(bench.db, chunk) })
   if (excerpt === undefined) throw new Error(`${chunk.title} does not fit a search's room`)
@@ -1114,7 +1114,7 @@ describe("a chunk a deeper search's tools show that states a decision a later wr
 })
 
 describe("a document's lines a deeper search's tools show", () => {
-  test("are each opened by the day the line was first written, a line kept through a rewrite by the day of the version that first held it", async () => {
+  test("are each opened by the day since which the line has stood, a line kept through a rewrite by the day of the version that first held it", async () => {
     const bench = await seededBench()
     const text = "Dual-write runs for three weeks before the cutover.\nThe cap on webhook retries is 3."
     append(bench, [document("doc-design", { title: DESIGN_TITLE, text }, { occurredAt: "2026-12-01T10:00:00.000Z" })])

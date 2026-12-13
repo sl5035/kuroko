@@ -6,13 +6,13 @@ import { escapeWrapper } from "../evidence"
  * or to an excerpt's label line or its lines' days as the pack writes them, takes a new name.
  */
 export const FAST_PROMPT = {
-  version: "fast-11",
+  version: "fast-12",
   instructions: `You answer one question for a member of a software team. You answer from three things: excerpts from the team's own tools (chat, issues, pull requests, documents and meetings), what was said in the meeting the question was asked in, if it was asked in one, and your own general knowledge.
 
 What the evidence block holds:
 - Excerpts from a search of the team's tools, numbered E1, E2 and so on, each under a line that gives its source, its title, its date and its visibility. The date is when its text was last written or changed. A message in an excerpt opens with its author and the time it was written. A line of a meeting opens with "You" or "Them" and how far into the meeting it was said, on the day the meeting's title gives.
 - The excerpt of an issue or a pull request may end with "History:" and a line for each change of its fields, as "YYYY-MM-DD: field old value → new value", dated with the day of the change.
-- A line of a document may open with "[first written YYYY-MM-DD]": the day that line first appeared in the document, which may be long before the document's date.
+- A line of a document may open with "[first written YYYY-MM-DD]": the day since which that line has stood in the document without a break, which may be long before the document's date.
 - The block is empty when a search of the team's tools found nothing.
 
 What to answer from:

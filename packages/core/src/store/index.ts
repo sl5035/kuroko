@@ -201,7 +201,7 @@ export {
   type ValueKind
 } from "./claims"
 export { openDatabase, truncateLog, type Db, type OpenDatabaseOptions, type SqlValue } from "./database"
-export { forgetLineTimes, lineTimes, lineWords, noteLineTimes, noteOwedLineTimes, type LineTimes } from "./documentLines"
+export { forgetLineTimes, lineTimes, lineWords, noteLineTimes, noteOwedLineTimes, VERSIONS_A_READ, type LineTimes } from "./documentLines"
 export {
   accountEntityIds,
   deleteBareTopic,
@@ -483,7 +483,7 @@ export interface OpenStoreOptions {
 /**
  * Opens the database in the data folder and migrates it, copying it into the backups folder first when it already has a schema.
  * Before that copy it clears the hash of every content the log has erased, and after migrating in the backups it keeps. Then it
- * notes when each line of a document was first written wherever that is owed, so that no answer shows a document without it.
+ * notes since when each line of a document has stood in it wherever that is owed, so that no answer shows a document without it.
  */
 export function openStore({ paths, clock, logger, vecExtensionPath, migrations = MIGRATIONS }: OpenStoreOptions): Db {
   const db = openDatabase({ file: paths.dbFile, vecExtensionPath, logger })

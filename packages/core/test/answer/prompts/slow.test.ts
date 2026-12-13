@@ -139,12 +139,12 @@ function linkIn(text: string): CheckName | undefined {
 
 describe("the deeper search's prompt", () => {
   test("has a version name, and its text is the text that name was given to, the words the user's notes come under, a record's field names, a looked-up record's label and a document line's day included", () => {
-    expect(SLOW_PROMPT.version).toBe("slow-8")
+    expect(SLOW_PROMPT.version).toBe("slow-9")
     expect(datedBlock()).toBe(
       "[E9] source: slack · title: Audit log retention · date: 2025-03-14 · visibility: public\n[first written 2025-03-03] {first line}\n{second line}"
     )
     // A change to any text a model reads takes a new version name: change the name, and then this hash.
-    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("21ae23f34f9a2e8e5a96a3341081b108be112e2ad01a4e23c1d07b773c360eee")
+    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("081902ba2ec5aff657aa830972385ad41beeb939439f4d01dfa4fa670dc9669a")
   })
 
   // An answer evaluated on a workspace must come from its excerpts: a model can copy what its instructions hold without reading one.
@@ -179,7 +179,7 @@ describe("the deeper search's prompt", () => {
       "The date is when its text was last written or changed.",
       'A message in an excerpt opens with its author and the time it was written. A line of a meeting opens with "You" or "Them" and how far into the meeting it was said, on the day the meeting\'s title gives.',
       '- The excerpt of an issue or a pull request may end with "History:" and a line for each change of its fields, as "YYYY-MM-DD: field old value → new value", dated with the day of the change.',
-      '- A line of a document may open with "[first written YYYY-MM-DD]": the day that line first appeared in the document, which may be long before the document\'s date.',
+      '- A line of a document may open with "[first written YYYY-MM-DD]": the day since which that line has stood in the document without a break, which may be long before the document\'s date.',
       "- Date each statement by its own day: a message's time, a meeting's day, a change's day, a document line's first-written day. Where that differs from the date of the excerpt it stands in, its own day counts.",
       "- Where two statements of the same thing disagree, the later one counts.",
       "- A decision agreed aloud in a meeting after the latest written decision on the same question is the team's latest word on it. Answer with that value; you may add that the written source still says the old one.",

@@ -27,7 +27,7 @@ export interface Excerpt {
   visibility?: Visibility
   /** For a chunk's excerpt, what its text states that later changes replaced; absent where it states nothing so, and on a record. */
   superseded?: readonly SupersededValue[]
-  /** For a chunk of one document, when each of its lines was first written: each such line opens with that day. */
+  /** For a chunk of one document, since when each of its lines has stood in it: each such line opens with that day. */
   written?: LineTimes
 }
 
@@ -118,7 +118,7 @@ const OPENING = "<evidence>"
 const CLOSING = "</evidence>"
 // The start of anything that reads as a marker of this wrapper, the conversation's or the brief's, however it is spaced or cased.
 const MARKER = /<(?=\s*\/?\s*(?:evidence|conversation|brief))/gi
-// The bracket of a line that opens as an excerpt's label line, or the day a line was first written, does, behind the blanks before it.
+// The bracket of a line that opens as an excerpt's label line, or as a line's day, does, behind the blanks before it.
 const LABEL_OPENING = /^(\s*)\[(?=\s*(?:E\s*\d+\s*\]|first\s+written\b))/gim
 // A form feed and a vertical tab: each breaks a line for whoever reads it, and is no start of a line to a pattern.
 const PAGE_BREAK = /[\f\v]/g
@@ -242,7 +242,7 @@ export function excerptOf(chunk: ChunkRow, n: number, room: number, { superseded
 
 /**
  * A chunk's text with every marker harmless and no line that reads as the next excerpt's label, each line whose words `written` knows
- * opened with the day it was first written. Lines are looked up as stored, before what cannot be seen is dropped from them.
+ * opened with the day since which it has stood. Lines are looked up as stored, before what cannot be seen is dropped from them.
  */
 function shownText(text: string, written: LineTimes | undefined): string {
   const stored = text.split("\n")
@@ -257,7 +257,7 @@ function shownText(text: string, written: LineTimes | undefined): string {
     .join("\n")
 }
 
-/** What a line of a document opens with, in an excerpt and in a checker's segment alike: the day it was written, from its instant. */
+/** What a line of a document opens with, in an excerpt and in a checker's segment alike: its day, from the instant it has stood since. */
 export function writtenMarker(instant: string): string {
   return `[first written ${dayOf(instant)}] `
 }

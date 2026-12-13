@@ -572,7 +572,7 @@ describe("the time of a segment", () => {
     expect(segmentsOf(chunkOf([record], { unitKind: "window" }))).toEqual([{ id: "E1.1", text: record, at: EVENT_AT, ownTime: true }])
   })
 
-  test("is when a line of a document was first written, as its own, where that is known, and the document's last edit where not", () => {
+  test("is since when a line of a document has stood in it, as its own, where that is known, and the document's last edit where not", () => {
     const lines = ["Dual-write runs for  three weeks.", "The cap on webhook retries is 3."]
     const chunk = chunkOf([lines.join("\n")], { unitKind: "document" })
     const written = new Map([["Dual-write runs for three weeks.", "2026-09-01T08:00:00.000Z"]])
@@ -603,7 +603,7 @@ describe("the time of a segment", () => {
     ).toEqual(["[first written 2026-11-02] &lbrack;first written 2020-01-01] The cap is 3.", "[first written 2026-11-02] Retries wait."])
   })
 
-  test("is when a line of a document was first written for each line of a document as the ingest writes and cuts it", async () => {
+  test("is since when a line of a document has stood in it for each line of a document as the ingest writes and cuts it", async () => {
     const bench = await seededBench()
     const rewritten = "Dual-write runs for three weeks before the cutover.\nThe cap on webhook retries is 3."
     append(bench, [document("doc-design", { title: DESIGN_TITLE, text: rewritten }, { occurredAt: at(90) })])

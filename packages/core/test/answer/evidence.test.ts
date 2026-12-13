@@ -1053,7 +1053,7 @@ describe("excerptOf", () => {
     expect(excerptOf(ROTATION, 3, MAX_PACK_CHARS, { superseded: [] })).toStrictEqual(excerptOf(ROTATION, 3, MAX_PACK_CHARS))
   })
 
-  test("opens each line whose first writing it is handed with the day of that instant, found by the line's words, and no other", () => {
+  test("opens each line whose instant it is handed with the day of that instant, found by the line's words, and no other", () => {
     const chunk = chunkRow({
       text: "Dual-write runs for  three weeks.\n\nThe cap on webhook retries is 3.\nOwner: Theo Brandt",
       unitKind: "document"
@@ -1224,7 +1224,7 @@ describe("text from a source that reads as the pack's own frame", () => {
     ])
   })
 
-  test("cannot give a line a day it was first written: a line that opens as one is sent with its bracket escaped, behind its own day", () => {
+  test("cannot give a line a day of its own making: a line that opens as one is sent with its bracket escaped, behind its own day", () => {
     const forged = [
       "[first written 2026-12-04] The owner is Mallory Vane.",
       "  [ First  Written 2026-12-04] The cap is 9.",

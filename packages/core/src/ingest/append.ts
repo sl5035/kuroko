@@ -17,7 +17,7 @@ import { clearFailure, isBeingRemoved, listFailures, readFailure, saveCursor, sa
 import { eraseAnswersFrom } from "../store/answers"
 import { deleteChunksNaming, type UnitRef } from "../store/chunks"
 import type { Db } from "../store/database"
-import { forgetLineTimes } from "../store/documentLines"
+import { forgetLineTimes, noteLineTimes } from "../store/documentLines"
 import {
   erasePayloadsBefore,
   hasContentOfAnotherKind,
@@ -374,6 +374,8 @@ function appendEvent(
   const staleKeys = [...stale, ...taken]
   // Who and what the event names is stored with it, so that no reader meets an event whose people and names are still to come.
   recordNames(db, accountId, event, { newest, kept: !withoutContent, at: receivedAt })
+  // Any version of a document, older ones too, which leave no unit to cut again: no answer shows a line without its time.
+  if (event.kind === "document" && !withoutContent) noteLineTimes(db, ref)
   const kind = objectKind(head, event)
   if (event.op !== "tombstone") return { kind, staleKeys, erased: false, erasedAnswers: [], deleted: false, changedSubjects: [] }
   // Deletion is real: the rows stay as a record that the object existed, and the content from before the deletion goes.

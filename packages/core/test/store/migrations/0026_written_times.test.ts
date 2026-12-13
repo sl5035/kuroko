@@ -48,18 +48,21 @@ const COLUMNS = {
     "source TEXT NOT NULL KEY 2",
     "object_id TEXT NOT NULL KEY 3",
     "line_hash TEXT NOT NULL KEY 4",
-    "first_at TEXT NOT NULL"
+    "first_at TEXT NOT NULL",
+    "last_seq INTEGER NOT NULL"
   ],
   document_line_seen: [
     "account_id TEXT NOT NULL KEY 1",
     "source TEXT NOT NULL KEY 2",
     "object_id TEXT NOT NULL KEY 3",
-    "through_seq INTEGER NOT NULL"
+    "through_seq INTEGER NOT NULL",
+    "latest_seq INTEGER NOT NULL",
+    "latest_at TEXT NOT NULL"
   ]
 }
-// A line of the helpers' account's made-up document, by a made-up hash of its words, and the version it was read through.
-const LINE = { account_id: ACCOUNT, source: "gdrive", object_id: "doc-1", line_hash: "made-up-line-hash", first_at: TIME }
-const SEEN = { account_id: ACCOUNT, source: "gdrive", object_id: "doc-1", through_seq: 1 }
+// A line of the helpers' account's made-up document, by a made-up hash of its words, and how far its versions were read.
+const LINE = { account_id: ACCOUNT, source: "gdrive", object_id: "doc-1", line_hash: "made-up-line-hash", first_at: TIME, last_seq: 1 }
+const SEEN = { account_id: ACCOUNT, source: "gdrive", object_id: "doc-1", through_seq: 1, latest_seq: 1, latest_at: TIME }
 
 /** A database as the build before this migration left it, holding every helper's rows, each filled at the schema it was written for. */
 function filledDatabase(): Db {
@@ -93,7 +96,7 @@ function held(db: Db): { lines: unknown[]; seen: unknown[] } {
   return { lines: db.all("SELECT * FROM document_line"), seen: db.all("SELECT * FROM document_line_seen") }
 }
 
-describe("the migration that keeps when each line of a document was first written", () => {
+describe("the migration that keeps since when each line of a document has stood in it", () => {
   test("is among the migrations once, and erases nothing: it adds two tables and deletes no row", () => {
     expect(MIGRATIONS.filter((migration) => migration.name === NAME).map((migration) => migration.erases ?? false)).toEqual([false])
   })

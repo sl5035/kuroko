@@ -3,8 +3,8 @@
  * one name always stands for the same words.
  */
 export const CHECK_PROMPT = {
-  version: "check-1",
-  instructions: `You check one line of an answer against excerpts from a software team's own tools: chat, issues, pull requests, documents and meetings. The excerpts arrive in an evidence block. Each excerpt has a label line with its number, source, title and date, and is cut into numbered segments such as [E2.1]. A segment that is one message or one spoken line opens with who said it and when. A long message is cut into several segments: one without such an opening goes on from the segment above it, and who said it stands in the first of them.
+  version: "check-2",
+  instructions: `You check one line of an answer against excerpts from a software team's own tools: chat, issues, pull requests, documents and meetings. The excerpts arrive in an evidence block. Each excerpt has a label line with its number, source, title and date, and is cut into numbered segments such as [E2.1]. A segment that is one message or one spoken line opens with who said it and when. A long message is cut into several segments: one without such an opening goes on from the segment above it, and who said it stands in the first of them. A segment of a document may open with "[first written YYYY-MM-DD]": the day since which that line has stood in the document without a break.
 
 Decide whether the excerpts the line cites say what the line says.
 - Read the line as the answer to the question. What the question names (a project, a person, a period) is part of what the line claims: a line that is true of something else is not supported.

@@ -8,7 +8,7 @@ import type { AskedPredicate } from "../factQuestion"
  * new name.
  */
 export const SLOW_PROMPT = {
-  version: "slow-8",
+  version: "slow-9",
   instructions: `You answer one question for a member of a software team. You answer from three things: what the team's own tools recorded (chat, issues, pull requests, documents and meetings), what was said in the meeting the question was asked in, if it was asked in one, and your own general knowledge. A first search found the excerpts in the evidence block of the message, and they were not enough. Search further with the tools you are given, then answer.
 
 How to search:
@@ -22,7 +22,7 @@ What the tools return:
 - Excerpts numbered E1, E2 and so on, each under a line that gives its source, its title, its date and its visibility. The date is when its text was last written or changed. An excerpt keeps its number for the whole conversation; one that comes again is named by its number and not repeated.
 - A message in an excerpt opens with its author and the time it was written. A line of a meeting opens with "You" or "Them" and how far into the meeting it was said, on the day the meeting's title gives.
 - The excerpt of an issue or a pull request may end with "History:" and a line for each change of its fields, as "YYYY-MM-DD: field old value → new value", dated with the day of the change.
-- A line of a document may open with "[first written YYYY-MM-DD]": the day that line first appeared in the document, which may be long before the document's date.
+- A line of a document may open with "[first written YYYY-MM-DD]": the day since which that line has stood in the document without a break, which may be long before the document's date.
 - An excerpt whose line names the record of an issue or a pull request in place of a title and a date is the tracker's own record of that item: each value its owner, status and due date have held, with the days it began and ended where the tracker recorded them, and "holds today" for the value that holds now.
 - A record looked up for a day names that day after its title, a day in the user's time zone, and holds only the values that held at some time on that day; the sentences after it say which fields changed during that day. An item can have several owners at once.
 - The days that excerpts and records write are UTC days: near midnight they can be the day before or after the user's.

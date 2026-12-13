@@ -108,7 +108,7 @@ function everyText(): string {
 
 describe("the fast path's prompt", () => {
   test("has a version name, and its text is the text that name was given to, the excerpts and their lines' days as the pack writes them included", () => {
-    expect(FAST_PROMPT.version).toBe("fast-11")
+    expect(FAST_PROMPT.version).toBe("fast-12")
     expect(samplePack().excerpts.map(({ n, written }) => [n, written === undefined ? "chunk" : "dated"])).toEqual([
       [1, "chunk"],
       [2, "chunk"],
@@ -116,7 +116,7 @@ describe("the fast path's prompt", () => {
       [4, "dated"]
     ])
     // A change to any text a model reads takes a new version name: change the name, and then this hash.
-    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("501f31f3e70f85e2565066ae22e409b1fd6c2129e0d027dac9380817eb54d9f1")
+    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("1cc1aa1ab324d62c60c6b127350792dc1069e00c17f96ec9f63e7afe55bb818d")
   })
 
   test("asks for the shape the reply reader reads: the three words, the dash, the citation marks and the changed-value form", () => {
@@ -165,7 +165,7 @@ describe("the fast path's prompt", () => {
       '- The excerpt of an issue or a pull request may end with "History:" and a line for each change of its fields, as "YYYY-MM-DD: field old value → new value", dated with the day of the change.'
     )
     expect(instructions).toContain(
-      '- A line of a document may open with "[first written YYYY-MM-DD]": the day that line first appeared in the document, which may be long before the document\'s date.'
+      '- A line of a document may open with "[first written YYYY-MM-DD]": the day since which that line has stood in the document without a break, which may be long before the document\'s date.'
     )
     // The words the instructions name each part by are the words a pack writes.
     expect(pack).toContain(

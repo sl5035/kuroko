@@ -594,7 +594,7 @@ describe("a tracker's record a tool shows", () => {
 })
 
 describe("an excerpt of a document's lines", () => {
-  // When two lines of a made-up document were first written: the first long before the document's last edit.
+  // Since when two lines of a made-up document have stood in it: the first since long before the document's last edit.
   const WRITTEN: LineTimes = new Map([
     ["The rollout starts on Monday.", "2026-09-01T08:00:00.000Z"],
     ["The cap is 5 retries.", "2026-10-02T09:30:00.000Z"]
@@ -617,7 +617,7 @@ describe("an excerpt of a document's lines", () => {
     return { writtenOf, asked }
   }
 
-  test("opens each line whose first writing is known with its day when it is shown under a new number, the reader asked once", () => {
+  test("opens each line whose day is known with that day when it is shown under a new number, the reader asked once", () => {
     const { writtenOf, asked } = dating("dated")
     const registry = createExcerptRegistry(firstPack(), new Set(), writtenOf)
     const dated = documentOf("dated")

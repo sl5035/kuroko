@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { seededRandom } from "../../src/platform/random"
-import { lineTimes, MIGRATIONS, noteLineTimes, openStore, type Db, type ObjectRef } from "../../src/store"
+import { forgetLineTimes, lineTimes, MIGRATIONS, noteLineTimes, openStore, VERSIONS_A_READ, type Db, type ObjectRef } from "../../src/store"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 import { ACCOUNT, append, at, connect, deriveQueued, document, openBench, removal, START, type Bench } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
@@ -11,8 +11,9 @@ const DESIGN: ObjectRef = { accountId: ACCOUNT, source: "gdrive", objectId: "doc
 const CAP = "The cap on webhook retries is 3."
 const DUAL_WRITE = "Dual-write runs for two weeks before the cutover."
 const OWNER = "Theo Brandt owns the cutover."
-// The schema of the build before the one that notes when lines were written.
-const BEFORE_LINES = MIGRATIONS.findIndex((migration) => migration.name === "written_times")
+const RAVI = "Owner: Ravi Menon"
+const INGRID = "Owner: Ingrid Solberg"
+const WRITTEN_TIMES_VERSION = MIGRATIONS.find((migration) => migration.name === "written_times")?.version ?? 0
 
 /** A version of the made-up design document, with these lines, saved so many minutes after the start. */
 function version(minutes: number, lines: readonly string[]): SourceEvent {
@@ -27,7 +28,7 @@ async function saved(bench: Bench, ...versions: SourceEvent[]): Promise<void> {
   }
 }
 
-/** When the design document's lines were first written, by each line as given. */
+/** Since when the design document's lines have stood in it, by each line as given. */
 function timesOf(db: Db, lines: readonly string[]): Record<string, string> {
   return Object.fromEntries(lineTimes(db, DESIGN, lines))
 }
@@ -38,7 +39,7 @@ function rowsHeld(db: Db): { lines: number; seen: number } {
   return { lines, seen }
 }
 
-describe("when a document's lines were first written", () => {
+describe("since when a document's lines have stood in it", () => {
   test("is the time of the version that first held each, through two versions", async () => {
     const bench = openBench()
 
@@ -55,23 +56,44 @@ describe("when a document's lines were first written", () => {
     expect(timesOf(bench.db, [CAP, DUAL_WRITE, OWNER])).toEqual({ [CAP]: at(0), [DUAL_WRITE]: at(0), [OWNER]: at(60) })
   })
 
-  test("stays the first version's for a line a version deleted and a later one wrote again", async () => {
+  test("is the time a line came back for one a version deleted and a later one wrote again, and the first for one never gone", async () => {
     const bench = openBench()
 
-    await saved(bench, version(0, [CAP, DUAL_WRITE]), version(60, [CAP]), version(120, [CAP, DUAL_WRITE]))
+    await saved(bench, version(0, [RAVI, CAP]), version(60, [INGRID, CAP]), version(120, [RAVI, CAP]))
 
-    expect(timesOf(bench.db, [CAP, DUAL_WRITE])).toEqual({ [CAP]: at(0), [DUAL_WRITE]: at(0) })
+    expect(timesOf(bench.db, [RAVI, INGRID, CAP])).toEqual({ [RAVI]: at(120), [INGRID]: at(60), [CAP]: at(0) })
   })
 
-  test("is the earlier version's when a version older than one already read is stored after it", async () => {
+  test("counts a line a version holds twice once: it goes on in its run", async () => {
     const bench = openBench()
-    await saved(bench, version(60, [CAP, OWNER]))
 
-    append(bench, [version(0, [CAP])])
-    const read = noteLineTimes(bench.db, DESIGN)
+    await saved(bench, version(0, [CAP]), version(60, [CAP, DUAL_WRITE, CAP]))
 
-    expect(read).toBe(1)
-    expect(timesOf(bench.db, [CAP, OWNER])).toEqual({ [CAP]: at(0), [OWNER]: at(60) })
+    expect(timesOf(bench.db, [CAP, DUAL_WRITE])).toEqual({ [CAP]: at(0), [DUAL_WRITE]: at(60) })
+  })
+
+  test("is noted as each version is stored, a version older than the latest included, though no cut follows that one", async () => {
+    const bench = openBench()
+    await saved(bench, version(60, [INGRID, CAP]))
+
+    append(bench, [version(0, [RAVI, CAP])])
+
+    expect(timesOf(bench.db, [RAVI, INGRID, CAP])).toEqual({ [RAVI]: at(0), [INGRID]: at(60), [CAP]: at(0) })
+    expect(noteLineTimes(bench.db, DESIGN)).toBe(0)
+  })
+
+  test.each([
+    ["in the order they were written", [0, 1, 2]],
+    ["the latest first", [2, 0, 1]],
+    ["the middle one last", [0, 2, 1]],
+    ["the earliest last", [1, 2, 0]]
+  ])("is the same whatever order the versions are stored in: %s", (_order, order) => {
+    const bench = openBench()
+    const versions = [version(0, [RAVI, CAP]), version(60, [INGRID, CAP]), version(120, [RAVI, CAP, CAP])]
+
+    for (const place of order) append(bench, [versions[place] ?? version(0, [])])
+
+    expect(timesOf(bench.db, [RAVI, INGRID, CAP])).toEqual({ [RAVI]: at(120), [INGRID]: at(60), [CAP]: at(0) })
   })
 
   test("is found for a line by its words, its blanks made one space and none at either end, and for no blank line", async () => {
@@ -87,6 +109,22 @@ describe("when a document's lines were first written", () => {
     await saved(bench, version(0, [CAP]), version(60, [CAP, OWNER]))
 
     expect(noteLineTimes(bench.db, DESIGN)).toBe(0)
+  })
+
+  test("reads a history a hundred versions at a time, and a run of a line goes on from one read to the next", () => {
+    const bench = openBench()
+    // The cap is in every version; the owner line leaves at the hundredth and comes back at the hundred and first.
+    const versions = Array.from({ length: VERSIONS_A_READ + 1 }, (_each, place) =>
+      version(place, place === VERSIONS_A_READ - 1 ? [CAP] : [CAP, OWNER, `Save ${place + 1}`])
+    )
+    append(bench, versions)
+    forgetLineTimes(bench.db, DESIGN)
+
+    const read = noteLineTimes(bench.db, DESIGN)
+
+    expect(VERSIONS_A_READ).toBe(100)
+    expect(read).toBe(101)
+    expect(timesOf(bench.db, [CAP, OWNER, "Save 100", "Save 101"])).toEqual({ [CAP]: at(0), [OWNER]: at(100), "Save 101": at(100) })
   })
 
   test("goes with the document's content at its deletion, and a version written after it is read anew", async () => {
@@ -105,21 +143,19 @@ describe("when a document's lines were first written", () => {
   })
 })
 
-describe("a store of a build that noted no line's first writing", () => {
-  /** A data folder whose store has the schema before the lines were noted, and holds two versions of the design document. */
+describe("a store of a build that noted no line's day", () => {
+  /**
+   * A data folder whose store holds two versions of the design document, at the schema of the build before the one that notes the lines:
+   * stored by this build, which notes them, then without the two tables and at the version before them.
+   */
   function olderHome() {
     const home = ownTempHome()
     const clock = new FakeClock(START)
-    const older = openStore({
-      paths: home.paths,
-      clock,
-      logger: new MemoryLogger(),
-      vecExtensionPath: null,
-      migrations: MIGRATIONS.slice(0, BEFORE_LINES)
-    })
-    connect(older, ACCOUNT)
-    append({ db: older, clock, random: seededRandom(1), logger: new MemoryLogger() }, [version(0, [CAP]), version(60, [CAP, OWNER])])
-    older.close()
+    const store = openStore({ paths: home.paths, clock, logger: new MemoryLogger(), vecExtensionPath: null })
+    connect(store, ACCOUNT)
+    append({ db: store, clock, random: seededRandom(1), logger: new MemoryLogger() }, [version(0, [CAP]), version(60, [CAP, OWNER])])
+    store.exec(`DROP TABLE document_line; DROP TABLE document_line_seen; PRAGMA user_version = ${WRITTEN_TIMES_VERSION - 1}`)
+    store.close()
     return home
   }
 
