@@ -85,7 +85,8 @@ const SEARCH_HIT_SCHEMA = z.strictObject({
   url: z.string().nullable(),
   ts: TIME_SCHEMA,
   visibility: VISIBILITY_SCHEMA,
-  // How well the text matches, once the legs' lists are fused; greater is better. A hit found by a key comes first whatever its score.
+  // The reciprocal ranks of its places in the legs' lists, added. The hits' order, not this, says which is best: a key's hits come
+  // first, and a ranked search also orders by a hybrid search's first three and by whether a reading found a chunk settling nothing.
   score: z.number(),
   // The legs of the search that found the hit.
   legs: z.array(SEARCH_LEG_SCHEMA)
