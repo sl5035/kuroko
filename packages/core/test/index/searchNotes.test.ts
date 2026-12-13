@@ -97,6 +97,37 @@ describe("searchNotes", () => {
     expect(found(db, index, target, { limit: 200, exceptMeeting: "meeting-2" })).toHaveLength(76)
   })
 
+  test("returns as many chunks as asked for, each by its nearest note, when every chunk has many notes close together", () => {
+    const { db } = openVectorBench()
+    const index = wordIndex(db, { model: "hand-made", dimensions: 64 })
+    const random = seededRandom(23)
+    const target = unit(Float32Array.from({ length: 64 }, () => random.next() * 2 - 1))
+    const best = new Map<string, number>()
+    // Six notes a chunk, all close to the query: the hundred nearest notes are of fewer than thirty chunks.
+    db.transaction(() => {
+      for (let n = 0; n < 40; n++) {
+        const vectors = Array.from({ length: 6 }, () => near(target, 0.05, random))
+        noted(
+          db,
+          index,
+          chunkOf(`grouped-${n} is close`),
+          vectors.map((_, place) => `note ${n} ${place}`),
+          vectors
+        )
+        best.set(
+          `grouped-${n}`,
+          Math.max(...vectors.map((vector) => vector.reduce((sum, value, at) => sum + value * (target[at] ?? 0), 0)))
+        )
+      }
+    })
+    const exhaustive = [...best.entries()].sort(([, a], [, b]) => b - a).map(([id]) => id)
+
+    const hits = searchNotes(db, index, target, { limit: 30 })
+
+    expect(hits.map((hit) => hit.chunkId)).toEqual(exhaustive.slice(0, 30))
+    for (const hit of hits) expect(hit.score).toBeCloseTo(best.get(hit.chunkId) ?? -1, 5)
+  })
+
   describe("what it never returns", () => {
     test("a chunk whose notes wait for their vectors, or that has none", () => {
       const { db } = openVectorBench()
