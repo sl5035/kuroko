@@ -113,8 +113,8 @@ function currentReading({ version, model }: { version: number; model?: number })
   return `SELECT 1 FROM chunk_reading r WHERE r.chunk_rowid = c.rowid AND r.text_hash = c.text_hash AND r.version = ?${version}${byModel}`
 }
 /**
- * Queues each chunk of a unit that is read and has no current reading by the instructions `version`. One that waits already starts
- * again: due anew, so that a meeting's stretches wait for it to be quiet, and with no failed try counted against its new text.
+ * Queues each chunk of a unit that is read and has no current reading by the instructions `version`. One that waits keeps its time and
+ * its tries: a chunk whose title or text changed left the queue as it was written, and is queued anew here.
  */
 export function queueUnitForNotes(
   db: Db,
@@ -129,7 +129,7 @@ export function queueUnitForNotes(
      FROM chunk c CROSS JOIN source_account s ON s.id = c.account_id
      WHERE c.account_id = ?3 AND c.source = ?4 AND c.unit_key = ?5 AND ${isRead({ meetings: 6, loaded: 7 })}
        AND NOT EXISTS (${currentReading({ version: 8 })})
-     ON CONFLICT (chunk_rowid) DO UPDATE SET due_at = excluded.due_at, long_reply = 0, attempts = 0, last_error = NULL, failed_at = NULL`,
+     ON CONFLICT (chunk_rowid) DO NOTHING`,
     due.dueAt,
     due.meetingDueAt,
     accountId,

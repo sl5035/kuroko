@@ -660,6 +660,35 @@ describe("the reading of the chunks that wait", () => {
     expect(logger.records.find((record) => record.event === "notes_read")?.fields).toMatchObject({ chunks: 1, unconfigured: 1 })
   })
 
+  test("keeps the time and tries of a chunk that waits when its unit is cut again with its text the same, and starts it anew once that changes", async () => {
+    const { seams, openai, db, clock } = openReadingBench()
+    const keys = chunkOf("keys are rotated every quarter", { accountId: RUN, unitKind: "thread", unitKey: "thread:1" })
+    waiting(seams, [keys])
+    openai.noteReplyAlways([{ fail: new ProviderError("openai", "bad_request", 400) }])
+    const read = reader(seams)
+    for (let run = 1; run <= MOST_READING_TRIES; run++) {
+      await read()
+      if (run < MOST_READING_TRIES) clock.advance(Date.parse(tries(db)[0]?.dueAt ?? "") - clock.now())
+    }
+    const setAside = tries(db)
+    clock.advance(1_000)
+
+    // A new message in the thread: its cut writes the thread's second chunk, and queues the unit.
+    waiting(seams, [chunkOf("lunch is pizza on friday", { accountId: RUN, unitKind: "thread", unitKey: "thread:1", ordinal: 1 })])
+    const recut = tries(db).find(({ chunkId }) => chunkId === "keys")
+    waiting(seams, [{ ...keys, text: "keys are rotated every month", textHash: sha256("keys\nkeys are rotated every month") }])
+
+    expect(setAside).toEqual([expect.objectContaining({ chunkId: "keys", attempts: MOST_READING_TRIES, lastError: "bad_request" })])
+    expect(recut).toEqual(setAside[0])
+    expect(tries(db).find(({ chunkId }) => chunkId === "keys")).toEqual({
+      chunkId: "keys",
+      dueAt: new Date(clock.now()).toISOString(),
+      longReply: 0,
+      attempts: 0,
+      lastError: null
+    })
+  })
+
   test("stores nothing for a chunk whose text changed while the model read it, which waits to be read as it is now", async () => {
     const { seams, openai, db, clock, logger } = openReadingBench()
     waiting(seams, [KEYS])

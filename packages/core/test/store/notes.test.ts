@@ -191,15 +191,20 @@ describe("queueUnitForNotes", () => {
     expect(tries(db)).toEqual([{ chunkId: "keys", dueAt: at(3), longReply: 0, attempts: 0, lastError: null, failedAt: null }])
   })
 
-  test("makes a chunk that waits due anew", () => {
+  test("leaves a chunk that waits as it is, its time and its tries, while its title and text are the same", () => {
     const { db } = openReadingBench()
     const [stretch] = stored(db, [chunkOf("we ship the beta in may", { accountId: MEETINGS_ACCOUNT, unitKind: "meeting" })])
     if (stretch === undefined) throw new Error("no chunk was stored")
-
     queueUnitForNotes(db, stretch, DUE, CORE_ONLY, VERSION)
+    postponeReadings(db, [{ chunkRowid: rowidOf(db, "we"), dueAt: at(4), failure: "bad_request" }], at(1))
+    const waited = tries(db)
+
+    // Written again with only its time changed, as a cut that finds the same words in a newer version writes it.
+    writeChunk(db, { ...stretch, ts: at(3) })
     queueUnitForNotes(db, stretch, { dueAt: at(5), meetingDueAt: at(6) }, CORE_ONLY, VERSION)
 
-    expect(queue(db)).toEqual([{ chunkId: "we", dueAt: at(6) }])
+    expect(waited).toEqual([{ chunkId: "we", dueAt: at(4), longReply: 0, attempts: 1, lastError: "bad_request", failedAt: at(1) }])
+    expect(tries(db)).toEqual(waited)
   })
 })
 
@@ -336,6 +341,8 @@ describe("a try that needs room for a long reply, or failed", () => {
       dueReadings(db, { now: at(1), limit: 5, longLimit: 1 }).map(({ chunkId, longReply }) => ({ chunkId, longReply }))
 
     const first = taken()
+    // Its text changed: it is queued anew, due after the two that wait for a long reply.
+    writeChunk(db, ran("rollout starts on tuesday", { id: "rollout" }))
     queueUnitForNotes(db, rollout, { dueAt: at(2), meetingDueAt: at(2) }, CORE_ONLY, VERSION)
     const long = taken()
 
@@ -353,6 +360,7 @@ describe("a try that needs room for a long reply, or failed", () => {
     const taken = { chunkRowid: rowidOf(db, "keys"), textHash: keys.textHash }
     const going = { chunkRowid: rowidOf(db, "lunch"), textHash: lunch.textHash }
     writeChunk(db, ran("keys are rotated every month", { id: "keys" }))
+    queueUnitForNotes(db, keys, DUE, CORE_ONLY, VERSION)
     setAccountStatus(db, "acct-going", "disconnected")
 
     expect([stillToRead(db, taken), stillToRead(db, going)]).toEqual([false, false])
@@ -470,13 +478,14 @@ describe("writeReading and readReading", () => {
     expect(readingRows(db)).toMatchObject({ chunk_reading: 1, chunk_note: 1 })
   })
 
-  test("store nothing for a chunk whose text changed while it was read, which keeps its place in the queue", () => {
+  test("store nothing for a chunk whose text changed while it was read, which waits in the queue to be read as it is now", () => {
     const { db } = openReadingBench()
     const [keys] = stored(db, [ran("keys are rotated every quarter")])
     if (keys === undefined) throw new Error("no chunk was stored")
     queueUnitForNotes(db, keys, DUE, CORE_ONLY, VERSION)
     const reading = readingOf(db, keys, ["Keys are rotated every quarter."])
     writeChunk(db, ran("keys are rotated every month", { id: "keys" }))
+    queueUnitForNotes(db, keys, DUE, CORE_ONLY, VERSION)
 
     expect(writeReading(db, reading, undefined)).toBe(false)
     expect(readReading(db, "keys")).toBeUndefined()

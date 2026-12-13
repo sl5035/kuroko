@@ -243,6 +243,8 @@ export function writeChunk(db: Db, chunk: ChunkRow): void {
       title,
       text
     )
+    // A chunk that says something else leaves the queue of chunks to read: queued anew, no failed try of its old words counts.
+    db.run("DELETE FROM note_queue WHERE chunk_rowid = (SELECT rowid FROM chunk WHERE id = ?)", chunk.id)
   }
   syncChunkVectors(db, chunk)
 }
