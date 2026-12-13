@@ -1,0 +1,77 @@
+Comparison | field | mine | analysis
+timeline-full,rag-wide@primary | n | 720 | 720
+timeline-full,rag-wide@primary | firstOnly | 29 | 29
+timeline-full,rag-wide@primary | secondOnly | 159 | 159
+timeline-full,rag-wide@primary | difference | -0.18055555555555555 | -0.18055555555555555
+timeline-full,rag-wide@primary | pValue | 6.429813466813073e-23 | 6.429813466813076e-23
+timeline-full,rag-wide@primary | holmP | 4.500869426769152e-22 | 4.500869426769153e-22
+timeline-full,same-layout@primary | n | 720 | 720
+timeline-full,same-layout@primary | firstOnly | 39 | 39
+timeline-full,same-layout@primary | secondOnly | 98 | 98
+timeline-full,same-layout@primary | difference | -0.08194444444444444 | -0.08194444444444444
+timeline-full,same-layout@primary | pValue | 4.870586356414965e-07 | 4.870586356414963e-07
+timeline-full,same-layout@primary | holmP | 1.4611759069244896e-06 | 1.461175906924489e-06
+timeline-full,rag-wide@primary@staleContainer=true | n | 80 | 80
+timeline-full,rag-wide@primary@staleContainer=true | firstOnly | 3 | 3
+timeline-full,rag-wide@primary@staleContainer=true | secondOnly | 37 | 37
+timeline-full,rag-wide@primary@staleContainer=true | difference | -0.425 | -0.425
+timeline-full,rag-wide@primary@staleContainer=true | pValue | 1.946500560734421e-08 | 1.946500560734421e-08
+timeline-full,rag-wide@primary@staleContainer=true | holmP | 7.786002242937684e-08 | 7.786002242937684e-08
+timeline-full,rag-wide@primary@lookAlike!=none | n | 360 | 360
+timeline-full,rag-wide@primary@lookAlike!=none | firstOnly | 21 | 21
+timeline-full,rag-wide@primary@lookAlike!=none | secondOnly | 80 | 80
+timeline-full,rag-wide@primary@lookAlike!=none | difference | -0.1638888888888889 | -0.1638888888888889
+timeline-full,rag-wide@primary@lookAlike!=none | pValue | 2.726637769573417e-09 | 2.726637769573417e-09
+timeline-full,rag-wide@primary@lookAlike!=none | holmP | 1.3633188847867085e-08 | 1.3633188847867085e-08
+timeline-full,rag-wide@primary@newestShown=no | n | 307 | 307
+timeline-full,rag-wide@primary@newestShown=no | firstOnly | 21 | 21
+timeline-full,rag-wide@primary@newestShown=no | secondOnly | 93 | 93
+timeline-full,rag-wide@primary@newestShown=no | difference | -0.23452768729641693 | -0.23452768729641693
+timeline-full,rag-wide@primary@newestShown=no | pValue | 5.312398934140964e-12 | 5.3123989341409646e-12
+timeline-full,rag-wide@primary@newestShown=no | holmP | 3.1874393604845784e-11 | 3.1874393604845784e-11
+wide-full,rag-wide@primary | n | 720 | 720
+wide-full,rag-wide@primary | firstOnly | 28 | 28
+wide-full,rag-wide@primary | secondOnly | 43 | 43
+wide-full,rag-wide@primary | difference | -0.020833333333333332 | -0.020833333333333332
+wide-full,rag-wide@primary | pValue | 0.09592363141082376 | 0.09592363141082377
+wide-full,rag-wide@primary | holmP | 0.09592363141082376 | 0.09592363141082377
+wide-full,rag-wide@primary@newestShown=no | n | 307 | 307
+wide-full,rag-wide@primary@newestShown=no | firstOnly | 24 | 24
+wide-full,rag-wide@primary@newestShown=no | secondOnly | 6 | 6
+wide-full,rag-wide@primary@newestShown=no | difference | 0.05863192182410423 | 0.05863192182410423
+wide-full,rag-wide@primary@newestShown=no | pValue | 0.001430906355381012 | 0.001430906355381012
+wide-full,rag-wide@primary@newestShown=no | holmP | 0.002861812710762024 | 0.002861812710762024
+timeline-full,rag-wide@kind!=changed@kind!=history | n | 420 | 420
+timeline-full,rag-wide@kind!=changed@kind!=history | firstOnly | 3 | 3
+timeline-full,rag-wide@kind!=changed@kind!=history | secondOnly | 8 | 8
+timeline-full,rag-wide@kind!=changed@kind!=history | difference | -0.011904761904761904 | -0.011904761904761904
+timeline-full,rag-wide@kind!=changed@kind!=history | pValue | 0.2265625 | 0.2265625
+timeline-full,rag-wide@kind!=changed@kind!=history | holmP | None | None
+wide-full,rag-wide@kind!=changed@kind!=history | n | 420 | 420
+wide-full,rag-wide@kind!=changed@kind!=history | firstOnly | 1 | 1
+wide-full,rag-wide@kind!=changed@kind!=history | secondOnly | 3 | 3
+wide-full,rag-wide@kind!=changed@kind!=history | difference | -0.004761904761904762 | -0.004761904761904762
+wide-full,rag-wide@kind!=changed@kind!=history | pValue | 0.625 | 0.625
+wide-full,rag-wide@kind!=changed@kind!=history | holmP | None | None
+
+Version | answers without error | my median ms | analysis median ms
+timeline-full | 1680 | 899.0 | 1105   <-- MISMATCH
+wide-full | 1680 | 951.0 | 1550   <-- MISMATCH
+rag-wide | 1680 | 942.0 | 1336   <-- MISMATCH
+
+Check: median of ms + retrievalMs (answers without error) | analysis median ms | rows with ms < retrievalMs
+timeline-full | 1105.0 | 1105 | 1
+wide-full | 1550.0 | 1550 | 23
+rag-wide | 1336.0 | 1336 | 0
+
+newestShown over all 1680 questions: yes 1012, no 548, no value 120
+
+Rule:
+A (timeline-full vs rag-wide): {"beatsByFivePointsHolm": false, "primaryDifference": -0.18055555555555555, "primaryHolmP": 4.500869426769152e-22, "harmWithinOnePoint": false, "harmDifference": -0.011904761904761904, "medianGapMs": -43.0, "medianWithin300": true, "passes": false, "medianGapMsWithRetrieval": -231.0, "passesWithRetrievalTime": false}
+B (wide-full vs rag-wide): {"beatsByFivePointsHolm": false, "primaryDifference": -0.020833333333333332, "primaryHolmP": 0.09592363141082376, "harmWithinOnePoint": true, "harmDifference": -0.004761904761904762, "medianGapMs": 9.0, "medianWithin300": true, "passes": false, "medianGapMsWithRetrieval": 214.0, "passesWithRetrievalTime": false}
+
+Notes: none
+Mismatches: 3
+  timeline-full medianMs: mine 899.0, analysis 1105
+  wide-full medianMs: mine 951.0, analysis 1550
+  rag-wide medianMs: mine 942.0, analysis 1336

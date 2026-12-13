@@ -1,0 +1,41 @@
+% Accuracy on the primary questions against the median time of an answer, a point a version, from test.jsonl.
+% \input it in a document that loads pgfplots.
+\begin{tikzpicture}
+  \begin{axis}[
+    xmode=log,
+    xlabel={Median time of an answer (ms)},
+    ylabel={Accuracy on the primary questions},
+    enlarge x limits=0.2,
+    enlarge y limits=0.1,
+    clip=false,
+    nodes near coords,
+    point meta=explicit symbolic,
+    every node near coord/.append style={font=\scriptsize, anchor=west}
+  ]
+    \addplot+[only marks, mark=*] coordinates {
+      (1093.5, 0.565278) [rag-lines]
+      (1336, 0.719444) [rag-wide]
+      (1320, 0.620833) [same-layout]
+      (1186, 0.997222) [read-all]
+      (1098.5, 0.520833) [timeline-built]
+      (1105, 0.538889) [timeline-full]
+      (1102, 0.543056) [full-no-spoken]
+      (1110, 0.541667) [full-no-marks]
+      (1094, 0.519444) [full-no-linking]
+      (753, 0.494444) [rag-small]
+      (757.5, 0.488889) [rag-history-small]
+      (760, 0.506944) [rag-lines-small]
+      (993, 0.6125) [rag-wide-small]
+      (968, 0.565278) [same-layout-small]
+      (796, 0.727778) [read-all-small]
+      (762, 0.470833) [timeline-built-small]
+      (763, 0.505556) [timeline-full-small]
+      (1086.5, 0.526389) [rag-new]
+      (1090.5, 0.523611) [rag-history-new]
+      (1100, 0.523611) [timeline-tracker]
+      (1550, 0.698611) [wide-full]
+      (6822.5, 0.583333) [agent]
+      (1662.5, 0.370833) [product]
+    };
+  \end{axis}
+\end{tikzpicture}
