@@ -4,6 +4,7 @@ import { PROTOCOL_VERSION, SOURCE_SECRET_SLOTS } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { createAnswerEngine } from "../../src/answer/engine"
 import { CONNECTORS } from "../../src/connectors/registry"
+import { createRanker } from "../../src/index/ranking"
 import { createRetriever } from "../../src/index/retrieval"
 import { servingExtractionModel } from "../../src/ingest/extract"
 import { VERDICT_ROLE } from "../../src/ingest/verdictPrompt"
@@ -54,6 +55,7 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
   const { secrets, stt, sessionService, meetingLog, relay } = liveParts({ bench, secrets: keys })
   const { models, registry } = modelsOver(bench, [], secrets)
   const retrieve = createRetriever({ ...bench, models })
+  const rank = createRanker({ ...bench, models })
   const { files, http, sockets, workers, allowList } = createTestPlatform({ clock: bench.clock, logger: bench.logger })
   const budget = createBudget({ ...bench, secrets, catalog: CATALOG, costOf })
   const suggestions = createCoreSuggestions({
@@ -93,12 +95,13 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     models,
     budget,
     retrieve,
+    rank,
     extractionModel: () => servingExtractionModel(bench.db, secrets, CATALOG),
     verdictModel: () => servingModel(VERDICT_ROLE, readSettings(bench.db, bench.logger), secrets, CATALOG)?.model ?? null,
     answers: createAnswerEngine({
       ...bench,
       runner: models,
-      retrieve,
+      retrieve: rank,
       bringUpToDate: upToDateOn(bench),
       sink: () => {},
       saidTo: (id) => sessionService.session.saidTo(id),

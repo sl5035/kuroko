@@ -14,7 +14,7 @@ import {
   readReading,
   restartReadingWaits,
   restReadings,
-  settlingChunks,
+  chunkSettlements,
   stillToRead,
   tallyReadings,
   writeReading,
@@ -546,8 +546,8 @@ describe("tallyReadings", () => {
   })
 })
 
-describe("settlingChunks", () => {
-  test("names the chunks a reading found a statement in, and every chunk of an issue or a pull request, read or not", () => {
+describe("chunkSettlements", () => {
+  test("says a chunk settles something once its reading found a statement, and nothing once it found none; an item always settles", () => {
     const { db } = openReadingBench()
     const chunks = stored(db, [
       ran("keys are rotated every quarter"),
@@ -564,10 +564,16 @@ describe("settlingChunks", () => {
     writeReading(db, readingOf(db, rollout, [], { outcome: "unanswered" }), undefined)
     const rowids = chunks.map((chunk) => rowidOf(db, chunk.id))
 
-    const settling = settlingChunks(db, rowids)
+    const settles = chunkSettlements(db, rowids)
 
-    expect([...settling].sort((a, b) => a - b)).toEqual([rowidOf(db, "keys"), rowidOf(db, "ENG-101"), rowidOf(db, "pr")])
-    expect(settlingChunks(db, [rowidOf(db, "lunch"), 999])).toEqual(new Set())
+    // Nothing is known of a chunk whose reading went unanswered, or that was not read.
+    expect([...settles].sort(([a], [b]) => a - b)).toEqual([
+      [rowidOf(db, "keys"), true],
+      [rowidOf(db, "lunch"), false],
+      [rowidOf(db, "ENG-101"), true],
+      [rowidOf(db, "pr"), true]
+    ])
+    expect(chunkSettlements(db, [rowidOf(db, "lunch"), 999])).toEqual(new Map([[rowidOf(db, "lunch"), false]]))
   })
 })
 

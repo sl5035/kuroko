@@ -18,7 +18,7 @@ import { focusHeldBack } from "./support/screen"
 /** A question the scripted provider answers from the sample workspace, with a line that cites its source. */
 const OWNER = "Who owns ENG-101, the billing migration?"
 const OWNER_LINE = "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor)"
-/** A question none of whose words is in the sample workspace, so the core finds nothing to answer it from. */
+/** A question none of whose words is in the sample workspace: search by meaning still brings its chunks, and none of them answers it. */
 const BUDGET = "What is the budget?"
 /**
  * A question the scripted provider answers only through a deeper search: its first reply says that one is needed, and the
@@ -103,7 +103,9 @@ test("nothing that arrives takes the focus or opens a window: not the lines of a
   await expect(answers.first().getByRole("status")).toHaveText("Cited")
   await expect(answers.first().getByText(OWNER_LINE)).toBeVisible()
   await ask(panel, BUDGET)
-  await expect(answers.nth(1).getByRole("status")).toHaveText("Not recorded · Nothing in your sources matches the question.")
+  await expect(answers.nth(1).getByRole("status")).toHaveText(
+    "Not recorded · The model read what was found and said that the answer is not recorded there."
+  )
   await core.call("secrets.set", { name: "openai.apiKey", value: null })
   await ask(panel, OWNER)
   await expect(answers.nth(2).getByRole("button", { name: "Open Settings" })).toBeVisible()

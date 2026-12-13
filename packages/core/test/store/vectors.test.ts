@@ -1,6 +1,6 @@
 import fs from "node:fs"
 import { describe, expect, test } from "vitest"
-import { searchVectors } from "../../src/index/vectors"
+import { searchNotes, searchVectors } from "../../src/index/vectors"
 import { KurokoError } from "../../src/platform/errors"
 import {
   correctVectorTimes,
@@ -11,8 +11,11 @@ import {
   ensureVectorIndex,
   findVectorIndex,
   hasVectors,
+  layOutSignBits,
   nextEmbeddingAt,
+  notesTable,
   openDatabase,
+  openStore,
   otherIndexes,
   postponeEmbeddings,
   queueUnembedded,
@@ -25,9 +28,11 @@ import {
   vectorBytes,
   writeChunk,
   writeVectors,
+  type ChunkRow,
   type Db,
   type VectorIndex
 } from "../../src/store"
+import { MemoryLogger } from "../../src/testing/index"
 import {
   chunkOf,
   embedded,
@@ -35,6 +40,7 @@ import {
   fullVectorRows,
   openVectorBench,
   queued,
+  readWith,
   rowidOf,
   storedVectors,
   WORD_MODEL,
@@ -42,6 +48,7 @@ import {
   wordVector
 } from "../index/support"
 import { ACCOUNT, at, connect, OTHER_ACCOUNT, type Bench } from "../ingest/support"
+import { ownTempHome } from "../platform/support"
 import { closing } from "./support"
 
 const OTHER_MODEL = { model: "word-hash-2", dimensions: 64 }
@@ -963,6 +970,82 @@ describe("countVectors and hasVectors", () => {
     expect(nothing).toEqual({ counts: { embedded: 0, waiting: 0 }, any: false })
     expect({ counts: countVectors(db, index), any: hasVectors(db, index) }).toEqual({ counts: { embedded: 2, waiting: 1 }, any: true })
     expect({ counts: countVectors(db, other), any: hasVectors(db, other) }).toEqual({ counts: { embedded: 0, waiting: 2 }, any: false })
+  })
+})
+
+/** How many sign bits each block of a table of them has room for, block by block. */
+function blocksOf(db: Db, table: string): number[] {
+  return db.all<{ size: number }>(`SELECT size FROM ${table}_chunks ORDER BY chunk_id`).map((block) => block.size)
+}
+
+/** Every row a table of sign bits holds, with its bits as hexadecimal digits. */
+function signBitRows(db: Db, table: string): unknown[] {
+  return db.all(`SELECT rowid, source, CAST(ts AS TEXT) AS ts, hex(embedding_bits) AS bits FROM ${table} ORDER BY rowid`)
+}
+
+describe("the tables of sign bits", () => {
+  test("hold 64 to a block, a chunk's and a note's alike: the 65th of a source starts a second block", () => {
+    const { db } = openVectorBench()
+    const index = wordIndex(db)
+    const tables = [index.name, notesTable(index.name)]
+    const kept = (n: number): void => {
+      const chunk = chunkOf(`chunk-${n} is kept`)
+      embedded(db, index, chunk)
+      readWith(db, index, chunk, [`chunk ${n} settles a question`])
+    }
+    db.transaction(() => Array.from({ length: 64 }, (_, n) => kept(n)))
+    const sixtyFour = tables.map((table) => blocksOf(db, table))
+
+    kept(64)
+
+    expect(sixtyFour).toEqual([[64], [64]])
+    expect(tables.map((table) => blocksOf(db, table))).toEqual([
+      [64, 64],
+      [64, 64]
+    ])
+  })
+
+  test("those an older build made with blocks of 1,024 are laid out anew as the store opens, with every row and what searches find", () => {
+    const bench = openVectorBench()
+    const index = wordIndex(bench.db)
+    const tables = [index.name, notesTable(index.name)]
+    for (const table of tables) {
+      bench.db.exec(
+        `DROP TABLE ${table}; CREATE VIRTUAL TABLE ${table} USING vec0(source text partition key, embedding_bits bit[256], ts integer)`
+      )
+    }
+    const chunks: ChunkRow[] = [KEYS, LUNCH, ROLLOUT]
+    for (const chunk of chunks) {
+      embedded(bench.db, index, chunk)
+      readWith(bench.db, index, chunk, [`the ${chunk.id} are settled`, `who owns the ${chunk.id}`])
+    }
+    const question = wordVector("who rotates the keys")
+    const state = (db: Db): { blocks: number[][]; rows: unknown[][]; byChunk: unknown[]; byNote: unknown[] } => ({
+      blocks: tables.map((table) => blocksOf(db, table)),
+      rows: tables.map((table) => signBitRows(db, table)),
+      byChunk: searchVectors(db, index, question, { limit: 10 }),
+      byNote: searchNotes(db, index, question, { limit: 10 })
+    })
+    const before = state(bench.db)
+    const withoutExtension = reopened(bench, null)
+    const laidOutWithout = layOutSignBits(withoutExtension)
+    withoutExtension.close()
+    const logger = new MemoryLogger()
+    const home = { ...ownTempHome().paths, dbFile: bench.db.file }
+
+    const db = closing(openStore({ paths: home, clock: bench.clock, logger }))
+    const after = state(db)
+    db.close()
+    const again = new MemoryLogger()
+    closing(openStore({ paths: home, clock: bench.clock, logger: again }))
+
+    expect(laidOutWithout).toBe(0)
+    expect(before.blocks).toEqual([[1024], [1024]])
+    expect(after).toEqual({ ...before, blocks: [[64], [64]] })
+    expect(logger.records.filter((record) => record.event === "sign_bits_laid_out")).toEqual([
+      { level: "info", scope: "store", event: "sign_bits_laid_out", fields: { rows: 9, ms: 0 } }
+    ])
+    expect(again.records.filter((record) => record.event === "sign_bits_laid_out")).toEqual([])
   })
 })
 

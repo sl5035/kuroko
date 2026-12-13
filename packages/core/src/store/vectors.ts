@@ -58,6 +58,9 @@ export interface VectorCounts {
 const INDEX_COLUMNS = "name, model, dimensions"
 // The whole vectors lie eight to a block: a search reads back a hundred of them one at a time, and a block is read from its start.
 const FULL_VECTORS_PER_BLOCK = 8
+// The sign bits lie 64 to a block: a first pass scans a block once for each row it keeps of it, up to the block's size, so one that
+// keeps thousands takes four times as long over blocks of 1,024, the extension's own size.
+const SIGN_BITS_PER_BLOCK = 64
 const TIME_DIGITS = 17
 // The accounts whose removal was asked for: nothing of theirs is sent to a model, and their chunks are on their way out.
 const BEING_REMOVED = "(SELECT id FROM source_account WHERE status = 'disconnected')"
@@ -105,16 +108,48 @@ export function ensureNoteVectorTables(db: Db): void {
   }
 }
 
+/**
+ * Lays out anew, keeping every row, each table of sign bits that an older build made with blocks of another size. For an open of the
+ * store, after the tables of notes' vectors are made. Returns how many rows were laid out anew.
+ */
+export function layOutSignBits(db: Db): number {
+  if (!db.vectorSearch) return 0
+  let rows = 0
+  for (const { name, dimensions } of db.all<VectorIndex>(`SELECT ${INDEX_COLUMNS} FROM vector_index`)) {
+    for (const table of [name, notesTable(name)]) rows += layOutAnew(db, table, dimensions)
+  }
+  return rows
+}
+
+function layOutAnew(db: Db, table: string, dimensions: number): number {
+  const made = db.get<{ sql: string }>("SELECT sql FROM sqlite_master WHERE name = ?", table)
+  if (made === undefined || /\bchunk_size=(\d+)/.exec(made.sql)?.[1] === String(SIGN_BITS_PER_BLOCK)) return 0
+  return db.transaction(() => {
+    db.exec(`CREATE TEMP TABLE sign_bits_kept AS SELECT rowid AS kept_rowid, source, embedding_bits AS bits, ts FROM ${table}`)
+    db.exec(`DROP TABLE ${table}`)
+    db.exec(signBitsTable(table, dimensions, ""))
+    const { changes } = db.run(
+      `INSERT INTO ${table} (rowid, source, embedding_bits, ts) SELECT kept_rowid, source, vec_bit(bits), ts FROM temp.sign_bits_kept`
+    )
+    db.exec("DROP TABLE temp.sign_bits_kept")
+    return changes
+  })
+}
+
 /** A pair of tables of vectors: one of sign bits, kept apart by source and with a time, which a search scans, and one of the whole vectors. */
 function createVectorTables(db: Db, name: string, dimensions: number, ifNotExists: "" | "IF NOT EXISTS"): void {
   db.exec(
-    `CREATE VIRTUAL TABLE ${ifNotExists} ${name} USING vec0(
-       source text partition key, embedding_bits bit[${Math.ceil(dimensions / 8) * 8}], ts integer
-     );
+    `${signBitsTable(name, dimensions, ifNotExists)};
      CREATE VIRTUAL TABLE ${ifNotExists} ${fullTable(name)} USING vec0(
        embedding float[${dimensions}] distance_metric=cosine, chunk_size=${FULL_VECTORS_PER_BLOCK}
      )`
   )
+}
+
+function signBitsTable(name: string, dimensions: number, ifNotExists: "" | "IF NOT EXISTS"): string {
+  return `CREATE VIRTUAL TABLE ${ifNotExists} ${name} USING vec0(
+    source text partition key, embedding_bits bit[${Math.ceil(dimensions / 8) * 8}], ts integer, chunk_size=${SIGN_BITS_PER_BLOCK}
+  )`
 }
 
 /** Every index but the given one: the indexes of every other embedding model and size. */

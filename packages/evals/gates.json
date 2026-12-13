@@ -7,5 +7,8 @@
   { "suite": "retrieval", "workspace": "small", "legs": "vector", "metric": "mrr", "floor": 0.66 },
   { "suite": "retrieval", "workspace": "small", "legs": "both", "metric": "recallAt5", "floor": 0.77 },
   { "suite": "retrieval", "workspace": "small", "legs": "both", "metric": "recallAt10", "floor": 0.81 },
-  { "suite": "retrieval", "workspace": "small", "legs": "both", "metric": "mrr", "floor": 0.76 }
+  { "suite": "retrieval", "workspace": "small", "legs": "both", "metric": "mrr", "floor": 0.76 },
+  { "suite": "retrieval", "workspace": "small", "legs": "ranked", "metric": "recallAt5", "floor": 0.78 },
+  { "suite": "retrieval", "workspace": "small", "legs": "ranked", "metric": "recallAt10", "floor": 0.81 },
+  { "suite": "retrieval", "workspace": "small", "legs": "ranked", "metric": "mrr", "floor": 0.76 }
 ]

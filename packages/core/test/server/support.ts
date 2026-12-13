@@ -244,6 +244,7 @@ export const STAND_IN_HANDLERS: ServiceHandlers = {
   "dev.judgeDecisions": () => ({ outcome: "skipped", why: "no_model" }),
   "dev.listUnits": () => ({ units: [] }),
   "dev.packEvidence": () => ({ excerpts: [], evidence: "", dropped: [] }),
+  "dev.rankEvidence": () => ({ hits: [], legs: { exact: "ok", keyword: "ok", vector: "off" }, shown: [], opened: 0, stale: 0, rankMs: 0 }),
   "dev.deepAnswer": () => ({
     answerId: "made-up-answer",
     state: "not_recorded",

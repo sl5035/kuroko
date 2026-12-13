@@ -169,6 +169,32 @@ const PACKED: MethodResult<"dev.packEvidence"> = {
   ].join("\n"),
   dropped: [{ chunkId: "decaf", why: "no_room" }]
 }
+// A question's ranking: the named ticket's chunk, then one that settles nothing that a hybrid search puts first, then a thread's chunk its
+// note brought, then one not read.
+const RANKED_HIT: MethodResult<"dev.rankEvidence">["hits"][number] = {
+  chunkId: "c0ffee",
+  rank: 1,
+  found: ["exact", "chunk"],
+  named: true,
+  settled: true,
+  own: 0.41,
+  note: null,
+  score: 0.0164,
+  reserved: false
+}
+const RANKED: MethodResult<"dev.rankEvidence"> = {
+  hits: [
+    RANKED_HIT,
+    { chunkId: "beef", rank: 2, found: ["chunk"], named: false, settled: false, own: 0.61, note: null, score: 0.0164, reserved: true },
+    { chunkId: "decaf", rank: 3, found: ["note"], named: false, settled: true, own: 0.22, note: 0.58, score: 0.0161, reserved: false },
+    { chunkId: "feed", rank: 4, found: ["keyword"], named: false, settled: null, own: null, note: null, score: 0.0159, reserved: false }
+  ],
+  legs: { exact: "ok", keyword: "ok", vector: "ok" },
+  shown: ["c0ffee", "decaf"],
+  opened: 4,
+  stale: 1,
+  rankMs: 12.5
+}
 // The calls made for an answer, as the cost meter kept them: its deeper search's turn, and its line's check, whose price is not known.
 const METERED: MethodResult<"dev.answerCalls">["calls"] = [
   { role: "answer.deep", model: "made-up-wombat-2", inputTokens: 4_200, outputTokens: 310, costUsd: 0.0071 },
@@ -688,6 +714,7 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
     },
     result: PACKED
   },
+  "dev.rankEvidence": { params: { question: "Who counts the quolls?" }, result: RANKED },
   "dev.deepAnswer": { params: { question: "When does the rollout start?", tools: ["search", "read"] }, result: DEEP_ANSWER },
   "dev.answerCalls": { params: { answerId: "01JE0ANSWER" }, result: { calls: METERED } }
 }
@@ -773,6 +800,7 @@ describe("the method table", () => {
       "dev.judgeDecisions",
       "dev.listUnits",
       "dev.packEvidence",
+      "dev.rankEvidence",
       "dev.deepAnswer",
       "dev.answerCalls"
     ])
@@ -897,6 +925,7 @@ describe("the method table", () => {
       "dev.judgeDecisions",
       "dev.listUnits",
       "dev.packEvidence",
+      "dev.rankEvidence",
       "dev.deepAnswer",
       "dev.answerCalls"
     ])
@@ -3082,6 +3111,51 @@ describe("the method table", () => {
     })
   })
 
+  describe("dev.rankEvidence", () => {
+    const { params, result } = METHODS["dev.rankEvidence"]
+    const asked = SAMPLES["dev.rankEvidence"].params
+    const hundred = Array.from({ length: 100 }, (_, index) => ({ ...RANKED_HIT, chunkId: `c${index}`, rank: index + 1 }))
+
+    it("takes a question as long as answer.ask takes", () => {
+      expect(params.parse({ question: "q".repeat(2_000) })).toStrictEqual({ question: "q".repeat(2_000) })
+    })
+
+    it.each([
+      ["no question", {}],
+      ["a question of nothing but spaces", { question: "   " }],
+      ["a question longer than answer.ask takes", { question: "q".repeat(2_001) }],
+      ["a limit of its own: the ranking's is the fast path's", { ...asked, limit: 10 }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("its result takes no hits, and a hundred, each shown", () => {
+      const none = { ...RANKED, hits: [], shown: [], opened: 0, stale: 0 }
+      const full = { ...RANKED, hits: hundred, shown: hundred.map((hit) => hit.chunkId) }
+
+      expect(result.parse(none)).toStrictEqual(none)
+      expect(result.parse(full)).toStrictEqual(full)
+    })
+
+    it.each([
+      ["a hundred and one hits", { ...RANKED, hits: [...hundred, { ...RANKED_HIT, rank: 100 }] }],
+      ["a hit placed 0th", { ...RANKED, hits: [{ ...RANKED_HIT, rank: 0 }] }],
+      ["a hit placed 101st", { ...RANKED, hits: [{ ...RANKED_HIT, rank: 101 }] }],
+      ["a hit found by no leg", { ...RANKED, hits: [{ ...RANKED_HIT, found: [] }] }],
+      ["a hit found by a leg the ranking does not have", { ...RANKED, hits: [{ ...RANKED_HIT, found: ["vector"] }] }],
+      ["a hit that does not say whether it settles something", { ...RANKED, hits: [{ ...RANKED_HIT, settled: undefined }] }],
+      ["a hit that does not say whether it is reserved", { ...RANKED, hits: [{ ...RANKED_HIT, reserved: undefined }] }],
+      ["a hit with its text", { ...RANKED, hits: [{ ...RANKED_HIT, text: "Count the quolls." }] }],
+      ["a hundred and one chunks shown", { ...RANKED, shown: Array.from({ length: 101 }, (_, index) => `c${index}`) }],
+      ["a chunk shown as nothing", { ...RANKED, shown: [""] }],
+      ["fewer than no chunks opened", { ...RANKED, opened: -1 }],
+      ["a time before it began", { ...RANKED, rankMs: -1 }],
+      ["no word of how the legs ended", { ...RANKED, legs: undefined }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
   describe("dev.deepAnswer", () => {
     const { params, result } = METHODS["dev.deepAnswer"]
     const asked = SAMPLES["dev.deepAnswer"].params
@@ -3608,6 +3682,7 @@ describe("the method table", () => {
       | "dev.judgeDecisions"
       | "dev.listUnits"
       | "dev.packEvidence"
+      | "dev.rankEvidence"
       | "dev.deepAnswer"
       | "dev.answerCalls"
     >()

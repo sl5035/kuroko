@@ -31,6 +31,7 @@ export {
   type UnreachableExchange
 } from "./recordedHttp"
 export { recordedNotes } from "./recordedNotes"
+export { referenceRanking, type ReferenceChunk } from "./referenceRanking"
 export {
   loadRecordedSource,
   recordedSourceFileSchema,

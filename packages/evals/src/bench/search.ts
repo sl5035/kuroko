@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import {
+  createRanker,
   createRetriever,
   embedBatch,
   fullTable,
@@ -12,20 +14,24 @@ import {
   openStore,
   prepareHome,
   queueAllUnembedded,
+  queueChunksOwedNotes,
   searchKeyword,
   searchVectors,
   seededRandom,
   vectorBytes,
   vectorIndexInUse,
   writeChunk,
+  writeReading,
   type Db,
   type LlmEvent,
   type Logger,
   type ModelRunner,
+  type NewNote,
   type Random,
   type VectorIndex
 } from "@kuroko/core/bench"
 import type { Clock } from "@kuroko/core/clock"
+import { referenceRanking } from "@kuroko/core/testing"
 import {
   BENCH_ACCOUNT,
   BENCH_DIMENSIONS,
@@ -83,8 +89,11 @@ export interface SearchBenchResult {
     /** What the vectors are, and what a figure measured on them cannot show. */
     vectors: string
     sourceShares: Record<string, number>
+    /** The notes the chunks' readings wrote, each with a vector of its own, and what share of the chunks were read with none. */
+    notes: number
+    settlingNothing: number
   }
-  build: { chunksMs: number; vectorsMs: number; databaseBytes: number }
+  build: { chunksMs: number; readingsMs: number; vectorsMs: number; databaseBytes: number }
   /**
    * Each kind of search runs `each` questions `passes` times over; of the passes' results the middle one is reported. A
    * question is `words` words, drawn as a text's are from all but the `commonestLeftOut` commonest, which stand for stop words.
@@ -98,7 +107,18 @@ export interface SearchBenchResult {
     vector: FilteredLatency
     /** Keyword search and search by meaning, fused, with the question's vector at hand at once. */
     hybrid: FilteredLatency
+    /** The same, asked for the 100 hits the fast path took of it before it ranked by notes. */
+    hybridOf100: FilteredLatency
+    /** The ranking an answer's evidence is filled from, asked for its first 100, with the question's vector at hand at once. */
+    ranking: FilteredLatency
   }
+  /** What the ranking's 95th percentile comes to over that of the hybrid search asked for as many hits. */
+  rankingOverHybridP95: { all: number; oneSource: number }
+  /**
+   * How many questions' first 30 the ranking orders otherwise than a ranking that scores every chunk exactly, over every source: what its
+   * first passes by sign bits cost. On these vectors the passes cannot miss much, which `corpus.vectors` says.
+   */
+  firstThirty: { questions: number; changed: number }
   /**
    * How much of the exact scan's ten nearest the product's search by meaning has among its own ten, on the made-up vectors:
    * a check that its two passes work together, and no measure of what the first drops on a real model's. `corpus.vectors` says why.
@@ -124,6 +144,13 @@ const QUERIES_EACH = 200
 // Each series is timed so many times over, and the middle result kept.
 const PASSES = 3
 const HITS = 10
+// What the fast path takes of the ranking, and the part of it the reference is held to.
+const RANKED_HITS = 100
+const FIRST = 30
+// About half a note to a chunk, as the reading of the practice workspaces wrote: three chunks in ten get one, one in ten two.
+const ONE_NOTE_BELOW = 0.3
+const TWO_NOTES_BELOW = 0.4
+const READING = { version: "bench", model: "bench-reader" }
 const SOURCE_FILTER = "linear"
 const QUERIES: SearchBenchResult["queries"] = {
   each: QUERIES_EACH,
@@ -155,17 +182,33 @@ export async function benchSearch(options: SearchBenchOptions): Promise<SearchBe
     const seams = { db, clock, models: new ClusterModels(seededRandom(seed + 2), centres) }
     onStage(`writing ${chunks} chunks`)
     const chunksMs = Math.round(timed(clock, () => writeChunks(db, chunks, seededRandom(seed))))
-    onStage("storing their vectors")
+    const index = vectorIndexInUse(seams)
+    if (index === undefined) throw new KurokoError("the vector extension is not loaded, so there is no search by meaning to time")
+    onStage("writing their readings")
+    let read = { notes: 0, settlingNothing: 0 }
+    const readingsMs = Math.round(timed(clock, () => (read = writeReadings(db, clock, index, seededRandom(seed + 4)))))
+    onStage("storing their vectors and their notes'")
     const vectorsStartedAt = clock.monotonic()
-    const index = await storeVectors(seams)
+    await storeVectors(seams)
     const vectorsMs = Math.round(clock.monotonic() - vectorsStartedAt)
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
-    const build = { chunksMs, vectorsMs, databaseBytes: fs.statSync(db.file).size }
+    const build = { chunksMs, readingsMs, vectorsMs, databaseBytes: fs.statSync(db.file).size }
     onStage("copying the vectors for the exact scan")
     copyForExactScan(db, index)
     onStage(`timing ${QUERIES_EACH} searches of each kind, ${PASSES} times over`)
-    const measured = await timeSearches(seams, index, questionsFor(seededRandom(seed + 3), centres))
-    const corpus = { seed, chunks, wordsPerChunk: WORDS_PER_CHUNK, dimensions: BENCH_DIMENSIONS, clusters: centres.length }
+    const questions = questionsFor(seededRandom(seed + 3), centres)
+    const measured = await timeSearches(seams, index, questions)
+    onStage(`holding the ranking's first ${FIRST} to a ranking that scores every chunk`)
+    const firstThirty = await heldToReference(seams, index, questions)
+    const corpus = {
+      seed,
+      chunks,
+      wordsPerChunk: WORDS_PER_CHUNK,
+      dimensions: BENCH_DIMENSIONS,
+      clusters: centres.length,
+      notes: read.notes,
+      settlingNothing: Math.round((read.settlingNothing / chunks) * 1000) / 1000
+    }
     return {
       benchmark: "search",
       date: new Date(clock.now()).toISOString(),
@@ -174,7 +217,8 @@ export async function benchSearch(options: SearchBenchOptions): Promise<SearchBe
       corpus: { ...corpus, vectors: VECTORS_ARE, sourceShares: { ...SOURCE_SHARES } },
       build,
       queries: { ...QUERIES },
-      ...measured
+      ...measured,
+      firstThirty
     }
   } finally {
     db.close()
@@ -229,13 +273,46 @@ function writeChunks(db: Db, chunks: number, random: Random): void {
   }
 }
 
-/** Queues every chunk and runs the embedding worker until its queue is empty: the way vectors reach the index in the product. */
-async function storeVectors(seams: Seams): Promise<VectorIndex> {
-  const index = vectorIndexInUse(seams)
-  if (index === undefined) throw new KurokoError("the vector extension is not loaded, so there is no search by meaning to time")
+/**
+ * Queues every chunk for reading and writes each a reading as the store keeps one, with its notes queued for vectors: one note, two or
+ * none, at random. Returns how many notes there are, and how many chunks settle nothing.
+ */
+function writeReadings(db: Db, clock: Clock, index: VectorIndex, random: Random): { notes: number; settlingNothing: number } {
+  const at = new Date(clock.now()).toISOString()
+  const due = { dueAt: at, meetingDueAt: at }
+  for (
+    let page = queueChunksOwedNotes(db, { afterRowid: 0, limit: CHUNKS_PER_TRANSACTION }, due, { loadedWorkspaces: true }, READING);
+    page !== undefined;
+  ) {
+    page = queueChunksOwedNotes(db, { afterRowid: page.lastRowid, limit: CHUNKS_PER_TRANSACTION }, due, { loadedWorkspaces: true }, READING)
+  }
+  const chunks = db.all<{ chunkRowid: number; textHash: string }>(
+    "SELECT rowid AS chunkRowid, text_hash AS textHash FROM chunk ORDER BY rowid"
+  )
+  let notes = 0
+  let settlingNothing = 0
+  for (let from = 0; from < chunks.length; from += CHUNKS_PER_TRANSACTION) {
+    db.transaction(() => {
+      for (const { chunkRowid, textHash } of chunks.slice(from, from + CHUNKS_PER_TRANSACTION)) {
+        const draw = random.next()
+        const count = draw < ONE_NOTE_BELOW ? 1 : draw < TWO_NOTES_BELOW ? 2 : 0
+        const written = Array.from({ length: count }, (_, place): NewNote => {
+          const text = `Chunk ${chunkRowid} settles its question number ${place}.`
+          return { place, side: "says", text, textHash: createHash("sha256").update(text).digest("hex") }
+        })
+        writeReading(db, { chunkRowid, textHash, ...READING, outcome: "read", notes: written, readAt: at }, index)
+        notes += count
+        if (count === 0) settlingNothing += 1
+      }
+    })
+  }
+  return { notes, settlingNothing }
+}
+
+/** Queues every chunk and note and runs the embedding worker until its queue is empty: the way vectors reach the index in the product. */
+async function storeVectors(seams: Seams): Promise<void> {
   await queueAllUnembedded(seams)
   while ((await embedBatch({ ...seams, logger: SILENT })).more);
-  return index
 }
 
 /** Copies every vector into a table laid out for an exact scan, with its chunk's source and time: what the first pass is held against. */
@@ -272,7 +349,7 @@ async function timeSearches(
   seams: Seams,
   index: VectorIndex,
   questions: BenchQuestion[]
-): Promise<Pick<SearchBenchResult, "latencyMs" | "recallAt10">> {
+): Promise<Pick<SearchBenchResult, "latencyMs" | "rankingOverHybridP95" | "recallAt10">> {
   for (const question of questions) seams.models.questions.set(question.text, question.vector)
   const all: Pass[] = []
   const oneSource: Pass[] = []
@@ -285,10 +362,37 @@ async function timeSearches(
     all: middle(all.map((pass) => pass[kind])),
     oneSource: middle(oneSource.map((pass) => pass[kind]))
   })
+  const latencyMs = {
+    keyword: both("keyword"),
+    vectorExactScan: both("vectorExactScan"),
+    vector: both("vector"),
+    hybrid: both("hybrid"),
+    hybridOf100: both("hybridOf100"),
+    ranking: both("ranking")
+  }
+  const over = (filter: keyof FilteredLatency): number =>
+    Math.round((latencyMs.ranking[filter].p95 - latencyMs.hybridOf100[filter].p95) * 100) / 100
   return {
-    latencyMs: { keyword: both("keyword"), vectorExactScan: both("vectorExactScan"), vector: both("vector"), hybrid: both("hybrid") },
+    latencyMs,
+    rankingOverHybridP95: { all: over("all"), oneSource: over("oneSource") },
     recallAt10: { all: recallOf(all), oneSource: recallOf(oneSource) }
   }
+}
+
+/** How many questions' first 30, over every source, the ranking orders otherwise than the reference, which scores every chunk exactly. */
+async function heldToReference(
+  { db, clock, models }: Seams,
+  index: VectorIndex,
+  questions: BenchQuestion[]
+): Promise<{ questions: number; changed: number }> {
+  const rank = createRanker({ db, clock, models, logger: SILENT })
+  let changed = 0
+  for (const { text, vector } of questions) {
+    const { hits } = await rank({ query: text, limit: FIRST, budget: "asked" })
+    const reference = referenceRanking(db, index, text, vector).slice(0, FIRST)
+    if (hits.some((hit, place) => hit.chunkId !== reference[place]?.chunkId) || hits.length !== reference.length) changed += 1
+  }
+  return { questions: questions.length, changed }
 }
 
 /**
@@ -308,11 +412,15 @@ async function timePass(
   const vector = questions.map((question) =>
     timed(clock, () => found.push(searchVectors(db, index, question.vector, { limit: LEG_DEPTH, sources }).map((hit) => hit.chunkRowid)))
   )
+  const rank = createRanker({ db, clock, models, logger: SILENT })
   const hybrid: number[] = []
+  const hybridOf100: number[] = []
+  const ranking: number[] = []
   for (const { text } of questions) {
-    const startedAt = clock.monotonic()
-    await retrieve({ query: text, limit: HITS, filters: { sources }, budget: "asked" })
-    hybrid.push(clock.monotonic() - startedAt)
+    const asked = { query: text, filters: { sources }, budget: "asked" } as const
+    hybrid.push(await timedAsync(clock, () => retrieve({ ...asked, limit: HITS })))
+    hybridOf100.push(await timedAsync(clock, () => retrieve({ ...asked, limit: RANKED_HITS })))
+    ranking.push(await timedAsync(clock, () => rank({ ...asked, limit: RANKED_HITS })))
   }
   const vectorExactScan = questions.map((question) => timed(clock, () => exact.push(searchExactly(db, question.vector, sources))))
   return {
@@ -320,6 +428,8 @@ async function timePass(
     vectorExactScan: latency(vectorExactScan),
     vector: latency(vector),
     hybrid: latency(hybrid),
+    hybridOf100: latency(hybridOf100),
+    ranking: latency(ranking),
     found,
     exact
   }
@@ -340,6 +450,13 @@ function recallOf([pass]: Pass[]): number {
 function timed(clock: Clock, work: () => unknown): number {
   const startedAt = clock.monotonic()
   work()
+  return clock.monotonic() - startedAt
+}
+
+/** How long the work took on the clock until it settled, in milliseconds. */
+async function timedAsync(clock: Clock, work: () => Promise<unknown>): Promise<number> {
+  const startedAt = clock.monotonic()
+  await work()
   return clock.monotonic() - startedAt
 }
 

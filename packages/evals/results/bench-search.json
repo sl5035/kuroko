@@ -1,12 +1,12 @@
 {
   "benchmark": "search",
-  "date": "2026-12-05T13:20:53.529Z",
+  "date": "2026-12-13T11:51:36.505Z",
   "machine": {
     "model": "Apple M5 Pro",
     "cores": 15,
     "memoryGb": 24,
     "platform": "darwin arm64",
-    "loadAverage": 2.37
+    "loadAverage": 2.55
   },
   "versions": {
     "node": "v24.18.0",
@@ -19,6 +19,8 @@
     "wordsPerChunk": 150,
     "dimensions": 512,
     "clusters": 1000,
+    "notes": 150033,
+    "settlingNothing": 0.6,
     "vectors": "made up, by no embedding model: each lies near the centre of one cluster, about 300 to a cluster, and far from every other cluster. A question's nearest chunks are all of one cluster, which the first pass of a search by meaning cannot miss, so recallAt10 is near 1 by construction: it shows that the two passes work together. What the first pass drops on a real embedding model's vectors is not measured here.",
     "sourceShares": {
       "slack": 0.4,
@@ -29,9 +31,10 @@
     }
   },
   "build": {
-    "chunksMs": 42378,
-    "vectorsMs": 9147,
-    "databaseBytes": 1233408000
+    "chunksMs": 33633,
+    "readingsMs": 5978,
+    "vectorsMs": 12832,
+    "databaseBytes": 1643204608
   },
   "queries": {
     "each": 200,
@@ -45,47 +48,75 @@
   "latencyMs": {
     "keyword": {
       "all": {
-        "p50": 15.03,
-        "p95": 41.33
+        "p50": 15.26,
+        "p95": 41.81
       },
       "oneSource": {
-        "p50": 20.34,
-        "p95": 61.78
+        "p50": 21.06,
+        "p95": 62.78
       }
     },
     "vectorExactScan": {
       "all": {
-        "p50": 140.3,
-        "p95": 144.43
+        "p50": 146.66,
+        "p95": 154.34
       },
       "oneSource": {
-        "p50": 75.51,
-        "p95": 78.42
+        "p50": 92.7,
+        "p95": 105.99
       }
     },
     "vector": {
       "all": {
-        "p50": 20.69,
-        "p95": 21.28
+        "p50": 37.07,
+        "p95": 40.45
       },
       "oneSource": {
-        "p50": 4.65,
-        "p95": 4.83
+        "p50": 9.01,
+        "p95": 10.35
       }
     },
     "hybrid": {
       "all": {
-        "p50": 36.37,
-        "p95": 62.69
+        "p50": 53.4,
+        "p95": 78.79
       },
       "oneSource": {
-        "p50": 25.19,
-        "p95": 66.86
+        "p50": 30.41,
+        "p95": 72.72
+      }
+    },
+    "hybridOf100": {
+      "all": {
+        "p50": 55.05,
+        "p95": 80.5
+      },
+      "oneSource": {
+        "p50": 32.49,
+        "p95": 73.57
+      }
+    },
+    "ranking": {
+      "all": {
+        "p50": 141.97,
+        "p95": 170.92
+      },
+      "oneSource": {
+        "p50": 85.25,
+        "p95": 127
       }
     }
+  },
+  "rankingOverHybridP95": {
+    "all": 90.42,
+    "oneSource": 53.43
   },
   "recallAt10": {
     "all": 0.992,
     "oneSource": 1
+  },
+  "firstThirty": {
+    "questions": 200,
+    "changed": 0
   }
 }

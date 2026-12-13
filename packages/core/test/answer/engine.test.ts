@@ -392,7 +392,7 @@ describe("ask", () => {
   test("writes one log line for the answer: its timings, how it ended, how each leg of the search ended, and counts", async () => {
     const bench = await seededBench()
     const legs: Retrieval["legs"] = { exact: "off", keyword: "ok", vector: "timed_out" }
-    const { engine, runner, told, logger } = engineOver(bench, ALL_TITLES, { legs, searchMs: 35 })
+    const { engine, runner, told, logger } = engineOver(bench, ALL_TITLES, { legs, searchMs: 35, rankMs: 12.4 })
     runner.reply(said(`${HEADLINE}\n- It is due on 2026-11-28 [E1]\n`, 480), ended("complete", 15))
 
     const id = engine.ask({ question: QUESTION, trigger: "auto" })
@@ -419,6 +419,7 @@ describe("ask", () => {
           vector: "timed_out",
           hits: 3,
           stale: 0,
+          rankMs: 12,
           fillMs: 0,
           opened: 3,
           shown: 3,
@@ -4311,6 +4312,7 @@ describe("an answer that code composed from the record", () => {
           vector: null,
           hits: 0,
           stale: 0,
+          rankMs: null,
           fillMs: null,
           opened: null,
           shown: null,
@@ -4840,6 +4842,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
           vector: "ok",
           hits: 1,
           stale: 0,
+          rankMs: 0,
           fillMs: 0,
           opened: 1,
           shown: 1,

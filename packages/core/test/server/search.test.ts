@@ -1,5 +1,6 @@
 import { METHODS, type MethodParams, type MethodResult } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
+import { createRanker } from "../../src/index/ranking"
 import { createRetriever } from "../../src/index/retrieval"
 import { derivationHandlers } from "../../src/ingest/derive"
 import { disconnectAccount } from "../../src/ingest/disconnect"
@@ -7,7 +8,8 @@ import { embedBatch } from "../../src/ingest/embed"
 import { drain } from "../../src/ingest/jobs"
 import { ProviderError } from "../../src/models/types"
 import { searchHandlers } from "../../src/server/search"
-import { openVectorBench } from "../index/support"
+import { readChunk } from "../../src/store/chunks"
+import { openVectorBench, readWith } from "../index/support"
 import {
   ACCOUNT,
   append,
@@ -53,7 +55,7 @@ async function searching(events: Parameters<typeof append>[1]) {
   append(bench, events)
   await deriveQueued(bench)
   const { models } = modelsOver(bench)
-  const { socketPath, logger } = await serveRpc(searchHandlers({ db: bench.db, retrieve: createRetriever({ ...bench, models }) }))
+  const { socketPath, logger } = await serveRpc(searchHandlersOver(bench, models))
   return { bench, logger, peer: await greetedPeer(socketPath) }
 }
 
@@ -64,8 +66,13 @@ async function searchingByMeaning(events: Parameters<typeof append>[1]) {
   append(bench, events)
   await drain(bench, derivationHandlers({ ...bench, models }), { ignoreDelays: true })
   while ((await embedBatch({ ...bench, models })).more);
-  const { socketPath, logger } = await serveRpc(searchHandlers({ db: bench.db, retrieve: createRetriever({ ...bench, models }) }))
+  const { socketPath, logger } = await serveRpc(searchHandlersOver(bench, models))
   return { bench, logs: [logger, bench.logger], embedder: providers.openai, peer: await greetedPeer(socketPath) }
+}
+
+/** The search methods over a store, with the core's fusion and its ranking by notes. */
+function searchHandlersOver(bench: Bench, models: ReturnType<typeof modelsOver>["models"]): ReturnType<typeof searchHandlers> {
+  return searchHandlers({ db: bench.db, retrieve: createRetriever({ ...bench, models }), rank: createRanker({ ...bench, models }) })
 }
 
 async function query(peer: Peer, params: MethodParams<"search.query">): Promise<MethodResult<"search.query">> {
@@ -137,7 +144,9 @@ describe("search.query", () => {
       // No word that keyword search looks for is in the lunch note: the stand-in's vectors are made of every word, and it says "on".
       ["Team lunch", "vector"]
     ])
-    expect(result.hits.map((hit) => hit.score)).toEqual(result.hits.map((hit) => hit.score).sort((a, b) => b - a))
+    // The item the key names comes first whatever its score; the rest go by theirs.
+    const rest = result.hits.slice(1).map((hit) => hit.score)
+    expect(rest).toEqual([...rest].sort((a, b) => b - a))
   })
 
   test("says that search by meaning could not reach every chunk while one still waits for its vector, and finds by meaning those that have theirs", async () => {
@@ -227,6 +236,22 @@ describe("search.query", () => {
     expect(ten.hits.map((hit) => hit.score)).toEqual(ten.hits.map((hit) => hit.score).sort((a, b) => b - a))
     expect(three.hits).toEqual(ten.hits.slice(0, 3))
     expect((await query(peer, { query: "rollout", limit: 50 })).hits).toHaveLength(12)
+  })
+
+  test("ranks as an answer's search does unless it names its legs, which it fuses: a chunk read for nothing it settles goes last", async () => {
+    const notes = Array.from({ length: 5 }, (_, n) => document(`doc-${n}`, { title: `Note ${n}`, text: "rollout ".repeat(n + 1) }))
+    const { bench, peer } = await searching(notes)
+    const chunk = readChunk(bench.db, chunkIdOf(bench, "Note 1"))
+    if (chunk === undefined) throw new Error("no chunk is titled Note 1")
+    readWith(bench.db, undefined, chunk, [])
+    const titles = async (legs?: MethodParams<"search.query">["legs"]): Promise<string[]> => {
+      const params = legs === undefined ? { query: "rollout" } : { query: "rollout", legs }
+      return (await query(peer, params)).hits.map((hit) => hit.title)
+    }
+
+    expect(await titles(["exact", "keyword", "vector"])).toEqual(["Note 4", "Note 3", "Note 2", "Note 1", "Note 0"])
+    // The first three of the fusion stand first whatever they settle; behind them, the chunk read for nothing goes last.
+    expect(await titles()).toEqual(["Note 4", "Note 3", "Note 2", "Note 0", "Note 1"])
   })
 
   test("keeps to the sources and the times it is given", async () => {

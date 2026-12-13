@@ -1,5 +1,5 @@
 import { RpcError, type ANSWER_LINE_REASONS, type ANSWER_LINE_STATES } from "@kuroko/protocol"
-import type { Retrieval, RetrievedChunk, Retrieve } from "../index/types"
+import type { Rank, Retrieval, RetrievedChunk } from "../index/types"
 import { valuesAppear } from "../index/words"
 import type { MeetingBrief } from "../ledger/brief"
 import type { LlmEvent, LlmImage, ModelRunner, RoleRequest } from "../models/types"
@@ -46,7 +46,8 @@ export interface FastPathSeams {
   clock: Clock
   logger: Logger
   runner: ModelRunner
-  retrieve: Retrieve
+  /** The search the answer rests on: the ranking by notes. */
+  retrieve: Rank
   bringUpToDate: BringUpToDate
 }
 
@@ -109,6 +110,8 @@ export interface FastPathProgress {
    */
   factsMs: number | null
   retrievalMs: number | null
+  /** What of the search the ranking itself took, without the wait for the question's vector; null until the search has answered. */
+  rankMs: number | null
   /** From the request being sent to the first piece of the reply. */
   firstTextMs: number | null
 }
@@ -185,6 +188,7 @@ export function newProgress(): FastPathProgress {
     byMeaning: new Set(),
     factsMs: null,
     retrievalMs: null,
+    rankMs: null,
     firstTextMs: null
   }
 }
@@ -212,13 +216,14 @@ export async function runFastPath(
   const retrieval = await retrieve({ query: request.query ?? request.question, limit: MOST_OPENED, ...filters, budget, signal })
   request.signal.throwIfAborted()
   progress.retrievalMs = Math.round(clock.monotonic() - searchedAt)
+  progress.rankMs = Math.round(retrieval.rankMs)
   progress.legs = retrieval.legs
   progress.hits = retrieval.hits.length
   if (retrieval.hits.length === 0 && !looked(retrieval.legs)) {
     throw new SearchFailedError("the search found nothing, and no leg of it ended well")
   }
   // The question is asked all the same: the screen, the meeting and general knowledge can answer what the team's sources do not.
-  const { pack, nothing } = filled(db, clock, retrieval, withdraw, progress)
+  const { pack, nothing } = filled(db, clock, retrieval, progress)
   progress.pack = pack
   // Written before the excerpts leave the Mac: what was read is on record whatever comes of the request.
   const chunkIds = pack.excerpts.map((excerpt) => excerpt.chunk.id)
@@ -238,20 +243,12 @@ export async function runFastPath(
 }
 
 /**
- * The excerpts the hits fill the budget with, none where none counts as found, as `grounded` says unless `withdraw` is on, and why the
- * sources give nothing to answer from where they give nothing: every chunk found had changed since it was cut, or nothing was found.
+ * The excerpts the hits fill the budget with, and why the sources give nothing to answer from where they give nothing: every chunk
+ * found had changed since it was cut, or nothing was found.
  */
-function filled(
-  db: Db,
-  clock: Clock,
-  { hits, legs }: Hits,
-  withdraw: boolean,
-  progress: FastPathProgress
-): Pick<PackedHits, "pack" | "nothing"> {
-  // Once a line that rests on meaning alone waits for its check, what search by meaning alone found can be asked about.
-  const found = withdraw ? hits.length > 0 : grounded(hits, legs)
+function filled(db: Db, clock: Clock, { hits }: Hits, progress: FastPathProgress): Pick<PackedHits, "pack" | "nothing"> {
   const filledAt = clock.monotonic()
-  const fill = fillEvidence(db, found ? hits : [])
+  const fill = fillEvidence(db, hits)
   progress.fill = { ms: Math.round(clock.monotonic() - filledAt), opened: fill.opened, shown: fill.pack.excerpts.length, chars: fill.used }
   progress.stale = fill.stale
   const nothing = fill.pack.excerpts.length > 0 ? undefined : fill.stale > 0 ? "source_stale" : "nothing_found"

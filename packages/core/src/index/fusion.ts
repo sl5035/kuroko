@@ -22,8 +22,8 @@ export interface WeightedList extends RankedList {
 /** What a hit adds to its chunk's fused score, given its place in its list. */
 type Worth = (hit: RankedHit, index: number) => number
 
-// The constant of reciprocal rank fusion: the greater it is, the less the first places of a list outweigh the later ones.
-const RANK_CONSTANT = 60
+/** The constant of reciprocal rank fusion: the greater it is, the less the first places of a list outweigh the later ones. */
+export const RANK_CONSTANT = 60
 
 /**
  * Fuses ranked lists by reciprocal rank: a chunk scores 1 / (60 + its rank) in every list that holds it, so its places

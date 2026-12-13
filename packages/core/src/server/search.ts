@@ -1,6 +1,6 @@
 import { RpcError } from "@kuroko/protocol"
 import { keywordSnippet } from "../index/keyword"
-import type { Retrieve } from "../index/types"
+import type { Rank, Retrieve } from "../index/types"
 import { readChunk } from "../store/chunks"
 import type { Db } from "../store/database"
 import { readHead } from "../store/events"
@@ -9,11 +9,23 @@ import type { ServiceHandlers } from "./rpc"
 // As many words as a snippet cut around a match has.
 const OPENING_WORDS = 32
 
-/** The methods that search what the sources hold and open what a search found. */
-export function searchHandlers({ db, retrieve }: { db: Db; retrieve: Retrieve }): Pick<ServiceHandlers, "search.query" | "search.open"> {
+/**
+ * The methods that search what the sources hold and open what a search found: by the ranking an answer's search runs, or by the legs
+ * a search names, each searched alone and fused, as an evaluation compares them.
+ */
+export function searchHandlers({
+  db,
+  retrieve,
+  rank
+}: {
+  db: Db
+  retrieve: Retrieve
+  rank: Rank
+}): Pick<ServiceHandlers, "search.query" | "search.open"> {
   return {
     async "search.query"({ query, limit, sources, since, until, legs }) {
-      const found = await retrieve({ query, limit, filters: { sources, since, until }, legs, budget: "asked" })
+      const search = { query, limit, filters: { sources, since, until }, budget: "asked" as const }
+      const found = legs === undefined ? await rank(search) : await retrieve({ ...search, legs })
       const hits = found.hits.flatMap(({ chunkRowid, chunkId, score, legs: foundBy }) => {
         const chunk = readChunk(db, chunkId)
         // Found and read in one turn, so the chunk is there: only the type cannot say so.

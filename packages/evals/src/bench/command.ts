@@ -17,7 +17,9 @@ const ROWS: [label: string, kind: keyof SearchBenchResult["latencyMs"]][] = [
   ["keyword", "keyword"],
   ["vector, exact scan", "vectorExactScan"],
   ["vector", "vector"],
-  ["hybrid", "hybrid"]
+  ["hybrid", "hybrid"],
+  ["hybrid of 100", "hybridOf100"],
+  ["ranking of 100", "ranking"]
 ]
 
 /** Reads the arguments of `bench-search`, or returns undefined when they cannot be understood. */
@@ -51,10 +53,17 @@ export async function runSearchBench(
   return EXIT_OK
 }
 
-/** The timings as lines of text: for each kind of search its median and 95th percentile, over every source and over one. */
-function summary({ corpus, queries, latencyMs }: SearchBenchResult): string {
+/**
+ * The timings as lines of text: for each kind of search its median and 95th percentile, over every source and over one; then what the
+ * ranking adds at the 95th percentile, and how often the first passes changed its first 30.
+ */
+function summary({ corpus, queries, latencyMs, rankingOverHybridP95, firstThirty }: SearchBenchResult): string {
   const pair = ({ p50, p95 }: FilteredLatency["all"]): string => `${p50.toFixed(2)} / ${p95.toFixed(2)}`.padEnd(18)
   const lines = ROWS.map(([label, kind]) => `  ${label.padEnd(20)}${pair(latencyMs[kind].all)}${pair(latencyMs[kind].oneSource)}`.trimEnd())
   const heading = `${corpus.chunks} chunks: median / 95th percentile in ms, over every source and over ${queries.sourceFilter} alone`
-  return `${heading}\n${lines.join("\n")}\n`
+  const { all, oneSource } = rankingOverHybridP95
+  const over = `the ranking's 95th percentile over the hybrid's: ${all.toFixed(2)} / ${oneSource.toFixed(2)} ms`
+  const { changed, questions } = firstThirty
+  const held = `the ranking's first 30 differ from those of every chunk scored exactly for ${changed} of ${questions} questions`
+  return `${heading}\n${lines.join("\n")}\n${over}\n${held}\n`
 }
