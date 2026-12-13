@@ -10,7 +10,7 @@ The run on the 20 test workspaces met neither reading of the freeze's rule. On t
 - **The reading at ingest missed most statements.** It kept 0.46 of the statements of a decision's value, 0.27 of those in documents. Linking precision was 0.86 and recall 0.84. Where the reading missed a change, the record said the old value was the latest read, and the answer model followed the record over the excerpts beside it.
 - **The route with no model** answered 30 of the 140 plain questions about one issue, all correctly, at a median of 2 ms.
 
-An independent script, `recompute.py` in the results, recomputed every deciding comparison and both harm checks from the raw files and matched them all.
+An independent script, `recompute.py` in the results, recomputed every deciding comparison and both harm checks from the raw files and matched them all. The AI grader agreed with 200 blind grades by hand on 199 (Cohen's kappa 0.99). The one it called incorrect gave the gold value and added an exception the gold answer does not hold.
 
 The results are in `packages/evals/results/timeline-comparison/`: the answers, grades and evidence compressed with gzip, the analysis, the reading's measurement against the generator's truth, the causes of wrong answers on the primary questions, the independent recomputation, and an exploratory look at the stale-container questions. Decompress the three answer files with `gunzip -k` before `analyze` or `hand-grade` reads them.
 
@@ -130,6 +130,7 @@ The kept run, in `packages/evals/results/timeline-comparison/`:
 | File | What it holds |
 |---|---|
 | `test.jsonl.gz`, `test.jsonl.grades.jsonl.gz` and `test.jsonl.evidence.jsonl.gz` | The four groups' answers joined, with the AI grader's verdicts and each question's evidence. |
+| `test.jsonl.hand.jsonl` | The 200 grades by hand of the answers `analyze` drew, given blind to the version. Put it beside the decompressed answers for `analyze` to count it. |
 | `analysis-test.*` | What `analyze` wrote, with the freeze's deciding comparisons and harm checks and the exploratory comparisons of the report. |
 | `reading-test.json` and `.md` | What `reading` measured on the 40 test homes. |
 | `causes-test.json` | For five versions, why each wrong answer to a primary question was wrong: the newest statement not shown, an old value given, or another error. |

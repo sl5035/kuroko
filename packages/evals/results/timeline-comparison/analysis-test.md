@@ -307,49 +307,49 @@ Precision and recall against each question's gold evidence, an answer that cites
 
 ## The AI grader against the grades by hand
 
-0 of the 0 grades by hand are of answers that did not fail. Weighting: post-stratified: each grade by hand stands for the answers of its stratum over the grades by hand in that stratum, so that the weighted figures estimate the agreement over every answer that did not fail; the raw figures count the grades as they are. 36456 answers lie in strata no grade by hand fell in.
+200 of the 200 grades by hand are of answers that did not fail. Weighting: post-stratified: each grade by hand stands for the answers of its stratum over the grades by hand in that stratum, so that the weighted figures estimate the agreement over every answer that did not fail; the raw figures count the grades as they are. 0 answers lie in strata no grade by hand fell in.
 
 Counted, with the weighted estimate of the answers beside each cell:
 
 |  | Hand: correct | Hand: incorrect |
 | --- | --- | --- |
-| Grader: correct | 0 (0.0) | 0 (0.0) |
-| Grader: incorrect | 0 (0.0) | 0 (0.0) |
+| Grader: correct | 120 (24270.0) | 0 (0.0) |
+| Grader: incorrect | 1 (152.3) | 79 (12033.7) |
 
 | Version | Graded | Both correct | Grader only | Hand only | Both incorrect | Agreement | Kappa | Weighted agreement | Weighted kappa |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| rag-lines | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| rag-wide | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| same-layout | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| read-all | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| timeline-built | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| timeline-full | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| full-no-spoken | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| full-no-marks | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| full-no-linking | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| rag-small | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| rag-history-small | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| rag-lines-small | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| rag-wide-small | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| same-layout-small | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| read-all-small | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| timeline-built-small | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| timeline-full-small | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| rag-new | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| rag-history-new | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| timeline-tracker | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| wide-full | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
+| rag-lines | 12 | 7 | 0 | 0 | 5 | 1.000 | 1.000 | 1.000 | 1.000 |
+| rag-wide | 10 | 7 | 0 | 0 | 3 | 1.000 | 1.000 | 1.000 | 1.000 |
+| same-layout | 12 | 9 | 0 | 0 | 3 | 1.000 | 1.000 | 1.000 | 1.000 |
+| read-all | 4 | 4 | 0 | 0 | 0 | 1.000 | - | 1.000 | - |
+| timeline-built | 5 | 4 | 0 | 0 | 1 | 1.000 | 1.000 | 1.000 | 1.000 |
+| timeline-full | 6 | 5 | 0 | 0 | 1 | 1.000 | 1.000 | 1.000 | 1.000 |
+| full-no-spoken | 8 | 2 | 0 | 0 | 6 | 1.000 | 1.000 | 1.000 | 1.000 |
+| full-no-marks | 10 | 7 | 0 | 1 | 2 | 0.900 | 0.737 | 0.918 | 0.751 |
+| full-no-linking | 12 | 8 | 0 | 0 | 4 | 1.000 | 1.000 | 1.000 | 1.000 |
+| rag-small | 8 | 4 | 0 | 0 | 4 | 1.000 | 1.000 | 1.000 | 1.000 |
+| rag-history-small | 9 | 6 | 0 | 0 | 3 | 1.000 | 1.000 | 1.000 | 1.000 |
+| rag-lines-small | 3 | 3 | 0 | 0 | 0 | 1.000 | - | 1.000 | - |
+| rag-wide-small | 14 | 7 | 0 | 0 | 7 | 1.000 | 1.000 | 1.000 | 1.000 |
+| same-layout-small | 11 | 5 | 0 | 0 | 6 | 1.000 | 1.000 | 1.000 | 1.000 |
+| read-all-small | 7 | 4 | 0 | 0 | 3 | 1.000 | 1.000 | 1.000 | 1.000 |
+| timeline-built-small | 7 | 5 | 0 | 0 | 2 | 1.000 | 1.000 | 1.000 | 1.000 |
+| timeline-full-small | 9 | 6 | 0 | 0 | 3 | 1.000 | 1.000 | 1.000 | 1.000 |
+| rag-new | 16 | 7 | 0 | 0 | 9 | 1.000 | 1.000 | 1.000 | 1.000 |
+| rag-history-new | 7 | 1 | 0 | 0 | 6 | 1.000 | 1.000 | 1.000 | 1.000 |
+| timeline-tracker | 10 | 6 | 0 | 0 | 4 | 1.000 | 1.000 | 1.000 | 1.000 |
+| wide-full | 12 | 10 | 0 | 0 | 2 | 1.000 | 1.000 | 1.000 | 1.000 |
 | agent | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| product | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
-| all | 0 | 0 | 0 | 0 | 0 | - | - | - | - |
+| product | 8 | 3 | 0 | 0 | 5 | 1.000 | 1.000 | 1.000 | 1.000 |
+| all | 200 | 120 | 0 | 1 | 79 | 0.995 | 0.990 | 0.996 | 0.991 |
 
 By stratum, counted:
 
 | Stratum | Answers | Graded | Weight | Both correct | Grader only | Hand only | Both incorrect | Agreement | Kappa |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| incorrect | 12186 | 0 | - | 0 | 0 | 0 | 0 | - | - |
-| disputed | 10661 | 0 | - | 0 | 0 | 0 | 0 | - | - |
-| settled | 13609 | 0 | - | 0 | 0 | 0 | 0 | - | - |
+| incorrect | 12186 | 80 | 152.325 | 0 | 0 | 1 | 79 | 0.988 | 0.000 |
+| disputed | 10661 | 60 | 177.683 | 60 | 0 | 0 | 0 | 1.000 | - |
+| settled | 13609 | 60 | 226.817 | 60 | 0 | 0 | 0 | 1.000 | - |
 
 ## The draw for grading by hand
 
