@@ -17,22 +17,47 @@ export const TEAM_SETS = {
 export interface TeamOptions {
   set: TeamSet
   chatter: ChatterLevel
+  /** The seeds to write in place of the set's own, drawn as the set draws: given for test alone. */
+  seeds?: readonly number[]
 }
 
 const CHATTER_FLAG = "--chatter"
+const SEEDS_FLAG = "--seeds"
+const SEED_RANGE = /^([1-9]\d{0,8})-([1-9]\d{0,8})$/
 
-/** Reads `<set> [--chatter <n>]`; undefined when it is anything else. */
+/** Reads `<set> [--chatter <n>] [--seeds <first>-<last>]`, the second for test alone; undefined when it is anything else. */
 export function parseTeamArgs(argv: readonly string[]): TeamOptions | undefined {
-  const [set, flag, level, ...rest] = argv
-  if ((set !== "practice" && set !== "test") || rest.length > 0) return undefined
-  if (flag === undefined) return { set, chatter: DEFAULT_CHATTER }
-  const chatter = CHATTER_LEVELS.find((one) => String(one) === level)
-  return flag === CHATTER_FLAG && chatter !== undefined ? { set, chatter } : undefined
+  const [set, ...flags] = argv
+  if (set !== "practice" && set !== "test") return undefined
+  let chatter: ChatterLevel | undefined
+  let seeds: number[] | undefined
+  // Each flag once. A practice seed given as a range could be taken for a test one: practice is written from its own seeds only.
+  for (let at = 0; at < flags.length; at += 2) {
+    const [flag, value] = [flags[at], flags[at + 1]]
+    if (flag === CHATTER_FLAG && chatter === undefined) {
+      chatter = CHATTER_LEVELS.find((one) => String(one) === value)
+      if (chatter === undefined) return undefined
+    } else if (flag === SEEDS_FLAG && seeds === undefined && set === "test") {
+      seeds = seedRange(value)
+      if (seeds === undefined) return undefined
+    } else {
+      return undefined
+    }
+  }
+  return { set, chatter: chatter ?? DEFAULT_CHATTER, ...(seeds === undefined ? {} : { seeds }) }
+}
+
+/** The seeds from `<first>` to `<last>`, both included; undefined for anything else, a range that runs backwards among it. */
+function seedRange(text: string | undefined): number[] | undefined {
+  const [, first, last] = SEED_RANGE.exec(text ?? "") ?? []
+  if (first === undefined || last === undefined || Number(first) > Number(last)) return undefined
+  return Array.from({ length: Number(last) - Number(first) + 1 }, (_, index) => Number(first) + index)
 }
 
 /**
- * Writes each workspace of a set that passes its truth audit into `dir`/team-<set>/chatter-<n>/team-<seed>, and refuses the
- * others by the number of problems of each check alone; for practice, it then prints the labels' shares and each workspace's size.
+ * Writes each workspace of a set, or of the seeds given in its place, that passes its truth audit into
+ * `dir`/team-<set>/chatter-<n>/team-<seed>, and refuses the others by the number of problems of each check alone; for practice,
+ * it then prints the labels' shares and each workspace's size.
  */
 export function runTeamGenerate(
   options: TeamOptions,
@@ -42,7 +67,7 @@ export function runTeamGenerate(
   const generate = seams.generate ?? generateTeamWorkspace
   const written: [number, TeamWorkspace][] = []
   let refused = 0
-  for (const seed of TEAM_SETS[options.set]) {
+  for (const seed of options.seeds ?? TEAM_SETS[options.set]) {
     const team = generate(seed, options.set, options.chatter)
     const folder = path.join(seams.dir, `team-${options.set}`, `chatter-${options.chatter}`, `team-${seed}`)
     const files = workspaceFiles(team.world)
