@@ -16,6 +16,11 @@ export const WORD_DEPTH = 100
 export const MEANING_CANDIDATES = 1_600
 /** How many of the chunks nearest by meaning add their place to a chunk's score, as the keyword leg's hits add theirs. */
 export const MEANING_PLACES = 100
+/**
+ * How many chunks of the plain fusion of the keyword leg and the chunks' own vectors follow the named item's at once, whatever they
+ * settle: what a hybrid search puts first stays in reach when the reading found it settling nothing.
+ */
+export const RESERVED = 3
 
 /** A chunk as a ranking places it, with why it stands there. */
 export interface RankedChunk extends RetrievedChunk {
@@ -31,6 +36,8 @@ export interface RankedChunk extends RetrievedChunk {
   note: number | null
   /** The legs that found it. */
   found: RankLeg[]
+  /** Whether it is one of the first chunks of the plain fusion, which follow the named item's whatever they settle. */
+  reserved: boolean
 }
 
 /** A ranking with the reasons of each hit. */
@@ -45,9 +52,10 @@ interface MeaningFound extends MeaningScore {
 }
 
 /**
- * Builds the ranking that answers rest on: the chunks of an item the question names by key first, then the rest, and in each those a
- * reading found settling nothing last. A chunk lies as near as the larger of its own vector's cosine with the question's and its nearest
- * note's, and each part is ordered by reciprocal rank over its place among the 100 nearest chunks and its place in the keyword leg's list.
+ * Builds the ranking that answers rest on: the chunks of an item the question names by key first, then the first three a hybrid search
+ * would give, then the rest, those a reading found settling nothing last. A chunk lies as near as the larger of its own vector's cosine
+ * with the question's and its nearest note's, and each part is ordered by reciprocal rank over its place among the 100 nearest chunks and
+ * its place in the keyword leg's list.
  */
 export function createRanker(dependencies: RetrieverDependencies): (input: RetrieveInput) => Promise<Ranked> {
   const { db, clock } = dependencies
@@ -100,12 +108,44 @@ function rankFound(db: Db, { exact, keyword, meaning }: LegsFound<MeaningFound>)
   const nearest = placed.filter((chunk) => chunk.meaning !== null).sort(byMeaning)
   const meaningPlace = new Map(nearest.slice(0, MEANING_PLACES).map((chunk, place) => [chunk.candidate.chunkRowid, place]))
   for (const chunk of placed) chunk.score = worth(meaningPlace.get(chunk.candidate.chunkRowid)) + worth(chunk.candidate.keywordRank)
-  return placed.sort(inOrder).map(({ candidate, settled, score }) => {
+  const reserve = reserveOf(placed)
+  const ordered = placed.sort(inOrder)
+  const named = ordered.filter((chunk) => chunk.candidate.found.has("exact"))
+  const rest = ordered.filter((chunk) => !chunk.candidate.found.has("exact") && !reserve.includes(chunk))
+  return [...named, ...reserve, ...rest].map((chunk) => {
+    const { candidate, settled, score } = chunk
     const { chunkRowid, chunkId, own, note, found } = candidate
-    const named = found.has("exact")
     const legs = retrievalLegs(found)
-    return { chunkRowid, chunkId, score, legs, named, settled, own, note, found: RANK_LEGS.filter((leg) => found.has(leg)) }
+    const reserved = reserve.includes(chunk)
+    return {
+      chunkRowid,
+      chunkId,
+      score,
+      legs,
+      named: found.has("exact"),
+      settled,
+      own,
+      note,
+      found: RANK_LEGS.filter((leg) => found.has(leg)),
+      reserved
+    }
   })
+}
+
+/**
+ * The first chunks no key names of the plain fusion, by reciprocal rank, of the keyword leg's list and the 100 chunks nearest by their own
+ * vectors: as a hybrid search ranks them, with no note and no reading. Equals come in the order of their rows.
+ */
+function reserveOf(placed: readonly Placed[]): Placed[] {
+  const nearest = placed.filter((chunk) => chunk.candidate.own !== null).sort(byOwn)
+  const ownPlace = new Map(nearest.slice(0, MEANING_PLACES).map((chunk, place) => [chunk.candidate.chunkRowid, place]))
+  return placed
+    .filter((chunk) => !chunk.candidate.found.has("exact"))
+    .map((chunk) => ({ chunk, plain: worth(chunk.candidate.keywordRank) + worth(ownPlace.get(chunk.candidate.chunkRowid)) }))
+    .filter(({ plain }) => plain > 0)
+    .sort((first, second) => second.plain - first.plain || byRow(first.chunk, second.chunk))
+    .slice(0, RESERVED)
+    .map(({ chunk }) => chunk)
 }
 
 /** What a place in a list, from 0, adds to a chunk's score; none where the chunk is not in the list. */
@@ -151,6 +191,11 @@ function byMeaning(first: Placed, second: Placed): number {
   if (first.meaning !== null) return -1
   if (second.meaning !== null) return 1
   return byRow(first, second)
+}
+
+/** Nearest by its own vector first; equals in the order of their rows. */
+function byOwn(first: Placed, second: Placed): number {
+  return (second.candidate.own ?? 0) - (first.candidate.own ?? 0) || byRow(first, second)
 }
 
 function byRow(first: Placed, second: Placed): number {

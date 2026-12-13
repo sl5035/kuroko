@@ -1287,7 +1287,10 @@ export const METHODS = {
             own: z.number().nullable(),
             note: z.number().nullable(),
             // What it is ordered by within its group.
-            score: z.number()
+            score: z.number(),
+            // Whether it is one of the first three a hybrid search of the words and the chunks' own vectors gives, which follow the
+            // chunks the question names whatever they settle.
+            reserved: z.boolean()
           })
         )
         .max(MOST_RANKED),

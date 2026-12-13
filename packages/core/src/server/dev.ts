@@ -239,8 +239,8 @@ export function devHandlers({
     async "dev.rankEvidence"({ question }, { signal }) {
       const ranked = await rank({ query: question, limit: MOST_OPENED, budget: "asked", signal })
       const { pack, opened, stale } = fillFromHits(db, ranked, readSettings(db, logger)["answer.withdraw"])
-      const hits = ranked.hits.map(({ chunkId, found, named, settled, own, note, score }, place) => {
-        return { chunkId, rank: place + 1, found, named, settled, own, note, score }
+      const hits = ranked.hits.map(({ chunkId, found, named, settled, own, note, score, reserved }, place) => {
+        return { chunkId, rank: place + 1, found, named, settled, own, note, score, reserved }
       })
       const shown = pack.excerpts.map((excerpt) => excerpt.chunk.id)
       return { hits, legs: ranked.legs, shown, opened, stale, rankMs: ranked.rankMs }

@@ -169,7 +169,8 @@ const PACKED: MethodResult<"dev.packEvidence"> = {
   ].join("\n"),
   dropped: [{ chunkId: "decaf", why: "no_room" }]
 }
-// A question's ranking: the named ticket's chunk, then a thread's chunk its note brought, then one not read, then one that settles nothing.
+// A question's ranking: the named ticket's chunk, then one that settles nothing that a hybrid search puts first, then a thread's chunk its
+// note brought, then one not read.
 const RANKED_HIT: MethodResult<"dev.rankEvidence">["hits"][number] = {
   chunkId: "c0ffee",
   rank: 1,
@@ -178,14 +179,15 @@ const RANKED_HIT: MethodResult<"dev.rankEvidence">["hits"][number] = {
   settled: true,
   own: 0.41,
   note: null,
-  score: 0.41
+  score: 0.0164,
+  reserved: false
 }
 const RANKED: MethodResult<"dev.rankEvidence"> = {
   hits: [
     RANKED_HIT,
-    { chunkId: "decaf", rank: 2, found: ["note"], named: false, settled: true, own: 0.22, note: 0.58, score: 0.58 },
-    { chunkId: "feed", rank: 3, found: ["keyword"], named: false, settled: null, own: null, note: null, score: 0 },
-    { chunkId: "beef", rank: 4, found: ["chunk"], named: false, settled: false, own: 0.61, note: null, score: 0.61 }
+    { chunkId: "beef", rank: 2, found: ["chunk"], named: false, settled: false, own: 0.61, note: null, score: 0.0164, reserved: true },
+    { chunkId: "decaf", rank: 3, found: ["note"], named: false, settled: true, own: 0.22, note: 0.58, score: 0.0161, reserved: false },
+    { chunkId: "feed", rank: 4, found: ["keyword"], named: false, settled: null, own: null, note: null, score: 0.0159, reserved: false }
   ],
   legs: { exact: "ok", keyword: "ok", vector: "ok" },
   shown: ["c0ffee", "decaf"],
@@ -3142,6 +3144,7 @@ describe("the method table", () => {
       ["a hit found by no leg", { ...RANKED, hits: [{ ...RANKED_HIT, found: [] }] }],
       ["a hit found by a leg the ranking does not have", { ...RANKED, hits: [{ ...RANKED_HIT, found: ["vector"] }] }],
       ["a hit that does not say whether it settles something", { ...RANKED, hits: [{ ...RANKED_HIT, settled: undefined }] }],
+      ["a hit that does not say whether it is reserved", { ...RANKED, hits: [{ ...RANKED_HIT, reserved: undefined }] }],
       ["a hit with its text", { ...RANKED, hits: [{ ...RANKED_HIT, text: "Count the quolls." }] }],
       ["a hundred and one chunks shown", { ...RANKED, shown: Array.from({ length: 101 }, (_, index) => `c${index}`) }],
       ["a chunk shown as nothing", { ...RANKED, shown: [""] }],

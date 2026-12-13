@@ -64,9 +64,9 @@ describe("dev.rankEvidence", () => {
 
     expect(ranked).toEqual({
       hits: [
-        expect.objectContaining({ rank: 1, named: true, settled: true, found: ["exact", "keyword", "chunk"], note: null }),
-        expect.objectContaining({ rank: 2, named: false, settled: true, found: ["chunk"], note: null }),
-        expect.objectContaining({ rank: 3, named: false, settled: false, found: ["keyword", "chunk"], note: null })
+        expect.objectContaining({ rank: 1, named: true, settled: true, found: ["exact", "keyword", "chunk"], note: null, reserved: false }),
+        expect.objectContaining({ rank: 2, named: false, settled: false, found: ["keyword", "chunk"], note: null, reserved: true }),
+        expect.objectContaining({ rank: 3, named: false, settled: true, found: ["chunk"], note: null, reserved: true })
       ],
       legs: { exact: "ok", keyword: "ok", vector: "ok" },
       shown: expect.any(Array),
@@ -75,10 +75,11 @@ describe("dev.rankEvidence", () => {
       rankMs: 0
     })
     const { hits, shown } = ranked as { hits: { chunkId: string; score: number }[]; shown: string[] }
-    expect(hits.map((hit) => titleOf(hit.chunkId))).toEqual(["ENG-142 Rotate the signing keys", "Launch plan", "Signing keys"])
+    // Both other chunks are among the first three a hybrid search gives: the signing keys, which settle nothing, lie nearest by
+    // meaning and are second by word, and the item is second by meaning and first by word.
+    expect(hits.map((hit) => titleOf(hit.chunkId))).toEqual(["ENG-142 Rotate the signing keys", "Signing keys", "Launch plan"])
     expect(shown).toEqual(hits.map((hit) => hit.chunkId))
-    // The signing keys lie nearest by meaning and are second by word; the item is second by meaning and first by word.
-    expect(hits.map((hit) => hit.score)).toEqual([1 / 62 + 1 / 61, 1 / 63, 1 / 61 + 1 / 62])
+    expect(hits.map((hit) => hit.score)).toEqual([1 / 62 + 1 / 61, 1 / 61 + 1 / 62, 1 / 63])
   })
 
   test("ranks a chunk cut from a version that is no longer the document's latest, and shows it not, counting it as stale", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { createRanker, MEANING_CANDIDATES, MEANING_PLACES, WORD_DEPTH, type Ranked } from "../../src/index/ranking"
+import { createRanker, MEANING_CANDIDATES, MEANING_PLACES, RESERVED, WORD_DEPTH, type Ranked } from "../../src/index/ranking"
 import type { RetrievalFilters } from "../../src/index/types"
 import { derivationHandlers } from "../../src/ingest/derive"
 import { embedBatch } from "../../src/ingest/embed"
@@ -80,6 +80,13 @@ function vectored(db: Db, index: VectorIndex, id: string, vector: Float32Array, 
   embedded(db, index, chunkOf(`${id} is stored`, { id, ...rest }), vector)
 }
 
+/** Stores the chunk by hand, with this vector of its own and this text, read with no note: it settles nothing. */
+function talk(db: Db, index: VectorIndex, id: string, vector: Float32Array, text = `${id} is stored`): void {
+  const chunk = chunkOf(text, { id })
+  embedded(db, index, chunk, vector)
+  readWith(db, undefined, chunk, [])
+}
+
 /** Stores the chunk by hand, settled by a reading of one note whose vector waits; with `noteVector`, the note has that vector. */
 function settledChunk(db: Db, index: VectorIndex, id: string, own: Float32Array | null, noteVector?: Float32Array): void {
   const chunk = chunkOf(`${id} is stored`, { id })
@@ -90,25 +97,34 @@ function settledChunk(db: Db, index: VectorIndex, id: string, own: Float32Array 
 
 describe("the ranking answers rest on", () => {
   test("puts the chunks of what the question names by key first, then the rest, and in each those a reading found settling nothing last", async () => {
-    const { bench, index, rank } = await ranking([KEYS, LAUNCH, LUNCH, TICKET])
+    // Three chunks that hold the question's words take the places right after the named item's, which a hybrid search would give them.
+    const quarterly = [1, 2, 3].map((n) =>
+      document(`doc-quarterly-${n}`, {
+        title: `Who rotates the signing keys every quarter ${n}`,
+        text: "Who rotates the signing keys every quarter?"
+      })
+    )
+    const { bench, index, rank } = await ranking([KEYS, LAUNCH, LUNCH, TICKET, ...quarterly])
     read(bench, index, "Launch plan", ["The rollout starts on Monday."])
     read(bench, index, "Team lunch", ["Lunch on Friday is pizza."])
     read(bench, index, "Signing keys", [])
 
     const ranked = await rank({ query: "ENG-142: who rotates the signing keys every quarter?", limit: 100, budget: "asked" })
 
-    const [named, first, second, rest] = ranked.hits
+    const [named, , , , first, second, rest] = ranked.hits
     const order = titles(bench, ranked)
-    expect([order[0], order.slice(1, 3).sort(), order[3], order.length]).toEqual([
+    expect([order[0], order.slice(1, 4).sort(), order.slice(4, 6).sort(), order[6], order.length]).toEqual([
       "ENG-142 Rotate the signing keys",
+      [1, 2, 3].map((n) => `Who rotates the signing keys every quarter ${n}`),
       ["Launch plan", "Team lunch"],
       "Signing keys",
-      4
+      7
     ])
+    expect(ranked.hits.map((hit) => hit.reserved)).toEqual([false, true, true, true, false, false, false])
     expect(named).toMatchObject({ named: true, settled: true, found: ["exact", "keyword", "chunk"] })
     expect([first?.named, first?.settled, second?.named, second?.settled]).toEqual([false, true, false, true])
     expect(rest).toMatchObject({ named: false, settled: false, note: null, found: ["keyword", "chunk"] })
-    // The chunk that settles nothing lies nearest the question of the three, and comes last all the same.
+    // The chunk that settles nothing lies nearer the question than the two before it, and comes last all the same.
     expect(rest?.score).toBeGreaterThan(Math.max(first?.score ?? 1, second?.score ?? 1))
     expect(first?.score).toBeGreaterThanOrEqual(second?.score ?? 1)
     expect(ranked.legs).toEqual({ exact: "ok", keyword: "ok", vector: "ok" })
@@ -162,15 +178,17 @@ describe("the ranking answers rest on", () => {
 
   test("puts the nearer by meaning first of two chunks of equal score", async () => {
     const { bench, index, ranked } = rankingByHand()
-    vectored(bench.db, index, "farther", signed(1, true), { text: "unmatched" })
-    vectored(bench.db, index, "nearer", signed(0, true), { text: "nearer holds the unmatched word among a good many other words" })
+    // Three chunks nearer by meaning and by word than either take the places a hybrid search would give them.
+    for (const id of ["first", "second", "third"]) vectored(bench.db, index, id, signed(0, true), { text: "unmatched" })
+    vectored(bench.db, index, "farther", signed(2, true), { text: "the unmatched" })
+    vectored(bench.db, index, "nearer", signed(1, true), { text: "nearer holds the unmatched word among a good many other words" })
 
     const { hits } = await ranked()
 
-    // Second by meaning and first by word, and first by meaning and second by word.
-    expect(hits.map(({ chunkId, score }) => ({ chunkId, score }))).toEqual([
-      { chunkId: "nearer", score: 1 / 61 + 1 / 62 },
-      { chunkId: "farther", score: 1 / 62 + 1 / 61 }
+    // Fifth by meaning and fourth by word, and fourth by meaning and fifth by word.
+    expect(hits.slice(3).map(({ chunkId, score, reserved }) => ({ chunkId, score, reserved }))).toEqual([
+      { chunkId: "nearer", score: 1 / 64 + 1 / 65, reserved: false },
+      { chunkId: "farther", score: 1 / 65 + 1 / 64, reserved: false }
     ])
   })
 
@@ -197,7 +215,11 @@ describe("the ranking answers rest on", () => {
 
   test("orders by group and then by the keyword leg's order the chunks it found, when search by meaning could not take part", async () => {
     const rotation = document("doc-rotation", { title: "Rotation", text: "They get rotated after the rollout." })
-    const { bench, index, models, rank } = await ranking([KEYS, rotation, TICKET])
+    // Three chunks that hold every word of the question take the places a hybrid search would give them.
+    const rotated = [1, 2, 3].map((n) =>
+      document(`doc-rotated-${n}`, { title: `Signing keys rotated ${n}`, text: "Signing keys rotated." })
+    )
+    const { bench, index, models, rank } = await ranking([KEYS, rotation, TICKET, ...rotated])
     read(bench, index, "Rotation", ["The signing keys are rotated after the rollout."])
     read(bench, index, "Signing keys", [])
     models.script.push(new ProviderError("openai", "unavailable", 503))
@@ -205,11 +227,20 @@ describe("the ranking answers rest on", () => {
     const ranked = await rank({ query: "ENG-142 signing keys rotated", limit: 100, budget: "asked" })
 
     // The chunk that settles nothing is second in the keyword leg's list, and comes last all the same.
-    expect(titles(bench, ranked)).toEqual(["ENG-142 Rotate the signing keys", "Rotation", "Signing keys"])
-    expect(ranked.hits.map(({ own, note, score }) => [own, note, score])).toEqual([
-      [null, null, 1 / 61],
-      [null, null, 1 / 63],
-      [null, null, 1 / 62]
+    // The chunk that settles nothing comes before the one before it in the keyword leg's list, and last all the same.
+    expect(titles(bench, ranked)).toEqual([
+      "ENG-142 Rotate the signing keys",
+      ...[1, 2, 3].map((n) => `Signing keys rotated ${n}`),
+      "Rotation",
+      "Signing keys"
+    ])
+    expect(ranked.hits.map(({ own, note, score, reserved }) => [own, note, score, reserved])).toEqual([
+      [null, null, 1 / 61, false],
+      [null, null, 1 / 62, true],
+      [null, null, 1 / 63, true],
+      [null, null, 1 / 64, true],
+      [null, null, 1 / 66, false],
+      [null, null, 1 / 65, false]
     ])
     expect(ranked.legs).toEqual({ exact: "ok", keyword: "ok", vector: "failed" })
   })
@@ -226,6 +257,44 @@ describe("the ranking answers rest on", () => {
     give()
 
     expect((await asked).rankMs).toBe(0)
+  })
+
+  describe("the chunks a hybrid search would put first", () => {
+    test("are the first three of the ranking, though a reading found them settling nothing", async () => {
+      const { bench, index, ranked } = rankingByHand()
+      for (let n = 0; n < 4; n++) talk(bench.db, index, `talk-${n}`, signed(n, true))
+      settledChunk(bench.db, index, "settled", signed(8, true))
+
+      const { hits } = await ranked()
+
+      expect(RESERVED).toBe(3)
+      expect(hits.map(({ chunkId, named, settled, reserved }) => ({ chunkId, named, settled, reserved }))).toEqual([
+        { chunkId: "talk-0", named: false, settled: false, reserved: true },
+        { chunkId: "talk-1", named: false, settled: false, reserved: true },
+        { chunkId: "talk-2", named: false, settled: false, reserved: true },
+        { chunkId: "settled", named: false, settled: true, reserved: false },
+        { chunkId: "talk-3", named: false, settled: false, reserved: false }
+      ])
+    })
+
+    test("fuse the keyword leg's list with the places of the 100 chunks nearest by their own vectors, and of none farther", async () => {
+      const placesOfWorded = async (nearer: number): Promise<string[]> => {
+        const { bench, index, ranked } = rankingByHand()
+        bench.db.transaction(() => {
+          talk(bench.db, index, "alpha", signed(0, true), "unmatched")
+          talk(bench.db, index, "bravo", signed(1, true), "the unmatched word")
+          talk(bench.db, index, "charlie", signed(2, true))
+          for (let n = 0; n < nearer; n++) talk(bench.db, index, `decoy-${n}`, signed(3, true))
+          talk(bench.db, index, "worded", signed(4, true), "it holds the unmatched word among others")
+          settledChunk(bench.db, index, "settled", signed(10, true))
+        })
+        return (await ranked()).hits.slice(0, 4).map((hit) => hit.chunkId)
+      }
+
+      // Third by word and 100th by its own vector, it outweighs the third by its own vector alone; 101st, it only ties it, and comes after.
+      expect(await placesOfWorded(96)).toEqual(["alpha", "bravo", "worded", "settled"])
+      expect(await placesOfWorded(97)).toEqual(["alpha", "bravo", "charlie", "settled"])
+    })
   })
 
   describe("a chunk whose reading is not all there", () => {
@@ -253,9 +322,10 @@ describe("the ranking answers rest on", () => {
       // Its new words are the question's, so the keyword leg still finds it.
       writeChunk(bench.db, chunkOf("changed now holds the unmatched word", { id: "changed" }))
 
+      // Each is first of what one leg of a hybrid search found, so both come first, in the order of their rows.
       expect((await ranked()).hits.map(({ chunkId, settled, own, note }) => ({ chunkId, settled, own, note }))).toEqual([
-        { chunkId: "other", settled: null, own: expect.closeTo(1, 5), note: null },
-        { chunkId: "changed", settled: null, own: null, note: null }
+        { chunkId: "changed", settled: null, own: null, note: null },
+        { chunkId: "other", settled: null, own: expect.closeTo(1, 5), note: null }
       ])
     })
   })
@@ -360,7 +430,8 @@ describe("the ranking answers rest on", () => {
         settledChunk(bench.db, index, "target", null, signed(1, true))
       })
 
-      expect((await ranked()).hits[0]).toMatchObject({ chunkId: "target", own: null, found: ["note"] })
+      // The one chunk with a vector of its own is what a hybrid search would put first, and comes first.
+      expect((await ranked()).hits.slice(0, 2)).toMatchObject([{ chunkId: "far" }, { chunkId: "target", own: null, found: ["note"] }])
       settledChunk(bench.db, index, "noted-1599", null, signed(0, false))
       expect((await ranked()).hits.map((hit) => hit.chunkId)).not.toContain("target")
     })
