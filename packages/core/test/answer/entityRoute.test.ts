@@ -124,7 +124,7 @@ describe("recordedLine", () => {
     expect(recordedLine(seams, OWNER)).toEqual(OWNED)
   })
 
-  test("says nothing while a weaker source proposes a newer owner, and names what was replaced past a disputed stretch that ended", async () => {
+  test("says the record's owner while a weaker source proposes a newer one, and names what was replaced past a disputed stretch that ended", async () => {
     const bench = await trackedBench()
     const { seams } = reading(bench)
     const message: ObjectRef = { accountId: ACCOUNT, source: KICKOFF_MESSAGE.source, objectId: KICKOFF_MESSAGE.objectId }
@@ -146,7 +146,7 @@ describe("recordedLine", () => {
         ["asserted", "Theo Brandt", null],
         ["asserted", "Maya Okafor", HANDED_OVER]
       ],
-      line: undefined
+      line: OWNED
     })
     expect(ownerHistory(bench.db)).toEqual([
       ["asserted", "Theo Brandt", null],

@@ -4,7 +4,7 @@ import { checkLine } from "../answer/checkLine"
 import { failedCheck } from "../answer/checks"
 import { failureCodeOf, keptLines, shownLines, type FailureCode, type FollowUpSeams } from "../answer/engine"
 import { buildEvidencePack, excerptBlock, type Excerpt } from "../answer/evidence"
-import { newProgress, packHits, RETRIEVAL_LIMIT, type FastPathEnding, type HandedLine, type PackedHits } from "../answer/fastPath"
+import { newProgress, PACK_HITS, packHits, type FastPathEnding, type HandedLine, type PackedHits } from "../answer/fastPath"
 import type { ReplyLine } from "../answer/parse"
 import { segmentPack } from "../answer/segments"
 import { newSlowProgress, runSlowPath, type SlowPathHooks } from "../answer/slowPath"
@@ -204,10 +204,10 @@ export function devHandlers({
     },
     "dev.packEvidence"(params, { publish }) {
       const { hits, legs } = params
-      if (hits.length > RETRIEVAL_LIMIT) {
+      if (hits.length > PACK_HITS) {
         throw new RpcError(
           "invalid_params",
-          `dev.packEvidence was given ${hits.length} hits, more than the ${RETRIEVAL_LIMIT} a search of the fast path finds`
+          `dev.packEvidence was given ${hits.length} hits, more than the ${PACK_HITS} a pack is built from`
         )
       }
       // Sent twice, a chunk would be two excerpts with one text: no search answers one hit twice.
@@ -248,9 +248,7 @@ export function devHandlers({
       const onFactsChanged = (subjectIds: string[]): void => tellFactsChanged(publish, subjectIds)
       const bringUpToDate = (subjectId: string): void => bringFactsUpToDate({ db, clock, logger, onFactsChanged }, subjectId)
       const offered = FOLLOW_UP_TOOLS.filter(({ definition }) => tools.some((name) => name === definition.name))
-      // The marks are the fact timeline's word on what a later change replaced: a run that may not look it up is shown none of it.
-      const marks = { replacedMarks: tools.includes("timeline"), replacedDecisionMarks, spokenInRecords }
-      const seams = { db, clock, logger, runner: models, ...deepSearch, bringUpToDate, tools: offered, ...marks }
+      const seams = { db, clock, logger, runner: models, ...deepSearch, bringUpToDate, tools: offered }
       const done = new AbortController()
       const request = {
         answerId,

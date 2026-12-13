@@ -20,8 +20,8 @@ import {
 } from "./support"
 
 /**
- * Who owns the billing migration of the sample workspace. The question names the issue, which is what brings the
- * tracker's own record among the excerpts: by its words alone it finds what the chat and the design document say.
+ * Who owns the billing migration of the sample workspace. The question names the issue, which is what brings the issue first
+ * among the excerpts: by its words alone it finds what the chat and the design document say.
  */
 const OWNER = "Who owns ENG-101, the billing migration?"
 /** What the scripted provider answers that with: the owner, and in the form of a changed value whom the owner replaced and when. */
@@ -816,7 +816,7 @@ test("a question general knowledge answers is answered so where the sources say 
   expect(loggedOf(home, [GENERAL_LINE])).toEqual([])
 })
 
-test("the owner question that names no key is answered with the issue's record among the excerpts, with when it changed hands and who had it before, and its line is confirmed", async ({
+test("the owner question that names no key is answered from the issue among the excerpts, whose history says when it changed hands and who had it before, and its line is confirmed", async ({
   home,
   launchApp,
   models
@@ -830,24 +830,25 @@ test("the owner question that names no key is answered with the issue's record a
   const answer = panel.getByRole("article").first()
   const sent = models.requests().length
 
-  // What the search finds names the issue, so the model is sent the issue's record with it. Of what it is sent, the record
-  // alone holds both owners and the day the issue changed hands: the provider's line cites it, and Sources names the issue.
+  // The search finds the issue by its words, and the model is sent it as an excerpt, with no record of it. Of what it is sent,
+  // the issue's history alone holds both owners and the day the issue changed hands: the provider's line cites it.
   await ask(panel, BY_NAME)
   await expect(standing(panel, 0)).toHaveText("Cited")
   await expect(answer.getByText(OWNER_LINE)).toBeVisible()
   await expect(answer.getByText("Confirmed", { exact: true })).toBeVisible()
   await expect(answer.getByRole("list", { name: "Sources" }).getByRole("listitem")).toContainText([ISSUE_TITLE])
 
-  // The search by meaning ranks by the stand-in's own vectors, so the record's number is read from what the model was sent.
+  // The search by meaning ranks by the stand-in's own vectors, so the issue's number is read from what the model was sent.
   const since = models.requests().slice(sent)
   const asked = since.flatMap((request) => (request.kind === "text" ? [request] : []))
   expect(asked).toHaveLength(1)
-  const record = asked[0].excerpts.find(({ label }) => label.includes(`record of the issue: ${ISSUE_TITLE}`))
-  if (record === undefined) throw new Error("the model was sent no record of the issue")
-  expect(asked).toMatchObject([{ question: BY_NAME, reply: `${OWNER_LINE} [E${record.n}]` }])
-  // The line was put to the provider once, with the record it cites, which says what the line says.
+  expect(asked[0].excerpts.filter(({ label }) => label.includes("record of the issue"))).toEqual([])
+  const issue = asked[0].excerpts.find(({ label }) => label.includes(`title: ${ISSUE_TITLE}`))
+  if (issue === undefined) throw new Error("the model was sent no excerpt of the issue")
+  expect(asked).toMatchObject([{ question: BY_NAME, reply: `${OWNER_LINE} [E${issue.n}]` }])
+  // The line was put to the provider once, with the issue it cites, whose history says what the line says.
   const checks = since.flatMap((request) => (request.kind === "check" ? [request] : []))
-  expect(checks).toMatchObject([{ question: BY_NAME, line: OWNER_LINE, cites: [record.n] }])
+  expect(checks).toMatchObject([{ question: BY_NAME, line: OWNER_LINE, cites: [issue.n] }])
   expect(JSON.parse(checks[0].reply)).toMatchObject({ verdict: "SUPPORTED" })
   const [answerId] = await panel.evaluate<string[]>(`window.api.invoke("answers:ids")`)
   expect(await core.call("answer.get", { answerId })).toMatchObject({
@@ -858,7 +859,7 @@ test("the owner question that names no key is answered with the issue's record a
         n: 1,
         kind: "headline",
         text: OWNER_LINE,
-        citations: [record.n],
+        citations: [issue.n],
         screenOnly: false,
         general: false,
         meeting: false,
@@ -866,7 +867,7 @@ test("the owner question that names no key is answered with the issue's record a
         reason: "supported"
       }
     ],
-    citations: [{ n: record.n, source: "linear" }]
+    citations: [{ n: issue.n, source: "linear" }]
   })
   core.close()
   expect(loggedOf(home, ["Theo Brandt", "Maya Okafor"])).toEqual([])

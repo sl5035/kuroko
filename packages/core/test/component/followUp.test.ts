@@ -11,9 +11,9 @@ import type { LlmRequest, LlmToolCall, LlmToolRound } from "../../src/models/typ
 import { memorySecrets } from "../../src/platform/secrets"
 import { openDatabase, type Db } from "../../src/store/index"
 import { confirming, type ReplyStep, type TestCore } from "../../src/testing/index"
-import { message, removal } from "../ingest/support"
+import { document, message, removal } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
-import { clockAfter, eventLoopTurn, ownTestCore, recordTitled, SMALL_WORKSPACE } from "../server/support"
+import { clockAfter, eventLoopTurn, ownTestCore, SMALL_WORKSPACE } from "../server/support"
 import { callsAfter, callsFor, lastCallRow } from "./support"
 
 type AnswerEventName = (typeof ANSWER_EVENTS)[number]
@@ -22,7 +22,13 @@ type FollowingCore = Awaited<ReturnType<typeof followingCore>>
 
 const ANSWER_EVENTS = ["answer.state", "answer.step", "answer.line", "answer.check", "answer.citations", "answer.done"] as const
 const KEY = "made-up-openai-key-0123456789"
-const CHUNKS = 34
+// Notes that each hold the question's words, more than the hundred hits a first search opens: its excerpts are these notes alone,
+// and what else the workspace holds is left for a deeper search to find.
+const NOTES = 110
+const BUDGET_NOTES = Array.from({ length: NOTES }, (_, n) =>
+  document(`document:budget-note-${n}`, { title: `Budget note ${n}`, text: `The budget for the billing migration is not set yet.` })
+)
+const CHUNKS = 34 + NOTES
 // Its words are in the workspace and its answer is not, and it names no issue: no record answers it, and only a model can
 // say that the chunks the search finds do not.
 const QUESTION = "What is the budget for the billing migration?"
@@ -35,15 +41,14 @@ const LUNCH_WORDS = "team lunch"
 const RETRIES_WORDS = "webhook retries"
 const EXPORT_WORDS = "invoice PDF export"
 const PLANNING_WORDS = "quarterly planning day"
-// The ticket the first search sends the record of, which a read shows the chunks of: its title is that of its own chunk.
+// The ticket a search finds by its key, which a read shows the chunks around: its title is that of its own chunk.
+const TICKET_KEY = "ENG-101"
 const TICKET_TITLE = "ENG-101 Migrate billing to the new ledger service"
 // The chat message that the lunch's words find first, in the team's channel, and the title of the chunk it begins.
 const LUNCH_MESSAGE = "message:C02/1791372600.000000"
 const LUNCH_TITLE = "#billing-team, 2026-10-07 11:30"
 // What that message says, which a line of a deeper search's answer can repeat and cite.
 const LUNCH_SAID = "Team lunch is on Friday"
-// A question whose first search shows no excerpt cut from the pull request below or titled after it, nor any of the thread's.
-const LUNCH_QUESTION = "When is the team lunch?"
 // A pull request whose comments' chunks are titled after it, while each is cut from the comment alone, and words that its
 // comments of one day hold.
 const PULL_REQUEST = "pull_request:tallybrook/ledger-service#214"
@@ -67,11 +72,19 @@ const LONG_THREAD = [
   )
 ]
 
+/** A copy of the small workspace in a folder of the test's own, with the notes on the budget among its documents. */
+function ownWorkspace(): string {
+  const workspace = path.join(ownTempHome().home, "workspace")
+  fs.cpSync(SMALL_WORKSPACE, workspace, { recursive: true })
+  fs.appendFileSync(path.join(workspace, "docs.jsonl"), BUDGET_NOTES.map((note) => `${JSON.stringify(note)}\n`).join(""))
+  return workspace
+}
+
 /**
- * A whole core that holds a key and has loaded a workspace, every chunk of it embedded, with the scripted stand-in as its
- * models. `heard` is every answer event its connection was told of.
+ * A whole core that holds a key and has loaded a workspace with the notes on the budget, every chunk of it embedded, with the
+ * scripted stand-in as its models. `heard` is every answer event its connection was told of.
  */
-async function followingCore(workspace: string = SMALL_WORKSPACE) {
+async function followingCore(workspace: string = ownWorkspace()) {
   const core = await coreHolding({ "openai.apiKey": KEY }, workspace)
   await until(core, async () => (await core.client.call("health", {})).vectors.embedded === CHUNKS)
   return core
@@ -151,14 +164,14 @@ function reading(id: string, excerpt: number): { call: LlmToolCall } {
 }
 
 /**
- * Scripts a deeper search of two rounds that finds no answer: a search, with a read around the ticket's record, then another
- * search, each round showing what the first search did not.
+ * Scripts a deeper search of two rounds that finds no answer: a search, then a read around what it found with another search,
+ * each round showing what the first search did not.
  */
 function twoRounds({ llm }: FollowingCore): void {
   llm
     .reply(NEEDS_DEEP)
-    .reply((request) => [searching("call-1", LUNCH_WORDS), reading("call-2", recordTitled(request, TICKET_TITLE))])
-    .reply([searching("call-3", RETRIES_WORDS)])
+    .reply([searching("call-1", TICKET_KEY)])
+    .reply((request) => [reading("call-2", numberTitled(request, TICKET_TITLE)), searching("call-3", LUNCH_WORDS)])
     .reply(NOT_RECORDED)
 }
 
@@ -403,8 +416,7 @@ describe("a deeper search on the small workspace, through a whole core", () => {
   })
 
   test("loses its steps once an object one of its searches showed is deleted at its source, and names the answer once", async () => {
-    const workspace = path.join(ownTempHome().home, "workspace")
-    fs.cpSync(SMALL_WORKSPACE, workspace, { recursive: true })
+    const workspace = ownWorkspace()
     const core = await followingCore(workspace)
     const db = ownConnection(core)
     core.llm
@@ -440,8 +452,7 @@ describe("a deeper search on the small workspace, through a whole core", () => {
   // titled with its first message's words, and from the fourth on no chunk a read reaches holds that message.
   describe("loses its steps once the object an excerpt it read around was titled after is deleted, though no excerpt was cut from it", () => {
     test("the item a comment was made on", async () => {
-      const workspace = path.join(ownTempHome().home, "workspace")
-      fs.cpSync(SMALL_WORKSPACE, workspace, { recursive: true })
+      const workspace = ownWorkspace()
       const core = await followingCore(workspace)
       const db = ownConnection(core)
       const changes = await answersChanged(core)
@@ -451,7 +462,7 @@ describe("a deeper search on the small workspace, through a whole core", () => {
         .reply([searchingOn("call-1", COMMENT_WORDS, COMMENTED_ON)])
         .reply((request) => [reading("call-2", numberTitled(request, commentTitle))])
         .reply(NOT_RECORDED)
-      const { answerId } = await core.client.call("answer.ask", { question: LUNCH_QUESTION })
+      const answerId = await ask(core)
       await ended(core, answerId)
       const before = await core.client.call("answer.get", { answerId })
       const [pullRequest] = eventsIn(workspace, "github.jsonl").filter(({ objectId }) => objectId === PULL_REQUEST)
@@ -473,8 +484,7 @@ describe("a deeper search on the small workspace, through a whole core", () => {
     })
 
     test("a thread's first message, read around from the thread's fourth chunk", async () => {
-      const workspace = path.join(ownTempHome().home, "workspace")
-      fs.cpSync(SMALL_WORKSPACE, workspace, { recursive: true })
+      const workspace = ownWorkspace()
       const core = await followingCore(workspace)
       const db = ownConnection(core)
       await appendTo(core, workspace, "slack.jsonl", LONG_THREAD)
@@ -485,7 +495,7 @@ describe("a deeper search on the small workspace, through a whole core", () => {
         .reply([searching("call-1", LATE_REPLY_WORDS)])
         .reply((request) => [reading("call-2", numberHolding(request, LATE_REPLY_WORDS))])
         .reply(NOT_RECORDED)
-      const { answerId } = await core.client.call("answer.ask", { question: LUNCH_QUESTION })
+      const answerId = await ask(core)
       await ended(core, answerId)
       const before = await core.client.call("answer.get", { answerId })
       const chunks = db.all<{ id: string; ordinal: number; text: string }>(
@@ -511,8 +521,7 @@ describe("a deeper search on the small workspace, through a whole core", () => {
   })
 
   test("keeps its steps where the item a comment was made on was deleted before it, and the comment's chunk was cut again as a bare comment", async () => {
-    const workspace = path.join(ownTempHome().home, "workspace")
-    fs.cpSync(SMALL_WORKSPACE, workspace, { recursive: true })
+    const workspace = ownWorkspace()
     const core = await followingCore(workspace)
     const db = ownConnection(core)
     const github = eventsIn(workspace, "github.jsonl")
@@ -535,7 +544,7 @@ describe("a deeper search on the small workspace, through a whole core", () => {
       .reply((request) => [reading("call-2", numberTitled(request, "Comment"))])
       .reply(NOT_RECORDED)
 
-    const { answerId } = await core.client.call("answer.ask", { question: LUNCH_QUESTION })
+    const answerId = await ask(core)
     await ended(core, answerId)
     const answer = await core.client.call("answer.get", { answerId })
 
@@ -589,7 +598,7 @@ describe("a deeper search on the small workspace, through a whole core", () => {
 
     const said = (await core.client.call("answer.get", { answerId })).trail.map((step) => step.say)
     const words = said.flatMap((words) => words.match(/[\p{L}\p{N}]+/gu) ?? [])
-    expect(said).toEqual([LUNCH_WORDS, TICKET_TITLE, RETRIES_WORDS])
+    expect(said).toEqual([TICKET_KEY, TICKET_TITLE, LUNCH_WORDS])
     expect(timingOf(core, answerId)).toMatchObject({ rounds: 2, toolCalls: 3 })
     core.platform.logger.assertNoContent([...said, ...words])
   })

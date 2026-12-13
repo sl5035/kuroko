@@ -1530,13 +1530,13 @@ describe("dev.packEvidence", () => {
     expect(db.all("SELECT 1 FROM read_audit")).toEqual([])
   })
 
-  test("is refused with invalid_params for more hits than a search of the fast path finds, and for one hit twice", async () => {
+  test("is refused with invalid_params for more hits than a pack is built from, and for one hit twice", async () => {
     const { found, pack } = await listingAndPacking()
     const [hit = { chunkId: "none", legs: [] }] = found
     const tooMany = Array.from({ length: 13 }, (_, index) => ({ ...hit, chunkId: `made-up-chunk-${index}` }))
 
     expect(await pack({ hits: tooMany, legs: EVERY_LEG_OK }, 1)).toEqual(
-      errorOf(1, "invalid_params", "dev.packEvidence was given 13 hits, more than the 12 a search of the fast path finds")
+      errorOf(1, "invalid_params", "dev.packEvidence was given 13 hits, more than the 12 a pack is built from")
     )
     expect(await pack({ hits: [hit, hit], legs: EVERY_LEG_OK }, 2)).toEqual(
       errorOf(2, "invalid_params", "dev.packEvidence was given one hit twice")

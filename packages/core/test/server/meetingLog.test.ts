@@ -49,8 +49,8 @@ const ANSWER = "The okapi team is, until Friday."
 /** The meeting log of a core over a bench's store; `counts.wakes` says how often the background work was told of new work. */
 function logging() {
   const bench = openBench()
-  const { meetingLog, counts } = liveParts({ bench })
-  return { bench, meetingLog, counts }
+  const { meetingLog, counts, sessionService } = liveParts({ bench })
+  return { bench, meetingLog, counts, sessionService }
 }
 
 /** Stores a made-up meeting that is kept. */
@@ -556,13 +556,13 @@ describe("erasing a meeting", () => {
 describe("reading a kept meeting's stretches", () => {
   /**
    * The meeting log of a core whose `extract` role the catalog's model for OpenAI serves, over a bench's store, and what runs the
-   * readings it queues as the core does: the scripted OpenAI answers each with no statement.
+   * readings a core queued as it does: the scripted OpenAI answers each with no statement.
    */
   function reading() {
     const bench = openBench()
     const { models, providers, secrets } = modelsOver(bench, ["openai"])
     const extractionModel = (): string | null => servingExtractionModel(bench.db, secrets, CATALOG)
-    const { meetingLog, sessionService } = liveParts({ bench, extractionModel })
+    const { meetingLog, sessionService } = liveParts({ bench })
     // A stretch of a meeting is spoken, and a spoken decision is never put to the verdict.
     const handlers = extractionHandlers({ ...bench, models, extractionModel, verdictModel: () => null })
     return { bench, meetingLog, sessionService, openai: providers.openai, runReadings: () => drain(bench, handlers) }
@@ -576,49 +576,27 @@ describe("reading a kept meeting's stretches", () => {
     )
   }
 
-  test("queues none while no model serves the role, though each line reaches the log", () => {
-    const { bench, meetingLog } = logging()
-    meeting(bench, "meeting-1")
-    meetingLog.append(said(bench, "meeting-1", QUESTION))
-    said(bench, "meeting-1", ANSWER, { channel: "microphone" })
-    meetingLog.catchUp("meeting-1")
+  test("queues none, while a model serves the role or none does, though each line reaches the log, a catch-up's and the session's", async () => {
+    for (const { bench, meetingLog, sessionService } of [logging(), reading()]) {
+      meeting(bench, "meeting-1")
+      meetingLog.append(said(bench, "meeting-1", QUESTION))
+      said(bench, "meeting-1", ANSWER, { channel: "microphone" })
+      meetingLog.catchUp("meeting-1")
+      const { session } = sessionService
+      const { meetingId } = session.start({ connectionId: "connection-1", keep: true, source: "transcript" })
+      session.transcriptEvent("connection-1", { type: "final", channel: "system", text: QUESTION, startMs: 5_000, endMs: 9_400 })
+      await session.finish()
 
-    expect(objectIds(bench)).toEqual(["upsert transcript_segment:meeting-1/1", "upsert transcript_segment:meeting-1/2"])
-    expect(readingsQueued(bench)).toEqual([])
+      expect(objectIds(bench)).toEqual([
+        "upsert transcript_segment:meeting-1/1",
+        "upsert transcript_segment:meeting-1/2",
+        `upsert transcript_segment:${meetingId}/1`
+      ])
+      expect(readingsQueued(bench)).toEqual([])
+    }
   })
 
-  test("has a stretch read a quiet minute after its line: a line stored at 0 makes it due at 60,000 ms and not at 59,999", async () => {
-    const { bench, meetingLog, openai, runReadings } = reading()
-    meeting(bench, "meeting-1")
-
-    meetingLog.append(said(bench, "meeting-1", QUESTION))
-    const queued = readingsQueued(bench)
-    bench.clock.advance(MEETING_QUIET_MS - 1)
-    const early = await runReadings()
-    bench.clock.advance(1)
-    const ran = await runReadings()
-
-    expect(queued).toEqual([{ unitKey: "meeting:meeting-1:0", runAt: afterMs(60_000) }])
-    expect([early, ran]).toEqual([
-      { done: 0, failed: 0 },
-      { done: 1, failed: 0 }
-    ])
-    expect(openai.extractRequests).toHaveLength(1)
-    expect(bench.db.all("SELECT unit_key AS unitKey FROM extraction_run")).toEqual([{ unitKey: "meeting:meeting-1:0" }])
-  })
-
-  test("puts a stretch off a minute past each later line of it: a second line at 30,000 ms makes it due at 90,000", () => {
-    const { bench, meetingLog } = reading()
-    meeting(bench, "meeting-1")
-
-    meetingLog.append(said(bench, "meeting-1", QUESTION))
-    bench.clock.advance(30_000)
-    meetingLog.append(said(bench, "meeting-1", ANSWER, { channel: "microphone" }))
-
-    expect(readingsQueued(bench)).toEqual([{ unitKey: "meeting:meeting-1:0", runAt: afterMs(90_000) }])
-  })
-
-  test("leaves a stretch due a quiet minute after its line when the pass that follows a change of a key or a setting queues it", async () => {
+  test("leaves a stretch due a quiet minute after its line when the pass that queues what is owed queues it", async () => {
     const { bench, meetingLog } = reading()
     meeting(bench, "meeting-1")
 
@@ -630,54 +608,15 @@ describe("reading a kept meeting's stretches", () => {
     expect(readingsQueued(bench)).toEqual([{ unitKey: "meeting:meeting-1:0", runAt: afterMs(60_000) }])
   })
 
-  test("queues the next stretch for a line of its own, and leaves the stretch before it due when it was", () => {
-    const { bench, meetingLog } = reading()
-    meeting(bench, "meeting-1")
-    // Lines 1 to 7 are the first stretch, of the numbers 0 to 7, and line 8 begins the second.
-    for (let seq = 1; seq <= 7; seq++) meetingLog.append(said(bench, "meeting-1", `The heron count of pond ${seq} stands.`))
-
-    bench.clock.advance(30_000)
-    meetingLog.append(said(bench, "meeting-1", "The heron count of pond 8 stands."))
-
-    expect(readingsQueued(bench)).toEqual([
-      { unitKey: "meeting:meeting-1:0", runAt: afterMs(60_000) },
-      { unitKey: "meeting:meeting-1:1", runAt: afterMs(90_000) }
-    ])
-  })
-
-  test("queues each stretch a catch-up stores, and none for a stretch whose one line is an echo", () => {
-    const { bench, meetingLog } = reading()
-    meeting(bench, "meeting-1")
-    for (let seq = 1; seq <= 7; seq++) said(bench, "meeting-1", `The heron count of pond ${seq} stands.`)
-    said(bench, "meeting-1", "the heron count of pond seven stands", { channel: "microphone", echo: true })
-    bench.clock.advance(10_000)
-
-    meetingLog.catchUp("meeting-1")
-
-    expect(readingsQueued(bench)).toEqual([{ unitKey: "meeting:meeting-1:0", runAt: afterMs(70_000) }])
-  })
-
-  test("queues the stretch of a meeting the session keeps, and nothing of one it does not keep", async () => {
-    const { bench, sessionService } = reading()
-    const { session } = sessionService
-    const started: string[] = []
-
-    for (const keep of [false, true]) {
-      const { meetingId } = session.start({ connectionId: "connection-1", keep, source: "transcript" })
-      session.transcriptEvent("connection-1", { type: "final", channel: "system", text: QUESTION, startMs: 5_000, endMs: 9_400 })
-      await session.finish()
-      started.push(meetingId)
-    }
-
-    expect(readingsQueued(bench)).toEqual([{ unitKey: `meeting:${started[1]}:0`, runAt: afterMs(60_000) }])
-  })
-
   test("leaves no reading of an erased meeting's stretches queued, and none of them is read", async () => {
     const { bench, meetingLog, openai, runReadings } = reading()
     meeting(bench, "meeting-1")
     meeting(bench, "meeting-2", "Budget review")
     for (let seq = 1; seq <= 8; seq++) meetingLog.append(said(bench, "meeting-1", `The heron count of pond ${seq} stands.`))
     meetingLog.append(said(bench, "meeting-2", "The wombat budget is approved."))
+    await deriveQueued(bench)
+    // Queued as a core that read what people said queued them.
+    await enqueueExtractionOwed(bench)
     const queued = readingsQueued(bench).map(({ unitKey }) => unitKey)
 
     meetingLog.erase("meeting-1")
@@ -698,6 +637,8 @@ describe("reading a kept meeting's stretches", () => {
     meeting(bench, "meeting-2", "Budget review")
     meetingLog.append(said(bench, "meeting-1", "h".repeat(16_001)))
     meetingLog.append(said(bench, "meeting-2", "w".repeat(16_001)))
+    await deriveQueued(bench)
+    await enqueueExtractionOwed(bench)
     bench.clock.advance(MEETING_QUIET_MS)
     const ran = await runReadings()
     const notes = () => bench.db.all("SELECT unit_key AS unitKey, kept FROM extraction_run ORDER BY unit_key")

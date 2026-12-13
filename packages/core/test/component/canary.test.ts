@@ -3,10 +3,10 @@ import path from "node:path"
 import { describe, expect, onTestFinished, test } from "vitest"
 import { connectCore } from "../../src/client/index"
 import type { SourceEvent } from "../../src/connectors/contract"
-import { MEETING_QUIET_MS } from "../../src/ingest/extract"
 import { startCore } from "../../src/main"
 import { ProviderError } from "../../src/models/types"
 import { HostNotAllowedError } from "../../src/platform/http"
+import { MEETINGS_ACCOUNT } from "../../src/store/meetings"
 import { createTestPlatform, FakeClock, type RecordedExchange, ScriptedLlm } from "../../src/testing/index"
 import { get, json } from "../connectors/github/scripted"
 import { HOUR, issue, message, person, START } from "../ingest/support"
@@ -176,12 +176,10 @@ describe("a core that has been handed every kind of content: a workspace, keys, 
       endMs: 900
     })
     const meeting = await client.call("session.finish", {})
-    // The kept meeting's stretch is read a quiet minute after its line, once the clock gets there.
-    clock.advance(MEETING_QUIET_MS)
-    await until(clock, async () => {
-      const { modelCalls } = await client.call("diagnostics.report", {})
-      return modelCalls.some(({ role, outcome }) => role === "extract" && outcome === "ok")
-    })
+    // No core reads a stretch by itself: the kept meeting's is read on request.
+    const [stretch] = (await client.call("dev.listUnits", { accountId: MEETINGS_ACCOUNT })).units
+    if (stretch === undefined) throw new Error("the kept meeting holds no stretch to read")
+    await client.call("dev.extractUnit", { accountId: MEETINGS_ACCOUNT, ...stretch })
     await expect(platform.http.fetch(`https://${REFUSED_HOST}/${PLANTED.refused}`)).rejects.toThrow(HostNotAllowedError)
 
     const report = await client.call("diagnostics.report", {})

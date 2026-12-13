@@ -7,9 +7,9 @@ import type { LlmRequest } from "../../src/models/types"
 import { memorySecrets } from "../../src/platform/secrets"
 import { openDatabase, type Db } from "../../src/store/index"
 import { confirming, type ReplyStep, type ScriptedReply, type TestCore } from "../../src/testing/index"
-import { issue, removal } from "../ingest/support"
+import { document, issue, removal } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
-import { clockAfter, eventLoopTurn, ownTestCore, recordTitled, SMALL_WORKSPACE } from "../server/support"
+import { clockAfter, eventLoopTurn, ownTestCore, SMALL_WORKSPACE } from "../server/support"
 
 type LookingUpCore = Awaited<ReturnType<typeof lookingUpCore>>
 type StoredLine = MethodResult<"answer.get">["lines"][number]
@@ -20,6 +20,10 @@ const CHUNKS = 34
 const QUESTION = "Who owned the billing migration on Oct 5?"
 // A question of another item, whose first search sends nothing that names the ticket: a look-up is then the answer's only tie to it.
 const ELSEWHERE = "Who owned the invoice PDF export on Oct 5?"
+// Notes that each hold that question's words, more than the hundred hits a first search opens: its excerpts are these notes alone.
+const EXPORT_NOTES = Array.from({ length: 110 }, (_, n) =>
+  document(`document:export-note-${n}`, { title: `Export note ${n}`, text: "Who owned the invoice PDF export is not written down yet." })
+)
 // The fast path's model finds that the first search's excerpts do not answer, and that a deeper search might.
 const NEEDS_DEEP: ReplyStep[] = ["NEEDS_DEEP\n"]
 const NOT_RECORDED: ReplyStep[] = ["NOT_RECORDED\n"]
@@ -38,7 +42,7 @@ const LOOKED_UP = { round: 1, tool: "timeline", say: TICKET, found: 1 }
  * A whole core that holds a key and has loaded a workspace, every chunk of it embedded, with the scripted stand-in as its models,
  * on a clock just after the small workspace's end whose calendar is read in `zone`, UTC when omitted.
  */
-async function lookingUpCore(zone?: string, workspace: string = SMALL_WORKSPACE) {
+async function lookingUpCore(zone?: string, workspace: string = SMALL_WORKSPACE, chunks: number = CHUNKS) {
   const clock = clockAfter(SMALL_WORKSPACE, zone)
   const testCore = await ownTestCore({ devMethods: true, clock, secrets: memorySecrets({ "openai.apiKey": KEY }) })
   const ends = new Map<string, EventParams<"answer.done">>()
@@ -48,7 +52,7 @@ async function lookingUpCore(zone?: string, workspace: string = SMALL_WORKSPACE)
   const core = { ...testCore, llm: testCore.providers.openai, ends }
   // A check points at every segment a line cites, and code holds it to them: only a line they bear out ends confirmed.
   core.llm.checkReplyAlways(confirming)
-  await until(core, async () => (await core.client.call("health", {})).vectors.embedded === CHUNKS)
+  await until(core, async () => (await core.client.call("health", {})).vectors.embedded === chunks)
   return core
 }
 
@@ -177,7 +181,7 @@ describe("a deeper search asked who owned the billing migration on a day, throug
     expect(stored.lines).toEqual([confirmedLine(line, n)])
   })
 
-  test("keeps what the look-up alone adds to an answer the first search sent the whole record to: the record's number cited and its chunk read again", async () => {
+  test("keeps what the look-up alone adds to an answer the first search sent the ticket's own text to: the record's number cited and its chunk read again", async () => {
     const core = await lookingUpCore()
     const db = ownConnection(core)
     let readBeforeTheLookUp: string[] = []
@@ -197,8 +201,8 @@ describe("a deeper search asked who owned the billing migration on a day, throug
       "linear",
       TICKET_OBJECT
     )
-    const record = `[E${recordTitled(first, TICKET_TITLE)}] source: linear · record of the issue: ${TICKET_TITLE} · visibility: public`
-    expect(first.messages[0]?.text.split("\n")).toContain(record)
+    expect(first.messages[0]?.text).toContain(`] source: linear · title: ${TICKET_TITLE} · `)
+    expect(first.messages[0]?.text).not.toContain("record of the issue")
     expect(readBeforeTheLookUp.filter((chunkId) => chunkId === ticket?.id)).toHaveLength(1)
     expect(reads(db)).toEqual([...readBeforeTheLookUp, ticket?.id])
     expect(db.all("SELECT DISTINCT purpose_ref AS purposeRef FROM read_audit")).toEqual([{ purposeRef: answerId }])
@@ -301,7 +305,8 @@ describe("a deeper search asked who owned the billing migration on a day, throug
   test("is tied to the ticket by the look-up alone when its first search sent nothing that names it, and loses its line and its step once the ticket is deleted at its source, naming the answer once", async () => {
     const workspace = path.join(ownTempHome().home, "workspace")
     fs.cpSync(SMALL_WORKSPACE, workspace, { recursive: true })
-    const core = await lookingUpCore(undefined, workspace)
+    fs.appendFileSync(path.join(workspace, "docs.jsonl"), EXPORT_NOTES.map((note) => `${JSON.stringify(note)}\n`).join(""))
+    const core = await lookingUpCore(undefined, workspace, CHUNKS + EXPORT_NOTES.length)
     const db = ownConnection(core)
     const line = "Maya Okafor owned ENG-101 on 2026-10-05"
     const answerId = await askAbout(core, ELSEWHERE, lookingUp("2026-10-05"), citingTheView(line))

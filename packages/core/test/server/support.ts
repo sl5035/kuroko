@@ -399,8 +399,6 @@ export interface LiveOptions {
   suggestions?: SessionSeams["suggestions"]
   /** What a start tells of the meeting it started; a stand-in that does nothing when omitted. */
   calendar?: Pick<MeetingCalendar, "started">
-  /** The model that serves the `extract` role, which the meeting log asks before it queues a stretch's reading; none when omitted. */
-  extractionModel?: () => string | null
 }
 
 /**
@@ -413,8 +411,7 @@ export function liveParts({
   provider,
   modelKeys = [],
   listener = NO_CANDIDATE_LISTENER,
-  suggestions,
-  extractionModel = () => null
+  suggestions
 }: LiveOptions = {}) {
   const secrets = memorySecrets(keys)
   const allowList = createAllowList()
@@ -424,7 +421,6 @@ export function liveParts({
   const counts = { wakes: 0, answersEnded: [] as string[] }
   const meetingLog = createMeetingLog({
     ...bench,
-    extractionModel,
     wake: () => void (counts.wakes += 1),
     endAnswers: (meetingId) => void counts.answersEnded.push(meetingId)
   })

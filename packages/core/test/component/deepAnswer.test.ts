@@ -12,9 +12,8 @@ import { ownConnection, readEveryUnit, until } from "./support"
 // and the design document, which states a cap on webhook retries that a later written decision replaced.
 const QUERY = "ENG-101 webhook retries cap"
 const QUESTION = "What is the cap on webhook retries?"
-// The kickoff's label line as a search shows it with no mark, and the marks the fact timeline adds to it once every unit is read.
+// The kickoff's label line as a search shows it, with no mark of what the ticket's record replaced.
 const KICK_OFF_LABEL = "source: slack · title: #billing-migration, 2026-10-01 09:45 · date: 2026-10-01 · visibility: public"
-const KICK_OFF_MARKS = " · superseded: owner of ENG-101 on 2026-10-10, due date of ENG-101 on 2026-11-05"
 const NOT_RECORDED: ReplyStep[] = ["NOT_RECORDED\n"]
 
 /** A whole core with the small workspace loaded and a key for the scripted OpenAI, which nothing has read for claims. */
@@ -62,7 +61,7 @@ describe("dev.deepAnswer on the small workspace with every unit read for claims"
     expect(answer.trail).toEqual([{ round: 1, tool: "search", say: QUERY, found: expect.any(Number) }])
   })
 
-  test("with every tool, shows the same search's kickoff marked with the values the ticket's record replaced", async () => {
+  test("with every tool, shows the same search's kickoff unmarked as well, though every unit was read for claims", async () => {
     const testCore = await loadedCore()
     await readEveryUnit(testCore)
     testCore.llm.reply([searching("call-1", QUERY)]).reply(NOT_RECORDED)
@@ -71,7 +70,8 @@ describe("dev.deepAnswer on the small workspace with every unit read for claims"
 
     const turns = deepTurns(testCore.llm.requests)
     expect(turns[0]?.tools).toEqual([SEARCH_TOOL, READ_TOOL, TIMELINE_TOOL])
-    expect(resultsIn(turns[1])).toContain(`] ${KICK_OFF_LABEL}${KICK_OFF_MARKS}\n`)
+    expect(resultsIn(turns[1])).toContain(`] ${KICK_OFF_LABEL}\n`)
+    expect(resultsIn(turns[1])).not.toContain("superseded")
   })
 })
 

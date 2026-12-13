@@ -490,7 +490,7 @@ function written({ kind, text, excerpts, screen, general, meeting }: ReplyLine):
  * The lines are counted by their checks as they are kept: one whose check the end cut short is among those not confirmed.
  */
 function counts({ progress }: Run, checks: readonly LineCheck[]): LogFields {
-  const { legs, hits, stale, pack, dropped, droppedSuperseded, droppedStale, droppedHeld, droppedWithdrawn } = progress
+  const { legs, hits, stale, fill, pack, dropped, droppedStale, droppedHeld, droppedWithdrawn } = progress
   const inState = (state: LineCheckState): number => checks.filter((line) => line.state === state).length
   return {
     exact: legs?.exact ?? null,
@@ -498,8 +498,11 @@ function counts({ progress }: Run, checks: readonly LineCheck[]): LogFields {
     vector: legs?.vector ?? null,
     hits,
     stale,
+    fillMs: fill?.ms ?? null,
+    opened: fill?.opened ?? null,
+    shown: fill?.shown ?? null,
+    filledChars: fill?.chars ?? null,
     excerpts: pack?.excerpts.length ?? 0,
-    superseded: pack?.excerpts.filter((excerpt) => excerpt.superseded !== undefined).length ?? 0,
     lines: checks.length,
     confirmed: inState("confirmed"),
     notConfirmed: inState("not_confirmed"),
@@ -510,7 +513,6 @@ function counts({ progress }: Run, checks: readonly LineCheck[]): LogFields {
     droppedNumber: dropped.number,
     droppedName: dropped.name,
     droppedLink: dropped.link,
-    droppedSuperseded,
     droppedStale,
     droppedHeld,
     droppedWithdrawn
@@ -525,6 +527,7 @@ function followUpCounts(slow: SlowPathProgress | undefined, endedAt: number): Lo
     refusedCalls: slow?.refusedCalls ?? null,
     deepInputTokens: slow?.inputTokens ?? null,
     deepOutputTokens: slow?.outputTokens ?? null,
+    deepStale: slow?.stale ?? null,
     followUpMs: slow === undefined ? null : Math.round(endedAt - slow.startedAt)
   }
 }

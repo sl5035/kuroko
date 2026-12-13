@@ -12,6 +12,7 @@ import {
 } from "./backup"
 import { markErased } from "./backupState"
 import { openDatabase, truncateLog, type Db } from "./database"
+import { noteOwedLineTimes } from "./documentLines"
 import { clearErasedHashes } from "./events"
 import { migrate, schemaVersion, type Migration } from "./migrate"
 import { MIGRATIONS } from "./migrations"
@@ -200,6 +201,7 @@ export {
   type ValueKind
 } from "./claims"
 export { openDatabase, truncateLog, type Db, type OpenDatabaseOptions, type SqlValue } from "./database"
+export { forgetLineTimes, lineTimes, lineWords, noteLineTimes, noteOwedLineTimes, VERSIONS_A_READ, type LineTimes } from "./documentLines"
 export {
   accountEntityIds,
   deleteBareTopic,
@@ -480,12 +482,16 @@ export interface OpenStoreOptions {
 
 /**
  * Opens the database in the data folder and migrates it, copying it into the backups folder first when it already has a schema.
- * Before that copy it clears the hash of every content the log has erased, and after migrating in the backups it keeps.
+ * Before that copy it clears the hash of every content the log has erased, and after migrating in the backups it keeps. Then it
+ * notes since when each line of a document has stood in it wherever that is owed, so that no answer shows a document without it.
  */
 export function openStore({ paths, clock, logger, vecExtensionPath, migrations = MIGRATIONS }: OpenStoreOptions): Db {
   const db = openDatabase({ file: paths.dbFile, vecExtensionPath, logger })
   try {
     migrateBehindCopy(db, migrations, { dir: paths.backupsDir, clock, logger })
+    const started = clock.now()
+    const documents = noteOwedLineTimes(db)
+    if (documents > 0) logger.info("store", "line_times_noted", { documents, ms: clock.now() - started })
   } catch (err) {
     db.close()
     throw err

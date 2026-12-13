@@ -3,7 +3,7 @@ import type { SourceEvent } from "../connectors/contract"
 import { appendBatch, type AppendResult } from "../ingest/append"
 import { DERIVE_JOB } from "../ingest/derive"
 import { isoTime } from "../ingest/encoding"
-import { enqueueExtraction, EXTRACT_JOB, MEETING_READING_WAIT } from "../ingest/extract"
+import { EXTRACT_JOB } from "../ingest/extract"
 import { enqueue, type JobHandlers } from "../ingest/jobs"
 import { truncateLogSoon } from "../ingest/truncate"
 import { unitKeyOf } from "../ingest/units"
@@ -56,8 +56,6 @@ export interface MeetingLogSeams {
   wake(): void
   /** Stops the answers that are still worked out for a question asked in the meeting: each holds its lines for the model. */
   endAnswers(meetingId: string): void
-  /** The model that serves the `extract` role now, or null while none does: a stretch is queued for its reading only while one does. */
-  extractionModel(): string | null
 }
 
 const SCOPE = "live"
@@ -65,14 +63,14 @@ const SOURCE = "meeting"
 const STREAM = "transcript"
 const REQUEST_SCHEMA = z.strictObject({ meetingId: z.string() })
 
-export function createMeetingLog({ db, clock, random, logger, wake, endAnswers, extractionModel }: MeetingLogSeams): MeetingLog {
+export function createMeetingLog({ db, clock, random, logger, wake, endAnswers }: MeetingLogSeams): MeetingLog {
   const stream = { accountId: MEETINGS_ACCOUNT, stream: STREAM }
 
   /**
-   * Stores events through the ingest every source uses, with the heads they move, the derivations they make due and, while a model serves
-   * the role, the readings of the stretches named. Returns the ids of answers a removal among them took from, and of subjects changed.
+   * Stores events through the ingest every source uses, with the heads they move and the derivations they make due. Returns the ids
+   * of answers a removal among them took from, and of subjects changed.
    */
-  function store(events: SourceEvent[], stretches: readonly string[] = []): Pick<AppendResult, "erasedAnswers" | "changedSubjects"> {
+  function store(events: SourceEvent[]): Pick<AppendResult, "erasedAnswers" | "changedSubjects"> {
     if (events.length === 0) return { erasedAnswers: [], changedSubjects: [] }
     const at = isoTime(clock.now())
     const { erasedAnswers, changedSubjects } = db.transaction(() => {
@@ -81,11 +79,6 @@ export function createMeetingLog({ db, clock, random, logger, wake, endAnswers, 
       }
       const appended = appendBatch({ db, clock, random }, { ...stream, batch: { events, cursor: null, failures: [] }, windowEnd: at })
       markStreamOk(db, stream, { windowEnd: at, at })
-      // Queued only while a model serves the role: the pass that runs once one does reads what was kept meanwhile.
-      if (stretches.length > 0 && extractionModel() !== null) {
-        const units = stretches.map((unitKey) => ({ accountId: MEETINGS_ACCOUNT, source: SOURCE, unitKey }))
-        for (const unit of units) enqueueExtraction({ db, clock, random }, unit, MEETING_READING_WAIT)
-      }
       return appended
     })
     wake()
@@ -100,10 +93,7 @@ export function createMeetingLog({ db, clock, random, logger, wake, endAnswers, 
     if (meeting === undefined || !meeting.keep) return
     // An echo is the other side's words over again, so it never enters the log.
     const lines = meetingLines(db, meetingId).filter((line) => !line.echo)
-    store(
-      lines.map((line) => segmentOf(line, meeting.title)),
-      stretchesOf(lines)
-    )
+    store(lines.map((line) => segmentOf(line, meeting.title)))
   }
 
   /** Queues the job that catches a meeting up after the wait: one job for a meeting, however often it is asked for. */
@@ -114,7 +104,7 @@ export function createMeetingLog({ db, clock, random, logger, wake, endAnswers, 
   return {
     append(line) {
       try {
-        store([segmentOf(line, titleOf(line.meetingId))], stretchesOf([line]))
+        store([segmentOf(line, titleOf(line.meetingId))])
       } catch (err) {
         // The line is stored in its meeting, so the log owes it a place: nothing else would ever take it there.
         catchUpLater(line.meetingId)
@@ -165,22 +155,6 @@ export function createMeetingLog({ db, clock, random, logger, wake, endAnswers, 
 /** The key the cut and the reading of a unit of the meetings are queued under: a unit of an erased meeting needs neither any more. */
 function unitJobKey(unitKey: string): string {
   return JSON.stringify([MEETINGS_ACCOUNT, SOURCE, unitKey])
-}
-
-/** The stretches of their meetings that lines fall in, each once: the units they are cut and read in. */
-function stretchesOf(lines: readonly MeetingLine[]): string[] {
-  const keys = lines.map(({ meetingId, seq, createdAt }) =>
-    unitKeyOf({
-      kind: "transcript_segment",
-      objectId: objectIdOf(meetingId, seq),
-      parentId: null,
-      containerId: meetingId,
-      createdAt,
-      hasReplies: false,
-      seq
-    })
-  )
-  return [...new Set(keys)]
 }
 
 function objectIdOf(meetingId: string, seq: number): string {

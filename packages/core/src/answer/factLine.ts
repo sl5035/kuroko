@@ -25,7 +25,8 @@ const OWN_RECORD: ReadonlySet<EffectiveBasis> = new Set(["recorded", "created", 
 
 /**
  * The line that says what the item's record holds of one property now, in its words, with the day and the value before for a change
- * the source recorded. Undefined where it holds no one value now, while a weaker source proposes another, or for a value with no words.
+ * the source recorded. Undefined where it holds no one value now, while the record leaves an open stretch unasserted, or for a value with
+ * no words.
  */
 export function factLine(label: string, predicate: AskedPredicate, facts: readonly DatedFact[]): FactLine | undefined {
   if (unsettled(facts)) return undefined
@@ -48,11 +49,11 @@ export function factLine(label: string, predicate: AskedPredicate, facts: readon
 }
 
 /**
- * What holds now is not settled while a weaker source proposes a newer value, and the record alone cannot say so. Neither a composed
- * line nor the record's lines say such a field: a plain question left unanswered for it is searched, and sent the record.
+ * What holds now is not settled while the tracker's own record leaves an open stretch unasserted. A claim read from what people wrote
+ * or said unsettles nothing here: the text that states it is among the excerpts of a search, dated, and the model weighs it there.
  */
 function unsettled(facts: readonly DatedFact[]): boolean {
-  return facts.some((fact) => fact.status !== "asserted" && fact.validTo === null)
+  return facts.some((fact) => OWN_RECORD.has(fact.basis) && fact.status !== "asserted" && fact.validTo === null)
 }
 
 /** A stretch's value in the item's words: null for none, and undefined where it rests on no record of the item or has no words. */
@@ -105,7 +106,8 @@ export interface StretchLine {
 
 /**
  * What an item's own record says of its owner, status and due date: a line for each value a field held, oldest first, with the days the
- * source recorded. A field says nothing while a weaker source proposes a value, or where a value is another object's word or has none.
+ * source recorded. A field says nothing while the record leaves an open stretch of it unasserted, or where a value is another object's
+ * word or has none.
  */
 export function recordLines(facts: readonly DatedFact[]): RecordLine[] {
   return recordStretches(facts).map(({ line }) => line)

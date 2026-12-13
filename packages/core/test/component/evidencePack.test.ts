@@ -1,6 +1,6 @@
 import type { MethodResult } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
-import { RETRIEVAL_LIMIT } from "../../src/answer/fastPath"
+import { PACK_HITS } from "../../src/answer/fastPath"
 import { EXTRACTED_UNIT_KINDS } from "../../src/ingest/extractContext"
 import { memorySecrets } from "../../src/platform/secrets"
 import { clockAfter, ownTestCore, SMALL_WORKSPACE } from "../server/support"
@@ -118,18 +118,22 @@ describe("a loaded workspace whose every unit is read once, in the order the cor
     expect(pack.dropped.every(({ why }) => why === "no_room")).toBe(true)
   })
 
-  test("gives the evidence block the fast path sends its model for the same question, whose search finds the same hits", async () => {
+  test("holds the records and marks that the evidence block the fast path sends its model for the same question leaves out", async () => {
     const testCore = await loadedCore()
     await readEveryUnit(testCore)
-    const pack = await packed(testCore, QUERY, RETRIEVAL_LIMIT)
+    const pack = await packed(testCore, QUERY, PACK_HITS)
     testCore.providers.openai.reply(["NOT_RECORDED\n"])
 
     const { answerId } = await testCore.client.call("answer.ask", { question: QUERY })
     await until(testCore, () => testCore.ended.has(answerId))
 
-    const [request] = testCore.providers.openai.requests
-    expect(request?.messages[0]?.text).toContain(`\n\n${pack.evidence}\n\nQuestion: ${QUERY}`)
+    const sent = testCore.providers.openai.requests[0]?.messages[0]?.text ?? ""
     expect(pack.excerpts.some(({ kind }) => kind === "topic_record")).toBe(true)
     expect(pack.excerpts.some(({ marks }) => marks.startsWith(" · superseded: "))).toBe(true)
+    expect(sent).toContain(`\n[E1] ${pack.excerpts[0]?.label}\n`)
+    expect(sent).toContain(`${KICK_OFF_LABEL}\n`)
+    expect(sent).not.toContain(DECISION_LABEL)
+    expect(sent).not.toContain("record of the issue")
+    expect(sent).not.toContain(" · superseded: ")
   })
 })

@@ -44,9 +44,9 @@ function readApart(): { rules: string; examples: Example[] } {
 
 describe("the checker's prompt", () => {
   test("has a version name, and its text is the text that name was given to", () => {
-    expect(CHECK_PROMPT.version).toBe("check-1")
+    expect(CHECK_PROMPT.version).toBe("check-2")
     // A change to any text a model reads takes a new version name: change the name, and then this hash.
-    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("283f8f7cafd3004253a83bccd7b392d20941651fd803ae1398403d5e91ecbf53")
+    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("a33c755fe70c0a592f90aba83a1e335f6466b5f873acc284d41f6030bafe5481")
   })
 
   // A check measured on a workspace must come from its excerpts: a model can copy what its instructions hold without reading one.

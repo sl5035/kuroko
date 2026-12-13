@@ -120,7 +120,8 @@ export function settleClaim(
     return against.length === 0 ? { state: "confirmed", reason: "supported" } : unconfirmed("bad_pointer")
   }
   if (against.length === 0) return unconfirmed("bad_pointer")
-  // Only a time of its own says when a text was written: a document's is that of its last edit. A line called replaced is never confirmed.
+  // Only a time of its own says when a text was written: a document's line has one where its day was noted, never its last edit's.
+  // A line called replaced is never confirmed.
   const replaced = against.every((later) => later.ownTime && support.every((stated) => isLater(later.at, stated.at)))
   return replaced ? objection("superseded") : unconfirmed("unordered")
 }
