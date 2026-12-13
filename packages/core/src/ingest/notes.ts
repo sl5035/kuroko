@@ -152,7 +152,8 @@ const NOTHING_DUE: RunEnd = { served: true, rests: undefined, unexpected: undefi
 export function noteRequest(chunk: { title: string; text: string }, room: number, signal?: AbortSignal): RoleRequest {
   return {
     system: NOTE_INSTRUCTIONS,
-    messages: [{ role: "user", text: ["<material>", escapeMaterial(chunk.title), escapeMaterial(chunk.text), "</material>"].join("\n") }],
+    // Escaped as one text: the end of the title and the start of the text could make a marker that neither holds alone.
+    messages: [{ role: "user", text: ["<material>", escapeMaterial(`${chunk.title}\n${chunk.text}`), "</material>"].join("\n") }],
     maxOutputTokens: room,
     jsonSchema: NOTE_SCHEMA,
     ...(room > FIRST_OUTPUT_TOKENS ? { longReply: true } : {}),
