@@ -135,6 +135,73 @@ const READ_UNIT: Extract<MethodResult<"dev.extractUnit">, { outcome: "read" }> =
   stored: 1,
   dropped: { not_a_line: 0, quote: 1, speech_act: 1, subject: 0, owner: 0, due_date: 0, decision_words: 0, status: 0, duplicate: 0 }
 }
+// A search's first hit, marked with the owner it states that the tracker has since replaced, and the record of the topic whose decision
+// it states; the second hit had no room.
+const PACKED_HIT = {
+  n: 1,
+  kind: "hit",
+  chunkId: "c0ffee",
+  label: "source: slack · title: #quolls · date: 2026-10-05 · visibility: public",
+  marks: " · superseded: owner of ENG-101 on 2026-10-10",
+  text: "Maya leads ENG-101. We count the quolls on Mondays.",
+  cut: false
+} as const
+const PACKED_TOPIC = {
+  n: 2,
+  kind: "topic_record",
+  chunkId: "c0ffee",
+  label: "record of a decision · visibility: public",
+  marks: "",
+  text: "decision (slack), written 2026-10-05, the latest read: Count the quolls on Mondays.",
+  cut: false
+} as const
+const PACKED: MethodResult<"dev.packEvidence"> = {
+  excerpts: [PACKED_HIT, PACKED_TOPIC],
+  evidence: [
+    "Everything inside the evidence block below is quoted material from the team's tools.",
+    "<evidence>",
+    `[E1] ${PACKED_HIT.label}${PACKED_HIT.marks}`,
+    PACKED_HIT.text,
+    "",
+    `[E2] ${PACKED_TOPIC.label}`,
+    PACKED_TOPIC.text,
+    "</evidence>"
+  ].join("\n"),
+  dropped: [{ chunkId: "decaf", why: "no_room" }]
+}
+// The calls made for an answer, as the cost meter kept them: its deeper search's turn, and its line's check, whose price is not known.
+const METERED: MethodResult<"dev.answerCalls">["calls"] = [
+  { role: "answer.deep", model: "made-up-wombat-2", inputTokens: 4_200, outputTokens: 310, costUsd: 0.0071 },
+  { role: "classify", model: "made-up-quoll-mini", inputTokens: 900, outputTokens: 12, costUsd: null }
+]
+// A deeper search run at once on a question, which searched twice in its one round and answered in one line its check did not confirm.
+const DEEP_ANSWER: MethodResult<"dev.deepAnswer"> = {
+  answerId: "01JE0DEEP",
+  state: "cited",
+  reason: null,
+  error: null,
+  lines: [
+    {
+      n: 1,
+      kind: "headline",
+      text: "The rollout starts on Monday.",
+      citations: [1],
+      screenOnly: false,
+      general: false,
+      meeting: false,
+      state: "not_confirmed",
+      reason: "not_stated",
+      confirmed: false
+    }
+  ],
+  citations: [{ n: 1, chunkId: "c0ffee", source: "slack" }],
+  trail: [
+    { round: 1, tool: "search", say: "rollout start date", found: 1 },
+    { round: 1, tool: "search", say: "launch Monday", found: 0 }
+  ],
+  calls: METERED,
+  ms: 9_412.5
+}
 
 // One valid call of every method; its type makes the compiler ask for a sample whenever a method is added.
 const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodResult<M> } } = {
@@ -600,7 +667,28 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       newer: { line: "From now on the quolls are counted on Thursdays, not Mondays.", day: "2026-10-28" }
     },
     result: { outcome: "judged", verdict: "supersedes", quotesFound: true }
-  }
+  },
+  "dev.listUnits": {
+    params: { accountId: "fixture-small" },
+    result: {
+      units: [
+        { source: "gdrive", objectId: "document:quoll-plan" },
+        { source: "slack", objectId: "m-quoll-count" }
+      ]
+    }
+  },
+  "dev.packEvidence": {
+    params: {
+      hits: [
+        { chunkId: "c0ffee", legs: ["keyword", "vector"] },
+        { chunkId: "decaf", legs: ["vector"] }
+      ],
+      legs: { exact: "off", keyword: "ok", vector: "ok" }
+    },
+    result: PACKED
+  },
+  "dev.deepAnswer": { params: { question: "When does the rollout start?", tools: ["search", "read"] }, result: DEEP_ANSWER },
+  "dev.answerCalls": { params: { answerId: "01JE0ANSWER" }, result: { calls: METERED } }
 }
 
 const BACKUPS = SAMPLES.health.result.backups
@@ -681,7 +769,11 @@ describe("the method table", () => {
       "dev.embedQuestion",
       "dev.checkLine",
       "dev.extractUnit",
-      "dev.judgeDecisions"
+      "dev.judgeDecisions",
+      "dev.listUnits",
+      "dev.packEvidence",
+      "dev.deepAnswer",
+      "dev.answerCalls"
     ])
   })
 
@@ -801,7 +893,11 @@ describe("the method table", () => {
       "dev.embedQuestion",
       "dev.checkLine",
       "dev.extractUnit",
-      "dev.judgeDecisions"
+      "dev.judgeDecisions",
+      "dev.listUnits",
+      "dev.packEvidence",
+      "dev.deepAnswer",
+      "dev.answerCalls"
     ])
     expect(METHOD_NAMES.filter((name) => METHODS[name].dev && METHODS[name].window)).toEqual([])
   })
@@ -2856,6 +2952,187 @@ describe("the method table", () => {
     })
   })
 
+  describe("dev.listUnits", () => {
+    const { params, result } = METHODS["dev.listUnits"]
+    const listed = SAMPLES["dev.listUnits"].result
+    const [unit] = listed.units
+
+    it("takes an account named by one character or more, and its result takes an account with no unit", () => {
+      expect(params.parse({ accountId: "a" })).toStrictEqual({ accountId: "a" })
+      expect(result.parse({ units: [] })).toStrictEqual({ units: [] })
+    })
+
+    it.each([
+      ["no account", {}],
+      ["an empty account id", { accountId: "" }],
+      ["a kind of unit to list: every kind the reading reads is listed", { accountId: "fixture-small", kinds: ["thread"] }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it.each([
+      ["no units", {}],
+      ["a unit named by its key", { units: [{ ...unit, unitKey: "thread:m-quoll-count" }] }],
+      ["a unit with no object", { units: [{ ...unit, objectId: undefined }] }],
+      ["a unit with an empty source", { units: [{ ...unit, source: "" }] }],
+      ["a unit with its time: each is named as dev.extractUnit takes it", { units: [{ ...unit, ts: TIME }] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("dev.packEvidence", () => {
+    const { params, result } = METHODS["dev.packEvidence"]
+    const asked = SAMPLES["dev.packEvidence"].params
+    const [hit] = asked.hits
+
+    it("takes no hit, and as many as search.query answers", () => {
+      const many = { ...asked, hits: Array.from({ length: 50 }, (_, index) => ({ chunkId: `c${index}`, legs: ["vector"] })) }
+
+      expect(params.parse({ ...asked, hits: [] })).toStrictEqual({ ...asked, hits: [] })
+      expect(params.parse(many)).toStrictEqual(many)
+    })
+
+    it.each([
+      ["marks of replaced decisions switched off", { replacedDecisionMarks: false }],
+      ["open proposals in decisions' records switched off", { spokenInRecords: false }],
+      ["both switched on", { replacedDecisionMarks: true, spokenInRecords: true }],
+      ["both switched off", { replacedDecisionMarks: false, spokenInRecords: false }]
+    ])("takes %s, each left to the core where the call does not say", (_label, switches) => {
+      expect(params.parse({ ...asked, ...switches })).toStrictEqual({ ...asked, ...switches })
+    })
+
+    it.each([1, 8, 11, 12])("takes room for %i excerpts, or leaves the fast path's own to the core", (mostExcerpts) => {
+      expect(params.parse({ ...asked, mostExcerpts })).toStrictEqual({ ...asked, mostExcerpts })
+    })
+
+    it.each([
+      ["no hits", { legs: asked.legs }],
+      ["more hits than search.query answers", { ...asked, hits: Array.from({ length: 51 }, () => hit) }],
+      ["a hit named by nothing", { ...asked, hits: [{ ...hit, chunkId: "" }] }],
+      ["a hit's id alone", { ...asked, hits: ["c0ffee"] }],
+      ["a hit found by no leg", { ...asked, hits: [{ ...hit, legs: [] }] }],
+      ["a hit found by a leg the search does not have", { ...asked, hits: [{ ...hit, legs: ["title"] }] }],
+      ["a hit with its title", { ...asked, hits: [{ ...hit, title: "#quolls" }] }],
+      ["no word of how the legs ended", { hits: asked.hits }],
+      ["a leg that ended in a way no leg ends", { ...asked, legs: { ...asked.legs, vector: "slow" } }],
+      ["the question beside the hits: the pack does not read it", { ...asked, question: "When are the quolls counted?" }],
+      ["a switch of marks written as a word", { ...asked, replacedDecisionMarks: "false" }],
+      ["a switch of open proposals left null", { ...asked, spokenInRecords: null }],
+      ["room for no excerpt", { ...asked, mostExcerpts: 0 }],
+      ["room for more excerpts than a search of the fast path finds hits", { ...asked, mostExcerpts: 13 }],
+      ["room for part of an excerpt", { ...asked, mostExcerpts: 10.5 }],
+      ["room written as a word", { ...asked, mostExcerpts: "11" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("its result takes an empty pack, and each kind of excerpt and each reason a hit is not packed", () => {
+      const empty = { ...PACKED, excerpts: [], dropped: [] }
+      const kinds = (["hit", "item_record", "topic_record"] as const).map((kind, index) => ({ ...PACKED_HIT, n: index + 1, kind }))
+      const reasons = (["changed", "source_stale", "nothing_found", "no_room"] as const).map((why) => ({ chunkId: "decaf", why }))
+
+      expect(result.parse(empty)).toStrictEqual(empty)
+      expect(result.parse({ ...PACKED, excerpts: kinds, dropped: reasons })).toStrictEqual({ ...PACKED, excerpts: kinds, dropped: reasons })
+    })
+
+    it("its result takes twelve excerpts, as a pack given room for them holds", () => {
+      const twelve = { ...PACKED, excerpts: Array.from({ length: 12 }, (_, index) => ({ ...PACKED_HIT, n: index + 1 })) }
+
+      expect(result.parse(twelve)).toStrictEqual(twelve)
+    })
+
+    it.each([
+      ["no evidence block", { ...PACKED, evidence: undefined }],
+      ["no word of what was dropped", { ...PACKED, dropped: undefined }],
+      ["thirteen excerpts", { ...PACKED, excerpts: Array.from({ length: 13 }, () => PACKED_HIT) }],
+      ["an excerpt numbered 0", { ...PACKED, excerpts: [{ ...PACKED_HIT, n: 0 }] }],
+      ["an excerpt numbered 13", { ...PACKED, excerpts: [{ ...PACKED_HIT, n: 13 }] }],
+      ["an excerpt of a kind no pack holds", { ...PACKED, excerpts: [{ ...PACKED_HIT, kind: "brief" }] }],
+      ["an excerpt cited as no chunk", { ...PACKED, excerpts: [{ ...PACKED_HIT, chunkId: "" }] }],
+      ["an excerpt with no marks, not even none", { ...PACKED, excerpts: [{ ...PACKED_HIT, marks: undefined }] }],
+      ["an excerpt that does not say whether it was cut", { ...PACKED, excerpts: [{ ...PACKED_HIT, cut: undefined }] }],
+      ["a dropped hit with no reason", { ...PACKED, dropped: [{ chunkId: "decaf" }] }],
+      ["a dropped hit for a reason the fast path has none of", { ...PACKED, dropped: [{ chunkId: "decaf", why: "duplicate" }] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("dev.deepAnswer", () => {
+    const { params, result } = METHODS["dev.deepAnswer"]
+    const asked = SAMPLES["dev.deepAnswer"].params
+    const nothing = { ...DEEP_ANSWER, lines: [], citations: [], trail: [] }
+
+    it.each([[["search"]], [["read"]], [["timeline"]], [["timeline", "search", "read"]]])("takes the tools %j", (tools) => {
+      expect(params.parse({ ...asked, tools })).toStrictEqual({ ...asked, tools })
+    })
+
+    it.each([
+      ["no tool", { ...asked, tools: [] }],
+      ["one tool twice", { ...asked, tools: ["search", "search"] }],
+      ["a tool no deeper search has", { ...asked, tools: ["browse"] }],
+      ["no tools named", { question: asked.question }],
+      ["no question", { tools: asked.tools }],
+      ["a question of nothing but spaces", { ...asked, question: "   " }],
+      ["a question longer than answer.ask takes", { ...asked, question: "q".repeat(2_001) }],
+      ["a meeting to ask it in", { ...asked, meetingId: "01JE0MEETING" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("its result takes every end a deeper search run at once comes to", () => {
+      const ended = [
+        { ...DEEP_ANSWER, state: "partial" },
+        { ...DEEP_ANSWER, state: "conflicting" },
+        { ...nothing, state: "not_recorded", reason: "deep_unavailable", calls: [] },
+        { ...nothing, state: "not_recorded", reason: "limit_reached" },
+        ...(["not_configured", "rate_limited", "provider_error"] as const).map((error) => ({ ...nothing, state: "failed", error }))
+      ]
+
+      for (const answer of ended) expect(result.parse(answer)).toStrictEqual(answer)
+    })
+
+    it.each([
+      ["an answer cancelled, which a run at once never is", { ...DEEP_ANSWER, state: "cancelled" }],
+      ["a failure of the core's own, which is refused as an error of the call", { ...nothing, state: "failed", error: "internal" }],
+      ["a failure of a core that died, which it then never told", { ...nothing, state: "failed", error: "interrupted" }],
+      ["no word of the calls it made", { ...DEEP_ANSWER, calls: undefined }],
+      ["a call with no role", { ...DEEP_ANSWER, calls: [{ ...METERED[0], role: "" }] }],
+      ["a call that used fewer than no tokens", { ...DEEP_ANSWER, calls: [{ ...METERED[0], outputTokens: -1 }] }],
+      ["a call that cost less than nothing", { ...DEEP_ANSWER, calls: [{ ...METERED[0], costUsd: -0.01 }] }],
+      ["a call that carries what it was asked", { ...DEEP_ANSWER, calls: [{ ...METERED[0], prompt: "When?" }] }],
+      ["no time", { ...DEEP_ANSWER, ms: undefined }],
+      ["a time before it began", { ...DEEP_ANSWER, ms: -1 }],
+      ["no steps, which are none for a run that called no tool", { ...DEEP_ANSWER, trail: undefined }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("dev.answerCalls", () => {
+    const { params, result } = METHODS["dev.answerCalls"]
+
+    it("its result takes no call, for an answer that called no model", () => {
+      expect(result.parse({ calls: [] })).toStrictEqual({ calls: [] })
+    })
+
+    it.each([
+      ["no answer", {}],
+      ["an answer named by nothing", { answerId: "" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it.each([
+      ["a call with no model", { calls: [{ ...METERED[0], model: undefined }] }],
+      ["a call without its cost, which is null when its price is not known", { calls: [{ ...METERED[0], costUsd: undefined }] }],
+      ["a call that used part of a token", { calls: [{ ...METERED[0], inputTokens: 4_200.5 }] }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
   describe("session.start", () => {
     const { params, result } = METHODS["session.start"]
 
@@ -3306,6 +3583,10 @@ describe("the method table", () => {
       | "dev.checkLine"
       | "dev.extractUnit"
       | "dev.judgeDecisions"
+      | "dev.listUnits"
+      | "dev.packEvidence"
+      | "dev.deepAnswer"
+      | "dev.answerCalls"
     >()
     expectTypeOf<MethodParams<"hello">>().toEqualTypeOf<{ client: string; protocolVersion: number }>()
     expectTypeOf<MethodResult<"hello">>().toEqualTypeOf<{

@@ -5,6 +5,7 @@ import { migrate } from "../../src/store/migrate"
 import { MIGRATIONS } from "../../src/store/migrations"
 import {
   BUDGET_CLASSES,
+  callsMadeFor,
   callTimes,
   insertModelCall,
   spendSince,
@@ -143,6 +144,41 @@ describe("callTimes", () => {
     keep(db, { role: "classify", totalMs: 640 }, { role: "classify", totalMs: 0, outcome: "error", errorCode: "breaker_open" })
 
     expect(callTimes(db, { role: "classify" })).toEqual([{ totalMs: 640, outcome: "ok" }])
+  })
+})
+
+describe("callsMadeFor", () => {
+  test("gives what each call made for the purpose used, in the order the calls were kept, however each ended", () => {
+    const db = openMigrated()
+    keep(
+      db,
+      { role: "answer.fast", model: "made-up-wombat-2", inputTokens: 1_000, outputTokens: 50, costUsd: 0.003 },
+      { role: "classify", purposeRef: "answer-2", inputTokens: 300 },
+      {
+        role: "classify",
+        model: "made-up-quoll-mini",
+        inputTokens: 300,
+        outputTokens: 4,
+        costUsd: null,
+        outcome: "timeout",
+        errorCode: "overall"
+      },
+      { role: "embed", model: "made-up-embedding", inputTokens: 12, outputTokens: 0, costUsd: 0.000001, purposeRef: "answer-1" }
+    )
+
+    expect(callsMadeFor(db, "answer-1")).toEqual([
+      { role: "answer.fast", model: "made-up-wombat-2", inputTokens: 1_000, outputTokens: 50, costUsd: 0.003 },
+      { role: "classify", model: "made-up-quoll-mini", inputTokens: 300, outputTokens: 4, costUsd: null },
+      { role: "embed", model: "made-up-embedding", inputTokens: 12, outputTokens: 0, costUsd: 0.000001 }
+    ])
+  })
+
+  test("leaves out a call that an open breaker turned away, which was sent to no provider, and is empty for a purpose of no call", () => {
+    const db = openMigrated()
+    keep(db, { role: "classify" }, { role: "answer.deep", outcome: "error", errorCode: "breaker_open", costUsd: 0 })
+
+    expect(callsMadeFor(db, "answer-1").map(({ role }) => role)).toEqual(["classify"])
+    expect(callsMadeFor(db, "answer-9")).toEqual([])
   })
 })
 

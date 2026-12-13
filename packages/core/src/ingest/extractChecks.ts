@@ -6,7 +6,7 @@ import { TIERS, type Predicate, type Tier } from "../ledger/predicates"
 import { locateQuote } from "../ledger/quote"
 import { foldName } from "../store/aliases"
 import type { NewClaim, ValueKind } from "../store/claims"
-import type { ExtractContext, ExtractLine, FactEntry, ItemEntry, PersonEntry } from "./extractContext"
+import type { DecisionEntry, ExtractContext, ExtractLine, FactEntry, ItemEntry, PersonEntry } from "./extractContext"
 import type { ExtractedStatement, ExtractReply } from "./extractPrompt"
 
 /** The fewest characters a quote may span in its line. */
@@ -43,7 +43,8 @@ export interface PassedStatement {
   /** In the line's text, as `locateQuote` found it once. */
   quote: { start: number; end: number }
   speechAct: "states" | "decides" | "commits" | "reports"
-  subject: { item: ItemEntry } | { question: string }
+  /** An item it is about, a decision on record whose question it decides, or the question of a decision new to the reading. */
+  subject: { item: ItemEntry } | { decision: DecisionEntry } | { question: string }
   predicate: Predicate
   value: {
     kind: ValueKind
@@ -200,7 +201,8 @@ function checkStatement(
   const act = claimingAct(statement.speech_act, line)
   if (act === undefined) return "speech_act"
   const item = context.items.find(({ id }) => id === statement.subject)
-  const subject = item !== undefined ? { item } : questionOf(statement)
+  const decision = statement.predicate === "decision" ? context.decisions?.find(({ id }) => id === statement.subject) : undefined
+  const subject = item !== undefined ? { item } : decision !== undefined ? { decision } : questionOf(statement)
   if (subject === undefined) return "subject"
   // Nothing records which person the user is, and a line of system audio has no speaker: a spoken commitment names nobody.
   if (act.speechAct === "commits" && line.spoken) return "owner"
@@ -330,7 +332,12 @@ function isReplaced(fact: FactEntry, replaces: string, item: ItemEntry, predicat
 
 /** What a passed statement says, compared to tell a statement the reply gave twice. */
 function sayingOf({ line, quote, subject, predicate, value }: PassedStatement): string {
-  const about = "item" in subject ? ["item", subject.item.entityId] : ["question", foldName(subject.question)]
+  const about =
+    "item" in subject
+      ? ["item", subject.item.entityId]
+      : "decision" in subject
+        ? ["topic", subject.decision.topicId]
+        : ["question", foldName(subject.question)]
   return JSON.stringify([line, quote.start, quote.end, ...about, predicate, value.key])
 }
 

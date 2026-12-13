@@ -12,7 +12,16 @@ import {
 } from "../../src/answer/evidence"
 import { newProgress, sentObjects, type FastPathRequest, type HandedLine } from "../../src/answer/fastPath"
 import { fastNotes } from "../../src/answer/prompts/fast"
-import { READ_TOOL, roundNote, SEARCH_TOOL, searchSummary, SLOW_PROMPT, slowMessage, TIMELINE_TOOL } from "../../src/answer/prompts/slow"
+import {
+  NOT_RUN,
+  READ_TOOL,
+  roundNote,
+  SEARCH_TOOL,
+  searchSummary,
+  SLOW_PROMPT,
+  slowMessage,
+  TIMELINE_TOOL
+} from "../../src/answer/prompts/slow"
 import { MAX_SEARCH_EXCERPT_CHARS } from "../../src/answer/registry"
 import {
   HARD_STOP_MS,
@@ -25,8 +34,10 @@ import {
   type SlowPathHooks
 } from "../../src/answer/slowPath"
 import { supersededOf } from "../../src/answer/superseded"
+import { FOLLOW_UP_TOOLS } from "../../src/answer/tools"
 import type { SourceEvent } from "../../src/connectors/contract"
 import type { MeetingBrief } from "../../src/ledger/brief"
+import { recomputeKey } from "../../src/ledger/facts"
 import { entityIdOf } from "../../src/ledger/ids"
 import { ProviderError, type LlmReplay, type LlmToolCall, type LlmUsage } from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
@@ -35,14 +46,16 @@ import type { TrailStep } from "../../src/store/answers"
 import { readChunk, type ChunkRow } from "../../src/store/chunks"
 import { isErased } from "../../src/store/events"
 import { writeSetting } from "../../src/store/settings"
+import { foundTopic } from "../../src/store/topics"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
-import { ACCOUNT, append, deriveQueued, document, openBench, removal, type Bench } from "../ingest/support"
+import { ACCOUNT, append, deriveQueued, document, message, openBench, removal, type Bench } from "../ingest/support"
 import { eventLoopTurn } from "../server/support"
 import {
   askedFor,
   called,
   chunkRow,
   chunkTitled,
+  decideOn,
   DESIGN_DOCUMENT,
   DESIGN_TITLE,
   embedderOf,
@@ -193,6 +206,12 @@ interface FollowUpOptions extends SearchOptions {
   onStep?: (step: TrailStep) => void
   /** What brings an item's facts up to date; the bench's own log when omitted. */
   bringUpToDate?: BringUpToDate
+  /** Whether a chunk that states a decision a later written one replaced is marked; it is when omitted. */
+  replacedDecisionMarks?: boolean
+  /** Whether a chunk that states a value or a decision a later one replaced is marked at all; it is when omitted. */
+  replacedMarks?: boolean
+  /** The names of the tools the run offers; all three when omitted. */
+  tools?: readonly string[]
 }
 
 /**
@@ -227,7 +246,21 @@ function followUpOver(bench: Bench, options: FollowUpOptions = {}) {
   const slow = newSlowProgress(bench.clock.monotonic())
   const controller = new AbortController()
   const bringUpToDate = options.bringUpToDate ?? upToDateOn(bench)
-  const seams = { db: bench.db, clock: bench.clock, logger, runner, retrieve, bringUpToDate, embedQueries }
+  const { replacedDecisionMarks, replacedMarks } = options
+  const tools =
+    options.tools === undefined ? undefined : FOLLOW_UP_TOOLS.filter(({ definition }) => options.tools?.includes(definition.name))
+  const seams = {
+    db: bench.db,
+    clock: bench.clock,
+    logger,
+    runner,
+    retrieve,
+    bringUpToDate,
+    embedQueries,
+    replacedDecisionMarks,
+    replacedMarks,
+    tools
+  }
   const hooks: SlowPathHooks = {
     state: (state) => void told.push(`state ${state}`),
     line(line) {
@@ -248,7 +281,8 @@ function followUpOver(bench: Bench, options: FollowUpOptions = {}) {
         answerId: ANSWER_ID,
         question: QUESTION,
         askedAt: new Date(bench.clock.now()).toISOString(),
-        budget: "asked",
+        // As the engine starts every deeper search that follows a fast path's.
+        budget: "unprompted",
         signal: controller.signal,
         ...request
       },
@@ -549,6 +583,41 @@ describe("the rounds of a deeper search", () => {
     expect(run.steps).toEqual([{ round: 1, tool: "search", say: "owner", found: 1 }])
     expect(run.progress.pack?.excerpts).toHaveLength(40)
     expect(run.turns()[1]).toMatchObject({ toolChoice: "none", toolRounds: [{ note: roundNote(QUESTION, 0) }] })
+  })
+})
+
+describe("a deeper search started on purpose", () => {
+  test("offers only the tools it is handed on every turn, and answers a call of another as one of no tool", async () => {
+    const bench = await seededBench()
+    const run = followUpOver(bench, { tools: ["search", "read"] })
+    run.runner.reply(...asking([timelineCall("call-1", "ENG-101", null, null), searchCall("call-2", "owner")]))
+    run.runner.reply(...replyOf("NOT_RECORDED"))
+
+    expect(await run.start()).toEqual(MODEL_SAID_SO)
+
+    expect(run.turns().map(({ tools }) => tools)).toEqual([
+      [SEARCH_TOOL, READ_TOOL],
+      [SEARCH_TOOL, READ_TOOL]
+    ])
+    expect(run.turns()[1]?.toolRounds?.[0]?.results[0]).toEqual({ callId: "call-1", text: NOT_RUN.unknown_tool, failed: true })
+    expect(run.steps).toEqual([{ round: 1, tool: "search", say: "owner", found: 1 }])
+  })
+
+  test("meters its turns, its rounds' searches and embedding, and its lines' checks as the budget it was asked under", async () => {
+    const bench = await seededBench()
+    const run = followUpOver(bench)
+    run.runner.reply(...asking([searchCall("call-1", "owner")], NO_NEW_ROUND_FROM_MS))
+    run.runner.reply(...replyOf("Theo Brandt owns the billing migration [E2]"))
+
+    expect(await run.start({ budget: "asked" })).toEqual(CITED)
+
+    expect(run.runner.calls.map(({ role, request }) => [role, request.budget])).toEqual([
+      ["answer.deep", "asked"],
+      ["answer.deep", "asked"],
+      ["classify", "asked"]
+    ])
+    expect(run.asked.map(({ budget }) => budget)).toEqual(["asked"])
+    expect(run.requests.map(([, options]) => options.budget)).toEqual(["asked"])
   })
 })
 
@@ -1042,6 +1111,22 @@ describe("a chunk a deeper search's tools show that states a value a later chang
     expect(broughtUpToDate).toEqual([])
   })
 
+  test("is shown unmarked, its item never brought up to date, in a run that marks no replaced value", async () => {
+    const bench = await statingBench()
+    const { bringUpToDate, broughtUpToDate } = upToDateAfter(bench)
+    const run = followUpOver(bench, { bringUpToDate, replacedMarks: false, byQuery: { keys: [chunkTitled(bench.db, STATING_TITLE)] } })
+    run.runner.reply(...asking([searchCall("call-1", "keys")], NO_NEW_ROUND_FROM_MS))
+    run.runner.reply(...replyOf(`${STATED_OWNER} [E2]`))
+
+    expect(await run.start()).toEqual(CITED)
+
+    expect(run.turns()[1]?.toolRounds?.[0]?.results).toEqual([
+      { callId: "call-1", text: searchResult(shownAs(stored(bench, STATING_TITLE), 2)) }
+    ])
+    expect(run.progress.pack?.excerpts.map(({ superseded }) => superseded)).toEqual([undefined, undefined])
+    expect(broughtUpToDate).toEqual([])
+  })
+
   test("ends the run with what bringing its item up to date throws, and what its call showed before it is among the answer's excerpts", async () => {
     const bench = await statingBench()
     const failure = new KurokoError("the store could not be read")
@@ -1059,6 +1144,71 @@ describe("a chunk a deeper search's tools show that states a value a later chang
     expect(run.progress.pack?.excerpts.map(({ chunk }) => chunk.id)).toEqual([kickoff, owner])
     expect(run.turns()).toHaveLength(1)
     expect(run.handed).toEqual([])
+  })
+})
+
+describe("a chunk a deeper search's tools show that states a decision a later written decision replaced", () => {
+  const TOPIC = "topic-retry-cap"
+  const QUESTION_KEPT = "What is the webhook retry cap?"
+  const DESIGN_SAYS = "The cap on webhook retries is 3"
+  /** A message in a channel of its own that decides another cap after the design document stated one. */
+  const LATER = message("m-cap", {
+    containerId: "C-ops",
+    containerName: "ops",
+    createdAt: "2026-11-02T09:00:00.000Z",
+    text: "Decision: cap webhook retries at 5."
+  })
+
+  test.each<[string, Pick<FollowUpOptions, "replacedDecisionMarks" | "replacedMarks">, SupersededValue[] | undefined]>([
+    [
+      "is marked in its call's result as the fast path marks it",
+      {},
+      [
+        {
+          field: "decision",
+          topic: QUESTION_KEPT,
+          objects: [
+            { accountId: ACCOUNT, source: DESIGN_DOCUMENT.source, objectId: DESIGN_DOCUMENT.objectId },
+            { accountId: ACCOUNT, source: LATER.source, objectId: LATER.objectId }
+          ],
+          changedOn: "2026-11-02"
+        }
+      ]
+    ],
+    ["is not marked where marks of decisions are switched off", { replacedDecisionMarks: false }, undefined],
+    ["is not marked in a run that marks no replaced value", { replacedMarks: false }, undefined]
+  ])("%s", async (_what, switches, marks) => {
+    const bench = await seededBench()
+    append(bench, [LATER])
+    await deriveQueued(bench)
+    foundTopic(bench.db, { id: TOPIC, createdAt: DESIGN_DOCUMENT.occurredAt })
+    decideOn(bench, {
+      topicId: TOPIC,
+      event: DESIGN_DOCUMENT,
+      words: DESIGN_SAYS,
+      at: DESIGN_DOCUMENT.occurredAt,
+      valueKey: "number:3",
+      question: QUESTION_KEPT
+    })
+    decideOn(bench, {
+      topicId: TOPIC,
+      event: LATER,
+      words: "cap webhook retries at 5",
+      at: LATER.occurredAt,
+      valueKey: "number:5",
+      question: QUESTION_KEPT
+    })
+    recomputeKey(bench.db, { subjectId: TOPIC, predicate: "decision" }, new Date(NOW).toISOString())
+    const run = followUpOver(bench, switches)
+    run.runner.reply(...asking([searchCall("call-1", "design")], NO_NEW_ROUND_FROM_MS))
+    run.runner.reply(...replyOf("NOT_RECORDED"))
+
+    expect(await run.start()).toEqual(MODEL_SAID_SO)
+
+    expect(run.progress.pack?.excerpts.map(({ chunk, superseded }) => [chunk.title, superseded])).toEqual([
+      [KICKOFF_TITLE, undefined],
+      [DESIGN_TITLE, marks]
+    ])
   })
 })
 
@@ -1110,7 +1260,7 @@ describe("a deeper search when something it was sent is deleted while it runs", 
 
     expect(await run.start()).toEqual(SOURCE_STALE)
 
-    expect(first.excerpts.map(({ superseded }) => superseded?.map(({ object }) => object))).toEqual([[TRACKED_TICKET]])
+    expect(first.excerpts.map(({ superseded }) => superseded)).toMatchObject([[{ object: TRACKED_TICKET }]])
     expect(run.turns()).toHaveLength(1)
     expect(run.told).not.toContain("state generating")
   })

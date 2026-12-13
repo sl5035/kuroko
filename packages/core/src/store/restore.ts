@@ -205,7 +205,7 @@ function mostErasuresIn(dir: string, logger: Logger): ErasureRecord {
  * Where a database is read with nothing written beside it. A log and its index hold what the file may lack, and the log is read
  * through an index of the reader's own; a log whose index is gone was copied into the file before, so the file alone is read.
  */
-function readOnlyAddress(file: string): URL {
+export function readOnlyAddress(file: string): URL {
   if (!SIDE_FILES.every((side) => fs.existsSync(`${file}${side}`))) return immutableUrl(file)
   const url = pathToFileURL(file)
   url.searchParams.set("readonly_shm", "1")

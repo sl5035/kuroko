@@ -182,6 +182,20 @@ export function chunkedUnits(db: Db, page: { accountId: string; after?: Pick<Uni
 }
 
 /**
+ * The units of an account of these kinds that hold no direct message, found by their first chunk as a reading finds them: oldest first
+ * by the time of their newest version, each by the first object of that chunk.
+ */
+export function unitsByAge(db: Db, accountId: string, kinds: readonly string[]): { source: string; objectId: string }[] {
+  return db.all<{ source: string; objectId: string }>(
+    `SELECT source, json_extract(spans_json, '$[0].objectId') AS objectId FROM chunk
+     WHERE account_id = ? AND ordinal = 0 AND visibility <> 'dm' AND unit_kind IN (${kinds.map(() => "?").join(", ")})
+     ORDER BY ts, source, unit_key`,
+    accountId,
+    ...kinds
+  )
+}
+
+/**
  * Stores a chunk in its unit's place for that ordinal. A chunk already there keeps its row, so what points at the row still
  * does, and a title and a text that are what the row holds are not written again, which leaves the full-text index alone.
  */

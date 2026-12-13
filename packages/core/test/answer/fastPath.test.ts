@@ -13,6 +13,7 @@ import {
   runFastPath,
   saidRecord,
   SearchFailedError,
+  sentObjects,
   type Checking,
   type FastPathHooks,
   type FastPathRequest,
@@ -48,6 +49,7 @@ import {
   deriveQueued,
   document,
   issue,
+  line,
   message,
   NUMBER_FOURTEEN,
   numberFourteen,
@@ -140,6 +142,10 @@ interface PlanOptions extends SearchOptions {
   onState?: (state: string) => void
   /** Called as the plan tells what the check of a line came to, once that is kept. */
   onSettled?: (n: number) => void
+  /** Whether a chunk that states a decision a later written one replaced is marked; it is when omitted. */
+  replacedDecisionMarks?: boolean
+  /** Whether a decision's record lists its open proposals; the seam is left out when omitted. */
+  spokenInRecords?: boolean
 }
 
 /**
@@ -156,7 +162,17 @@ function planOver(bench: Bench, chunkIds: readonly string[], options: PlanOption
   const settled: [number, SettledLine][] = []
   const progress = newProgress()
   const controller = new AbortController()
-  const seams = { db: bench.db, clock: bench.clock, logger, runner, retrieve, bringUpToDate: options.bringUpToDate ?? upToDateOn(bench) }
+  const bringUpToDate = options.bringUpToDate ?? upToDateOn(bench)
+  const seams = {
+    db: bench.db,
+    clock: bench.clock,
+    logger,
+    runner,
+    retrieve,
+    bringUpToDate,
+    replacedDecisionMarks: options.replacedDecisionMarks,
+    ...(options.spokenInRecords === undefined ? {} : { spokenInRecords: options.spokenInRecords })
+  }
   const hooks: FastPathHooks = {
     state(state) {
       states.push(state)
@@ -3410,16 +3426,19 @@ describe("the record of a topic whose decision a packed excerpt states", () => {
   const DECISION = message("m-decision", { ...THREAD, createdAt: DECIDED, authorName: "Jonas Reiter", text: `Agreed. ${THREE}.` })
   const REPLACED_LINE = "decision (gdrive), written 2026-10-05, replaced on 2026-10-28: Webhook retries are capped at 5"
   const LATEST_LINE = "decision (slack), written 2026-10-28, the latest read: Decision: cap webhook retries at 3"
+  /** How the excerpt of the design document is marked once the thread decided the 3. */
+  const FIVE_MARK = "decision on What is the webhook retry cap?, replaced on 2026-10-28"
 
   /** Stores a decision a model read from the live version of the event's object, quoted where its words stand, on the topic. */
-  function decide(bench: Bench, event: SourceEvent, words: string, at: string, valueKey: string): void {
+  function decide(bench: Bench, event: SourceEvent, words: string, at: string, valueKey: string, tier: number = TIERS.written): void {
     const object = { accountId: ACCOUNT, source: event.source, objectId: event.objectId }
     const eventSeq = readHead(bench.db, object)?.latestSeq ?? 0
     const start = storedVersion(bench.db, eventSeq)?.text?.indexOf(words) ?? -1
     const id = `claim:${event.objectId}`
     const quote = { speechAct: "decides" as const, start, end: start + words.length }
     const value = { valueKind: "text" as const, valueKey, valueText: words, valueCategory: null, effectiveFrom: at, assertedAt: at, quote }
-    const read = { id, eventSeq, ordinal: start, op: "set" as const, effectiveBasis: "stated" as const, method: "llm" as const }
+    const basis = tier === TIERS.spoken ? ("said" as const) : ("stated" as const)
+    const read = { id, eventSeq, ordinal: start, op: "set" as const, effectiveBasis: basis, method: "llm" as const }
     insertClaim(bench.db, {
       ...object,
       ...read,
@@ -3427,7 +3446,7 @@ describe("the record of a topic whose decision a packed excerpt states", () => {
       subjectId: TOPIC,
       predicate: "decision",
       actorIdentityId: null,
-      tier: TIERS.written,
+      tier,
       derivationId: id
     })
     keepQuestions(bench.db, [{ claimId: id, question: "What is the webhook retry cap?", names: true }])
@@ -3461,7 +3480,7 @@ describe("the record of a topic whose decision a packed excerpt states", () => {
 
     const lines = messageOf(plan.runner).split("\n")
     expect(lines.slice(lines.indexOf("<evidence>") + 1, lines.indexOf("</evidence>"))).toEqual([
-      "[E1] source: gdrive · title: Webhook design › Webhooks · date: 2026-10-05 · visibility: public",
+      `[E1] source: gdrive · title: Webhook design › Webhooks · date: 2026-10-05 · visibility: public · superseded: ${FIVE_MARK}`,
       "# Webhooks",
       "",
       `Handlers are idempotent on the event id. ${FIVE}, with backoff.`,
@@ -3483,6 +3502,65 @@ describe("the record of a topic whose decision a packed excerpt states", () => {
       }
     ])
     expect(reads(bench)).toEqual([design, thread].map((chunkId) => ({ at: ASKED_AT, actor: "answer", purposeRef: "answer-1", chunkId })))
+  })
+
+  test.each<[string, PlanOptions, string[]]>([
+    [
+      "lists after the decisions a cap decided aloud in a later meeting and never written down",
+      {},
+      [
+        "",
+        "[E2] record of a decision · visibility: public",
+        REPLACED_LINE,
+        LATEST_LINE,
+        "proposal (meeting), decided aloud in a meeting on 2026-11-02, not written down yet: cap webhook retries at 4"
+      ]
+    ],
+    ["gives no record while a cap decided aloud is open, with spoken lines switched off in records", { spokenInRecords: false }, []]
+  ])("%s", async (_what, options, record) => {
+    const meeting = line(1, { createdAt: "2026-11-02T10:00:00.000Z", text: "Let us cap webhook retries at 4 instead." })
+    const bench = await decidedBench()
+    append(bench, [meeting])
+    await deriveQueued(bench)
+    decide(bench, meeting, "cap webhook retries at 4", "2026-11-02T10:00:00.000Z", "number:4", TIERS.spoken)
+    recomputeKey(bench.db, { subjectId: TOPIC, predicate: "decision" }, ASKED_AT)
+    const plan = planOver(bench, [chunkHolding(bench, FIVE)], options)
+    plan.runner.reply(said("NOT_RECORDED"), ended())
+
+    await plan.start({ question: "What is the cap on webhook retries?" })
+
+    const lines = messageOf(plan.runner).split("\n")
+    expect(lines.slice(lines.indexOf("<evidence>") + 1, lines.indexOf("</evidence>"))).toEqual([
+      // The 3 written since still replaces the 5, whatever was decided aloud after it.
+      `[E1] source: gdrive · title: Webhook design › Webhooks · date: 2026-10-05 · visibility: public · superseded: ${FIVE_MARK}`,
+      "# Webhooks",
+      "",
+      `Handlers are idempotent on the event id. ${FIVE}, with backoff.`,
+      ...record
+    ])
+  })
+
+  test("leaves out a record cited as a chunk of the meeting the question was asked in, as it leaves out every excerpt of it", async () => {
+    const earlier = line(1, { createdAt: "2026-11-02T10:00:00.000Z", text: "Let us cap webhook retries at 4 instead." })
+    const now = line(1, { meetingId: "meeting-2", createdAt: "2026-12-04T14:50:00.000Z", text: "No, cap webhook retries at 6." })
+    const bench = await cutBench([earlier, now])
+    foundTopic(bench.db, { id: TOPIC, createdAt: "2026-11-02T10:00:00.000Z" })
+    decide(bench, earlier, "cap webhook retries at 4", "2026-11-02T10:00:00.000Z", "number:4", TIERS.spoken)
+    decide(bench, now, "cap webhook retries at 6", "2026-12-04T14:50:00.000Z", "number:6", TIERS.spoken)
+    recomputeKey(bench.db, { subjectId: TOPIC, predicate: "decision" }, ASKED_AT)
+    const elsewhere = planOver(bench, [chunkHolding(bench, "cap webhook retries at 4")])
+    const inTheMeeting = planOver(bench, [chunkHolding(bench, "cap webhook retries at 4")])
+    for (const plan of [elsewhere, inTheMeeting]) plan.runner.reply(said("NOT_RECORDED"), ended())
+
+    await elsewhere.start({ question: "What is the cap on webhook retries?" })
+    await inTheMeeting.start({ question: "What is the cap on webhook retries?", meetingId: "meeting-2" })
+
+    const cited = (plan: typeof elsewhere): string[] | undefined => plan.progress.pack?.excerpts.map(({ chunk }) => chunk.id)
+    expect(cited(elsewhere)).toEqual([chunkHolding(bench, "cap webhook retries at 4"), chunkHolding(bench, "cap webhook retries at 6")])
+    expect(messageOf(elsewhere.runner)).toContain(
+      "\nproposal (meeting), decided aloud in a meeting on 2026-12-04, not written down yet: cap webhook retries at 6\n"
+    )
+    expect(cited(inTheMeeting)).toEqual([chunkHolding(bench, "cap webhook retries at 4")])
   })
 
   test("times the reading of topics' records where a packed chunk states one, and leaves the time null where none does and no key is named", async () => {
@@ -3537,5 +3615,70 @@ describe("the record of a topic whose decision a packed excerpt states", () => {
     ])
     expect([...plan.progress.byMeaning]).toEqual(byMeaning)
     expect(plan.handed).toEqual(handed)
+  })
+
+  test("sends the excerpt that states the replaced decision as before, with no mark, where marks of decisions are switched off", async () => {
+    const bench = await decidedBench()
+    const plan = planOver(bench, [chunkHolding(bench, FIVE)], { replacedDecisionMarks: false })
+    plan.runner.reply(said("NOT_RECORDED"), ended())
+
+    await plan.start({ question: "What is the cap on webhook retries?" })
+
+    const lines = messageOf(plan.runner).split("\n")
+    expect(lines.slice(lines.indexOf("<evidence>") + 1, lines.indexOf("</evidence>"))).toEqual([
+      "[E1] source: gdrive · title: Webhook design › Webhooks · date: 2026-10-05 · visibility: public",
+      "# Webhooks",
+      "",
+      `Handlers are idempotent on the event id. ${FIVE}, with backoff.`,
+      "",
+      "[E2] record of a decision · visibility: public",
+      REPLACED_LINE,
+      LATEST_LINE
+    ])
+    expect(plan.progress.pack?.excerpts.map(({ superseded }) => superseded)).toEqual([undefined, undefined])
+  })
+
+  test.each<[string, boolean | undefined, string, string[], number, unknown]>([
+    ["drops and counts a line that rests on it alone", undefined, `${FIVE} [E1]`, [], 1, { state: "not_recorded", reason: "unsupported" }],
+    [
+      "hands on a line that rests on it beside the record of the decision, which holds the line's names and numbers",
+      undefined,
+      "The cap on webhook retries is 3 (was 5) [E1][E2]",
+      ["The cap on webhook retries is 3 (was 5)"],
+      0,
+      { state: "cited", reason: null }
+    ],
+    [
+      "hands on a line that rests on it alone where marks of decisions are switched off",
+      false,
+      `${FIVE} [E1]`,
+      [FIVE],
+      0,
+      { state: "cited", reason: null }
+    ]
+  ])("of the excerpt that states the replaced decision, %s", async (_what, replacedDecisionMarks, line, shown, dropped, ending) => {
+    const bench = await decidedBench()
+    const plan = planOver(bench, [chunkHolding(bench, FIVE)], { replacedDecisionMarks })
+    plan.runner.reply(said(`${line}\n`), ended())
+
+    expect(await plan.start({ question: "What is the cap on webhook retries?" })).toEqual(ending)
+
+    expect(plan.lines.map(({ text }) => text)).toEqual(shown)
+    expect(plan.progress.droppedSuperseded).toBe(dropped)
+  })
+
+  test("names among the objects the model was sent each that the mark of a replaced decision rests on", async () => {
+    const bench = await decidedBench()
+    const design = readChunk(bench.db, chunkHolding(bench, FIVE))
+    const objects = [
+      { accountId: ACCOUNT, source: "slack", objectId: "m-asked-first" },
+      { accountId: ACCOUNT, source: "slack", objectId: "m-replacing" }
+    ]
+    const mark: SupersededValue = { field: "decision", topic: "What is the webhook retry cap?", objects, changedOn: "2026-10-28" }
+
+    const pack = buildEvidencePack(design === undefined ? [] : [design], undefined, undefined, () => [mark])
+
+    expect(pack.excerpts.map(({ superseded }) => superseded)).toEqual([[mark]])
+    expect(sentObjects({ pack, brief: null }).slice(-2)).toEqual(objects)
   })
 })

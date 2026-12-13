@@ -14,3 +14,6 @@ test-results/
 
 # A test report written by hand must never reach a commit or the format check.
 .vitest/
+
+# Workspaces the evaluation generates from seeds: made again by `pnpm eval generate <set>`.
+packages/evals/generated/

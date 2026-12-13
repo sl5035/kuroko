@@ -115,7 +115,18 @@ describe("the files of the small world", () => {
 
     expect(questions).toEqual(EMITTED.questions)
     expect(EMITTED.questions.map((question) => Object.keys(question))).toEqual(
-      SMALL_WORLD.questions.map(() => ["id", "kind", "question", "answer", "previous", "evidence", "previousEvidence", "terms"])
+      SMALL_WORLD.questions.map(() => [
+        "id",
+        "kind",
+        "basis",
+        "question",
+        "answer",
+        "previous",
+        "earlier",
+        "evidence",
+        "previousEvidence",
+        "terms"
+      ])
     )
     expect(EMITTED.questions.map((question) => question.id)).toEqual(SMALL_WORLD.questions.map((question) => question.id))
   })
@@ -880,9 +891,11 @@ describe("emitting any world", () => {
     const question: Omit<Question, "evidence"> = {
       id: "q",
       kind: "unchanged",
+      basis: "conversation",
       question: "Who said hello?",
       answer: "Ada Quill",
       previous: null,
+      earlier: [],
       previousEvidence: [],
       terms: ["hello"]
     }

@@ -50,7 +50,7 @@ export interface RetrievalResult {
 
 interface Question {
   id: string
-  kind: "changed" | "unchanged" | "unanswerable"
+  kind: "changed" | "history" | "unchanged" | "unanswerable"
   question: string
   evidence: { source: string; objectId: string }[]
 }
@@ -59,7 +59,7 @@ const WORKSPACE_SCHEMA = z.object({ name: z.string(), end: z.string() })
 const QUESTIONS_SCHEMA = z.array(
   z.object({
     id: z.string(),
-    kind: z.enum(["changed", "unchanged", "unanswerable"]),
+    kind: z.enum(["changed", "history", "unchanged", "unanswerable"]),
     question: z.string(),
     evidence: z.array(z.object({ source: z.string(), objectId: z.string() }))
   })

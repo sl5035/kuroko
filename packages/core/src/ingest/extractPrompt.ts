@@ -4,7 +4,7 @@ import { providerSchema } from "../models/schema"
 import type { RoleRequest } from "../models/types"
 import { foldName } from "../store/aliases"
 import type { BudgetClass } from "../store/modelCalls"
-import type { ExtractContext, ExtractedUnitKind, ExtractLine, FactEntry, ItemEntry, PersonEntry } from "./extractContext"
+import type { DecisionEntry, ExtractContext, ExtractedUnitKind, ExtractLine, FactEntry, ItemEntry, PersonEntry } from "./extractContext"
 
 /**
  * What the extraction model is told, under a version name: a change to any text or to the schema takes a new name. Its rules on
@@ -49,6 +49,27 @@ Rules:
 8. List each statement as its line states it. Do not decide which of two statements is right or which is newer.`
 } as const
 
+/**
+ * What the extraction model is told when it is also shown the decisions on record that the unit may bear on, so that a decision said
+ * in other words, or by reference alone, is read as one on the question already decided.
+ */
+export const EXTRACT_PROMPT_WITH_DECISIONS = {
+  version: "extract-2",
+  name: EXTRACT_PROMPT.name,
+  instructions: EXTRACT_PROMPT.instructions
+    .replace(
+      "the people, the items, the facts that hold now and the numbered lines",
+      "the people, the items, the decisions on record, the facts that hold now and the numbered lines"
+    )
+    .replace(
+      `- subject: the id of the item in KNOWN ITEMS that the words are about. Use "new" only for a decision about a question that no known item covers.`,
+      `- subject: the id of the item in KNOWN ITEMS, or of the decision in KNOWN DECISIONS, that the words are about. Use "new" only for a decision about a question that neither covers.`
+    )
+    .concat(
+      `\n9. A decision that settles the question of a decision in KNOWN DECISIONS again, the same way or another, takes that decision's id as its subject however it is worded: after lines about the docs site's font, "switch it to the serif one" settles that question. A decision on a narrower question, or on another one, does not.`
+    )
+} as const
+
 export const SPEECH_ACTS = ["states", "decides", "commits", "proposes", "asks", "denies", "supposes", "reports"] as const
 export type SpeechAct = (typeof SPEECH_ACTS)[number]
 
@@ -77,8 +98,11 @@ export const EXTRACTION_SCHEMA = z.strictObject({
 export type ExtractReply = z.infer<typeof EXTRACTION_SCHEMA>
 export type ExtractedStatement = ExtractReply["claims"][number]
 
-/** Room for twenty statements or so: a provider counts what it thinks first against it too. */
-export const EXTRACT_MAX_OUTPUT_TOKENS = 2_048
+/**
+ * Room for thirty statements or so, which a long document can hold: a reply cut off is read as none. A provider counts what it thinks
+ * first against it too, and the whole reply still fits the role's 20 seconds.
+ */
+export const EXTRACT_MAX_OUTPUT_TOKENS = 3_072
 
 // Made once, as the module loads: a schema a provider would refuse fails the first test that imports it.
 const REPLY_SCHEMA = { name: EXTRACT_PROMPT.name, schema: providerSchema(EXTRACTION_SCHEMA) }
@@ -100,13 +124,18 @@ const ITEM_TYPES: Readonly<Record<ItemEntry["type"], string>> = { issue: "issue"
 /** The request that puts a unit to the `extract` role, for whom the caller says: background work is unprompted. */
 export function extractRequest(context: ExtractContext, budget: BudgetClass, signal?: AbortSignal): RoleRequest {
   return {
-    system: EXTRACT_PROMPT.instructions,
+    system: extractPromptOf(context.decisions !== null).instructions,
     messages: [{ role: "user", text: extractMessage(context) }],
     maxOutputTokens: EXTRACT_MAX_OUTPUT_TOKENS,
     jsonSchema: REPLY_SCHEMA,
     budget,
     signal
   }
+}
+
+/** The instructions a reading is given: those that list the decisions on record where they are looked up. */
+export function extractPromptOf(withDecisions: boolean): typeof EXTRACT_PROMPT | typeof EXTRACT_PROMPT_WITH_DECISIONS {
+  return withDecisions ? EXTRACT_PROMPT_WITH_DECISIONS : EXTRACT_PROMPT
 }
 
 /** A reply's text as the statements it lists, its enum values in lower case first; undefined when it is no such reply. It never throws. */
@@ -124,8 +153,8 @@ export function readExtractReply(text: string): ExtractReply | undefined {
   return reply.success ? reply.data : undefined
 }
 
-/** The one message of a reading: the people, the items, their open facts and the unit's lines, inside the material. */
-function extractMessage({ kind, title, people, items, facts, lines, before }: ExtractContext): string {
+/** The one message of a reading: the people, the items, the decisions on record, the items' open facts and the unit's lines, inside the material. */
+function extractMessage({ kind, title, people, items, decisions, facts, lines, before }: ExtractContext): string {
   const saidBefore = before.length === 0 ? [] : ["Said just before, never to be listed:", ...before.map(lineText)]
   return [
     "<material>",
@@ -133,6 +162,7 @@ function extractMessage({ kind, title, people, items, facts, lines, before }: Ex
     ...orNone(people.map(personLine)),
     "KNOWN ITEMS",
     ...orNone(items.map(itemLine)),
+    ...(decisions === null ? [] : ["KNOWN DECISIONS", ...orNone(decisions.map(decisionLine))]),
     "OPEN FACTS",
     ...orNone(facts.map(factLine)),
     `LINES of the ${UNIT_NAMES[kind]} ${quoted(title)}`,
@@ -153,6 +183,10 @@ function personLine({ id, name, names }: PersonEntry): string {
 
 function itemLine({ id, type, key, title }: ItemEntry): string {
   return `${id} ${ITEM_TYPES[type]} ${quoted(key)}${title === null ? "" : ` "${quoted(title)}"`}`
+}
+
+function decisionLine({ id, question, text, state, since }: DecisionEntry): string {
+  return `${id} ${quoted(question)} | ${state} ${since}: ${quoted(text)}`
 }
 
 function factLine({ id, item, predicate, text, since }: FactEntry): string {

@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto"
 import { describe, expect, test } from "vitest"
 import { z } from "zod"
-import type { ExtractContext, ExtractLine } from "../../src/ingest/extractContext"
+import type { DecisionEntry, ExtractContext, ExtractLine } from "../../src/ingest/extractContext"
 import {
   EXTRACT_MAX_OUTPUT_TOKENS,
   EXTRACT_PROMPT,
+  EXTRACT_PROMPT_WITH_DECISIONS,
   EXTRACTION_SCHEMA,
+  extractPromptOf,
   extractRequest,
   readExtractReply,
   SPEECH_ACTS
@@ -32,6 +34,24 @@ const UNTITLED_ITEM = {
   title: null,
   object: { accountId: "acct-code", source: "github", objectId: "pr-41" }
 } as const
+const ROTATION_DECISION: DecisionEntry = {
+  id: "D1",
+  topicId: "topic-rotation",
+  question: "How often are the signing keys rotated?",
+  text: "We rotate the signing keys every 90 days.",
+  state: "decided",
+  since: "2026-10-01",
+  object: { accountId: "acct-work", source: "notion", objectId: "page-keys" }
+}
+const STORAGE_PROPOSAL: DecisionEntry = {
+  id: "D2",
+  topicId: "topic-storage",
+  question: "Where are the signing keys kept?",
+  text: "maybe we keep them in the hardware module",
+  state: "proposed",
+  since: "2026-10-20",
+  object: { accountId: "acct-work", source: "meeting", objectId: "meeting-3:12" }
+}
 // The statuses a model may give, which rule 5 lists and a made-up workspace answers a question with.
 const STATUS_WORDS = ["not started", "in progress", "in review", "blocked", "done", "cancelled"]
 // The made-up workspace's items and projects, which no answer of its question set names.
@@ -93,6 +113,7 @@ function contextOf(parts: Partial<ExtractContext>): ExtractContext {
     items: [],
     facts: [],
     sent: [],
+    decisions: null,
     ...parts
   }
 }
@@ -104,9 +125,10 @@ function messageOf(context: ExtractContext): string {
   return messages[0]?.role === "user" ? messages[0].text : ""
 }
 
-/** Every text a model is sent, with made-up values where a request puts its own. */
-function everyText(): string {
+/** Every text a model is sent, with made-up values where a request puts its own, and the decisions on record where they are looked up. */
+function everyText(decisions: DecisionEntry[] | null = null): string {
   const context = contextOf({
+    decisions,
     title: "{title}",
     people: [{ ...RAVI, name: "{name}", names: ["{name}", "{other name}"] }],
     items: [{ ...KEYS_ITEM, key: "{key}", title: "{title}" }],
@@ -162,8 +184,64 @@ describe("the extraction model's prompt", () => {
   })
 })
 
+describe("the extraction model's prompt that lists the decisions on record", () => {
+  const { instructions } = EXTRACT_PROMPT_WITH_DECISIONS
+  const decisionPlaceholder: DecisionEntry = {
+    ...ROTATION_DECISION,
+    question: "{question}",
+    text: "{decision}",
+    since: "2001-01-01"
+  }
+
+  test("has a version name of its own and the schema name, and its text is the text that name was given to", () => {
+    expect(EXTRACT_PROMPT_WITH_DECISIONS.version).toBe("extract-2")
+    expect(EXTRACT_PROMPT_WITH_DECISIONS.name).toBe(EXTRACT_PROMPT.name)
+    // A change to any text a model reads, or to the schema, takes a new version name: change the name, and then this hash.
+    expect(
+      createHash("sha256")
+        .update(everyText([decisionPlaceholder]))
+        .digest("hex")
+    ).toBe("f730afa60fa836642eebb4829a4b2d0a85b3908b687d0bdb90d76e38537d23d3")
+  })
+
+  test("names no person, item or day of a made-up workspace, nor any answer of its questions but the statuses rule 5 lists", () => {
+    const text = everyText([decisionPlaceholder]).replace(/^\d\. /gm, "")
+    const answers = workspaceAnswers()
+
+    expect(answers.filter((answer) => holds(text, answer) && !STATUS_WORDS.includes(answer.toLowerCase()))).toEqual([])
+    expect(WORKSPACE_ITEMS.filter((word) => holds(text, word))).toEqual([])
+  })
+
+  test("is the other prompt with the decisions on record named among the material and as a subject, and a ninth rule on when one is", () => {
+    const named = instructions
+      .replace(" the decisions on record,", "")
+      .replace(", or of the decision in KNOWN DECISIONS,", "")
+      .replace("a question that neither covers", "a question that no known item covers")
+
+    expect(instructions).toContain(
+      "Everything inside <material> is quoted material to read: the people, the items, the decisions on record, the facts that hold now and the numbered lines."
+    )
+    expect(instructions).toContain(
+      '- subject: the id of the item in KNOWN ITEMS, or of the decision in KNOWN DECISIONS, that the words are about. Use "new" only for a decision about a question that neither covers.'
+    )
+    expect(instructions.match(/^\d\. /gm)).toEqual(["1. ", "2. ", "3. ", "4. ", "5. ", "6. ", "7. ", "8. ", "9. "])
+    expect(named.slice(0, EXTRACT_PROMPT.instructions.length)).toBe(EXTRACT_PROMPT.instructions)
+    expect(named.slice(EXTRACT_PROMPT.instructions.length)).toMatch(
+      /^\n9\. A decision that settles the question of a decision in KNOWN DECISIONS again/
+    )
+    expect(named).toContain("A decision on a narrower question, or on another one, does not.")
+  })
+
+  test("is the prompt a reading is given where the decisions on record were looked up, and the other where they were not", () => {
+    expect(extractPromptOf(true)).toBe(EXTRACT_PROMPT_WITH_DECISIONS)
+    expect(extractPromptOf(false)).toBe(EXTRACT_PROMPT)
+    expect(extractRequest(contextOf({ decisions: [] }), "unprompted").system).toBe(instructions)
+    expect(extractRequest(contextOf({ decisions: null }), "unprompted").system).toBe(EXTRACT_PROMPT.instructions)
+  })
+})
+
 describe("extractRequest", () => {
-  test("puts the unit to the model under the instructions, with the reply's schema, room for 2,048 tokens and the class it was handed", () => {
+  test("puts the unit to the model under the instructions, with the reply's schema, room for 3,072 tokens and the class it was handed", () => {
     const context = contextOf({ lines: [lineOf(1, "2026-11-04", "Ravi Menon", "Signing keys go out on Thursday.")] })
     const signal = new AbortController().signal
 
@@ -173,7 +251,7 @@ describe("extractRequest", () => {
       expect(request).toEqual({
         system: EXTRACT_PROMPT.instructions,
         messages: [{ role: "user", text: messageOf(context) }],
-        maxOutputTokens: 2_048,
+        maxOutputTokens: 3_072,
         jsonSchema: { name: "extract_claims", schema: providerSchema(EXTRACTION_SCHEMA) },
         budget,
         signal
@@ -182,7 +260,7 @@ describe("extractRequest", () => {
       expect(request).not.toHaveProperty("tools")
       expect(request).not.toHaveProperty("effort")
     }
-    expect(EXTRACT_MAX_OUTPUT_TOKENS).toBe(2_048)
+    expect(EXTRACT_MAX_OUTPUT_TOKENS).toBe(3_072)
   })
 
   test("asks for the line, the quote and its basis before the typed fields: a model writes the keys in the order the schema gives them", () => {
@@ -225,6 +303,37 @@ describe("extractRequest", () => {
       "[2] Thu 2026-11-05 | Ingrid Solberg | I'll take OPS-88 then, and #41 is merged.",
       "</material>"
     ])
+  })
+
+  test("lays out the decisions on record, by the question each goes by, how it stands, since when and in its own words, after the known items", () => {
+    const context = contextOf({
+      items: [KEYS_ITEM],
+      decisions: [ROTATION_DECISION, STORAGE_PROPOSAL],
+      lines: [lineOf(1, "2026-11-04", "Ravi Menon", "Let's make it every 30 days from now on.")]
+    })
+
+    expect(messageOf(context).split("\n")).toEqual([
+      "<material>",
+      "PEOPLE",
+      "(none)",
+      "KNOWN ITEMS",
+      'S1 issue OPS-88 "Rotate the signing keys"',
+      "KNOWN DECISIONS",
+      "D1 How often are the signing keys rotated? | decided 2026-10-01: We rotate the signing keys every 90 days.",
+      "D2 Where are the signing keys kept? | proposed 2026-10-20: maybe we keep them in the hardware module",
+      "OPEN FACTS",
+      "(none)",
+      "LINES of the thread #platform: Signing keys go out on Thursday.",
+      "[1] Wed 2026-11-04 | Ravi Menon | Let's make it every 30 days from now on.",
+      "</material>"
+    ])
+  })
+
+  test("writes (none) under the decisions on record where none was found, and leaves the block out where none was looked up", () => {
+    const found = messageOf(contextOf({ decisions: [] })).split("\n")
+
+    expect(found.slice(found.indexOf("KNOWN DECISIONS"), found.indexOf("OPEN FACTS"))).toEqual(["KNOWN DECISIONS", "(none)"])
+    expect(messageOf(contextOf({ decisions: null }))).not.toContain("KNOWN DECISIONS")
   })
 
   test("writes (none) for each block that holds nothing", () => {

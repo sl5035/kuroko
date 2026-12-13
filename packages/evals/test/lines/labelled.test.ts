@@ -46,9 +46,11 @@ const TINY: World = {
     {
       id: "owner",
       kind: "unchanged",
+      basis: "tracker",
       question: "Who counts the wombats?",
       answer: "Ada Quill",
       previous: null,
+      earlier: [],
       evidence: ["ENG-1"],
       previousEvidence: [],
       terms: ["wombats"]

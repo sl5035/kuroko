@@ -15,3 +15,6 @@ fixtures/recordings/
 packages/core/test/connectors/linear/vendor/
 # Slack's published schema for app manifests, kept byte for byte as Slack's repository holds it.
 packages/core/test/connectors/slack/vendor/
+# A kept run of the evaluation: its answers, grades and scores, byte for byte as they were written.
+packages/evals/results/answers-presentation/
+packages/evals/results/timeline-comparison/

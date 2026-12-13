@@ -54,7 +54,10 @@ export type VerdictReply = z.infer<typeof VERDICT_SCHEMA>
 /** Room for two quotes, a sentence and a word, with what a provider counts as thought first. */
 export const VERDICT_MAX_OUTPUT_TOKENS = 1_024
 
-/** One side of a pair: the line its written decision stands in, and the day it was written. A spoken decision is never judged. */
+/**
+ * One side of a pair: the line its decision stands in, and the day it was written or said. A spoken decision is judged only against a
+ * topic the search found, never one its question names.
+ */
 export interface DecisionSide {
   line: string
   /** YYYY-MM-DD on the Mac's calendar. */

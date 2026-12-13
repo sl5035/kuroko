@@ -2,11 +2,13 @@ import type { Client, MethodResult } from "@kuroko/protocol"
 import { onTestFinished } from "vitest"
 import { CONNECTORS } from "../../src/connectors/registry"
 import { isoTime } from "../../src/ingest/encoding"
+import { chunksHolding } from "../../src/store/chunks"
 import { openDatabase, type Db } from "../../src/store/index"
 import { FakeClock, type ScriptedSource, type TempHome, type TestCore } from "../../src/testing/index"
 import { afterMs, HOUR, START } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
 import { checkEnded, ownTestCore } from "../server/support"
+import { replyText, SMALL_REPLIES } from "./smallReplies"
 
 /** An account as sources.list lists it. */
 export type Listed = MethodResult<"sources.list">["accounts"][number]
@@ -29,6 +31,29 @@ export async function coreOver(tracker: ScriptedSource, clock: FakeClock, temp: 
   const testCore = await ownTestCore({ devMethods: true, clock, connectors: { ...CONNECTORS, fixture: tracker.entry } }, temp)
   await testCore.client.subscribe(["sources.changed"])
   return testCore
+}
+
+/** The key of the unit whose chunks hold an object. */
+export function unitOf(db: Db, object: { source: string; objectId: string }): string | undefined {
+  return chunksHolding(db, object)[0]?.unitKey
+}
+
+/** Puts every unit a core lists to the model once, in the listing's order, each answered by the reply written for the small workspace. */
+export async function readEveryUnit({
+  client,
+  providers,
+  db,
+  accountId
+}: Pick<TestCore, "client" | "providers"> & { db: Db; accountId: string }): Promise<MethodResult<"dev.extractUnit">[]> {
+  const { units } = await client.call("dev.listUnits", { accountId })
+  const readings: MethodResult<"dev.extractUnit">[] = []
+  for (const unit of units) {
+    const written = SMALL_REPLIES.find((reply) => unitOf(db, reply) === unitOf(db, unit))
+    if (written === undefined) throw new Error("a unit the core lists has no reply written for it")
+    providers.openai.extractReply([replyText(written)])
+    readings.push(await client.call("dev.extractUnit", { accountId, ...unit }))
+  }
+  return readings
 }
 
 /** A connection of the test's own to a core's database, which stays open when that core is stopped and another started on its folder. */

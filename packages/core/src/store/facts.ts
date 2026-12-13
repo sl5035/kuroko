@@ -69,6 +69,8 @@ export interface FactEvidence extends ObjectRef {
   quoteStart: number | null
   quoteEnd: number | null
   assertedAt: string
+  /** What the statement a model read it from did, such as decides or states; null for a claim code read. */
+  speechAct: string | null
 }
 
 /** A chunk as a read of what its objects state is handed it: its account and source, and the objects it was cut from. */
@@ -312,7 +314,7 @@ export function factsAsOf(db: Db, { subjectId, predicate }: FactKey, moment: { a
 export function factEvidence(db: Db, episodeId: string): FactEvidence[] {
   return db.all<FactEvidence>(
     `SELECT link.role, claim.account_id AS accountId, claim.source, claim.object_id AS objectId, claim.event_seq AS eventSeq,
-       claim.quote_start AS quoteStart, claim.quote_end AS quoteEnd, claim.asserted_at AS assertedAt
+       claim.quote_start AS quoteStart, claim.quote_end AS quoteEnd, claim.asserted_at AS assertedAt, claim.speech_act AS speechAct
      FROM fact CROSS JOIN fact_claim AS link ON link.fact_id = fact.id CROSS JOIN claim ON claim.id = link.claim_id
      WHERE fact.episode_id = ? AND fact.retracted_at IS NULL AND ${stillRead("fact.subject_id", "fact.predicate")}
      ORDER BY link.role, claim.asserted_at, claim.id`,

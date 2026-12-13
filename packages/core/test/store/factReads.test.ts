@@ -420,9 +420,17 @@ describe("factEvidence", () => {
     recomputeKey(db, OWNER, "2026-10-11T00:00:00.000Z")
 
     expect(factEvidence(db, episodeIdOf(OWNER, "maya", CREATED))).toEqual([
-      { role: "basis", ...ISSUE_OBJECT, eventSeq: 1, quoteStart: null, quoteEnd: null, assertedAt: CREATED },
-      { role: "closes", ...ISSUE_OBJECT, eventSeq: 1, quoteStart: null, quoteEnd: null, assertedAt: CHANGED },
-      { role: "corroborates", ...MESSAGE, eventSeq: 9, quoteStart: 0, quoteEnd: 10, assertedAt: "2026-10-03T09:15:00.000Z" },
+      { role: "basis", ...ISSUE_OBJECT, eventSeq: 1, quoteStart: null, quoteEnd: null, assertedAt: CREATED, speechAct: null },
+      { role: "closes", ...ISSUE_OBJECT, eventSeq: 1, quoteStart: null, quoteEnd: null, assertedAt: CHANGED, speechAct: null },
+      {
+        role: "corroborates",
+        ...MESSAGE,
+        eventSeq: 9,
+        quoteStart: 0,
+        quoteEnd: 10,
+        assertedAt: "2026-10-03T09:15:00.000Z",
+        speechAct: "states"
+      },
       {
         role: "corroborates",
         ...MESSAGE,
@@ -430,7 +438,8 @@ describe("factEvidence", () => {
         eventSeq: 1,
         quoteStart: 0,
         quoteEnd: 10,
-        assertedAt: "2026-10-04T09:15:00.000Z"
+        assertedAt: "2026-10-04T09:15:00.000Z",
+        speechAct: "states"
       }
     ])
   })

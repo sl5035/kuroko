@@ -28,8 +28,11 @@ export interface Excerpt {
   superseded?: readonly SupersededValue[]
 }
 
+/** What a chunk's text states that a later change replaced: a value of an issue or a pull request, or a decision. */
+export type SupersededValue = ReplacedValue | ReplacedDecision
+
 /** A value a chunk's text states of an issue or a pull request that a later change of the item replaced. */
-export interface SupersededValue {
+export interface ReplacedValue {
   field: AskedPredicate
   /** The item's key as it is called now. */
   item: string
@@ -37,6 +40,17 @@ export interface SupersededValue {
   object: ObjectRef
   /** The UTC day the value stopped holding, YYYY-MM-DD, where the item's source recorded the change; null where it did not. */
   changedOn: string | null
+}
+
+/** A decision a chunk's text states that a later written decision on its topic replaced. */
+export interface ReplacedDecision {
+  field: "decision"
+  /** The topic's label: the question its decisions settle. */
+  topic: string
+  /** The objects of the claims the label and the replacing decision were read from: the answer was sent words of each. */
+  objects: readonly ObjectRef[]
+  /** The UTC day the replacing decision was written, YYYY-MM-DD, as a decision's record dates the replacement. */
+  changedOn: string
 }
 
 /** A line of a tracker's record, and when a checker dates it. */
@@ -123,14 +137,16 @@ export function wrapExcerpts(excerpts: readonly Excerpt[]): string {
 }
 
 /**
- * Packs chunks as numbered excerpts, in the order given, until there are eight or the room is used up: the chunk that no longer fits is
- * cut at a line break and is the last. After them, three at most, the record of each item an excerpt names by key and each topic it states.
+ * Packs chunks as numbered excerpts, in the order given, until there are `most`, records included, or the room is used up: the chunk
+ * that no longer fits is cut at a line break and is the last. After them, three at most, the record of each item an excerpt names by
+ * key and each topic it states.
  */
 export function buildEvidencePack(
   chunks: readonly ChunkRow[],
   recordOf: RecordOf = () => undefined,
   topicsOf: TopicsOf = () => [],
-  supersededOf: SupersededOf = () => []
+  supersededOf: SupersededOf = () => [],
+  most: number = MAX_EXCERPTS
 ): EvidencePack {
   const excerpts: Excerpt[] = []
   const records: JoinedRecord[] = []
@@ -142,7 +158,7 @@ export function buildEvidencePack(
     const packed = [...excerpts, ...records.map(({ excerpt }) => excerpt)]
     return MAX_PACK_CHARS - body(packed).length - (packed.length === 0 ? 0 : SEPARATOR.length)
   }
-  const full = (): boolean => excerpts.length + records.length === MAX_EXCERPTS
+  const full = (): boolean => excerpts.length + records.length === most
   const add = (excerpt: Excerpt | undefined): JoinedRecord | undefined => {
     if (excerpt === undefined) return undefined
     const added: JoinedRecord = { excerpt, namedBy: [] }
@@ -153,8 +169,8 @@ export function buildEvidencePack(
     if (record === undefined) return undefined
     // Two keys can name one item, as its key before a move does: it joins once, beside a topic's record cited as the same chunk.
     const joined = [...given.values()].find((each) => each?.excerpt.chunk.id === record.chunk.id)
-    // Numbered for now as the last of the eight: one digit, as every number of a pack is, so its room is what it will take.
-    return joined ?? add(recordExcerpt(record, MAX_EXCERPTS, room()))
+    // Numbered for now as the last of the pack, whose number has as many digits as any, so its room is never less than it will take.
+    return joined ?? add(recordExcerpt(record, most, room()))
   }
   for (const chunk of chunks) {
     if (full()) break
@@ -174,7 +190,7 @@ export function buildEvidencePack(
     }
     for (const topic of topicsOf(chunk)) {
       if (!topics.has(topic.topicId) && records.length < MAX_RECORDS && !full()) {
-        topics.set(topic.topicId, add(topicExcerpt(topic, MAX_EXCERPTS, room())))
+        topics.set(topic.topicId, add(topicExcerpt(topic, most, room())))
       }
       const joined = topics.get(topic.topicId)
       if (joined !== undefined && !joined.namedBy.includes(excerpt.n)) joined.namedBy.push(excerpt.n)
@@ -215,7 +231,9 @@ export function excerptOf(chunk: ChunkRow, n: number, room: number, superseded: 
   return kept === "" ? undefined : { n, chunk, label, text: kept, cut: true, ...marked }
 }
 
-function markPart({ field, item, changedOn }: SupersededValue): string {
+function markPart(value: SupersededValue): string {
+  if (value.field === "decision") return `decision on ${oneLine(value.topic)}, replaced on ${value.changedOn}`
+  const { field, item, changedOn } = value
   return `${FIELD_NAMES[field]} of ${oneLine(item)}${changedOn === null ? "" : ` on ${changedOn}`}`
 }
 

@@ -516,12 +516,15 @@ function emittedQuestion(state: State, question: Question): EmittedQuestion {
   return {
     id: question.id,
     kind: question.kind,
+    basis: question.basis,
     question: question.question,
     answer: question.answer,
     previous: question.previous,
+    earlier: question.earlier,
     evidence: question.evidence.map((id) => known(state.objects, id, "evidence")),
     previousEvidence: question.previousEvidence.map((id) => known(state.objects, id, "evidence")),
-    terms: question.terms
+    terms: question.terms,
+    ...(question.labels === undefined ? {} : { labels: question.labels })
   }
 }
 

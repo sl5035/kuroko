@@ -124,6 +124,12 @@ export interface StartCoreOptions {
    * that runs nothing, whatever its platform brings, which a run from the source tree asks for so that the tests of the whole app run none.
    */
   tmutil?: boolean
+  /** Whether an answer marks an excerpt that states a decision a later written one replaced, as when omitted: false is for evaluation. */
+  replacedDecisionMarks?: boolean
+  /** Whether a decision whose question names no topic is looked for by search, as when omitted: false, for an evaluation, by name alone. */
+  topicsByMeaning?: boolean
+  /** Evaluation only: false lists no open proposal in a decision's record, and gives none while one is open; true when omitted. */
+  spokenInRecords?: boolean
 }
 
 /** A running core. */
@@ -153,6 +159,10 @@ interface Parts {
   keepsBackups: boolean
   /** Whether the start put a backup in place of the database: one it was asked to restore, or one a start cut short had swapped in. */
   restored: boolean
+  replacedDecisionMarks: boolean
+  /** Whether a reading looks a decision whose question names no topic up by search. */
+  topicsByMeaning: boolean
+  spokenInRecords: boolean
 }
 
 /** A backup swapped in for the database, on which no open of the store has succeeded yet. */
@@ -306,7 +316,10 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       adapters = ADAPTERS,
       connectors = CONNECTORS,
       cassette,
-      backups = false
+      backups = false,
+      replacedDecisionMarks = true,
+      topicsByMeaning = true,
+      spokenInRecords = true
     } = options
     return await serve({
       paths,
@@ -321,7 +334,10 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       adapters: withCassette(adapters, cassette),
       connectors,
       keepsBackups: backups,
-      restored: swap !== undefined
+      restored: swap !== undefined,
+      replacedDecisionMarks,
+      topicsByMeaning,
+      spokenInRecords
     })
   } catch (err) {
     db?.close()
@@ -472,6 +488,8 @@ async function serve(parts: Parts): Promise<Core> {
   const verdictModel = (): string | null => servingRoleModel(db, secrets, CATALOG, VERDICT_ROLE)
   const embedding = createEmbeddingWork({ ...seams, models })
   const retrieve = createRetriever({ db, clock, logger, models, backlogPending: embedding.backlogPending })
+  const embedQueries = createQueryEmbedder({ db, clock, logger, models })
+  const topicSearch = parts.topicsByMeaning ? { retrieve, embedQueries } : undefined
   const meetingLog = createMeetingLog({
     db,
     clock,
@@ -586,6 +604,7 @@ async function serve(parts: Parts): Promise<Core> {
         models,
         extractionModel,
         verdictModel,
+        topicSearch,
         onFactsChanged: (subjectIds) => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
       }),
       ...meetingLog.handlers
@@ -602,11 +621,17 @@ async function serve(parts: Parts): Promise<Core> {
       (err: unknown) => logger.error("jobs", "owed_failed", errorFields(err))
     )
   }
+  const deepTakesTools = (): boolean => {
+    const deep = servingModel("answer.deep", settings(), secrets, CATALOG)
+    // No key serves deep answers: no deeper search can be asked of them, which the answer then says.
+    return deep !== null && TAKES_TOOLS.has(deep.provider)
+  }
   // An answer is told of on the socket, which is served only once everything here is built.
   const answers = createAnswers({
     ...seams,
     runner: models,
     retrieve,
+    spokenInRecords: parts.spokenInRecords,
     bringUpToDate(subjectId) {
       const onFactsChanged = (subjectIds: string[]): void => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
       bringFactsUpToDate({ db, clock, logger, onFactsChanged }, subjectId)
@@ -614,15 +639,8 @@ async function serve(parts: Parts): Promise<Core> {
     saidTo: (meetingId) => meetings.sessionService.session.saidTo(meetingId),
     briefFor: (meetingId) => meetings.meetingCalendar.briefFor(meetingId),
     publish: (event, params) => rpc.publish(event, params),
-    followUp: {
-      embedQueries: createQueryEmbedder({ db, clock, logger, models }),
-      deepTakesTools() {
-        const deep = servingModel("answer.deep", settings(), secrets, CATALOG)
-        // No key serves deep answers: no deeper search can be asked of them, which the answer then says.
-        return deep !== null && TAKES_TOOLS.has(deep.provider)
-      },
-      budget
-    }
+    replacedDecisionMarks: parts.replacedDecisionMarks,
+    followUp: { embedQueries, deepTakesTools, budget }
   })
   // Before the socket listens: a start that cannot queue what it has to finish must not come to serve at all.
   resumeRemovals({ db, clock, random })
@@ -673,6 +691,10 @@ async function serve(parts: Parts): Promise<Core> {
     answers,
     extractionModel,
     verdictModel,
+    topicSearch,
+    replacedDecisionMarks: parts.replacedDecisionMarks,
+    spokenInRecords: parts.spokenInRecords,
+    deepSearch: { retrieve, embedQueries, deepTakesTools },
     ...accounts,
     devMethods,
     startedAt,

@@ -6,11 +6,11 @@ import { foldSingle } from "../../src/ledger/fold"
 import { TIERS } from "../../src/ledger/predicates"
 import { setAccountStatus } from "../../src/store/accounts"
 import { readChunk, versionChunks, type ChunkRow } from "../../src/store/chunks"
-import { insertClaim, keyClaims, type FactKey, type NewClaim } from "../../src/store/claims"
+import { insertClaim, keyClaims, type EffectiveBasis, type FactKey, type NewClaim } from "../../src/store/claims"
 import type { Db } from "../../src/store/database"
 import { readEntity } from "../../src/store/entities"
 import { readHead, storedVersion, type ObjectRef } from "../../src/store/events"
-import { writeKey, type Stretch } from "../../src/store/facts"
+import { subjectFacts, writeKey, type Stretch } from "../../src/store/facts"
 import { foundTopic, keepQuestions } from "../../src/store/topics"
 import {
   ACCOUNT,
@@ -85,10 +85,15 @@ interface Decided {
   tier?: number
   /** The question it was read with; none keeps no question. */
   question?: string | null
+  /** What the statement did; it decides unless the test says otherwise. */
+  act?: string
+  /** Whether it was said or written; said at the spoken tier, written at any other, unless the test says otherwise. */
+  basis?: EffectiveBasis
 }
 
 /** A decision a model read from the live version of an object, quoted where its words stand in that version's text, about the topic. */
-function decide(db: Db, object: ObjectRef, words: string, { at, key, tier = TIERS.written, question = QUESTION }: Decided): NewClaim {
+function decide(db: Db, object: ObjectRef, words: string, decided: Decided): NewClaim {
+  const { at, key, tier = TIERS.written, question = QUESTION, act = "decides" } = decided
   const eventSeq = readHead(db, object)?.latestSeq ?? 0
   const start = storedVersion(db, eventSeq)?.text?.indexOf(words) ?? -1
   if (start < 0) throw new Error(`the live version of ${object.objectId} does not hold "${words}"`)
@@ -104,12 +109,12 @@ function decide(db: Db, object: ObjectRef, words: string, { at, key, tier = TIER
     valueText: words,
     valueCategory: null,
     effectiveFrom: at,
-    effectiveBasis: tier === TIERS.spoken ? "said" : "stated",
+    effectiveBasis: decided.basis ?? (tier === TIERS.spoken ? "said" : "stated"),
     assertedAt: at,
     actorIdentityId: null,
     tier,
     method: "llm",
-    quote: { speechAct: "decides", start, end: start + words.length },
+    quote: { speechAct: act, start, end: start + words.length },
     derivationId: `reading:${object.objectId}`
   }
   insertClaim(db, claim)
@@ -117,10 +122,10 @@ function decide(db: Db, object: ObjectRef, words: string, { at, key, tier = TIER
   return claim
 }
 
-/** The topic's decisions folded into facts, and the record read of them. */
-function folded(db: Db): ReturnType<typeof topicRecord> {
+/** The topic's decisions folded into facts, and the record read of them, its open proposals left out where the test says so. */
+function folded(db: Db, options?: { proposals: boolean }): ReturnType<typeof topicRecord> {
   recomputeKey(db, DECIDED, FOLDED)
-  return topicRecord(db, TOPIC)
+  return topicRecord(db, TOPIC, options)
 }
 
 /** The chunks of a unit, whole, in their order. */
@@ -141,6 +146,33 @@ async function decidedWorld(): Promise<Bench> {
 
 const REPLACED_LINE = "decision (gdrive), written 2026-10-05, replaced on 2026-10-28: Webhook retries are capped at 5"
 const LATEST_LINE = "decision (slack), written 2026-10-28, the latest read: Decision: cap webhook retries at 3"
+
+/** A meeting after the thread, where another cap was decided aloud and never written down. */
+const PROPOSED_TIME = "2026-10-30T10:00:00.000Z"
+const PROPOSING = line(1, { createdAt: PROPOSED_TIME, text: "Let us cap webhook retries at 4 instead." })
+const FOUR = "cap webhook retries at 4"
+const PROPOSAL_LINE = "proposal (meeting), decided aloud in a meeting on 2026-10-30, not written down yet: cap webhook retries at 4"
+/** A message after the meeting that writes the 4 down. */
+const WRITTEN_FOUR = message("m-later", {
+  containerId: "C-ops",
+  createdAt: "2026-10-31T09:00:00.000Z",
+  text: "We cap webhook retries at 4."
+})
+
+/** The decided world, and the meeting's 4 said after it, folded. */
+async function proposedWorld(): Promise<Bench> {
+  const bench = await decidedWorld()
+  append(bench, [PROPOSING])
+  await deriveQueued(bench)
+  decide(bench.db, refOf(PROPOSING), FOUR, { at: PROPOSED_TIME, key: "number:4", tier: TIERS.spoken })
+  recomputeKey(bench.db, DECIDED, FOLDED)
+  return bench
+}
+
+/** The texts of a record's lines. */
+function textsOf(record: ReturnType<typeof topicRecord>): string[] | undefined {
+  return record?.lines.map((each) => each.text)
+}
 
 describe("topicRecord", () => {
   test("gives the decision the latest closed and then the latest, each in its words with its source and day, cited where the latest was stated", async () => {
@@ -184,30 +216,132 @@ describe("topicRecord", () => {
     expect(record?.lines).toEqual([{ text: LATEST_LINE, at: "2026-10-28", ownTime: true }])
   })
 
-  test("gives none while a spoken proposal of another value is open, and one again once a written decision takes it up", async () => {
-    const meeting = line(1, { createdAt: "2026-10-30T10:00:00.000Z", text: "Let us cap webhook retries at 4 instead." })
-    const later = message("m-later", { containerId: "C-ops", createdAt: "2026-10-31T09:00:00.000Z", text: "We cap webhook retries at 4." })
-    const bench = await decidedWorld()
-    const before = topicRecord(bench.db, TOPIC)
-    append(bench, [meeting, later])
-    await deriveQueued(bench)
-    decide(bench.db, refOf(meeting), "cap webhook retries at 4", { at: "2026-10-30T10:00:00.000Z", key: "number:4", tier: TIERS.spoken })
+  test("lists a proposal said after the decision in force below it, dated and worded as no decision, the decision still the latest read and cited where it was written", async () => {
+    const { db } = await proposedWorld()
+    const facts = subjectFacts(db, TOPIC).map(({ valueKey, status, validTo }) => [valueKey, status, validTo])
 
-    const proposed = folded(bench.db)
-    decide(bench.db, refOf(later), "We cap webhook retries at 4", { at: "2026-10-31T09:00:00.000Z", key: "number:4" })
+    expect(facts).toEqual([
+      ["number:4", "proposed", null],
+      ["number:3", "asserted", null],
+      ["number:5", "asserted", DECISION_TIME]
+    ])
+    expect(topicRecord(db, TOPIC)).toEqual({
+      chunk: chunksOf(db, "thread:m-root")[0],
+      lines: [
+        { text: REPLACED_LINE, at: "2026-10-05", ownTime: true },
+        { text: LATEST_LINE, at: "2026-10-28", ownTime: true },
+        // A proposal began nothing: its day is when it was said, never when a value began to hold.
+        { text: PROPOSAL_LINE, at: "2026-10-30", ownTime: false }
+      ],
+      topicId: TOPIC,
+      objects: [refOf(DESIGN), refOf(DECISION), refOf(NOTED), refOf(PROPOSING)],
+      visibility: "public"
+    })
+  })
+
+  test("gives the proposal alone where nothing was written on the question, cited where it was said", async () => {
+    const { db } = await benchOf([PROPOSING])
+    decide(db, refOf(PROPOSING), FOUR, { at: PROPOSED_TIME, key: "number:4", tier: TIERS.spoken })
+    const [said, ...more] = db
+      .all<{ id: string }>("SELECT id FROM chunk WHERE source = 'meeting' AND instr(text, ?) > 0", FOUR)
+      .map(({ id }) => readChunk(db, id))
+
+    expect(more).toEqual([])
+    expect(folded(db)).toEqual({
+      chunk: said,
+      lines: [{ text: PROPOSAL_LINE, at: "2026-10-30", ownTime: false }],
+      topicId: TOPIC,
+      objects: [refOf(PROPOSING)],
+      visibility: "public"
+    })
+  })
+
+  test("drops a proposal once a written decision takes it up, which replaces the decision in force", async () => {
+    const bench = await proposedWorld()
+    const proposed = topicRecord(bench.db, TOPIC)
+    append(bench, [WRITTEN_FOUR])
+    await deriveQueued(bench)
+    decide(bench.db, refOf(WRITTEN_FOUR), "We cap webhook retries at 4", { at: "2026-10-31T09:00:00.000Z", key: "number:4" })
+
+    const record = folded(bench.db)
+
+    expect(textsOf(proposed)).toEqual([REPLACED_LINE, LATEST_LINE, PROPOSAL_LINE])
+    expect(textsOf(record)).toEqual([
+      "decision (slack), written 2026-10-28, replaced on 2026-10-31: Decision: cap webhook retries at 3",
+      "decision (slack), written 2026-10-31, the latest read: We cap webhook retries at 4"
+    ])
+    expect(record?.chunk.text).toContain("We cap webhook retries at 4")
+  })
+
+  test("lists only the newer of two proposals of different values: what was said later ends what was said before", async () => {
+    const again = line(2, { createdAt: "2026-11-01T10:00:00.000Z", text: "Thinking again, cap webhook retries at 6." })
+    const bench = await proposedWorld()
+    append(bench, [again])
+    await deriveQueued(bench)
+    decide(bench.db, refOf(again), "cap webhook retries at 6", { at: "2026-11-01T10:00:00.000Z", key: "number:6", tier: TIERS.spoken })
+
+    const record = folded(bench.db)
+
+    expect(subjectFacts(bench.db, TOPIC).map(({ valueKey, status, validTo }) => [valueKey, status, validTo])).toEqual([
+      ["number:6", "proposed", null],
+      ["number:4", "proposed", "2026-11-01T10:00:00.000Z"],
+      ["number:3", "asserted", null],
+      ["number:5", "asserted", DECISION_TIME]
+    ])
+    expect(textsOf(record)).toEqual([
+      REPLACED_LINE,
+      LATEST_LINE,
+      "proposal (meeting), decided aloud in a meeting on 2026-11-01, not written down yet: cap webhook retries at 6"
+    ])
+    expect(record?.chunk).toEqual(chunksOf(bench.db, "thread:m-root")[0])
+    expect(record?.objects).toEqual([refOf(DESIGN), refOf(DECISION), refOf(NOTED), refOf(again)])
+  })
+
+  test.each<[string, SourceEvent, Pick<Decided, "act" | "basis">, string]>([
+    [
+      "said in a meeting without being decided",
+      PROPOSING,
+      { act: "states" },
+      `proposal (meeting), said in a meeting on 2026-10-30, not written down yet: ${FOUR}`
+    ],
+    [
+      "written in chat, which a verdict filed beside the decision in force as weaker than it",
+      message("m-other", { containerId: "C-ops", createdAt: PROPOSED_TIME, text: `Going forward we ${FOUR}.` }),
+      { basis: "stated" },
+      `proposal (slack), written 2026-10-30, not taken as the decision: ${FOUR}`
+    ]
+  ])("words a proposal %s for what it is", async (_how, event, decided, line) => {
+    const bench = await decidedWorld()
+    append(bench, [event])
+    await deriveQueued(bench)
+    decide(bench.db, refOf(event), FOUR, { at: PROPOSED_TIME, key: "number:4", tier: TIERS.spoken, ...decided })
+
+    expect(textsOf(folded(bench.db))).toEqual([REPLACED_LINE, LATEST_LINE, line])
+  })
+
+  test("with proposals left out, gives none while a spoken proposal of another value is open, and one again once a written decision takes it up", async () => {
+    const bench = await decidedWorld()
+    const before = topicRecord(bench.db, TOPIC, { proposals: false })
+    append(bench, [PROPOSING, WRITTEN_FOUR])
+    await deriveQueued(bench)
+    decide(bench.db, refOf(PROPOSING), FOUR, { at: PROPOSED_TIME, key: "number:4", tier: TIERS.spoken })
+
+    const proposed = folded(bench.db, { proposals: false })
+    decide(bench.db, refOf(WRITTEN_FOUR), "We cap webhook retries at 4", { at: "2026-10-31T09:00:00.000Z", key: "number:4" })
 
     expect(before).toBeDefined()
     expect(proposed).toBeUndefined()
-    expect(folded(bench.db)?.lines.map((each) => each.text)).toEqual([
+    expect(textsOf(folded(bench.db, { proposals: false }))).toEqual([
       "decision (slack), written 2026-10-28, replaced on 2026-10-31: Decision: cap webhook retries at 3",
       "decision (slack), written 2026-10-31, the latest read: We cap webhook retries at 4"
     ])
   })
 
-  test("gives none while a stretch that disputes the decision in force is open", async () => {
+  test("lists a stretch that disputes the decision in force as a proposal while it is open, and gives none with proposals left out", async () => {
     const meeting = line(1, { createdAt: "2026-10-30T10:00:00.000Z", text: "The cap was never 3, it is 4." })
     const bench = await decidedWorld()
     append(bench, [meeting])
+    await deriveQueued(bench)
     const spoken = decide(bench.db, refOf(meeting), "it is 4", { at: "2026-10-30T10:00:00.000Z", key: "number:4", tier: TIERS.spoken })
     const asserted = foldSingle(DECIDED, keyClaims(bench.db, DECIDED), TIERS.written).filter(({ status }) => status === "asserted")
     const dispute: Stretch = {
@@ -230,7 +364,29 @@ describe("topicRecord", () => {
       ["number:5", DECISION_TIME],
       ["number:3", null]
     ])
-    expect(topicRecord(bench.db, TOPIC)).toBeUndefined()
+    expect(textsOf(topicRecord(bench.db, TOPIC))).toEqual([
+      REPLACED_LINE,
+      LATEST_LINE,
+      "proposal (meeting), decided aloud in a meeting on 2026-10-30, not written down yet: it is 4"
+    ])
+    expect(topicRecord(bench.db, TOPIC, { proposals: false })).toBeUndefined()
+  })
+
+  test("lists no line for what was said against a decision before a later one was written: the fold closes that dispute", async () => {
+    const meeting = line(1, { createdAt: "2026-10-20T10:00:00.000Z", text: "Five is too many, cap webhook retries at 4." })
+    const bench = await decidedWorld()
+    append(bench, [meeting])
+    await deriveQueued(bench)
+    decide(bench.db, refOf(meeting), FOUR, { at: "2026-10-20T10:00:00.000Z", key: "number:4", tier: TIERS.spoken })
+
+    const record = folded(bench.db)
+
+    expect(subjectFacts(bench.db, TOPIC).map(({ valueKey, status, validTo }) => [valueKey, status, validTo])).toEqual([
+      ["number:3", "asserted", null],
+      ["number:4", "disputed", DECISION_TIME],
+      ["number:5", "asserted", DECISION_TIME]
+    ])
+    expect(textsOf(record)).toEqual([REPLACED_LINE, LATEST_LINE])
   })
 
   test("gives none for a topic whose label is empty: no claim of it kept the question it was read with", async () => {

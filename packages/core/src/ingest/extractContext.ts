@@ -76,6 +76,22 @@ export interface FactEntry {
   since: string
 }
 
+/** A decision on record that the words of a unit may bear on, found by meaning. */
+export interface DecisionEntry {
+  /** "D1", "D2", … */
+  id: string
+  topicId: string
+  /** The question its topic goes by. */
+  question: string
+  /** The decision in force, or the newest open proposal where nothing is in force, in its own words. */
+  text: string
+  state: "decided" | "proposed"
+  /** The day it holds from, YYYY-MM-DD. */
+  since: string
+  /** The object its words were read from. */
+  object: ObjectRef
+}
+
 /** What a unit gives the extraction model. */
 export interface ExtractContext {
   unit: UnitRef
@@ -90,6 +106,8 @@ export interface ExtractContext {
   people: PersonEntry[]
   items: ItemEntry[]
   facts: FactEntry[]
+  /** The decisions on record the unit may bear on; null where none were looked up, as without the core's search. */
+  decisions: DecisionEntry[] | null
   /**
    * Every object whose words the call holds, each once: the lines', the lines' before, the one the title was taken from, the items',
    * and the people's, of those told of and of every owner an open fact names.
@@ -162,7 +180,7 @@ export function extractContext(
     // An owner PEOPLE had no room for is still named in OPEN FACTS.
     ...[...people.map((told) => told.principalId), ...owners].flatMap((principalId) => identityObjects(db, principalId))
   ])
-  return { unit: ref, kind, title: unit.title, memberEventIds, lines, before, people, items, facts, sent }
+  return { unit: ref, kind, title: unit.title, memberEventIds, lines, before, people, items, facts, decisions: null, sent }
 }
 
 /** A document's text as the lines the extraction model numbers: one a paragraph, split at blank lines, trimmed, empty ones left out. */

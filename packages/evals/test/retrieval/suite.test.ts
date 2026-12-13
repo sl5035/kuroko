@@ -80,7 +80,8 @@ describe("the retrieval suite, on the small workspace", () => {
     const ticket = { source: "linear", objectId: "issue:ENG-101" }
     const nowhere = { source: "linear", objectId: "issue:ENG-999" }
     const dir = workspaceAsking([
-      question("by-key", "What is the status of ENG-101?", [ticket]),
+      // A question of what held earlier is asked and scored like any other that has an answer.
+      question("by-key", "What is the status of ENG-101?", [ticket], { kind: "history" }),
       question("half", "What is the status of ENG-101?", [ticket, nowhere]),
       question("none", "What is the status of ENG-101?", [nowhere]),
       // The first names the ticket in its search terms alone, and for the second the ticket holds only the answer that was replaced.
@@ -96,6 +97,7 @@ describe("the retrieval suite, on the small workspace", () => {
     const missed = { recallAt5: 0, recallAt10: 0, reciprocalRank: 0 }
     const scores = Object.fromEntries(result.perQuestion.map((scored) => [scored.id, scored.scores]))
     expect(result.questions).toEqual({ answerable: 5, unanswerable: 1 })
+    expect(result.perQuestion.map((scored) => scored.kind)).toEqual(["history", "unchanged", "unchanged", "unchanged", "unchanged"])
     // The ticket the question names by its key is the first hit: all of one question's evidence, half of another's, none of a third's.
     expect(scores["by-key"]).toMatchObject({ keyword: found, both: found })
     expect(scores.half).toMatchObject({ keyword: half, both: half })
