@@ -834,46 +834,6 @@ describe("the scripted model provider", () => {
     held.release()
   })
 
-  /**
-   * A reading of a unit for claims as the core's adapter for OpenAI sends one: the instructions, then one message of the unit's
-   * lines, which here asks a question the provider has a reply for, and the name of the reply that is asked for.
-   */
-  function extracting(): Record<string, unknown> {
-    const material = ["<material>", "LINES of the thread #billing-migration", `[1] Sat 2026-10-10 | Maya Okafor | ${OWNER}`, "</material>"]
-    return {
-      model: "gpt-made-up-small",
-      input: [
-        { role: "developer", content: "List what the numbered lines state about who owns an item." },
-        { role: "user", content: material.join("\n") }
-      ],
-      reasoning: { effort: "none" },
-      max_output_tokens: 2_048,
-      text: { format: { type: "json_schema", name: "extract_claims", schema: { type: "object" }, strict: true } },
-      store: false,
-      stream: true
-    }
-  }
-
-  it("answers a reading of a unit for claims with none, at once while a test holds the replies, and counts it apart from what it served", async () => {
-    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
-    const held = models.holdReplies()
-    let arrived = false
-    void held.arrived.then(() => (arrived = true))
-
-    const replies = [
-      await replyOf(await post(`${models.url}/responses`, extracting())),
-      await replyOf(await post(`${models.url}/responses`, extracting()))
-    ]
-    await new Promise((resolve) => setImmediate(resolve))
-
-    // Neither is taken for a question, whatever its lines ask: each lists no statement, and neither is among the requests served.
-    expect(replies).toEqual(['{"claims":[]}', '{"claims":[]}'])
-    expect(arrived).toBe(false)
-    expect(models.extractions()).toBe(2)
-    expect(models.requests()).toEqual([])
-    held.release()
-  })
-
   /** A reading of a chunk for search as the core's adapter for OpenAI sends one: the instructions, the chunk's title and text. */
   function noteReading(): Record<string, unknown> {
     return {
@@ -906,7 +866,6 @@ describe("the scripted model provider", () => {
     expect(replies).toEqual(['{"statements":[]}', '{"statements":[]}'])
     expect(arrived).toBe(false)
     expect(models.noteReadings()).toBe(2)
-    expect(models.extractions()).toBe(0)
     expect(models.requests()).toEqual([])
     held.release()
   })
