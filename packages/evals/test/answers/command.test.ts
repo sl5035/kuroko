@@ -51,15 +51,19 @@ function options(given: Partial<AnswersOptions> & Pick<AnswersOptions, "workspac
 }
 
 /**
- * Runs the command on a core of test doubles of its own, with a made-up runner that answers as given; `script` writes the replies of
- * the core's own model, which answers agent and product.
+ * Runs the command on a core of test doubles of its own, with a made-up runner that answers as given, on a Mac in `zone`; `script`
+ * writes the replies of the core's own model, which answers agent and product.
  */
 async function ran(
   given: AnswersOptions,
   reply: (call: Call, number: number) => MadeUpReply,
-  { startAt = AFTER_THE_WORKSPACE, script = () => {} }: { startAt?: number; script?: (llm: ScriptedLlm) => void } = {}
+  {
+    startAt = AFTER_THE_WORKSPACE,
+    zone = "UTC",
+    script = () => {}
+  }: { startAt?: number; zone?: string; script?: (llm: ScriptedLlm) => void } = {}
 ) {
-  const clock = new FakeClock(startAt)
+  const clock = new FakeClock(startAt, zone)
   const llm = new ScriptedLlm({ clock })
   script(llm)
   const runner = new MadeUpRunner(reply, clock)
@@ -686,6 +690,24 @@ describe("pnpm eval answers with the versions a core answers by itself", () => {
     const turnsCost = [first, last].map((usage) => costOf("openai", DEEP, { ...NO_USAGE, ...usage }) ?? Number.NaN)
     expect(line.costUsd).toBeGreaterThanOrEqual(turnsCost.reduce((sum, cost) => sum + cost, 0))
     expect(fs.readFileSync(`${out}.evidence.jsonl`, "utf8")).not.toBe("")
+  })
+
+  test("dates the core's today in UTC whatever the zone of the Mac it runs on, as the home's lines are dated", async () => {
+    const homes = ownTempFolder()
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const dir = ownWorkspace("zoned", FOUR_QUESTIONS.slice(3))
+    await preparedHomes(dir, homes)
+    const script = (llm: ScriptedLlm): void => void llm.reply(["NOT_RECORDED\n"])
+
+    // The run starts at midnight UTC, which is 14:00 the day before in Honolulu.
+    const { status, llm } = await ran(options({ workspaces: [dir], versions: ["agent"], out, homes }), EVERY_ANSWER_AND_CHECK, {
+      zone: "Pacific/Honolulu",
+      script
+    })
+
+    expect(status).toBe(0)
+    expect(llm.requests.map(({ messages }) => messages[0]?.text.split("\n")[0])).toEqual(["Today's date: 2026-11-07"])
+    expect(only(linesOf(out))).toMatchObject({ version: "agent", notRecorded: true, error: null })
   })
 
   test("product is the core's own answer to the question typed: one composed from the record asks no model, one the model says is not recorded", async () => {

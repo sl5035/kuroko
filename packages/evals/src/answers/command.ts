@@ -9,8 +9,15 @@ import { tempHome } from "@kuroko/core/testing"
 import type { Client } from "@kuroko/protocol"
 import { z } from "zod"
 import type { EvalHost } from "../cli"
-import { inCalendarZone } from "../extraction/command"
-import { homeFiles, PreparedRecordError, readPrepared, workspaceHash, type HomeFiles, type Prepared } from "../prepare/homes"
+import {
+  homeFiles,
+  inCalendarZone,
+  PreparedRecordError,
+  readPrepared,
+  workspaceHash,
+  type HomeFiles,
+  type Prepared
+} from "../prepare/homes"
 import { answerVersion, type Asked, type ShownEvidence } from "./answer"
 import { DEEP_HITS, EVIDENCE_BUDGET, MOST_PICKED } from "./budget"
 import { coreAnswerer, type CoreAnswerer } from "./coreAnswer"

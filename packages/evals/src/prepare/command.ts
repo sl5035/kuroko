@@ -11,8 +11,7 @@ import { KEY_NAME } from "../answers/models"
 import { readWorkspace, type Workspace } from "../answers/workspace"
 import { SILENT } from "../bench/search"
 import type { EvalHost } from "../cli"
-import { inCalendarZone } from "../extraction/command"
-import { homeFiles, readPrepared, workspaceHash, type HomeFiles, type Prepared } from "./homes"
+import { homeFiles, inCalendarZone, readPrepared, workspaceHash, type HomeFiles, type Prepared } from "./homes"
 
 /** How many homes are prepared at a time unless a run is told otherwise. */
 export const DEFAULT_PREPARE_CONCURRENCY = 4

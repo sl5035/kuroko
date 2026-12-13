@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
+import type { Clock } from "@kuroko/core/clock"
 import { z } from "zod"
 
 /** Where the prepared home of a workspace is kept, and what is kept beside it. */
@@ -34,6 +35,21 @@ export const PREPARED_SCHEMA = z.strictObject({
 })
 
 export type Prepared = z.infer<typeof PREPARED_SCHEMA>
+
+// A core's today, and the bounds of the days its searches name, are read in one zone on every Mac: a run asks the same anywhere.
+const CALENDAR_ZONE = "UTC"
+
+/** The clock, whose calendar is read in UTC whatever the Mac's zone. */
+export function inCalendarZone(clock: Clock): Clock {
+  return {
+    now: () => clock.now(),
+    monotonic: () => clock.monotonic(),
+    setTimeout: (fn, ms) => clock.setTimeout(fn, ms),
+    sleep: (ms, signal) => clock.sleep(ms, signal),
+    turn: () => clock.turn(),
+    timeZone: () => CALENDAR_ZONE
+  }
+}
 
 // A workspace's own files: what is loaded, and its days. Its questions take no part in what a core holds.
 const LOADED_FILE = /\.jsonl$|^workspace\.json$/
