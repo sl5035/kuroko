@@ -11,7 +11,7 @@ import { answer } from "../scoring/support"
 import { fakeHost, ownTempFolder } from "../support"
 
 // The answers of the run shown in the course's presentation, kept with their grades, grades by hand and evidence.
-const PRESENTATION_RUN = path.resolve(import.meta.dirname, "../../results/answers-presentation/test-1.jsonl")
+const PRESENTATION_RUN = path.resolve(import.meta.dirname, "../../../../course/results/answers-presentation/test-1.jsonl")
 
 /** The test set's workspaces, generated from their seeds into a folder of the test's own, as the presentation's run was asked. */
 function testWorkspaces(): string[] {

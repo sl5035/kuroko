@@ -1,6 +1,6 @@
 # The timeline comparison
 
-Kuroko keeps a fact timeline that records when each of a team's facts was true. The timeline comparison asks whether answers drawn with it beat search over the same data (RAG) when a team's decisions change. Each version of the answerer is shown its own evidence for the same questions on the same made-up team workspaces: the hits of a search, a wider search, the whole workspace, the hits with the timeline's records and marks, or the app's own answer. An AI grader marks each answer against the gold answer the generator holds, and `packages/evals/results/timeline-comparison-freeze.json` fixed the versions, the seeds, the deciding comparisons and the rule before any test workspace existed. This page gives the result, the commands of a small run on one practice workspace and of the full run the freeze file fixes, with the time and the money each takes. Its last section is a follow-up on the same test workspaces, the decision index. [command-line.md](command-line.md) gives every option.
+Kuroko keeps a fact timeline that records when each of a team's facts was true. The timeline comparison asks whether answers drawn with it beat search over the same data (RAG) when a team's decisions change. Each version of the answerer is shown its own evidence for the same questions on the same made-up team workspaces: the hits of a search, a wider search, the whole workspace, the hits with the timeline's records and marks, or the app's own answer. An AI grader marks each answer against the gold answer the generator holds, and `course/results/timeline-comparison-freeze.json` fixed the versions, the seeds, the deciding comparisons and the rule before any test workspace existed. This page gives the result, the commands of a small run on one practice workspace and of the full run the freeze file fixes, with the time and the money each takes. Its last section is a follow-up on the same test workspaces, the decision index. [command-line.md](../docs/command-line.md) gives every option.
 
 ## The result
 
@@ -12,11 +12,11 @@ The run on the 20 test workspaces met neither reading of the freeze's rule. On t
 
 An independent script, `recompute.py` in the results, recomputed every deciding comparison and both harm checks from the raw files and matched them all. The AI grader agreed with 200 blind grades by hand on 199 (Cohen's kappa 0.99). The one it called incorrect gave the gold value and added an exception the gold answer does not hold.
 
-The results are in `packages/evals/results/timeline-comparison/`: the answers, grades and evidence compressed with gzip, the analysis, the reading's measurement against the generator's truth, the causes of wrong answers on the primary questions, the independent recomputation, and an exploratory look at the stale-container questions. Decompress the three answer files with `gunzip -k` before `analyze` or `hand-grade` reads them.
+The results are in `course/results/timeline-comparison/`: the answers, grades and evidence compressed with gzip, the analysis, the reading's measurement against the generator's truth, the causes of wrong answers on the primary questions, the independent recomputation, and an exploratory look at the stale-container questions. Decompress the three answer files with `gunzip -k` before `analyze` or `hand-grade` reads them.
 
 ## Before you start
 
-Run every command from the root of a checkout once `pnpm install` has run. To repeat the frozen run, check out the commit that added the freeze file. It changes nothing but that file from the commit the file names in `commit`.
+Run every command from the root of a checkout once `pnpm install` has run. To repeat the frozen run, check out the commit that added the freeze file. It changes nothing but that file from the commit the file names in `commit`. That commit is older than the `course` folder, so there the freeze file is still `packages/evals/results/timeline-comparison-freeze.json`, as the full run's commands below have it.
 
 ```
 git switch --detach $(git log --diff-filter=A --format=%H -1 -- packages/evals/results/timeline-comparison-freeze.json)
@@ -125,7 +125,7 @@ The kept run differs from this in one way, fixed before its first answer: to sta
 | `<out>/analysis-<name>.chart.tex`, `.chart.csv`, `.disagreements.jsonl` and `.hand-draw.jsonl` | Accuracy against median time as a pgfplots picture and its points, the answers the AI grader and the rule disagree on, and the draw for `hand-grade`. |
 | `<path>.json` and `<path>.md` | What `reading` measured, and its tables. |
 
-The kept run, in `packages/evals/results/timeline-comparison/`:
+The kept run, in `course/results/timeline-comparison/`:
 
 | File | What it holds |
 |---|---|
@@ -147,7 +147,7 @@ The kept run, in `packages/evals/results/timeline-comparison/`:
 
 ## The follow-up: the decision index
 
-Most of `rag-wide`'s wrong answers to the primary questions, 182 of 202, never saw the newest statement. The follow-up tests an index made at ingest that finds and never decides. A small model reads each chunk of chat, meetings and documents once and lists what the chunk settles: for each statement one plain sentence and the question it answers. The sentences are embedded beside the chunk. A question is ranked by meaning alone, a chunk scoring as the best of its own vector and its sentences' vectors, and the chunks that settle something come before all others. The answer model is never shown the sentences: it reads the chunks themselves, with their dates. `decision-index` fills 12,000 characters of excerpts from that ranking, and `rag-deep` fills the same room from the product's own search, so the two differ in the ranking alone. `packages/evals/results/decision-index/freeze.json` fixed the method, the comparisons and a rule of four conditions before the index read any test workspace.
+Most of `rag-wide`'s wrong answers to the primary questions, 182 of 202, never saw the newest statement. The follow-up tests an index made at ingest that finds and never decides. A small model reads each chunk of chat, meetings and documents once and lists what the chunk settles: for each statement one plain sentence and the question it answers. The sentences are embedded beside the chunk. A question is ranked by meaning alone, a chunk scoring as the best of its own vector and its sentences' vectors, and the chunks that settle something come before all others. The answer model is never shown the sentences: it reads the chunks themselves, with their dates. `decision-index` fills 12,000 characters of excerpts from that ranking, and `rag-deep` fills the same room from the product's own search, so the two differ in the ranking alone. `course/results/decision-index/freeze.json` fixed the method, the comparisons and a rule of four conditions before the index read any test workspace.
 
 The run met three of the four, so the rule as fixed is not met.
 
@@ -170,7 +170,7 @@ The index reads the `on` homes `prepare` made, so run the full run's `generate` 
 
 ```
 P=$HOME/kk-study/follow-up && mkdir -p $P
-python3 packages/evals/results/decision-index/decision_index.py $(ws {2001..2020}) --homes ~/kk-study/homes --cache $P/cache \
+python3 course/results/decision-index/decision_index.py $(ws {2001..2020}) --homes ~/kk-study/homes --cache $P/cache \
   --out $P/picks.jsonl --summary $P/picks.summary.json --limit-usd 3
 pnpm eval answers $(ws {2001..2004}) --homes ~/kk-study/homes --picks $P/picks.jsonl --versions decision-index,rag-deep --primary --out $P/group-a.jsonl --concurrency 8 --limit-usd 8
 pnpm eval answers $(ws {2001..2004}) --homes ~/kk-study/homes --picks $P/picks.jsonl --versions decision-index --out $P/group-a.jsonl --concurrency 8 --limit-usd 8
@@ -184,7 +184,7 @@ pnpm eval grade $P/group-c.jsonl $(ws {2011..2020})
 The second command on `group-a.jsonl` asks `decision-index` the questions that are not primary, for the harm check and the other kinds of question. The analysis reads the new answers joined onto the first study's, with the first study's evidence file, so that its label of whether a question's top hits held the newest statement is the one both use. The kept files make it again with no model and no key:
 
 ```
-R=packages/evals/results
+R=course/results
 gunzip -c $R/timeline-comparison/test.jsonl.gz $R/decision-index/answers.jsonl.gz > $P/test.jsonl
 gunzip -c $R/timeline-comparison/test.jsonl.grades.jsonl.gz $R/decision-index/answers.jsonl.grades.jsonl.gz > $P/test.jsonl.grades.jsonl
 gunzip -c $R/timeline-comparison/test.jsonl.evidence.jsonl.gz > $P/test.jsonl.evidence.jsonl
@@ -194,7 +194,7 @@ pnpm eval analyze $P/test.jsonl $(ws {2001..2020}) --out $P/analysis \
   $(node -p "const f = require('./$F'); [...f.deciding.map((c) => '--deciding ' + c), ...[...f.harm, ...f.reported].map((c) => '--compare ' + c)].join(' ')")
 ```
 
-The kept run, in `packages/evals/results/decision-index/`:
+The kept run, in `course/results/decision-index/`:
 
 | File | What it holds |
 |---|---|
@@ -209,8 +209,9 @@ The kept run, in `packages/evals/results/decision-index/`:
 | `ablation.py`, `ablation.json`, `posthoc.py`, `posthoc.json` and `read-by-hand.md` | Made after the test, deciding nothing: the four rankings at the same budget and how often the gold chunk of every other kind of question fits it, the causes of wrong answers, the rule scorer beside the AI grader, and the answers read by hand. |
 | `spend.json` | What the follow-up cost with its practice runs: $21.76. |
 
-`test_report.py`, `posthoc.py` and `ablation.py` read the chunks from the prepared `on` homes, and each file's head gives its usage. The freeze's `testRun.tools` also names four shell scripts that held the run's local paths: they are not kept, and the commands above are theirs. To check the code against the freeze, run this at the commit that added the freeze file. It prints `OK` for each file the freeze pins.
+`test_report.py`, `posthoc.py` and `ablation.py` read the chunks from the prepared `on` homes, and each file's head gives its usage. The freeze's `testRun.tools` also names four shell scripts that held the run's local paths: they are not kept, and the commands above are theirs. To check the code against the freeze, run this at the commit that added the freeze file, where the folder was still `packages/evals/results/decision-index/`. It prints `OK` for each file the freeze pins.
 
 ```
+git switch --detach $(git log --diff-filter=A --format=%H -1 -- packages/evals/results/decision-index/freeze.json)
 node -e "const f = require('./packages/evals/results/decision-index/freeze.json'); for (const [p, h] of Object.entries(f.base.files)) console.log(h + '  ' + p)" | shasum -a 256 -c
 ```

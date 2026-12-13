@@ -1,0 +1,16 @@
+\begin{table*}[t]
+\caption{The decision index on the test workspaces' primary questions, beside the best existing one-call method, the same budget filled by the product's own ranking, and reading the whole workspace. Correct answers in percent by the AI grader with Wilson 95\% intervals, and by the rule. The gold chunk is the one that states the newest value. Tokens and cost are the mean of one answer, and leave out the index's one reading of each workspace.}
+\label{tab:followup-main}
+\small
+\begin{tabularx}{\textwidth}{@{}lCp{0.15\textwidth}CCCCCC@{}}
+\toprule
+System & Questions & Correct, grader & Correct, rule & Gold chunk shown & Correct with it & Correct without it & Input tokens & Cost per answer (cents) \\
+\midrule
+\sys{rag-wide} & 720 & 71.9 [69, 75] & 72.8 & n/a & n/a & n/a & 5,454 & 1.13 \\
+\sys{rag-deep}$^{\dagger}$ & 360 & 81.4 [77, 85] & 83.1 & 84.7 & 96.1 & 0 of 55 & 5,090 & 1.06 \\
+\sys{decision-index} & 720 & 92.2 [90, 94] & 93.8 & 96.4 & 95.5 & 1 of 26 & 5,025 & 1.04 \\
+\sys{read-all}$^{\dagger}$ & 360 & 99.7 [98, 100] & 99.2 & n/a & n/a & n/a & 149,466 & 1.97 \\
+\bottomrule
+\end{tabularx}
+\par\smallskip\footnotesize $^{\dagger}$ On 10 of the 20 workspaces. What the two earlier systems were shown was not kept by chunk.
+\end{table*}

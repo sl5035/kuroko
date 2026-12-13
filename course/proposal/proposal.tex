@@ -1,0 +1,130 @@
+\documentclass[10pt]{article}
+\usepackage[letterpaper,margin=0.6in]{geometry}
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,decorations.pathreplacing,calc}
+\usepackage[hidelinks]{hyperref}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{3pt}
+\setlist{nosep,leftmargin=1.2em}
+\newcommand{\sect}[2]{\vspace{1pt}{\normalsize\bfseries #1\enspace #2}\par}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+\begin{document}
+
+{\small COMS E6998-007 Final Project: Final Proposal \hfill Fall 2026 \,$\cdot$\, October 26, 2026}\\[2pt]
+{\large\bfseries Kuroko: Can Tracking Changes Keep a Meeting Assistant's Answers Up to Date?}\\[1pt]
+\textbf{Robin Lee} (UNI: sl5035), solo team
+
+\sect{1}{Problem}
+On software teams, tasks change owners and decisions get reversed, but old messages and documents stay as they were. An AI assistant that searches these records, a method called retrieval-augmented generation (RAG), can then quote the outdated document. Earlier work handles changes stated outright [1,2] and questions across work tools [3]. No one has tested implied changes, such as ``Theo's got it from here'', while also checking sources, unanswerable questions and speed.
+
+\sect{2}{Product}
+Kuroko is an open-source meeting assistant that runs on the user's computer. It answers questions with links to the messages, tickets or notes it used. Its core is a \emph{fact timeline} recording when each fact became true and what replaced it.
+
+{\centering
+\begin{tikzpicture}[
+  font=\small,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=7.5mm, inner xsep=4pt, inner ysep=2.5pt},
+  built/.style={box, fill=black!8},
+  outside/.style={box, dashed},
+  arr/.style={-{Stealth[length=2mm]}, thick},
+  node distance=5mm]
+\node[outside] (src) {Team tools: Slack, Linear,\\GitHub, docs, meetings};
+\node[built, right=of src] (log) {Record of\\every update};
+\node[built, right=of log] (led) {Fact timeline\\and search index};
+\node[built, right=of led] (eng) {Answerer: quick answer in 4\,s,\\deeper search in 30\,s};
+\node[outside, right=of eng] (ui) {On-screen\\app};
+\draw[arr] (src) -- (log);
+\draw[arr] (log) -- (led);
+\draw[arr] (led) -- (eng);
+\draw[arr] (eng) -- (ui);
+\draw[decorate, decoration={brace, amplitude=4pt}] ($(log.north west)+(0,1mm)$) -- ($(eng.north east)+(0,1mm)$)
+  node[midway, above=3pt, font=\footnotesize\itshape] {built and tested in this project};
+\end{tikzpicture}\par}
+
+\sect{3}{Training}
+No AI model is trained or fine-tuned. The project uses existing models through paid APIs, plus two small search models on my laptop. Instead, the system builds its fact timeline ahead of time. Clear-cut updates, such as a reassigned ticket, go straight in, and changes mentioned in conversation are pulled out by a language model. Since real company data is private, a program generates 12 made-up projects with realistic mess, such as late messages and misheard names. The program knows every true answer, so no AI writes the answer key. Settings are tuned on 4 practice projects only. The other 8 hold 560 test questions. For 260 the answer changed over time, and 140 cannot be answered from the records.
+
+\sect{4}{Evaluation (ablation)}
+Each answer is scored on correctness (checked automatically, or by an AI grader I verify on 200 hand-graded answers), on citing the right, current sources [4], on saying ``not recorded'' only when the answer is missing, and on time and cost.
+
+{\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+\textbf{Version tested} & \textbf{What it tells us} & \textbf{Expected result} \\
+\midrule
+Fact timeline vs.\ plain RAG & Does tracking changes fix outdated answers? & \textbf{H1:} +10 points, half the outdated sources \\
+Timeline without dates & Do the dates themselves matter? & Most of the gain disappears \\
+No answer checking & Does checking help it admit gaps? & \textbf{H2:} 15+ points worse at ``not recorded'' \\
+RAG that re-checks its sources & Is re-checking enough without a timeline? & Closes only part of the gap \\
+Smaller, faster model & How much accuracy does speed cost? & Faster, and slightly less accurate \\
+Deeper multi-step search & Is a slower, deeper search worth the wait? & \textbf{H3:} helps multi-step only, 5$\times$ slower \\
+\bottomrule
+\end{tabularx}\par}
+Every version answers the same questions, so a standard paired test (McNemar) and 95\% confidence ranges show which differences are real. A chart of accuracy against response time shows which versions answer within 4 and 30 seconds.
+
+\sect{5}{Demo (research question)}
+\textbf{Research question.} With the same data and model, does a fact timeline make quick answers more correct and less outdated than plain RAG, and which versions are fast enough for a live meeting? The demo replays an unseen meeting. Earlier, the team moved the job queue from Redis to SQS and from Maya to Theo, but never updated the design doc.
+
+{\small
+\begin{tabularx}{\textwidth}{@{}p{2.9in} p{2.05in} L@{}}
+\toprule
+\textbf{Question asked in the meeting} & \textbf{Plain RAG (expected)} & \textbf{Kuroko (expected)} \\
+\midrule
+What did we decide for the queue, and who owns it? & Redis and Maya, from the old doc & SQS and Theo, flags the old doc \\
+When will it ship? & The old date from the doc & ``Not recorded'' (no new date set) \\
+\bottomrule
+\end{tabularx}\par}
+
+\sect{6}{Cost and milestones}
+\vspace{-8pt}
+\begin{minipage}[t]{0.43\textwidth}
+\small
+\begin{tabularx}{\textwidth}[t]{@{}Xr@{}}
+\toprule
+\textbf{Item} & \textbf{Cost} \\
+\midrule
+Answering (GPT-6.1 Sol and GPT-6 Luna) & \$154 \\
+Building the timeline (Luna, Sol if unclear) & \$2 \\
+Generating the projects (Gemini 3.8 Flash) & \$8 \\
+Grading answers (Claude Sonnet and Haiku 5.5) & \$22 \\
+Search models and database on my laptop & \$0 \\
+\midrule
+\textbf{Total}, or \$223 with a 20\% buffer & \textbf{\$186} \\
+\bottomrule
+\end{tabularx}\par\vspace{1pt}
+{\raggedright Prices are from Oct 24, 2026, with bulk discounts.\par}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.53\textwidth}
+\small
+\begin{tabularx}{\textwidth}[t]{@{}lX@{}}
+\toprule
+\textbf{Date} & \textbf{Milestone} \\
+\midrule
+Nov 1  & Project generator, data format and scoring code \\
+Nov 8  & Database and plain RAG, generator locked \\
+Nov 15 & Fact timeline, quick answers and answer checking \\
+Nov 22 & Results for H1 and H2 \emph{(minimum goal)} \\
+Nov 29 & Deeper search for H3, plus spare time \\
+Dec 6  & Failure analysis, demo and backup video \\
+Dec 15 & Report, plus code and test set on GitHub \\
+\bottomrule
+\end{tabularx}\par\vspace{1pt}
+{\raggedright Stretch goals are a live app and a company-data test, if permitted.\par}
+\end{minipage}
+
+\vfill
+{\footnotesize\sloppy
+[1] Yadav, MemStrata, arXiv:2606.26511. \;
+[2] Rasmussen et al., Zep, arXiv:2501.13956. \;
+[3] Deshpande et al., MEMTRACK, arXiv:2510.01353. \;
+[4] Gao et al., ALCE, EMNLP 2023. \quad \textit{AI use:} Claude helped research and draft this proposal, and I reviewed all of it.\par}
+
+\end{document}

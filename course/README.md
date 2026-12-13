@@ -1,0 +1,14 @@
+# Course project
+
+Kuroko is a final project for COMS E6998-007 at Columbia University, Fall 2026. This folder holds the project's writing and the runs it reports. The rest of the repository is the product.
+
+| Path | What it holds |
+|---|---|
+| `report/` | The final report: `report.pdf`, its LaTeX source, and the scripts that write its tables from the runs' files |
+| `timeline-comparison.md` | The tutorial: what was compared, the result, and the commands of a small run and of the full runs |
+| `results/timeline-comparison/` and `results/timeline-comparison-freeze.json` | The comparison of the fact timeline with search: answers, grades, evidence, analysis, and the settings frozen before its test |
+| `results/decision-index/` | The follow-up, an index used only to find: its script, its freeze, answers, grades, analysis and the looks made after its test |
+| `results/answers-presentation/` | The run shown in the presentation, with its practice runs |
+| `proposal/` and `presentation/` | The proposal and the presentation's slides |
+
+The evaluation's commands are part of the product's code, in `packages/evals`. [command-line.md](../docs/command-line.md) gives every option.
