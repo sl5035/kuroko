@@ -1,0 +1,85 @@
+{
+  "question": "Does the new answer path answer the team questions better than the app as it was, on 20 workspaces no run has seen?",
+  "old": {
+    "commit": "7e7dc3c754f0f7b6028ea053732957ca32bcb416",
+    "what": "dev as it was: 12 hits, the text-read fact timeline, decision records",
+    "prepare": "pnpm eval prepare --linking on (one home a workspace, units read for facts)",
+    "answers": "pnpm eval answers --versions product, on the home that links by meaning"
+  },
+  "new": {
+    "commit": "bf295ed3a1af9c4b811e4cbaed70c1eb8892642c",
+    "branch": "chore/remove-text-timeline, on feature/rank-by-notes, feature/chunk-notes and feature/deeper-evidence",
+    "prepare": "pnpm eval prepare (one home a workspace, waits for every note)",
+    "answers": "pnpm eval answers --versions product"
+  },
+  "workspaces": {
+    "seeds": [
+      3001,
+      3020
+    ],
+    "command": "pnpm eval generate team test --chatter 2000 --seeds 3001-3020, at the new commit",
+    "set": "the test half of every wording pool and the test themes, as the test seeds 2001-2020 were drawn",
+    "kept apart": "no workspace of a seed of 3000 or above existed on this Mac before this file; practice is 1001-1008",
+    "generator checked": "at the new commit, practice 1001-1008 and test 2001-2002 by --seeds are identical by file hashes to the old commit's",
+    "both apps load": "the same copied folders, final/ws/team-<seed>"
+  },
+  "rule": {
+    "questions": "84 a workspace; primary = labels.primary; harm set = kind neither changed nor history",
+    "right": "an answer with no error whose grade is correct; a question with no answer, an error or no grade counts wrong",
+    "1 bar": "new >= 85% of the primary questions, and the low end of its 95% interval >= 80%, the lower of Wilson and a workspace bootstrap",
+    "2 lead": "new - old >= 20 points on the primary questions, exact two-sided McNemar p < 0.05",
+    "3 no harm": "on the harm set, the low end of the paired difference's 95% interval >= -2 points, the lower of a workspace bootstrap and a paired Wald interval",
+    "4 time": "median of retrievalMs + ms over answers with no error: new <= old + 300 ms, and new p95 <= 8000 ms",
+    "met": "all four",
+    "bootstrap": {
+      "seed": 20261213,
+      "resamples": 10000
+    }
+  },
+  "grading": {
+    "grader": "claude-sonnet-5-5, by packages/evals/src/scoring/grade.ts",
+    "grade.ts sha256": {
+      "old": "36e08352cf5ae3f5cbec59038c9a3edb110fa6e2a940b8cd9a4d37e9e0c6ca74",
+      "new": "36e08352cf5ae3f5cbec59038c9a3edb110fa6e2a940b8cd9a4d37e9e0c6ca74"
+    },
+    "scoring folder tree": {
+      "old": "9662fdec4135a4ba0fa7d474279664d358efaf6f",
+      "new": "9662fdec4135a4ba0fa7d474279664d358efaf6f"
+    },
+    "how": "each app's answers graded by its own checkout; the scoring code is the same tree at both commits"
+  },
+  "running": {
+    "script": "final/run.sh generate, prepare, answers, grade, test",
+    "layout": "both apps answer at the same time, five processes each, four workspaces a process, 4 questions at a time",
+    "errors": "the answers stage may be run again, which re-asks only answers that ended in an error; nothing else is re-asked",
+    "nothing changes": "no code, prompt, setting or script changes after this file; a failure of the run itself is reported, not fixed silently"
+  },
+  "files": {
+    "final_test.py": "4403de1fb5822d1df92b0130930fb9b2f339dcf5202bf6a0056ccc5a39a6afd0",
+    "run.sh": "1ba4e2a60fc9489ef86c13f4721783a0c0f2491216f479150f25cf58f1318aeb"
+  },
+  "money": {
+    "cap": 1000,
+    "spent before": 74.09,
+    "limits": {
+      "prepare old": 15,
+      "prepare new": 10,
+      "answers old": "5 x 6",
+      "answers new": "5 x 8",
+      "grade": "8 + 8"
+    }
+  },
+  "practice": {
+    "commit": "ab035a380577c4801f0157cfeb0ae7d3e25f33b6",
+    "against": "baseline at 7e7dc3c7 on practice 1001-1008",
+    "primary": "263/288",
+    "lead points": 47.2,
+    "harm": "165 vs 160 of 168",
+    "median ms": [
+      1748.0,
+      1679.5
+    ],
+    "met": true,
+    "answer path changed since": "packages/core/src/answer/fastPath.ts   |  5 ++---\n packages/evals/src/answers/command.ts  | 19 +++++++++++++++---\n packages/evals/src/answers/lineDays.ts |  2 +-\n packages/evals/src/prepare/command.ts  |  3 +--\n packages/evals/src/prepare/homes.ts    | 35 +++++++++++++++++++++++++++++++---\n 5 files changed, 52 insertions(+), 12 deletions(-)"
+  }
+}

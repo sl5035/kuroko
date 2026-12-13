@@ -1,0 +1,2 @@
+version,answers,correct,outdated,wrong,not_recorded,made_up,failed,outdated_share,outdated_share_of_changed,median_ms,p95_ms,mean_input_tokens,mean_output_tokens,mean_usd,total_usd,citation_precision,citation_recall,cites_only_outdated_share
+product,1680,1519,40,113,8,0,0,0.0238095238095,0.05,1765,2448.45,11711.9839286,72.718452381,0.0111081072439,18.53943099,0.341770764983,0.869679487179,0.04875
