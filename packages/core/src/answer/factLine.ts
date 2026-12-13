@@ -48,11 +48,11 @@ export function factLine(label: string, predicate: AskedPredicate, facts: readon
 }
 
 /**
- * What holds now is not settled while a weaker source proposes a newer value, and the record alone cannot say so. Neither a composed
- * line nor the record's lines say such a field: a plain question left unanswered for it is searched, and sent the record.
+ * What holds now is not settled while the tracker's own record leaves an open stretch unasserted. A claim read from what people wrote
+ * or said unsettles nothing here: the text that states it is among the excerpts of a search, dated, and the model weighs it there.
  */
 function unsettled(facts: readonly DatedFact[]): boolean {
-  return facts.some((fact) => fact.status !== "asserted" && fact.validTo === null)
+  return facts.some((fact) => OWN_RECORD.has(fact.basis) && fact.status !== "asserted" && fact.validTo === null)
 }
 
 /** A stretch's value in the item's words: null for none, and undefined where it rests on no record of the item or has no words. */

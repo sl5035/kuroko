@@ -18,11 +18,9 @@ import { comment, issue } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
 import { clockAfter, ownTestCore, SMALL_WORKSPACE } from "../server/support"
 import { replyText, SMALL_REPLIES, type WrittenReply } from "./smallReplies"
-import { callsAfter, caughtUp, checkedAccount, clockAtStart, jobs, ownConnection, stopped, until } from "./support"
+import { caughtUp, checkedAccount, clockAtStart, jobs, ownConnection, stopped, until } from "./support"
 
 const KEY = "made-up-openai-key-0123456789"
-// The model the shipped catalog names for the role, which a key for OpenAI alone serves.
-const EXTRACTION_MODEL = "gpt-6-luna"
 const COMMENT_TEXT = "ENG-101 slips to Friday: the quokka review needs another pass."
 const QUOTE = "ENG-101 slips to Friday"
 const BASIS = "The comment moves the due date of ENG-101 to the Friday after it."
@@ -95,82 +93,29 @@ async function kindsQueuedCatchingUp(testCore: TestCore, db: Db): Promise<string
   return [...kinds].sort()
 }
 
-describe("a core that reads what people write in an account it runs", () => {
-  test("reads a comment through its background work as unprompted work, and its claim proposes the item's due date beside the tracker's", async () => {
+describe("a core over an account it runs, whose tracker holds a comment", () => {
+  test("reads nothing of it by itself, with a key: it queues no reading, asks no model, and the item's facts are the tracker's alone", async () => {
     const { testCore, db, accountId } = await coreOverTheTracker(memorySecrets({ "openai.apiKey": KEY }))
-    const { client, platform, providers } = testCore
 
-    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
-    await caughtUp(testCore, db)
-
-    const sent = providers.openai.extractRequests.map(({ messages }) => JSON.stringify(messages))
-    expect(sent).toEqual([expect.stringContaining(COMMENT_TEXT)])
-    expect(await dueDates(testCore)).toEqual(["2026-10-16 proposed", "2026-11-21 asserted"])
-    const stored = db.all<{ derivationId: string }>("SELECT derivation_id AS derivationId FROM extraction_run")
-    expect(stored).toHaveLength(1)
-    expect(callsAfter(db, 0).filter(({ role }) => role === "extract")).toEqual(
-      stored.map(({ derivationId }) => ({ role: "extract", budget: "unprompted", purposeRef: derivationId }))
-    )
-    expect(jobs(db).filter(({ kind }) => kind === EXTRACT_JOB)).toEqual([])
-    expect(owedLines(testCore)).toEqual([])
-    // What the comment says, who wrote it and what the model listed of it reach no line of the log.
-    platform.logger.assertNoContent([COMMENT_TEXT, QUOTE, BASIS, REPLY, "quokka", "slips", "Priya Raman"])
-  })
-
-  test("queues no reading and asks nothing while no key serves the role, and reads the comment once a key is set", async () => {
-    const { testCore, db, accountId } = await coreOverTheTracker()
-    const { client, platform, providers } = testCore
-    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await testCore.client.call("sources.configure", { accountId, containers: ["issues"], since: null })
     const kinds = await kindsQueuedCatchingUp(testCore, db)
-    const keyless = { cut: kinds.includes(DERIVE_JOB), queued: kinds.includes(EXTRACT_JOB), asked: providers.openai.extractRequests.length }
-    const facts = await dueDates(testCore)
-
-    await client.call("secrets.set", { name: "openai.apiKey", value: KEY })
-    await caughtUp(testCore, db)
 
     // The job that cut the comment was seen waiting, so a reading it queued would have been seen too.
-    expect(keyless).toEqual({ cut: true, queued: false, asked: 0 })
-    expect(facts).toEqual(["2026-11-21 asserted"])
-    expect(providers.openai.extractRequests.map(({ model }) => model)).toEqual([EXTRACTION_MODEL])
-    expect(await dueDates(testCore)).toEqual(["2026-10-16 proposed", "2026-11-21 asserted"])
-    expect(owedLines(testCore)).toEqual([{ level: "info", scope: "ingest", event: "extract_owed", fields: { units: 1 } }])
-    platform.logger.assertNoContent([COMMENT_TEXT, QUOTE, BASIS, REPLY, "quokka", "slips", "Priya Raman"])
-  })
-
-  test("queues no reading when a setting changes while no key serves the role", async () => {
-    const { testCore, db, accountId } = await coreOverTheTracker()
-    const { client } = testCore
-    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
-    await caughtUp(testCore, db)
-
-    await client.call("settings.set", { changes: { "cost.dailyCapUsd": 6 } })
-    await caughtUp(testCore, db)
-
-    expect(owedLines(testCore)).toEqual([])
+    expect({ cut: kinds.includes(DERIVE_JOB), queued: kinds.includes(EXTRACT_JOB) }).toEqual({ cut: true, queued: false })
     expect(testCore.providers.openai.extractRequests).toEqual([])
+    expect(db.all("SELECT 1 FROM extraction_run")).toEqual([])
+    expect(await dueDates(testCore)).toEqual(["2026-11-21 asserted"])
+    expect(owedLines(testCore)).toEqual([])
   })
 
-  test("tells whoever listens of the item whose facts a reading in the background changed", async () => {
-    const { testCore, db, accountId } = await coreOverTheTracker()
-    const { client } = testCore
-    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
-    await caughtUp(testCore, db)
-    const told: string[][] = []
-    client.on("facts.changed", ({ subjectIds }) => void told.push(subjectIds))
-    await client.subscribe(["facts.changed"])
-
-    await client.call("secrets.set", { name: "openai.apiKey", value: KEY })
-    await caughtUp(testCore, db)
-
-    expect(await dueDates(testCore)).toEqual(["2026-10-16 proposed", "2026-11-21 asserted"])
-    expect(told).toEqual([[entityIdOf({ accountId, source: "linear", objectId: "issue-101" })]])
-  })
-
-  test("reads, as it starts with a key, the comment a core before it stored with none, and only once", async () => {
+  test("queues no reading once a key is set or a setting changes, nor as it starts again with a key", async () => {
     const temp = ownTempHome()
     const keyless = await coreOverTheTracker(memorySecrets(), temp)
     await keyless.testCore.client.call("sources.configure", { accountId: keyless.accountId, containers: ["issues"], since: null })
     await caughtUp(keyless.testCore, keyless.db)
+    await keyless.testCore.client.call("secrets.set", { name: "openai.apiKey", value: KEY })
+    await keyless.testCore.client.call("settings.set", { changes: { "cost.dailyCapUsd": 6 } })
+    const kinds = await kindsQueuedCatchingUp(keyless.testCore, keyless.db)
     await stopped(keyless.testCore)
 
     const tracker = new ScriptedSource({ source: "linear" })
@@ -180,18 +125,30 @@ describe("a core that reads what people write in an account it runs", () => {
       { devMethods: true, clock: clockAtStart(), secrets: keyed, connectors: { ...CONNECTORS, fixture: tracker.entry } },
       temp
     )
-    testCore.providers.openai.extractReply([REPLY])
     const db = ownConnection(testCore)
-    await caughtUp(testCore, db)
-    const owedAtTheStart = owedLines(testCore)
-    await testCore.client.call("settings.set", { changes: { "cost.dailyCapUsd": 6 } })
+    const kindsAtTheStart = await kindsQueuedCatchingUp(testCore, db)
+
+    expect([...kinds, ...kindsAtTheStart]).not.toContain(EXTRACT_JOB)
+    expect([...owedLines(keyless.testCore), ...owedLines(testCore)]).toEqual([])
+    expect([keyless.testCore, testCore].map(({ providers }) => providers.openai.extractRequests.length)).toEqual([0, 0])
+    expect(await dueDates(testCore)).toEqual(["2026-11-21 asserted"])
+  })
+
+  test("reads it when asked to, and its claim proposes the item's due date beside the tracker's", async () => {
+    const { testCore, db, accountId } = await coreOverTheTracker(memorySecrets({ "openai.apiKey": KEY }))
+    const { client, platform, providers } = testCore
+    await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
     await caughtUp(testCore, db)
 
-    expect(owedAtTheStart).toEqual([{ level: "info", scope: "ingest", event: "extract_owed", fields: { units: 1 } }])
-    // A change of a setting queues what is still owed, and the comment was read in its state.
-    expect(owedLines(testCore)).toEqual(owedAtTheStart)
-    expect(testCore.providers.openai.extractRequests).toHaveLength(1)
+    const reading = await client.call("dev.extractUnit", { accountId, source: SLIPPING.source, objectId: SLIPPING.objectId })
+
+    expect(reading).toMatchObject({ outcome: "read" })
+    expect(providers.openai.extractRequests.map(({ messages }) => JSON.stringify(messages))).toEqual([
+      expect.stringContaining(COMMENT_TEXT)
+    ])
     expect(await dueDates(testCore)).toEqual(["2026-10-16 proposed", "2026-11-21 asserted"])
+    // What the comment says, who wrote it and what the model listed of it reach no line of the log.
+    platform.logger.assertNoContent([COMMENT_TEXT, QUOTE, BASIS, REPLY, "quokka", "slips", "Priya Raman"])
   })
 })
 
@@ -411,12 +368,11 @@ describe("the small workspace's units, each read on request and answered by a re
 
 // The question the sample asks of the cap: the replies file the cap under the world's name for it, which is worded otherwise.
 const CAP_QUESTION = "What is the cap on webhook retries?"
-// What an answer model writes of the cap from the topic's record: the value now, and the one it replaced.
+// What an answer model writes of the cap from the thread and the design document: the value now, and the one it replaced.
 const CAP_LINE = "The cap on webhook retries is 3 (was 5)"
 const DESIGN = "document:billing-migration-design"
 const DECIDING_MESSAGE = "message:C01/1793197800.000000"
-// The topic's record as the answer model reads it, oldest first: the decision written in the design, then the thread's that replaced it.
-const DECISION_LABEL = "record of a decision · visibility: public"
+// The topic's record as an older pack of the evaluation's holds it, oldest first: the design's decision, then the thread's that replaced it.
 const FIVE_REPLACED = `decision (gdrive), written 2026-10-05, replaced on 2026-10-28: ${CAP_OF_FIVE}`
 const THREE_LATEST = `decision (slack), written 2026-10-28, the latest read: ${CAP_OF_THREE}`
 
@@ -429,20 +385,21 @@ const ORDERS: [order: string, replies: readonly WrittenReply[]][] = [
   ]
 ]
 
-/** The record of a decision in the evidence a model was sent: its number, and its lines as the model reads them. */
-function decisionRecordIn(request: LlmRequest | undefined, label = DECISION_LABEL): { n: number; lines: string[] } {
-  const sent = (request?.messages[0]?.text ?? "").split("\n")
-  const at = sent.findIndex((line) => line.endsWith(`] ${label}`))
-  const number = /^\[E(\d+)\] /.exec(sent[at] ?? "")?.[1]
-  if (number === undefined) throw new Error("the evidence holds no record of a decision")
-  const after = sent.slice(at + 1)
-  const end = after.findIndex((line) => line === "" || line === "</evidence>")
-  return { n: Number(number), lines: after.slice(0, end) }
+/** The number of the one excerpt in the evidence a model was sent whose text holds these words. */
+function excerptHolding(request: LlmRequest | undefined, words: string): number {
+  const blocks = (request?.messages[0]?.text ?? "").split(/\n(?=\[E\d+\] )/)
+  const numbers = blocks.flatMap((block) => {
+    const n = /^\[E(\d+)\] /.exec(block)?.[1]
+    return n !== undefined && block.includes(words) ? [Number(n)] : []
+  })
+  const [n] = numbers
+  if (n === undefined || numbers.length > 1) throw new Error(`the evidence holds ${numbers.length} excerpts that hold the words`)
+  return n
 }
 
-/** A reply that writes the cap now and the one it replaced, citing the record of a decision alone. */
+/** A reply that writes the cap now and the one it replaced, citing the excerpts of the thread and of the design document. */
 function capReply(request: LlmRequest): ReplyStep[] {
-  return [`${CAP_LINE} [E${decisionRecordIn(request).n}]\n`]
+  return [`${CAP_LINE} [E${excerptHolding(request, CAP_OF_THREE)}][E${excerptHolding(request, CAP_OF_FIVE)}]\n`]
 }
 
 /** The answer to the cap's question as the core stored it once it told of its end, the request that sent its evidence, and its objects. */
@@ -478,25 +435,25 @@ describe("the small workspace's cap on webhook retries, changed in its chat, rea
       ])
     })
 
-    test("answers the cap with the 3 and the 5 it replaced, citing the topic's record alone, names both decisions' objects, and logs no word of either", async () => {
+    test("answers the cap with the 3 and the 5 it replaced from the excerpts of the thread and the design, sends no record of the topic, and logs no word of either", async () => {
       const testCore = await sampleCore()
       await readEveryUnit(testCore, replies)
       testCore.providers.openai.reply(capReply).checkReply(confirming)
 
       const { answer, request, objects } = await capAnswer(testCore)
 
-      const { n, lines } = decisionRecordIn(request)
+      const cites = [excerptHolding(request, CAP_OF_THREE), excerptHolding(request, CAP_OF_FIVE)]
       const cited = answer.citations.map(
         ({ chunkId }) => testCore.db.get<{ text: string }>("SELECT text FROM chunk WHERE id = ?", chunkId)?.text
       )
-      expect(lines).toEqual([FIVE_REPLACED, THREE_LATEST])
+      expect(request?.messages[0]?.text).not.toContain("record of a decision")
       expect(answer).toMatchObject({ state: "cited", reason: null, error: null })
       expect(answer.lines).toEqual([
         {
           n: 1,
           kind: "headline",
           text: CAP_LINE,
-          citations: [n],
+          citations: cites,
           screenOnly: false,
           general: false,
           meeting: false,
@@ -505,9 +462,14 @@ describe("the small workspace's cap on webhook retries, changed in its chat, rea
           confirmed: true
         }
       ])
-      // Cited as the chunk of the thread where the 3 was written, which is what its reader opens.
-      expect(answer.citations).toEqual([{ n, chunkId: expect.any(String), source: "slack" }])
-      expect(cited).toEqual([expect.stringContaining(CAP_OF_THREE)])
+      expect(answer.citations).toHaveLength(2)
+      expect(answer.citations).toEqual(
+        expect.arrayContaining([
+          { n: cites[0], chunkId: expect.any(String), source: "slack" },
+          { n: cites[1], chunkId: expect.any(String), source: "gdrive" }
+        ])
+      )
+      expect(cited).toEqual(expect.arrayContaining([expect.stringContaining(CAP_OF_THREE), expect.stringContaining(CAP_OF_FIVE)]))
       expect(objects).toEqual(expect.arrayContaining([DECIDING_MESSAGE, DESIGN]))
       testCore.platform.logger.assertNoContent(SAMPLE_WORDS)
     })
@@ -547,28 +509,6 @@ describe("the small workspace's cap on webhook retries, changed in its chat, rea
       expect(await client.call("facts.get", { key: RETRY_CAP })).toEqual(held)
       testCore.platform.logger.assertNoContent(SAMPLE_WORDS)
     })
-  })
-
-  test("with no decision listed in the design document, sends the 3 alone, and shows no line that says the 5 it replaced", async () => {
-    const testCore = await sampleCore()
-    const noDecisionInDesign = SMALL_REPLIES.map((written) =>
-      written.objectId === DESIGN
-        ? { ...written, statements: written.statements.filter(({ predicate }) => predicate !== "decision") }
-        : written
-    )
-    await readEveryUnit(testCore, noDecisionInDesign)
-    // Nothing of the reply holds up, so a deeper search follows: its model answers at once that nothing is recorded.
-    testCore.providers.openai.reply(capReply).reply(["NOT_RECORDED\n"]).checkReply(confirming)
-
-    const { facts } = await testCore.client.call("facts.get", { key: RETRY_CAP })
-    const { answer, request, timing } = await capAnswer(testCore)
-
-    expect(facts.map(({ current, replaced }) => ({ current: current.map(({ text }) => text), replaced }))).toEqual([
-      { current: [CAP_OF_THREE], replaced: null }
-    ])
-    expect(decisionRecordIn(request).lines).toEqual([THREE_LATEST])
-    expect(answer).toMatchObject({ state: "not_recorded", reason: "model_said_so", lines: [], citations: [] })
-    expect(timing).toMatchObject({ lines: 0, droppedNumber: 1 })
   })
 
   // Replies written by hand prove what code makes of a decision a model lists: what a model lists of these units waits for a recording.
@@ -624,8 +564,6 @@ describe("the small workspace's cap, the thread's decision read on a question wo
 const SAID_TWO = "cap webhook retries at 2"
 const MEETING_STRETCH = "transcript_segment:billing-sync-2026-11-04/8"
 const TWO_PROPOSED = `proposal (meeting), decided aloud in a meeting on 2026-11-04, not written down yet: ${SAID_TWO}`
-// A record that holds words of the meeting is as private as the meeting.
-const PRIVATE_DECISION_LABEL = "record of a decision · visibility: private"
 /** The replies written by hand, with the meeting's last stretch deciding the cap aloud. */
 const DECIDING_ALOUD: readonly WrittenReply[] = SMALL_REPLIES.map((written) =>
   written.objectId !== MEETING_STRETCH
@@ -687,7 +625,7 @@ function workspaceDecidingAloud(): string {
 }
 
 describe("the small workspace's cap on webhook retries, decided aloud in its meeting after the thread and never written down", () => {
-  test("is listed after the two decisions written, the 3 still the latest read, in the record the answer model is sent", async () => {
+  test("reaches the answer model in the meeting's own excerpt, the 3 still the latest decision read, and no record of the topic is sent", async () => {
     const testCore = await sampleCore({ workspace: workspaceDecidingAloud() })
     await readEveryUnit(testCore, DECIDING_ALOUD)
     testCore.providers.openai.reply(["NOT_RECORDED\n"])
@@ -696,20 +634,6 @@ describe("the small workspace's cap on webhook retries, decided aloud in its mee
     const { request } = await capAnswer(testCore)
 
     expect(facts.map(({ current }) => current.map(({ text }) => text))).toEqual([[CAP_OF_THREE]])
-    expect(decisionRecordIn(request, PRIVATE_DECISION_LABEL).lines).toEqual([FIVE_REPLACED, THREE_LATEST, TWO_PROPOSED])
-  })
-
-  test("leaves the record out while the cap decided aloud is open, as before, on a core started with spoken lines switched off in records", async () => {
-    const testCore = await sampleCore({ workspace: workspaceDecidingAloud(), spokenInRecords: false })
-    await readEveryUnit(testCore, DECIDING_ALOUD)
-    testCore.providers.openai.reply(["NOT_RECORDED\n"])
-
-    const { facts } = await testCore.client.call("facts.get", { key: RETRY_CAP })
-    const { request } = await capAnswer(testCore)
-
-    expect(facts.flatMap(({ history }) => history.filter(({ status }) => status === "proposed").map(({ text }) => text))).toEqual([
-      SAID_TWO
-    ])
     expect(request?.messages[0]?.text).toContain(SAID_TWO)
     expect(request?.messages[0]?.text).not.toContain("record of a decision")
   })

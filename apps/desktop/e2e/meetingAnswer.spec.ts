@@ -131,7 +131,7 @@ test("Answer has the core answer the last thing the other side said, shown as he
   // No window was made for the answer that arrived. That none takes the focus is checked where a screen lets it be read.
   expect(await windowCount(app, [toolbar, panel])).toBe(windowsBefore)
   // The model was sent the question with the meeting's lines as what was said so far. They are context and no
-  // evidence: no excerpt is of the meeting, though a search finds it, and the line cites the tracker's record.
+  // evidence: no excerpt is of the meeting, though a search finds it, and the line cites the issue.
   const conversation = [`Them: ${BEFORE}`, `Them: ${OWNER}`, `You: ${MINE}`]
   expect(sentAsText()).toMatchObject([{ question: OWNER, said: conversation, reply: `${OWNER_LINE} [E1]` }])
   expect(sentAsText()[0].excerpts.filter(({ label }) => label.includes("source: meeting"))).toEqual([])

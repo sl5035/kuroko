@@ -20,8 +20,8 @@ import {
 import { createReplyReader } from "./parse"
 import { fastNotes } from "./prompts/fast"
 import { roundNote, SLOW_PROMPT, slowMessage } from "./prompts/slow"
+import { writtenOf } from "./fill"
 import { createExcerptRegistry, type ExcerptRegistry } from "./registry"
-import { supersededOf } from "./superseded"
 import { FOLLOW_UP_TOOLS, runRound, StaleExcerptError, type FollowUpTool, type RoundOutcome } from "./tools"
 
 /** Rounds of calls a deeper search runs at most before its answer turn. */
@@ -39,8 +39,6 @@ export interface SlowPathSeams extends FastPathSeams {
   embedQueries: EmbedQueries
   /** The tools its turns offer; all of them when omitted. */
   tools?: readonly FollowUpTool[]
-  /** Whether an excerpt its tools show is marked as stating a value or a decision a later one replaced; it is when omitted. */
-  replacedMarks?: boolean
 }
 
 /** What a deeper search has done so far. Whoever started it reads this however it ends. */
@@ -98,7 +96,7 @@ export async function runSlowPath(
   slow: SlowPathProgress,
   hooks: SlowPathHooks
 ): Promise<FastPathEnding> {
-  const { db, clock, logger, runner, retrieve, embedQueries, bringUpToDate, replacedDecisionMarks, tools = FOLLOW_UP_TOOLS } = seams
+  const { db, clock, logger, runner, retrieve, embedQueries, bringUpToDate, tools = FOLLOW_UP_TOOLS } = seams
   const { answerId, meetingId, budget } = request
   const stop = new AbortController()
   const cancelStop = clock.setTimeout(() => stop.abort(), slow.startedAt + HARD_STOP_MS - clock.monotonic())
@@ -107,8 +105,7 @@ export async function runSlowPath(
   // Escaped once: a question taken from a meeting is the other side's words, and the message and each note carry the same text.
   const question = escapeWrapper(request.question)
   const first = progress.pack ?? buildEvidencePack([])
-  const marks = seams.replacedMarks === false ? undefined : supersededOf({ db, bringUpToDate }, replacedDecisionMarks !== false)
-  const registry = createExcerptRegistry(first, progress.byMeaning, marks)
+  const registry = createExcerptRegistry(first, progress.byMeaning, (chunk) => writtenOf(db, chunk))
   const notes = readSettings(db, logger)["answer.notes"].trim()
   // The user's today, on the Mac's calendar as a search's days are: a day the model works out from it is the one the user means.
   const today = localDay(clock.now(), clock.timeZone())
@@ -289,7 +286,6 @@ function addUsage(slow: SlowPathProgress, usage: LlmUsage | null): void {
 /** Adds what the checks of a reply dropped to the answer's counts. */
 function addDropped(progress: FastPathProgress, counts: FastPathProgress): void {
   for (const check of CHECK_NAMES) progress.dropped[check] += counts.dropped[check]
-  progress.droppedSuperseded += counts.droppedSuperseded
   progress.droppedStale += counts.droppedStale
   progress.droppedHeld += counts.droppedHeld
   progress.droppedWithdrawn += counts.droppedWithdrawn

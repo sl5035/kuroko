@@ -11,14 +11,7 @@ import { CHECK_JOB, checkHandlers } from "./ingest/check"
 import { derivationHandlers } from "./ingest/derive"
 import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
 import { isoTime } from "./ingest/encoding"
-import {
-  enqueueExtractionOwed,
-  EXTRACT_JOB,
-  extractionAfterCut,
-  extractionHandlers,
-  servingExtractionModel,
-  servingRoleModel
-} from "./ingest/extract"
+import { EXTRACT_JOB, extractionAfterCut, extractionHandlers, servingExtractionModel, servingRoleModel } from "./ingest/extract"
 import { bringFactsUpToDate, enqueueFactsOwed, factDerivationHandlers } from "./ingest/facts"
 import { createFolderWatches } from "./ingest/folderWatches"
 import { pruneHandlers, queuePruneIfDue, startPruneLooks } from "./ingest/prune"
@@ -43,7 +36,7 @@ import { type Cancel, type Clock, systemClock } from "./platform/clock"
 import { errorCode } from "./platform/errors"
 import { HomeInUseError, type HomeLock, lockHome } from "./platform/homeLock"
 import { createPlatform, type Platform } from "./platform/index"
-import { errorFields, type Logger } from "./platform/logger"
+import type { Logger } from "./platform/logger"
 import { homePaths, prepareHome, type HomePaths } from "./platform/paths"
 import { inertTimeMachine } from "./platform/timeMachine"
 import { clearStaleSocket, listenUnixSocket } from "./platform/unixSocket"
@@ -483,7 +476,7 @@ async function serve(parts: Parts): Promise<Core> {
   })
   const models = createModelRunner({ ...seams, secrets, settings, catalog: CATALOG, costOf, providers })
   const budget = createBudget({ db, clock, logger, secrets, catalog: CATALOG, costOf })
-  // Asked at every cut and every reading, and not through `settings`, which logs every stored setting that no longer fits at each call.
+  // Asked at every reading, and not through `settings`, which logs every stored setting that no longer fits at each call.
   const extractionModel = (): string | null => servingExtractionModel(db, secrets, CATALOG)
   const verdictModel = (): string | null => servingRoleModel(db, secrets, CATALOG, VERDICT_ROLE)
   const embedding = createEmbeddingWork({ ...seams, models })
@@ -496,8 +489,7 @@ async function serve(parts: Parts): Promise<Core> {
     random,
     logger,
     wake: () => scheduler.wake(),
-    endAnswers: (meetingId) => answers.cancelAskedIn(meetingId),
-    extractionModel
+    endAnswers: (meetingId) => answers.cancelAskedIn(meetingId)
   })
   const candidates: Candidates = new Map()
   // What an account's connector is built from, and how each credential offered in an account's place stands: the methods
@@ -559,7 +551,7 @@ async function serve(parts: Parts): Promise<Core> {
           db,
           clock,
           models,
-          onCut: (unit, kind) => extractionAfterCut({ db, clock, random, extractionModel }, unit, kind)
+          onCut: (unit, kind) => extractionAfterCut({ db, clock, random }, unit, kind)
         }),
         embedding.chunksMayWait
       ),
@@ -610,17 +602,6 @@ async function serve(parts: Parts): Promise<Core> {
       ...meetingLog.handlers
     }
   })
-  /** Queues every unit never read for facts, while a model serves the role: at a start, and after a key or a setting changes. */
-  function queueOwedReadings(): void {
-    if (extractionModel() === null) return
-    // Not awaited: a store of many units is queued a page at a time, and the socket is answered between two.
-    void enqueueExtractionOwed({ db, clock, random }).then(
-      (units) => {
-        if (units > 0) logger.info("ingest", "extract_owed", { units })
-      },
-      (err: unknown) => logger.error("jobs", "owed_failed", errorFields(err))
-    )
-  }
   const deepTakesTools = (): boolean => {
     const deep = servingModel("answer.deep", settings(), secrets, CATALOG)
     // No key serves deep answers: no deeper search can be asked of them, which the answer then says.
@@ -631,7 +612,6 @@ async function serve(parts: Parts): Promise<Core> {
     ...seams,
     runner: models,
     retrieve,
-    spokenInRecords: parts.spokenInRecords,
     bringUpToDate(subjectId) {
       const onFactsChanged = (subjectIds: string[]): void => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
       bringFactsUpToDate({ db, clock, logger, onFactsChanged }, subjectId)
@@ -639,7 +619,6 @@ async function serve(parts: Parts): Promise<Core> {
     saidTo: (meetingId) => meetings.sessionService.session.saidTo(meetingId),
     briefFor: (meetingId) => meetings.meetingCalendar.briefFor(meetingId),
     publish: (event, params) => rpc.publish(event, params),
-    replacedDecisionMarks: parts.replacedDecisionMarks,
     followUp: { embedQueries, deepTakesTools, budget }
   })
   // Before the socket listens: a start that cannot queue what it has to finish must not come to serve at all.
@@ -736,7 +715,6 @@ async function serve(parts: Parts): Promise<Core> {
       embedding.modelMayHaveChanged()
       settleCalendar({ db, clock, random, settings })
       meetings.meetingCalendar.changed()
-      queueOwedReadings()
       scheduler.wake()
     },
     // The shutdown method has nobody to tell of a failed stop: whoever waits on `stopped` hears of it.
@@ -799,7 +777,6 @@ async function serve(parts: Parts): Promise<Core> {
   scheduler.start()
   // Not awaited, and only once the socket listens: a folder on a disk that does not answer never keeps a core from serving.
   void watches.mayHaveChanged()
-  queueOwedReadings()
   endPruneLooks = startPruneLooks({ ...seams, wake: () => scheduler.wake() })
   return { paths, socketPath: paths.socket, stop, stopped }
 }

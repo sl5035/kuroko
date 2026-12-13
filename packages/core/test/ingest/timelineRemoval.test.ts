@@ -245,6 +245,8 @@ describe("the removal of an account, and the timeline", () => {
     ])
     expect(REMOVAL_STEPS.map((step) => step.table)).toEqual([
       "chunk",
+      "document_line",
+      "document_line_seen",
       "answer_object",
       "object_head",
       "source_event",

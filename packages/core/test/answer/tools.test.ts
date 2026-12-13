@@ -3,7 +3,7 @@ import type { BringUpToDate } from "../../src/answer/entityRoute"
 import { buildEvidencePack, wrapExcerpts, type DatedLine, type Excerpt, type PackedRecord, type RecordOf } from "../../src/answer/evidence"
 import { packedRecord, unchanged } from "../../src/answer/fastPath"
 import { NOT_RUN, READ_TOOL, SEARCH_FAILED, SEARCH_TOOL, TIMELINE_TOOL } from "../../src/answer/prompts/slow"
-import { createExcerptRegistry, type ExcerptRegistry } from "../../src/answer/registry"
+import { createExcerptRegistry, MAX_RUN_EXCERPTS, type ExcerptRegistry } from "../../src/answer/registry"
 import {
   FOLLOW_UP_TOOLS,
   MAX_ABOUT_CHARS,
@@ -586,7 +586,7 @@ describe("a search", () => {
   test("says that there is no room left when a hit found none, and shows and records nothing of it", async () => {
     const bench = await seededBench()
     const registry = registryOf([stored(bench, KICKOFF_TITLE)])
-    for (const n of Array.from({ length: 39 }, (_, index) => index + 2)) {
+    for (const n of Array.from({ length: MAX_RUN_EXCERPTS - 1 }, (_, index) => index + 2)) {
       registry.show(chunkRow({ id: `filler-${n}`, unitKey: `thread:filler-${n}` }), { whole: false, foundBy: ["keyword"] })
     }
     const { retrieve } = retrieverOf(bench, [chunkTitled(bench.db, DESIGN_TITLE)])
@@ -597,7 +597,7 @@ describe("a search", () => {
       text: `${wrapExcerpts([])}\n0 new excerpts. There is no room for more excerpts in this answer.`,
       step: { tool: "search", say: "design", found: 0 }
     })
-    expect(registry.size()).toBe(40)
+    expect(registry.size()).toBe(MAX_RUN_EXCERPTS)
     expect(reads(bench)).toEqual([])
   })
 
@@ -801,15 +801,15 @@ describe("a read", () => {
   test("says that there is no room left when a chunk around the excerpt found none, and names only those it showed", async () => {
     const bench = await notedBench()
     const registry = registryOf([noteChunk(bench, 0)])
-    for (const n of Array.from({ length: 38 }, (_, index) => index + 2)) {
+    for (const n of Array.from({ length: MAX_RUN_EXCERPTS - 2 }, (_, index) => index + 2)) {
       registry.show(chunkRow({ id: `filler-${n}`, unitKey: `thread:filler-${n}` }), { whole: false, foundBy: ["keyword"] })
     }
 
     const run = await readAround(1).run(contextOf(bench, registry))
 
-    expect(issued(registry, 40).chunk).toStrictEqual(noteChunk(bench, 1))
+    expect(issued(registry, MAX_RUN_EXCERPTS).chunk).toStrictEqual(noteChunk(bench, 1))
     expect(run).toStrictEqual({
-      text: `${wrapExcerpts([issued(registry, 40)])}\nThe excerpts around E1, in their order: E1, E40. There is no room for more excerpts in this answer.`,
+      text: `${wrapExcerpts([issued(registry, MAX_RUN_EXCERPTS)])}\nThe excerpts around E1, in their order: E1, E${MAX_RUN_EXCERPTS}. There is no room for more excerpts in this answer.`,
       step: { tool: "read", say: LEDGER_TITLE, found: 2 }
     })
     expect(reads(bench)).toEqual(readRows([noteChunk(bench, 1).id]))
@@ -1237,14 +1237,14 @@ describe("a look-up in an item's record", () => {
   test("is not run when the answer has no room left for its view, and records nothing", async () => {
     const bench = await trackedBench()
     const registry = registryOf([stored(bench, KICKOFF_TITLE)])
-    for (const n of Array.from({ length: 39 }, (_, index) => index + 2)) {
+    for (const n of Array.from({ length: MAX_RUN_EXCERPTS - 1 }, (_, index) => index + 2)) {
       registry.show(chunkRow({ id: `filler-${n}`, unitKey: `thread:filler-${n}` }), { whole: false, foundBy: ["keyword"] })
     }
 
     const run = await lookUp("ENG-142", "owner", "2026-12-01").run(contextOf(bench, registry))
 
     expect(run).toStrictEqual({ text: NOT_RUN.full, notRun: true })
-    expect(registry.size()).toBe(40)
+    expect(registry.size()).toBe(MAX_RUN_EXCERPTS)
     expect(reads(bench)).toEqual([])
   })
 })

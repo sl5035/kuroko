@@ -1,18 +1,11 @@
 import type { RetrievalLeg } from "../index/types"
 import type { ChunkRow } from "../store/chunks"
-import {
-  excerptBlock,
-  excerptOf,
-  recordExcerpt,
-  wrapExcerpts,
-  type EvidencePack,
-  type Excerpt,
-  type PackedRecord,
-  type SupersededOf
-} from "./evidence"
+import type { LineTimes } from "../store/documentLines"
+import { excerptBlock, excerptOf, recordExcerpt, wrapExcerpts, type EvidencePack, type Excerpt, type PackedRecord } from "./evidence"
+import { MOST_OPENED } from "./fill"
 
-/** The most excerpts one answer may show its model, those of its first search among them. */
-export const MAX_RUN_EXCERPTS = 40
+/** The most excerpts one answer may show its model: as many as its first search can, and forty more. */
+export const MAX_RUN_EXCERPTS = MOST_OPENED + 40
 /** The most characters those excerpts may take together, each counted as its block: label line and text. */
 export const MAX_RUN_CHARS = 48_000
 /** The most characters a search's excerpt may take as a block: a longer one is cut short at a line break. */
@@ -56,18 +49,18 @@ export interface ExcerptRegistry {
   pack(): EvidencePack
   /** The numbers of the excerpts only search by meaning found, and of the records only those name. */
   byMeaningAlone(): Set<number>
-  /** Whether it can show nothing new: it holds forty excerpts, or 48,000 characters. */
+  /** Whether it can show nothing new: it holds 140 excerpts, or 48,000 characters. */
   full(): boolean
 }
 
 /**
- * A registry that starts from the first search's pack, under its numbers and with its marks; `byMeaning` names those of its excerpts only
- * search by meaning found, and `supersededOf` marks a chunk it shows under a new number.
+ * A registry that starts from the first search's pack, under its numbers and with its lines' days; `byMeaning` names those of its excerpts
+ * only search by meaning found, and `writtenOf` gives the days of the lines of a chunk it shows under a new number.
  */
 export function createExcerptRegistry(
   first: EvidencePack,
   byMeaning: ReadonlySet<number>,
-  supersededOf: SupersededOf = () => []
+  writtenOf: (chunk: ChunkRow) => LineTimes | undefined = () => undefined
 ): ExcerptRegistry {
   // Excerpt n at index n - 1, where every reader of a pack looks: one shown longer later is replaced in place, never appended.
   const excerpts = [...first.excerpts]
@@ -81,8 +74,8 @@ export function createExcerptRegistry(
   function widen(n: number): Shown {
     const shown = excerpts[n - 1]
     if (shown === undefined || !shown.cut) return { status: "again", n }
-    // From the chunk it was first shown from, with its mark: a number names one text, and the checks find a chunk cut again since.
-    const wider = excerptOf(shown.chunk, n, MAX_RUN_CHARS - used() + excerptBlock(shown).length, shown.superseded)
+    // From the chunk it was first shown from, with its lines' days: a number names one text, and the checks find a chunk cut again since.
+    const wider = excerptOf(shown.chunk, n, MAX_RUN_CHARS - used() + excerptBlock(shown).length, { written: shown.written })
     if (wider === undefined || wider.text.length <= shown.text.length) return { status: "again", n }
     excerpts[n - 1] = wider
     return { status: "whole", n }
@@ -99,11 +92,7 @@ export function createExcerptRegistry(
       const n = excerpts.length + 1
       const left = MAX_RUN_CHARS - used()
       const room = whole ? left : Math.min(MAX_SEARCH_EXCERPT_CHARS, left)
-      // Asked once a chunk fits without a mark: reading it brings items up to date, which a chunk never shown must not cost.
-      const plain = n > MAX_RUN_EXCERPTS ? undefined : excerptOf(chunk, n, room)
-      if (plain === undefined) return { status: "full" }
-      const marks = supersededOf(chunk)
-      const excerpt = marks.length === 0 ? plain : excerptOf(chunk, n, room, marks)
+      const excerpt = n > MAX_RUN_EXCERPTS ? undefined : excerptOf(chunk, n, room, { written: writtenOf(chunk) })
       if (excerpt === undefined) return { status: "full" }
       excerpts.push(excerpt)
       numbers.set(chunk.id, n)

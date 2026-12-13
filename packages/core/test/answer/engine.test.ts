@@ -4,28 +4,23 @@ import { shownLines, type AnswerEvent, type AnswerLine, type FollowUpSeams } fro
 import type { BringUpToDate } from "../../src/answer/entityRoute"
 import { CHECK_PROMPT } from "../../src/answer/prompts/check"
 import { fastBrief } from "../../src/answer/prompts/fast"
-import type { SourceEvent } from "../../src/connectors/contract"
 import type { Retrieval } from "../../src/index/types"
 import { disconnectAccount, disconnectHandlers } from "../../src/ingest/disconnect"
 import { drain } from "../../src/ingest/jobs"
 import { buildBrief, type MeetingBrief } from "../../src/ledger/brief"
-import { recomputeKey } from "../../src/ledger/facts"
 import { entityIdOf } from "../../src/ledger/ids"
-import { TIERS } from "../../src/ledger/predicates"
 import { subjectTimeline } from "../../src/ledger/timeline"
 import type { BudgetStanding } from "../../src/models/budget"
 import { ProviderError, type LlmImage, type LlmReplay, type LlmToolCall, type LlmUsage, type ModelRole } from "../../src/models/types"
 import { KurokoError } from "../../src/platform/errors"
 import { insertAccount, readAccount } from "../../src/store/accounts"
-import { answerHasErasedObject, readAnswer, type AnswerTrigger, type LineCheck } from "../../src/store/answers"
+import { readAnswer, type AnswerTrigger, type LineCheck } from "../../src/store/answers"
 import type { StoredCalendarEvent } from "../../src/store/calendar"
-import { ownUnitChunks, readChunk } from "../../src/store/chunks"
-import { insertClaim } from "../../src/store/claims"
-import { newestVersion, readHead, storedVersion, type ObjectRef } from "../../src/store/events"
+import { readChunk } from "../../src/store/chunks"
+import { newestVersion, type ObjectRef } from "../../src/store/events"
 import { appendMeetingLine, type MeetingChannel } from "../../src/store/meetings"
 import type { BudgetClass } from "../../src/store/modelCalls"
 import { writeSetting } from "../../src/store/settings"
-import { foundTopic, keepQuestions } from "../../src/store/topics"
 import { FakeClock, type MemoryLogger } from "../../src/testing/index"
 import {
   ACCOUNT,
@@ -34,7 +29,6 @@ import {
   comment,
   connect,
   deriveQueued,
-  document,
   issue,
   message,
   openBench,
@@ -66,7 +60,6 @@ import {
   OWNER_TITLE,
   pause,
   QUESTION,
-  RECORD_HEADLINE,
   retrieverOf,
   ROTATION,
   said,
@@ -74,12 +67,10 @@ import {
   seededBench,
   STATED_OWNER,
   statedBench,
-  STATING_TITLE,
   threw,
   Told,
   TRACKED_LINE,
   TRACKED_QUESTION,
-  TRACKED_RECORD,
   TRACKED_TITLE,
   trackedBench,
   trackedTicket,
@@ -155,6 +146,13 @@ const TICKET: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "iss
 const NO_FOLLOW_UP = { rounds: null, toolCalls: null, refusedCalls: null, deepInputTokens: null, deepOutputTokens: null, followUpMs: null }
 /** The fields of the log line an engine wrote of its one answer. */
 const logged = ({ records }: MemoryLogger) => records.find((record) => record.event === "timing")?.fields
+
+/** How much of the budget the excerpts sent in the fast path's message took: each excerpt with the blank line after it. */
+function filledChars(runner: ScriptedRunner): number {
+  const text = runner.callsTo("answer.fast")[0]?.request.messages[0]?.text ?? ""
+  const block = text.slice(text.indexOf("<evidence>\n") + "<evidence>\n".length, text.indexOf("\n</evidence>"))
+  return block.length + "\n\n".length
+}
 
 /** What the two excerpts the made-up reply cites are told and stored as. */
 function citations(bench: Bench) {
@@ -236,7 +234,7 @@ describe("ask", () => {
         text: null,
         lines: null,
         trail: null,
-        promptVersion: "fast-10",
+        promptVersion: "fast-11",
         checkVersion: null,
         timings: null,
         citations: [],
@@ -354,15 +352,14 @@ describe("ask", () => {
         { n: 2, kind: "bullet", state: "not_confirmed", reason: "not_stated" }
       ],
       trail: null,
-      promptVersion: "fast-10",
+      promptVersion: "fast-11",
       checkVersion: "check-1",
       timings: NO_TIMINGS,
       citations: citations(bench).stored,
       verdict: null
     })
-    // The issue's title names its key, so its record is packed last, cited and read as the issue's chunk.
     expect(reads(bench)).toEqual(
-      [...ALL_TITLES, OWNER_TITLE].map((title) => ({
+      ALL_TITLES.map((title) => ({
         at: ASKED_AT,
         actor: "answer",
         purposeRef: id,
@@ -403,7 +400,7 @@ describe("ask", () => {
           trigger: "auto",
           outcome: "cited",
           reason: null,
-          factsMs: 0,
+          factsMs: null,
           retrievalMs: 35,
           firstTextMs: 480,
           firstLineMs: 515,
@@ -414,8 +411,11 @@ describe("ask", () => {
           vector: "timed_out",
           hits: 3,
           stale: 0,
-          excerpts: 4,
-          superseded: 0,
+          fillMs: 0,
+          opened: 3,
+          shown: 3,
+          filledChars: filledChars(runner),
+          excerpts: 3,
           lines: 1,
           confirmed: 0,
           notConfirmed: 1,
@@ -425,7 +425,6 @@ describe("ask", () => {
           droppedNumber: 1,
           droppedName: 0,
           droppedLink: 0,
-          droppedSuperseded: 0,
           droppedStale: 0,
           droppedHeld: 0,
           droppedWithdrawn: 0,
@@ -1011,9 +1010,23 @@ describe("an answer that says nothing is recorded", () => {
     expect(readAnswer(bench.db, id)).toMatchObject({ state: "not_recorded", reason, text: null, citations: [] })
   })
 
-  test("is stored and told as stale when one hit of several has changed since it was cut: the older rest is not asked about", async () => {
+  test("asks about the rest of the hits when one of several has changed since it was cut, and counts it", async () => {
     const bench = await seededBench()
-    const { engine, runner, told } = engineOver(bench, ALL_TITLES)
+    const { engine, runner, told, logger } = engineOver(bench, ALL_TITLES)
+    append(bench, [STALE_OWNER])
+    runner.reply(said("NOT_RECORDED\n"), ended())
+
+    const id = engine.ask({ question: QUESTION, trigger: "typed" })
+    const end = await told.end(id)
+
+    expect(end).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
+    expect(runner.calls.map(({ request }) => request.messages[0]?.text.match(/^\[E\d+\]/gm) ?? [])).toEqual([["[E1]", "[E2]"]])
+    expect(logged(logger)).toMatchObject({ hits: 3, stale: 1, opened: 3, shown: 2, excerpts: 2 })
+  })
+
+  test("is stored and told as stale when every hit has changed since it was cut: nothing is asked about", async () => {
+    const bench = await seededBench()
+    const { engine, runner, told } = engineOver(bench, [OWNER_TITLE])
     append(bench, [STALE_OWNER])
     runner.reply(said("NOT_RECORDED\n"), ended())
 
@@ -2242,10 +2255,6 @@ describe("the check of what a line claims", () => {
     "[E3] source: gdrive · title: Billing migration design · date: 2026-10-10 · visibility: public",
     "[E3.1] Dual-write runs for two weeks before the cutover.",
     "[E3.2] The cap on webhook retries is 3.",
-    "",
-    "[E4] source: linear · record of the issue: ENG-101 Migrate billing to the new ledger service · visibility: public",
-    "[E4.1] status: In Review, from when it was made, holds today",
-    "[E4.2] due date: 2026-11-21, from when it was made, holds today",
     "</evidence>"
   ]
 
@@ -3895,8 +3904,7 @@ describe("a line that rests on search by meaning alone, in a store whose setting
 
     expect(end).toMatchObject({ outcome: "not_recorded", reason: "model_said_so", legs: ALL_LEGS_OK })
     expect(runner.callsTo("answer.fast")).toHaveLength(1)
-    // Every hit, and after them the record of the issue the first names by its key.
-    expect(logged(logger)).toMatchObject({ hits: 3, excerpts: 4 })
+    expect(logged(logger)).toMatchObject({ hits: 3, excerpts: 3 })
   })
 
   test("is told at once, as any line is, while the setting is off, as it ships: its check is still under way then", async () => {
@@ -4173,7 +4181,7 @@ describe("an answer that code composed from the record", () => {
       lines: [{ n: 1, kind: "headline", state: "confirmed", reason: "record" }],
       trail: null,
       // Written as the question is asked, before anything knows which path answers it.
-      promptVersion: "fast-10",
+      promptVersion: "fast-11",
       checkVersion: null,
       timings: { retrievalMs: null, firstTextMs: null, firstLineMs: 0, firstConfirmedMs: 0, totalMs: 0 },
       citations: [{ n: 1, chunkId: chunkTitled(bench.db, TRACKED_TITLE), source: "linear", objectId: "issue-142", eventSeq: 3 }],
@@ -4292,8 +4300,11 @@ describe("an answer that code composed from the record", () => {
           vector: null,
           hits: 0,
           stale: 0,
+          fillMs: null,
+          opened: null,
+          shown: null,
+          filledChars: null,
           excerpts: 1,
-          superseded: 0,
           lines: 1,
           confirmed: 1,
           notConfirmed: 0,
@@ -4303,7 +4314,6 @@ describe("an answer that code composed from the record", () => {
           droppedNumber: 0,
           droppedName: 0,
           droppedLink: 0,
-          droppedSuperseded: 0,
           droppedStale: 0,
           droppedHeld: 0,
           droppedWithdrawn: 0,
@@ -4401,456 +4411,23 @@ describe("an answer that code composed from the record", () => {
   })
 })
 
-describe("an answer whose model was sent a tracker's record", () => {
-  const SUBJECT = entityIdOf(TICKET)
-  /** The line that only the ticket's record states, citing it. */
-  const RECORD_LINE = `${RECORD_HEADLINE} [E2]`
-  /** A line that the mention states, citing the mention alone. */
-  const MENTION_LINE = "Maya Okafor is rotating the signing keys [E1]"
-  /** A line that the kick-off states, citing it: the kick-off names no key. */
-  const KICKOFF_LINE = "Maya Okafor is leading the billing migration [E1]"
-
-  /** Asks an engine whose model replies with this one line, and returns the answer's id once the answer has ended. */
-  async function answered({ engine, runner, told }: Setup, line: string, question = ROTATION): Promise<string> {
+describe("an answer whose excerpt names an item by key", () => {
+  test("is cut from the excerpt's own object alone: the item's record was not sent, and deleting the item leaves what the answer said", async () => {
+    const bench = await mentionBench()
+    const { engine, runner, told } = engineOver(bench, [MENTION_TITLE])
+    const line = "Maya Okafor is rotating the signing keys [E1]"
     runner.reply(said(`${line}\n`), ended())
-    const id = engine.ask({ question, trigger: "typed" })
+
+    const id = engine.ask({ question: ROTATION, trigger: "typed" })
     await told.end(id)
-    return id
-  }
-
-  /** The objects an answer is stored as cut from. */
-  function objectsOf(bench: Bench, answerId: string): unknown[] {
-    return bench.db.all(
-      "SELECT account_id AS accountId, source, object_id AS objectId FROM answer_object WHERE answer_id = ? ORDER BY source, object_id",
-      answerId
-    )
-  }
-
-  test("stores the record a line cites as the item's chunk and live event, with the item as an object and the chunk as read", async () => {
-    const bench = await mentionBench()
-    const setup = engineOver(bench, [MENTION_TITLE])
-
-    const id = await answered(setup, RECORD_LINE)
-
-    const mention = chunkTitled(bench.db, MENTION_TITLE)
-    const ticket = ownUnitChunks(bench.db, TICKET).at(-1)?.id
-    const cited = { n: 2, chunkId: ticket, source: "linear", objectId: "issue-142", eventSeq: readHead(bench.db, TICKET)?.latestSeq }
-    const shown = {
-      ...cited,
-      title: TRACKED_TITLE,
-      url: "https://tracker.example.test/issue/issue-142",
-      ts: "2026-12-03T12:00:00.000Z",
-      visibility: "public"
-    }
-    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: RECORD_LINE })
-    expect(readAnswer(bench.db, id)?.citations).toEqual([cited])
-    expect(setup.told.events.filter((event) => event.type === "citations")).toEqual([
-      { type: "citations", answerId: id, citations: [shown] }
-    ])
-    expect(objectsOf(bench, id)).toEqual([
-      { accountId: ACCOUNT, source: "linear", objectId: "issue-142" },
-      { accountId: ACCOUNT, source: "slack", objectId: "m-mention" }
-    ])
-    expect(reads(bench)).toEqual([mention, ticket].map((chunkId) => ({ at: ASKED_AT, actor: "answer", purposeRef: id, chunkId })))
-  })
-
-  test("erases what it said once the item is deleted, whether the line cited the record or not", async () => {
-    const bench = await mentionBench()
-    const setup = engineOver(bench, [MENTION_TITLE])
-    const citing = await answered(setup, RECORD_LINE)
-    const notCiting = await answered(setup, MENTION_LINE)
-    const before = [citing, notCiting].map((id) => readAnswer(bench.db, id)?.text)
-
     const deleted = append(bench, [removal("tombstone", trackedTicket(3), "2026-12-04T15:01:00.000Z")])
 
-    const erased = { state: "cited", text: null, lines: null }
-    expect(before).toEqual([RECORD_LINE, MENTION_LINE])
-    expect(deleted.erasedAnswers.toSorted()).toEqual([citing, notCiting].toSorted())
-    expect([citing, notCiting].map((id) => readAnswer(bench.db, id))).toMatchObject([erased, erased])
-  })
-
-  test("erases what it said once the item's account is removed, though no line cited the record", async () => {
-    const bench = openBench(new FakeClock(NOW))
-    connect(bench.db, OTHER_ACCOUNT)
-    // The ticket is the other account's and the messages the bench's own: only the record's object ties an answer to that account.
-    append(bench, [trackedTicket(0), trackedTicket(1), trackedTicket(3)], { accountId: OTHER_ACCOUNT })
-    append(bench, [MENTION_MESSAGE, KICKOFF_MESSAGE])
-    await deriveQueued(bench)
-    const overTheMention = await answered(engineOver(bench, [MENTION_TITLE]), MENTION_LINE)
-    const overTheKickoff = await answered(engineOver(bench, [KICKOFF_TITLE]), KICKOFF_LINE, QUESTION)
-    const before = {
-      cited: readAnswer(bench.db, overTheMention)?.citations.map(({ n }) => n),
-      objects: [objectsOf(bench, overTheMention), objectsOf(bench, overTheKickoff)]
-    }
-    const erased: string[] = []
-
-    disconnectAccount(bench, OTHER_ACCOUNT)
-    const removed = await drain(bench, disconnectHandlers({ ...bench, onAnswersErased: (answerIds) => void erased.push(...answerIds) }))
-
-    expect(before).toEqual({
-      cited: [1],
-      objects: [
-        [
-          { accountId: OTHER_ACCOUNT, source: "linear", objectId: "issue-142" },
-          { accountId: ACCOUNT, source: "slack", objectId: "m-mention" }
-        ],
-        [{ accountId: ACCOUNT, source: "slack", objectId: "m-kickoff" }]
-      ]
-    })
-    expect(removed).toMatchObject({ failed: 0 })
-    expect(erased).toEqual([overTheMention])
-    expect(readAnswer(bench.db, overTheMention)).toMatchObject({ state: "cited", text: null, lines: null })
-    expect(readAnswer(bench.db, overTheKickoff)?.text).toBe(KICKOFF_LINE)
-  })
-
-  test("keeps what it said when the item goes out of sight afterwards, as for any excerpt", async () => {
-    const bench = await mentionBench()
-    const id = await answered(engineOver(bench, [MENTION_TITLE]), RECORD_LINE)
-    const before = readAnswer(bench.db, id)
-
-    const gone = append(bench, [removal("absent", trackedTicket(3), "2026-12-04T16:00:00.000Z")])
-    upToDateOn(bench)(SUBJECT)
-
-    // Nothing is believed of the ticket any more, and only a deletion or a removal erases what an answer said.
-    expect(subjectTimeline(bench.db, SUBJECT)?.keys).toEqual([])
-    expect(gone.erasedAnswers).toEqual([])
-    expect(before).toMatchObject({ text: RECORD_LINE, lines: [{ n: 1, kind: "headline", ...NOT_STATED }] })
-    expect(readAnswer(bench.db, id)).toEqual(before)
-  })
-
-  test.each([
-    ["stays, not confirmed, while the setting that lets a line be withdrawn is off", false, "not_confirmed", "cited", null],
-    ["is withdrawn where the setting lets it be, and the answer ends as not recorded", true, "withdrawn", "not_recorded", "unsupported"]
-  ] as const)(
-    "puts the record's lines to the checker as dated segments: a line the mention states, found replaced by the record's owner now, %s",
-    async (_how, withdraw, state, outcome, reason) => {
-      const bench = await mentionBench()
-      writeSetting(bench.db, "answer.withdraw", withdraw)
-      const { engine, runner, told } = engineOver(bench, [MENTION_TITLE])
-      runner.reply(said(`${MENTION_LINE}\n`), ended())
-      // The mention was posted on 2026-10-10, and the record's second line holds the owner from 2026-12-01, a change the tracker recorded.
-      runner.check(said(verdict("SUPERSEDED", ["E1.1"], ["E2.2"])), ended())
-
-      const id = engine.ask({ question: ROTATION, trigger: "typed" })
-      const end = await told.end(id)
-
-      expect(runner.callsTo("classify")[0]?.request.cachedContext?.split("\n")).toEqual([
-        CHECK_PROMPT.notice,
-        "<evidence>",
-        "[E1] source: slack · title: #launch, 2026-10-10 09:00 · date: 2026-10-10 · visibility: public",
-        "[E1.1] Maya Okafor (2026-10-10 09:00): Maya Okafor is rotating the signing keys before the audit, tracked in ENG-142.",
-        "",
-        "[E2] source: linear · record of the issue: ENG-142 Rotate the signing keys · visibility: public",
-        ...TRACKED_RECORD.map(({ text }, index) => `[E2.${index + 1}] ${text}`),
-        "</evidence>"
-      ])
-      expect(end).toMatchObject({ outcome, reason })
-      expect(checksTold(told, id)).toEqual([{ n: 1, state, reason: "superseded" }])
-      expect(readAnswer(bench.db, id)?.lines).toEqual([{ n: 1, kind: "headline", state, reason: "superseded" }])
-    }
-  )
-
-  test("dates a record's line by the day its value began, not the item's last version: a mention in between is not replaced", async () => {
-    const bench = await trackedBench()
-    // Posted after the hand-over of 2026-12-01 that the record's second line dates, and before the ticket's version of 2026-12-03.
-    const text = "Maya Okafor is rotating the signing keys, tracked in ENG-142."
-    append(bench, [message("m-mention", { text, createdAt: "2026-12-02T09:00:00.000Z" })])
-    await deriveQueued(bench)
-    writeSetting(bench.db, "answer.withdraw", true)
-    const { engine, runner, told } = engineOver(bench, ["#launch, 2026-12-02 09:00"])
-    runner.reply(said(`${MENTION_LINE}\n`), ended())
-    runner.check(said(verdict("SUPERSEDED", ["E1.1"], ["E2.2"])), ended())
-
-    const id = engine.ask({ question: ROTATION, trigger: "typed" })
-    const end = await told.end(id)
-
-    const evidence = runner.callsTo("classify")[0]?.request.cachedContext?.split("\n")
-    expect(evidence).toContain("[E1.1] Maya Okafor (2026-12-02 09:00): Maya Okafor is rotating the signing keys, tracked in ENG-142.")
-    expect(evidence).toContain("[E2.2] owner: Theo Brandt, from 2026-12-01, holds today")
-    expect(end).toMatchObject({ outcome: "cited", reason: null })
-    expect(checksTold(told, id)).toEqual([{ n: 1, state: "not_confirmed", reason: "unordered" }])
-  })
-})
-
-describe("an answer whose model was sent a topic's record", () => {
-  const TOPIC = "topic-retry-cap"
-  const STATED_AT = "2026-10-05T14:00:00.000Z"
-  const DECIDED_AT = "2026-10-28T14:30:00.000Z"
-  const FIVE = "Webhook retries are capped at 5"
-  const THREE = "Decision: cap webhook retries at 3"
-  const CAP_QUESTION = "What is the cap on webhook retries?"
-  // A made-up design document that states a cap, and a thread that decides another: no excerpt of the document is in the pack.
-  const DESIGN = document("doc-retries", {
-    title: "Webhook design",
-    createdAt: STATED_AT,
-    text: `# Webhooks\n\nHandlers are idempotent on the event id. ${FIVE}, with backoff.\n`
-  })
-  const ROOT = message("m-retries", { containerName: "billing-migration", createdAt: "2026-10-28T14:00:00.000Z", text: "Webhook retries?" })
-  const DECISION = message("m-decision", {
-    containerName: "billing-migration",
-    parentId: "m-retries",
-    createdAt: DECIDED_AT,
-    authorName: "Jonas Reiter",
-    text: `Agreed. ${THREE}.`
-  })
-  // The cap as it was first stated in a private channel, where the design document does not state it.
-  const IN_PRIVATE = message(
-    "m-leads",
-    { containerId: "C-leads", containerName: "leads", createdAt: STATED_AT, text: `${FIVE}, for now.` },
-    { visibility: "private" }
-  )
-
-  /** Stores a decision a model read from the live version of the event's object, quoted where its words stand, on the topic. */
-  function decide(bench: Bench, event: SourceEvent, words: string, at: string, valueKey: string): void {
-    const object = { accountId: ACCOUNT, source: event.source, objectId: event.objectId }
-    const eventSeq = readHead(bench.db, object)?.latestSeq ?? 0
-    const start = storedVersion(bench.db, eventSeq)?.text?.indexOf(words) ?? -1
-    const id = `claim:${event.objectId}:${start}`
-    const quote = { speechAct: "decides" as const, start, end: start + words.length }
-    const value = { valueKind: "text" as const, valueKey, valueText: words, valueCategory: null, effectiveFrom: at, assertedAt: at, quote }
-    const read = { id, eventSeq, ordinal: start, op: "set" as const, effectiveBasis: "stated" as const, method: "llm" as const }
-    insertClaim(bench.db, {
-      ...object,
-      ...read,
-      ...value,
-      subjectId: TOPIC,
-      predicate: "decision",
-      actorIdentityId: null,
-      tier: TIERS.written,
-      derivationId: id
-    })
-    keepQuestions(bench.db, [{ claimId: id, question: "What is the webhook retry cap?", names: true }])
-  }
-
-  /** The made-up world with the 5 the event stated and the 3 the thread decided, cut into chunks and folded into the topic's facts. */
-  async function decidedBench(replaced: SourceEvent): Promise<Bench> {
-    const bench = openBench(new FakeClock(NOW))
-    append(bench, [replaced, ROOT, DECISION])
-    await deriveQueued(bench)
-    foundTopic(bench.db, { id: TOPIC, createdAt: STATED_AT })
-    decide(bench, replaced, FIVE, STATED_AT, "number:5")
-    decide(bench, DECISION, THREE, DECIDED_AT, "number:3")
-    recomputeKey(bench.db, { subjectId: TOPIC, predicate: "decision" }, ASKED_AT)
-    return bench
-  }
-
-  /** An engine whose search finds the thread's chunk alone, and whose model replies with this one line. */
-  async function askedOver(bench: Bench, line: string, trigger: AnswerTrigger = "typed"): Promise<Setup & { id: string; thread: string }> {
-    const thread = bench.db.get<{ id: string }>("SELECT id FROM chunk WHERE instr(text, ?) > 0", THREE)?.id ?? "none"
-    const setup = engineOver(bench, [], { retrieve: retrieverOf(bench, [thread]).retrieve })
-    setup.runner.reply(said(`${line}\n`), ended())
-    const id = setup.engine.ask({ question: CAP_QUESTION, trigger })
-    await setup.told.end(id)
-    return { ...setup, id, thread }
-  }
-
-  /** The objects an answer is stored as cut from. */
-  function objectsOf(bench: Bench, answerId: string): unknown[] {
-    return bench.db.all(
-      "SELECT account_id AS accountId, source, object_id AS objectId FROM answer_object WHERE answer_id = ? ORDER BY source, object_id",
-      answerId
-    )
-  }
-
-  // With the objects of the excerpts' chunks alone, the document would be none of them, and its deletion would leave the answer's words.
-  test.each<[string, AnswerTrigger]>([
-    ["asked and shown", "typed"],
-    ["prepared before anyone asked and never shown", "suggested"]
-  ])(
-    "names the object of every claim behind the record, and an answer %s goes with the replaced decision's document",
-    async (_how, trigger) => {
-      const bench = await decidedBench(DESIGN)
-      const { id, runner } = await askedOver(bench, "The cap on webhook retries is 3 (was 5) [E2]", trigger)
-      const before = { text: readAnswer(bench.db, id)?.text, objects: objectsOf(bench, id) }
-
-      const deleted = append(bench, [removal("tombstone", DESIGN, "2026-12-04T15:01:00.000Z")])
-
-      expect(runner.callsTo("answer.fast")[0]?.request.messages[0]?.text).toContain(`[E2] record of a decision · visibility: public\n`)
-      expect(before).toEqual({
-        text: "The cap on webhook retries is 3 (was 5) [E2]",
-        objects: [
-          { accountId: ACCOUNT, source: "gdrive", objectId: "doc-retries" },
-          { accountId: ACCOUNT, source: "slack", objectId: "m-decision" },
-          { accountId: ACCOUNT, source: "slack", objectId: "m-retries" }
-        ]
-      })
-      expect(deleted.erasedAnswers).toEqual([id])
-      expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null, lines: null })
-    }
-  )
-
-  test("shows a cited record as private where its replaced decision was read from a private channel, and a cited chunk as its chunk", async () => {
-    const bench = await decidedBench(IN_PRIVATE)
-    const { id, told, thread } = await askedOver(bench, "The cap on webhook retries is 3 (was 5) [E1][E2]")
-
-    const shown = told.events.flatMap((event) => (event.type === "citations" ? event.citations : []))
-    const cited = { chunkId: thread, source: "slack", objectId: "m-retries" }
-    expect(shown).toMatchObject([
-      { n: 1, ...cited, visibility: "public" },
-      { n: 2, ...cited, visibility: "private" }
-    ])
-    expect(readAnswer(bench.db, id)?.citations.map(({ n, chunkId }) => [n, chunkId])).toEqual([
-      [1, thread],
-      [2, thread]
-    ])
-    expect(objectsOf(bench, id)).toContainEqual({ accountId: ACCOUNT, source: "slack", objectId: "m-leads" })
-  })
-
-  // Neither the document nor the ticket has an excerpt: the record alone sent the one, the mark alone the other.
-  test("names the objects behind the record and the item a mark names, where the excerpt that states the decision is marked", async () => {
-    const decidedAt = "2026-11-25T09:00:00.000Z"
-    const stating = message("m-cap", {
-      containerId: "C-platform",
-      containerName: "platform",
-      createdAt: decidedAt,
-      text: `${THREE}. ${STATED_OWNER}.`
-    })
-    const bench = await statedBench(stating, [DESIGN])
-    foundTopic(bench.db, { id: TOPIC, createdAt: STATED_AT })
-    decide(bench, DESIGN, FIVE, STATED_AT, "number:5")
-    decide(bench, stating, THREE, decidedAt, "number:3")
-    recomputeKey(bench.db, { subjectId: TOPIC, predicate: "decision" }, ASKED_AT)
-    const { engine, runner, told } = engineOver(bench, ["#platform, 2026-11-25 09:00"])
-    runner.reply(said("The cap on webhook retries is 3 (was 5) [E2]\n"), ended())
-
-    const id = engine.ask({ question: CAP_QUESTION, trigger: "typed" })
-    const end = await told.end(id)
-
-    const sent = runner.callsTo("answer.fast")[0]?.request.messages[0]?.text
-    expect(sent).toContain(
-      "[E1] source: slack · title: #platform, 2026-11-25 09:00 · date: 2026-11-25 · visibility: public · superseded: owner of ENG-142 on 2026-12-01\n"
-    )
-    expect(sent).toContain("[E2] record of a decision · visibility: public\n")
-    expect(end).toMatchObject({ outcome: "cited", reason: null })
-    expect(objectsOf(bench, id)).toEqual([
-      { accountId: ACCOUNT, source: "gdrive", objectId: "doc-retries" },
-      { accountId: ACCOUNT, source: "linear", objectId: "issue-142" },
-      { accountId: ACCOUNT, source: "slack", objectId: "m-cap" }
-    ])
-  })
-
-  // No chunk of the pack is the document's: the record alone holds its words, and a check of the line would be sent them.
-  test("puts no line to its check once the replaced decision's document was deleted after the question", async () => {
-    const bench = await decidedBench(DESIGN)
-    const thread = bench.db.get<{ id: string }>("SELECT id FROM chunk WHERE instr(text, ?) > 0", THREE)?.id ?? "none"
-    const { engine, runner, told } = engineOver(bench, [], { retrieve: retrieverOf(bench, [thread]).retrieve })
-    const beforeTheLine = pause()
-    runner.reply(beforeTheLine.step, said("The cap on webhook retries is 3 (was 5) [E2]\n"), ended())
-
-    const id = engine.ask({ question: CAP_QUESTION, trigger: "typed" })
-    await beforeTheLine.reached
-    append(bench, [removal("tombstone", DESIGN, "2026-12-04T15:01:00.000Z")])
-    const callsAtTheDeletion = runner.calls.length
-    beforeTheLine.resume()
-    const end = await told.end(id)
-
-    expect(runner.callsTo("answer.fast")[0]?.request.messages[0]?.text).toContain(`[E2] record of a decision · visibility: public\n`)
-    expect(runner.calls.slice(callsAtTheDeletion)).toEqual([])
-    expect(told.kinds(id)).not.toContain("line")
-    expect(end).toMatchObject({ outcome: "not_recorded", reason: "source_stale" })
-  })
-})
-
-describe("an answer whose model was sent an excerpt marked as stating a value a later change replaced", () => {
-  // A message in a channel of its own that the search finds beside the marked one: nothing was read from it, and a line can rest on it.
-  const EXPIRY = message("m-expiry", {
-    authorName: "Jonas Reiter",
-    containerId: "C-audit",
-    containerName: "audit",
-    text: "The signing keys expire at the end of the quarter."
-  })
-  const EXPIRY_TITLE = "#audit, 2026-10-10 09:00"
-  const EXPIRY_LINE = "The signing keys expire at the end of the quarter [E2]"
-  /** The ticket's deletion, dated a minute after the questions here are asked. */
-  const TICKET_DELETED = removal("tombstone", trackedTicket(1), "2026-12-04T15:01:00.000Z")
-
-  /** The objects an answer is stored as cut from. */
-  function objectsOf(bench: Bench, answerId: string): unknown[] {
-    return bench.db.all(
-      "SELECT account_id AS accountId, source, object_id AS objectId FROM answer_object WHERE answer_id = ? ORDER BY source, object_id",
-      answerId
-    )
-  }
-
-  test("counts in its one log line the excerpt marked and the line dropped for resting on it, and logs no word of the mark", async () => {
-    const bench = await statedBench()
-    const { engine, runner, told, logger } = engineOver(bench, [STATING_TITLE])
-    runner.reply(said(`${STATED_OWNER}. [E1]\n`), ended())
-
-    const id = engine.ask({ question: ROTATION, trigger: "typed" })
-    const end = await told.end(id)
-
-    expect(end).toMatchObject({ outcome: "not_recorded", reason: "unsupported" })
-    expect(runner.calls.map(({ role }) => role)).toEqual(["answer.fast"])
-    expect(logged(logger)).toMatchObject({ excerpts: 2, superseded: 1, droppedSuperseded: 1, droppedName: 0, droppedNumber: 0, lines: 0 })
-    logger.assertNoContent(["ENG-142", "2026-12-01", "owner of", "Maya Okafor", "signing keys"])
-  })
-
-  // No excerpt is the ticket's: the mark alone sent its key, and its deletion would leave what the answer said without it.
-  test.each<[string, AnswerTrigger]>([
-    ["asked and shown", "typed"],
-    ["prepared before anyone asked and never shown", "suggested"]
-  ])("names the item a mark names among its objects, and an answer %s goes with the item", async (_how, trigger) => {
-    const bench = await statedBench(UNKEYED_MESSAGE, [EXPIRY])
-    const { engine, runner, told } = engineOver(bench, [UNKEYED_TITLE, EXPIRY_TITLE])
-    runner.reply(said(`${EXPIRY_LINE}\n`), ended())
-    const id = engine.ask({ question: ROTATION, trigger })
-    await told.end(id)
-    const before = { text: readAnswer(bench.db, id)?.text, objects: objectsOf(bench, id), erased: answerHasErasedObject(bench.db, id) }
-
-    const deleted = append(bench, [TICKET_DELETED])
-
-    expect(runner.callsTo("answer.fast")[0]?.request.messages[0]?.text).toContain(" · superseded: owner of ENG-142 on 2026-12-01\n")
-    expect(before).toEqual({
-      text: EXPIRY_LINE,
-      objects: [
-        { accountId: ACCOUNT, source: "linear", objectId: "issue-142" },
-        { accountId: ACCOUNT, source: "slack", objectId: "m-expiry" },
-        { accountId: ACCOUNT, source: "slack", objectId: "m-unkeyed" }
-      ],
-      erased: false
-    })
-    expect(deleted.erasedAnswers).toEqual([id])
-    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null, lines: null })
-    // A prepared answer whose objects an erasure took is never shown: the item is one of them.
-    expect(answerHasErasedObject(bench.db, id)).toBe(true)
-  })
-
-  test("keeps no text when the item a mark names is deleted while the answer is worked out, after a line of it was shown", async () => {
-    const bench = await statedBench(UNKEYED_MESSAGE, [EXPIRY])
-    const { engine, runner, told } = engineOver(bench, [UNKEYED_TITLE, EXPIRY_TITLE])
-    const afterTheLine = pause()
-    runner.reply(said(`${EXPIRY_LINE}\n`), afterTheLine.step, ended())
-
-    const id = engine.ask({ question: ROTATION, trigger: "typed" })
-    await afterTheLine.reached
-    append(bench, [removal("tombstone", trackedTicket(1), "2026-12-04T14:59:00.000Z")])
-    afterTheLine.resume()
-    const end = await told.end(id)
-
-    expect(end).toMatchObject({ outcome: "cited", reason: null })
-    expect(told.kinds(id)).toContain("line")
-    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null })
-    expect(objectsOf(bench, id)).toEqual([])
-  })
-
-  test("shows no line and sends no check once the item a mark names was deleted before the line came", async () => {
-    const bench = await statedBench(UNKEYED_MESSAGE, [EXPIRY])
-    const { engine, runner, told } = engineOver(bench, [UNKEYED_TITLE, EXPIRY_TITLE])
-    const beforeTheLine = pause()
-    runner.reply(beforeTheLine.step, said(`${EXPIRY_LINE}\n`), ended())
-
-    const id = engine.ask({ question: ROTATION, trigger: "typed" })
-    await beforeTheLine.reached
-    append(bench, [TICKET_DELETED])
-    const callsAtTheDeletion = runner.calls.length
-    beforeTheLine.resume()
-    const end = await told.end(id)
-
-    expect(runner.callsTo("answer.fast")[0]?.request.messages[0]?.text).toContain(" · superseded: owner of ENG-142 on 2026-12-01\n")
-    expect(runner.calls.slice(callsAtTheDeletion)).toEqual([])
-    expect(told.kinds(id)).not.toContain("line")
-    expect(end).toMatchObject({ outcome: "not_recorded", reason: "source_stale" })
+    expect(runner.callsTo("answer.fast")[0]?.request.messages[0]?.text).not.toContain("record of the issue")
+    expect(
+      bench.db.all("SELECT account_id AS accountId, source, object_id AS objectId FROM answer_object WHERE answer_id = ?", id)
+    ).toEqual([{ accountId: ACCOUNT, source: "slack", objectId: "m-mention" }])
+    expect(deleted.erasedAnswers).toEqual([])
+    expect(readAnswer(bench.db, id)?.text).toBe(line)
   })
 })
 
@@ -5003,13 +4580,13 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
         text: SLOW_LINE,
         lines: [{ n: 1, kind: "headline", ...NOT_STATED }],
         trail: TRAIL,
-        promptVersion: "fast-10",
+        promptVersion: "fast-11",
         checkVersion: "check-1",
         timings: NO_TIMINGS,
         citations: [{ ...stored, n: 2 }],
         verdict: null
       })
-      expect(followUpOf(bench, id)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-7" })
+      expect(followUpOf(bench, id)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-8" })
       // The fast path's call is the user's; the deeper search, which started by itself, is Kuroko's, its line's check among it.
       expect(runner.calls.map((call) => [call.role, call.purposeRef, call.request.toolChoice, call.request.budget])).toEqual([
         ["answer.fast", id, undefined, "asked"],
@@ -5189,10 +4766,10 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
       ["answer.deep", fourth.answerId]
     ])
     expect([first, second.answerId, third.answerId, fourth.answerId].map((id) => followUpOf(bench, id))).toEqual([
-      { followUpAt: ASKED_AT, followUpVersion: "slow-7" },
+      { followUpAt: ASKED_AT, followUpVersion: "slow-8" },
       { followUpAt: null, followUpVersion: null },
       { followUpAt: null, followUpVersion: null },
-      { followUpAt: ASKED_AT, followUpVersion: "slow-7" }
+      { followUpAt: ASKED_AT, followUpVersion: "slow-8" }
     ])
   })
 
@@ -5216,7 +4793,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     expect(justBefore).toMatchObject({ outcome: "not_recorded", reason: "needs_deep_search" })
     expect(followUpOf(bench, justBefore.answerId)).toEqual({ followUpAt: null, followUpVersion: null })
     expect(aDayLater).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
-    expect(followUpOf(bench, aDayLater.answerId)).toEqual({ followUpAt: "2026-12-05T15:00:00.000Z", followUpVersion: "slow-7" })
+    expect(followUpOf(bench, aDayLater.answerId)).toEqual({ followUpAt: "2026-12-05T15:00:00.000Z", followUpVersion: "slow-8" })
     expect(runner.callsTo("answer.deep")).toHaveLength(21)
   })
 
@@ -5252,8 +4829,11 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
           vector: "ok",
           hits: 1,
           stale: 0,
+          fillMs: 0,
+          opened: 1,
+          shown: 1,
+          filledChars: filledChars(runner),
           excerpts: 3,
-          superseded: 0,
           lines: 1,
           confirmed: 0,
           notConfirmed: 1,
@@ -5263,7 +4843,6 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
           droppedNumber: 1,
           droppedName: 1,
           droppedLink: 0,
-          droppedSuperseded: 0,
           droppedStale: 0,
           droppedHeld: 0,
           droppedWithdrawn: 0,
@@ -5291,7 +4870,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     ])
   })
 
-  test("names among its objects the item a chunk its search showed is marked for, goes with that item, trail and all, and logs the mark's count", async () => {
+  test("shows unmarked a chunk its search found that states a value a later change replaced, and goes only with the objects it was sent", async () => {
     // Words that find the message that states the ticket's owner and names no key: no excerpt is of the ticket.
     const rotationWords = "who rotates the keys"
     const bench = await statedBench(UNKEYED_MESSAGE, [OWNER_ISSUE, KICKOFF_MESSAGE, DESIGN_DOCUMENT])
@@ -5305,36 +4884,21 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
 
     const id = engine.ask({ question: ROTATION, trigger: "typed" })
     const end = await told.end(id)
-    const answer = readAnswer(bench.db, id)
-    const before = {
-      text: answer?.text,
-      trail: answer?.trail,
-      objects: bench.db.all(
-        "SELECT account_id AS accountId, source, object_id AS objectId FROM answer_object WHERE answer_id = ? ORDER BY source, object_id",
-        id
-      )
-    }
+    const objects = bench.db.all(
+      "SELECT account_id AS accountId, source, object_id AS objectId FROM answer_object WHERE answer_id = ? ORDER BY source, object_id",
+      id
+    )
     const deleted = append(bench, [removal("tombstone", trackedTicket(1), "2026-12-04T15:01:00.000Z")])
 
     expect(end).toMatchObject({ outcome: "cited", reason: null })
-    expect(runner.callsTo("answer.deep")[1]?.request.toolRounds?.[0]?.results[0]?.text).toContain(
-      " · superseded: owner of ENG-142 on 2026-12-01\n"
-    )
-    expect(before).toEqual({
-      text: "Maya Okafor is leading the billing migration [E1]",
-      trail: [{ round: 1, tool: "search", say: rotationWords, found: 1 }],
-      objects: [
-        { accountId: ACCOUNT, source: "linear", objectId: "issue-142" },
-        { accountId: ACCOUNT, source: "slack", objectId: "m-kickoff" },
-        { accountId: ACCOUNT, source: "slack", objectId: "m-unkeyed" }
-      ]
-    })
-    // The deeper search's reads of what its chunks state are not timed, as its look-ups are not.
-    expect(logged(logger)).toMatchObject({ factsMs: null, excerpts: 2, superseded: 1, lines: 1, droppedSuperseded: 1, rounds: 1 })
-    logger.assertNoContent([ROTATION, rotationWords, "ENG-142", "2026-12-01", "owner of", "Maya Okafor", "signing keys"])
-    expect(deleted.erasedAnswers).toEqual([id])
-    expect(readAnswer(bench.db, id)).toMatchObject({ state: "cited", text: null, lines: null, trail: null })
-    expect(bench.db.get("SELECT trail_json AS trailJson FROM answer WHERE id = ?", id)).toEqual({ trailJson: null })
+    expect(runner.callsTo("answer.deep")[1]?.request.toolRounds?.[0]?.results[0]?.text).not.toContain(" · superseded: ")
+    expect(objects).toEqual([
+      { accountId: ACCOUNT, source: "slack", objectId: "m-kickoff" },
+      { accountId: ACCOUNT, source: "slack", objectId: "m-unkeyed" }
+    ])
+    expect(logged(logger)).toMatchObject({ excerpts: 2, lines: 2, rounds: 1 })
+    expect(deleted.erasedAnswers).toEqual([])
+    expect(readAnswer(bench.db, id)?.text).toBe(`Maya Okafor is leading the billing migration [E1]\n- ${STATED_OWNER} [E2]`)
   })
 
   test("hands the deeper search the moment the question was asked, so a deletion during the fast path ends it before its first turn", async () => {
@@ -5406,7 +4970,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
       trail: [{ round: 1, tool: "search", say: ISSUE_WORDS, found: 1 }]
     })
     expect(next).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
-    expect(followUpOf(bench, next.answerId)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-7" })
+    expect(followUpOf(bench, next.answerId)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-8" })
     expect(logger.records.map((record) => [record.level, record.event, record.fields.reason])).toEqual([
       ["warn", "failed", "provider_error"],
       ["info", "timing", "provider_error"],
@@ -5426,7 +4990,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     expect(stagesTold(told, id)).toEqual(["retrieving", "generating", "following_up", "generating"])
     expect(readAnswer(bench.db, id)).toMatchObject({ text: null, trail: null })
     expect(bench.db.get("SELECT trail_json AS trailJson FROM answer WHERE id = ?", id)).toEqual({ trailJson: null })
-    expect(followUpOf(bench, id)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-7" })
+    expect(followUpOf(bench, id)).toEqual({ followUpAt: ASKED_AT, followUpVersion: "slow-8" })
   })
 
   test("notes that it started before it tells so, and sends nothing for an answer that whoever is told cancels as it is told", async () => {
@@ -5449,7 +5013,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
     const end = await told.end(id)
     await eventLoopTurn()
 
-    expect(notedAsTold).toEqual([{ followUpAt: ASKED_AT, followUpVersion: "slow-7" }])
+    expect(notedAsTold).toEqual([{ followUpAt: ASKED_AT, followUpVersion: "slow-8" }])
     expect(end).toMatchObject({ outcome: "cancelled", reason: null })
     expect(told.kinds(id).at(-1)).toBe("end")
     expect(runner.calls.map((call) => call.role)).toEqual(["answer.fast"])

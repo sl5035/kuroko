@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest"
 import { buildEvidencePack, wrapExcerpts, type Excerpt } from "../../src/answer/evidence"
 import { NOT_RUN, SEARCH_FAILED, SLOW_PROMPT } from "../../src/answer/prompts/slow"
-import { createExcerptRegistry, type ExcerptRegistry } from "../../src/answer/registry"
+import { createExcerptRegistry, MAX_RUN_EXCERPTS, type ExcerptRegistry } from "../../src/answer/registry"
 import { FOLLOW_UP_TOOLS, MAX_CALLS_A_ROUND, runRound, StaleExcerptError } from "../../src/answer/tools"
 import type { Retrieve } from "../../src/index/types"
 import type { LlmToolCall } from "../../src/models/types"
@@ -499,11 +499,11 @@ describe("a round whose call finds what has changed at its source since it was c
 })
 
 describe("a round with no room left for more excerpts", () => {
-  test("runs none of its calls when the answer holds forty excerpts as it starts, and sends no words to be embedded", async () => {
+  test("runs none of its calls when the answer holds its 140 excerpts as it starts, and sends no words to be embedded", async () => {
     const bench = await seededBench()
     const { retrieve, asked } = retrieverOf(bench, [chunkTitled(bench.db, DESIGN_TITLE)])
     const { embedQueries, requests } = embedderOf()
-    const registry = filledTo(40, [stored(bench, KICKOFF_TITLE)])
+    const registry = filledTo(MAX_RUN_EXCERPTS, [stored(bench, KICKOFF_TITLE)])
     const steps: TrailStep[] = []
 
     const outcome = await runRound(
@@ -530,7 +530,7 @@ describe("a round with no room left for more excerpts", () => {
     const [design, owner] = [chunkTitled(bench.db, DESIGN_TITLE), chunkTitled(bench.db, OWNER_TITLE)]
     const { retrieve, asked } = retrieverOf(bench, [], { byQuery: { design: [design], owner: [owner] } })
     const { embedQueries, requests } = embedderOf()
-    const registry = filledTo(39, [stored(bench, KICKOFF_TITLE)])
+    const registry = filledTo(MAX_RUN_EXCERPTS - 1, [stored(bench, KICKOFF_TITLE)])
     const steps: TrailStep[] = []
 
     const outcome = await runRound(
@@ -540,7 +540,7 @@ describe("a round with no room left for more excerpts", () => {
       contextOf(bench, registry, { retrieve, embedQueries, onStep: (step) => void steps.push(step) })
     )
 
-    expect(issued(registry, 40).chunk.id).toBe(design)
+    expect(issued(registry, MAX_RUN_EXCERPTS).chunk.id).toBe(design)
     expect(outcome.results[1]).toStrictEqual({ callId: "call-2", text: NOT_RUN.full, failed: true })
     expect(outcome).toMatchObject({ notRun: 1, fresh: 1 })
     expect(steps).toEqual([searched("design", 1)])

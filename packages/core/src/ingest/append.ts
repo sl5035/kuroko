@@ -17,6 +17,7 @@ import { clearFailure, isBeingRemoved, listFailures, readFailure, saveCursor, sa
 import { eraseAnswersFrom } from "../store/answers"
 import { deleteChunksNaming, type UnitRef } from "../store/chunks"
 import type { Db } from "../store/database"
+import { forgetLineTimes } from "../store/documentLines"
 import {
   erasePayloadsBefore,
   hasContentOfAnotherKind,
@@ -377,6 +378,8 @@ function appendEvent(
   if (event.op !== "tombstone") return { kind, staleKeys, erased: false, erasedAnswers: [], deleted: false, changedSubjects: [] }
   // Deletion is real: the rows stay as a record that the object existed, and the content from before the deletion goes.
   erasePayloadsBefore(db, ref, event)
+  // When a document's lines were written is read from its versions' words, and goes with them; a later version is read anew.
+  forgetLineTimes(db, ref)
   // An answer whose model was sent the object can hold its words: they go too, without waiting for the unit to be cut again.
   const erasedAnswers = eraseAnswersFrom(db, ref)
   // What the timeline holds of the object goes here too, and not when a job next runs: a fact is read without a search.

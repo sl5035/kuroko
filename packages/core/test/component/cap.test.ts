@@ -2,10 +2,11 @@ import { describe, expect, onTestFinished, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { CONNECTORS } from "../../src/connectors/registry"
 import { isoTime } from "../../src/ingest/encoding"
-import { EXTRACT_JOB } from "../../src/ingest/extract"
+import { enqueueExtractionOwed, EXTRACT_JOB } from "../../src/ingest/extract"
 import { ECHO_HOLD_MS } from "../../src/live/echo"
 import { BUDGET_WINDOW_MS } from "../../src/models/budget"
 import type { LlmRequest } from "../../src/models/types"
+import { seededRandom } from "../../src/platform/random"
 import { memorySecrets } from "../../src/platform/secrets"
 import { EMBED_JOB } from "../../src/server/embedding"
 import { MEETING_REST_MS } from "../../src/server/scheduler"
@@ -101,6 +102,15 @@ function readingJobs(db: Db): string[] {
   return db.all<{ status: string }>("SELECT status FROM job WHERE kind = ?", EXTRACT_JOB).map(({ status }) => status)
 }
 
+/**
+ * Queues, through a connection of the test's own, a reading of each unit not read yet, as a core of before left them queued: no core
+ * queues one by itself now. Waits first until the comment is cut, and every job but those the cap holds has run.
+ */
+async function readingsLeftQueued(core: TestCore, db: Db): Promise<number> {
+  await until(core, () => db.get("SELECT 1 FROM chunk WHERE unit_kind = 'comment'") !== undefined && onlyHeldLeft(core, db))
+  return enqueueExtractionOwed({ db, clock: core.platform.clock, random: seededRandom(7) })
+}
+
 /** Whether every job whose time has come has run, but those of the kinds that the cap holds. */
 function onlyHeldLeft({ platform }: TestCore, db: Db): boolean {
   const due = db.get(
@@ -184,10 +194,10 @@ describe("the cap on what Kuroko spends by itself, on a whole core", () => {
 
     platform.clock.advance(spentAt + BUDGET_WINDOW_MS - 1 - platform.clock.now())
     // Every other job that fell due over the day runs first, so that nothing but the held work is left to wake the queue: the
-    // embedding of the meeting's chunk and the reading of its stretch.
+    // embedding of the meeting's chunk.
     await until(core, async () => {
       const { jobs } = await client.call("health", {})
-      return jobs.pending === 2 && jobs.running === 0
+      return jobs.pending === 1 && jobs.running === 0
     })
     // The pass after the last of them rests on a timer of no length: it runs now, and finds the embedding still held.
     for (let turn = 0; turn < 3; turn++) {
@@ -211,8 +221,8 @@ describe("the cap on what Kuroko spends by itself, on a whole core", () => {
     expect(await vectors()).toEqual({ embedded: CHUNKS + 1, waiting: 0 })
     expect((await client.call("usage.budget", {})).paused).toBeNull()
     expect(jobs.failed).toBe(0)
-    // The hold was aimed at the moment the five dollars left the 24 hours, and ended there. It held every kind of work that calls a
-    // model unasked: the reading of the meeting's stretch for facts waited beside the embedding.
+    // The hold was aimed at the moment the five dollars left the 24 hours, and ended there. It holds every kind of work that calls a
+    // model unasked, the reading for facts among them.
     expect(holds(core)).toEqual([
       {
         level: "info",
@@ -276,7 +286,7 @@ describe("the cap on what Kuroko spends by itself, on a whole core", () => {
 })
 
 describe("the cap on the reading of what people write, on a whole core over an account it runs", () => {
-  test("holds the reading of a comment once the work it does by itself has cost five dollars, and reads it 24 hours after that spending began and not a millisecond sooner", async () => {
+  test("holds a reading left queued of a comment once the work it does by itself has cost five dollars, and reads it 24 hours after that spending began and not a millisecond sooner", async () => {
     const { core, tracker, db, accountId } = await cappedCoreOver([TICKET])
     const { client, platform, providers } = core
     providers.openai.embedReply([{ inputTokens: FIVE_DOLLARS_OF_TOKENS }])
@@ -289,6 +299,7 @@ describe("the cap on the reading of what people write, on a whole core over an a
     // The comment comes with the account's next read, the cap reached: its reading waits, as its chunk's embedding does.
     tracker.stream("issues").yields([SLIPPING])
     await client.call("sources.syncNow", { accountId })
+    const queued = await readingsLeftQueued(core, db)
     await until(core, () => readingJobs(db).length === 1 && onlyHeldLeft(core, db))
     const atTheCap = { reading: readingJobs(db), asked: providers.openai.extractRequests.length, facts: await dueDates(core) }
 
@@ -304,6 +315,7 @@ describe("the cap on the reading of what people write, on a whole core over an a
     await until(core, () => readingJobs(db).length === 0 && onlyHeldLeft(core, db))
 
     expect(pausedByTheItem).toBe("over_cap")
+    expect(queued).toBe(1)
     expect(atTheCap).toEqual({ reading: ["pending"], asked: 0, facts: ["2026-11-21 asserted"] })
     expect(lastMillisecond).toEqual({ reading: ["pending"], asked: 0 })
     expect(providers.openai.extractRequests).toHaveLength(1)
@@ -320,11 +332,12 @@ describe("the cap on the reading of what people write, on a whole core over an a
     ])
   })
 
-  test("holds the reading of every unit while the extraction model in use has no price, embeds meanwhile, and reads once Default is chosen", async () => {
+  test("holds every reading left queued while the extraction model in use has no price, embeds meanwhile, and reads once Default is chosen", async () => {
     const { core, db, accountId } = await cappedCoreOver([TICKET, SLIPPING])
     const { client, platform, providers } = core
     await client.call("settings.set", { changes: { "models.roles": UNPRICED_EXTRACTION } })
     await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
+    await readingsLeftQueued(core, db)
 
     // Five minutes pass, a second at each turn: a hold for want of a price has no end of its own, so no time may end it.
     for (let turn = 0; turn < 300; turn++) {
@@ -362,6 +375,7 @@ describe("the cap on the reading of what people write, on a whole core over an a
     const spentAt = platform.clock.now()
     await client.call("sources.configure", { accountId, containers: ["issues"], since: null })
     await caughtUp(core, db)
+    await client.call("dev.extractUnit", { accountId, source: SLIPPING.source, objectId: SLIPPING.objectId })
     const read = await dueDates(core)
 
     // A cap of nothing is reached whatever the work cost.

@@ -1,5 +1,6 @@
 import { namedKeys } from "../index/keyword"
 import type { ChunkRow } from "../store/chunks"
+import { lineWords, type LineTimes } from "../store/documentLines"
 import type { ObjectRef, Visibility } from "../store/events"
 import { FIELD_NAMES } from "./factLine"
 import type { AskedPredicate } from "./factQuestion"
@@ -26,6 +27,14 @@ export interface Excerpt {
   visibility?: Visibility
   /** For a chunk's excerpt, what its text states that later changes replaced; absent where it states nothing so, and on a record. */
   superseded?: readonly SupersededValue[]
+  /** For a chunk of one document, when each of its lines was first written: each such line opens with that day. */
+  written?: LineTimes
+}
+
+/** What an excerpt of a chunk is shown with beside its text: the marks of what it states that later changes replaced, and its lines' days. */
+export interface ExcerptMarks {
+  superseded?: readonly SupersededValue[]
+  written?: LineTimes
 }
 
 /** What a chunk's text states that a later change replaced: a value of an issue or a pull request, or a decision. */
@@ -109,8 +118,8 @@ const OPENING = "<evidence>"
 const CLOSING = "</evidence>"
 // The start of anything that reads as a marker of this wrapper, the conversation's or the brief's, however it is spaced or cased.
 const MARKER = /<(?=\s*\/?\s*(?:evidence|conversation|brief))/gi
-// The bracket of a line that opens as an excerpt's label line does, behind the blanks before it.
-const LABEL_OPENING = /^(\s*)\[(?=\s*E\s*\d+\s*\])/gim
+// The bracket of a line that opens as an excerpt's label line, or the day a line was first written, does, behind the blanks before it.
+const LABEL_OPENING = /^(\s*)\[(?=\s*(?:E\s*\d+\s*\]|first\s+written\b))/gim
 // A form feed and a vertical tab: each breaks a line for whoever reads it, and is no start of a line to a pattern.
 const PAGE_BREAK = /[\f\v]/g
 const SEPARATOR = "\n\n"
@@ -178,7 +187,7 @@ export function buildEvidencePack(
     const plain = excerptOf(chunk, excerpts.length + 1, room())
     if (plain === undefined) break
     const marks = supersededOf(chunk)
-    const excerpt = marks.length === 0 ? plain : excerptOf(chunk, excerpts.length + 1, room(), marks)
+    const excerpt = marks.length === 0 ? plain : excerptOf(chunk, excerpts.length + 1, room(), { superseded: marks })
     if (excerpt === undefined) break
     excerpts.push(excerpt)
     if (excerpt.cut) break
@@ -218,10 +227,10 @@ export function excerptBlock({ n, label, text, superseded }: Pick<Excerpt, "n" |
 }
 
 /** The chunk as an excerpt that takes at most `room` characters, its mark included, or undefined when not even its first line fits. */
-export function excerptOf(chunk: ChunkRow, n: number, room: number, superseded: readonly SupersededValue[] = []): Excerpt | undefined {
-  // A section of a document ends in blank lines, and the room is not for those. No line of it may read as the next excerpt's label.
-  const text = escapeWrapper(chunk.text).replace(PAGE_BREAK, "\n").replace(LABEL_OPENING, "$1&lbrack;").trimEnd()
-  const marked = superseded.length === 0 ? {} : { superseded }
+export function excerptOf(chunk: ChunkRow, n: number, room: number, { superseded = [], written }: ExcerptMarks = {}): Excerpt | undefined {
+  // A section of a document ends in blank lines, and the room is not for those.
+  const text = shownText(chunk.text, written).trimEnd()
+  const marked = { ...(superseded.length === 0 ? {} : { superseded }), ...(written === undefined ? {} : { written }) }
   const whole: Excerpt = { n, chunk, label: labelOf(chunk, false), text, cut: false, ...marked }
   if (excerptBlock(whole).length <= room) return whole
   const label = labelOf(chunk, true)
@@ -229,6 +238,23 @@ export function excerptOf(chunk: ChunkRow, n: number, room: number, superseded: 
   const end = text.lastIndexOf("\n", room - excerptBlock({ n, label, text: "", ...marked }).length)
   const kept = end <= 0 ? "" : text.slice(0, end).trimEnd()
   return kept === "" ? undefined : { n, chunk, label, text: kept, cut: true, ...marked }
+}
+
+/**
+ * A chunk's text with every marker harmless and no line that reads as the next excerpt's label, each line whose words `written` knows
+ * opened with the day it was first written. Lines are looked up as stored, before what cannot be seen is dropped from them.
+ */
+function shownText(text: string, written: LineTimes | undefined): string {
+  const stored = text.split("\n")
+  // Escaped whole, since a marker's blanks can span lines; that drops no line end, so the lines stay where they were.
+  return escapeWrapper(text)
+    .split("\n")
+    .map((line, index) => {
+      const shown = line.replace(PAGE_BREAK, "\n").replace(LABEL_OPENING, "$1&lbrack;")
+      const at = written?.get(lineWords(stored[index] ?? ""))
+      return at === undefined ? shown : `[first written ${dayOf(at)}] ${shown}`
+    })
+    .join("\n")
 }
 
 function markPart(value: SupersededValue): string {
@@ -266,10 +292,15 @@ function labelOf({ source, title, ts, visibility }: ChunkRow, cut: boolean): str
   const parts = [
     `source: ${oneLine(source)}`,
     `title: ${oneLine(title)}`,
-    `date: ${ts.slice(0, 10)}`,
+    `date: ${dayOf(ts)}`,
     `visibility: ${VISIBILITY_WORDS[visibility]}`
   ]
   return [...parts, ...(cut ? ["cut short"] : [])].join(FIELD_SEPARATOR)
+}
+
+// The UTC day of an instant as the store writes one: an excerpt's date and its lines' days are all read alike.
+function dayOf(instant: string): string {
+  return instant.slice(0, "YYYY-MM-DD".length)
 }
 
 // A title is a source's text too: it stays on the label's one line, closes no wrapper, and ends no field of the label.

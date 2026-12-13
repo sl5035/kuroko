@@ -15,12 +15,13 @@ import type { BudgetClass } from "../store/modelCalls"
 import { readSettings } from "../store/settings"
 import { chunkTopics } from "../store/topics"
 import { checkLine } from "./checkLine"
-import { failedCheck, restsOnSuperseded, type CheckName } from "./checks"
+import { failedCheck, type CheckName } from "./checks"
 import { CLAIM_UNAVAILABLE, type ClaimState, type SettledClaim } from "./claimCheck"
 import { itemRecord, recordedLine, type BringUpToDate, type RecordSeams } from "./entityRoute"
 import { buildEvidencePack, escapeWrapper, type EvidencePack, type PackedRecord, type TopicRecord } from "./evidence"
 import { recordStretches, type FactLine, type StretchLine } from "./factLine"
 import { factQuestion } from "./factQuestion"
+import { fillEvidence, MOST_OPENED } from "./fill"
 import { createReplyReader, type ReplyLine, type ReplyPart, type ReplyWord } from "./parse"
 import { FAST_PROMPT, fastBrief, fastMessage, fastNotes } from "./prompts/fast"
 import { segmentPack, type SegmentedExcerpt } from "./segments"
@@ -47,10 +48,6 @@ export interface FastPathSeams {
   runner: ModelRunner
   retrieve: Retrieve
   bringUpToDate: BringUpToDate
-  /** Whether a chunk that states a decision a later written one replaced is marked as stating it, as it is when omitted. */
-  replacedDecisionMarks?: boolean
-  /** Whether a decision's record lists the proposals still open after it, as it does when omitted; false only for an evaluation. */
-  spokenInRecords?: boolean
 }
 
 export interface FastPathRequest {
@@ -83,16 +80,16 @@ export interface FastPathProgress {
   /** How each leg of the search ended; null until the search has answered. */
   legs: Retrieval["legs"] | null
   hits: number
-  /** Hits whose chunk was cut from a version that is no longer its object's live one, or is gone. */
+  /** Hits whose chunk was cut from a version that is no longer its object's live one, or is gone: none of them is shown. */
   stale: number
+  /** What filling the excerpts from the hits took and came to; null where the hits were not read, or the record answered. */
+  fill: FillCounts | null
   /** What the model was given, or the one excerpt a line that code composed cites; null when the run ended before either. */
   pack: EvidencePack | null
   /** The brief the model was given with the question; null when it was given none. */
   brief: MeetingBrief | null
   /** Lines of the reply that were not handed on, by the check each failed. */
   dropped: Record<CheckName, number>
-  /** Lines that passed the checks in code and were not handed on: they rest on excerpts that state a value a later change replaced. */
-  droppedSuperseded: number
   /** Lines that passed their checks and were not handed on: an excerpt had changed at its source since the model was asked. */
   droppedStale: number
   /** Lines that cite only excerpts found by meaning and were never shown: their check did not confirm them. */
@@ -114,6 +111,17 @@ export interface FastPathProgress {
   retrievalMs: number | null
   /** From the request being sent to the first piece of the reply. */
   firstTextMs: number | null
+}
+
+/** What filling the excerpts took, and what it read and showed of the hits. */
+export interface FillCounts {
+  ms: number
+  /** How many hits' chunks were read. */
+  opened: number
+  /** How many excerpts were taken. */
+  shown: number
+  /** How many characters of the budget they took. */
+  chars: number
 }
 
 /** Where the check of what a line claims stands: under way, or what it came to. */
@@ -155,8 +163,8 @@ export interface FastPathHooks {
 /** Raised when a search found nothing and none of its legs ended well: it has not looked, so nothing can be said of what is recorded. */
 export class SearchFailedError extends KurokoError {}
 
-/** How many hits the fast path's search asks for. */
-export const RETRIEVAL_LIMIT = 12
+/** How many hits an older pack of the evaluation's is built from at most. */
+export const PACK_HITS = 12
 // Room for a short reply and for what a model thinks before it: a provider counts both against the limit.
 const MAX_OUTPUT_TOKENS = 1_024
 const READ_ACTOR = "answer"
@@ -166,10 +174,10 @@ export function newProgress(): FastPathProgress {
     legs: null,
     hits: 0,
     stale: 0,
+    fill: null,
     pack: null,
     brief: null,
     dropped: { citation: 0, number: 0, name: 0, link: 0 },
-    droppedSuperseded: 0,
     droppedStale: 0,
     droppedHeld: 0,
     droppedWithdrawn: 0,
@@ -182,8 +190,8 @@ export function newProgress(): FastPathProgress {
 }
 
 /**
- * Answers a question by a fixed plan with no tools: a plain question on one issue from its record, any other by search and the records of
- * items its hits name, with no excerpt when a hit changed or none can be asked about, then one call. Throws what they throw.
+ * Answers a question by a fixed plan with no tools: a plain question on one issue from its record, any other by search and the excerpts
+ * its hits fill a budget with, none where none can be asked about, then one call. Throws what they throw.
  */
 export async function runFastPath(
   seams: FastPathSeams,
@@ -201,7 +209,7 @@ export async function runFastPath(
   const searchedAt = clock.monotonic()
   const { meetingId, budget, signal } = request
   const filters = meetingId === undefined ? {} : { filters: { exceptMeeting: meetingId } }
-  const retrieval = await retrieve({ query: request.query ?? request.question, limit: RETRIEVAL_LIMIT, ...filters, budget, signal })
+  const retrieval = await retrieve({ query: request.query ?? request.question, limit: MOST_OPENED, ...filters, budget, signal })
   request.signal.throwIfAborted()
   progress.retrievalMs = Math.round(clock.monotonic() - searchedAt)
   progress.legs = retrieval.legs
@@ -210,7 +218,7 @@ export async function runFastPath(
     throw new SearchFailedError("the search found nothing, and no leg of it ended well")
   }
   // The question is asked all the same: the screen, the meeting and general knowledge can answer what the team's sources do not.
-  const { pack, nothing } = packHits(seams, retrieval, { withdraw, meetingId }, progress)
+  const { pack, nothing } = filled(db, clock, retrieval, withdraw, progress)
   progress.pack = pack
   // Written before the excerpts leave the Mac: what was read is on record whatever comes of the request.
   const chunkIds = pack.excerpts.map((excerpt) => excerpt.chunk.id)
@@ -227,6 +235,27 @@ export async function runFastPath(
   // something the answer was sent was deleted while the model replied.
   const told = nothing !== undefined && ending.state === "not_recorded" && ending.reason !== "source_stale"
   return told ? { state: "not_recorded", reason: nothing } : ending
+}
+
+/**
+ * The excerpts the hits fill the budget with, none where none counts as found, as `grounded` says unless `withdraw` is on, and why the
+ * sources give nothing to answer from where they give nothing: every chunk found had changed since it was cut, or nothing was found.
+ */
+function filled(
+  db: Db,
+  clock: Clock,
+  { hits, legs }: Hits,
+  withdraw: boolean,
+  progress: FastPathProgress
+): Pick<PackedHits, "pack" | "nothing"> {
+  // Once a line that rests on meaning alone waits for its check, what search by meaning alone found can be asked about.
+  const found = withdraw ? hits.length > 0 : grounded(hits, legs)
+  const filledAt = clock.monotonic()
+  const fill = fillEvidence(db, found ? hits : [])
+  progress.fill = { ms: Math.round(clock.monotonic() - filledAt), opened: fill.opened, shown: fill.pack.excerpts.length, chars: fill.used }
+  progress.stale = fill.stale
+  const nothing = fill.pack.excerpts.length > 0 ? undefined : fill.stale > 0 ? "source_stale" : "nothing_found"
+  return { pack: fill.pack, nothing }
 }
 
 /**
@@ -341,13 +370,18 @@ export interface PackedHits {
   nothing: Extract<AbstainReason, "source_stale" | "nothing_found"> | undefined
 }
 
-/** The seams the packing reads the store and the records through. */
-export type PackSeams = Pick<FastPathSeams, "db" | "clock" | "bringUpToDate" | "replacedDecisionMarks" | "spokenInRecords">
+/** The seams the evaluation's older packs read the store and the records through. */
+export interface PackSeams extends Pick<FastPathSeams, "db" | "clock" | "bringUpToDate"> {
+  /** Whether a chunk that states a decision a later written one replaced is marked as stating it, as it is when omitted. */
+  replacedDecisionMarks?: boolean
+  /** Whether a decision's record lists the proposals still open after it, as it does when omitted. */
+  spokenInRecords?: boolean
+}
 
 /**
- * Packs a search's hits as the fast path does: none once a hit has changed since it was cut, nor where none counts as found, as `grounded`
- * says unless `withdraw` is on; else each hit's chunk in order, marked, and the records they bring, none cited in the meeting asked in.
- * An evaluation may give the pack room for more excerpts than the fast path's own eight (`mostExcerpts`).
+ * Packs a search's hits as the evaluation's older versions are shown them: none once a hit has changed since it was cut, nor where none
+ * counts as found, as `grounded` says unless `withdraw` is on; else each hit's chunk in order, marked, and the records they bring, none
+ * cited in the meeting asked in. An evaluation may give the pack room for more excerpts than its own eight (`mostExcerpts`).
  */
 export function packHits(
   seams: PackSeams,
@@ -732,8 +766,6 @@ export function checkedReply(
         const line: ReplyLine = word === "CONFLICT" ? { ...part.line, kind: "side" } : part.line
         const failed = failedCheck(line, pack, screen, conversation)
         if (failed !== undefined) progress.dropped[failed] += 1
-        // An excerpt marked as stating a replaced value is the older word on it: no line takes its names or numbers from such alone.
-        else if (restsOnSuperseded(line, pack, conversation)) progress.droppedSuperseded += 1
         // The model can take half a minute to reply. A source that changed meanwhile is answered from no more than one that changed before.
         else if (!current()) progress.droppedStale += 1
         else if (orphaned(line)) progress.droppedWithdrawn += 1

@@ -380,9 +380,11 @@ describe("the steps of a removal", () => {
     return bench
   }
 
-  test("a step may take 8 chunks of 1,600 bytes in all, or 100 objects that answers name, 500 heads, 100 events of 1,000,000 bytes in all, 500 failures, 500 cursors, 500 limits, 500 gathered ids or 500 sweeps, the tables in that order", () => {
+  test("a step may take 8 chunks of 1,600 bytes in all, 500 days of documents' lines, 500 notes of the versions those were read from, or 100 objects that answers name, 500 heads, 100 events of 1,000,000 bytes in all, 500 failures, 500 cursors, 500 limits, 500 gathered ids or 500 sweeps, the tables in that order", () => {
     expect(REMOVAL_STEPS).toEqual([
       { table: "chunk", rows: 8, bytes: 1_600 },
+      { table: "document_line", rows: 500 },
+      { table: "document_line_seen", rows: 500 },
       { table: "answer_object", rows: 100 },
       { table: "object_head", rows: 500 },
       { table: "source_event", rows: 100, bytes: 1_000_000 },
@@ -454,7 +456,7 @@ describe("the steps of a removal", () => {
     const bench = await withNotes()
     const handlers = disconnectHandlers(bench)
     // An answer that was cut from one of the notes: the note of that is a row of the account too, as its limit and its sweep are.
-    const everyTable = [...ACCOUNT_TABLES, "answer_object", "sync_limit", "sweep_item", "sweep"]
+    const everyTable = [...ACCOUNT_TABLES, "document_line", "document_line_seen", "answer_object", "sync_limit", "sweep_item", "sweep"]
     insertAnswer(bench.db, {
       id: "answer-1",
       meetingId: null,
@@ -490,7 +492,7 @@ describe("the steps of a removal", () => {
       return tables.filter((table) => table.rows !== 0)
     })
     const most = new Map(REMOVAL_STEPS.map((step) => [step.table as string, step.rows]))
-    expect(left[0]).toEqual([NOTES, NOTES, NOTES, 1, 1, 1, 1, 1, 1])
+    expect(left[0]).toEqual([NOTES, NOTES, NOTES, 1, 1, NOTES, NOTES, 1, 1, 1, 1])
     expect(taken.filter((tables) => tables.length > 1)).toEqual([])
     expect(taken.flat().filter(({ table, rows: count }) => count < 1 || count > (most.get(table) ?? 0))).toEqual([])
     expect([...new Set(taken.flat().map(({ table }) => table))]).toEqual(REMOVAL_STEPS.map((step) => step.table))
@@ -582,9 +584,9 @@ describe("the steps of a removal", () => {
     const tooEarly = await removing(bench)
     bench.clock.advance(30 * SECOND)
 
-    expect(failed).toEqual({ done: 2, failed: 1 })
-    // What the timeline held of the issue went first and the chunks in the step after; the heads, and everything a later
-    // step takes, are all there.
+    expect(failed).toEqual({ done: 4, failed: 1 })
+    // What the timeline held of the issue went first, then the chunks and the days of the document's lines in the steps after; the
+    // heads, and everything a later step takes, are all there.
     expect(left).toMatchObject({
       held: [4, 3, 0, 1, 1],
       status: "disconnected",

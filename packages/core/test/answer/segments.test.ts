@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest"
 import {
   buildEvidencePack,
   escapeWrapper,
+  excerptOf,
   type DatedLine,
   type EvidencePack,
   type Excerpt,
@@ -19,13 +20,15 @@ import {
   type Segment
 } from "../../src/answer/segments"
 import { readChunk, type ChunkRow } from "../../src/store/chunks"
-import { at } from "../ingest/support"
+import { writtenOf } from "../../src/answer/fill"
+import { append, at, deriveQueued, document } from "../ingest/support"
 import {
   CHANNEL_CHUNK,
   CHUNK_EVENT_TIMES,
   chunkOf,
   chunkRow,
   chunkTitled,
+  DESIGN_TITLE,
   ISSUE_CHUNK,
   OWNER_TITLE,
   seededBench,
@@ -567,6 +570,35 @@ describe("the time of a segment", () => {
 
     expect(segmentsOf(chunkOf([record], { unitKind: "document" }))).toEqual([{ id: "E1.1", text: record, at: EVENT_AT, ownTime: false }])
     expect(segmentsOf(chunkOf([record], { unitKind: "window" }))).toEqual([{ id: "E1.1", text: record, at: EVENT_AT, ownTime: true }])
+  })
+
+  test("is when a line of a document was first written, as its own, where that is known, and the document's last edit where not", () => {
+    const lines = ["Dual-write runs for  three weeks.", "The cap on webhook retries is 3."]
+    const chunk = chunkOf([lines.join("\n")], { unitKind: "document" })
+    const written = new Map([["Dual-write runs for three weeks.", "2026-09-01T08:00:00.000Z"]])
+    const excerpt = excerptOf(chunk, 1, Number.POSITIVE_INFINITY, { written })
+    if (excerpt === undefined) throw new Error("the chunk fits no room")
+
+    expect(segmentExcerpt(excerpt, ONE_EVENT).segments).toEqual([
+      { id: "E1.1", text: lines[0], at: "2026-09-01T08:00:00.000Z", ownTime: true },
+      { id: "E1.2", text: lines[1], at: EVENT_AT, ownTime: false }
+    ])
+  })
+
+  test("is when a line of a document was first written for each line of a document as the ingest writes and cuts it", async () => {
+    const bench = await seededBench()
+    const rewritten = "Dual-write runs for three weeks before the cutover.\nThe cap on webhook retries is 3."
+    append(bench, [document("doc-design", { title: DESIGN_TITLE, text: rewritten }, { occurredAt: at(90) })])
+    await deriveQueued(bench)
+    const chunk = readChunk(bench.db, chunkTitled(bench.db, DESIGN_TITLE))
+    if (chunk === undefined) throw new Error("the bench holds no chunk of the design document")
+    const excerpt = excerptOf(chunk, 1, Number.POSITIVE_INFINITY, { written: writtenOf(bench.db, chunk) })
+    if (excerpt === undefined) throw new Error("the chunk fits no room")
+
+    expect(segmentExcerpt(excerpt, new Map()).segments.map(({ text, at: time, ownTime }) => [text, time, ownTime])).toEqual([
+      ["Dual-write runs for three weeks before the cutover.", at(90), true],
+      ["The cap on webhook retries is 3.", at(0), true]
+    ])
   })
 
   test("is the day of a change for a line of an issue as the ingest writes it", async () => {

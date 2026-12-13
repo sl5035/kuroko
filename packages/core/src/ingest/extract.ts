@@ -9,7 +9,7 @@ import type { Clock } from "../platform/clock"
 import { errorFields, type Logger } from "../platform/logger"
 import type { Random } from "../platform/random"
 import type { Secrets } from "../platform/secrets"
-import { isBeingRemoved, readAccountState } from "../store/accounts"
+import { isBeingRemoved } from "../store/accounts"
 import { resolveName } from "../store/aliases"
 import type { UnitRef } from "../store/chunks"
 import { keyClaims, type FactKey, type NewClaim } from "../store/claims"
@@ -170,10 +170,6 @@ interface Stored {
 
 const UNIT_SCHEMA = z.strictObject({ accountId: z.string(), source: z.string(), unitKey: z.string() })
 
-// What people write is read once it is cut. A kept meeting's stretch is queued by the meeting log, a quiet minute after its last
-// line, and an item's own record is read by code.
-const WRITTEN_UNIT_KINDS: readonly UnitKind[] = ["thread", "window", "comment", "document"]
-
 /** Queues the reading of a unit: due at once, or after a quiet period, as `enqueue` puts a request off. */
 export function enqueueExtraction(
   seams: { db: Db; clock: Clock; random: Random },
@@ -184,22 +180,12 @@ export function enqueueExtraction(
 }
 
 /**
- * After a cut that changed a unit's chunks or found it gone: queues its reading when it is written text of an account the core runs and a
- * model serves the role, or when it is gone and holds a stored reading, whose claims then go without a model.
+ * After a cut that found a unit gone: queues the taking back of what a stored reading of it gave, which needs no model. A cut queues
+ * no reading of a unit's text: an answer weighs that text itself, from its excerpts and their days.
  */
-export function extractionAfterCut(
-  seams: { db: Db; clock: Clock; random: Random; extractionModel(): string | null },
-  unit: UnitRef,
-  kind: UnitKind | undefined
-): void {
-  const { db, extractionModel } = seams
-  if (kind === undefined) {
-    // Under a kind of its own, which the cap never holds: what a source hid stops being believed whatever was spent.
-    if (unitRuns(db, unit).length > 0) enqueue(seams, unitJob(EXTRACT_GONE_JOB, unit))
-    return
-  }
-  if (!WRITTEN_UNIT_KINDS.includes(kind) || readAccountState(db, unit.accountId)?.managed !== true) return
-  if (extractionModel() !== null) enqueueExtraction(seams, unit)
+export function extractionAfterCut(seams: { db: Db; clock: Clock; random: Random }, unit: UnitRef, kind: UnitKind | undefined): void {
+  // Under a kind of its own, which the cap never holds: what a source hid stops being believed whatever was spent.
+  if (kind === undefined && unitRuns(seams.db, unit).length > 0) enqueue(seams, unitJob(EXTRACT_GONE_JOB, unit))
 }
 
 /** What a job runner needs to read the units that were queued, each as unprompted work, and to take what gone units' readings gave. */

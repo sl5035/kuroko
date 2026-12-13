@@ -2243,21 +2243,12 @@ describe("extraction jobs", () => {
 })
 
 describe("extractionAfterCut", () => {
-  test.each<[string, ProviderName[], UnitRef[]]>([
-    [
-      "queues the reading of each written unit",
-      ["openai"],
-      [
-        { accountId: ACCOUNT, source: "gdrive", unitKey: "doc:doc-1" },
-        COMMENT,
-        THREAD,
-        { accountId: ACCOUNT, source: "slack", unitKey: `window:C-launch:${at(30)}` }
-      ]
-    ],
-    ["queues none while no model serves the role", [], []]
+  test.each<[string, ProviderName[]]>([
+    ["while a model serves the role", ["openai"]],
+    ["while none does", []]
   ])(
-    "after the cuts of an account the core runs, %s, and none of a loaded workspace, a meeting or an item",
-    async (_what, keys, queued) => {
+    "after the cuts of an account the core runs, queues no reading of a written unit, a loaded workspace's, a meeting's or an item's, %s",
+    async (_what, keys) => {
       const bench = withItem(keys, runAccount)
       append(bench, [
         SLIPPING,
@@ -2271,7 +2262,7 @@ describe("extractionAfterCut", () => {
 
       expect(await cutQueued(bench)).toMatchObject({ failed: 0 })
 
-      expect(extractionJobs(bench)).toEqual(queued.map((unit) => queuedJob(EXTRACT_JOB, unit)))
+      expect(extractionJobs(bench)).toEqual([])
       expect(bench.models.openai.extractRequests).toHaveLength(0)
     }
   )
@@ -2336,11 +2327,14 @@ describe("extractionAfterCut", () => {
     const bench = withItem(undefined, runAccount)
     append(bench, [SLIPPING])
     await cutQueued(bench)
+    // A cut queues no reading: each is queued here as a core that read what people write queued it after the cut.
+    enqueueExtraction(bench, WINDOW)
     bench.models.openai.extractReply(replying(SLIPS))
     await drain(bench, extractionHandlers(bench.seams))
     const alone = [readings(bench), modelClaims(bench)]
     append(bench, [AGREEING])
     await cutQueued(bench)
+    enqueueExtraction(bench, THREAD)
     const queued = extractionJobs(bench)
     bench.models.openai.extractReply(replying(SLIPS))
 

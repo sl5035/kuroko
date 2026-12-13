@@ -195,7 +195,7 @@ describe("factLine", () => {
     expect(factLine("ENG-101", "owner", [{ ...THEO, valueText: " ​\n\t" }, MAYA])).toBeUndefined()
   })
 
-  test("says nothing while a weaker source proposes a newer value", () => {
+  test("says what the tracker's record holds while a weaker source proposes a newer value: the text that proposes it is weighed as an excerpt", () => {
     const proposal = stretch({
       episodeId: "owner-jonas",
       valueKey: "identity-jonas",
@@ -206,7 +206,14 @@ describe("factLine", () => {
       basis: "stated"
     })
 
-    expect(factLine("ENG-101", "owner", [proposal, THEO, MAYA])).toBeUndefined()
+    expect(factLine("ENG-101", "owner", [proposal, THEO, MAYA])).toEqual(factLine("ENG-101", "owner", [THEO, MAYA]))
+    expect(factLine("ENG-101", "owner", [proposal, THEO, MAYA])?.text).toBe(OWNED_LINE)
+  })
+
+  test("says nothing while a stretch the tracker's own record gives is open and not asserted", () => {
+    const unsettled = stretch({ episodeId: "owner-jonas", valueKey: "identity-jonas", valueText: "Jonas Reiter", status: "proposed" })
+
+    expect(factLine("ENG-101", "owner", [unsettled, THEO, MAYA])).toBeUndefined()
   })
 
   test("names what the value now replaced, never a disputed stretch that ended between the two", () => {
@@ -456,7 +463,7 @@ describe("recordLines", () => {
     ])
   })
 
-  test("says nothing of a field while a weaker source proposes a newer value, and never a disputed stretch", () => {
+  test("says a field as its record holds it while a weaker source proposes a newer value, and never a proposal or a disputed stretch", () => {
     const proposal = stretch({
       episodeId: "owner-jonas",
       valueKey: "identity-jonas",
@@ -468,8 +475,9 @@ describe("recordLines", () => {
     })
     const disputed: DatedFact = { ...proposal, validFrom: "2026-09-15T10:00:00.000Z", validTo: HANDED_OVER.validFrom, status: "disputed" }
 
-    expect(recordLines(withOwners(proposal, HANDED_OVER, MADE_WITH_MAYA))).toEqual(UNOWNED_LINES)
+    expect(recordLines(withOwners(proposal, HANDED_OVER, MADE_WITH_MAYA))).toEqual(HISTORY_LINES)
     expect(recordLines(withOwners(HANDED_OVER, disputed, MADE_WITH_MAYA))).toEqual(HISTORY_LINES)
+    expect(recordLines(withOwners({ ...proposal, basis: "recorded", tier: 1 }, HANDED_OVER, MADE_WITH_MAYA))).toEqual(UNOWNED_LINES)
   })
 
   test.each(["stated", "said"] as const)("says nothing of a field one of whose values rests on what another object %s", (basis) => {
@@ -644,7 +652,7 @@ describe("linesDuring", () => {
     expect(owners("2026-11-11")).toEqual(["owner-tbrandt"])
   })
 
-  test("gives no line of a field on any day while a weaker source proposes a value, and the same lines beside a dispute that ended", () => {
+  test("gives the same lines of a field on every day while a weaker source proposes a value, and beside a dispute that ended", () => {
     const proposal = stretch({
       episodeId: "owner-jonas",
       valueKey: "identity-jonas",
@@ -657,10 +665,10 @@ describe("linesDuring", () => {
     const disputed: DatedFact = { ...proposal, validFrom: "2026-12-01T08:00:00.000Z", validTo: TICKET_HANDED_OVER, status: "disputed" }
     const days = ["2026-11-19", "2026-11-25", "2026-12-01", "2026-12-02", "2026-12-03"].map(utcDay)
 
-    expect(days.map((day) => heldDuring([TICKET_DUE, proposal, TICKET_THEO, TICKET_MAYA, TICKET_DOING], ["owner"], day))).toEqual(
-      days.map(() => [])
+    expect(days.map((day) => heldDuring([TICKET_DUE, proposal, TICKET_THEO, TICKET_MAYA, TICKET_DOING], RECORD_FIELDS, day))).toEqual(
+      days.map((day) => heldDuring(TICKET, RECORD_FIELDS, day))
     )
-    expect(heldDuring([proposal, ...TICKET], RECORD_FIELDS, utcDay("2026-11-25"))).toEqual(["status-doing", "due-december-18"])
+    expect(heldDuring([proposal, ...TICKET], ["owner"], utcDay("2026-11-25"))).not.toEqual([])
     expect(days.map((day) => heldDuring([TICKET_DUE, TICKET_THEO, disputed, TICKET_MAYA, TICKET_DOING], RECORD_FIELDS, day))).toEqual(
       days.map((day) => heldDuring(TICKET, RECORD_FIELDS, day))
     )

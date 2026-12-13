@@ -153,6 +153,8 @@ const CHECK_SCHEMA = z.strictObject({
 // The tables an account's rows lie in, each with the column that holds content, which is what makes a row of it costly to delete.
 const CONTENT_OF = {
   chunk: "text",
+  document_line: null,
+  document_line_seen: null,
   answer_object: null,
   object_head: null,
   source_event: "payload_json",

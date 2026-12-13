@@ -26,6 +26,8 @@ export const DISCONNECT_JOB = "disconnect"
  */
 export const REMOVAL_STEPS: readonly ({ table: AccountTable } & RowLimit)[] = [
   { table: "chunk", rows: 8, bytes: 1_600 },
+  { table: "document_line", rows: 500 },
+  { table: "document_line_seen", rows: 500 },
   { table: "answer_object", rows: 100 },
   { table: "object_head", rows: 500 },
   { table: "source_event", rows: 100, bytes: 1_000_000 },

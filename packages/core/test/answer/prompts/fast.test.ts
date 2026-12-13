@@ -1,27 +1,27 @@
 import { createHash } from "node:crypto"
 import { describe, expect, test } from "vitest"
-import {
-  buildEvidencePack,
-  type EvidencePack,
-  type PackedRecord,
-  type SupersededValue,
-  type TopicRecord
-} from "../../../src/answer/evidence"
-import { recordLines } from "../../../src/answer/factLine"
+import { excerptOf, wrapExcerpts, type EvidencePack, type Excerpt } from "../../../src/answer/evidence"
 import { REPLY_WORDS } from "../../../src/answer/parse"
 import { FAST_PROMPT, fastBrief, fastMessage, fastNotes } from "../../../src/answer/prompts/fast"
-import { decisionLine, proposalLine } from "../../../src/answer/topicRecord"
 import { LONGEST_BRIEF_TEXT, MOST_BRIEF_LINKS, MOST_BRIEF_PEOPLE, type BriefLink, type MeetingBrief } from "../../../src/ledger/brief"
-import { chunkRow, stretch } from "../support"
+import type { ChunkRow } from "../../../src/store/chunks"
+import type { LineTimes } from "../../../src/store/documentLines"
+import { chunkRow } from "../support"
 import { holds, workspaceAnswers } from "./support"
 
-// A made-up issue and pull request, each naming its key in its title. Their days are of 2025: those a workspace's files write are answers.
+// A made-up issue with the record of its changes, and a pull request, each naming its key in its title. Their days are of 2025: those
+// a workspace's files write are answers.
 const ISSUE = chunkRow({
   id: "made-up-issue",
   source: "linear",
   unitKind: "issue",
   title: "OPS-91 Move the audit log to cold storage",
-  text: "Move the audit log to cold storage before the audit.",
+  text: [
+    "Move the audit log to cold storage before the audit.",
+    "Status: Doing · Assignee: Ingrid Solberg",
+    "History:",
+    "2025-03-14: assignee Ravi Menon → Ingrid Solberg"
+  ].join("\n"),
   ts: "2025-03-21T10:00:00.000Z"
 })
 const PULL_REQUEST = chunkRow({
@@ -32,79 +32,28 @@ const PULL_REQUEST = chunkRow({
   text: "Rotate the signing keys before the audit.",
   ts: "2025-03-05T10:00:00.000Z"
 })
-const MADE = "2025-03-03T09:00:00.000Z"
-// What the tracker holds of the issue, each field's stretches newest first: between them, every phrase a record's line is written with.
-const ISSUE_FACTS = [
-  stretch({ episodeId: "owner-none", valueKind: "none", valueKey: "", valueText: "", validFrom: "2025-03-21T10:00:00.000Z" }),
-  stretch({
-    episodeId: "owner-ingrid",
-    valueKey: "identity-ingrid",
-    valueText: "Ingrid Solberg",
-    validFrom: "2025-03-14T10:00:00.000Z",
-    validTo: "2025-03-21T10:00:00.000Z",
-    closedBy: "owner-none"
-  }),
-  stretch({
-    episodeId: "owner-ravi",
-    valueKey: "identity-ravi",
-    valueText: "Ravi Menon",
-    validFrom: MADE,
-    validTo: "2025-03-14T10:00:00.000Z",
-    closedBy: "owner-ingrid",
-    basis: "created"
-  }),
-  stretch({
-    predicate: "status",
-    episodeId: "status-doing",
-    valueKind: "category",
-    valueKey: "s-doing",
-    valueText: "Doing",
-    valueCategory: "started",
-    validFrom: "2025-03-10T10:00:00.000Z"
-  }),
-  stretch({
-    predicate: "status",
-    episodeId: "status-todo",
-    valueKind: "category",
-    valueKey: "s-todo",
-    valueText: "Todo",
-    valueCategory: "todo",
-    validFrom: "2025-03-04T10:00:00.000Z",
-    validTo: "2025-03-10T10:00:00.000Z",
-    closedBy: "status-doing",
-    basis: "observed"
-  }),
-  stretch({
-    predicate: "due_date",
-    episodeId: "due-none",
-    valueKind: "none",
-    valueKey: "",
-    valueText: "",
-    validFrom: "2025-03-18T10:00:00.000Z",
-    basis: "observed"
-  }),
-  stretch({
-    predicate: "due_date",
-    episodeId: "due-april",
-    valueKind: "date",
-    valueKey: "2025-04-02",
-    valueText: "2025-04-02",
-    validFrom: MADE,
-    validTo: "2025-03-18T10:00:00.000Z",
-    closedBy: "due-none",
-    basis: "created"
-  })
-]
-// One of the pull request's owners, of several a source lets it have at once.
-const PULL_REQUEST_FACTS = [
-  stretch({
-    episodeId: "owner-rmenon",
-    valueKey: "identity-rmenon",
-    valueText: "rmenon",
-    validFrom: "2025-03-05T10:00:00.000Z",
-    single: false
-  })
-]
+// A made-up message on the issue, by its author and the time it was written.
+const MESSAGE = chunkRow({
+  id: "made-up-message",
+  title: "#audit, 2025-03-04 10:00",
+  text: "Pat Quill (2025-03-04 10:00): Ravi Menon is moving the audit log to cold storage, tracked in OPS-91, by 2025-04-02.",
+  ts: "2025-03-04T10:00:00.000Z"
+})
+// A made-up plan whose first line was written long before its last edit, and a line of its fields no version's text holds.
+const PLAN = chunkRow({
+  id: "made-up-plan",
+  source: "gdrive",
+  unitKey: "doc:made-up-plan",
+  unitKind: "document",
+  title: "Audit log retention",
+  text: "The audit log is kept for 60 days.\nWe keep the audit log for 90 days.\nOwner: Rosa Lind",
+  spans: [{ objectId: "made-up-plan", eventSeq: 9, start: 0, end: 86 }],
+  ts: "2025-03-14T10:00:00.000Z"
+})
+const PLAN_LINES: LineTimes = new Map([
+  ["The audit log is kept for 60 days.", "2025-03-03T09:00:00.000Z"],
+  ["We keep the audit log for 90 days.", "2025-03-14T10:00:00.000Z"]
+])
 
 // A made-up meeting about the two items, with a project and a repository: one line of each kind a brief writes.
 const SAMPLE: MeetingBrief = {
@@ -128,88 +77,20 @@ const SAMPLE: MeetingBrief = {
   ]
 }
 
-// A made-up decision on how long the audit log is kept, read from a comment on the issue, and the one it replaced, read from a document.
-const KEPT_60_DAYS = stretch({
-  subjectId: "made-up-topic",
-  predicate: "decision",
-  episodeId: "kept-60-days",
-  valueKind: "text",
-  valueKey: "number:60",
-  valueText: "The audit log is kept for 60 days",
-  validFrom: MADE,
-  validTo: "2025-03-14T10:00:00.000Z",
-  closedBy: "kept-90-days"
-})
-const KEPT_90_DAYS = stretch({
-  subjectId: "made-up-topic",
-  predicate: "decision",
-  episodeId: "kept-90-days",
-  valueKind: "text",
-  valueKey: "number:90",
-  valueText: "We keep the audit log for 90 days",
-  validFrom: "2025-03-14T10:00:00.000Z"
-})
-// And a longer keep, decided aloud in a meeting after the comment and never written down.
-const KEPT_120_DAYS = stretch({
-  subjectId: "made-up-topic",
-  predicate: "decision",
-  episodeId: "kept-120-days",
-  valueKind: "text",
-  valueKey: "number:120",
-  valueText: "keep the audit log for 120 days",
-  validFrom: "2025-03-20T10:00:00.000Z",
-  status: "proposed",
-  basis: "said"
-})
-const DECISION_RECORD: TopicRecord = {
-  chunk: ISSUE,
-  lines: [
-    decisionLine(KEPT_60_DAYS, "gdrive"),
-    decisionLine(KEPT_90_DAYS, "linear"),
-    proposalLine(KEPT_120_DAYS, { source: "meeting", speechAct: "decides" })
-  ],
-  topicId: "made-up-topic",
-  objects: [
-    { accountId: "made-up-drive", source: "gdrive", objectId: "made-up-retention-plan" },
-    { accountId: "made-up-tracker", source: "linear", objectId: "comment:made-up-comment" },
-    { accountId: "meetings", source: "meeting", objectId: "transcript_segment:made-up-meeting/4" }
-  ],
-  visibility: "private"
+/** A chunk as the fill shows it whole under a number, with the days of its lines where it is handed them. */
+function shown(chunk: ChunkRow, n: number, written?: LineTimes): Excerpt {
+  const excerpt = excerptOf(chunk, n, Number.POSITIVE_INFINITY, written === undefined ? {} : { written })
+  if (excerpt === undefined) throw new Error(`${chunk.id} came out as no excerpt`)
+  return excerpt
 }
 
-// A made-up message on the issue, written before its owner and its due date changed and before the decision on how long the audit log
-// is kept was replaced: the pack marks it for all three.
-const MESSAGE = chunkRow({
-  id: "made-up-message",
-  title: "#audit, 2025-03-04 10:00",
-  text: "Pat Quill (2025-03-04 10:00): Ravi Menon is moving the audit log to cold storage, tracked in OPS-91, by 2025-04-02.",
-  ts: "2025-03-04T10:00:00.000Z"
-})
-const ISSUE_OBJECT = { accountId: "made-up-tracker", source: "linear", objectId: "issue:OPS-91" }
-const MESSAGE_MARKS: readonly SupersededValue[] = [
-  { field: "owner", item: "OPS-91", object: ISSUE_OBJECT, changedOn: "2025-03-14" },
-  { field: "due_date", item: "OPS-91", object: ISSUE_OBJECT, changedOn: null },
-  { field: "decision", topic: "How long is the audit log kept?", objects: DECISION_RECORD.objects, changedOn: "2025-03-14" }
-]
-
-/**
- * The two made-up items packed as the answer model reads them: each item's own chunk and a message marked for what it states that
- * changed since, then the tracker's record of each item and a topic's.
- */
+/** The made-up items, the message and the plan as the answer model reads them: each chunk whole, the plan's lines opened with their days. */
 function samplePack(): EvidencePack {
-  const records = new Map<string, PackedRecord>([
-    ["OPS-91", { chunk: ISSUE, lines: recordLines(ISSUE_FACTS) }],
-    ["#88", { chunk: PULL_REQUEST, lines: recordLines(PULL_REQUEST_FACTS) }]
-  ])
-  return buildEvidencePack(
-    [ISSUE, PULL_REQUEST, MESSAGE],
-    (key) => records.get(key),
-    (chunk) => (chunk.id === ISSUE.id ? [DECISION_RECORD] : []),
-    (chunk) => (chunk.id === MESSAGE.id ? MESSAGE_MARKS : [])
-  )
+  const excerpts = [shown(ISSUE, 1), shown(PULL_REQUEST, 2), shown(MESSAGE, 3), shown(PLAN, 4, PLAN_LINES)]
+  return { excerpts, text: wrapExcerpts(excerpts) }
 }
 
-/** Every text of the prompt as one, with made-up values where a request puts its own, and a made-up pack that holds records. */
+/** Every text of the prompt as one, with made-up values where a request puts its own, and a made-up pack of every kind of line. */
 function everyText(): string {
   const parts = { today: "{today}", evidence: "{evidence}", question: "{question}" }
   const inMeeting = { ...parts, conversation: "{conversation}" }
@@ -226,23 +107,16 @@ function everyText(): string {
 }
 
 describe("the fast path's prompt", () => {
-  test("has a version name, and its text is the text that name was given to, a record and a mark as the pack writes them included", () => {
-    expect(FAST_PROMPT.version).toBe("fast-10")
-    expect(
-      samplePack().excerpts.map(({ n, record, objects, superseded }) => [
-        n,
-        record === undefined ? (superseded === undefined ? "chunk" : "marked") : objects === undefined ? "record" : "topic"
-      ])
-    ).toEqual([
+  test("has a version name, and its text is the text that name was given to, the excerpts and their lines' days as the pack writes them included", () => {
+    expect(FAST_PROMPT.version).toBe("fast-11")
+    expect(samplePack().excerpts.map(({ n, written }) => [n, written === undefined ? "chunk" : "dated"])).toEqual([
       [1, "chunk"],
       [2, "chunk"],
-      [3, "marked"],
-      [4, "record"],
-      [5, "topic"],
-      [6, "record"]
+      [3, "chunk"],
+      [4, "dated"]
     ])
     // A change to any text a model reads takes a new version name: change the name, and then this hash.
-    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("a428c89e9bbd2a41f2793eaf66fb3ab90de0a2d39e85874b07767683fe3f5b84")
+    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("501f31f3e70f85e2565066ae22e409b1fd6c2129e0d027dac9380817eb54d9f1")
   })
 
   test("asks for the shape the reply reader reads: the three words, the dash, the citation marks and the changed-value form", () => {
@@ -280,59 +154,49 @@ describe("the fast path's prompt", () => {
     expect(instructions).toContain("Never write a link")
   })
 
-  test("tells the model what a tracker's record is, to go by it for its fields, and which value a question asks for", () => {
+  test("tells the model what an excerpt holds: its label line's date, a message's author and time, a meeting's speaker, an item's history and a document line's first day, as the pack writes them", () => {
     const { instructions } = FAST_PROMPT
+    const pack = samplePack().text
 
     expect(instructions).toContain(
-      'An excerpt whose line names the record of an issue or a pull request in place of a title and a date is the tracker\'s own record of that item: each value its owner, status and due date have held, with the days it began and ended where the tracker recorded them, and "holds today" for the value that holds now.'
+      '- Excerpts from a search of the team\'s tools, numbered E1, E2 and so on, each under a line that gives its source, its title, its date and its visibility. The date is when its text was last written or changed. A message in an excerpt opens with its author and the time it was written. A line of a meeting opens with "You" or "Them" and how far into the meeting it was said, on the day the meeting\'s title gives.'
     )
-    expect(instructions).toContain("go by it rather than by what any other excerpt says of them, whatever that excerpt's date")
-    expect(instructions).toContain("Otherwise, when excerpts differ")
     expect(instructions).toContain(
-      "A question about how things stand asks for the value that holds today. A question about an earlier time asks for the value that held then."
+      '- The excerpt of an issue or a pull request may end with "History:" and a line for each change of its fields, as "YYYY-MM-DD: field old value → new value", dated with the day of the change.'
     )
-    // The words the instructions name a record by are the words a pack writes.
-    expect(samplePack().text).toContain("· record of the issue: OPS-91 ")
-    expect(samplePack().text).toContain("· record of the pull request: #88 ")
-    expect(samplePack().text).toContain(", holds today")
-  })
-
-  test("tells the model what a decision's record is: the latest decision written on one question, the one it replaced, each later word nothing written took up, and no tracker's", () => {
-    const { instructions } = FAST_PROMPT
-
     expect(instructions).toContain(
-      'An excerpt whose line names the record of a decision gives the latest decision people wrote on one question and the one it replaced, if any, each in the words it was written in with the day it was written, then each later word on that question that nothing written has taken up, on a line that opens with "proposal": it is read from what people wrote and said, and is no tracker\'s record.'
+      '- A line of a document may open with "[first written YYYY-MM-DD]": the day that line first appeared in the document, which may be long before the document\'s date.'
     )
-    // The words the instructions name such a record and its proposals by are the words a pack writes.
-    expect(samplePack().text).toContain("[E5] record of a decision · visibility: private\n")
-    expect(samplePack().text).toContain(", the latest read: We keep the audit log for 90 days\n")
-    expect(samplePack().text).toContain(
-      "\nproposal (meeting), decided aloud in a meeting on 2025-03-20, not written down yet: keep the audit log for 120 days\n"
+    // The words the instructions name each part by are the words a pack writes.
+    expect(pack).toContain(
+      "[E1] source: linear · title: OPS-91 Move the audit log to cold storage · date: 2025-03-21 · visibility: public\n"
+    )
+    expect(pack).toContain("\nHistory:\n2025-03-14: assignee Ravi Menon → Ingrid Solberg\n")
+    expect(pack).toContain("\nPat Quill (2025-03-04 10:00): Ravi Menon")
+    expect(pack).toContain(
+      "[E4] source: gdrive · title: Audit log retention · date: 2025-03-14 · visibility: public\n[first written 2025-03-03] The audit log is kept for 60 days.\n[first written 2025-03-14] We keep the audit log for 90 days.\nOwner: Rosa Lind\n"
     )
   })
 
-  test("tells the model to give a proposal's value as the latest word, where and when it was made, and what the written decision still says", () => {
+  test("tells the model to date each statement by its own day, that the later counts, what a decision agreed aloud is, and what changes nothing", () => {
     expect(FAST_PROMPT.instructions).toContain(
-      "\n- A proposal in a decision's record is the latest word on its question, yet the written decision above it, if any, still stands: give the proposal's value, where and on which day it was made as its line says, and the value the written decision still says.\n"
+      [
+        "- Date each statement by its own day: a message's time, a meeting's day, a change's day, a document line's first-written day. Where that differs from the date of the excerpt it stands in, its own day counts.",
+        "- Where two statements of the same thing disagree, the later one counts.",
+        "- A decision agreed aloud in a meeting after the latest written decision on the same question is the team's latest word on it. Answer with that value; you may add that the written source still says the old one.",
+        "- An echo of what was said before, a question, or a proposal nobody accepted changes nothing.",
+        "- A question about how things stand asks for the value that holds today. A question about an earlier time asks for the value that held then."
+      ].join("\n")
     )
   })
 
-  test("tells the model what the mark of a replaced value or decision is, to go by the record of each it names, and that it carries no line", () => {
+  test("tells the model which lines are thrown away, and nothing of records, marks or proposals, which the pack never holds", () => {
     const { instructions } = FAST_PROMPT
 
     expect(instructions).toContain(
-      'An excerpt whose line ends with a "superseded" field states a value of an issue or a pull request that a later change replaced, or a decision that a later written decision on the same question replaced: the field names each such value by its field and the item\'s key, with the day of the change where the tracker recorded it, and each such decision by its question, with the day it was replaced.'
+      "A line is thrown away when it cites nothing, or holds a name or a number that none of the excerpts and the meeting it cites holds. So keep what general knowledge adds off a line that cites an excerpt or the meeting."
     )
-    expect(instructions).toContain(
-      "- An excerpt marked superseded is the older word on the values and decisions it names. For those values, go by the tracker's record of that item, and for those decisions by the record of the decision, if one is among the excerpts, even for a question about an earlier time. Take no name or number of a line from a marked excerpt."
-    )
-    expect(instructions).toContain(
-      "A line is thrown away when it cites nothing, cites only excerpts marked superseded, or holds a name or a number that none of the excerpts and the meeting it cites holds, an excerpt marked superseded not counting."
-    )
-    // The words the instructions name the mark by are the words a pack writes.
-    expect(samplePack().text).toContain(
-      "[E3] source: slack · title: #audit, 2025-03-04 10:00 · date: 2025-03-04 · visibility: public · superseded: owner of OPS-91 on 2025-03-14, due date of OPS-91, decision on How long is the audit log kept?, replaced on 2025-03-14\n"
-    )
+    for (const word of ["superseded", "record of", "proposal in", "tracker's record"]) expect(instructions).not.toContain(word)
   })
 
   test("tells the model what the conversation block is: who speaks in it, that a line may rest on it, and that speech recognition can mishear", () => {

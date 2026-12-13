@@ -7,6 +7,7 @@ import type { Random } from "../platform/random"
 import { isBeingRemoved } from "../store/accounts"
 import { deleteChunksFrom, unitChunkHashes, writeChunk, writeChunkSpans, type ChunkHashes, type UnitRef } from "../store/chunks"
 import type { Db } from "../store/database"
+import { noteLineTimes } from "../store/documentLines"
 import {
   liveMessagesCreated,
   liveName,
@@ -111,6 +112,9 @@ export function deriveUnit({ db, clock, models, onCut }: DeriveSeams, ref: UnitR
       const deleted = deleteChunksFrom(db, ref, 0)
       onCut?.(ref, undefined)
       return { written: 0, deleted, unchanged: 0 }
+    }
+    for (const { kind, objectId } of members) {
+      if (kind === "document") noteLineTimes(db, { accountId: ref.accountId, source: ref.source, objectId })
     }
     const eventIds = members.map((member) => member.eventId).concat(parent?.eventId ?? [])
     const derivationId = sha256(JSON.stringify([CHUNKER_VERSION, ...eventIds.toSorted()]))
