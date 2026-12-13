@@ -10,7 +10,7 @@ import type { Client } from "@kuroko/protocol"
 import { z } from "zod"
 import type { EvalHost } from "../cli"
 import { inCalendarZone } from "../extraction/command"
-import { homeFiles, readPrepared, workspaceHash, type HomeFiles } from "../prepare/homes"
+import { homeFiles, PreparedRecordError, readPrepared, workspaceHash, type HomeFiles, type Prepared } from "../prepare/homes"
 import { answerVersion, type Asked, type ShownEvidence } from "./answer"
 import { DEEP_HITS, EVIDENCE_BUDGET, MOST_PICKED } from "./budget"
 import { coreAnswerer, type CoreAnswerer } from "./coreAnswer"
@@ -432,7 +432,13 @@ function letWorkGoOnOf({ clock, seams }: Run): () => Promise<void> {
 function unpreparedHome(homes: string, workspaces: readonly Workspace[]): string | undefined {
   for (const workspace of workspaces) {
     const files = homeFiles(homes, workspace.name)
-    const prepared = readPrepared(files)
+    let prepared: Prepared | undefined
+    try {
+      prepared = readPrepared(files)
+    } catch (err) {
+      if (err instanceof PreparedRecordError) return err.message
+      throw err
+    }
     if (prepared === undefined) return `${files.home} is not prepared: prepare it first`
     if (prepared.workspaceHash !== workspaceHash(workspace.dir))
       return `${files.home} was prepared from other files of the workspace ${workspace.name}: prepare it again`

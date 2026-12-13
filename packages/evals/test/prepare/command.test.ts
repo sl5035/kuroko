@@ -134,6 +134,29 @@ describe("pnpm eval prepare", () => {
     expect(readPrepared(files)).toMatchObject({ notes: 2 })
   })
 
+  test("refuses a workspace's folder that holds homes of an older layout, and prepares a home beside them when asked", async () => {
+    const homes = ownTempFolder()
+    const files = homeFiles(homes, "small")
+    const dir = path.dirname(files.home)
+    fs.mkdirSync(path.join(dir, "on"), { recursive: true })
+    fs.writeFileSync(path.join(dir, "on.prepared.json"), JSON.stringify({ workspace: "small", linking: "on" }))
+
+    const refused = await prepared(options({ homes }))
+
+    expect(refused.status).toBe(1)
+    expect(refused.stderr).toBe(
+      `small: not prepared: ${dir} holds homes of an older layout (on.prepared.json), which nothing reads now: remove them, or give prepare --again to prepare a home beside them\n`
+    )
+    expect(refused.llm.noteRequests).toEqual([])
+    expect(fs.readdirSync(dir).sort()).toEqual(["on", "on.prepared.json"])
+
+    const redone = await prepared(options({ homes, again: true }))
+
+    expect(redone.status).toBe(0)
+    expect(readPrepared(files)).toMatchObject({ notes: 2 })
+    expect(fs.readdirSync(dir).sort()).toEqual(["cassette.jsonl", "home", "on", "on.prepared.json", "prepared.json"])
+  })
+
   test("stops once the run's calls cost more than the limit, and prepares that half-prepared home again from scratch", async () => {
     const homes = ownTempFolder()
     const fresh = ownTempFolder()

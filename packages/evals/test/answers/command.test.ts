@@ -495,6 +495,41 @@ describe("pnpm eval answers", () => {
     expect(fs.readdirSync(homes)).toEqual([])
   })
 
+  test("refuses a workspace whose folder of homes holds only homes of an older layout, saying so, before it starts a core", async () => {
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const dir = ownWorkspace("older", FOUR_QUESTIONS.slice(2, 3))
+    const homes = ownTempFolder()
+    const folder = path.dirname(homeFiles(homes, "older").home)
+    fs.mkdirSync(path.join(folder, "off"), { recursive: true })
+    fs.writeFileSync(path.join(folder, "off.prepared.json"), "{}")
+
+    const older = await ran(options({ workspaces: [dir], versions: ["rag-history"], out, homes }), EVERY_ANSWER_AND_CHECK)
+
+    expect(older.status).toBe(1)
+    expect(older.stderr).toBe(
+      `${folder} holds homes of an older layout (off.prepared.json), which nothing reads now: remove them, or give prepare --again to prepare a home beside them\n`
+    )
+    expect(older.calls).toEqual([])
+    expect(fs.existsSync(out)).toBe(false)
+    expect(fs.readdirSync(folder).sort()).toEqual(["off", "off.prepared.json"])
+  })
+
+  test("refuses a home whose record of its preparation is not what prepare writes now, saying so, before it starts a core", async () => {
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const dir = ownWorkspace("shaped", FOUR_QUESTIONS.slice(2, 3))
+    const homes = ownTempFolder()
+    const files = homeFiles(homes, "shaped")
+    fs.mkdirSync(files.home, { recursive: true })
+    fs.writeFileSync(files.prepared, JSON.stringify({ workspace: "shaped", units: 3 }))
+
+    const shaped = await ran(options({ workspaces: [dir], versions: ["rag-history"], out, homes }), EVERY_ANSWER_AND_CHECK)
+
+    expect(shaped.status).toBe(1)
+    expect(shaped.stderr).toBe(`${files.prepared} is not what prepare writes now: prepare the home again with --again\n`)
+    expect(shaped.calls).toEqual([])
+    expect(fs.existsSync(out)).toBe(false)
+  })
+
   test("fills rag-deep from the widest search and decision-index from the chunks its picks file names, in their order", async () => {
     const homes = ownTempFolder()
     const out = path.join(ownTempFolder(), "answers.jsonl")

@@ -47,14 +47,27 @@ export function homeFiles(homes: string, workspace: string): HomeFiles {
   return { home: path.join(dir, "home"), cassette: path.join(dir, "cassette.jsonl"), prepared: path.join(dir, "prepared.json") }
 }
 
+/** Raised for a record of a home's preparation that this code does not read, as one an earlier prepare wrote. */
+export class PreparedRecordError extends Error {}
+
+// The records an earlier prepare kept beside its homes `on` and `off`, in the workspace's folder.
+const OLDER_RECORDS = ["on.prepared.json", "off.prepared.json"]
+
 /**
  * What the preparation of a home came to, or undefined while it has not been done. Throws for a record this code does not write, as
- * one from before the core read its chunks for search.
+ * one from before the core read its chunks for search, and for a workspace's folder that holds only homes of an older layout.
  */
 export function readPrepared(files: HomeFiles): Prepared | undefined {
-  if (!fs.existsSync(files.prepared)) return undefined
+  if (!fs.existsSync(files.prepared)) {
+    const dir = path.dirname(files.prepared)
+    const older = OLDER_RECORDS.find((name) => fs.existsSync(path.join(dir, name)))
+    if (older === undefined) return undefined
+    throw new PreparedRecordError(
+      `${dir} holds homes of an older layout (${older}), which nothing reads now: remove them, or give prepare --again to prepare a home beside them`
+    )
+  }
   const kept = PREPARED_SCHEMA.safeParse(JSON.parse(fs.readFileSync(files.prepared, "utf8")))
-  if (!kept.success) throw new Error(`${files.prepared} is not what prepare writes now: prepare the home again with --again`)
+  if (!kept.success) throw new PreparedRecordError(`${files.prepared} is not what prepare writes now: prepare the home again with --again`)
   return kept.data
 }
 
