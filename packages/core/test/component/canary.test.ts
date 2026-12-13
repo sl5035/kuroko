@@ -139,6 +139,10 @@ describe("a core that has been handed every kind of content: a workspace, keys, 
       endMs: 900
     })
     const meeting = await client.call("session.finish", {})
+    // The kept meeting's stretch is read for search once it has been quiet a minute: the model lists what the line settles.
+    const statement = { says: `The ${PLANTED.meetingLine} numbers are in.`, answers: `Are the ${PLANTED.meetingLine} numbers in?` }
+    providers.openai.noteReply([JSON.stringify({ statements: [statement] })])
+    await until(clock, async () => (await client.call("health", {})).notes.read === 1, 1_000)
     await expect(platform.http.fetch(`https://${REFUSED_HOST}/${PLANTED.refused}`)).rejects.toThrow(HostNotAllowedError)
 
     const report = await client.call("diagnostics.report", {})
@@ -159,7 +163,8 @@ describe("a core that has been handed every kind of content: a workspace, keys, 
       expect.arrayContaining([
         expect.objectContaining({ scope: "models", event: "provider_built", provider: "openai", hosts: ENDPOINT_HOST }),
         expect.objectContaining({ scope: "jobs", event: "job_failed", kind: "embed", error: "Error" }),
-        expect.objectContaining({ scope: "answer", event: "timing" })
+        expect.objectContaining({ scope: "answer", event: "timing" }),
+        expect.objectContaining({ scope: "ingest", event: "notes_read" })
       ])
     )
     expect(platform.logger.records).toContainEqual({ level: "warn", scope: "http", event: "refused", fields: { host: REFUSED_HOST } })
@@ -167,9 +172,13 @@ describe("a core that has been handed every kind of content: a workspace, keys, 
       expect.arrayContaining([
         expect.objectContaining({ role: "answer.fast", outcome: "error", errorCode: "unavailable" }),
         expect.objectContaining({ role: "answer.fast", outcome: "ok" }),
-        expect.objectContaining({ role: "embed", outcome: "error", errorCode: "Error" })
+        expect.objectContaining({ role: "embed", outcome: "error", errorCode: "Error" }),
+        expect.objectContaining({ role: "extract", outcome: "ok" })
       ])
     )
+    expect(providers.openai.noteRequests.map(({ messages }) => messages.map(({ text }) => text).join("\n"))).toEqual([
+      expect.stringContaining(`The ${PLANTED.meetingLine} numbers are in.`)
+    ])
     expect({ endpoints: report.settings.endpoints.models, otherHosts: report.otherHosts }).toEqual({ endpoints: ["openai"], otherHosts: 1 })
     expect(meeting.lines).toBe(1)
     expect(checks).toEqual(
