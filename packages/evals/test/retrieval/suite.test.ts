@@ -16,7 +16,7 @@ const FIRST_PASS_OF_34 = "what the first pass of a search by meaning drops: it k
 const FUSION_OF_34 =
   "what fusing two searches that each found some chunks is worth: each leg brings 50 hits to the fusion, so search by meaning " +
   "brings all 34 chunks, and every hit of keyword search counts as found by both"
-const RANKING_OF_34 = "what the ranking's first passes drop: each keeps 1600 chunks, and the workspace has 34"
+const RANKING_OF_34 = "what the ranking's first passes drop: the fewest any keeps is 400 chunks, and the workspace has 34"
 
 /** A copy of the small workspace in a folder of the test's own, with other questions in place of its own. */
 function workspaceAsking(questions: object[]): string {
@@ -114,9 +114,9 @@ describe("the retrieval suite, on the small workspace", () => {
 describe("what the suite says a workspace cannot show", () => {
   test("names the first pass while that keeps every chunk, the fusion while search by meaning brings every chunk to it, and the ranking's first passes while they keep every chunk", () => {
     expect(cannotShowAt(34)).toEqual([FIRST_PASS_OF_34, FUSION_OF_34, RANKING_OF_34])
-    // A leg brings 50 hits to the fusion, the first pass keeps 100 chunks and the ranking's 1,600: one chunk more, and that step leaves one out.
+    // A leg brings 50 hits, the first pass keeps 100 chunks and the ranking's smallest pass 400: one more, and that step leaves one out.
     const ranking = "what the ranking's first passes drop"
-    expect([50, 51, 100, 101, 1_600, 1_601].map((chunks) => cannotShowAt(chunks).map((what) => what.split(":")[0]))).toEqual([
+    expect([50, 51, 100, 101, 400, 401].map((chunks) => cannotShowAt(chunks).map((what) => what.split(":")[0]))).toEqual([
       ["what the first pass of a search by meaning drops", "what fusing two searches that each found some chunks is worth", ranking],
       ["what the first pass of a search by meaning drops", ranking],
       ["what the first pass of a search by meaning drops", ranking],
@@ -126,7 +126,7 @@ describe("what the suite says a workspace cannot show", () => {
     ])
     expect(cannotShowAt(100)).toEqual([
       "what the first pass of a search by meaning drops: it keeps 100 chunks, and the workspace has 100",
-      "what the ranking's first passes drop: each keeps 1600 chunks, and the workspace has 100"
+      "what the ranking's first passes drop: the fewest any keeps is 400 chunks, and the workspace has 100"
     ])
   })
 })

@@ -1,6 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
-import { MEANING_CANDIDATES, searchDepths } from "@kuroko/core/bench"
+import { searchDepths, SETTLING_CANDIDATES } from "@kuroko/core/bench"
 import { FakeClock, recordedNotes, startTestCore, type TestCore } from "@kuroko/core/testing"
 import { RANK_LEGS, type Client, type MethodParams, type MethodResult } from "@kuroko/protocol"
 import { z } from "zod"
@@ -151,11 +151,11 @@ export function cannotShowAt(chunks: number): string[] {
   const fusionIsWorth =
     `what fusing two searches that each found some chunks is worth: each leg brings ${perLeg} hits to the fusion, so search by meaning ` +
     `brings all ${chunks} chunks, and every hit of keyword search counts as found by both`
-  const rankingDrops = `what the ranking's first passes drop: each keeps ${MEANING_CANDIDATES} chunks, and the workspace has ${chunks}`
+  const rankingDrops = `what the ranking's first passes drop: the fewest any keeps is ${SETTLING_CANDIDATES} chunks, and the workspace has ${chunks}`
   return [
     ...(chunks > firstPass ? [] : [firstPassDrops]),
     ...(chunks > perLeg ? [] : [fusionIsWorth]),
-    ...(chunks > MEANING_CANDIDATES ? [] : [rankingDrops])
+    ...(chunks > SETTLING_CANDIDATES ? [] : [rankingDrops])
   ]
 }
 

@@ -7,7 +7,7 @@
   "cannotShow": [
     "what the first pass of a search by meaning drops: it keeps 100 chunks, and the workspace has 34",
     "what fusing two searches that each found some chunks is worth: each leg brings 50 hits to the fusion, so search by meaning brings all 34 chunks, and every hit of keyword search counts as found by both",
-    "what the ranking's first passes drop: each keeps 1600 chunks, and the workspace has 34"
+    "what the ranking's first passes drop: the fewest any keeps is 400 chunks, and the workspace has 34"
   ],
   "questions": {
     "answerable": 10,

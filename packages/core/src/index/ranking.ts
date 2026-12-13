@@ -10,10 +10,15 @@ import { meaningScores, nearestChunks, nearestNoteChunks, type MeaningScore } fr
 /** How many chunks the legs by key and by word bring to a ranking. */
 export const WORD_DEPTH = 100
 /**
- * How many chunks each search by meaning keeps by sign bits to be scored by their whole vectors: of all chunks, of those no reading found
- * settling nothing, and by their notes. Every chunk the legs bring is scored by its own vector and every note of it.
+ * How many of all chunks the search by meaning keeps by sign bits to be scored by their whole vectors. Every chunk the legs bring is scored
+ * by its own vector and every note of it.
  */
 export const MEANING_CANDIDATES = 1_600
+/**
+ * How many chunks it keeps besides by sign bits, of each of two kinds: the nearest of those no reading found settling nothing, and those
+ * whose notes lie nearest. The nearest of all mostly hold them already, so fewer are kept.
+ */
+export const SETTLING_CANDIDATES = 400
 /** How many of the chunks nearest by meaning add their place to a chunk's score, as the keyword leg's hits add theirs. */
 export const MEANING_PLACES = 100
 /**
@@ -45,10 +50,11 @@ export interface Ranked extends Ranking {
   hits: RankedChunk[]
 }
 
-/** A chunk the search by meaning scored, and whether its own first pass or that of its notes found it. */
+/** A chunk the search by meaning scored, whether its own first pass or that of its notes found it, and what it settles. */
 interface MeaningFound extends MeaningScore {
   byChunk: boolean
   byNote: boolean
+  settled: boolean | null
 }
 
 /**
@@ -63,24 +69,27 @@ export function createRanker(dependencies: RetrieverDependencies): (input: Retri
   return async (input) => {
     const { limit, filters = {}, legs } = input
     const found = await legsOf(input, WORD_DEPTH, (index, vector, words): MeaningFound[] => {
-      const chunks = nearestChunks(db, index, vector, filters, MEANING_CANDIDATES)
-      const byChunk = new Set([...chunks.nearest, ...chunks.ahead])
-      const byNote = new Set(nearestNoteChunks(db, index, vector, filters, MEANING_CANDIDATES).chunks)
+      const rows = nearestChunks(db, index, vector, filters)
+      const byNote = new Set(nearestNoteChunks(db, index, vector, filters, SETTLING_CANDIDATES).chunks)
       const byWords = [...words.exact, ...words.keyword].map((hit) => hit.chunkRowid)
+      const settles = chunkSettlements(db, [...new Set([...rows, ...byNote, ...byWords])])
+      const ahead = rows.filter((rowid) => settles.get(rowid) !== false)
+      const byChunk = new Set([...rows.slice(0, MEANING_CANDIDATES), ...ahead.slice(0, SETTLING_CANDIDATES)])
       return meaningScores(db, index, vector, [...new Set([...byChunk, ...byNote, ...byWords])]).map((score) => ({
         ...score,
         byChunk: byChunk.has(score.chunkRowid),
-        byNote: byNote.has(score.chunkRowid)
+        byNote: byNote.has(score.chunkRowid),
+        settled: settles.get(score.chunkRowid) ?? null
       }))
     })
     const orderedAt = clock.monotonic()
-    const hits = rankFound(db, found).slice(0, limit)
+    const hits = rankFound(db, found, limit)
     return { hits, legs: legStatuses(legs, found.meaning.status), rankMs: found.searchMs + clock.monotonic() - orderedAt }
   }
 }
 
-/** Every chunk the legs found, in the order of the ranking. */
-function rankFound(db: Db, { exact, keyword, meaning }: LegsFound<MeaningFound>): RankedChunk[] {
+/** The first `limit` chunks the legs found, in the order of the ranking. */
+function rankFound(db: Db, { exact, keyword, meaning }: LegsFound<MeaningFound>, limit: number): RankedChunk[] {
   const chunks = new Map<number, Candidate>()
   const take = ({ chunkRowid, chunkId }: Pick<KeywordHit, "chunkRowid" | "chunkId">): Candidate => {
     const known = chunks.get(chunkRowid) ?? { chunkRowid, chunkId, own: null, note: null, found: new Set<RankLeg>(), keywordRank: null }
@@ -91,6 +100,7 @@ function rankFound(db: Db, { exact, keyword, meaning }: LegsFound<MeaningFound>)
     const candidate = take(scored)
     candidate.own = scored.own
     candidate.note = scored.note
+    candidate.settled = scored.settled
     if (scored.byChunk) candidate.found.add("chunk")
     if (scored.byNote) candidate.found.add("note")
   }
@@ -100,9 +110,14 @@ function rankFound(db: Db, { exact, keyword, meaning }: LegsFound<MeaningFound>)
     candidate.found.add("keyword")
     candidate.keywordRank = rank
   })
-  const settles = chunkSettlements(db, [...chunks.keys()])
+  // The search by meaning asked what each chunk it scored settles; the others, all of them where it could not run, are asked here.
+  const unasked = [...chunks.values()].filter((candidate) => candidate.settled === undefined)
+  const settles = chunkSettlements(
+    db,
+    unasked.map((candidate) => candidate.chunkRowid)
+  )
   const placed = [...chunks.values()].map((candidate) => {
-    const settled = settles.get(candidate.chunkRowid) ?? null
+    const settled = candidate.settled === undefined ? (settles.get(candidate.chunkRowid) ?? null) : candidate.settled
     return { candidate, settled, group: groupOf(candidate.found.has("exact"), settled), meaning: meaningOf(candidate), score: 0 }
   })
   const nearest = placed.filter((chunk) => chunk.meaning !== null).sort(byMeaning)
@@ -112,7 +127,7 @@ function rankFound(db: Db, { exact, keyword, meaning }: LegsFound<MeaningFound>)
   const ordered = placed.sort(inOrder)
   const named = ordered.filter((chunk) => chunk.candidate.found.has("exact"))
   const rest = ordered.filter((chunk) => !chunk.candidate.found.has("exact") && !reserve.includes(chunk))
-  return [...named, ...reserve, ...rest].map((chunk) => {
+  return [...named, ...reserve, ...rest].slice(0, limit).map((chunk) => {
     const { candidate, settled, score } = chunk
     const { chunkRowid, chunkId, own, note, found } = candidate
     const legs = retrievalLegs(found)
@@ -156,6 +171,8 @@ function worth(place: number | null | undefined): number {
 /** A chunk a leg found, with what the legs said of it. */
 interface Candidate extends Pick<MeaningScore, "chunkRowid" | "chunkId" | "own" | "note"> {
   found: Set<RankLeg>
+  /** As a ranked chunk's; undefined until it is asked. */
+  settled?: boolean | null
   /** Its place in the keyword leg's list, from 0; null where that leg did not find it. */
   keywordRank: number | null
 }

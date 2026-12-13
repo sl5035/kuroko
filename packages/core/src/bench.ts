@@ -5,7 +5,7 @@
  * runner of the evaluation's own is built from, as the core builds its own.
  */
 export { searchKeyword, STOP_WORD_COUNT } from "./index/keyword"
-export { createRanker, MEANING_CANDIDATES } from "./index/ranking"
+export { createRanker, SETTLING_CANDIDATES } from "./index/ranking"
 export { createRetriever, LEG_DEPTH, searchDepths } from "./index/retrieval"
 export { searchVectors } from "./index/vectors"
 export { embedBatch, queueAllUnembedded, vectorIndexInUse } from "./ingest/embed"

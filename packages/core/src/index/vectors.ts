@@ -1,6 +1,6 @@
 import { meetingChunkRowids } from "../store/chunks"
 import type { Db, SqlValue } from "../store/database"
-import { chunkSettlements, meetingNoteRowids } from "../store/notes"
+import { meetingNoteRowids } from "../store/notes"
 import { fullTable, notesTable, signBits, timeKey, vectorBytes, type VectorIndex } from "../store/vectors"
 
 export interface VectorQuery extends VectorFilters {
@@ -91,23 +91,13 @@ export function searchNotes(db: Db, index: VectorIndex, queryVector: Float32Arra
 }
 
 /**
- * The chunks the first pass of a search by meaning keeps: the nearest by sign bits, and the nearest of those no reading found settling
- * nothing, which a ranking puts ahead of the rest.
+ * The rows of the chunks whose sign bits lie nearest the query's among those the filters leave, nearest first, as many as the extension
+ * gives in one search: a chunk a ranking puts ahead can lie far down the list, behind talk that settles nothing.
  */
-export interface ChunkCandidates {
-  nearest: number[]
-  ahead: number[]
-}
-
-/**
- * The rows of the chunks whose sign bits lie nearest the query's among those the filters leave, nearest first: the first `kept` of them,
- * and the first `kept` of those no reading found settling nothing, looked for among as many as the extension gives in one search. Such a
- * chunk can lie far down the list of all, behind talk that settles nothing.
- */
-export function nearestChunks(db: Db, index: VectorIndex, queryVector: Float32Array, query: VectorFilters, kept: number): ChunkCandidates {
-  if (!db.vectorSearch) return { nearest: [], ahead: [] }
+export function nearestChunks(db: Db, index: VectorIndex, queryVector: Float32Array, query: VectorFilters): number[] {
+  if (!db.vectorSearch) return []
   const leftOut = new Set(query.exceptMeeting === undefined ? [] : meetingChunkRowids(db, query.exceptMeeting))
-  const rows = db
+  return db
     .all<{ rowid: number }>(
       `WITH nearest AS MATERIALIZED (
          SELECT rowid, distance FROM ${index.name} WHERE embedding_bits MATCH vec_bit(?1) AND k = ?2 ${firstPassFilters(query).join(" ")}
@@ -116,8 +106,6 @@ export function nearestChunks(db: Db, index: VectorIndex, queryVector: Float32Ar
       ...firstPassParameters(queryVector, MOST_CANDIDATES, query)
     )
     .flatMap(({ rowid }) => (leftOut.has(rowid) ? [] : [rowid]))
-  const settles = chunkSettlements(db, rows)
-  return { nearest: rows.slice(0, kept), ahead: rows.filter((rowid) => settles.get(rowid) !== false).slice(0, kept) }
 }
 
 /**
@@ -133,15 +121,12 @@ export function nearestNoteChunks(
 ): { notes: number[]; chunks: number[] } {
   if (!db.vectorSearch) return { notes: [], chunks: [] }
   const leftOut = new Set(query.exceptMeeting === undefined ? [] : meetingNoteRowids(db, query.exceptMeeting))
-  for (let nearest = Math.min(wanted + leftOut.size, MOST_CANDIDATES); ; nearest = Math.min(nearest * 2, MOST_CANDIDATES)) {
-    const found = nearestNotes(db, index, queryVector, query, nearest)
-    const kept = keptNotes(
-      found.filter((note) => !leftOut.has(note.noteRowid)),
-      wanted
-    )
-    // Fewer rows than asked for: no note the filters leave lies further away.
-    if (kept.chunks.length >= wanted || found.length < nearest || nearest === MOST_CANDIDATES) return kept
-  }
+  // One pass as deep as the extension goes: a chunk may have several notes, and a deeper pass costs less than a second one.
+  const found = nearestNotes(db, index, queryVector, query, MOST_CANDIDATES)
+  return keptNotes(
+    found.filter((note) => !leftOut.has(note.noteRowid)),
+    wanted
+  )
 }
 
 /** How near a chunk lies to a query by meaning: the cosine of its own vector and of its nearest note, each null where it has none. */
