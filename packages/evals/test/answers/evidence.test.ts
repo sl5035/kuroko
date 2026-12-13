@@ -1,5 +1,13 @@
-import { describe, expect, test } from "vitest"
-import { MOST_TRACKER_ITEMS, namedIn, TOP_HITS, type Excerpt } from "../../src/answers/evidence"
+import fs from "node:fs"
+import path from "node:path"
+import { describe, expect, onTestFinished, test } from "vitest"
+import { MOST_TRACKER_ITEMS, namedIn, searchExcerpts, TOP_HITS, type Excerpt } from "../../src/answers/evidence"
+import { SMALL_WORKSPACE_DIR } from "../../src/cli"
+import { searchableCore } from "../../src/retrieval/suite"
+import { z } from "zod"
+
+// The test loads the small workspace into a whole test core and waits for its readings: seconds on a busy machine.
+const LOADS_A_CORE_MS = 120_000
 
 function excerpt(source: string, objectIds: string[], text: string, title = "a title"): Excerpt {
   return { chunkId: `chunk-${objectIds.join("-")}`, source, title, ts: "2026-10-02T08:05:00.000Z", text, objectIds }
@@ -51,4 +59,32 @@ describe("the tracker items a question's evidence names", () => {
 
     expect(namedIn(text, []).mentioned).toEqual(["ENG-101", "ENG-102", "#214", "A1-7"])
   })
+})
+
+describe("the search the versions shown hits make", () => {
+  test(
+    "fuses every leg, as those versions were measured, where a search that names no legs ranks by notes as an answer's does",
+    async () => {
+      const { testCore } = await searchableCore(SMALL_WORKSPACE_DIR)
+      onTestFinished(() => testCore.stop())
+      const { client, platform } = testCore
+      const questions = z
+        .array(z.looseObject({ question: z.string() }))
+        .parse(JSON.parse(fs.readFileSync(path.join(SMALL_WORKSPACE_DIR, "questions.json"), "utf8")))
+      const ids = async (params: { query: string; limit: number; legs?: ["exact", "keyword", "vector"] }): Promise<string[]> =>
+        (await client.call("search.query", params)).hits.map(({ chunkId }) => chunkId)
+
+      const found = []
+      for (const { question } of questions) {
+        const search = { query: question, limit: TOP_HITS }
+        const searched = await searchExcerpts(client, platform.clock, search)
+        const fused = await ids({ ...search, legs: ["exact", "keyword", "vector"] })
+        found.push({ searched: searched.excerpts.map(({ chunkId }) => chunkId), fused, ranked: await ids(search) })
+      }
+
+      expect(found.map(({ searched }) => searched)).toEqual(found.map(({ fused }) => fused))
+      expect(found.filter(({ fused, ranked }) => fused.join() !== ranked.join()).length).toBeGreaterThan(0)
+    },
+    LOADS_A_CORE_MS
+  )
 })

@@ -593,7 +593,7 @@ export const METHODS = {
       since: TIME_SCHEMA.optional(),
       // Only text dated then or earlier.
       until: TIME_SCHEMA.optional(),
-      // Only these legs of the search; every leg when omitted.
+      // Only these legs, fused by reciprocal rank, as an evaluation compares them. Omitted, the chunks are ranked as an answer's are.
       legs: z.array(SEARCH_LEG_SCHEMA).min(1).optional()
     }),
     // The result says how each leg ended, so that hits from keys and words alone are never taken for all there is to find.

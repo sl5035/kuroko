@@ -63,6 +63,7 @@ export interface Evidence extends Searched {
 }
 
 const DAY_LENGTH = "YYYY-MM-DD".length
+const EVERY_LEG = ["exact", "keyword", "vector"] as const
 // An issue's key or a pull request's number as people write one in a text: ENG-101, #214.
 const WRITTEN_KEY = /(?<![\w#/-])(?:[A-Z][A-Z0-9]*-\d+|#\d+)(?![\w-])/g
 // What a field shows while it holds no value, as an issue that nobody owns.
@@ -80,8 +81,8 @@ export async function gatherEvidence(client: Client, clock: Clock, question: str
 }
 
 /**
- * The top hits of one search by every leg, `limit` of them at most and, with `since`, of text dated then or later, each opened; the
- * time is that search's and their opening's.
+ * The top hits of one search by every leg, fused by reciprocal rank, `limit` of them at most and, with `since`, of text dated then or
+ * later, each opened; the time is that search's and their opening's.
  */
 export async function searchExcerpts(
   client: Client,
@@ -90,7 +91,8 @@ export async function searchExcerpts(
 ): Promise<Searched> {
   for (let searches = 1; ; searches += 1) {
     const began = clock.monotonic()
-    const { hits, legs: ended } = await client.call("search.query", search)
+    // Named, the legs are fused as the versions that search this way were measured with, not ranked as the product's answers are.
+    const { hits, legs: ended } = await client.call("search.query", { ...search, legs: [...EVERY_LEG] })
     const legs = Object.entries(ended)
     if (legs.every(([, status]) => status === "ok")) {
       const excerpts: Excerpt[] = []

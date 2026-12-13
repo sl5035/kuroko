@@ -123,7 +123,7 @@ export async function runRetrievalSuite(workspaceDir: string): Promise<Retrieval
  * A test core that has loaded a workspace folder through the real ingest path, every chunk with its vector and its reading for search
  * from the recorded replies, and every note with its vector, and how many chunks the load cut. Whoever is handed it stops it.
  */
-async function searchableCore(workspaceDir: string): Promise<{ testCore: TestCore; chunks: number }> {
+export async function searchableCore(workspaceDir: string): Promise<{ testCore: TestCore; chunks: number }> {
   const workspace = WORKSPACE_SCHEMA.parse(readJson(path.join(workspaceDir, "workspace.json")))
   // Set after the workspace's last moment, so that the load holds all of it.
   const clock = new FakeClock(Date.parse(workspace.end) + 1)
