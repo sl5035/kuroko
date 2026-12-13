@@ -10,7 +10,7 @@ Guidance for Claude Code when working in this repository. It stands alone: the p
 - **No AI model runs on the Mac.** Answers a model writes, embeddings and speech-to-text are cloud APIs the user configures.
 - **English only**, for meetings, sources and interface text.
 
-It is also a research project: when a team's facts change, does a timeline that records when each fact was true beat hybrid retrieval (RAG) over the same data?
+It is also a research project: when a team's facts change, what keeps answers correct? A timeline of facts read from text did not beat hybrid retrieval (RAG). Noting at ingest what each chunk settles, and ranking evidence by those notes, did: on 20 made-up workspaces no run had seen, 90.8% of the questions the comparison is decided on were answered right, against 35.1% for the app before it. `course/` holds the studies.
 
 **What shapes every decision.** Kuroko works while its user is talking to other people, so failures are not symmetric. A late or weak answer costs a glance. Taking focus, making noise, showing a wrong answer with confidence, or sending audio or text somewhere the user did not choose costs them the conversation and their trust. Every ambiguity resolves toward staying quiet, staying local and saying "not recorded" for a team fact, never one from general knowledge.
 
