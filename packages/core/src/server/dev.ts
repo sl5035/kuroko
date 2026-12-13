@@ -74,6 +74,8 @@ export interface DevDependencies {
   replacedDecisionMarks?: boolean
   /** Whether a pack's record of a decision lists the proposals still open after it, as when omitted, unless a call says otherwise. */
   spokenInRecords?: boolean
+  /** Whether the chunks a load cuts are queued to be read for search, as those of the accounts the core runs are; not when omitted. */
+  readLoadedWorkspaces?: boolean
   /** What the answers' deeper searches are handed, which one run at once is handed too; without it, none can run. */
   deepSearch?: Pick<FollowUpSeams, "embedQueries" | "deepTakesTools"> & { retrieve: Retrieve }
 }
@@ -104,6 +106,7 @@ export function devHandlers({
   wake,
   replacedDecisionMarks,
   spokenInRecords,
+  readLoadedWorkspaces,
   deepSearch
 }: DevDependencies): Pick<
   ServiceHandlers,
@@ -132,7 +135,10 @@ export function devHandlers({
           await syncStream({ ...seams, onAnswersErased, onFactsChanged }, { account, connector, stream, signal })
         // A seed answers once everything it loaded can be searched and its items' facts are read, so neither a quiet period
         // nor a retry delay is waited out.
-        const handlers = { ...derivationHandlers({ db, clock, models }), ...factDerivationHandlers({ ...seams, onFactsChanged }) }
+        const handlers = {
+          ...derivationHandlers({ db, clock, models, readLoadedWorkspaces }),
+          ...factDerivationHandlers({ ...seams, onFactsChanged })
+        }
         await drain(seams, handlers, { ignoreDelays: true })
       } finally {
         // What a run that failed part-way has queued is left to the background work.

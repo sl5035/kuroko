@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useCallback, useState } from "react"
 import { ChevronRight } from "lucide-react"
 import type { MethodResult } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
@@ -32,19 +32,29 @@ export function SettingsActivity() {
   )
 }
 
-/** A row for each provider and kind of thing sent at `since` or later, and under them, always, what the list leaves out. */
+/**
+ * A row for each provider and kind of thing sent at `since` or later, and under them, always, what the list leaves out. The row of
+ * what was sent to be read for search says how far that reading has come, once the core's health has said.
+ */
 function Sent({ since }: { since: string }) {
   const sends = useCoreCall("audit.sends", { since })
   const keys = useCoreCall("secrets.status", {})
+  const health = useCoreCall("health", {})
   const settings = useCoreSettings()
-  const rows = sends.data && keys.data && settings.data ? sentRows(sends.data, keys.data.secrets, settings.data.settings, new Date()) : null
+  const reading = health.data?.notes ?? null
+  const rows =
+    sends.data && keys.data && settings.data ? sentRows(sends.data, keys.data.secrets, settings.data.settings, new Date(), reading) : null
   const unread = unreadOf(useCoreStatus(), { data: rows, error: sends.error ?? keys.error ?? settings.error })
   const retry = (): void => {
     sends.reload()
     keys.reload()
     settings.reload()
   }
-  useRefreshWhileVisible(sends.reload, REFRESH_MS)
+  const refresh = useCallback((): void => {
+    sends.reload()
+    health.reload()
+  }, [sends.reload, health.reload])
+  useRefreshWhileVisible(refresh, REFRESH_MS)
 
   return (
     <section aria-labelledby="activity-sent" className="space-y-4">

@@ -46,6 +46,8 @@ export interface TestCoreOptions extends TestPlatformOptions {
   topicsByMeaning?: boolean
   /** Whether a decision's record lists its open proposals, as it does when omitted. */
   spokenInRecords?: boolean
+  /** Whether a loaded workspace's chunks are read for search, as an evaluation asks; not when omitted. */
+  readLoadedWorkspaces?: boolean
 }
 
 const CLIENT_NAME = "test"
@@ -55,7 +57,18 @@ const CLIENT_NAME = "test"
  * a new temporary folder unless the test brings one; a folder outside the temporary directory is refused untouched.
  */
 export async function startTestCore(
-  { devMethods, stt, vecExtensionPath, cassette, connectors, backups, topicsByMeaning, spokenInRecords, ...seams }: TestCoreOptions = {},
+  {
+    devMethods,
+    stt,
+    vecExtensionPath,
+    cassette,
+    connectors,
+    backups,
+    topicsByMeaning,
+    spokenInRecords,
+    readLoadedWorkspaces,
+    ...seams
+  }: TestCoreOptions = {},
   temp: TempHome = tempHome()
 ): Promise<TestCore> {
   assertTemporaryHome(temp.home)
@@ -80,7 +93,8 @@ export async function startTestCore(
       connectors,
       backups,
       topicsByMeaning,
-      spokenInRecords
+      spokenInRecords,
+      readLoadedWorkspaces
     })
     const client = await connectCore({ socketPath: core.socketPath, client: CLIENT_NAME })
     return { core, client, platform, providers, home: temp.home, stop: stopper(core, client, temp) }

@@ -66,7 +66,10 @@ const ROLE_WORDS: Record<ModelRole, { label: string; about: string }> = {
   "answer.fast": { label: t("Fast answers"), about: t("Answers while the question is still open. Speed counts most.") },
   "answer.deep": { label: t("Deep answers"), about: t("Answers that are worth a longer wait. Quality counts most.") },
   classify: { label: t("Classifying"), about: t("Telling what is a question, and checking a claim. Speed and price count most.") },
-  extract: { label: t("Extracting"), about: t("Reading facts out of your sources, in the background. Price counts most.") }
+  extract: {
+    label: t("Reading for search"),
+    about: t("Reading what people write and say, in the background: what each excerpt settles, so that search finds it. Price counts most.")
+  }
 }
 const PROVIDER_WORDS: Record<Provider, string> = { openai: t("OpenAI"), anthropic: t("Anthropic") }
 const EFFORT_WORDS: Record<Effort, string> = {

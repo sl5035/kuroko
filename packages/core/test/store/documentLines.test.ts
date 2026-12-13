@@ -146,12 +146,13 @@ describe("since when a document's lines have stood in it", () => {
 describe("a store of a build that noted no line's day", () => {
   /**
    * A data folder whose store holds two versions of the design document, at the schema of the build before the one that notes the lines:
-   * stored by this build, which notes them, then without the two tables and at the version before them.
+   * stored by this build migrated as far as the migration that notes them, then without its two tables and at the version before it.
    */
   function olderHome() {
     const home = ownTempHome()
     const clock = new FakeClock(START)
-    const store = openStore({ paths: home.paths, clock, logger: new MemoryLogger(), vecExtensionPath: null })
+    const migrations = MIGRATIONS.slice(0, WRITTEN_TIMES_VERSION)
+    const store = openStore({ paths: home.paths, clock, logger: new MemoryLogger(), vecExtensionPath: null, migrations })
     connect(store, ACCOUNT)
     append({ db: store, clock, random: seededRandom(1), logger: new MemoryLogger() }, [version(0, [CAP]), version(60, [CAP, OWNER])])
     store.exec(`DROP TABLE document_line; DROP TABLE document_line_seen; PRAGMA user_version = ${WRITTEN_TIMES_VERSION - 1}`)

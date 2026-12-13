@@ -3,7 +3,7 @@ import { t } from "@shared/i18n"
 import { counted } from "./diagnostics"
 import { dayInWords, timeOfDay } from "./meetings"
 import { sourceKind } from "./sources"
-import { durationInDigits } from "./usage"
+import { durationInDigits, readingInWords, type ReadingCounts } from "./usage"
 
 /** One entry of what was read from the memory, as the core lists it: an answer's reads, or reads that served none. */
 type Read = MethodResult<"audit.reads">["reads"][number]
@@ -50,7 +50,10 @@ export interface SentRow {
   count: string | null
   /** When the last was sent; null where nothing was sent. */
   last: string | null
-  /** That streams were also sent names to listen for, and where the settings now send the provider's requests in its stead. */
+  /**
+   * That streams were also sent names to listen for, how far the reading for search has come, and where the settings now send the
+   * provider's requests in its stead.
+   */
   note: string | null
 }
 
@@ -81,7 +84,7 @@ const CALL_WORDS: Record<CallRole, string> = {
     "Questions for a deeper answer, with numbered excerpts from your sources, your notes, a meeting's last lines when asked in one, and a picture of your screen when you asked about it"
   ),
   classify: t("Lines of answers, with their excerpts, to check them, and lines of meetings, to tell a question"),
-  extract: t("Items from your sources, to read facts from"),
+  extract: t("Excerpts of what people write and say, to list what each settles for search"),
   embed: t("The text of your sources' items and meetings, and questions, to search by meaning")
 }
 
@@ -198,20 +201,25 @@ function together(...notes: Array<string | null>): string | null {
 
 /**
  * A row for each provider and kind of thing sent, then one for each provider with a saved key that was sent nothing, so
- * that every provider that can be sent anything is listed. Each time is read by this Mac's clock, as seen from `now`.
+ * that every provider that can be sent anything is listed. Each time is read by this Mac's clock, as seen from `now`. The
+ * row of what was sent to be read for search says how far that reading has come, once `reading` is known.
  */
 export function sentRows(
   sends: MethodResult<"audit.sends">,
   keys: MethodResult<"secrets.status">["secrets"],
   settings: Endpoints,
-  now: Date
+  now: Date,
+  reading: ReadingCounts | null
 ): SentRow[] {
   const calls = sends.models.map((sent) => ({
     to: providerInWords(sent.provider),
     what: isCallRole(sent.role) ? CALL_WORDS[sent.role] : sent.role,
     count: callsInWords(sent),
     last: lastInWords(sent.lastAt, now),
-    note: addressNote(sent.provider, settings["models.endpoints"], true)
+    note: together(
+      sent.role === "extract" && reading !== null ? readingInWords(reading) : null,
+      addressNote(sent.provider, settings["models.endpoints"], true)
+    )
   }))
   const streams = sends.speech.map((sent) => ({
     to: providerInWords(sent.provider),

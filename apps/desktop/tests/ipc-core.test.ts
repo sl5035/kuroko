@@ -52,6 +52,7 @@ const HEALTH: MethodResult<"health"> = {
   session: "idle",
   models: { answer: true, embedding: true },
   vectors: { embedded: 0, waiting: 0 },
+  notes: { read: 0, waiting: 0, unembedded: 0 },
   backups: { newestAt: null, owed: false, failed: false, secondFolder: "none" }
 }
 /** Every setting as a new core has it, read from the protocol's table: the app keeps no list of the settings. */

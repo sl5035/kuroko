@@ -8,6 +8,7 @@ import {
   budgetWords,
   costInWords,
   durationInDigits,
+  readingInWords,
   usageAndBudgetRead,
   usageRead,
   usageSince,
@@ -42,21 +43,23 @@ const SPEECH_COLUMNS: ReadonlyArray<{ name: string; numeric: boolean }> = [
 ]
 
 /**
- * Where the cap on what Kuroko spends by itself stands, then what the core's model calls used, by role, and under it
- * what its speech-to-text streams came to, by provider: today, and over the last seven days.
+ * Where the cap on what Kuroko spends by itself stands, and how far the reading for search has come, then what the core's model
+ * calls used, by role, and under it what its speech-to-text streams came to, by provider: today, and over the last seven days.
  */
 export function SettingsUsage() {
   const since = usageSince(new Date())
   const today = useCoreCall("usage.summary", { since: since.today })
   const week = useCoreCall("usage.summary", { since: since.week })
   const budget = useCoreCall("usage.budget", {})
+  const health = useCoreCall("health", {})
   const read = usageRead(today, week)
   const unread = unreadOf(useCoreStatus(), usageAndBudgetRead(read, budget))
   const reload = useCallback((): void => {
     today.reload()
     week.reload()
     budget.reload()
-  }, [today.reload, week.reload, budget.reload])
+    health.reload()
+  }, [today.reload, week.reload, budget.reload, health.reload])
   useRefreshWhileVisible(reload, REFRESH_MS)
 
   return (
@@ -68,6 +71,7 @@ export function SettingsUsage() {
       </p>
       <SettingsUnread unread={unread} retry={reload} />
       {budget.data && <Cap words={budgetWords(budget.data)} />}
+      {health.data && <p className="max-w-prose text-body text-fg-2">{readingInWords(health.data.notes)}</p>}
       {read.data && <Periods periods={read.data} />}
       {read.data && <Speech speech={read.data.speech} />}
     </div>

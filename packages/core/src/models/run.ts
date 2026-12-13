@@ -51,6 +51,8 @@ export const ROLE_LIMITS: Readonly<Record<TextRole, RoleLimits>> = {
   classify: { firstTokenMs: 2_500, totalMs: 2_500 },
   extract: { firstTokenMs: 5_000, totalMs: 20_000 }
 }
+/** How long a reply given room to be long (`longReply`) may take in all, for a role whose own limit is shorter. */
+export const LONG_REPLY_MS = 60_000
 /** A reply that has begun and then brings no text and no call for this long is cut off as stalled. */
 export const STALL_MS = 10_000
 /** The most texts one request to an embedding model carries. */
@@ -234,7 +236,7 @@ export function createModelRunner(deps: ModelRunnerDeps): ModelRunner {
           elapsedMs: readAt,
           begun: firstTokenMs !== null,
           silentMs,
-          limits: ROLE_LIMITS[role],
+          limits: limitsOf(role, request),
           signal: request.signal
         })
         if ("outcome" in next || next.done === true) {
@@ -389,9 +391,15 @@ function nameOf({ provider, model }: RoleModel): string {
   return `${provider}/${model}`
 }
 
+/** The limits a reply is held to: the role's own, with more time in all for one given room to be long. */
+function limitsOf(role: TextRole, { longReply }: RoleRequest): RoleLimits {
+  const own = ROLE_LIMITS[role]
+  return longReply === true ? { ...own, totalMs: Math.max(own.totalMs, LONG_REPLY_MS) } : own
+}
+
 /** The request a provider is sent for a role's call. The effort is the caller's when it names one, and the model's own otherwise. */
 function providerRequest(
-  { signal, effort, once: _once, budget: _budget, ...request }: RoleRequest,
+  { signal, effort, once: _once, budget: _budget, longReply: _longReply, ...request }: RoleRequest,
   target: RoleModel,
   stop: AbortSignal
 ): LlmRequest {

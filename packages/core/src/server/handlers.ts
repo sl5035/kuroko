@@ -15,7 +15,8 @@ import type { Workers } from "../platform/workers"
 import type { SourceAccount } from "../store/accounts"
 import { countJobs } from "../store/jobs"
 import { readSettings } from "../store/settings"
-import { countVectors, findVectorIndex } from "../store/vectors"
+import { countReadings } from "../store/notes"
+import { countNoteVectors, countVectors, findVectorIndex } from "../store/vectors"
 import { answerHandlers } from "./answers"
 import { auditHandlers } from "./audit"
 import type { Backups } from "./backups"
@@ -131,6 +132,13 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
     return index === undefined ? { embedded: 0, waiting: 0 } : countVectors(db, index)
   }
 
+  /** The chunks read for search and those that wait to be, and the notes that wait for a vector of the embedding model in use. */
+  function readingCounts(): MethodResult<"health">["notes"] {
+    const embedding = models.embedding()
+    const index = embedding === null ? undefined : findVectorIndex(db, embedding)
+    return { ...countReadings(db), unembedded: index === undefined ? 0 : countNoteVectors(db, index).waiting }
+  }
+
   return {
     hello({ protocolVersion }) {
       if (protocolVersion !== PROTOCOL_VERSION) {
@@ -155,6 +163,7 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
         session: sessionService.standing().state,
         models: { answer: answerModelIsSetUp(), embedding: models.embedding() !== null },
         vectors: vectorCounts(),
+        notes: readingCounts(),
         backups: backupStanding
       }
     },

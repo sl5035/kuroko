@@ -874,6 +874,43 @@ describe("the scripted model provider", () => {
     held.release()
   })
 
+  /** A reading of a chunk for search as the core's adapter for OpenAI sends one: the instructions, the chunk's title and text. */
+  function noteReading(): Record<string, unknown> {
+    return {
+      model: "gpt-made-up-small",
+      input: [
+        { role: "developer", content: "List what the excerpt settles." },
+        { role: "user", content: `#billing-migration\nMaya Okafor: ${OWNER}` }
+      ],
+      reasoning: { effort: "none" },
+      max_output_tokens: 600,
+      text: { format: { type: "json_schema", name: "indexed_excerpt", schema: { type: "object" }, strict: true } },
+      store: false,
+      stream: true
+    }
+  }
+
+  it("answers a reading of a chunk for search with nothing settled, at once while a test holds the replies, and counts it apart", async () => {
+    const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
+    const held = models.holdReplies()
+    let arrived = false
+    void held.arrived.then(() => (arrived = true))
+
+    const replies = [
+      await replyOf(await post(`${models.url}/responses`, noteReading())),
+      await replyOf(await post(`${models.url}/responses`, noteReading()))
+    ]
+    await new Promise((resolve) => setImmediate(resolve))
+
+    // Neither is taken for a question, whatever its text asks: each lists no statement, and neither is among the requests served.
+    expect(replies).toEqual(['{"statements":[]}', '{"statements":[]}'])
+    expect(arrived).toBe(false)
+    expect(models.noteReadings()).toBe(2)
+    expect(models.extractions()).toBe(0)
+    expect(models.requests()).toEqual([])
+    held.release()
+  })
+
   it("answers who owns the invoice PDF export from the excerpt that holds the owner and the export, and finds that the excerpt supports the line", async () => {
     const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
     // Only the tracker's record holds both the owner and the export: the message names the owner alone.

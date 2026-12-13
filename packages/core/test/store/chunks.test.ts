@@ -920,14 +920,24 @@ describe("deleteChunksNaming", () => {
     writeChunk(db, { ...CHUNK, id: "decaf", ordinal: 3, spans: [] })
 
     const plan = planOf(db, (noting) => deleteChunksNaming(noting, M1))
-    const [deletion] = plan.split(" || ")
+    const statements = plan.split(" || ")
+    const [finding] = statements
+    const deletion = statements.at(-1)
 
     expect(ids(db)).toEqual(["decaf"])
-    // The last two steps are the engine's own: what refers to a deleted chunk goes with it, found by the chunk's row.
+    expect(finding?.split(" | ")).toEqual([
+      "SEARCH chunk USING INTEGER PRIMARY KEY (rowid=?)",
+      "LIST SUBQUERY 1",
+      "SEARCH chunk_object USING COVERING INDEX chunk_object_object (account_id=? AND source=? AND object_id=?)"
+    ])
+    // Each chunk found goes by its row. The last four steps are the engine's own: what refers to a deleted chunk goes with it, found
+    // by the chunk's row.
     expect(deletion?.split(" | ")).toEqual([
       "SEARCH chunk USING INTEGER PRIMARY KEY (rowid=?)",
       "LIST SUBQUERY 1",
-      "SEARCH chunk_object USING COVERING INDEX chunk_object_object (account_id=? AND source=? AND object_id=?)",
+      "SCAN json_each VIRTUAL TABLE INDEX 1:",
+      "SEARCH note_queue USING INTEGER PRIMARY KEY (rowid=?)",
+      "SEARCH chunk_reading USING INTEGER PRIMARY KEY (rowid=?)",
       "SEARCH embed_queue USING COVERING INDEX sqlite_autoindex_embed_queue_1 (chunk_rowid=?)",
       "SEARCH chunk_embedding USING COVERING INDEX sqlite_autoindex_chunk_embedding_1 (chunk_rowid=?)"
     ])

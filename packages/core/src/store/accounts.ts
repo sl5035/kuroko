@@ -350,11 +350,12 @@ export function deleteAccountRows(
     })
   }
   if (table !== "chunk") return db.run(`DELETE FROM ${table} WHERE rowid IN (${some})`, accountId, ...limits).changes
-  // A chunk's vectors lie where no cascade reaches, so they go here, with the chunk or not at all.
+  // A chunk's vectors, and its notes', lie where no cascade reaches, so they go here, with the chunk or not at all.
   return db.transaction(() => {
-    const deleted = db.all<{ rowid: number }>(`DELETE FROM chunk WHERE rowid IN (${some}) RETURNING rowid`, accountId, ...limits)
-    const rowids = deleted.map((chunk) => chunk.rowid)
+    const rowids = db.all<{ rowid: number }>(some, accountId, ...limits).map((chunk) => chunk.rowid)
+    // Before the chunks: the vectors of their notes are found through the notes, which go with them.
     removeVectors(db, rowids)
+    db.run("DELETE FROM chunk WHERE rowid IN (SELECT value FROM json_each(?))", JSON.stringify(rowids))
     return rowids.length
   })
 }

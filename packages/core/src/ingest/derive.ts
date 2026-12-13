@@ -16,11 +16,13 @@ import {
   type LiveMember,
   type ObjectName
 } from "../store/events"
+import { queueUnitReadings } from "../store/notes"
 import { queueUnit } from "../store/vectors"
 import { CHUNKER_VERSION, chunkUnit } from "./chunker"
 import { embeddingText, vectorIndexInUse } from "./embed"
 import { isoTime, sha256 } from "./encoding"
 import { enqueue, type JobHandlers } from "./jobs"
+import { readingDue } from "./notes"
 import {
   buildUnit,
   hasUnit,
@@ -51,6 +53,8 @@ export interface DeriveSeams {
    * live member, with undefined, whatever it deleted: an absence takes such a unit's chunks before its cut.
    */
   onCut?(unit: UnitRef, kind: UnitKind | undefined): void
+  /** Whether a loaded workspace's chunks are queued to be read for search, as an evaluation asks; those the core always reads are. */
+  readLoadedWorkspaces?: boolean
 }
 
 export interface DeriveResult {
@@ -100,7 +104,8 @@ export function derivationHandlers(seams: DeriveSeams): JobHandlers {
  * Makes a unit's chunks say what its live members say now, and name the versions they say it in. Unless told to rewrite, it
  * writes a chunk only when its text or metadata changed, so running it again changes nothing. A unit with no live member loses its chunks.
  */
-export function deriveUnit({ db, clock, models, onCut }: DeriveSeams, ref: UnitRef, { rewrite = false }: DeriveOptions = {}): DeriveResult {
+export function deriveUnit(seams: DeriveSeams, ref: UnitRef, { rewrite = false }: DeriveOptions = {}): DeriveResult {
+  const { db, clock, models, onCut } = seams
   return db.transaction(() => {
     // An account on its way out is cut no more: the chunks it still has go with it, and one written now would have to go too.
     if (isBeingRemoved(db, ref.accountId)) return { written: 0, deleted: 0, unchanged: 0 }
@@ -118,6 +123,8 @@ export function deriveUnit({ db, clock, models, onCut }: DeriveSeams, ref: UnitR
     // A chunk written with another title or text has lost its vector: it is queued for one of what it says now.
     const index = result.written === 0 || models === undefined ? undefined : vectorIndexInUse({ db, clock, models })
     if (index !== undefined) queueUnit(db, index, ref, isoTime(clock.now()))
+    // And it has lost its reading: it is queued to be read as it is now.
+    if (result.written > 0) queueUnitReadings(db, ref, readingDue(clock), { loadedWorkspaces: seams.readLoadedWorkspaces === true })
     if (result.written + result.deleted > 0) onCut?.(ref, unit.kind)
     return result
   })

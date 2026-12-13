@@ -14,6 +14,7 @@ import { isoTime } from "./ingest/encoding"
 import { EXTRACT_JOB, extractionAfterCut, extractionHandlers, servingExtractionModel, servingRoleModel } from "./ingest/extract"
 import { bringFactsUpToDate, enqueueFactsOwed, factDerivationHandlers } from "./ingest/facts"
 import { createFolderWatches } from "./ingest/folderWatches"
+import { NOTE_JOB, noteHandlers, notesMayWait, queueReadingsOwed } from "./ingest/notes"
 import { pruneHandlers, queuePruneIfDue, startPruneLooks } from "./ingest/prune"
 import { refetchHandlers } from "./ingest/refetch"
 import { onSchedule, queueDailyCheck, queueReads } from "./ingest/schedule"
@@ -36,7 +37,7 @@ import { type Cancel, type Clock, systemClock } from "./platform/clock"
 import { errorCode } from "./platform/errors"
 import { HomeInUseError, type HomeLock, lockHome } from "./platform/homeLock"
 import { createPlatform, type Platform } from "./platform/index"
-import type { Logger } from "./platform/logger"
+import { errorFields, type Logger } from "./platform/logger"
 import { homePaths, prepareHome, type HomePaths } from "./platform/paths"
 import { inertTimeMachine } from "./platform/timeMachine"
 import { clearStaleSocket, listenUnixSocket } from "./platform/unixSocket"
@@ -126,6 +127,8 @@ export interface StartCoreOptions {
   topicsByMeaning?: boolean
   /** Evaluation only: false lists no open proposal in a decision's record, and gives none while one is open; true when omitted. */
   spokenInRecords?: boolean
+  /** Evaluation only: true has a loaded workspace's chunks read for search, as those of the accounts the core runs are; false when omitted. */
+  readLoadedWorkspaces?: boolean
 }
 
 /** A running core. */
@@ -159,6 +162,7 @@ interface Parts {
   /** Whether a reading looks a decision whose question names no topic up by search. */
   topicsByMeaning: boolean
   spokenInRecords: boolean
+  readLoadedWorkspaces: boolean
 }
 
 /** A backup swapped in for the database, on which no open of the store has succeeded yet. */
@@ -190,7 +194,8 @@ const HANDOVER_WAIT_MS = 100
 // Each kind of job that calls a model unasked, with the role whose model it calls. A gone unit's job calls none, and is never held.
 const UNPROMPTED_JOBS = [
   { kind: EMBED_JOB, role: "embed" },
-  { kind: EXTRACT_JOB, role: "extract" }
+  { kind: EXTRACT_JOB, role: "extract" },
+  { kind: NOTE_JOB, role: "extract" }
 ] as const satisfies readonly { kind: string; role: ModelRole }[]
 // A swap that an earlier start made waits for an open to confirm or undo it, which any start does before it serves.
 const RESTORE_CUT_SHORT =
@@ -315,7 +320,8 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       backups = false,
       replacedDecisionMarks = true,
       topicsByMeaning = true,
-      spokenInRecords = true
+      spokenInRecords = true,
+      readLoadedWorkspaces = false
     } = options
     return await serve({
       paths,
@@ -333,7 +339,8 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       restored: swap !== undefined,
       replacedDecisionMarks,
       topicsByMeaning,
-      spokenInRecords
+      spokenInRecords,
+      readLoadedWorkspaces
     })
   } catch (err) {
     db?.close()
@@ -483,6 +490,8 @@ async function serve(parts: Parts): Promise<Core> {
   const extractionModel = (): string | null => servingExtractionModel(db, secrets, CATALOG)
   const verdictModel = (): string | null => servingRoleModel(db, secrets, CATALOG, VERDICT_ROLE)
   const embedding = createEmbeddingWork({ ...seams, models })
+  const noteSeams = { db, clock, random, logger, models, readingModel: extractionModel }
+  const readingScope = { loadedWorkspaces: parts.readLoadedWorkspaces }
   const retrieve = createRetriever({ db, clock, logger, models, backlogPending: embedding.backlogPending })
   const embedQueries = createQueryEmbedder({ db, clock, logger, models })
   const topicSearch = parts.topicsByMeaning ? { retrieve, embedQueries } : undefined
@@ -539,8 +548,8 @@ async function serve(parts: Parts): Promise<Core> {
     first: [CHECK_JOB, DISCONNECT_JOB, TRUNCATE_LOG_JOB],
     // Live alone: a paused meeting hears nothing, and one left paused must not hold a first read to five jobs a second.
     inMeeting: () => meetings.sessionService.standing().state === "live",
-    // The embedding of chunks and the reading of units for facts are the jobs that call a model unasked: each waits while the cap holds
-    // work on its role's model.
+    // The embedding of chunks and notes, the reading of units for facts and of chunks for search are the jobs that call a model unasked:
+    // each waits while the cap holds work on its role's model.
     held() {
       const held = UNPROMPTED_JOBS.map(({ kind, role }) => ({ kind, ...budget.standing(role) })).filter(({ paused }) => paused !== null)
       if (held.length === 0) return NOTHING_HELD
@@ -548,15 +557,19 @@ async function serve(parts: Parts): Promise<Core> {
       return { kinds: held.map(({ kind }) => kind), until: ends.length === 0 ? null : Math.min(...ends) }
     },
     handlers: {
-      // A unit that was cut again may hold chunks that wait for their vectors, and text to read for facts.
+      // A unit that was cut again may hold chunks that wait for their vectors and to be read, and text to read for facts.
       ...followedBy(
         derivationHandlers({
           db,
           clock,
           models,
-          onCut: (unit, kind) => extractionAfterCut({ db, clock, random }, unit, kind)
+          onCut: (unit, kind) => extractionAfterCut({ db, clock, random }, unit, kind),
+          readLoadedWorkspaces: parts.readLoadedWorkspaces
         }),
-        embedding.chunksMayWait
+        () => {
+          embedding.chunksMayWait()
+          notesMayWait(noteSeams)
+        }
       ),
       ...factDerivationHandlers({
         db,
@@ -602,9 +615,21 @@ async function serve(parts: Parts): Promise<Core> {
         topicSearch,
         onFactsChanged: (subjectIds) => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
       }),
-      ...meetingLog.handlers
+      ...meetingLog.handlers,
+      // A chunk that was read may have notes that wait for their vectors.
+      ...followedBy(noteHandlers(noteSeams), embedding.chunksMayWait)
     }
   })
+  /** Queues every chunk that waits to be read for search, and asks for the reading: at a start, and after a key or a setting changes. */
+  function queueOwedNotes(): void {
+    const queueAndAsk = async (): Promise<void> => {
+      const chunks = await queueReadingsOwed({ db, clock }, readingScope)
+      if (chunks > 0) logger.info("ingest", "notes_owed", { chunks })
+      if (notesMayWait(noteSeams)) scheduler.wake()
+    }
+    // Not awaited: a store of many chunks is queued a page at a time, and the socket is answered between two.
+    void queueAndAsk().catch((err: unknown) => logger.error("jobs", "owed_failed", errorFields(err)))
+  }
   const deepTakesTools = (): boolean => {
     const deep = servingModel("answer.deep", settings(), secrets, CATALOG)
     // No key serves deep answers: no deeper search can be asked of them, which the answer then says.
@@ -676,6 +701,7 @@ async function serve(parts: Parts): Promise<Core> {
     topicSearch,
     replacedDecisionMarks: parts.replacedDecisionMarks,
     spokenInRecords: parts.spokenInRecords,
+    readLoadedWorkspaces: parts.readLoadedWorkspaces,
     deepSearch: { retrieve, embedQueries, deepTakesTools },
     ...accounts,
     devMethods,
@@ -683,6 +709,7 @@ async function serve(parts: Parts): Promise<Core> {
     backups,
     wake() {
       embedding.chunksMayWait()
+      notesMayWait(noteSeams)
       scheduler.wake()
     },
     stopReads: (accountId) => stops.stop(accountId),
@@ -718,6 +745,7 @@ async function serve(parts: Parts): Promise<Core> {
       embedding.modelMayHaveChanged()
       settleCalendar({ db, clock, random, settings })
       meetings.meetingCalendar.changed()
+      queueOwedNotes()
       scheduler.wake()
     },
     // The shutdown method has nobody to tell of a failed stop: whoever waits on `stopped` hears of it.
@@ -780,6 +808,7 @@ async function serve(parts: Parts): Promise<Core> {
   scheduler.start()
   // Not awaited, and only once the socket listens: a folder on a disk that does not answer never keeps a core from serving.
   void watches.mayHaveChanged()
+  queueOwedNotes()
   endPruneLooks = startPruneLooks({ ...seams, wake: () => scheduler.wake() })
   return { paths, socketPath: paths.socket, stop, stopped }
 }

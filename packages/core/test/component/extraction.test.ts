@@ -18,7 +18,7 @@ import { comment, issue } from "../ingest/support"
 import { ownTempHome } from "../platform/support"
 import { clockAfter, ownTestCore, SMALL_WORKSPACE } from "../server/support"
 import { replyText, SMALL_REPLIES, type WrittenReply } from "./smallReplies"
-import { caughtUp, checkedAccount, clockAtStart, jobs, ownConnection, stopped, until } from "./support"
+import { callsAfter, caughtUp, checkedAccount, clockAtStart, jobs, ownConnection, stopped, until } from "./support"
 
 const KEY = "made-up-openai-key-0123456789"
 const COMMENT_TEXT = "ENG-101 slips to Friday: the quokka review needs another pass."
@@ -94,7 +94,7 @@ async function kindsQueuedCatchingUp(testCore: TestCore, db: Db): Promise<string
 }
 
 describe("a core over an account it runs, whose tracker holds a comment", () => {
-  test("reads nothing of it by itself, with a key: it queues no reading, asks no model, and the item's facts are the tracker's alone", async () => {
+  test("reads it by itself for search alone, with a key: it queues no reading for facts, and the item's facts are the tracker's alone", async () => {
     const { testCore, db, accountId } = await coreOverTheTracker(memorySecrets({ "openai.apiKey": KEY }))
 
     await testCore.client.call("sources.configure", { accountId, containers: ["issues"], since: null })
@@ -106,6 +106,12 @@ describe("a core over an account it runs, whose tracker holds a comment", () => 
     expect(db.all("SELECT 1 FROM extraction_run")).toEqual([])
     expect(await dueDates(testCore)).toEqual(["2026-11-21 asserted"])
     expect(owedLines(testCore)).toEqual([])
+    // The role's model reads the comment as a chunk, for search, under the chunk's own purpose, and for nothing else.
+    const comment = db.all<{ id: string }>("SELECT id FROM chunk WHERE unit_kind = 'comment'").map(({ id }) => id)
+    expect(callsAfter(db, 0).filter(({ role }) => role === "extract")).toEqual(
+      comment.map((chunkId) => ({ role: "extract", budget: "unprompted", purposeRef: chunkId }))
+    )
+    expect(comment).toHaveLength(1)
   })
 
   test("queues no reading once a key is set or a setting changes, nor as it starts again with a key", async () => {

@@ -4,6 +4,7 @@ import { seededRandom } from "../../src/platform/random"
 import {
   openStore,
   writeChunk,
+  writeNoteVectors,
   writeVectors,
   type BudgetClass,
   type ChunkRow,
@@ -11,6 +12,7 @@ import {
   type EmbeddingModel,
   type VectorIndex
 } from "../../src/store"
+import { writeReading } from "../../src/store/notes"
 import { ensureVectorIndex, queueUnit } from "../../src/store/vectors"
 import { FakeClock, hashEmbedding, MemoryLogger } from "../../src/testing/index"
 import { ACCOUNT, at, connect, START, type Bench } from "../ingest/support"
@@ -196,4 +198,52 @@ export function queued(db: Db): Queued[] {
     `SELECT chunk_rowid AS chunkRowid, index_name AS indexName, text_hash AS textHash, attempts, next_at AS nextAt, last_error AS lastError
      FROM embed_queue ORDER BY rowid`
   )
+}
+
+/**
+ * Gives a stored chunk a reading whose notes are these sentences, each the sentence of a statement of its own, and, given an index, a
+ * vector for each note: the vector of its sentence unless the test gives another. Returns the notes' rows, in their order.
+ */
+export function readWith(
+  db: Db,
+  index: VectorIndex | undefined,
+  chunk: ChunkRow,
+  sentences: readonly string[],
+  vectors: readonly Float32Array[] = []
+): number[] {
+  const chunkRowid = rowidOf(db, chunk.id)
+  const notes = sentences.map((text, place) => ({ place, side: "says" as const, text, textHash: sha256(text) }))
+  const reading = { chunkRowid, textHash: chunk.textHash, version: "find-1", model: "made-up-quoll-mini", outcome: "read" as const }
+  if (!writeReading(db, { ...reading, notes, readAt: at(0) }, index)) throw new Error(`the reading of the chunk ${chunk.id} was not stored`)
+  const rows = db
+    .all<{ rowid: number }>("SELECT rowid FROM chunk_note WHERE chunk_rowid = ? ORDER BY place", chunkRowid)
+    .map((note) => note.rowid)
+  if (index === undefined) return rows
+  const made = rows.map((noteRowid, place) => {
+    const text = sentences[place] ?? ""
+    return { noteRowid, textHash: sha256(text), vector: vectors[place] ?? wordVector(text, index.dimensions) }
+  })
+  if (writeNoteVectors(db, index, made, at(0)) !== rows.length) throw new Error(`the notes of the chunk ${chunk.id} have no vectors`)
+  return rows
+}
+
+/** The rows of the notes whose vectors the index's scanned table of notes holds, and of its whole vectors, in their order. */
+export function noteVectorRows(db: Db, index: VectorIndex): { scanned: number[]; whole: number[] } {
+  const rowsOf = (table: string): number[] => db.all<{ rowid: number }>(`SELECT rowid FROM ${table} ORDER BY rowid`).map((row) => row.rowid)
+  return { scanned: rowsOf(`${index.name}_notes`), whole: rowsOf(`${index.name}_notes_full`) }
+}
+
+/** The times the index's scanned table of notes keeps, by note, as text. */
+export function noteVectorTimes(db: Db, index: VectorIndex): { rowid: number; ts: string }[] {
+  return db.all<{ rowid: number; ts: string }>(`SELECT rowid, CAST(ts AS TEXT) AS ts FROM ${index.name}_notes ORDER BY rowid`)
+}
+
+/** How many rows each table of readings and notes holds. */
+export function readingRows(db: Db): Record<string, number> {
+  const tables = ["chunk_reading", "chunk_note", "note_queue", "note_embedding", "note_embed_queue"]
+  return Object.fromEntries(tables.map((table) => [table, db.get<{ rows: number }>(`SELECT count(*) AS rows FROM ${table}`)?.rows ?? -1]))
+}
+
+function sha256(text: string): string {
+  return createHash("sha256").update(text).digest("hex")
 }

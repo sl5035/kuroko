@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { z } from "zod"
+import { NOTE_INSTRUCTIONS, NOTE_SCHEMA, noteRequest } from "../../src/ingest/notes"
 import { recording, replaying } from "../../src/models/cassette"
 import { CATALOG } from "../../src/models/catalog"
 import { createOpenAiProvider } from "../../src/models/openai"
@@ -588,6 +589,48 @@ describe("a reply from OpenAI", () => {
         text: { format: { type: "json_schema", name: "question_check", schema, strict: true } }
       })
     ])
+  })
+})
+
+describe("a reading of a chunk for search, sent to OpenAI", () => {
+  const CHUNK = { title: "#platform", text: "Ravi Menon (2026-11-04 09:00): Signing keys rotate every 30 days." }
+
+  /** The reading's request for the model and room given, as the runner hands it to the provider. */
+  function readingRequest(room: number): LlmRequest {
+    const { budget: _budget, longReply: _longReply, ...request } = noteRequest(CHUNK, room)
+    return { ...request, model: "gpt-6-luna", effort: "none" }
+  }
+
+  test("goes out as the instructions, then the chunk's title and text, under the strict schema, with no effort and nothing kept", async () => {
+    const { http, provider } = setup([streamed(RESPONSES, reply(['{"statements":[]}'], completed(usage(540, 0, 6))))])
+
+    await eventsOf(provider.stream(readingRequest(600)))
+
+    expect(bodiesOf(http)).toEqual([
+      {
+        model: "gpt-6-luna",
+        input: [
+          { role: "developer", content: NOTE_INSTRUCTIONS },
+          { role: "user", content: "#platform\nRavi Menon (2026-11-04 09:00): Signing keys rotate every 30 days." }
+        ],
+        reasoning: { effort: "none" },
+        max_output_tokens: 600,
+        text: { format: { type: "json_schema", name: "indexed_excerpt", schema: NOTE_SCHEMA.schema, strict: true } },
+        prompt_cache_options: { mode: "explicit" },
+        store: false,
+        stream: true
+      }
+    ])
+  })
+
+  test("ends a reply the room cut off as cut off at its length, which the reading asks for again with more room", async () => {
+    const { provider } = setup([
+      streamed(RESPONSES, reply(['{"statements":[{"says":"Signing'], incomplete("max_output_tokens", usage(540, 0, 600))))
+    ])
+
+    const events = await eventsOf(provider.stream(readingRequest(600)))
+
+    expect(events.at(-1)).toMatchObject({ type: "end", stop: "length" })
   })
 })
 

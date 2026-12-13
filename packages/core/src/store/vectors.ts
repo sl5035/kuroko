@@ -32,10 +32,26 @@ export interface NewVector {
   vector: Float32Array
 }
 
+/** A note that waits for its vector, with the sentence it is embedded as. */
+export interface DueNoteEmbedding {
+  noteRowid: number
+  textHash: string
+  /** How often embedding the note has failed so far. */
+  attempts: number
+  text: string
+}
+
+export interface NewNoteVector {
+  noteRowid: number
+  /** The hash of the sentence the vector was made from. */
+  textHash: string
+  vector: Float32Array
+}
+
 export interface VectorCounts {
-  /** Chunks whose vector the index holds. */
+  /** Chunks, or notes, whose vector the index holds. */
   embedded: number
-  /** Chunks in the queue for the index. */
+  /** Chunks, or notes, in the queue for the index. */
   waiting: number
 }
 
@@ -46,6 +62,10 @@ const TIME_DIGITS = 17
 // The accounts whose removal was asked for: nothing of theirs is sent to a model, and their chunks are on their way out.
 const BEING_REMOVED = "(SELECT id FROM source_account WHERE status = 'disconnected')"
 const CURRENT_VECTOR = "SELECT 1 FROM chunk_embedding e WHERE e.chunk_rowid = c.rowid AND e.index_name = ?1 AND e.text_hash = c.text_hash"
+const CURRENT_NOTE_VECTOR = "SELECT 1 FROM note_embedding e WHERE e.note_rowid = n.rowid AND e.index_name = ?1"
+// Whether a chunk or a note of the index `?1` is put off past the time `?2`: the provider is then left alone, for both queues.
+const QUEUE_RESTS = `EXISTS (SELECT 1 FROM embed_queue later WHERE later.index_name = ?1 AND later.next_at > ?2)
+  OR EXISTS (SELECT 1 FROM note_embed_queue later WHERE later.index_name = ?1 AND later.next_at > ?2)`
 // What `timeKey` gives the time of a chunk `c`, worked out by the database: every stored time has the one fixed form.
 const CHUNK_TIME_KEY = "CAST(replace(replace(replace(replace(replace(c.ts, '-', ''), 'T', ''), ':', ''), '.', ''), 'Z', '') AS INTEGER)"
 
@@ -67,17 +87,34 @@ export function ensureVectorIndex(db: Db, embedding: EmbeddingModel, at: string)
   if (!Number.isSafeInteger(dimensions) || dimensions < 1) throw new KurokoError(`dimensions = ${dimensions} is not a whole number above 0`)
   return db.transaction(() => {
     const name = freeIndexName(db, embedding)
-    db.exec(
-      `CREATE VIRTUAL TABLE ${name} USING vec0(
-         source text partition key, embedding_bits bit[${Math.ceil(dimensions / 8) * 8}], ts integer
-       );
-       CREATE VIRTUAL TABLE ${fullTable(name)} USING vec0(
-         embedding float[${dimensions}] distance_metric=cosine, chunk_size=${FULL_VECTORS_PER_BLOCK}
-       )`
-    )
+    createVectorTables(db, name, dimensions, "")
+    createVectorTables(db, notesTable(name), dimensions, "")
     db.run("INSERT INTO vector_index (name, model, dimensions, created_at) VALUES (?, ?, ?, ?)", name, model, dimensions, at)
     return { name, model, dimensions }
   })
+}
+
+/**
+ * Makes the tables of notes' vectors of every index that lacks them: an index made before notes were read has none. For an open of
+ * the store, after its migrations; without the vector extension nothing can be made, and nothing is.
+ */
+export function ensureNoteVectorTables(db: Db): void {
+  if (!db.vectorSearch) return
+  for (const { name, dimensions } of db.all<VectorIndex>(`SELECT ${INDEX_COLUMNS} FROM vector_index`)) {
+    createVectorTables(db, notesTable(name), dimensions, "IF NOT EXISTS")
+  }
+}
+
+/** A pair of tables of vectors: one of sign bits, kept apart by source and with a time, which a search scans, and one of the whole vectors. */
+function createVectorTables(db: Db, name: string, dimensions: number, ifNotExists: "" | "IF NOT EXISTS"): void {
+  db.exec(
+    `CREATE VIRTUAL TABLE ${ifNotExists} ${name} USING vec0(
+       source text partition key, embedding_bits bit[${Math.ceil(dimensions / 8) * 8}], ts integer
+     );
+     CREATE VIRTUAL TABLE ${ifNotExists} ${fullTable(name)} USING vec0(
+       embedding float[${dimensions}] distance_metric=cosine, chunk_size=${FULL_VECTORS_PER_BLOCK}
+     )`
+  )
 }
 
 /** Every index but the given one: the indexes of every other embedding model and size. */
@@ -86,8 +123,9 @@ export function otherIndexes(db: Db, index: VectorIndex): VectorIndex[] {
 }
 
 /**
- * Takes away the next part of an index: at most `rows` of the chunks that wait for it, or else of its vectors, or else, once it
- * holds neither, its two tables and its name. Returns whether the index is gone; without the vector extension nothing of it can go.
+ * Takes away the next part of an index: at most `rows` of the chunks and notes that wait for it, or else of its vectors of chunks,
+ * then of notes, or else, once it holds none of them, its tables and its name. Returns whether the index is gone; without the
+ * vector extension nothing of it can go.
  */
 export function removeIndexPart(db: Db, index: VectorIndex, rows: number): boolean {
   if (!db.vectorSearch) return false
@@ -95,6 +133,8 @@ export function removeIndexPart(db: Db, index: VectorIndex, rows: number): boole
     if (db.get("SELECT 1 AS found FROM vector_index WHERE name = ?", index.name) === undefined) return true
     const waiting = "SELECT rowid FROM embed_queue WHERE index_name = ? LIMIT ?"
     if (db.run(`DELETE FROM embed_queue WHERE rowid IN (${waiting})`, index.name, rows).changes > 0) return false
+    const notesWaiting = "SELECT rowid FROM note_embed_queue WHERE index_name = ? LIMIT ?"
+    if (db.run(`DELETE FROM note_embed_queue WHERE rowid IN (${notesWaiting})`, index.name, rows).changes > 0) return false
     const held = db.all<{ rowid: number }>(`SELECT rowid FROM ${index.name} LIMIT ?`, rows).map((vector) => vector.rowid)
     if (held.length > 0) {
       deleteRows(db, index.name, held)
@@ -105,7 +145,18 @@ export function removeIndexPart(db: Db, index: VectorIndex, rows: number): boole
       )
       return false
     }
-    db.exec(`DROP TABLE ${index.name}; DROP TABLE ${fullTable(index.name)}`)
+    const notes = notesTable(index.name)
+    const heldNotes = db.all<{ rowid: number }>(`SELECT rowid FROM ${notes} LIMIT ?`, rows).map((vector) => vector.rowid)
+    if (heldNotes.length > 0) {
+      deleteRows(db, notes, heldNotes)
+      db.run(
+        "DELETE FROM note_embedding WHERE index_name = ? AND note_rowid IN (SELECT value FROM json_each(?))",
+        index.name,
+        JSON.stringify(heldNotes)
+      )
+      return false
+    }
+    db.exec(`DROP TABLE ${index.name}; DROP TABLE ${fullTable(index.name)}; DROP TABLE ${notes}; DROP TABLE ${fullTable(notes)}`)
     // The notes and the queue's rows that name the index go with its name: by now it has none of either, or few.
     db.run("DELETE FROM vector_index WHERE name = ?", index.name)
     return true
@@ -127,6 +178,11 @@ function freeIndexName(db: Db, { model, dimensions }: EmbeddingModel): string {
 /** The table that holds an index's whole vectors, beside the one of their sign bits. */
 export function fullTable(indexName: string): string {
   return `${indexName}_full`
+}
+
+/** The table that holds the sign bits of an index's vectors of notes, keyed by the note's row; their whole vectors lie in its `fullTable`. */
+export function notesTable(indexName: string): string {
+  return `${indexName}_notes`
 }
 
 /**
@@ -201,8 +257,8 @@ export function queueUnembedded(
 }
 
 /**
- * Takes the chunks that are due for embedding, in the order they were queued, at most `limit`: none while any chunk of the
- * index is put off after a failure, which leaves the provider alone till then. One of an account being removed is dropped.
+ * Takes the chunks that are due for embedding, in the order they were queued, at most `limit`: none while any chunk or note of
+ * the index is put off after a failure, which leaves the provider alone till then. One of an account being removed is dropped.
  */
 export function dueEmbeddings(db: Db, index: VectorIndex, { now, limit }: { now: string; limit: number }): DueEmbedding[] {
   return db.transaction(() => {
@@ -211,7 +267,7 @@ export function dueEmbeddings(db: Db, index: VectorIndex, { now, limit }: { now:
       `SELECT q.chunk_rowid AS chunkRowid, c.text_hash AS textHash, q.attempts, c.title, c.text,
          c.account_id IN ${BEING_REMOVED} AS removing
        FROM embed_queue q JOIN chunk c ON c.rowid = q.chunk_rowid
-       WHERE q.index_name = ?1 AND NOT EXISTS (SELECT 1 FROM embed_queue later WHERE later.index_name = ?1 AND later.next_at > ?2)
+       WHERE q.index_name = ?1 AND NOT (${QUEUE_RESTS})
        ORDER BY q.next_at, q.rowid LIMIT ?3`,
       index.name,
       now,
@@ -230,11 +286,17 @@ export function dueEmbeddings(db: Db, index: VectorIndex, { now, limit }: { now:
 }
 
 /**
- * When the index's queue can next be taken from: a time that has come while chunks are due, a later one while the queue
- * rests after a failure, undefined when it is empty.
+ * When the index's queues of chunks and of notes can next be taken from: a time that has come while some are due, a later one while
+ * the queues rest after a failure, undefined when both are empty.
  */
 export function nextEmbeddingAt(db: Db, index: VectorIndex): string | undefined {
-  const row = db.get<{ latest: string | null }>("SELECT max(next_at) AS latest FROM embed_queue WHERE index_name = ?", index.name)
+  const row = db.get<{ latest: string | null }>(
+    `SELECT max(next_at) AS latest FROM (
+       SELECT max(next_at) AS next_at FROM embed_queue WHERE index_name = ?1
+       UNION ALL SELECT max(next_at) FROM note_embed_queue WHERE index_name = ?1
+     )`,
+    index.name
+  )
   return row?.latest ?? undefined
 }
 
@@ -301,8 +363,154 @@ export function writeVectors(db: Db, index: VectorIndex, vectors: readonly NewVe
 }
 
 /**
- * Keeps a chunk's vectors true to the chunk as it was just written: a vector of another title or text goes, from every
- * index, and one that stays takes the chunk's time, which a search filters by.
+ * Queues for embedding each note of the chunks that the index holds no vector of, due at `at`; a note that waits keeps its place.
+ * A note never changes: a chunk read again has new notes.
+ */
+export function queueNoteEmbeddings(db: Db, index: VectorIndex, chunkRowids: readonly number[], at: string): void {
+  db.run(
+    `INSERT INTO note_embed_queue (note_rowid, index_name, next_at)
+     SELECT n.rowid, ?1, ?2 FROM chunk_note n
+     WHERE n.chunk_rowid IN (SELECT value FROM json_each(?3)) AND NOT EXISTS (${CURRENT_NOTE_VECTOR})
+     ON CONFLICT (note_rowid, index_name) DO NOTHING`,
+    index.name,
+    at,
+    JSON.stringify(chunkRowids)
+  )
+}
+
+/**
+ * Queues the notes the index holds no vector of, among the `limit` notes that follow the row `afterRowid`. Returns how many it
+ * queued and the last row it looked at, or undefined when no note follows: a caller goes on from there.
+ */
+export function queueUnembeddedNotes(
+  db: Db,
+  index: VectorIndex,
+  page: { afterRowid: number; limit: number },
+  at: string
+): { queued: number; lastRowid: number } | undefined {
+  const last = db.get<{ rowid: number | null }>(
+    "SELECT max(rowid) AS rowid FROM (SELECT rowid FROM chunk_note WHERE rowid > ? ORDER BY rowid LIMIT ?)",
+    page.afterRowid,
+    page.limit
+  )
+  if (last === undefined || last.rowid === null) return undefined
+  const queued = db.run(
+    `INSERT INTO note_embed_queue (note_rowid, index_name, next_at)
+     SELECT n.rowid, ?1, ?2 FROM chunk_note n JOIN chunk c ON c.rowid = n.chunk_rowid
+     WHERE n.rowid > ?3 AND n.rowid <= ?4 AND c.account_id NOT IN ${BEING_REMOVED} AND NOT EXISTS (${CURRENT_NOTE_VECTOR})
+     ON CONFLICT (note_rowid, index_name) DO NOTHING`,
+    index.name,
+    at,
+    page.afterRowid,
+    last.rowid
+  )
+  return { queued: queued.changes, lastRowid: last.rowid }
+}
+
+/**
+ * Takes the notes that are due for embedding, in the order they were queued, at most `limit`: none while any chunk or note of the
+ * index is put off after a failure. One of an account being removed is dropped.
+ */
+export function dueNoteEmbeddings(db: Db, index: VectorIndex, { now, limit }: { now: string; limit: number }): DueNoteEmbedding[] {
+  return db.transaction(() => {
+    const due = db.all<DueNoteEmbedding & { removing: number }>(
+      `SELECT q.note_rowid AS noteRowid, n.text_hash AS textHash, q.attempts, n.text, c.account_id IN ${BEING_REMOVED} AS removing
+       FROM note_embed_queue q JOIN chunk_note n ON n.rowid = q.note_rowid JOIN chunk c ON c.rowid = n.chunk_rowid
+       WHERE q.index_name = ?1 AND NOT (${QUEUE_RESTS})
+       ORDER BY q.next_at, q.rowid LIMIT ?3`,
+      index.name,
+      now,
+      limit
+    )
+    const removing = due.filter((note) => note.removing === 1).map((note) => note.noteRowid)
+    if (removing.length > 0) {
+      db.run(
+        "DELETE FROM note_embed_queue WHERE index_name = ? AND note_rowid IN (SELECT value FROM json_each(?))",
+        index.name,
+        JSON.stringify(removing)
+      )
+    }
+    return due.filter((note) => note.removing === 0).map(({ removing: _removing, ...note }) => note)
+  })
+}
+
+/** Counts a failed try at embedding each of these notes and puts it off until its `nextAt`, with a short code for what went wrong. */
+export function postponeNoteEmbeddings(
+  db: Db,
+  index: VectorIndex,
+  failed: readonly { noteRowid: number; nextAt: string }[],
+  error: string
+): void {
+  db.transaction(() => {
+    for (const { noteRowid, nextAt } of failed) {
+      db.run(
+        "UPDATE note_embed_queue SET attempts = attempts + 1, next_at = ?, last_error = ? WHERE note_rowid = ? AND index_name = ?",
+        nextAt,
+        error,
+        noteRowid,
+        index.name
+      )
+    }
+  })
+}
+
+/**
+ * Stores the vectors of notes taken from the queue, each with its chunk's source and time, and takes those notes off it, all together
+ * or not at all; returns how many it stored. A note that is gone, or whose chunk is on its way out, gets no vector.
+ */
+export function writeNoteVectors(db: Db, index: VectorIndex, vectors: readonly NewNoteVector[], at: string): number {
+  if (!db.vectorSearch) return 0
+  const notes = notesTable(index.name)
+  return db.transaction(() => {
+    let written = 0
+    for (const { noteRowid, textHash, vector } of vectors) {
+      const note = db.get<{ source: string; ts: string }>(
+        `SELECT c.source, c.ts FROM chunk_note n JOIN chunk c ON c.rowid = n.chunk_rowid
+         WHERE n.rowid = ? AND n.text_hash = ? AND c.account_id NOT IN ${BEING_REMOVED}`,
+        noteRowid,
+        textHash
+      )
+      if (note === undefined) continue
+      const rowid = BigInt(noteRowid)
+      // A row may be left under this id by a note that went while the vector extension was not loaded.
+      deleteRows(db, notes, [noteRowid])
+      db.run(
+        `INSERT INTO ${notes} (rowid, source, embedding_bits, ts) VALUES (?, ?, vec_bit(?), ?)`,
+        rowid,
+        note.source,
+        signBits(vector),
+        timeKey(note.ts)
+      )
+      db.run(`INSERT INTO ${fullTable(notes)} (rowid, embedding) VALUES (?, ?)`, rowid, vectorBytes(vector))
+      db.run(
+        `INSERT INTO note_embedding (note_rowid, index_name, text_hash, embedded_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (note_rowid, index_name) DO UPDATE SET text_hash = excluded.text_hash, embedded_at = excluded.embedded_at`,
+        noteRowid,
+        index.name,
+        textHash,
+        at
+      )
+      db.run("DELETE FROM note_embed_queue WHERE note_rowid = ? AND index_name = ?", noteRowid, index.name)
+      written += 1
+    }
+    return written
+  })
+}
+
+/** How many notes the index holds a vector of, and how many wait for one. */
+export function countNoteVectors(db: Db, index: VectorIndex): VectorCounts {
+  const counts = db.get<VectorCounts>(
+    `SELECT (SELECT count(*) FROM note_embedding WHERE index_name = ?1) AS embedded,
+       (SELECT count(*) FROM note_embed_queue WHERE index_name = ?1) AS waiting`,
+    index.name
+  )
+  if (counts === undefined) throw new KurokoError("counting an index's vectors of notes returned no row")
+  return counts
+}
+
+/**
+ * Keeps a chunk's vectors and reading true to the chunk as it was just written: a vector or a reading of another title or text goes,
+ * from every index and with the reading's notes, and what stays takes the chunk's time, which a search filters by.
  */
 export function syncChunkVectors(db: Db, chunk: { id: string; textHash: string; ts: string }): void {
   const held = db.all<{ chunkRowid: number; indexName: string; textHash: string }>(
@@ -318,21 +526,71 @@ export function syncChunkVectors(db: Db, chunk: { id: string; textHash: string; 
       db.run(`UPDATE ${indexName} SET ts = ? WHERE rowid = ?`, timeKey(chunk.ts), BigInt(chunkRowid))
     }
   }
+  const reading = db.get<{ chunkRowid: number; textHash: string }>(
+    "SELECT r.chunk_rowid AS chunkRowid, r.text_hash AS textHash FROM chunk c JOIN chunk_reading r ON r.chunk_rowid = c.rowid WHERE c.id = ?",
+    chunk.id
+  )
+  if (reading === undefined) return
+  // Notes of words the chunk no longer says would have it found for them.
+  if (reading.textHash !== chunk.textHash) removeReadings(db, [reading.chunkRowid])
+  else if (db.vectorSearch) {
+    for (const { noteRowid, indexName } of embeddedNotes(db, [reading.chunkRowid])) {
+      db.run(`UPDATE ${notesTable(indexName)} SET ts = ? WHERE rowid = ?`, timeKey(chunk.ts), BigInt(noteRowid))
+    }
+  }
 }
 
 /**
- * Removes the vectors of chunks from every index. A vector lies in a table of the vector extension, which no cascade
- * reaches, so whatever deletes a chunk calls this in the same transaction.
+ * Removes the vectors of chunks, and of their notes, from every index. A vector lies in a table of the vector extension, which no
+ * cascade reaches, so whatever deletes a chunk calls this in the same transaction, before the chunk goes: its notes go with it.
  */
 export function removeVectors(db: Db, chunkRowids: readonly number[]): void {
   if (chunkRowids.length === 0) return
   for (const { name } of db.all<{ name: string }>("SELECT name FROM vector_index")) deleteRows(db, name, chunkRowids)
   db.run("DELETE FROM chunk_embedding WHERE chunk_rowid IN (SELECT value FROM json_each(?))", JSON.stringify(chunkRowids))
+  removeNoteVectors(db, chunkRowids)
 }
 
 /**
- * Removes every vector that belongs to no chunk any more, and returns how many there were. Such a vector is left when its chunk
- * went in a migration or while the vector extension was not loaded. It reads every row id of every index once, so it is for a start.
+ * Removes the readings of chunks, with their notes and the notes' vectors from every index, and leaves the chunks. For a reading that
+ * is no longer the chunk's own, and for a chunk that is no longer to be read.
+ */
+export function removeReadings(db: Db, chunkRowids: readonly number[]): void {
+  if (chunkRowids.length === 0) return
+  removeNoteVectors(db, chunkRowids)
+  db.run("DELETE FROM chunk_reading WHERE chunk_rowid IN (SELECT value FROM json_each(?))", JSON.stringify(chunkRowids))
+}
+
+/** Removes the vectors of the notes of chunks from every index; the notes themselves stay. */
+function removeNoteVectors(db: Db, chunkRowids: readonly number[]): void {
+  const held = embeddedNotes(db, chunkRowids)
+  for (const indexName of new Set(held.map((note) => note.indexName))) {
+    deleteRows(
+      db,
+      notesTable(indexName),
+      held.filter((note) => note.indexName === indexName).map((note) => note.noteRowid)
+    )
+  }
+  db.run(
+    "DELETE FROM note_embedding WHERE note_rowid IN (SELECT rowid FROM chunk_note WHERE chunk_rowid IN (SELECT value FROM json_each(?)))",
+    JSON.stringify(chunkRowids)
+  )
+}
+
+/** The notes of chunks that an index holds a vector of, each with the index. */
+function embeddedNotes(db: Db, chunkRowids: readonly number[]): { noteRowid: number; indexName: string }[] {
+  return db.all<{ noteRowid: number; indexName: string }>(
+    `SELECT e.note_rowid AS noteRowid, e.index_name AS indexName
+     FROM chunk_note n JOIN note_embedding e ON e.note_rowid = n.rowid
+     WHERE n.chunk_rowid IN (SELECT value FROM json_each(?))`,
+    JSON.stringify(chunkRowids)
+  )
+}
+
+/**
+ * Removes every vector that belongs to no chunk or note any more, and returns how many there were. Such a vector is left when its
+ * chunk or note went in a migration or while the vector extension was not loaded. It reads every row id of every index once, so it
+ * is for a start.
  */
 export function removeOrphanVectors(db: Db): number {
   if (!db.vectorSearch) return 0
@@ -341,13 +599,18 @@ export function removeOrphanVectors(db: Db): number {
     const kept = "SELECT chunk_rowid FROM chunk_embedding WHERE index_name = ?"
     removed += db.run(`DELETE FROM ${name} WHERE rowid NOT IN (${kept})`, name).changes
     db.run(`DELETE FROM ${fullTable(name)} WHERE rowid NOT IN (${kept})`, name)
+    const notes = notesTable(name)
+    const keptNotes = "SELECT note_rowid FROM note_embedding WHERE index_name = ?"
+    removed += db.run(`DELETE FROM ${notes} WHERE rowid NOT IN (${keptNotes})`, name).changes
+    db.run(`DELETE FROM ${fullTable(notes)} WHERE rowid NOT IN (${keptNotes})`, name)
   }
   return removed
 }
 
 /**
- * Gives each vector its chunk's time where an index holds another, and returns how many it put right. A chunk written again with
- * the text it had while the vector extension was not loaded leaves one. It reads every row of every index once, so it is for a start.
+ * Gives each vector, of a chunk or of a note, its chunk's time where an index holds another, and returns how many it put right. A
+ * chunk written again with the text it had while the vector extension was not loaded leaves one. It reads every row of every index
+ * once, so it is for a start.
  */
 export function correctVectorTimes(db: Db): number {
   if (!db.vectorSearch) return 0
@@ -358,7 +621,13 @@ export function correctVectorTimes(db: Db): number {
         `SELECT v.rowid AS rowid, c.ts AS ts FROM ${name} v JOIN chunk c ON c.rowid = v.rowid WHERE v.ts <> ${CHUNK_TIME_KEY}`
       )
       for (const { rowid, ts } of stale) db.run(`UPDATE ${name} SET ts = ? WHERE rowid = ?`, timeKey(ts), BigInt(rowid))
-      corrected += stale.length
+      const notes = notesTable(name)
+      const staleNotes = db.all<{ rowid: number; ts: string }>(
+        `SELECT v.rowid AS rowid, c.ts AS ts FROM ${notes} v JOIN chunk_note n ON n.rowid = v.rowid JOIN chunk c ON c.rowid = n.chunk_rowid
+         WHERE v.ts <> ${CHUNK_TIME_KEY}`
+      )
+      for (const { rowid, ts } of staleNotes) db.run(`UPDATE ${notes} SET ts = ? WHERE rowid = ?`, timeKey(ts), BigInt(rowid))
+      corrected += stale.length + staleNotes.length
     }
     return corrected
   })
@@ -380,12 +649,15 @@ export function hasVectors(db: Db, index: VectorIndex): boolean {
   return db.get("SELECT 1 AS found FROM chunk_embedding WHERE index_name = ? LIMIT 1", index.name) !== undefined
 }
 
-/** Deletes the rows of chunks from an index's two tables; without the extension the tables cannot be touched, and the rows stay. */
-function deleteRows(db: Db, indexName: string, chunkRowids: readonly number[]): void {
+/**
+ * Deletes rows from a pair of tables of vectors, an index's or its notes'; without the extension the tables cannot be touched, and
+ * the rows stay.
+ */
+export function deleteRows(db: Db, table: string, rowids: readonly number[]): void {
   if (!db.vectorSearch) return
   // One row id to a statement: given a list of them, the extension reads its whole table to find each.
-  for (const chunkRowid of chunkRowids) {
-    db.run(`DELETE FROM ${indexName} WHERE rowid = ?`, BigInt(chunkRowid))
-    db.run(`DELETE FROM ${fullTable(indexName)} WHERE rowid = ?`, BigInt(chunkRowid))
+  for (const rowid of rowids) {
+    db.run(`DELETE FROM ${table} WHERE rowid = ?`, BigInt(rowid))
+    db.run(`DELETE FROM ${fullTable(table)} WHERE rowid = ?`, BigInt(rowid))
   }
 }

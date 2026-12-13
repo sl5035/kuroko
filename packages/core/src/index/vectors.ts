@@ -1,6 +1,7 @@
 import { meetingChunkRowids } from "../store/chunks"
 import type { Db } from "../store/database"
-import { fullTable, signBits, timeKey, vectorBytes, type VectorIndex } from "../store/vectors"
+import { meetingNoteRowids } from "../store/notes"
+import { fullTable, notesTable, signBits, timeKey, vectorBytes, type VectorIndex } from "../store/vectors"
 
 export interface VectorQuery {
   /** The most hits to return. */
@@ -45,13 +46,7 @@ export function searchVectors(db: Db, index: VectorIndex, queryVector: Float32Ar
   // The first pass is asked for as many more as are left out of it afterwards, so the second scores as many as without.
   const kept = candidateCount(limit)
   const nearest = Math.min(kept + leftOut.length, MOST_CANDIDATES)
-  // A filter is written into the first pass only when it is asked for: a condition that could be true of every row would
-  // be applied to the nearest few instead. The table lies apart by source, so a search of some sources scans only theirs.
-  const filters = [
-    sources === undefined ? "" : "AND source IN (SELECT value FROM json_each(?3))",
-    since === undefined ? "" : "AND ts >= ?4",
-    until === undefined ? "" : "AND ts <= ?5"
-  ]
+  const filters = firstPassFilters(query)
   // Given several sources, the first pass keeps its number of candidates for each of them: `kept` is the best of them
   // all. The joins are made in the order they are written, so a row whose chunk is gone is dropped before its vector is read.
   return db.all<VectorHit>(
@@ -79,4 +74,60 @@ export function searchVectors(db: Db, index: VectorIndex, queryVector: Float32Ar
     JSON.stringify(leftOut),
     kept
   )
+}
+
+/**
+ * Finds the chunks whose notes point most nearly the way the query's vector does, nearest first, each scored by its nearest note, in
+ * two passes as `searchVectors` does: the nearest notes by sign bits among those the filters leave, which are of chunks of those sources
+ * and times, then those scored by their whole vectors. `limit` is the most chunks returned; a chunk that is gone is never returned.
+ */
+export function searchNotes(db: Db, index: VectorIndex, queryVector: Float32Array, query: VectorQuery): VectorHit[] {
+  if (!db.vectorSearch) return []
+  const { limit, sources, since, until, exceptMeeting } = query
+  const leftOut = exceptMeeting === undefined ? [] : meetingNoteRowids(db, exceptMeeting)
+  const kept = candidateCount(limit)
+  const nearest = Math.min(kept + leftOut.length, MOST_CANDIDATES)
+  const notes = notesTable(index.name)
+  return db.all<VectorHit>(
+    `WITH nearest AS MATERIALIZED (
+       SELECT rowid, distance FROM ${notes} WHERE embedding_bits MATCH vec_bit(?1) AND k = ?2 ${firstPassFilters(query).join(" ")}
+     ), kept AS MATERIALIZED (
+       SELECT rowid FROM nearest WHERE rowid NOT IN (SELECT value FROM json_each(?9)) ORDER BY distance, rowid LIMIT ?10
+     ), scored AS MATERIALIZED (
+       SELECT n.chunk_rowid AS chunkRowid, 1 - vec_distance_cosine(whole.embedding, ?6) AS score
+       FROM kept
+       CROSS JOIN note_embedding e ON e.note_rowid = kept.rowid AND e.index_name = ?7
+       CROSS JOIN chunk_note n ON n.rowid = kept.rowid
+       CROSS JOIN ${fullTable(notes)} whole ON whole.rowid = kept.rowid
+     )
+     SELECT c.rowid AS chunkRowid, c.id AS chunkId, max(scored.score) AS score
+     FROM scored CROSS JOIN chunk c ON c.rowid = scored.chunkRowid
+     WHERE c.account_id NOT IN (SELECT id FROM source_account WHERE status = 'disconnected')
+     GROUP BY c.rowid
+     ORDER BY score DESC, c.rowid
+     LIMIT ?8`,
+    signBits(queryVector),
+    nearest,
+    sources === undefined ? null : JSON.stringify(sources),
+    since === undefined ? null : timeKey(since),
+    until === undefined ? null : timeKey(until),
+    vectorBytes(queryVector),
+    index.name,
+    limit,
+    JSON.stringify(leftOut),
+    kept
+  )
+}
+
+/**
+ * The filters of a first pass, its parameters numbered 3 to 5. Each is written only when it is asked for: a condition that could be
+ * true of every row would be applied to the nearest few instead. The table lies apart by source, so a search of some sources scans
+ * only theirs.
+ */
+function firstPassFilters({ sources, since, until }: VectorQuery): string[] {
+  return [
+    sources === undefined ? "" : "AND source IN (SELECT value FROM json_each(?3))",
+    since === undefined ? "" : "AND ts >= ?4",
+    until === undefined ? "" : "AND ts <= ?5"
+  ]
 }

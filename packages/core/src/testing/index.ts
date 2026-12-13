@@ -44,6 +44,7 @@ export {
   confirming,
   isExtraction,
   isLineCheck,
+  isNoteReading,
   isVerdict,
   ScriptedLlm,
   UnscriptedCallError,
