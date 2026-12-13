@@ -19,7 +19,8 @@ import { PROTOCOL_VERSION } from "../src/version"
 // Version 11 had no line of an answer that rests on general knowledge or on what was said in the meeting (a line's general and meeting).
 // Version 12 had no development method that lists the units the reading for claims reads (dev.listUnits), packs a search's
 // hits as the fast path does (dev.packEvidence), runs a deeper search at once (dev.deepAnswer) or lists an answer's calls (dev.answerCalls).
-// Version 13 had no word in health on the chunks read for search, those that wait to be, and their notes that wait for a vector.
+// Version 13 had no word in health on the chunks read for search, those that wait to be, and their notes that wait for a vector, and no
+// development method that ranks a question's chunks as an answer's search does and fills the evidence from them (dev.rankEvidence).
 it("speaks protocol version 14", () => {
   expect(PROTOCOL_VERSION).toBe(14)
 })

@@ -1,7 +1,8 @@
 import { type MethodParams, NO_QUESTION_HEARD } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import type { AnswerEvent } from "../../src/answer/engine"
-import { createQueryEmbedder, createRetriever } from "../../src/index/retrieval"
+import { createRanker } from "../../src/index/ranking"
+import { createQueryEmbedder } from "../../src/index/retrieval"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { TRUNCATE_LOG_JOB } from "../../src/ingest/truncate"
 import type { LlmRequest, LlmToolCall, ProviderName } from "../../src/models/types"
@@ -83,7 +84,7 @@ interface Adoption {
 async function answering(keys: ProviderName[] = ["openai"], { followUp = false, held }: { followUp?: boolean; held?: Bench } = {}) {
   const bench = held ?? (await seededBench())
   const { models, providers } = modelsOver(bench, keys)
-  const retrieve = createRetriever({ ...bench, models })
+  const retrieve = createRanker({ ...bench, models })
   // The server is made of the handlers, and the handlers of what publishes on the server.
   let publish: RpcServer["publish"] = () => {}
   // What the answers publish, kept as it is published: the connection hears the same a moment later.

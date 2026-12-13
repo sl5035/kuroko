@@ -12,6 +12,7 @@ import { verdictRequest } from "../../src/ingest/verdictPrompt"
 import { drain } from "../../src/ingest/jobs"
 import { entityIdOf } from "../../src/ledger/ids"
 import { CATALOG } from "../../src/models/catalog"
+import { createRanker } from "../../src/index/ranking"
 import { devHandlers } from "../../src/server/dev"
 import { chunksHolding } from "../../src/store/chunks"
 import { countAccountRows, listAccounts, listStreams, readAccount, readStream, writeSetting } from "../../src/store/index"
@@ -76,6 +77,7 @@ async function seeding(bench: Bench = openBench(), keys: ProviderName[] = []) {
   const handlers = devHandlers({
     ...bench,
     models,
+    rank: createRanker({ ...bench, models }),
     files: createTestPlatform().files,
     extractionModel: () => null,
     verdictModel: () => null,
@@ -626,6 +628,7 @@ async function checking(keys: ProviderName[] = ["openai"], more: SourceEvent[] =
   const handlers = devHandlers({
     ...bench,
     models,
+    rank: createRanker({ ...bench, models }),
     files: createTestPlatform().files,
     extractionModel: () => null,
     verdictModel: () => null,

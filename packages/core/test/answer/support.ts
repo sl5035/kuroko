@@ -4,7 +4,7 @@ import type { BringUpToDate, RecordSeams } from "../../src/answer/entityRoute"
 import type { DatedLine } from "../../src/answer/evidence"
 import type { EventTimes } from "../../src/answer/segments"
 import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
-import type { EmbedQueries, QueryVector, Retrieval, RetrievalLeg, Retrieve, RetrieveInput } from "../../src/index/types"
+import type { EmbedQueries, QueryVector, Rank, Retrieval, RetrievalLeg, RetrieveInput } from "../../src/index/types"
 import { bringFactsUpToDate } from "../../src/ingest/facts"
 import type { MeetingBrief } from "../../src/ledger/brief"
 import { recomputeKey } from "../../src/ledger/facts"
@@ -411,6 +411,8 @@ export interface SearchOptions {
   foundBy?: readonly RetrievalLeg[][]
   /** How long a search takes on the bench's clock. */
   searchMs?: number
+  /** How long the search says its ranking took, without the wait for the question's vector. */
+  rankMs?: number
   /** Called while a search is under way. */
   onSearch?: () => void
   /** The chunks a search for each of these queries answers with, best first; a search for any other answers with the chunks given. */
@@ -424,11 +426,11 @@ export interface SearchOptions {
 export function retrieverOf(
   bench: Bench,
   chunkIds: readonly string[],
-  { legs = ALL_LEGS_OK, foundBy = [], searchMs = 0, onSearch, byQuery = {} }: SearchOptions = {}
-): { retrieve: Retrieve; asked: RetrieveInput[] } {
+  { legs = ALL_LEGS_OK, foundBy = [], searchMs = 0, rankMs = 0, onSearch, byQuery = {} }: SearchOptions = {}
+): { retrieve: Rank; asked: RetrieveInput[] } {
   const asked: RetrieveInput[] = []
   const answers = new Map(Object.entries(byQuery))
-  const retrieve: Retrieve = (input) => {
+  const retrieve: Rank = (input) => {
     asked.push(input)
     bench.clock.advance(searchMs)
     onSearch?.()
@@ -436,7 +438,7 @@ export function retrieverOf(
       const row = bench.db.get<{ rowid: number }>("SELECT rowid FROM chunk WHERE id = ?", chunkId)
       return { chunkId, chunkRowid: row?.rowid ?? -1, score: 1 / (index + 1), legs: foundBy[index] ?? ["keyword" as const] }
     })
-    return Promise.resolve({ hits, legs })
+    return Promise.resolve({ hits, legs, rankMs })
   }
   return { retrieve, asked }
 }
@@ -635,7 +637,7 @@ export interface Setup {
 export interface EngineOptions extends SearchOptions {
   runner?: ScriptedRunner
   /** A search to use in place of the one that answers with the chunks. */
-  retrieve?: Retrieve
+  retrieve?: Rank
   /** A sink to use in place of the one that keeps what it is told. */
   sink?: AnswerSink
   /** Where a meeting in session was said to; without it no meeting is in session. */

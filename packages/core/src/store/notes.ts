@@ -338,18 +338,18 @@ export function tallyReadings(db: Db): ReadingTally {
 }
 
 /**
- * The chunks among these that settle something: a reading found a statement in it, or it is of an issue's or a pull request's own
- * record. A chunk not yet read settles nothing until it is.
+ * What these chunks settle, as far as is known: true for one a reading found a statement in and for an issue's or a pull request's own
+ * record, false for one a reading found nothing in. A chunk not read yet, never to be read, or whose reading went unanswered is left out.
  */
-export function settlingChunks(db: Db, chunkRowids: readonly number[]): Set<number> {
-  const settling = db.all<{ rowid: number }>(
-    `SELECT c.rowid FROM chunk c
-     WHERE c.rowid IN (SELECT value FROM json_each(?))
-       AND (c.unit_kind IN (${ITEM_UNIT_KINDS.map((kind) => `'${kind}'`).join(", ")})
-         OR EXISTS (SELECT 1 FROM chunk_reading r WHERE r.chunk_rowid = c.rowid AND r.settles = 1))`,
+export function chunkSettlements(db: Db, chunkRowids: readonly number[]): Map<number, boolean> {
+  const items = ITEM_UNIT_KINDS.map((kind) => `'${kind}'`).join(", ")
+  const known = db.all<{ rowid: number; settles: number }>(
+    `SELECT c.rowid, CASE WHEN c.unit_kind IN (${items}) THEN 1 ELSE r.settles END AS settles
+     FROM chunk c LEFT JOIN chunk_reading r ON r.chunk_rowid = c.rowid
+     WHERE c.rowid IN (SELECT value FROM json_each(?)) AND (c.unit_kind IN (${items}) OR r.outcome = 'read')`,
     JSON.stringify(chunkRowids)
   )
-  return new Set(settling.map((chunk) => chunk.rowid))
+  return new Map(known.map((chunk) => [chunk.rowid, chunk.settles === 1]))
 }
 
 /** The rows of the notes of the chunks cut from one meeting's lines, as `meetingChunkRowids` finds those chunks. */

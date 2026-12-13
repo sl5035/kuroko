@@ -490,7 +490,7 @@ function written({ kind, text, excerpts, screen, general, meeting }: ReplyLine):
  * The lines are counted by their checks as they are kept: one whose check the end cut short is among those not confirmed.
  */
 function counts({ progress }: Run, checks: readonly LineCheck[]): LogFields {
-  const { legs, hits, stale, fill, pack, dropped, droppedStale, droppedHeld, droppedWithdrawn } = progress
+  const { legs, hits, stale, rankMs, fill, pack, dropped, droppedStale, droppedHeld, droppedWithdrawn } = progress
   const inState = (state: LineCheckState): number => checks.filter((line) => line.state === state).length
   return {
     exact: legs?.exact ?? null,
@@ -498,6 +498,7 @@ function counts({ progress }: Run, checks: readonly LineCheck[]): LogFields {
     vector: legs?.vector ?? null,
     hits,
     stale,
+    rankMs,
     fillMs: fill?.ms ?? null,
     opened: fill?.opened ?? null,
     shown: fill?.shown ?? null,

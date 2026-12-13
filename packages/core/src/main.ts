@@ -4,6 +4,7 @@ import packageJson from "../package.json"
 import { connectCore } from "./client/index"
 import { createAccessTokens } from "./connectors/google/token"
 import { CONNECTORS, type ConnectorRegistry } from "./connectors/registry"
+import { createRanker } from "./index/ranking"
 import { createQueryEmbedder, createRetriever } from "./index/retrieval"
 import type { Candidates } from "./ingest/accounts"
 import { calendarHandlers, releaseGoogleGrant, requestCalendarRead, settleCalendar } from "./ingest/calendar"
@@ -493,6 +494,7 @@ async function serve(parts: Parts): Promise<Core> {
   const noteSeams = { db, clock, random, logger, models, readingModel: extractionModel }
   const readingScope = { loadedWorkspaces: parts.readLoadedWorkspaces }
   const retrieve = createRetriever({ db, clock, logger, models, backlogPending: embedding.backlogPending })
+  const rank = createRanker({ db, clock, logger, models, backlogPending: embedding.backlogPending })
   const embedQueries = createQueryEmbedder({ db, clock, logger, models })
   const topicSearch = parts.topicsByMeaning ? { retrieve, embedQueries } : undefined
   const meetingLog = createMeetingLog({
@@ -646,7 +648,7 @@ async function serve(parts: Parts): Promise<Core> {
   const answers = createAnswers({
     ...seams,
     runner: models,
-    retrieve,
+    retrieve: rank,
     bringUpToDate(subjectId) {
       const onFactsChanged = (subjectIds: string[]): void => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds)
       bringFactsUpToDate({ db, clock, logger, onFactsChanged }, subjectId)
@@ -713,7 +715,8 @@ async function serve(parts: Parts): Promise<Core> {
     replacedDecisionMarks: parts.replacedDecisionMarks,
     spokenInRecords: parts.spokenInRecords,
     readLoadedWorkspaces: parts.readLoadedWorkspaces,
-    deepSearch: { retrieve, embedQueries, deepTakesTools },
+    rank,
+    deepSearch: { retrieve: rank, embedQueries, deepTakesTools },
     ...accounts,
     devMethods,
     startedAt,

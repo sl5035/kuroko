@@ -4,7 +4,8 @@ import { checkLine } from "../answer/checkLine"
 import { failedCheck } from "../answer/checks"
 import { failureCodeOf, keptLines, shownLines, type FailureCode, type FollowUpSeams } from "../answer/engine"
 import { buildEvidencePack, excerptBlock, type Excerpt } from "../answer/evidence"
-import { newProgress, PACK_HITS, packHits, type FastPathEnding, type HandedLine, type PackedHits } from "../answer/fastPath"
+import { fillFromHits, newProgress, PACK_HITS, packHits, type FastPathEnding, type HandedLine, type PackedHits } from "../answer/fastPath"
+import { MOST_OPENED } from "../answer/fill"
 import type { ReplyLine } from "../answer/parse"
 import { segmentPack } from "../answer/segments"
 import { newSlowProgress, runSlowPath, type SlowPathHooks } from "../answer/slowPath"
@@ -22,7 +23,8 @@ import { syncStream } from "../ingest/sync"
 import type { TopicSearch } from "../ingest/topicSearch"
 import { hasUnit, unitKeyOf } from "../ingest/units"
 import { judgeDecisions, type HeldSide } from "../ingest/verdict"
-import type { Retrieve } from "../index/types"
+import type { Ranked } from "../index/ranking"
+import type { Rank, RetrieveInput } from "../index/types"
 import { NO_EMBEDDING_MODEL } from "../models/run"
 import { ProviderError, type ModelRunner } from "../models/types"
 import type { Clock } from "../platform/clock"
@@ -76,8 +78,10 @@ export interface DevDependencies {
   spokenInRecords?: boolean
   /** Whether the chunks a load cuts are queued to be read for search, as those of the accounts the core runs are; not when omitted. */
   readLoadedWorkspaces?: boolean
+  /** The ranking an answer's search runs, with the reasons of each hit. */
+  rank(input: RetrieveInput): Promise<Ranked>
   /** What the answers' deeper searches are handed, which one run at once is handed too; without it, none can run. */
-  deepSearch?: Pick<FollowUpSeams, "embedQueries" | "deepTakesTools"> & { retrieve: Retrieve }
+  deepSearch?: Pick<FollowUpSeams, "embedQueries" | "deepTakesTools"> & { retrieve: Rank }
 }
 
 /** How a deeper search run at once can end: as the engine's would, or failed as a provider failed it. */
@@ -107,6 +111,7 @@ export function devHandlers({
   replacedDecisionMarks,
   spokenInRecords,
   readLoadedWorkspaces,
+  rank,
   deepSearch
 }: DevDependencies): Pick<
   ServiceHandlers,
@@ -117,6 +122,7 @@ export function devHandlers({
   | "dev.judgeDecisions"
   | "dev.listUnits"
   | "dev.packEvidence"
+  | "dev.rankEvidence"
   | "dev.deepAnswer"
   | "dev.answerCalls"
 > {
@@ -229,6 +235,15 @@ export function devHandlers({
       // No meeting asks: a record cited as a meeting's chunk joins as it would for a question typed outside one.
       const options = { withdraw, meetingId: undefined, mostExcerpts: params.mostExcerpts }
       return devPack(hits, packHits(packSeams, { hits, legs }, options, newProgress()))
+    },
+    async "dev.rankEvidence"({ question }, { signal }) {
+      const ranked = await rank({ query: question, limit: MOST_OPENED, budget: "asked", signal })
+      const { pack, opened, stale } = fillFromHits(db, ranked, readSettings(db, logger)["answer.withdraw"])
+      const hits = ranked.hits.map(({ chunkId, found, named, settled, own, note, score }, place) => {
+        return { chunkId, rank: place + 1, found, named, settled, own, note, score }
+      })
+      const shown = pack.excerpts.map((excerpt) => excerpt.chunk.id)
+      return { hits, legs: ranked.legs, shown, opened, stale, rankMs: ranked.rankMs }
     },
     async "dev.deepAnswer"({ question, tools }, { publish, signal }) {
       const answerId = newId(clock, random)

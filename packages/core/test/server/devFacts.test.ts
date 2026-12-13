@@ -8,6 +8,7 @@ import { recomputeKey } from "../../src/ledger/facts"
 import { entityIdOf } from "../../src/ledger/ids"
 import { CATALOG } from "../../src/models/catalog"
 import { servingModel } from "../../src/models/config"
+import { createRanker } from "../../src/index/ranking"
 import { devHandlers } from "../../src/server/dev"
 import { finishAnswer, insertAnswer } from "../../src/store/answers"
 import { insertClaim, type FactKey } from "../../src/store/claims"
@@ -38,6 +39,7 @@ test("dev.seed tells whoever asked to hear of it which subjects' facts a deletio
   const handlers = devHandlers({
     ...bench,
     models,
+    rank: createRanker({ ...bench, models }),
     files: createTestPlatform().files,
     extractionModel: () => null,
     verdictModel: () => null,
@@ -80,6 +82,7 @@ test("dev.seed tells of the answers a deletion it loaded erased, and then of the
   const handlers = devHandlers({
     ...bench,
     models,
+    rank: createRanker({ ...bench, models }),
     files: createTestPlatform().files,
     extractionModel: () => null,
     verdictModel: () => null,
@@ -130,6 +133,7 @@ test("dev.seed tells whoever asked to hear of it whose facts it read from the it
   const handlers = devHandlers({
     ...bench,
     models,
+    rank: createRanker({ ...bench, models }),
     files: createTestPlatform().files,
     extractionModel: () => null,
     verdictModel: () => null,
@@ -162,7 +166,15 @@ test("dev.extractUnit tells whoever asked to hear of it whose facts its reading 
   const extractionModel = (): string | null => servingExtractionModel(bench.db, secrets, CATALOG)
   const verdictModel = (): string | null =>
     servingModel(VERDICT_ROLE, readSettings(bench.db, bench.logger), secrets, CATALOG)?.model ?? null
-  const handlers = devHandlers({ ...bench, models, files: createTestPlatform().files, extractionModel, verdictModel, wake: () => {} })
+  const handlers = devHandlers({
+    ...bench,
+    models,
+    rank: createRanker({ ...bench, models }),
+    files: createTestPlatform().files,
+    extractionModel,
+    verdictModel,
+    wake: () => {}
+  })
   const { socketPath } = await serveRpc(handlers, undefined, { devMethods: true })
   const peer = await greetedPeer(socketPath)
   await peer.request(1, "dev.seed", { path: folder })

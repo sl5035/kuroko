@@ -52,6 +52,14 @@ export interface RetrieveInput {
 /** Searches what the sources hold. It never fails because search by meaning could not take part. */
 export type Retrieve = (input: RetrieveInput) => Promise<Retrieval>
 
+/** A search's hits in the order of the ranking by notes, and how long the ranking took without the wait for the question's vector. */
+export interface Ranking extends Retrieval {
+  rankMs: number
+}
+
+/** Ranks what the sources hold for a question. It never fails because search by meaning could not take part. */
+export type Rank = (input: RetrieveInput) => Promise<Ranking>
+
 /**
  * Makes the vectors of several queries in one request to the embedding model, one for each query, in their order. It never
  * fails for the provider: each then says why it has none. It rejects only with the signal's reason, when that aborts.

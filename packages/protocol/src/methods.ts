@@ -21,6 +21,7 @@ import {
   ANSWER_VERDICT_SCHEMA,
   DECISION_VERDICTS,
   LEG_STATUSES_SCHEMA,
+  RANK_LEGS,
   SEARCH_LEG_SCHEMA,
   SUGGESTION_STATE_SCHEMA,
   TIME_SCHEMA,
@@ -42,6 +43,8 @@ export interface MethodDefinition {
 const NOTHING_SCHEMA = z.strictObject({})
 const TOPICS_SCHEMA = z.strictObject({ topics: z.array(EVENT_NAME_SCHEMA) })
 const COUNT_SCHEMA = z.int().nonnegative()
+// How many chunks a ranking puts in order for an answer: more than its evidence takes.
+const MOST_RANKED = 100
 const SECRET_NAME_SCHEMA = z.enum(SECRET_NAMES)
 /** Every setting as it stands: the stored value, or the default of a setting that was never changed. */
 const ALL_SETTINGS_SCHEMA = z.strictObject({ settings: SETTINGS_SCHEMA })
@@ -1257,6 +1260,45 @@ export const METHODS = {
       // hit where none was found by key or by word while the search by word ended well and answer.withdraw is off, and a hit the pack
       // had no room for.
       dropped: z.array(z.strictObject({ chunkId: z.string().min(1), why: z.enum(["changed", "source_stale", "nothing_found", "no_room"]) }))
+    }),
+    window: false,
+    dev: true
+  },
+  // Ranks a question's chunks as an answer's search does, and fills the evidence from them as the fast path would, asking no model but the
+  // embedding of the question: for measuring what the ranking puts before an answer's model. Nothing of it is stored.
+  "dev.rankEvidence": {
+    params: z.strictObject({ question: z.string().min(1).max(2_000).refine(saysSomething) }),
+    result: z.strictObject({
+      // The first chunks in the ranking's order, each with why it stands there.
+      hits: z
+        .array(
+          z.strictObject({
+            chunkId: z.string().min(1),
+            // Its place in the ranking, from 1.
+            rank: z.int().min(1).max(MOST_RANKED),
+            // The legs that found it.
+            found: z.array(z.enum(RANK_LEGS)).min(1),
+            // Whether the question names its item by key: such chunks come first.
+            named: z.boolean(),
+            // Whether it settles something: true where a reading found a statement in it or it is an issue's or a pull request's own
+            // record, false where a reading found none, null where it was not read. Only false puts it behind the others.
+            settled: z.boolean().nullable(),
+            // The cosine of its own vector with the question's, and of its nearest note's; null where it has none.
+            own: z.number().nullable(),
+            note: z.number().nullable(),
+            // What it is ordered by within its group.
+            score: z.number()
+          })
+        )
+        .max(MOST_RANKED),
+      legs: LEG_STATUSES_SCHEMA,
+      // The chunks the evidence was filled with, in its order: what an answer's model would be shown.
+      shown: z.array(z.string().min(1)).max(MOST_RANKED),
+      // How many hits' chunks the fill read, and how many of those were gone or changed since they were cut.
+      opened: COUNT_SCHEMA,
+      stale: COUNT_SCHEMA,
+      // What the ranking took, without the wait for the question's vector.
+      rankMs: z.number().nonnegative()
     }),
     window: false,
     dev: true

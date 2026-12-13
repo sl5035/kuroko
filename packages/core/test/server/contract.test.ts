@@ -121,6 +121,8 @@ const VALID_PARAMS: { [M in MethodName]: (loaded: Loaded) => MethodParams<M> } =
   "dev.listUnits": () => ({ accountId: "fixture-small" }),
   // The hit the loaded core's search found, packed as the fast path would pack it: no model is asked.
   "dev.packEvidence": ({ chunkId }) => ({ hits: [{ chunkId, legs: ["keyword"] }], legs: { exact: "ok", keyword: "ok", vector: "ok" } }),
+  // The loaded core holds no key, so its question has no vector: the ranking orders what the words found, and no model is asked.
+  "dev.rankEvidence": () => ({ question: "Who owns the okapi-word migration?" }),
   // The loaded core holds no key, so its model for deep answers cannot be offered tools: nothing is recorded, and no model is asked.
   "dev.deepAnswer": () => ({ question: "Who owns the okapi-word migration?", tools: ["search", "read"] }),
   "dev.answerCalls": ({ answerId }) => ({ answerId })
@@ -309,6 +311,7 @@ describe("the protocol's development methods", () => {
       "dev.judgeDecisions",
       "dev.listUnits",
       "dev.packEvidence",
+      "dev.rankEvidence",
       "dev.deepAnswer",
       "dev.answerCalls"
     ])

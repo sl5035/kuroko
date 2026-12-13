@@ -14,7 +14,7 @@ import { MOST_PACKED, PACKS } from "../../src/answers/shown"
 import { run, SMALL_WORKSPACE_DIR } from "../../src/cli"
 import { DEFAULT_PREPARE_CONCURRENCY, runPrepare } from "../../src/prepare/command"
 import { homeFiles } from "../../src/prepare/homes"
-import { decidingTheCap, readForFacts } from "../prepare/support"
+import { decidingTheCap, readForFacts, settlingTheCap } from "../prepare/support"
 import { both, fakeHost, only, ownTempFolder } from "../support"
 import { answerReply, isCheck, MadeUpRunner, messageOf, SUPPORTED_REPLY, type Call, type MadeUpReply } from "./support"
 
@@ -765,6 +765,13 @@ function resultsIn(request: ScriptedLlm["requests"][number] | undefined): string
   return (request?.toolRounds ?? []).flatMap(({ results }) => results.map(({ text }) => text)).join("\n")
 }
 
+/** A reading for search that finds the cap settled in the design document and in the thread's decision, and nothing anywhere else. */
+function settlingBothCaps(request: ScriptedLlm["extractRequests"][number]): ReplyStep[] {
+  if (!(request.messages[0]?.text ?? "").includes(DESIGN_CAP)) return settlingTheCap(request)
+  const statements = [{ says: `${DESIGN_CAP}.`, answers: "How many times is a failed webhook retried?" }]
+  return [JSON.stringify({ statements }), { end: { inputTokens: 900, outputTokens: 30 } }]
+}
+
 /**
  * A reply of the extraction model that finds the cap the design document states, on the topic the thread's decision then settles
  * otherwise, and the decision itself: the timeline marks the document's statement as replaced.
@@ -804,7 +811,8 @@ async function chunksOn(homes: string, workspace: string, query: string): Promis
  */
 async function preparedHomes(dir: string, homes: string, read: typeof decidingTheCap = decidingTheCap): Promise<void> {
   const clock = new FakeClock(AFTER_THE_WORKSPACE)
-  const llm = new ScriptedLlm({ clock }).extractReplyAlways(read)
+  // The reading for search finds each cap the workspace states, as a real model would, so that an answer's search ranks their chunks up.
+  const llm = new ScriptedLlm({ clock }).extractReplyAlways(read).noteReplyAlways(settlingBothCaps)
   const core = { platform: createTestPlatform({ clock }), adapters: { openai: () => llm, anthropic: () => llm } }
   // A meeting's stretches are read a minute after its last line, so each wait moves the clock as far as it lasts.
   const pause = async (ms: number): Promise<void> => {
