@@ -431,6 +431,18 @@ describe("the ranking answers rest on", () => {
       expect((await ranked()).hits.map((hit) => hit.chunkId)).not.toContain("target")
     })
 
+    test("looks down to the 4,096th chunk by sign bits for the 400 no reading found settling nothing, never to the 4,097th", async () => {
+      const { bench, index, ranked } = rankingByHand()
+      bench.db.transaction(() => {
+        for (let n = 0; n < 4_095; n++) talk(bench.db, index, `talk-${n}`, signed(0, false))
+        settledChunk(bench.db, index, "target", signed(1, true))
+      })
+
+      expect((await ranked()).hits[0]).toMatchObject({ chunkId: "target", settled: true, found: ["chunk"] })
+      talk(bench.db, index, "talk-4095", signed(0, false))
+      expect((await ranked()).hits.map((hit) => hit.chunkId)).not.toContain("target")
+    })
+
     test("scores the 400 chunks whose notes lie nearest by sign bits, and never the 401st, though its note lies nearest", async () => {
       const { bench, index, ranked } = rankingByHand()
       bench.db.transaction(() => {
