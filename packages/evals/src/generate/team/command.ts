@@ -24,9 +24,14 @@ export interface TeamOptions {
 const CHATTER_FLAG = "--chatter"
 const SEEDS_FLAG = "--seeds"
 const SEED_RANGE = /^([1-9]\d{0,8})-([1-9]\d{0,8})$/
+/** The most seeds `--seeds` may name at once. */
+export const MOST_SEEDS = 100
 
-/** Reads `<set> [--chatter <n>] [--seeds <first>-<last>]`, the second for test alone; undefined when it is anything else. */
-export function parseTeamArgs(argv: readonly string[]): TeamOptions | undefined {
+/**
+ * Reads `<set> [--chatter <n>] [--seeds <first>-<last>]`, the second for test alone: undefined when it is anything else, and why
+ * where the seeds are readable but refused.
+ */
+export function parseTeamArgs(argv: readonly string[]): TeamOptions | string | undefined {
   const [set, ...flags] = argv
   if (set !== "practice" && set !== "test") return undefined
   let chatter: ChatterLevel | undefined
@@ -38,8 +43,9 @@ export function parseTeamArgs(argv: readonly string[]): TeamOptions | undefined 
       chatter = CHATTER_LEVELS.find((one) => String(one) === value)
       if (chatter === undefined) return undefined
     } else if (flag === SEEDS_FLAG && seeds === undefined && set === "test") {
-      seeds = seedRange(value)
-      if (seeds === undefined) return undefined
+      const range = seedRange(value)
+      if (range === undefined || typeof range === "string") return range
+      seeds = range
     } else {
       return undefined
     }
@@ -47,11 +53,19 @@ export function parseTeamArgs(argv: readonly string[]): TeamOptions | undefined 
   return { set, chatter: chatter ?? DEFAULT_CHATTER, ...(seeds === undefined ? {} : { seeds }) }
 }
 
-/** The seeds from `<first>` to `<last>`, both included; undefined for anything else, a range that runs backwards among it. */
-function seedRange(text: string | undefined): number[] | undefined {
+/**
+ * The seeds from `<first>` to `<last>`, both included; undefined for anything else, a range that runs backwards among it, and why
+ * for one too long or holding a practice seed, which test may never be drawn on.
+ */
+function seedRange(text: string | undefined): number[] | string | undefined {
   const [, first, last] = SEED_RANGE.exec(text ?? "") ?? []
   if (first === undefined || last === undefined || Number(first) > Number(last)) return undefined
-  return Array.from({ length: Number(last) - Number(first) + 1 }, (_, index) => Number(first) + index)
+  const count = Number(last) - Number(first) + 1
+  if (count > MOST_SEEDS) return `--seeds ${first}-${last} names ${count} seeds, more than ${MOST_SEEDS} at once`
+  const seeds = Array.from({ length: count }, (_, index) => Number(first) + index)
+  const practice = seeds.filter((seed) => TEAM_SETS.practice.some((own) => own === seed))
+  if (practice.length > 0) return `--seeds ${first}-${last} holds the practice seeds ${practice.join(", ")}, which test is never drawn on`
+  return seeds
 }
 
 /**

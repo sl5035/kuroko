@@ -2,7 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { describe, expect, test } from "vitest"
 import { run } from "../../../src/cli"
-import { parseTeamArgs, runTeamGenerate, TEAM_SETS } from "../../../src/generate/team/command"
+import { MOST_SEEDS, parseTeamArgs, runTeamGenerate, TEAM_SETS } from "../../../src/generate/team/command"
 import type { TeamSet } from "../../../src/generate/team/pools"
 import { generateTeamWorkspace, type TeamWorkspace } from "../../../src/generate/team/workspace"
 import { workspaceFiles } from "../../../src/workspaces/emit"
@@ -57,6 +57,30 @@ describe("parseTeamArgs", () => {
     [["test", "--seeds", "9001-9002", "extra"], undefined]
   ])("reads %j as %j", (argv, options) => {
     expect(parseTeamArgs(argv)).toEqual(options)
+  })
+
+  test("takes 100 seeds at once, and refuses 101, saying how many, as it refuses a range far longer without making it", () => {
+    expect(MOST_SEEDS).toBe(100)
+    const hundred = parseTeamArgs(["test", "--seeds", "9001-9100"])
+
+    expect(typeof hundred === "object" ? hundred.seeds : hundred).toEqual(Array.from({ length: 100 }, (_, index) => 9001 + index))
+    expect(parseTeamArgs(["test", "--seeds", "9001-9101"])).toBe("--seeds 9001-9101 names 101 seeds, more than 100 at once")
+    expect(parseTeamArgs(["test", "--seeds", "1-999999999"])).toBe("--seeds 1-999999999 names 999999999 seeds, more than 100 at once")
+  })
+
+  test.each([
+    ["1000-1001", "1001"],
+    ["1008-1009", "1008"],
+    ["1003-1005", "1003, 1004, 1005"]
+  ])("refuses --seeds %s for test, since it holds the practice seeds %s", (range, named) => {
+    expect(parseTeamArgs(["test", "--seeds", range])).toBe(
+      `--seeds ${range} holds the practice seeds ${named}, which test is never drawn on`
+    )
+  })
+
+  test("takes a range that ends just before the first practice seed or starts just after the last", () => {
+    expect(parseTeamArgs(["test", "--seeds", "999-1000"])).toEqual({ set: "test", chatter: 2_000, seeds: [999, 1000] })
+    expect(parseTeamArgs(["test", "--seeds", "1009-1010"])).toEqual({ set: "test", chatter: 2_000, seeds: [1009, 1010] })
   })
 })
 
@@ -182,5 +206,23 @@ describe("pnpm eval generate team", () => {
       [9001, "test", 0],
       [9002, "test", 0]
     ])
+  })
+
+  test.each([
+    ["1000-1001", "--seeds 1000-1001 holds the practice seeds 1001, which test is never drawn on"],
+    ["1-999999999", "--seeds 1-999999999 names 999999999 seeds, more than 100 at once"]
+  ])("refuses --seeds %s with why and the usage, exits with 2 and makes nothing", async (range, why) => {
+    const dir = ownTempFolder()
+    const { host, stdout, stderr } = fakeHost()
+    const { generate, asked } = standIn()
+
+    expect(await run(["generate", "team", "test", "--seeds", range], host, undefined, { generatedDir: dir, teamWorkspace: generate })).toBe(
+      2
+    )
+
+    expect(stdout()).toBe("")
+    expect(stderr().startsWith(`${why}\nusage: pnpm eval <command>\n`)).toBe(true)
+    expect(asked).toEqual([])
+    expect(fs.readdirSync(dir)).toEqual([])
   })
 })

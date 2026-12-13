@@ -18,9 +18,9 @@ const USAGE = `usage: pnpm eval <command>
                      write the made-up workspaces of six projects in a team, each from its seed, to
                      packages/evals/generated/team-<set>/chatter-<n>/team-<seed>, refusing one its truth audit fails:
                      practice has the seeds 1001 to 1008, and test the seeds 2001 to 2020, or for test alone those from
-                     <first> to <last> that --seeds names, drawn as test draws; <n> lines of chatter, 0, 2000 or 10000,
-                     and 2000 unless told otherwise; for practice, print the labels' shares and each workspace's size; no
-                     model is called
+                     <first> to <last> that --seeds names, drawn as test draws: at most 100, and none of practice's;
+                     <n> lines of chatter, 0, 2000 or 10000, and 2000 unless told otherwise; for practice, print the
+                     labels' shares and each workspace's size; no model is called
   retrieval          load the small workspace into a test core, ask every question of its questions.json through search,
                      and write how well keyword search, search by meaning and both found the evidence to
                      packages/evals/results/retrieval-small.json; no model is called

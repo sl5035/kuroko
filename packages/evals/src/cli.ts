@@ -7,7 +7,7 @@ import { parseAnswersArgs, runAnswers } from "./answers/command"
 import { BENCH_RESULT_FILE, parseBenchArgs, runSearchBench } from "./bench/command"
 import { ownTimingCore, parseEmbeddingTimesArgs, runEmbeddingTimes, TIME_EMBEDDINGS, type TimingCore } from "./embeddings/command"
 import { GENERATED_DIR, isGeneratedSet, runGenerate } from "./generate/command"
-import { parseTeamArgs, runTeamGenerate } from "./generate/team/command"
+import { MOST_SEEDS, parseTeamArgs, runTeamGenerate } from "./generate/team/command"
 import type { generateTeamWorkspace } from "./generate/team/workspace"
 import { recordLineChecks, RECORDINGS_DIR, type LineCheckSeams } from "./lines/command"
 import { recordMeeting } from "./meeting/command"
@@ -74,9 +74,9 @@ const USAGE = `usage: pnpm eval <command>
                      write the made-up workspaces of six projects in a team, each from its seed, to
                      packages/evals/generated/team-<set>/chatter-<n>/team-<seed>, refusing one its truth audit fails:
                      practice has the seeds 1001 to 1008, and test the seeds 2001 to 2020, or for test alone those from
-                     <first> to <last> that --seeds names, drawn as test draws; <n> lines of chatter, 0, 2000 or 10000,
-                     and 2000 unless told otherwise; for practice, print the labels' shares and each workspace's size; no
-                     model is called
+                     <first> to <last> that --seeds names, drawn as test draws: at most ${MOST_SEEDS}, and none of practice's;
+                     <n> lines of chatter, 0, 2000 or 10000, and 2000 unless told otherwise; for practice, print the
+                     labels' shares and each workspace's size; no model is called
   retrieval          load the small workspace into a test core, ask every question of its questions.json through search,
                      and write how well keyword search, search by meaning and both found the evidence to
                      packages/evals/results/retrieval-small.json; no model is called
@@ -202,6 +202,10 @@ export async function run(argv: string[], host: EvalHost, dir: string = SMALL_WO
     })
   }
   const teamOptions = argv[0] === GENERATE && argv[1] === TEAM ? parseTeamArgs(argv.slice(2)) : undefined
+  if (typeof teamOptions === "string") {
+    host.stderr.write(`${teamOptions}\n${USAGE}\n`)
+    return EXIT_USAGE
+  }
   if (teamOptions !== undefined) {
     return runTeamGenerate(teamOptions, host, { dir: seams.generatedDir ?? GENERATED_DIR, generate: seams.teamWorkspace })
   }
