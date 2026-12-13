@@ -2,7 +2,7 @@ import type { RetrievedChunk } from "../index/types"
 import { cutFromLive, readChunk, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
 import { lineTimes, type LineTimes } from "../store/documentLines"
-import { excerptBlock, excerptOf, wrapExcerpts, type EvidencePack, type Excerpt } from "./evidence"
+import { excerptBlock, excerptOf, shortestBlock, wrapExcerpts, type EvidencePack, type Excerpt } from "./evidence"
 
 /** The most characters the excerpts of an answer's search take together: each label line, text and the blank line after it. */
 export const EVIDENCE_BUDGET = 12_000
@@ -24,14 +24,17 @@ const BETWEEN_EXCERPTS = "\n\n".length
 
 /**
  * Fills the budget with the chunks of the hits, in their order: each next one is taken whose block, its lines' days included, and
- * the blank line after it still fit what is left. One too long is passed over, never cut, and one that changed is dropped.
+ * the blank line after it still fit what is left. One too long is passed over, never cut, and one that changed is dropped. No more
+ * hits are read once what is left is less than any excerpt can take.
  */
 export function fillEvidence(db: Db, hits: readonly Pick<RetrievedChunk, "chunkId">[]): Fill {
   const excerpts: Excerpt[] = []
-  const opened = hits.slice(0, MOST_OPENED)
   let left = EVIDENCE_BUDGET
+  let opened = 0
   let stale = 0
-  for (const { chunkId } of opened) {
+  for (const { chunkId } of hits.slice(0, MOST_OPENED)) {
+    if (left < shortestBlock(excerpts.length + 1) + BETWEEN_EXCERPTS) break
+    opened += 1
     const chunk = readChunk(db, chunkId)
     if (chunk === undefined || !cutFromLive(db, chunk)) {
       stale += 1
@@ -44,7 +47,7 @@ export function fillEvidence(db: Db, hits: readonly Pick<RetrievedChunk, "chunkI
     excerpts.push(excerpt)
     left -= taken
   }
-  return { pack: { excerpts, text: wrapExcerpts(excerpts) }, opened: opened.length, stale, used: EVIDENCE_BUDGET - left }
+  return { pack: { excerpts, text: wrapExcerpts(excerpts) }, opened, stale, used: EVIDENCE_BUDGET - left }
 }
 
 /** Since when each line of a chunk of one document has stood in it; undefined for a chunk of anything else. */

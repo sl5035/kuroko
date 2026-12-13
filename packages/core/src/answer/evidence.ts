@@ -293,7 +293,14 @@ function topicExcerpt({ chunk, lines, objects, visibility }: TopicRecord, n: num
   return excerptBlock(excerpt).length <= room ? excerpt : undefined
 }
 
-function labelOf({ source, title, ts, visibility }: ChunkRow, cut: boolean): string {
+/** The fewest characters the block of excerpt `n` can take: a label line that names no source and no title, and one character. */
+export function shortestBlock(n: number): number {
+  // A day is ten characters, and public is the shortest word for a visibility.
+  const label = labelOf({ source: "", title: "", ts: "YYYY-MM-DD", visibility: "public" }, false)
+  return excerptBlock({ n, label, text: "x" }).length
+}
+
+function labelOf({ source, title, ts, visibility }: Pick<ChunkRow, "source" | "title" | "ts" | "visibility">, cut: boolean): string {
   const parts = [
     `source: ${oneLine(source)}`,
     `title: ${oneLine(title)}`,

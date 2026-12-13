@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { excerptBlock, wrapExcerpts } from "../../src/answer/evidence"
+import { excerptBlock, shortestBlock, wrapExcerpts } from "../../src/answer/evidence"
 import { EVIDENCE_BUDGET, fillEvidence, MOST_OPENED } from "../../src/answer/fill"
 import { FakeClock } from "../../src/testing/index"
 import { append, at, deriveQueued, document, openBench, type Bench } from "../ingest/support"
@@ -69,6 +69,26 @@ describe("the excerpts a search's hits fill the budget with", () => {
     expect(fill.pack.excerpts.map(({ chunk }) => chunk.title)).toEqual([1, 2, 3, 4, 5, 6, 7, 9].map(titleOf))
     expect(fill.pack.excerpts.map(({ cut }) => cut)).toEqual(Array.from({ length: 8 }, () => false))
     expect({ opened: fill.opened, stale: fill.stale, used: fill.used }).toEqual({ opened: 9, stale: 0, used: 12_000 })
+  })
+
+  test("stop reading hits once what is left is less than the shortest piece the next excerpt can take: 67 characters for E9", async () => {
+    // Seven notes of 1,500 characters, an eighth that leaves so many, and four more of 1,500 that are too long for what is left.
+    const fillLeaving = async (left: number) => {
+      const lines = [
+        ...Array.from({ length: 7 }, (_, index) => lineTaking(index + 1, index + 1, 1_500)),
+        lineTaking(8, 8, 1_500 - left),
+        ...Array.from({ length: 4 }, (_, index) => lineTaking(9, index + 9, 1_500))
+      ]
+      const bench = await notesBench(lines)
+      return fillEvidence(bench.db, hitsOf(bench, 12))
+    }
+
+    const room = await fillLeaving(67)
+    const none = await fillLeaving(66)
+
+    expect(shortestBlock(9) + BETWEEN).toBe(67)
+    expect([room.opened, room.pack.excerpts.length, room.used]).toEqual([12, 8, 12_000 - 67])
+    expect([none.opened, none.pack.excerpts.length, none.used]).toEqual([8, 8, 12_000 - 66])
   })
 
   test("open the hundredth hit, and not the hundred and first", async () => {
