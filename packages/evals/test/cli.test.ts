@@ -49,6 +49,7 @@ const USAGE = `usage: pnpm eval <command>
                      told otherwise, then --warm calls back to back, from 1 to 500 and 50 unless told otherwise; print
                      the median, the 95th percentile and the slowest of each, and keep no reply
   answers --workspace <dir> [--workspace <dir> …] --versions <a,b,…> --out <file> [--limit-usd <n>] [--concurrency <n>] [--homes <dir>]
+          [--picks <file>] [--primary]
                      load each workspace folder into a core of its own, or with --homes start a core on each home of it
                      that prepare made, with the key in OPENAI_API_KEY, put every question of its questions.json to each
                      named version of the answerer (rag, rag-recheck, rag-history, timeline, timeline-nocheck,
@@ -58,12 +59,16 @@ const USAGE = `usage: pnpm eval <command>
                      timeline-built-small and timeline-full-small, and rag-new, rag-history-new and timeline-tracker, shown
                      what rag, rag-history and timeline are under the later versions' prompt, and wide-full, shown what
                      rag-wide is with the records and marks of timeline-full's pack; those shown the product's
-                     pack only with --homes; and agent and product, answered by the core of the home that links by meaning
+                     pack only with --homes; rag-deep, shown as many of the 50 top hits as fit 12000 characters, and
+                     decision-index, shown as many of the chunks <file> names for the question as fit them, a JSON line
+                     for each question with its workspace, its questionId and its chunkIds in a home, best first, only
+                     with --homes and --picks; and agent and product, answered by the core of the home that links by meaning
                      with its own models, only with --homes: agent by its deeper search offered search and read alone, and
                      product by its own answer to the question typed),
                      <n> questions at a time, 4 unless told otherwise, and append a line for each answer to <file>; what
                      the file holds an answer of is not asked again, and the run stops once the answers it wrote cost more
-                     than <n> dollars, 5 unless told otherwise
+                     than <n> dollars, 5 unless told otherwise; with --primary, only the questions whose labels mark
+                     them primary are put
   answers --workspace <dir> --versions <a,b,…> --question "<text or id>"
                      put that one question to the versions and print their answers under each other; nothing is kept
   prepare --workspace <dir> [--workspace <dir> …] --homes <dir> [--linking on|off|both] [--concurrency <n>] --limit-usd <n> [--again]

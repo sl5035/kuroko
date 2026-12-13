@@ -1,0 +1,14 @@
+{
+  "parts": {
+    "practice: the index's reading": 1.0413,
+    "practice: answers on the bench": 2.484,
+    "practice: vectors on the bench": 0.3112,
+    "practice: answers by the repository's command": 0.4923,
+    "practice: grading": 0.019,
+    "test: the index's reading": 2.6103,
+    "test: vectors": 0.0557,
+    "test: answers": 13.3029,
+    "test: grading": 1.4429
+  },
+  "followUp": 21.7596
+}

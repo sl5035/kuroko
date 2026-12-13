@@ -1,7 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { describe, expect, test } from "vitest"
-import { readVersions } from "../../src/answers/workspace"
+import { readVersions, readWorkspace } from "../../src/answers/workspace"
 import { ownTempFolder } from "../support"
 import { documentVersion, message, person } from "./events"
 
@@ -23,6 +23,32 @@ function folderOf(files: Record<string, readonly unknown[] | string>): string {
   }
   return dir
 }
+
+describe("a workspace folder's questions", () => {
+  test("are read with their last day and with whether their labels mark them primary, and with nothing of their gold answers", () => {
+    const question = { id: "retries", kind: "changed", question: "What is the cap on webhook retries?", answer: "3" }
+    const dir = folderOf({
+      "workspace.json": JSON.stringify({ name: "made-up", end: "2026-11-06T18:00:00.000Z" }),
+      "questions.json": JSON.stringify([
+        { ...question, labels: { primary: true, changes: 2 } },
+        { ...question, id: "owner", labels: { changes: 0 } },
+        { ...question, id: "budget" }
+      ])
+    })
+
+    expect(readWorkspace(dir)).toEqual({
+      dir,
+      name: "made-up",
+      today: "2026-11-06",
+      questions: ["retries", "owner", "budget"].map((id) => ({
+        id,
+        kind: "changed",
+        question: "What is the cap on webhook retries?",
+        primary: id === "retries"
+      }))
+    })
+  })
+})
 
 describe("the versions a workspace folder holds", () => {
   test("are read stream by stream in the order of their names, line by line, as a core loads the folder", () => {
