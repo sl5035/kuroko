@@ -21,7 +21,7 @@ import { itemRecord, recordedLine, type BringUpToDate, type RecordSeams } from "
 import { buildEvidencePack, escapeWrapper, type EvidencePack, type PackedRecord, type TopicRecord } from "./evidence"
 import { recordStretches, type FactLine, type StretchLine } from "./factLine"
 import { factQuestion } from "./factQuestion"
-import { fillEvidence, MOST_OPENED, type Fill } from "./fill"
+import { fillEvidence, MOST_OPENED } from "./fill"
 import { createReplyReader, type ReplyLine, type ReplyPart, type ReplyWord } from "./parse"
 import { FAST_PROMPT, fastBrief, fastMessage, fastNotes } from "./prompts/fast"
 import { segmentPack, type SegmentedExcerpt } from "./segments"
@@ -223,7 +223,7 @@ export async function runFastPath(
     throw new SearchFailedError("the search found nothing, and no leg of it ended well")
   }
   // The question is asked all the same: the screen, the meeting and general knowledge can answer what the team's sources do not.
-  const { pack, nothing } = filled(db, clock, retrieval, withdraw, progress)
+  const { pack, nothing } = filled(db, clock, retrieval, progress)
   progress.pack = pack
   // Written before the excerpts leave the Mac: what was read is on record whatever comes of the request.
   const chunkIds = pack.excerpts.map((excerpt) => excerpt.chunk.id)
@@ -243,26 +243,16 @@ export async function runFastPath(
 }
 
 /**
- * The excerpts the hits fill the budget with, none where none counts as found, as `grounded` says unless `withdraw` is on, and why the
- * sources give nothing to answer from where they give nothing: every chunk found had changed since it was cut, or nothing was found.
+ * The excerpts the hits fill the budget with, and why the sources give nothing to answer from where they give nothing: every chunk
+ * found had changed since it was cut, or nothing was found.
  */
-function filled(db: Db, clock: Clock, hits: Hits, withdraw: boolean, progress: FastPathProgress): Pick<PackedHits, "pack" | "nothing"> {
+function filled(db: Db, clock: Clock, { hits }: Hits, progress: FastPathProgress): Pick<PackedHits, "pack" | "nothing"> {
   const filledAt = clock.monotonic()
-  const fill = fillFromHits(db, hits, withdraw)
+  const fill = fillEvidence(db, hits)
   progress.fill = { ms: Math.round(clock.monotonic() - filledAt), opened: fill.opened, shown: fill.pack.excerpts.length, chars: fill.used }
   progress.stale = fill.stale
   const nothing = fill.pack.excerpts.length > 0 ? undefined : fill.stale > 0 ? "source_stale" : "nothing_found"
   return { pack: fill.pack, nothing }
-}
-
-/**
- * The excerpts a search's hits fill the budget with, as an answer's model is shown them: none where none counts as found, as `grounded`
- * says unless `withdraw` is on.
- */
-export function fillFromHits(db: Db, { hits, legs }: Hits, withdraw: boolean): Fill {
-  // Once a line that rests on meaning alone waits for its check, what search by meaning alone found can be asked about.
-  const found = withdraw ? hits.length > 0 : grounded(hits, legs)
-  return fillEvidence(db, found ? hits : [])
 }
 
 /**

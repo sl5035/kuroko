@@ -331,49 +331,24 @@ describe("a search that found nothing", () => {
   })
 })
 
-describe("hits that search by meaning alone found, which brings its nearest chunks however far they lie", () => {
-  const BY_MEANING: SearchOptions["foundBy"] = [["vector"], ["vector"], ["vector"]]
-
-  test("end the answer as nothing found when the search by key and by word found none: none is sent to the model, and nothing is read", async () => {
-    const bench = await seededBench()
-    const plan = planOver(bench, idsOf(bench, ALL_TITLES), { foundBy: BY_MEANING })
-    plan.runner.reply(said("NOT_RECORDED"), ended())
-
-    const ending = await plan.start()
-
-    expect(ending).toEqual({ state: "not_recorded", reason: "nothing_found" })
-    expect(excerptsSent(plan.runner)).toEqual([])
-    expect(plan.progress).toMatchObject({ hits: 3, stale: 0, pack: { excerpts: [] } })
-    expect(reads(bench)).toEqual([])
-  })
-
-  test.each<[string, SearchOptions["foundBy"]]>([
-    ["by word", [["vector"], ["keyword", "vector"], ["vector"]]],
-    ["by key", [["vector"], ["vector"], ["exact"]]]
-  ])("go to the model with the rest when one chunk among them was found %s too", async (_how, foundBy) => {
-    const bench = await seededBench()
-    const plan = planOver(bench, idsOf(bench, ALL_TITLES), { foundBy })
-    plan.runner.reply(said("NOT_RECORDED"), ended())
-
-    const ending = await plan.start()
-
-    expect(ending).toEqual({ state: "not_recorded", reason: "model_said_so" })
-    expect(plan.progress.pack?.excerpts.map((excerpt) => excerpt.chunk.title)).toEqual(ALL_TITLES)
-  })
-
+describe("hits that search by meaning alone found, by a chunk's own text or by its notes", () => {
   test.each<[string, Retrieval["legs"]]>([
+    ["ended well and found none of them", { exact: "ok", keyword: "ok", vector: "ok" }],
     ["failed", { exact: "failed", keyword: "failed", vector: "ok" }],
-    ["failed, though the search by key ended well", { exact: "ok", keyword: "failed", vector: "ok" }],
     ["was not asked for", { exact: "off", keyword: "off", vector: "ok" }]
-  ])("go to the model when the search by word %s: only one that ran can say it found no word", async (_how, legs) => {
+  ])("go to the model, each read, when the search by key and by word %s", async (_how, legs) => {
     const bench = await seededBench()
-    const plan = planOver(bench, idsOf(bench, ALL_TITLES), { legs, foundBy: BY_MEANING })
+    const found = idsOf(bench, ALL_TITLES)
+    const plan = planOver(bench, found, { legs, foundBy: [["vector"], ["vector"], ["vector"]] })
     plan.runner.reply(said(`${HEADLINE}\n`), ended())
 
     const ending = await plan.start()
 
     expect(ending).toEqual({ state: "cited", reason: null })
     expect(plan.lines).toEqual([HEADLINE_LINE])
+    expect(plan.progress.pack?.excerpts.map((excerpt) => excerpt.chunk.title)).toEqual(ALL_TITLES)
+    expect(excerptsSent(plan.runner)).toEqual(["[E1]", "[E2]", "[E3]"])
+    expect(reads(bench).map((row) => (row as { chunkId: string }).chunkId)).toEqual(found)
   })
 })
 
@@ -461,20 +436,6 @@ describe("the check of each hit before it is used", () => {
     expect(ending).toEqual({ state: "not_recorded", reason: "source_stale" })
   })
 
-  // Search by key or by word found the changed chunk's words: that is what lets the chunks found by meaning alone be asked about.
-  test("sends the chunks found by meaning alone beside a chunk found by key and word that has changed since", async () => {
-    const bench = await seededBench()
-    append(bench, [NEWER_ISSUE])
-    const plan = planOver(bench, idsOf(bench, ALL_TITLES), { foundBy: [["exact", "keyword"], ["vector"], ["vector"]] })
-    plan.runner.reply(said("NOT_RECORDED"), ended())
-
-    const ending = await plan.start()
-
-    expect(ending).toEqual({ state: "not_recorded", reason: "model_said_so" })
-    expect(plan.progress).toMatchObject({ hits: 3, stale: 1 })
-    expect(plan.progress.pack?.excerpts.map(({ chunk }) => chunk.title)).toEqual([KICKOFF_TITLE, DESIGN_TITLE])
-  })
-
   test("that leaves nothing ends the answer as not recorded because the source is stale: no excerpt is sent and nothing is read", async () => {
     const bench = await seededBench()
     append(bench, [NEWER_ISSUE])
@@ -489,33 +450,25 @@ describe("the check of each hit before it is used", () => {
     expect(reads(bench)).toEqual([])
   })
 
-  test("opens no hit and ends the answer as nothing found when search by meaning alone found them, while the setting that lets a checked line be withdrawn is off, as it ships", async () => {
-    const bench = await seededBench()
-    append(bench, [NEWER_ISSUE])
-    const plan = planOver(bench, idsOf(bench, ALL_TITLES), { foundBy: [["vector"], ["vector"], ["vector"]] })
-    plan.runner.reply(said("NOT_RECORDED"), ended())
+  test.each([
+    ["off, as it ships", false],
+    ["on", true]
+  ])(
+    "drops and counts a changed hit among hits that search by meaning alone found, with the setting that lets a checked line be withdrawn %s",
+    async (_as, withdraw) => {
+      const bench = await seededBench()
+      writeSetting(bench.db, "answer.withdraw", withdraw)
+      append(bench, [NEWER_ISSUE])
+      const plan = planOver(bench, idsOf(bench, ALL_TITLES), { foundBy: [["vector"], ["vector"], ["vector"]] })
+      plan.runner.reply(said("NOT_RECORDED"), ended())
 
-    const ending = await plan.start()
+      const ending = await plan.start()
 
-    expect(ending).toEqual({ state: "not_recorded", reason: "nothing_found" })
-    expect(plan.progress).toMatchObject({ hits: 3, stale: 0, fill: { opened: 0, shown: 0, chars: 0 }, pack: { excerpts: [] } })
-    expect(excerptsSent(plan.runner)).toEqual([])
-    expect(reads(bench)).toEqual([])
-  })
-
-  test("drops and counts a changed hit among hits that search by meaning alone found, where the setting lets a checked line be withdrawn", async () => {
-    const bench = await seededBench()
-    writeSetting(bench.db, "answer.withdraw", true)
-    append(bench, [NEWER_ISSUE])
-    const plan = planOver(bench, idsOf(bench, ALL_TITLES), { foundBy: [["vector"], ["vector"], ["vector"]] })
-    plan.runner.reply(said("NOT_RECORDED"), ended())
-
-    const ending = await plan.start()
-
-    expect(ending).toEqual({ state: "not_recorded", reason: "model_said_so" })
-    expect(plan.progress).toMatchObject({ hits: 3, stale: 1, fill: { opened: 3, shown: 2 } })
-    expect(excerptsSent(plan.runner)).toEqual(["[E1]", "[E2]"])
-  })
+      expect(ending).toEqual({ state: "not_recorded", reason: "model_said_so" })
+      expect(plan.progress).toMatchObject({ hits: 3, stale: 1, fill: { opened: 3, shown: 2 } })
+      expect(excerptsSent(plan.runner)).toEqual(["[E1]", "[E2]"])
+    }
+  )
 
   test("that leaves nothing ends the answer as stale where the setting lets a checked line be withdrawn too: a search whose one hit has changed did find something", async () => {
     const bench = await seededBench()
@@ -1169,12 +1122,6 @@ describe("a question that comes with an image, when the search leaves no excerpt
   /** The ways a search leaves nothing to send, each with the reason an answer then ends for when no image came with it. */
   const NOTHING_TO_SEND = [
     { how: "found nothing", reason: "nothing_found", stale: 0, search: (bench: Bench) => planOver(bench, []) },
-    {
-      how: "found chunks by meaning alone",
-      reason: "nothing_found",
-      stale: 0,
-      search: (bench: Bench) => planOver(bench, idsOf(bench, ALL_TITLES), { foundBy: [["vector"], ["vector"], ["vector"]] })
-    },
     {
       how: "found only what has changed at its source since",
       reason: "source_stale",

@@ -96,7 +96,7 @@ describe("dev.rankEvidence", () => {
     expect(ranked).toMatchObject({ opened: 3, stale: 1 })
   })
 
-  test("shows nothing search by meaning alone found while the words found nothing, and shows it while answer.withdraw is on", async () => {
+  test("shows what search by meaning alone found while the words found nothing, whatever answer.withdraw says", async () => {
     const { bench, peer } = await ranking()
     const question = "which weekday begins shipping"
 
@@ -104,10 +104,10 @@ describe("dev.rankEvidence", () => {
     writeSetting(bench.db, "answer.withdraw", true)
     const withdrawing = resultOf(await peer.request(2, "dev.rankEvidence", { question }))
 
-    expect(before).toMatchObject({ shown: [], opened: 0, legs: { keyword: "ok" } })
+    expect(before).toMatchObject({ opened: 3, legs: { keyword: "ok" } })
     expect((before as { hits: unknown[] }).hits).toHaveLength(3)
-    expect(withdrawing).toMatchObject({ opened: 3 })
-    expect((withdrawing as { shown: unknown[] }).shown).toHaveLength(3)
+    expect((before as { shown: unknown[] }).shown).toHaveLength(3)
+    expect(withdrawing).toEqual(before)
   })
 
   test("asks for nothing but the question's vector, once, and writes nothing of the question or its chunks to the log", async () => {

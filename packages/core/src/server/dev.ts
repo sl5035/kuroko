@@ -4,8 +4,8 @@ import { checkLine } from "../answer/checkLine"
 import { failedCheck } from "../answer/checks"
 import { failureCodeOf, keptLines, shownLines, type FailureCode, type FollowUpSeams } from "../answer/engine"
 import { buildEvidencePack, excerptBlock, type Excerpt } from "../answer/evidence"
-import { fillFromHits, newProgress, PACK_HITS, packHits, type FastPathEnding, type HandedLine, type PackedHits } from "../answer/fastPath"
-import { MOST_OPENED } from "../answer/fill"
+import { newProgress, PACK_HITS, packHits, type FastPathEnding, type HandedLine, type PackedHits } from "../answer/fastPath"
+import { fillEvidence, MOST_OPENED } from "../answer/fill"
 import type { ReplyLine } from "../answer/parse"
 import { segmentPack } from "../answer/segments"
 import { newSlowProgress, runSlowPath, type SlowPathHooks } from "../answer/slowPath"
@@ -238,7 +238,7 @@ export function devHandlers({
     },
     async "dev.rankEvidence"({ question }, { signal }) {
       const ranked = await rank({ query: question, limit: MOST_OPENED, budget: "asked", signal })
-      const { pack, opened, stale } = fillFromHits(db, ranked, readSettings(db, logger)["answer.withdraw"])
+      const { pack, opened, stale } = fillEvidence(db, ranked.hits)
       const hits = ranked.hits.map(({ chunkId, found, named, settled, own, note, score, reserved }, place) => {
         return { chunkId, rank: place + 1, found, named, settled, own, note, score, reserved }
       })

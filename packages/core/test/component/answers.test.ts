@@ -1086,18 +1086,20 @@ describe("a question about something the workspace does not hold, its budget", (
     expect(asked).toEqual({ model: [[]], embeddings: ["document"] })
   })
 
-  test("ends the same way once the chunks have their vectors: what search by meaning alone brings is not asked about", async () => {
+  // Search by meaning brings every chunk of so small a store, and all of them fit the evidence's 12,000 characters.
+  test("sends every chunk once the chunks have their vectors: what search by meaning alone brings is asked about, and read", async () => {
     const core = await answeringCore()
     core.llm.reply(["NOT_RECORDED\n"])
 
     const byWord = await core.client.call("search.query", { query: BUDGET_QUESTION, legs: ["exact", "keyword"] })
     const byMeaning = await core.client.call("search.query", { query: BUDGET_QUESTION, legs: ["vector"] })
     const answer = await ask(core, BUDGET_QUESTION)
+    const sent = sentExcerpts(core)
 
     expect([byWord.hits.length, byMeaning.hits.length]).toEqual([0, 10])
-    expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "nothing_found", legs: ALL_LEGS_OK })
-    expect(sentExcerpts(core)).toEqual([[]])
-    expect(ownConnection(core).all("SELECT count(*) AS reads FROM read_audit")).toEqual([{ reads: 0 }])
+    expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so", legs: ALL_LEGS_OK })
+    expect(sent.map((excerpts) => excerpts.length)).toEqual([CHUNKS])
+    expect(ownConnection(core).all("SELECT count(*) AS reads FROM read_audit")).toEqual([{ reads: CHUNKS }])
   })
 
   test("is answered from general knowledge when it asks what something is, its line told as resting on that and on no source", async () => {
@@ -1121,7 +1123,7 @@ describe("a question about something the workspace does not hold, its budget", (
         confirmed: false
       }
     ])
-    expect(sentExcerpts(core)).toEqual([[]])
+    expect(sentExcerpts(core).map((excerpts) => excerpts.length)).toEqual([CHUNKS])
   })
 })
 
@@ -1161,7 +1163,7 @@ describe("a core whose chunks have their vectors, asked a question whose own vec
   )
 
   test.each(WITHOUT_THE_VECTOR)(
-    "ends a question that no word of is recorded as it does when the vector comes, though the model %s: nothing found, and no excerpt sent",
+    "ends a question that no word of is recorded as nothing found when the model %s, where the vector had its nearest chunks sent",
     async (_how, steps, vector) => {
       const core = await answeringCore()
       core.llm.reply(["NOT_RECORDED\n"]).reply(["NOT_RECORDED\n"])
@@ -1170,13 +1172,13 @@ describe("a core whose chunks have their vectors, asked a question whose own vec
 
       const answer = await askAsTimePasses(core, BUDGET_QUESTION)
 
-      expect(withTheVector.done).toMatchObject({ outcome: "not_recorded", reason: "nothing_found", legs: ALL_LEGS_OK })
+      expect(withTheVector.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so", legs: ALL_LEGS_OK })
       expect(answer.done).toMatchObject({
         outcome: "not_recorded",
         reason: "nothing_found",
         legs: { exact: "ok", keyword: "ok", vector }
       })
-      expect(sentExcerpts(core)).toEqual([[], []])
+      expect(sentExcerpts(core).map((excerpts) => excerpts.length)).toEqual([CHUNKS, 0])
     }
   )
 })
@@ -1226,7 +1228,7 @@ describe("a question that comes with an image of the screen", () => {
     ])
   })
 
-  test("and holds no word of the workspace still reaches the model, and its answer from the screen alone is told as partial", async () => {
+  test("and holds no word of the workspace reaches the model with the chunks nearest to it, and its answer from the screen alone is told as partial", async () => {
     const core = await answeringCore()
     core.llm.reply([`${SCREEN_HEADLINE} [S]\n`, { end: USED }])
 
@@ -1247,12 +1249,12 @@ describe("a question that comes with an image of the screen", () => {
     }
     expect(core.llm.requests).toHaveLength(1)
     expect(message?.images).toEqual([SCREEN])
-    expect(message?.text).toContain(NOTHING_SENT)
+    expect(message?.text).not.toContain(NOTHING_SENT)
     expect(answer.events).toEqual(["answer.state", "answer.state", "answer.line", "answer.done"])
     expect(answer.lines).toEqual([line])
     expect(answer.done).toMatchObject({ outcome: "partial", legs: ALL_LEGS_OK })
     expect(served).toMatchObject({ state: "partial", reason: null, error: null, lines: [line], citations: [] })
-    expect(ownConnection(core).all("SELECT count(*) AS reads FROM read_audit")).toEqual([{ reads: 0 }])
+    expect(ownConnection(core).all("SELECT count(*) AS reads FROM read_audit")).toEqual([{ reads: CHUNKS }])
   })
 
   test("is put to the model by a core that has no source, and ends as nothing found when the screen does not answer either", async () => {
@@ -1360,7 +1362,7 @@ describe("a question asked in a meeting that is in session", () => {
     throw new Error("the call was not refused")
   }
 
-  test('about "it" reaches the model with the conversation so far, after the evidence and before the question, and is searched with the other side\'s line before it: alone, it finds nothing', async () => {
+  test('about "it" reaches the model with the conversation so far, after the evidence and before the question, and is searched with the other side\'s line before it', async () => {
     const core = await coreInMeeting([
       ["system", ON_TRACK],
       ["microphone", LOOKING]
@@ -1370,10 +1372,9 @@ describe("a question asked in a meeting that is in session", () => {
     const alone = await ask(core, WHO)
     const inMeeting = await askIn(core, WHO)
 
-    expect(alone.done).toMatchObject({ outcome: "not_recorded", reason: "nothing_found" })
+    expect(alone.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so", legs: ALL_LEGS_OK })
     expect(inMeeting.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so", legs: ALL_LEGS_OK })
     expect(searchedBy(core)).toEqual([[WHO], [`${ON_TRACK} ${WHO}`]])
-    expect(sentExcerpts(core).map((labels) => labels.length > 0)).toEqual([false, true])
     const [, asked] = core.llm.requests
     if (asked === undefined) throw new Error("the stand-in was sent no request for the question asked in the meeting")
     const sent = afterTheEvidence(asked)
@@ -1450,16 +1451,16 @@ describe("a question asked in a meeting that is in session", () => {
         true
       )
       onTestFinished(() => core.platform.logger.assertNoContent(KEPT_SPOKEN))
-      core.llm.reply(["Dana Fairweather chairs the Zanzibar quorum [E1]\n", { end: USED }])
+      core.llm.reply(["NOT_RECORDED\n", { end: USED }])
 
       const answer = await askIn(core, "Who chairs it?")
       const search = await core.client.call("search.query", { query: "Zanzibar quorum", limit: 5, legs: ["keyword"] })
 
       expect(ownChunk(core, core.meetingId)).toContain(CHAIRS)
       expect(search.hits.map((hit) => hit.source)).toEqual(["meeting"])
-      expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "nothing_found", legs: ALL_LEGS_OK })
-      expect(answer.lines).toEqual([])
-      expect(sentExcerpts(core)).toEqual([[]])
+      expect(answer.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so", legs: ALL_LEGS_OK })
+      expect(sentExcerpts(core).map((excerpts) => excerpts.length)).toEqual([CHUNKS])
+      expect(evidenceSent(firstRequest(core))).not.toContain(CHAIRS)
       expect(searchedBy(core)[0]).toEqual([`${WRITTEN} Who chairs it?`])
     })
 
@@ -1474,9 +1475,10 @@ describe("a question asked in a meeting that is in session", () => {
       const kept = await askIn({ ...core, meetingId })
 
       expect(ownChunk(core, meetingId)).toContain(CHAIRED)
-      expect(notKept.done).toMatchObject({ outcome: "not_recorded", reason: "nothing_found", legs: ALL_LEGS_OK })
-      expect(kept.done).toMatchObject({ outcome: "not_recorded", reason: "nothing_found", legs: ALL_LEGS_OK })
-      expect(sentExcerpts(core)).toEqual([[], []])
+      expect(notKept.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so", legs: ALL_LEGS_OK })
+      expect(kept.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so", legs: ALL_LEGS_OK })
+      expect(sentExcerpts(core).map((excerpts) => excerpts.length)).toEqual([CHUNKS, CHUNKS])
+      expect(core.llm.requests.map(evidenceSent).filter((evidence) => evidence.includes(CHAIRED))).toEqual([])
     })
 
     test("keeps the lines of its answer when someone speaks while the model replies: the meeting's new line changes no excerpt it was sent", async () => {
@@ -1794,7 +1796,7 @@ describe("a question asked in a meeting that is in session", () => {
       const again = await askAgain(core, first.answerId)
 
       expect(searchedBy(core)).toEqual([[`${SLIPPED} ${WHO}`], [WHO]])
-      expect(again.done).toMatchObject({ outcome: "not_recorded", reason: "nothing_found" })
+      expect(again.done).toMatchObject({ outcome: "not_recorded", reason: "model_said_so" })
     })
 
     test("goes with its meeting as the answer it repeats does, also when it was asked while the meeting was paused", async () => {
@@ -1882,12 +1884,14 @@ describe("a question asked in a meeting that is in session", () => {
 
     /** A core in a meeting, with an answer that was asked in it and has ended, and one asked outside it that says nothing. */
     async function answeredIn(keep = false) {
-      const core = await coreInMeeting([["system", STATUS_ASKED]], keep)
-      onTestFinished(() => core.platform.logger.assertNoContent([STATUS_ASKED, "Quick one"]))
+      const core = await answeringCore()
+      onTestFinished(() => core.platform.logger.assertNoContent([...SPOKEN, STATUS_ASKED, "Quick one"]))
       core.llm.replyAlways(statusReply)
-      const inside = await askIn(core)
+      // Asked before the meeting, it is sent nothing of it: search by meaning sends every chunk of so small a store.
       await ask(core, BUDGET_QUESTION)
-      return { core, inside }
+      const inMeeting = { ...core, meetingId: await meetingIn(core, [["system", STATUS_ASKED]], keep) }
+      const inside = await askIn(inMeeting)
+      return { core: inMeeting, inside }
     }
 
     test.each<[string, (core: AnsweringCore) => Promise<unknown>]>([
@@ -1938,13 +1942,16 @@ describe("a question asked in a meeting that is in session", () => {
     })
 
     test("and of none when no answer was asked in the meeting and none was sent it", async () => {
-      const core = await coreInMeeting([["system", STATUS_ASKED]], true)
-      await core.client.call("session.finish", {})
+      const core = await answeringCore()
+      onTestFinished(() => core.platform.logger.assertNoContent(SPOKEN))
       core.llm.replyAlways(statusReply)
+      // Asked before the meeting, it is sent nothing of it: search by meaning sends every chunk of so small a store.
       await ask(core, BUDGET_QUESTION)
+      const kept = await meetingIn(core, [["system", STATUS_ASKED]], true)
+      await core.client.call("session.finish", {})
       const changes = await hearingChanges(core)
 
-      await core.client.call("meetings.delete", { meetingId: core.meetingId })
+      await core.client.call("meetings.delete", { meetingId: kept })
       const { meetingId } = await core.client.call("session.start", { keep: false, source: "transcript" })
       await core.client.call("session.discard", {})
       await core.client.call("health", {})
