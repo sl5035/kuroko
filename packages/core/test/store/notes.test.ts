@@ -11,6 +11,7 @@ import {
   queueUnitReadings,
   readReading,
   settlingChunks,
+  tallyReadings,
   writeReading,
   type NewReading
 } from "../../src/store/notes"
@@ -321,6 +322,27 @@ describe("writeReading and readReading", () => {
       false
     ])
     expect(readingRows(db)).toMatchObject({ chunk_reading: 0, chunk_note: 0 })
+  })
+})
+
+describe("tallyReadings", () => {
+  test("counts the chunks read, those left unanswered and the notes, and nothing of a chunk that waits", () => {
+    const { db } = openReadingBench()
+    const [keys, lunch, rollout, standup] = stored(db, [
+      ran("keys are rotated every quarter"),
+      ran("lunch is pizza on friday"),
+      ran("rollout starts on monday"),
+      ran("standup moves to ten")
+    ])
+    if (keys === undefined || lunch === undefined || rollout === undefined || standup === undefined) throw new Error("no chunk was stored")
+    const empty = tallyReadings(db)
+    writeReading(db, readingOf(db, keys, ["Keys are rotated every quarter.", "Ines rotates them."]), undefined)
+    writeReading(db, readingOf(db, lunch), undefined)
+    writeReading(db, readingOf(db, rollout, [], { outcome: "unanswered" }), undefined)
+    queueUnitReadings(db, standup, DUE, CORE_ONLY)
+
+    expect(empty).toEqual({ read: 0, unanswered: 0, notes: 0 })
+    expect(tallyReadings(db)).toEqual({ read: 2, unanswered: 1, notes: 2 })
   })
 })
 

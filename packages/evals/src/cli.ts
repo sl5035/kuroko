@@ -15,6 +15,7 @@ import { recordMeeting } from "./meeting/command"
 import { parsePrepareArgs, runPrepare } from "./prepare/command"
 import { parseReadingArgs, READING, runReading } from "./reading/command"
 import { LABELS_FILE, MEETING_FILE } from "./meeting/labels"
+import { NOTES_RECORDING, parseRecordNotesArgs, RECORD_NOTES, recordNotes } from "./notes/command"
 import { RETRIEVAL_RESULT_DIR, runRetrieval } from "./retrieval/command"
 import { runScoring, SCORING_USAGE, type ScoringSeams } from "./scoring/command"
 import type { KeyInput } from "./scoring/handGrade"
@@ -28,7 +29,7 @@ export interface EvalHost {
   stderr: { write(text: string): unknown }
   /**
    * The environment the recorder reads a throwaway account's secret from, and `time-embeddings`, `record-checks`, `record-meeting`,
-   * `record-extraction`, `record-verdicts`, `answers`, `prepare` and `grade` a model's key; no other command reads it.
+   * `record-extraction`, `record-verdicts`, `record-notes`, `answers`, `prepare` and `grade` a model's key; no other command reads it.
    */
   env: Record<string, string | undefined>
   /** The terminal's input, for `hand-grade`, which reads keys as they are pressed. */
@@ -94,6 +95,11 @@ const USAGE = `usage: pnpm eval <command>
                      on that model or moves to the deep one, and write its replies to
                      packages/evals/recordings/verdict-<provider>.jsonl and their score to
                      packages/evals/results/verdict-<provider>.json
+  record-notes --limit-usd <n>
+                     load the small workspace into a core of its own that reads every chunk it reads for search with
+                     OpenAI's model and the key in OPENAI_API_KEY, and write every call with its raw reply to
+                     fixtures/recordings/notes/small.jsonl, which a test double replays; nothing is kept when a call
+                     failed or the calls cost more than <n> dollars
   record-meeting     replay the labelled meeting fixtures/sessions/migration-standup.jsonl through a core of its own with
                      suggestions on and the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, opening each chip as it appears,
                      and write the model's replies to packages/evals/recordings/meeting-chips-<provider>.jsonl and which
@@ -132,12 +138,12 @@ const USAGE = `usage: pnpm eval <command>
   prepare --workspace <dir> [--workspace <dir> …] --homes <dir> [--linking on|off|both] [--concurrency <n>] --limit-usd <n> [--again]
                      load each workspace into a core of its own on <dir>/<workspace>/on and, or, off, where a decision whose
                      question names no topic is looked up by meaning or not, both unless told otherwise, with the key in
-                     OPENAI_API_KEY; wait for every vector, put every unit the core lists to the extraction model in turn, and
-                     keep every model call in <dir>/<workspace>/<on|off>.cassette.jsonl and what came of it in
-                     <dir>/<workspace>/<on|off>.prepared.json; <n> homes at a time, 4 unless told otherwise; a home prepared
-                     already is left as it is unless --again says to prepare it again from scratch, a half-prepared one is
-                     prepared again from scratch, and no unit is put to the model once this run's calls have cost more than
-                     the limit
+                     OPENAI_API_KEY; the core reads every chunk it reads for search; wait until every chunk has its vector,
+                     every chunk read its reading and every note its vector, and keep every model call in
+                     <dir>/<workspace>/<on|off>.cassette.jsonl and what came of it in <dir>/<workspace>/<on|off>.prepared.json;
+                     <n> homes at a time, 4 unless told otherwise; a home prepared already is left as it is unless --again
+                     says to prepare it again from scratch, a half-prepared one is prepared again from scratch, and a home's
+                     core is stopped once this run's calls have cost more than the limit
   reading --workspace <dir> [--workspace <dir> …] --homes <dir> --out <path>
                      measure how the core read each team workspace into its on and off homes that prepare made, against the
                      truth its generator holds for the workspace's seed: the statements of a decision's value a claim was read
@@ -185,6 +191,11 @@ export async function run(argv: string[], host: EvalHost, dir: string = SMALL_WO
   if (answersOptions !== undefined) return runAnswers(answersOptions, host, { clock: seams.clock ?? systemClock(), core: seams.core })
   const prepareOptions = argv[0] === PREPARE ? parsePrepareArgs(argv.slice(1)) : undefined
   if (prepareOptions !== undefined) return runPrepare(prepareOptions, host, { clock: seams.clock ?? systemClock(), core: seams.core })
+  const notesOptions = argv[0] === RECORD_NOTES ? parseRecordNotesArgs(argv.slice(1)) : undefined
+  if (notesOptions !== undefined) {
+    const clock = seams.clock ?? systemClock()
+    return recordNotes(notesOptions, host, { workspaceDir: dir, recordingFile: NOTES_RECORDING, clock, core: seams.core })
+  }
   const readingOptions = argv[0] === READING ? parseReadingArgs(argv.slice(1)) : undefined
   if (readingOptions !== undefined) return runReading(readingOptions, host)
   if (argv.length === 2 && argv[0] === GENERATE && isGeneratedSet(argv[1])) {

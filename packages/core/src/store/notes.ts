@@ -227,6 +227,24 @@ export function countReadings(db: Db): ReadingCounts {
   return counts
 }
 
+/** What the readings stored came to: chunks read, chunks the model gave no reply that could be read, and the notes the readings wrote. */
+export interface ReadingTally {
+  read: number
+  unanswered: number
+  notes: number
+}
+
+/** Counts the readings stored by how each ended, and the notes they wrote. */
+export function tallyReadings(db: Db): ReadingTally {
+  const tally = db.get<ReadingTally>(
+    `SELECT (SELECT count(*) FROM chunk_reading WHERE outcome = 'read') AS read,
+            (SELECT count(*) FROM chunk_reading WHERE outcome = 'unanswered') AS unanswered,
+            (SELECT count(*) FROM chunk_note) AS notes`
+  )
+  if (tally === undefined) throw new KurokoError("tallying the readings returned no row")
+  return tally
+}
+
 /**
  * The chunks among these that settle something: a reading found a statement in it, or it is of an issue's or a pull request's own
  * record. A chunk not yet read settles nothing until it is.

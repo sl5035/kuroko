@@ -42,7 +42,7 @@ Inside `packages/core/src`:
 | `platform/` | The seams: clock, random, HTTP, WebSockets, secrets, files, folder watching, worker threads, logger, paths, Time Machine |
 | `store/` | The one SQLite file: connection, migrations, queries |
 | `connectors/` | The connector contract, the transport its HTTP connectors share and one folder per source |
-| `ingest/` | Appending events with the people and names they give, cutting units and chunks, the embedding and job queues, and the jobs that read sources, check credentials, read items again, sweep, read a tracker's record into facts and have a model read what people write and say into claims |
+| `ingest/` | Appending events with the people and names they give, cutting units and chunks, the embedding and job queues, and the jobs that read sources, check credentials, read items again, sweep, read a tracker's record into facts, have a model list what each chunk settles for search, and have a model read what people write and say into claims |
 | `index/` | Keyword search, vector search, fusion, and the checks of a text's numbers and names |
 | `ledger/` | The fact timeline's rules, and a meeting's brief. Its queries are in `store/` |
 | `answer/` | The answer engine and its prompts |

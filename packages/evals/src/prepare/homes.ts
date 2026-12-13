@@ -3,7 +3,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { z } from "zod"
 
-/** Whether the reading that prepared a home looked a decision whose question names no topic up by meaning (`topicsByMeaning`). */
+/** Whether the core of a home looks a decision whose question names no topic up by meaning (`topicsByMeaning`). */
 export const LINKINGS = ["on", "off"] as const
 export type Linking = (typeof LINKINGS)[number]
 
@@ -24,15 +24,11 @@ export const PREPARED_SCHEMA = z.strictObject({
   /** A hash of the files the workspace was loaded from: a home prepared from other files is not that workspace's. */
   workspaceHash: z.string(),
   chunks: z.int().nonnegative(),
-  units: z.int().nonnegative(),
-  /** How the units' readings ended. */
+  /** The chunks the core read for search: those it stored a reading of, and those the model gave no reply it could use. */
   read: z.int().nonnegative(),
   unanswered: z.int().nonnegative(),
-  skipped: z.int().nonnegative(),
-  /** The statements that passed every check made in code, and the claims stored of them. */
-  statements: z.int().nonnegative(),
-  stored: z.int().nonnegative(),
-  topics: z.int().nonnegative(),
+  /** The sentences those readings listed, each with a vector. */
+  notes: z.int().nonnegative(),
   seconds: z.number().nonnegative(),
   /** Every model call of the preparation, by the core's meter; null when none of them has a price. */
   costUsd: z.number().nonnegative().nullable(),
@@ -60,10 +56,15 @@ export function homeFiles(homes: string, workspace: string, linking: Linking): H
   }
 }
 
-/** What the preparation of a home came to, or undefined while it has not been done. */
+/**
+ * What the preparation of a home came to, or undefined while it has not been done. Throws for a record this code does not write, as
+ * one from before the core read its chunks for search.
+ */
 export function readPrepared(files: HomeFiles): Prepared | undefined {
   if (!fs.existsSync(files.prepared)) return undefined
-  return PREPARED_SCHEMA.parse(JSON.parse(fs.readFileSync(files.prepared, "utf8")))
+  const kept = PREPARED_SCHEMA.safeParse(JSON.parse(fs.readFileSync(files.prepared, "utf8")))
+  if (!kept.success) throw new Error(`${files.prepared} is not what prepare writes now: prepare the home again with --again`)
+  return kept.data
 }
 
 /** A hash of the files a workspace folder loads, by name and content, in the order of their names. */

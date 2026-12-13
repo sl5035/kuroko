@@ -14,7 +14,7 @@ import { MOST_PACKED, PACKS } from "../../src/answers/shown"
 import { run, SMALL_WORKSPACE_DIR } from "../../src/cli"
 import { DEFAULT_PREPARE_CONCURRENCY, runPrepare } from "../../src/prepare/command"
 import { homeFiles } from "../../src/prepare/homes"
-import { decidingTheCap } from "../prepare/support"
+import { decidingTheCap, readForFacts } from "../prepare/support"
 import { both, fakeHost, only, ownTempFolder } from "../support"
 import { answerReply, isCheck, MadeUpRunner, messageOf, SUPPORTED_REPLY, type Call, type MadeUpReply } from "./support"
 
@@ -798,18 +798,23 @@ async function chunksOn(homes: string, workspace: string, query: string): Promis
   })
 }
 
-/** Prepares both homes of a workspace folder on cores of test doubles, whose extraction model reads the cap's decision. */
+/**
+ * Prepares both homes of a workspace folder on cores of test doubles, then puts every unit of each to an extraction model that reads
+ * the cap's decision, as prepare no longer does, so that a timeline version has the records it is shown.
+ */
 async function preparedHomes(dir: string, homes: string, read: typeof decidingTheCap = decidingTheCap): Promise<void> {
   const clock = new FakeClock(AFTER_THE_WORKSPACE)
   const llm = new ScriptedLlm({ clock }).extractReplyAlways(read)
   const core = { platform: createTestPlatform({ clock }), adapters: { openai: () => llm, anthropic: () => llm } }
-  const pause = async (): Promise<void> => {
-    clock.advance(0)
+  // A meeting's stretches are read a minute after its last line, so each wait moves the clock as far as it lasts.
+  const pause = async (ms: number): Promise<void> => {
+    clock.advance(ms)
     await clock.turn()
   }
   const { host } = fakeHost(ENV)
   const prepare = { workspaces: [dir], homes, linkings: ["on", "off"] as const, concurrency: DEFAULT_PREPARE_CONCURRENCY, limitUsd: 5 }
   expect(await runPrepare({ ...prepare, linkings: [...prepare.linkings], again: false }, host, { clock, core, pause })).toBe(0)
+  await readForFacts(homes, path.basename(dir), prepare.linkings, core)
 }
 
 describe("the arguments of answers", () => {
