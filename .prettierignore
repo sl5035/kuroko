@@ -17,4 +17,5 @@ packages/core/test/connectors/linear/vendor/
 packages/core/test/connectors/slack/vendor/
 # A kept run of the evaluation: its answers, grades and scores, byte for byte as they were written.
 packages/evals/results/answers-presentation/
+packages/evals/results/decision-index/
 packages/evals/results/timeline-comparison/
