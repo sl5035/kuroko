@@ -527,6 +527,7 @@ function followUpCounts(slow: SlowPathProgress | undefined, endedAt: number): Lo
     refusedCalls: slow?.refusedCalls ?? null,
     deepInputTokens: slow?.inputTokens ?? null,
     deepOutputTokens: slow?.outputTokens ?? null,
+    deepStale: slow?.stale ?? null,
     followUpMs: slow === undefined ? null : Math.round(endedAt - slow.startedAt)
   }
 }

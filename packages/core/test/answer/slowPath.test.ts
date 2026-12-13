@@ -1376,20 +1376,21 @@ describe("the read record and the objects of a deeper search", () => {
     expect(atTheSecondTurn).toEqual(readRows([chunkTitled(bench.db, OWNER_TITLE), chunkTitled(bench.db, DESIGN_TITLE)]))
   })
 
-  test("hold what a round cut by a stale hit showed before it, and the answer ends as one whose source changed", async () => {
+  test("hold what a round showed beside a stale hit it dropped, which the run counts, and the answer ends as its model's reply says", async () => {
     const bench = await seededBench()
     const run = followUpOver(bench)
     append(bench, [REWRITTEN_DESIGN])
     const calls = [searchCall("call-1", "owner"), searchCall("call-2", "budget"), searchCall("call-3", "design")]
     run.runner.reply(...asking(calls))
+    run.runner.reply(...replyOf("NOT_RECORDED"))
 
-    expect(await run.start()).toEqual({ state: "not_recorded", reason: "source_stale" })
+    expect(await run.start()).toEqual(MODEL_SAID_SO)
 
     const [kickoff, owner] = [chunkTitled(bench.db, KICKOFF_TITLE), chunkTitled(bench.db, OWNER_TITLE)]
     expect(run.progress.pack?.excerpts.map(({ chunk }) => chunk.id)).toEqual([kickoff, owner])
     expect(reads(bench)).toEqual(readRows([owner]))
-    expect(run.steps.map(({ say }) => say)).toEqual(["owner", "budget"])
-    expect(run.turns()).toHaveLength(1)
+    expect(run.steps.map(({ say }) => say)).toEqual(["owner", "budget", "design"])
+    expect([run.slow.stale, run.turns().length]).toEqual([1, 2])
   })
 })
 
@@ -1486,6 +1487,7 @@ describe("what a deeper search keeps of what it did", () => {
       inputTokens: 3_000,
       outputTokens: 110,
       trail,
+      stale: 0,
       startedAt: run.slow.startedAt
     })
     expect(run.steps).toEqual(trail)

@@ -167,6 +167,7 @@ function contextOf(bench: Bench, registry: ExcerptRegistry, change: Partial<Tool
     shownBefore: registry.size(),
     signal: NEVER,
     bringUpToDate: upToDateOn(bench),
+    onStale: () => {},
     ...change
   }
 }
@@ -633,47 +634,49 @@ describe("a search whose hit has changed at its source since it was cut", () => 
       }
     ],
     ["is no longer there", () => "a-chunk-that-is-gone"]
-  ])("ends the answer when its last hit %s: nothing of the call is shown or written to the read record", async (_how, changed) => {
+  ])("counts and drops a hit that %s, and shows the hit before it: the answer goes on", async (_how, changed) => {
     const bench = await seededBench()
     const registry = registryOf([stored(bench, KICKOFF_TITLE)])
-    const before = registry.pack()
-    const { retrieve } = retrieverOf(bench, [chunkTitled(bench.db, OWNER_TITLE), changed(bench)])
+    const owner = chunkTitled(bench.db, OWNER_TITLE)
+    const { retrieve } = retrieverOf(bench, [owner, changed(bench)])
+    const dropped: number[] = []
 
-    await expect(searchFor("billing").run(contextOf(bench, registry, { retrieve }))).rejects.toThrow(StaleExcerptError)
+    const run = await searchFor("billing").run(contextOf(bench, registry, { retrieve, onStale: (count) => void dropped.push(count) }))
 
-    expect(registry.pack()).toStrictEqual(before)
-    expect(reads(bench)).toEqual([])
+    expect(dropped).toEqual([1])
+    expect(run).toMatchObject({ step: { tool: "search", say: "billing", found: 1 } })
+    expect([registry.size(), issued(registry, 2).chunk.id]).toEqual([2, owner])
+    expect(reads(bench)).toEqual(readRows([owner]))
   })
 
-  test("ends the answer when a hit shown before was cut again since: the model would go by the text it was shown under its number", async () => {
+  test("drops and counts a hit shown before that was cut again since: the model goes by the text it was shown under its number", async () => {
     const bench = await seededBench()
     const registry = registryOf([stored(bench, DESIGN_TITLE)])
     append(bench, [REWRITTEN_DESIGN])
     await deriveQueued(bench)
     const design = stored(bench, DESIGN_TITLE)
-    const { retrieve } = retrieverOf(bench, [chunkTitled(bench.db, OWNER_TITLE), design.id])
+    const owner = chunkTitled(bench.db, OWNER_TITLE)
+    const { retrieve } = retrieverOf(bench, [owner, design.id])
+    const dropped: number[] = []
 
-    const searched = searchFor("billing").run(contextOf(bench, registry, { retrieve }))
+    await searchFor("billing").run(contextOf(bench, registry, { retrieve, onStale: (count) => void dropped.push(count) }))
 
-    await expect(searched).rejects.toThrow(StaleExcerptError)
+    expect(dropped).toEqual([1])
     expect(cutFromLive(bench.db, design)).toBe(true)
     expect(issued(registry, 1).chunk.id).toBe(design.id)
     expect(issued(registry, 1).chunk.text).not.toBe(design.text)
-    expect(registry.size()).toBe(1)
-    expect(reads(bench)).toEqual([])
+    expect([registry.size(), issued(registry, 2).chunk.id]).toEqual([2, owner])
+    expect(reads(bench)).toEqual(readRows([owner]))
   })
 
-  test("says no word of what it searched for or found in its error", async () => {
+  test("counts nothing where no hit changed", async () => {
     const bench = await seededBench()
-    append(bench, [REWRITTEN_DESIGN])
-    const { retrieve } = retrieverOf(bench, [chunkTitled(bench.db, DESIGN_TITLE)])
+    const { retrieve } = retrieverOf(bench, [chunkTitled(bench.db, OWNER_TITLE)])
+    const dropped: number[] = []
 
-    const error = await searchFor("dual-write weeks")
-      .run(contextOf(bench, registryOf([]), { retrieve }))
-      .catch((err: unknown) => err)
+    await searchFor("billing").run(contextOf(bench, registryOf([]), { retrieve, onStale: (count) => void dropped.push(count) }))
 
-    expect(error).toBeInstanceOf(StaleExcerptError)
-    expect(String(error)).not.toMatch(/dual|write|weeks|billing|migration|design/i)
+    expect(dropped).toEqual([])
   })
 })
 
@@ -840,21 +843,22 @@ describe("a read", () => {
 })
 
 describe("a read whose chunks have changed at their source since they were cut", () => {
-  test("ends the answer when a chunk around the excerpt has a newer version than it was cut from: nothing is shown or recorded", async () => {
+  test("drops and counts a chunk around the excerpt that has a newer version than it was cut from, and shows the others", async () => {
     const bench = await notedBench()
     const registry = registryOf([noteChunk(bench, 1)])
-    const before = registry.pack()
     append(bench, [note(3, "falls behind", at(30))])
+    const dropped: number[] = []
 
-    await expect(readAround(1).run(contextOf(bench, registry))).rejects.toThrow(StaleExcerptError)
+    await readAround(1).run(contextOf(bench, registry, { onStale: (count) => void dropped.push(count) }))
 
+    expect(dropped).toEqual([1])
     expect(unchanged(bench.db, issued(registry, 1).chunk)).toBe(true)
     expect(cutFromLive(bench.db, noteChunk(bench, 3))).toBe(false)
-    expect(registry.pack()).toStrictEqual(before)
-    expect(reads(bench)).toEqual([])
+    expect(registry.pack().excerpts.map(({ chunk }) => chunk.ordinal)).toEqual([1, 0, 2])
+    expect(reads(bench)).toEqual(readRows([noteChunk(bench, 0).id, noteChunk(bench, 2).id]))
   })
 
-  test("ends the answer when a chunk around the excerpt was cut again since a search showed it under a number", async () => {
+  test("drops and counts a chunk around the excerpt that was cut again since a search showed it under a number", async () => {
     const bench = await notedBench()
     const registry = registryOf([noteChunk(bench, 1)])
     const { retrieve } = retrieverOf(bench, [noteChunk(bench, 3).id])
@@ -862,15 +866,29 @@ describe("a read whose chunks have changed at their source since they were cut",
     // Dated before the last note of the unit, so the unit's time and its other chunks stay as they were.
     append(bench, [note(3, "falls behind", at(5))])
     await deriveQueued(bench)
-    const before = registry.pack()
+    const dropped: number[] = []
 
-    await expect(readAround(1).run(contextOf(bench, registry))).rejects.toThrow(StaleExcerptError)
+    await readAround(1).run(contextOf(bench, registry, { onStale: (count) => void dropped.push(count) }))
 
-    expect(unchanged(bench.db, issued(registry, 1).chunk)).toBe(true)
+    expect(dropped).toEqual([1])
     expect(cutFromLive(bench.db, noteChunk(bench, 3))).toBe(true)
     expect(issued(registry, 2).chunk.id).toBe(noteChunk(bench, 3).id)
-    expect(registry.pack()).toStrictEqual(before)
-    expect(reads(bench)).toEqual(readRows([noteChunk(bench, 3).id]))
+    expect(issued(registry, 2).chunk.text).not.toBe(noteChunk(bench, 3).text)
+    expect(reads(bench)).toEqual(readRows([noteChunk(bench, 3).id, noteChunk(bench, 0).id, noteChunk(bench, 2).id]))
+  })
+
+  test("ends the answer, and says no word of what it read around in its error, when the excerpt itself has changed since it was shown", async () => {
+    const bench = await seededBench()
+    const registry = registryOf([stored(bench, DESIGN_TITLE)])
+    append(bench, [REWRITTEN_DESIGN])
+
+    const error = await readAround(1)
+      .run(contextOf(bench, registry))
+      .catch((err: unknown) => err)
+
+    expect(error).toBeInstanceOf(StaleExcerptError)
+    expect(String(error)).not.toMatch(/dual|write|weeks|billing|migration|design/i)
+    expect(reads(bench)).toEqual([])
   })
 
   test("ends the answer when the excerpt it reads around is gone from its source, though the chunks near its place are not", async () => {

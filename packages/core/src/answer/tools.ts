@@ -38,7 +38,10 @@ export const MAX_ABOUT_CHARS = 200
 /** How many calls of one round run; the rest are answered as not run. */
 export const MAX_CALLS_A_ROUND = 8
 
-/** Raised when what a tool would show has changed at its source since it was cut: the answer then ends as the fast path's would. */
+/**
+ * Raised when the excerpt a read goes on from has changed at its source since it was shown, or an item's text is behind its record: the
+ * answer then ends as one whose source changed.
+ */
 export class StaleExcerptError extends KurokoError {}
 
 /** What a tool is handed to run one call. */
@@ -60,6 +63,8 @@ export interface ToolContext {
   signal: AbortSignal
   /** Brings an item's facts up to date before its record is read, as every reader of the record does. */
   bringUpToDate: BringUpToDate
+  /** Told how many chunks a call found that are gone or changed at their source since they were cut: none of them is shown. */
+  onStale(count: number): void
 }
 
 /**
@@ -335,20 +340,20 @@ async function timeline(context: ToolContext, { about, fact, on }: TimelineInput
 }
 
 /**
- * Shows what a call found in its order, but the meeting in session's lines, and records the chunks new to the answer. It throws
- * StaleExcerptError first, so that nothing is shown or recorded, for one that is gone or has changed as the model would read it.
+ * Shows what a call found in its order, but the meeting in session's lines and what is gone or has changed as the model would read it,
+ * which it counts, and records the chunks new to the answer. The fast path drops such a hit too: the others still say what they say.
  */
 function show(context: ToolContext, found: readonly Found[], whole: boolean): Showing[] {
-  const { db, clock, registry, answerId, meetingId } = context
+  const { db, clock, registry, answerId, meetingId, onStale } = context
   const before = chunksShown(registry)
-  const kept = found.flatMap(({ chunk, foundBy }) => {
-    if (chunk === undefined) throw new StaleExcerptError(STALE)
-    if (ofMeeting(chunk, meetingId)) return []
-    // Under a number the model was shown, a chunk is the text it was shown then, which a widening also starts from.
+  // Under a number the model was shown, a chunk is the text it was shown then, which a widening also starts from.
+  const current = (chunk: ChunkRow): boolean => {
     const shownAs = before.get(chunk.id)
-    if (shownAs === undefined ? !cutFromLive(db, chunk) : !unchanged(db, shownAs)) throw new StaleExcerptError(STALE)
-    return [{ chunk, foundBy }]
-  })
+    return shownAs === undefined ? cutFromLive(db, chunk) : unchanged(db, shownAs)
+  }
+  const elsewhere = found.filter(({ chunk }) => chunk === undefined || !ofMeeting(chunk, meetingId))
+  const kept = elsewhere.flatMap(({ chunk, foundBy }) => (chunk !== undefined && current(chunk) ? [{ chunk, foundBy }] : []))
+  if (kept.length < elsewhere.length) onStale(elsewhere.length - kept.length)
   const showing = kept.map(({ chunk, foundBy }) => ({ chunk, shown: registry.show(chunk, { whole, foundBy }) }))
   const chunkIds = showing.flatMap(({ chunk, shown }) => (shown.status === "new" ? [chunk.id] : []))
   // Written before any of it leaves the Mac: what was read is on record whatever comes of the turn it goes with.

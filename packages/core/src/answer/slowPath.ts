@@ -52,12 +52,14 @@ export interface SlowPathProgress {
   outputTokens: number
   /** Its steps, in the order they ran. */
   trail: TrailStep[]
+  /** Chunks its calls found gone or changed at their source since they were cut, and dropped. */
+  stale: number
   /** `clock.monotonic()` as it started. */
   startedAt: number
 }
 
 export function newSlowProgress(startedAt: number): SlowPathProgress {
-  return { rounds: 0, refusedCalls: 0, inputTokens: 0, outputTokens: 0, trail: [], startedAt }
+  return { rounds: 0, refusedCalls: 0, inputTokens: 0, outputTokens: 0, trail: [], stale: 0, startedAt }
 }
 
 export interface SlowPathHooks extends FastPathHooks {
@@ -127,7 +129,24 @@ export async function runSlowPath(
     slow.trail.push(step)
     hooks.step(step)
   }
-  const context = { db, clock, retrieve, registry, answerId, meetingId, budget, signal, embedQueries, onStep, bringUpToDate, tools }
+  const onStale = (count: number): void => {
+    slow.stale += count
+  }
+  const context = {
+    db,
+    clock,
+    retrieve,
+    registry,
+    answerId,
+    meetingId,
+    budget,
+    signal,
+    embedQueries,
+    onStep,
+    onStale,
+    bringUpToDate,
+    tools
+  }
   const asked = { ...request, signal }
   // The one reply the run reads through the checks: that of a turn that answered with no call, or that of the answer turn.
   let reading: Reading | undefined
@@ -174,7 +193,7 @@ export async function runSlowPath(
     if (request.signal.aborted) throw err
     // Whatever was under way when the time ran out: what the reply under way came to, or with none, the limit.
     if (stop.signal.aborted) return cutShort(reading?.reply)
-    // A tool would show what changed since it was cut: as on the fast path, the older word on it is not answered from.
+    // A read's excerpt changed since it was shown, or an item's text is behind its record: what the model goes on from no longer holds.
     if (err instanceof StaleExcerptError) return STALE
     throw err
   } finally {

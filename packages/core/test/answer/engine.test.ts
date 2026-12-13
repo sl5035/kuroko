@@ -143,7 +143,15 @@ const NONE_COUNTED = { lines: 0, confirmed: 0, notConfirmed: 0, withdrawn: 0, un
 /** The made-up ticket ENG-142, as an object of its tracker's account. */
 const TICKET: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "issue-142" }
 /** What an answer's log line says of a deeper search where none followed the fast path. */
-const NO_FOLLOW_UP = { rounds: null, toolCalls: null, refusedCalls: null, deepInputTokens: null, deepOutputTokens: null, followUpMs: null }
+const NO_FOLLOW_UP = {
+  rounds: null,
+  toolCalls: null,
+  refusedCalls: null,
+  deepInputTokens: null,
+  deepOutputTokens: null,
+  deepStale: null,
+  followUpMs: null
+}
 /** The fields of the log line an engine wrote of its one answer. */
 const logged = ({ records }: MemoryLogger) => records.find((record) => record.event === "timing")?.fields
 
@@ -4854,6 +4862,7 @@ describe("an answer whose fast path ended with nothing shown, followed up by a d
           refusedCalls: 1,
           deepInputTokens: 45_000,
           deepOutputTokens: 600,
+          deepStale: 0,
           followUpMs: 9_500
         }
       }
