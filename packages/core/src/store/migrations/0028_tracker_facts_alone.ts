@@ -1,7 +1,6 @@
 export const SQL = `
--- Facts are read from a tracker's own record alone. What the reading of what people write and say made goes: each claim a model read,
--- each version of a fact of a weaker tier, a status other than asserted or a decision, the names a model read, and the topics. A
--- tracker's facts stay as they were, without the links of the claims that only supported or disputed them.
+-- Facts come from a tracker's own record alone: what a model read goes, with the topics and every fact but a tracker's asserted
+-- owner, status or due date. A tracker's facts stay, without the links of the claims that only supported or disputed them.
 DELETE FROM fact_claim WHERE fact_id IN (
   SELECT id FROM fact
   WHERE status <> 'asserted' OR tier > 1 OR predicate NOT IN ('owner', 'status', 'due_date')

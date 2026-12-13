@@ -327,9 +327,8 @@ export interface SaidRecord {
 }
 
 /**
- * The tracker's record of the one item a key names, brought up to date first, cited as the last of its chunks that says every value
- * holding today, with the lines that chunk says. "behind" while the item has no chunk or one not cut from its live version; undefined
- * where nothing holds or is said.
+ * The tracker's record of the item a key names, brought up to date, cited as the last of its chunks saying every value holding today
+ * with the lines it says; "behind" while the item has no chunk or one not cut from its live version, undefined where none holds or is said.
  */
 export function saidRecord(seams: RecordSeams, key: string): SaidRecord | "behind" | undefined {
   const record = itemRecord(seams, key)

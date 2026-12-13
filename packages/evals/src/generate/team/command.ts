@@ -69,9 +69,8 @@ function seedRange(text: string | undefined): number[] | string | undefined {
 }
 
 /**
- * Writes each workspace of a set, or of the seeds given in its place, that passes its truth audit into
- * `dir`/team-<set>/chatter-<n>/team-<seed>, and refuses the others by the number of problems of each check alone; for practice,
- * it then prints the labels' shares and each workspace's size.
+ * Writes each workspace of the set, or of the seeds given, that passes its truth audit into `dir`/team-<set>/chatter-<n>/team-<seed>,
+ * refusing the others by each check's count of problems; for practice, it then prints the labels' shares and each workspace's size.
  */
 export function runTeamGenerate(
   options: TeamOptions,

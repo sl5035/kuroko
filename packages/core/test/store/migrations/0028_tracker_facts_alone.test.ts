@@ -111,10 +111,8 @@ function fact(db: Db, episode: string, more: Row): number {
 }
 
 /**
- * A database as the build before this migration left it, holding every helper's rows and, beside the tracker's own claim and fact the
- * helpers leave, a stretch the tracker closed and a version of it retracted, what the reading of text made: claims a model read of the
- * issue that support, propose and dispute, a topic with its decision, names a model read, the jobs of the reading and its notes, and a
- * chunk's reading for search with its note, and a document's line with its day.
+ * A database as the build before this migration left it: every helper's rows, the tracker's own facts with a closed and a retracted
+ * stretch, what a model read of the issue, a topic and its decision, the reading's jobs, a chunk's reading for search and a dated line.
  */
 function filledDatabase(): Db {
   const db = databaseAt(FILLED_AT)
