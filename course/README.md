@@ -8,6 +8,7 @@ Kuroko is a final project for COMS E6998-007 at Columbia University, Fall 2026. 
 | `timeline-comparison.md` | The tutorial: what was compared, the result, and the commands of a small run and of the full runs |
 | `results/timeline-comparison/` and `results/timeline-comparison-freeze.json` | The comparison of the fact timeline with search: answers, grades, evidence, analysis, and the settings frozen before its test |
 | `results/decision-index/` | The follow-up, an index used only to find: its script, its freeze, answers, grades, analysis and the looks made after its test |
+| `results/app-final-test/` | The final test: the app rebuilt around the index against the app as it was, on 20 workspaces no run had seen. Its freeze, scripts, answers, grades, analysis and the result, in `result.md` |
 | `results/answers-presentation/` | The run shown in the presentation, with its practice runs |
 | `proposal/` and `presentation/` | The proposal and the presentation's slides |
 

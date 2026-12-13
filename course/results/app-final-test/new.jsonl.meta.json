@@ -1,0 +1,31 @@
+{
+  "provider": "openai",
+  "models": {
+    "answer": "gpt-6.2-sol",
+    "answerEffort": "low",
+    "small": "gpt-6-luna",
+    "smallEffort": "none",
+    "checkEffort": "low",
+    "embedding": "text-embedding-3-small"
+  },
+  "topHits": 8,
+  "mostTrackerItems": 5,
+  "itemsInPlay": "among the hits, or mentioned by key in the question or a hit",
+  "promptHash": "b8d821b69df9c56bbfedb9028b8728353cb0331c56686ef55f46863f95b29834",
+  "everyKindPromptHash": "37241020c00ae902091189314ee4d38e49d69b21a766ae6919d7d798888b48d0",
+  "homes": {
+    "dir": "study-runs/app/final/new",
+    "prepared": {
+      "team-3001": "36795b14c9bf8557ba6b2498516c97ed5ea3c27b7f3941618387e54d2551b5d0",
+      "team-3002": "5be6ff078af5ff05641d5407a95aadbf59994a6adcdedeb1941933a087eb73aa",
+      "team-3003": "55dec01721c44e216f4f20236a324db39063e040c7fb929325f7b2c6c019fd4c",
+      "team-3004": "066d004974ea556d2e136b146315197546790aaad901062c30b2601ea4d041be"
+    }
+  },
+  "budget": {
+    "characters": 12000,
+    "deepHits": 50,
+    "mostPicked": 100
+  },
+  "commit": "bf295ed3a1af9c4b811e4cbaed70c1eb8892642c"
+}

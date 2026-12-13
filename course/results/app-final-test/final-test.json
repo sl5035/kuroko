@@ -1,0 +1,137 @@
+{
+  "seeds": [
+    3001,
+    3020
+  ],
+  "questions": {
+    "all": 1680,
+    "primary": 720,
+    "harm": 420
+  },
+  "gaps": {
+    "old": {
+      "missing": 0,
+      "failed": 0,
+      "ungraded": 0
+    },
+    "new": {
+      "missing": 0,
+      "failed": 0,
+      "ungraded": 0
+    }
+  },
+  "bar": {
+    "correct": 654,
+    "n": 720,
+    "accuracy": 0.9083333333333333,
+    "wilson": {
+      "low": 0.8850338213537017,
+      "high": 0.9272987589850767
+    },
+    "overWorkspaces": {
+      "low": 0.8819444444444444,
+      "high": 0.9333333333333333
+    },
+    "low": 0.8819444444444444,
+    "met": true
+  },
+  "lead": {
+    "new": 654,
+    "old": 253,
+    "n": 720,
+    "difference": 0.5569444444444445,
+    "wins": 409,
+    "losses": 8,
+    "p": 1.2772858548142824e-109,
+    "met": true
+  },
+  "noHarm": {
+    "new": 403,
+    "old": 375,
+    "n": 420,
+    "difference": 0.06666666666666667,
+    "wins": 40,
+    "losses": 12,
+    "overWorkspaces": {
+      "low": 0.03571428571428571,
+      "high": 0.09523809523809523
+    },
+    "pairedWald": {
+      "low": 0.03362498890855269,
+      "high": 0.09970834442478063
+    },
+    "low": 0.03362498890855269,
+    "met": true
+  },
+  "time": {
+    "newMedianMs": 1765.0,
+    "oldMedianMs": 1657.0,
+    "newP95Ms": 2448.45,
+    "oldP95Ms": 2759.249999999999,
+    "met": true
+  },
+  "ruleMet": true,
+  "reported": {
+    "everyQuestion": {
+      "n": 1680,
+      "new": 1519,
+      "old": 915
+    },
+    "byKind": {
+      "changed": {
+        "n": 800,
+        "new": 733,
+        "old": 333
+      },
+      "history": {
+        "n": 460,
+        "new": 383,
+        "old": 207
+      },
+      "unanswerable": {
+        "n": 120,
+        "new": 120,
+        "old": 120
+      },
+      "unchanged": {
+        "n": 300,
+        "new": 283,
+        "old": 255
+      }
+    },
+    "money": {
+      "new": {
+        "meanUsd": 0.011108107243858597,
+        "totalUsd": 18.539430990000007,
+        "meanInputTokens": 11711.983928571428,
+        "fromRecord": 38,
+        "notRecorded": 128
+      },
+      "old": {
+        "meanUsd": 0.005433250023880597,
+        "totalUsd": 9.10069379000001,
+        "meanInputTokens": 5274.864880952381,
+        "fromRecord": 36,
+        "notRecorded": 386
+      }
+    },
+    "prepare": {
+      "new": {
+        "homes": 20,
+        "meanUsd": 0.138531203,
+        "totalUsd": 2.77062406,
+        "meanSeconds": 134.8273308667
+      },
+      "old": {
+        "homes": 20,
+        "meanUsd": 0.267127225,
+        "totalUsd": 5.3425445,
+        "meanSeconds": 1493.44181082085
+      }
+    }
+  },
+  "bootstrap": {
+    "seed": 20261213,
+    "resamples": 10000
+  }
+}

@@ -1,0 +1,2120 @@
+{
+  "suite": "analysis",
+  "answersFile": "new.jsonl",
+  "answers": 1680,
+  "workspaces": [
+    "team-3001",
+    "team-3002",
+    "team-3003",
+    "team-3004",
+    "team-3005",
+    "team-3006",
+    "team-3007",
+    "team-3008",
+    "team-3009",
+    "team-3010",
+    "team-3011",
+    "team-3012",
+    "team-3013",
+    "team-3014",
+    "team-3015",
+    "team-3016",
+    "team-3017",
+    "team-3018",
+    "team-3019",
+    "team-3020"
+  ],
+  "versions": [
+    "product"
+  ],
+  "graders": [
+    "claude-sonnet-5-5"
+  ],
+  "questions": {
+    "all": 1680,
+    "kinds": {
+      "changed": 800,
+      "history": 460,
+      "unchanged": 300,
+      "unanswerable": 120
+    },
+    "primary": 720,
+    "primaryFrom": "labels"
+  },
+  "accuracy": [
+    {
+      "version": "product",
+      "grader": {
+        "overall": {
+          "n": 1680,
+          "correct": 1519,
+          "accuracy": 0.9041666666666667,
+          "interval": {
+            "low": 0.8891545837203915,
+            "high": 0.9173346453493675
+          }
+        },
+        "kinds": {
+          "changed": {
+            "n": 800,
+            "correct": 733,
+            "accuracy": 0.91625,
+            "interval": {
+              "low": 0.8950080399578938,
+              "high": 0.9335135456008811
+            }
+          },
+          "history": {
+            "n": 460,
+            "correct": 383,
+            "accuracy": 0.8326086956521739,
+            "interval": {
+              "low": 0.7957683197289029,
+              "high": 0.8639398503385112
+            }
+          },
+          "unchanged": {
+            "n": 300,
+            "correct": 283,
+            "accuracy": 0.9433333333333334,
+            "interval": {
+              "low": 0.9111340419775253,
+              "high": 0.9643225235367106
+            }
+          },
+          "unanswerable": {
+            "n": 120,
+            "correct": 120,
+            "accuracy": 1,
+            "interval": {
+              "low": 0.9689808335812966,
+              "high": 1
+            }
+          }
+        },
+        "primary": {
+          "n": 720,
+          "correct": 654,
+          "accuracy": 0.9083333333333333,
+          "interval": {
+            "low": 0.8850338213537017,
+            "high": 0.9272987589850767
+          }
+        }
+      },
+      "rule": {
+        "overall": {
+          "n": 1680,
+          "correct": 1584,
+          "accuracy": 0.9428571428571428,
+          "interval": {
+            "low": 0.9307142064870025,
+            "high": 0.952979440682218
+          }
+        },
+        "kinds": {
+          "changed": {
+            "n": 800,
+            "correct": 755,
+            "accuracy": 0.94375,
+            "interval": {
+              "low": 0.9255611385738006,
+              "high": 0.9576976087936618
+            }
+          },
+          "history": {
+            "n": 460,
+            "correct": 411,
+            "accuracy": 0.8934782608695652,
+            "interval": {
+              "low": 0.8619557485252058,
+              "high": 0.9184833284826501
+            }
+          },
+          "unchanged": {
+            "n": 300,
+            "correct": 298,
+            "accuracy": 0.9933333333333333,
+            "interval": {
+              "low": 0.9760224167496929,
+              "high": 0.998169851642088
+            }
+          },
+          "unanswerable": {
+            "n": 120,
+            "correct": 120,
+            "accuracy": 1,
+            "interval": {
+              "low": 0.9689808335812966,
+              "high": 1
+            }
+          }
+        },
+        "primary": {
+          "n": 720,
+          "correct": 675,
+          "accuracy": 0.9375,
+          "interval": {
+            "low": 0.9173919221913438,
+            "high": 0.9529644138859188
+          }
+        }
+      }
+    }
+  ],
+  "disagreements": 65,
+  "outcomes": [
+    {
+      "version": "product",
+      "n": 1680,
+      "counts": {
+        "correct": 1519,
+        "outdated": 40,
+        "wrong": 113,
+        "not_recorded": 8,
+        "made_up": 0,
+        "failed": 0
+      },
+      "outdated": {
+        "all": {
+          "count": 40,
+          "n": 1680,
+          "share": 0.023809523809523808
+        },
+        "changed": {
+          "count": 40,
+          "n": 800,
+          "share": 0.05
+        }
+      }
+    }
+  ],
+  "slices": [
+    {
+      "key": "asks",
+      "values": [
+        {
+          "value": "changed-when",
+          "questions": 120,
+          "versions": [
+            {
+              "version": "product",
+              "n": 120,
+              "correct": 101,
+              "accuracy": 0.8416666666666667,
+              "interval": {
+                "low": 0.7659066765413198,
+                "high": 0.8962302264058994
+              }
+            }
+          ]
+        },
+        {
+          "value": "tracker-before",
+          "questions": 60,
+          "versions": [
+            {
+              "version": "product",
+              "n": 60,
+              "correct": 59,
+              "accuracy": 0.9833333333333333,
+              "interval": {
+                "low": 0.9114487027240993,
+                "high": 0.9970518402052136
+              }
+            }
+          ]
+        },
+        {
+          "value": "tracker-now",
+          "questions": 80,
+          "versions": [
+            {
+              "version": "product",
+              "n": 80,
+              "correct": 79,
+              "accuracy": 0.9875,
+              "interval": {
+                "low": 0.9325372992233133,
+                "high": 0.9977900244795476
+              }
+            }
+          ]
+        },
+        {
+          "value": "tracker-on-day",
+          "questions": 40,
+          "versions": [
+            {
+              "version": "product",
+              "n": 40,
+              "correct": 30,
+              "accuracy": 0.75,
+              "interval": {
+                "low": 0.5980603857923197,
+                "high": 0.858128813609037
+              }
+            }
+          ]
+        },
+        {
+          "value": "tracker-unchanged",
+          "questions": 60,
+          "versions": [
+            {
+              "version": "product",
+              "n": 60,
+              "correct": 60,
+              "accuracy": 1,
+              "interval": {
+                "low": 0.93982814785791,
+                "high": 1
+              }
+            }
+          ]
+        },
+        {
+          "value": "unanswerable",
+          "questions": 120,
+          "versions": [
+            {
+              "version": "product",
+              "n": 120,
+              "correct": 120,
+              "accuracy": 1,
+              "interval": {
+                "low": 0.9689808335812966,
+                "high": 1
+              }
+            }
+          ]
+        },
+        {
+          "value": "value-before",
+          "questions": 240,
+          "versions": [
+            {
+              "version": "product",
+              "n": 240,
+              "correct": 193,
+              "accuracy": 0.8041666666666667,
+              "interval": {
+                "low": 0.7493355608027431,
+                "high": 0.8494141378994754
+              }
+            }
+          ]
+        },
+        {
+          "value": "value-now",
+          "questions": 960,
+          "versions": [
+            {
+              "version": "product",
+              "n": 960,
+              "correct": 877,
+              "accuracy": 0.9135416666666667,
+              "interval": {
+                "low": 0.8940746539840714,
+                "high": 0.9297122797835389
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "changes",
+      "values": [
+        {
+          "value": "0",
+          "questions": 240,
+          "versions": [
+            {
+              "version": "product",
+              "n": 240,
+              "correct": 223,
+              "accuracy": 0.9291666666666667,
+              "interval": {
+                "low": 0.8895031557540064,
+                "high": 0.9553080629628224
+              }
+            }
+          ]
+        },
+        {
+          "value": "1",
+          "questions": 523,
+          "versions": [
+            {
+              "version": "product",
+              "n": 523,
+              "correct": 473,
+              "accuracy": 0.904397705544933,
+              "interval": {
+                "low": 0.8761679253677959,
+                "high": 0.9267301626962345
+              }
+            }
+          ]
+        },
+        {
+          "value": "2",
+          "questions": 372,
+          "versions": [
+            {
+              "version": "product",
+              "n": 372,
+              "correct": 321,
+              "accuracy": 0.8629032258064516,
+              "interval": {
+                "low": 0.8242238766476545,
+                "high": 0.894164139531293
+              }
+            }
+          ]
+        },
+        {
+          "value": "4",
+          "questions": 185,
+          "versions": [
+            {
+              "version": "product",
+              "n": 185,
+              "correct": 154,
+              "accuracy": 0.8324324324324325,
+              "interval": {
+                "low": 0.7719741742045745,
+                "high": 0.8793658480984152
+              }
+            }
+          ]
+        },
+        {
+          "value": "none",
+          "questions": 360,
+          "versions": [
+            {
+              "version": "product",
+              "n": 360,
+              "correct": 348,
+              "accuracy": 0.9666666666666667,
+              "interval": {
+                "low": 0.9426482062183235,
+                "high": 0.9808309406855626
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "daysSinceLastChange",
+      "values": [
+        {
+          "value": "4",
+          "questions": 27,
+          "versions": [
+            {
+              "version": "product",
+              "n": 27,
+              "correct": 23,
+              "accuracy": 0.8518518518518519,
+              "interval": {
+                "low": 0.6752131457218702,
+                "high": 0.9408407222375568
+              }
+            }
+          ]
+        },
+        {
+          "value": "5",
+          "questions": 34,
+          "versions": [
+            {
+              "version": "product",
+              "n": 34,
+              "correct": 28,
+              "accuracy": 0.8235294117647058,
+              "interval": {
+                "low": 0.6648626260015724,
+                "high": 0.9165103095462768
+              }
+            }
+          ]
+        },
+        {
+          "value": "6",
+          "questions": 24,
+          "versions": [
+            {
+              "version": "product",
+              "n": 24,
+              "correct": 20,
+              "accuracy": 0.8333333333333334,
+              "interval": {
+                "low": 0.6414692935030095,
+                "high": 0.9332132367136705
+              }
+            }
+          ]
+        },
+        {
+          "value": "9",
+          "questions": 10,
+          "versions": [
+            {
+              "version": "product",
+              "n": 10,
+              "correct": 5,
+              "accuracy": 0.5,
+              "interval": {
+                "low": 0.236593090512564,
+                "high": 0.7634069094874361
+              }
+            }
+          ]
+        },
+        {
+          "value": "10",
+          "questions": 39,
+          "versions": [
+            {
+              "version": "product",
+              "n": 39,
+              "correct": 33,
+              "accuracy": 0.8461538461538461,
+              "interval": {
+                "low": 0.7027053635107331,
+                "high": 0.927525276230179
+              }
+            }
+          ]
+        },
+        {
+          "value": "11",
+          "questions": 32,
+          "versions": [
+            {
+              "version": "product",
+              "n": 32,
+              "correct": 28,
+              "accuracy": 0.875,
+              "interval": {
+                "low": 0.7193169451834978,
+                "high": 0.9502986561251991
+              }
+            }
+          ]
+        },
+        {
+          "value": "12",
+          "questions": 34,
+          "versions": [
+            {
+              "version": "product",
+              "n": 34,
+              "correct": 32,
+              "accuracy": 0.9411764705882353,
+              "interval": {
+                "low": 0.80906393095719,
+                "high": 0.9837173447898772
+              }
+            }
+          ]
+        },
+        {
+          "value": "13",
+          "questions": 16,
+          "versions": [
+            {
+              "version": "product",
+              "n": 16,
+              "correct": 15,
+              "accuracy": 0.9375,
+              "interval": {
+                "low": 0.7167126242970107,
+                "high": 0.9888806552353576
+              }
+            }
+          ]
+        },
+        {
+          "value": "16",
+          "questions": 13,
+          "versions": [
+            {
+              "version": "product",
+              "n": 13,
+              "correct": 11,
+              "accuracy": 0.8461538461538461,
+              "interval": {
+                "low": 0.5776536898051745,
+                "high": 0.9567418216419186
+              }
+            }
+          ]
+        },
+        {
+          "value": "17",
+          "questions": 29,
+          "versions": [
+            {
+              "version": "product",
+              "n": 29,
+              "correct": 20,
+              "accuracy": 0.6896551724137931,
+              "interval": {
+                "low": 0.5076986576690685,
+                "high": 0.8272438325551679
+              }
+            }
+          ]
+        },
+        {
+          "value": "18",
+          "questions": 36,
+          "versions": [
+            {
+              "version": "product",
+              "n": 36,
+              "correct": 31,
+              "accuracy": 0.8611111111111112,
+              "interval": {
+                "low": 0.713404696106438,
+                "high": 0.9391818499086717
+              }
+            }
+          ]
+        },
+        {
+          "value": "19",
+          "questions": 24,
+          "versions": [
+            {
+              "version": "product",
+              "n": 24,
+              "correct": 22,
+              "accuracy": 0.9166666666666666,
+              "interval": {
+                "low": 0.7415119780678932,
+                "high": 0.9768411847029566
+              }
+            }
+          ]
+        },
+        {
+          "value": "20",
+          "questions": 15,
+          "versions": [
+            {
+              "version": "product",
+              "n": 15,
+              "correct": 15,
+              "accuracy": 1,
+              "interval": {
+                "low": 0.7961166989641515,
+                "high": 1
+              }
+            }
+          ]
+        },
+        {
+          "value": "23",
+          "questions": 9,
+          "versions": [
+            {
+              "version": "product",
+              "n": 9,
+              "correct": 8,
+              "accuracy": 0.8888888888888888,
+              "interval": {
+                "low": 0.565000294423344,
+                "high": 0.980109112361455
+              }
+            }
+          ]
+        },
+        {
+          "value": "24",
+          "questions": 36,
+          "versions": [
+            {
+              "version": "product",
+              "n": 36,
+              "correct": 34,
+              "accuracy": 0.9444444444444444,
+              "interval": {
+                "low": 0.8185534279135275,
+                "high": 0.9846300133358382
+              }
+            }
+          ]
+        },
+        {
+          "value": "25",
+          "questions": 22,
+          "versions": [
+            {
+              "version": "product",
+              "n": 22,
+              "correct": 20,
+              "accuracy": 0.9090909090909091,
+              "interval": {
+                "low": 0.7218505315839417,
+                "high": 0.9747045710090046
+              }
+            }
+          ]
+        },
+        {
+          "value": "26",
+          "questions": 35,
+          "versions": [
+            {
+              "version": "product",
+              "n": 35,
+              "correct": 27,
+              "accuracy": 0.7714285714285715,
+              "interval": {
+                "low": 0.6098268310800976,
+                "high": 0.879341201658083
+              }
+            }
+          ]
+        },
+        {
+          "value": "27",
+          "questions": 23,
+          "versions": [
+            {
+              "version": "product",
+              "n": 23,
+              "correct": 22,
+              "accuracy": 0.9565217391304348,
+              "interval": {
+                "low": 0.7900884492974114,
+                "high": 0.9922833338565469
+              }
+            }
+          ]
+        },
+        {
+          "value": "30",
+          "questions": 21,
+          "versions": [
+            {
+              "version": "product",
+              "n": 21,
+              "correct": 16,
+              "accuracy": 0.7619047619047619,
+              "interval": {
+                "low": 0.5490882631704924,
+                "high": 0.8937198697736354
+              }
+            }
+          ]
+        },
+        {
+          "value": "31",
+          "questions": 25,
+          "versions": [
+            {
+              "version": "product",
+              "n": 25,
+              "correct": 25,
+              "accuracy": 1,
+              "interval": {
+                "low": 0.8668077490609515,
+                "high": 1
+              }
+            }
+          ]
+        },
+        {
+          "value": "32",
+          "questions": 49,
+          "versions": [
+            {
+              "version": "product",
+              "n": 49,
+              "correct": 47,
+              "accuracy": 0.9591836734693877,
+              "interval": {
+                "low": 0.8628696769391992,
+                "high": 0.9887343666338142
+              }
+            }
+          ]
+        },
+        {
+          "value": "33",
+          "questions": 34,
+          "versions": [
+            {
+              "version": "product",
+              "n": 34,
+              "correct": 31,
+              "accuracy": 0.9117647058823529,
+              "interval": {
+                "low": 0.7703951343719113,
+                "high": 0.9695340563253514
+              }
+            }
+          ]
+        },
+        {
+          "value": "34",
+          "questions": 18,
+          "versions": [
+            {
+              "version": "product",
+              "n": 18,
+              "correct": 16,
+              "accuracy": 0.8888888888888888,
+              "interval": {
+                "low": 0.672002348698212,
+                "high": 0.9689804773543876
+              }
+            }
+          ]
+        },
+        {
+          "value": "37",
+          "questions": 12,
+          "versions": [
+            {
+              "version": "product",
+              "n": 12,
+              "correct": 11,
+              "accuracy": 0.9166666666666666,
+              "interval": {
+                "low": 0.646120088858883,
+                "high": 0.9851349055950829
+              }
+            }
+          ]
+        },
+        {
+          "value": "38",
+          "questions": 49,
+          "versions": [
+            {
+              "version": "product",
+              "n": 49,
+              "correct": 45,
+              "accuracy": 0.9183673469387755,
+              "interval": {
+                "low": 0.808108724034287,
+                "high": 0.9677971823322362
+              }
+            }
+          ]
+        },
+        {
+          "value": "39",
+          "questions": 39,
+          "versions": [
+            {
+              "version": "product",
+              "n": 39,
+              "correct": 31,
+              "accuracy": 0.7948717948717948,
+              "interval": {
+                "low": 0.644660319864177,
+                "high": 0.8922028176928961
+              }
+            }
+          ]
+        },
+        {
+          "value": "40",
+          "questions": 26,
+          "versions": [
+            {
+              "version": "product",
+              "n": 26,
+              "correct": 26,
+              "accuracy": 1,
+              "interval": {
+                "low": 0.8712710781407846,
+                "high": 1
+              }
+            }
+          ]
+        },
+        {
+          "value": "41",
+          "questions": 20,
+          "versions": [
+            {
+              "version": "product",
+              "n": 20,
+              "correct": 17,
+              "accuracy": 0.85,
+              "interval": {
+                "low": 0.6395811352592431,
+                "high": 0.9476312541037835
+              }
+            }
+          ]
+        },
+        {
+          "value": "44",
+          "questions": 10,
+          "versions": [
+            {
+              "version": "product",
+              "n": 10,
+              "correct": 9,
+              "accuracy": 0.9,
+              "interval": {
+                "low": 0.5958499732047615,
+                "high": 0.9821237869049271
+              }
+            }
+          ]
+        },
+        {
+          "value": "45",
+          "questions": 33,
+          "versions": [
+            {
+              "version": "product",
+              "n": 33,
+              "correct": 28,
+              "accuracy": 0.8484848484848485,
+              "interval": {
+                "low": 0.6908012411955788,
+                "high": 0.9334954271839244
+              }
+            }
+          ]
+        },
+        {
+          "value": "46",
+          "questions": 29,
+          "versions": [
+            {
+              "version": "product",
+              "n": 29,
+              "correct": 25,
+              "accuracy": 0.8620689655172413,
+              "interval": {
+                "low": 0.6944100627964798,
+                "high": 0.9450256003588804
+              }
+            }
+          ]
+        },
+        {
+          "value": "47",
+          "questions": 17,
+          "versions": [
+            {
+              "version": "product",
+              "n": 17,
+              "correct": 16,
+              "accuracy": 0.9411764705882353,
+              "interval": {
+                "low": 0.7301796936242461,
+                "high": 0.9895395990150025
+              }
+            }
+          ]
+        },
+        {
+          "value": "48",
+          "questions": 18,
+          "versions": [
+            {
+              "version": "product",
+              "n": 18,
+              "correct": 17,
+              "accuracy": 0.9444444444444444,
+              "interval": {
+                "low": 0.7424269921812741,
+                "high": 0.990124809021697
+              }
+            }
+          ]
+        },
+        {
+          "value": "51",
+          "questions": 13,
+          "versions": [
+            {
+              "version": "product",
+              "n": 13,
+              "correct": 12,
+              "accuracy": 0.9230769230769231,
+              "interval": {
+                "low": 0.6668604907890041,
+                "high": 0.9862895787574435
+              }
+            }
+          ]
+        },
+        {
+          "value": "52",
+          "questions": 34,
+          "versions": [
+            {
+              "version": "product",
+              "n": 34,
+              "correct": 30,
+              "accuracy": 0.8823529411764706,
+              "interval": {
+                "low": 0.7337915722962817,
+                "high": 0.9532855333511766
+              }
+            }
+          ]
+        },
+        {
+          "value": "53",
+          "questions": 21,
+          "versions": [
+            {
+              "version": "product",
+              "n": 21,
+              "correct": 14,
+              "accuracy": 0.6666666666666666,
+              "interval": {
+                "low": 0.4537345197425524,
+                "high": 0.8280524739491653
+              }
+            }
+          ]
+        },
+        {
+          "value": "54",
+          "questions": 30,
+          "versions": [
+            {
+              "version": "product",
+              "n": 30,
+              "correct": 27,
+              "accuracy": 0.9,
+              "interval": {
+                "low": 0.7437891742081593,
+                "high": 0.9654001112526658
+              }
+            }
+          ]
+        },
+        {
+          "value": "55",
+          "questions": 18,
+          "versions": [
+            {
+              "version": "product",
+              "n": 18,
+              "correct": 18,
+              "accuracy": 1,
+              "interval": {
+                "low": 0.8241207763533425,
+                "high": 1
+              }
+            }
+          ]
+        },
+        {
+          "value": "58",
+          "questions": 9,
+          "versions": [
+            {
+              "version": "product",
+              "n": 9,
+              "correct": 6,
+              "accuracy": 0.6666666666666666,
+              "interval": {
+                "low": 0.3542021355803963,
+                "high": 0.879416181613089
+              }
+            }
+          ]
+        },
+        {
+          "value": "59",
+          "questions": 28,
+          "versions": [
+            {
+              "version": "product",
+              "n": 28,
+              "correct": 23,
+              "accuracy": 0.8214285714285714,
+              "interval": {
+                "low": 0.6440857521065705,
+                "high": 0.9212149805439572
+              }
+            }
+          ]
+        },
+        {
+          "value": "60",
+          "questions": 19,
+          "versions": [
+            {
+              "version": "product",
+              "n": 19,
+              "correct": 17,
+              "accuracy": 0.8947368421052632,
+              "interval": {
+                "low": 0.6860591728889099,
+                "high": 0.9706414397011299
+              }
+            }
+          ]
+        },
+        {
+          "value": "61",
+          "questions": 14,
+          "versions": [
+            {
+              "version": "product",
+              "n": 14,
+              "correct": 13,
+              "accuracy": 0.9285714285714286,
+              "interval": {
+                "low": 0.6853129557584889,
+                "high": 0.9872777847521093
+              }
+            }
+          ]
+        },
+        {
+          "value": "62",
+          "questions": 5,
+          "versions": [
+            {
+              "version": "product",
+              "n": 5,
+              "correct": 4,
+              "accuracy": 0.8,
+              "interval": {
+                "low": 0.3755346297625253,
+                "high": 0.9637758913675698
+              }
+            }
+          ]
+        },
+        {
+          "value": "65",
+          "questions": 5,
+          "versions": [
+            {
+              "version": "product",
+              "n": 5,
+              "correct": 5,
+              "accuracy": 1,
+              "interval": {
+                "low": 0.5655175352168251,
+                "high": 1
+              }
+            }
+          ]
+        },
+        {
+          "value": "66",
+          "questions": 4,
+          "versions": [
+            {
+              "version": "product",
+              "n": 4,
+              "correct": 4,
+              "accuracy": 1,
+              "interval": {
+                "low": 0.5101091635454027,
+                "high": 1
+              }
+            }
+          ]
+        },
+        {
+          "value": "67",
+          "questions": 10,
+          "versions": [
+            {
+              "version": "product",
+              "n": 10,
+              "correct": 9,
+              "accuracy": 0.9,
+              "interval": {
+                "low": 0.5958499732047615,
+                "high": 0.9821237869049271
+              }
+            }
+          ]
+        },
+        {
+          "value": "68",
+          "questions": 3,
+          "versions": [
+            {
+              "version": "product",
+              "n": 3,
+              "correct": 3,
+              "accuracy": 1,
+              "interval": {
+                "low": 0.43850296824495455,
+                "high": 1
+              }
+            }
+          ]
+        },
+        {
+          "value": "69",
+          "questions": 4,
+          "versions": [
+            {
+              "version": "product",
+              "n": 4,
+              "correct": 4,
+              "accuracy": 1,
+              "interval": {
+                "low": 0.5101091635454027,
+                "high": 1
+              }
+            }
+          ]
+        },
+        {
+          "value": "72",
+          "questions": 1,
+          "versions": [
+            {
+              "version": "product",
+              "n": 1,
+              "correct": 1,
+              "accuracy": 1,
+              "interval": {
+                "low": 0.20654931437723745,
+                "high": 1
+              }
+            }
+          ]
+        },
+        {
+          "value": "74",
+          "questions": 2,
+          "versions": [
+            {
+              "version": "product",
+              "n": 2,
+              "correct": 2,
+              "accuracy": 1,
+              "interval": {
+                "low": 0.34238022750665303,
+                "high": 1
+              }
+            }
+          ]
+        },
+        {
+          "value": "75",
+          "questions": 2,
+          "versions": [
+            {
+              "version": "product",
+              "n": 2,
+              "correct": 2,
+              "accuracy": 1,
+              "interval": {
+                "low": 0.34238022750665303,
+                "high": 1
+              }
+            }
+          ]
+        },
+        {
+          "value": "none",
+          "questions": 600,
+          "versions": [
+            {
+              "version": "product",
+              "n": 600,
+              "correct": 571,
+              "accuracy": 0.9516666666666667,
+              "interval": {
+                "low": 0.9314474971378495,
+                "high": 0.9661390996131076
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "firstPlace",
+      "values": [
+        {
+          "value": "chat",
+          "questions": 436,
+          "versions": [
+            {
+              "version": "product",
+              "n": 436,
+              "correct": 382,
+              "accuracy": 0.8761467889908257,
+              "interval": {
+                "low": 0.8419016273297709,
+                "high": 0.9038216177673052
+              }
+            }
+          ]
+        },
+        {
+          "value": "document",
+          "questions": 425,
+          "versions": [
+            {
+              "version": "product",
+              "n": 425,
+              "correct": 380,
+              "accuracy": 0.8941176470588236,
+              "interval": {
+                "low": 0.8612528464113727,
+                "high": 0.9199216252016185
+              }
+            }
+          ]
+        },
+        {
+          "value": "meeting",
+          "questions": 459,
+          "versions": [
+            {
+              "version": "product",
+              "n": 459,
+              "correct": 409,
+              "accuracy": 0.8910675381263616,
+              "interval": {
+                "low": 0.8592533051997426,
+                "high": 0.9163902616378545
+              }
+            }
+          ]
+        },
+        {
+          "value": "none",
+          "questions": 360,
+          "versions": [
+            {
+              "version": "product",
+              "n": 360,
+              "correct": 348,
+              "accuracy": 0.9666666666666667,
+              "interval": {
+                "low": 0.9426482062183235,
+                "high": 0.9808309406855626
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "lastChangePlace",
+      "values": [
+        {
+          "value": "chat",
+          "questions": 357,
+          "versions": [
+            {
+              "version": "product",
+              "n": 357,
+              "correct": 283,
+              "accuracy": 0.7927170868347339,
+              "interval": {
+                "low": 0.7476604414592233,
+                "high": 0.8315412962874759
+              }
+            }
+          ]
+        },
+        {
+          "value": "document",
+          "questions": 355,
+          "versions": [
+            {
+              "version": "product",
+              "n": 355,
+              "correct": 335,
+              "accuracy": 0.9436619718309859,
+              "interval": {
+                "low": 0.9145878619219686,
+                "high": 0.9632371280756312
+              }
+            }
+          ]
+        },
+        {
+          "value": "meeting",
+          "questions": 368,
+          "versions": [
+            {
+              "version": "product",
+              "n": 368,
+              "correct": 330,
+              "accuracy": 0.8967391304347826,
+              "interval": {
+                "low": 0.861440761817403,
+                "high": 0.9238401504458137
+              }
+            }
+          ]
+        },
+        {
+          "value": "none",
+          "questions": 600,
+          "versions": [
+            {
+              "version": "product",
+              "n": 600,
+              "correct": 571,
+              "accuracy": 0.9516666666666667,
+              "interval": {
+                "low": 0.9314474971378495,
+                "high": 0.9661390996131076
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "lastChangeWording",
+      "values": [
+        {
+          "value": "other",
+          "questions": 362,
+          "versions": [
+            {
+              "version": "product",
+              "n": 362,
+              "correct": 286,
+              "accuracy": 0.7900552486187845,
+              "interval": {
+                "low": 0.7451652680709431,
+                "high": 0.8288538731082555
+              }
+            }
+          ]
+        },
+        {
+          "value": "reference",
+          "questions": 360,
+          "versions": [
+            {
+              "version": "product",
+              "n": 360,
+              "correct": 324,
+              "accuracy": 0.9,
+              "interval": {
+                "low": 0.8646631029127309,
+                "high": 0.9268904515763144
+              }
+            }
+          ]
+        },
+        {
+          "value": "same",
+          "questions": 358,
+          "versions": [
+            {
+              "version": "product",
+              "n": 358,
+              "correct": 338,
+              "accuracy": 0.9441340782122905,
+              "interval": {
+                "low": 0.9152902660679959,
+                "high": 0.963547667640371
+              }
+            }
+          ]
+        },
+        {
+          "value": "none",
+          "questions": 600,
+          "versions": [
+            {
+              "version": "product",
+              "n": 600,
+              "correct": 571,
+              "accuracy": 0.9516666666666667,
+              "interval": {
+                "low": 0.9314474971378495,
+                "high": 0.9661390996131076
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "lookAlike",
+      "values": [
+        {
+          "value": "echo",
+          "questions": 242,
+          "versions": [
+            {
+              "version": "product",
+              "n": 242,
+              "correct": 221,
+              "accuracy": 0.9132231404958677,
+              "interval": {
+                "low": 0.8709894007579643,
+                "high": 0.9425430317267905
+              }
+            }
+          ]
+        },
+        {
+          "value": "narrower",
+          "questions": 210,
+          "versions": [
+            {
+              "version": "product",
+              "n": 210,
+              "correct": 162,
+              "accuracy": 0.7714285714285715,
+              "interval": {
+                "low": 0.7100609012490908,
+                "high": 0.823044328338727
+              }
+            }
+          ]
+        },
+        {
+          "value": "proposal",
+          "questions": 214,
+          "versions": [
+            {
+              "version": "product",
+              "n": 214,
+              "correct": 201,
+              "accuracy": 0.9392523364485982,
+              "interval": {
+                "low": 0.8988543780061814,
+                "high": 0.9641585719518123
+              }
+            }
+          ]
+        },
+        {
+          "value": "none",
+          "questions": 1014,
+          "versions": [
+            {
+              "version": "product",
+              "n": 1014,
+              "correct": 935,
+              "accuracy": 0.9220907297830375,
+              "interval": {
+                "low": 0.9039547781956362,
+                "high": 0.9370406367403904
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "primary",
+      "values": [
+        {
+          "value": "false",
+          "questions": 960,
+          "versions": [
+            {
+              "version": "product",
+              "n": 960,
+              "correct": 865,
+              "accuracy": 0.9010416666666666,
+              "interval": {
+                "low": 0.8805242326695095,
+                "high": 0.9183623403796843
+              }
+            }
+          ]
+        },
+        {
+          "value": "true",
+          "questions": 720,
+          "versions": [
+            {
+              "version": "product",
+              "n": 720,
+              "correct": 654,
+              "accuracy": 0.9083333333333333,
+              "interval": {
+                "low": 0.8850338213537017,
+                "high": 0.9272987589850767
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "project",
+      "values": [
+        {
+          "value": "Attachment store migration",
+          "questions": 98,
+          "versions": [
+            {
+              "version": "product",
+              "n": 98,
+              "correct": 78,
+              "accuracy": 0.7959183673469388,
+              "interval": {
+                "low": 0.7056896702936686,
+                "high": 0.8638229886139082
+              }
+            }
+          ]
+        },
+        {
+          "value": "Build acceleration",
+          "questions": 112,
+          "versions": [
+            {
+              "version": "product",
+              "n": 112,
+              "correct": 104,
+              "accuracy": 0.9285714285714286,
+              "interval": {
+                "low": 0.8653547472690817,
+                "high": 0.9633640981021094
+              }
+            }
+          ]
+        },
+        {
+          "value": "Build speed-up",
+          "questions": 112,
+          "versions": [
+            {
+              "version": "product",
+              "n": 112,
+              "correct": 102,
+              "accuracy": 0.9107142857142857,
+              "interval": {
+                "low": 0.8434104235612726,
+                "high": 0.950778469919452
+              }
+            }
+          ]
+        },
+        {
+          "value": "Database upgrade",
+          "questions": 126,
+          "versions": [
+            {
+              "version": "product",
+              "n": 126,
+              "correct": 119,
+              "accuracy": 0.9444444444444444,
+              "interval": {
+                "low": 0.8897591867415384,
+                "high": 0.9728312448298406
+              }
+            }
+          ]
+        },
+        {
+          "value": "File storage move",
+          "questions": 112,
+          "versions": [
+            {
+              "version": "product",
+              "n": 112,
+              "correct": 94,
+              "accuracy": 0.8392857142857143,
+              "interval": {
+                "low": 0.7602144580069617,
+                "high": 0.8958546279118978
+              }
+            }
+          ]
+        },
+        {
+          "value": "Localization rollout",
+          "questions": 154,
+          "versions": [
+            {
+              "version": "product",
+              "n": 154,
+              "correct": 148,
+              "accuracy": 0.961038961038961,
+              "interval": {
+                "low": 0.9176133399821844,
+                "high": 0.9820235555517716
+              }
+            }
+          ]
+        },
+        {
+          "value": "Metrics and logs move",
+          "questions": 112,
+          "versions": [
+            {
+              "version": "product",
+              "n": 112,
+              "correct": 103,
+              "accuracy": 0.9196428571428571,
+              "interval": {
+                "low": 0.8543044472628575,
+                "high": 0.9571494221631002
+              }
+            }
+          ]
+        },
+        {
+          "value": "Multi-language launch",
+          "questions": 56,
+          "versions": [
+            {
+              "version": "product",
+              "n": 56,
+              "correct": 52,
+              "accuracy": 0.9285714285714286,
+              "interval": {
+                "low": 0.8302455193913656,
+                "high": 0.9718739634211231
+              }
+            }
+          ]
+        },
+        {
+          "value": "New onboarding flow",
+          "questions": 154,
+          "versions": [
+            {
+              "version": "product",
+              "n": 154,
+              "correct": 140,
+              "accuracy": 0.9090909090909091,
+              "interval": {
+                "low": 0.853194651458263,
+                "high": 0.94507470655074
+              }
+            }
+          ]
+        },
+        {
+          "value": "Observability migration",
+          "questions": 70,
+          "versions": [
+            {
+              "version": "product",
+              "n": 70,
+              "correct": 58,
+              "accuracy": 0.8285714285714286,
+              "interval": {
+                "low": 0.7238335196785457,
+                "high": 0.8991227535947075
+              }
+            }
+          ]
+        },
+        {
+          "value": "Partner API relaunch",
+          "questions": 56,
+          "versions": [
+            {
+              "version": "product",
+              "n": 56,
+              "correct": 49,
+              "accuracy": 0.875,
+              "interval": {
+                "low": 0.7637452344180986,
+                "high": 0.9381093130428289
+              }
+            }
+          ]
+        },
+        {
+          "value": "Primary database move",
+          "questions": 98,
+          "versions": [
+            {
+              "version": "product",
+              "n": 98,
+              "correct": 86,
+              "accuracy": 0.8775510204081632,
+              "interval": {
+                "low": 0.798071601716968,
+                "high": 0.9285479975789057
+              }
+            }
+          ]
+        },
+        {
+          "value": "Public API v2",
+          "questions": 126,
+          "versions": [
+            {
+              "version": "product",
+              "n": 126,
+              "correct": 111,
+              "accuracy": 0.8809523809523809,
+              "interval": {
+                "low": 0.8128498826548355,
+                "high": 0.9265133444063466
+              }
+            }
+          ]
+        },
+        {
+          "value": "Search relaunch",
+          "questions": 112,
+          "versions": [
+            {
+              "version": "product",
+              "n": 112,
+              "correct": 106,
+              "accuracy": 0.9464285714285714,
+              "interval": {
+                "low": 0.8880297362776991,
+                "high": 0.975219060983958
+              }
+            }
+          ]
+        },
+        {
+          "value": "Search rewrite",
+          "questions": 126,
+          "versions": [
+            {
+              "version": "product",
+              "n": 126,
+              "correct": 118,
+              "accuracy": 0.9365079365079365,
+              "interval": {
+                "low": 0.8797075709803873,
+                "high": 0.9674794600272171
+              }
+            }
+          ]
+        },
+        {
+          "value": "Signup redesign",
+          "questions": 56,
+          "versions": [
+            {
+              "version": "product",
+              "n": 56,
+              "correct": 51,
+              "accuracy": 0.9107142857142857,
+              "interval": {
+                "low": 0.8074399861448884,
+                "high": 0.9612578515504131
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "staleContainer",
+      "values": [
+        {
+          "value": "false",
+          "questions": 119,
+          "versions": [
+            {
+              "version": "product",
+              "n": 119,
+              "correct": 104,
+              "accuracy": 0.8739495798319328,
+              "interval": {
+                "low": 0.8024083075931692,
+                "high": 0.9221027886964728
+              }
+            }
+          ]
+        },
+        {
+          "value": "true",
+          "questions": 113,
+          "versions": [
+            {
+              "version": "product",
+              "n": 113,
+              "correct": 98,
+              "accuracy": 0.8672566371681416,
+              "interval": {
+                "low": 0.7924865385236264,
+                "high": 0.9178777520093468
+              }
+            }
+          ]
+        },
+        {
+          "value": "none",
+          "questions": 1448,
+          "versions": [
+            {
+              "version": "product",
+              "n": 1448,
+              "correct": 1317,
+              "accuracy": 0.9095303867403315,
+              "interval": {
+                "low": 0.8936517529068919,
+                "high": 0.9232418498996897
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "newestShown",
+      "values": [
+        {
+          "value": "no",
+          "questions": 516,
+          "versions": [
+            {
+              "version": "product",
+              "n": 516,
+              "correct": 432,
+              "accuracy": 0.8372093023255814,
+              "interval": {
+                "low": 0.8028843206423684,
+                "high": 0.8665505504998228
+              }
+            }
+          ]
+        },
+        {
+          "value": "yes",
+          "questions": 1044,
+          "versions": [
+            {
+              "version": "product",
+              "n": 1044,
+              "correct": 967,
+              "accuracy": 0.9262452107279694,
+              "interval": {
+                "low": 0.9087800692644957,
+                "high": 0.9405850637029108
+              }
+            }
+          ]
+        },
+        {
+          "value": "none",
+          "questions": 120,
+          "versions": [
+            {
+              "version": "product",
+              "n": 120,
+              "correct": 120,
+              "accuracy": 1,
+              "interval": {
+                "low": 0.9689808335812966,
+                "high": 1
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "bootstrap": {
+    "resamples": 10000,
+    "seed": 20261207,
+    "resampled": "workspaces"
+  },
+  "comparisons": [],
+  "timeAndCost": [
+    {
+      "version": "product",
+      "answers": 1680,
+      "timed": 1680,
+      "medianMs": 1765,
+      "p95Ms": 2448.45,
+      "meanInputTokens": 11711.983928571428,
+      "meanOutputTokens": 72.71845238095239,
+      "priced": 1669,
+      "meanUsd": 0.011108107243858602,
+      "totalUsd": 18.539430990000007
+    }
+  ],
+  "chart": {
+    "questions": "primary",
+    "points": [
+      {
+        "version": "product",
+        "medianMs": 1765,
+        "accuracy": 0.9083333333333333,
+        "low": 0.8850338213537017,
+        "high": 0.9272987589850767,
+        "n": 720
+      }
+    ]
+  },
+  "citations": [
+    {
+      "version": "product",
+      "precision": {
+        "mean": 0.341770764983097,
+        "n": 1552
+      },
+      "recall": {
+        "mean": 0.8696794871794867,
+        "n": 1560
+      },
+      "citesOnlyOutdated": {
+        "count": 39,
+        "n": 800,
+        "share": 0.04875
+      }
+    }
+  ],
+  "agreement": {
+    "weighting": "post-stratified: each grade by hand stands for the answers of its stratum over the grades by hand in that stratum, so that the weighted figures estimate the agreement over every answer that did not fail; the raw figures count the grades as they are",
+    "handGrades": 0,
+    "matched": 0,
+    "overall": {
+      "raw": {
+        "n": 0,
+        "agree": null,
+        "kappa": null,
+        "cells": {
+          "bothCorrect": 0,
+          "firstOnly": 0,
+          "secondOnly": 0,
+          "bothIncorrect": 0
+        }
+      },
+      "weighted": {
+        "n": 0,
+        "agree": null,
+        "kappa": null,
+        "cells": {
+          "bothCorrect": 0,
+          "firstOnly": 0,
+          "secondOnly": 0,
+          "bothIncorrect": 0
+        }
+      }
+    },
+    "versions": [
+      {
+        "version": "product",
+        "raw": {
+          "n": 0,
+          "agree": null,
+          "kappa": null,
+          "cells": {
+            "bothCorrect": 0,
+            "firstOnly": 0,
+            "secondOnly": 0,
+            "bothIncorrect": 0
+          }
+        },
+        "weighted": {
+          "n": 0,
+          "agree": null,
+          "kappa": null,
+          "cells": {
+            "bothCorrect": 0,
+            "firstOnly": 0,
+            "secondOnly": 0,
+            "bothIncorrect": 0
+          }
+        }
+      }
+    ],
+    "strata": [
+      {
+        "stratum": "incorrect",
+        "answers": 161,
+        "graded": 0,
+        "weight": null,
+        "raw": {
+          "n": 0,
+          "agree": null,
+          "kappa": null,
+          "cells": {
+            "bothCorrect": 0,
+            "firstOnly": 0,
+            "secondOnly": 0,
+            "bothIncorrect": 0
+          }
+        }
+      },
+      {
+        "stratum": "disputed",
+        "answers": 0,
+        "graded": 0,
+        "weight": null,
+        "raw": {
+          "n": 0,
+          "agree": null,
+          "kappa": null,
+          "cells": {
+            "bothCorrect": 0,
+            "firstOnly": 0,
+            "secondOnly": 0,
+            "bothIncorrect": 0
+          }
+        }
+      },
+      {
+        "stratum": "settled",
+        "answers": 1519,
+        "graded": 0,
+        "weight": null,
+        "raw": {
+          "n": 0,
+          "agree": null,
+          "kappa": null,
+          "cells": {
+            "bothCorrect": 0,
+            "firstOnly": 0,
+            "secondOnly": 0,
+            "bothIncorrect": 0
+          }
+        }
+      }
+    ],
+    "uncovered": 1680
+  },
+  "draw": {
+    "seed": 20261207,
+    "size": 200,
+    "strata": [
+      {
+        "stratum": "incorrect",
+        "meaning": "the AI grader called the answer incorrect",
+        "share": 0.4,
+        "answers": 161,
+        "drawn": 115,
+        "weight": 1.4
+      },
+      {
+        "stratum": "disputed",
+        "meaning": "the AI grader called the answer correct and the answer of another version to its question incorrect",
+        "share": 0.3,
+        "answers": 0,
+        "drawn": 0,
+        "weight": null
+      },
+      {
+        "stratum": "settled",
+        "meaning": "the AI grader called the answer correct and the answers of every version to its question correct",
+        "share": 0.3,
+        "answers": 1519,
+        "drawn": 85,
+        "weight": 17.870588235294118
+      }
+    ]
+  }
+}
