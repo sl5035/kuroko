@@ -78,7 +78,7 @@ const USAGE = `usage: pnpm eval <command>
                      put that one question to the versions and print their answers under each other; nothing is kept
   prepare --workspace <dir> [--workspace <dir> …] --homes <dir> [--linking on|off|both] [--concurrency <n>] --limit-usd <n> [--again]
                      load each workspace into a core of its own on <dir>/<workspace>/on and, or, off, where a decision whose
-                     question names no topic is looked up by meaning or not, both unless told otherwise, with the key in
+                     question names no topic is looked up by meaning or not, on unless told otherwise, with the key in
                      OPENAI_API_KEY; the core reads every chunk it reads for search; wait until every chunk has its vector,
                      every chunk read its reading and every note its vector, and keep every model call in
                      <dir>/<workspace>/<on|off>.cassette.jsonl and what came of it in <dir>/<workspace>/<on|off>.prepared.json;

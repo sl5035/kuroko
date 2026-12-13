@@ -237,11 +237,11 @@ describe("pnpm eval prepare", () => {
 describe("the arguments of prepare", () => {
   const needed = ["--workspace", "one", "--homes", "homes", "--limit-usd", "2"]
 
-  test("are read with both settings of linking and four homes at a time unless they say otherwise", () => {
+  test("are read with one home, linking on, and four homes at a time unless they say otherwise", () => {
     expect(parsePrepareArgs(needed)).toEqual({
       workspaces: ["one"],
       homes: "homes",
-      linkings: ["on", "off"],
+      linkings: ["on"],
       concurrency: 4,
       limitUsd: 2,
       again: false

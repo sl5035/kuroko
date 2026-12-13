@@ -90,7 +90,7 @@ export function parsePrepareArgs(args: string[]): PrepareOptions | undefined {
     if (err instanceof Error && "code" in err && typeof err.code === "string" && err.code.startsWith("ERR_PARSE_ARGS_")) return undefined
     throw err
   }
-  const { workspace: workspaces = [], homes, linking = "both", concurrency = String(DEFAULT_PREPARE_CONCURRENCY) } = values
+  const { workspace: workspaces = [], homes, linking = "on", concurrency = String(DEFAULT_PREPARE_CONCURRENCY) } = values
   const limit = values["limit-usd"]
   if (!Array.isArray(workspaces) || typeof homes !== "string" || typeof linking !== "string" || typeof concurrency !== "string")
     return undefined
@@ -101,11 +101,8 @@ export function parsePrepareArgs(args: string[]): PrepareOptions | undefined {
 }
 
 /**
- * Prepares a home for each workspace under each setting of linking asked for: loads the workspace into a core of its own on that
- * folder that reads its chunks for search, waits until every chunk has its vector, every chunk the core reads its reading and every
- * note its vector, and keeps the core's model calls and what came of it beside the folder. A home prepared already is left as it is
- * unless the run is to prepare it again, and a half-prepared one is prepared again from scratch.
- * Resolves to 0 once every home asked for is prepared.
+ * Prepares a home for each workspace and linking asked for, a core of its own reading and embedding every chunk and note, its calls kept
+ * beside it; a prepared home is kept unless asked again, a half-prepared one redone. Resolves to 0 once every home is prepared.
  */
 export async function runPrepare(options: PrepareOptions, host: EvalHost, seams: PrepareSeams): Promise<number> {
   const apiKey = secretsFromEnv(host.env)[KEY_NAME]
@@ -214,9 +211,8 @@ async function refuseIfServed({ seams }: Run, home: string): Promise<void> {
 }
 
 /**
- * Loads the workspace into a core of its own on the home that reads its chunks for search, with every model call recorded beside it,
- * and waits until that work is done; resolves to the chunks loaded and what the calls cost, or to undefined once the run's limit
- * stopped it.
+ * Loads the workspace into a core of its own on the home that reads its chunks for search, every model call recorded beside it, and
+ * waits for that work; resolves to the chunks loaded and the calls' cost, or to undefined once the run's limit stopped it.
  */
 async function readOnOwnCore(run: Run, { workspace, linking, files }: Job): Promise<Pick<Prepared, "chunks" | "costUsd"> | undefined> {
   const { seams, apiKey } = run
