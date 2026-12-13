@@ -24,13 +24,11 @@ interface Scored {
 }
 
 /**
- * The ranking answers rest on, worked out with no first pass: every chunk of an account not on its way out is scored by its whole vector
- * and by every note of it, where the core's ranking scores only the chunks its first passes keep. A chunk a reading found settling nothing
- * goes behind the others, places by meaning and by word are fused, and the first three of the plain fusion follow the named item's, as in
- * the core's. The legs by key and by word are the core's own, which look at every chunk. Given no vector, nothing is scored by meaning.
- * What the core's ranking has to equal in its first chunks.
+ * The ranking answers rest on, worked out with no first pass, every chunk scored by its whole vector and every note of it: what the
+ * core's ranking, which scores only the chunks its first passes keep, has to equal in its first chunks.
  */
 export function referenceRanking(db: Db, index: VectorIndex, query: string, vector: Float32Array | undefined): ReferenceChunk[] {
+  // The legs by key and by word are the core's own, which look at every chunk.
   const named = new Set(searchKeys(db, { query, limit: WORD_DEPTH }).map((hit) => hit.chunkRowid))
   const keyword = searchKeyword(db, { query, limit: WORD_DEPTH })
   const wordRank = new Map(keyword.map((hit, rank) => [hit.chunkRowid, rank]))

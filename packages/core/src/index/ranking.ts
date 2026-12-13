@@ -59,9 +59,7 @@ interface MeaningFound extends MeaningScore {
 
 /**
  * Builds the ranking that answers rest on: the chunks of an item the question names by key first, then the first three a hybrid search
- * would give, then the rest, those a reading found settling nothing last. A chunk lies as near as the larger of its own vector's cosine
- * with the question's and its nearest note's, and each part is ordered by reciprocal rank over its place among the 100 nearest chunks and
- * its place in the keyword leg's list.
+ * would give, then the rest, those a reading found settling nothing last.
  */
 export function createRanker(dependencies: RetrieverDependencies): (input: RetrieveInput) => Promise<Ranked> {
   const { db, clock } = dependencies
