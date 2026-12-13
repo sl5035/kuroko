@@ -1,0 +1,1419 @@
+diff --git a/docs/command-line.md b/docs/command-line.md
+index c8972c45..a0882a70 100644
+--- a/docs/command-line.md
++++ b/docs/command-line.md
+@@ -178,15 +178,17 @@ A Google account's credential is three secrets, in `KUROKO_SOURCE_GOOGLE_CLIENT_
+ - Linking: over the pairs of claims read from statements, the share of the pairs on one topic that are of one decision (precision), the share of the pairs of one decision that are on one topic (recall), how many topics each decision's claims are on and how many decisions each topic holds, and how many claims came from a line that states no value and is no look-alike line.
+ - Every share stands beside its counts. Each setting of linking is also pooled over the workspaces, every pooled share with its Wilson 95% interval: a pair shares its claims with other pairs, so the intervals of precision and recall are narrower than they should be.
+ 
+-`pnpm eval answers --workspace <dir> [--workspace <dir> …] --versions <a,b,…> --out <file> [--limit-usd <n>] [--concurrency <n>] [--homes <dir>]` puts every question of each workspace to the named versions, of a small answerer of the evaluation's own or of the core itself, and appends one line for each answer to `<file>`. It needs `OPENAI_API_KEY`, costs money and is run by hand.
++`pnpm eval answers --workspace <dir> [--workspace <dir> …] --versions <a,b,…> --out <file> [--limit-usd <n>] [--concurrency <n>] [--homes <dir>] [--picks <file>] [--primary]` puts every question of each workspace to the named versions, of a small answerer of the evaluation's own or of the core itself, and appends one line for each answer to `<file>`. It needs `OPENAI_API_KEY`, costs money and is run by hand.
+ 
+ - Each workspace is loaded into a core of its own on a temporary folder, and every question is searched for once: its top 8 hits are shared by the versions. The app's own answer path takes part only in `agent` and `product`. The first seven versions share one prompt and differ in one switch each: `rag`, `rag-recheck` (a check by the small model), `rag-history` (an item's excerpt keeps its record of changes), `timeline` (the fact timeline of up to five items in play, with their days), `timeline-nocheck`, `timeline-nodates` and `timeline-small` (the small model answers).
+ - The later versions share a prompt that describes every kind of evidence, and none is checked: `rag-lines` (the hits with the day each line of a document was first written), `rag-wide` (the 24 hits of a wider search, then those of a search of what is dated from the newest of them on), `same-layout` (the hits, then the dated statements code picks from the wider search), `read-all` (everything the workspace holds, and no search, sent with the day as the context the provider caches, since every question of a workspace shares it, so that a call after the first pays a tenth for it), and `timeline-built`, `timeline-full`, `full-no-spoken`, `full-no-marks` and `full-no-linking`, shown the hits and then the records the product's own pack brings, made by the core with `dev.packEvidence` with room for 11 excerpts so that no hit is pushed out. `rag-small`, `rag-history-small`, `rag-lines-small`, `rag-wide-small`, `same-layout-small`, `read-all-small`, `timeline-built-small` and `timeline-full-small` are answered by the small model. `rag-new`, `rag-history-new` and `timeline-tracker` are shown what `rag`, `rag-history` and `timeline` are, under the later versions' prompt and with no check, so that the later versions compare with them. `wide-full` is shown what `rag-wide` is, each hit with the marks `timeline-full`'s pack gives it, then that pack's records, so that the timeline is compared over the wider search too.
+ - A pack version needs `--homes`, the folder `prepare` made. Each workspace's cores are then started on its prepared homes and given the key with `secrets.set`, so no home ever holds one. `timeline-built` and `full-no-linking` answer on the `off` home, where no decision was linked to its topic by meaning, and every other version on the `on` home. A decision's record lists the proposals still open after it, and an excerpt that states a decision a later one replaced is marked, for `timeline-full` and `full-no-linking`; `full-no-spoken` has no proposals, `full-no-marks` no marks, and `timeline-built` neither. Each version is shown the top 8 hits of a search on its own home's core. A home that is not prepared, or was prepared from other files, is refused before any core starts.
++- `rag-deep` and `decision-index` are each filled to one budget of 12,000 characters of excerpts, about what `rag-wide`'s block held at its median in practice, and shown as `rag-wide` shows its hits. Each next excerpt whose piece of the block still fits is taken, and one too long for what is left is passed over. `rag-deep` is filled from the 50 top hits of one search, the most `search.query` answers. `decision-index` is filled from the chunks `--picks <file>` names for the question, the first 100 at most. The file holds a JSON line for each question, `{"workspace", "questionId", "chunkIds"}`, the ids being those of the chunks in the workspace's `on` home, best first, so it needs `--homes` too. The ranking is made outside the core, by an index of what each chunk settles. A question the file does not name stops the run.
++- With `--primary`, only the questions whose labels mark them primary are put, and a later run without it on the same file asks the rest.
+ - `agent` and `product` need `--homes` too: the core of the `on` home answers them itself, with its own instructions and the models of its answer roles. `agent` is its deeper search, run at once on the question with `dev.deepAnswer` and offered only `search` and `read`; with `timeline` withheld, no excerpt its tools show is marked as replaced and none is a record. `product` is its answer to the question typed with `answer.ask`, with no meeting, one at a time since a core runs one deeper search of its own at a time. Their tokens and cost are every call the core's meter kept for the answer, and `model` the model of the last answer call; `fromRecord` says a product answer was composed from a tracker's record with no model. A product answer whose due deeper search the core held back, past its daily cap or its 20 a day, is written with the error `held_back`. The core's day is the real one, not the workspace's.
+ - An answer's `retrievalMs` is the searches its evidence rests on, and its `ms` the model's calls together with the reading of tracker histories or the making of the pack it waited for. `agent`'s `retrievalMs` is 0, its searches being part of its `ms`; `product`'s is its first search, and its `ms` the rest of the answer.
+ - What the file holds an answer of is not asked again, and a line with an error is asked again, so a stopped run goes on. It stops once what it wrote costs more than `--limit-usd`, 5 dollars unless told otherwise, and exits with 1 while anything is left.
+-- `<file>.meta.json` names the models, the commit, a hash of each prompt and, with `--homes`, a hash of what each home's preparation came to, and a run refuses a file made under others. `<file>.evidence.jsonl` names what each question's search found; with two homes, whether their searches found the same hits; what the wider search found; and each pack's setting, time, excerpts, the text of its records and what it dropped.
++- `<file>.meta.json` names the models, the commit, a hash of each prompt, the budget, with `--homes` a hash of what each home's preparation came to and with `--picks` a hash of the picks file, and a run refuses a file made under others. `<file>.evidence.jsonl` names what each question's search found; with two homes, whether their searches found the same hits; what the wider search found; what of the widest search and of the picked chunks fit the budget, each by its chunk; and each pack's setting, time, excerpts, the text of its records and what it dropped.
+ - With `--question "<text or id>"` in place of `--out`, and one workspace, it prints that question's answers under each other and keeps nothing.
+ 
+ `pnpm eval score <answers file> --workspace <dir> [--workspace <dir> ...] [--out <dir>]` gives each answer a verdict by rule against the gold of its workspace and writes the comparison to `compare-<name>.json`, `compare-<name>.csv` and `compare-<name>.verdicts.jsonl` in `<dir>`, `packages/evals/results` unless told otherwise. It calls no model.
+diff --git a/packages/evals/src/answers/command.ts b/packages/evals/src/answers/command.ts
+index 32002952..5f392939 100644
+--- a/packages/evals/src/answers/command.ts
++++ b/packages/evals/src/answers/command.ts
+@@ -12,6 +12,7 @@ import type { EvalHost } from "../cli"
+ import { inCalendarZone } from "../extraction/command"
+ import { homeFiles, LINKINGS, readPrepared, workspaceHash, type Linking } from "../prepare/homes"
+ import { answerVersion, type Asked, type ShownEvidence } from "./answer"
++import { DEEP_HITS, EVIDENCE_BUDGET, MOST_PICKED } from "./budget"
+ import { coreAnswerer, type CoreAnswerer } from "./coreAnswer"
+ import { ITEMS_IN_PLAY, MOST_TRACKER_ITEMS, TOP_HITS, type Evidence, type Excerpt } from "./evidence"
+ import { EVERY_KIND_PROMPT_HASH } from "./everyKindHash"
+@@ -20,13 +21,16 @@ import {
+   isCoreVersion,
+   isPromptedVersion,
+   VERSION_NAMES,
++  VERSIONS,
+   type AnswerLine,
+   type PromptedVersionName,
+   type VersionName
+ } from "./line"
+ import { ANSWER_MODELS, ANSWER_ROLES, EMBEDDING_MODEL, KEY_NAME, openModels, PROVIDER } from "./models"
++import { readPicks, type Picks } from "./picks"
+ import { CHECK_EFFORT, PROMPT_HASH, readJson } from "./prompt"
+ import {
++  budgetedFor,
+   gatherFor,
+   homesOf,
+   MOST_PACKED,
+@@ -37,7 +41,8 @@ import {
+   workspaceView,
+   type Cores,
+   type Gathered,
+-  type Packed
++  type Packed,
++  type WorkspaceView
+ } from "./shown"
+ import { readWorkspace, type Workspace } from "./workspace"
+ 
+@@ -57,6 +62,10 @@ export interface AnswersOptions {
+   question: string | undefined
+   /** The folder of the homes `prepare` made, which the versions answer on; undefined for a core of the run's own for each workspace. */
+   homes: string | undefined
++  /** The file that names the chunks picked for each question, for a version shown those; undefined where no version is. */
++  picks: string | undefined
++  /** Whether only the primary questions are asked. */
++  primary: boolean
+ }
+ 
+ export interface AnswersSeams {
+@@ -82,6 +91,10 @@ interface Meta {
+   everyKindPromptHash: string
+   /** The prepared homes answered on, for a run that answers on them: each home by a hash of what its preparation came to. */
+   homes?: { dir: string; prepared: Record<string, string>; mostPacked: number; packs: typeof PACKS }
++  /** What the versions filled to a budget are filled by: its characters, the widest search's hits and the most picked chunks opened. */
++  budget: { characters: number; deepHits: number; mostPicked: number }
++  /** A hash of the picks file, for a run that was given one. */
++  picks?: string
+   /** The commit the code was at when the file was last written to; null where no checkout says. */
+   commit: string | null
+ }
+@@ -94,6 +107,7 @@ interface Run {
+   apiKey: string
+   seams: AnswersSeams
+   homes: string | undefined
++  picks: Picks | undefined
+ }
+ 
+ const EXIT_DONE = 0
+@@ -121,7 +135,9 @@ export function parseAnswersArgs(args: string[]): AnswersOptions | undefined {
+         "limit-usd": { type: "string" },
+         concurrency: { type: "string" },
+         question: { type: "string" },
+-        homes: { type: "string" }
++        homes: { type: "string" },
++        picks: { type: "string" },
++        primary: { type: "boolean" }
+       },
+       strict: true,
+       allowPositionals: false
+@@ -130,7 +146,7 @@ export function parseAnswersArgs(args: string[]): AnswersOptions | undefined {
+     if (err instanceof Error && "code" in err && typeof err.code === "string" && err.code.startsWith("ERR_PARSE_ARGS_")) return undefined
+     throw err
+   }
+-  const { workspace: workspaces = [], versions: named, out, question, homes } = values
++  const { workspace: workspaces = [], versions: named, out, question, homes, picks, primary = false } = values
+   const limit = values["limit-usd"] ?? String(DEFAULT_LIMIT_USD)
+   const concurrency = values.concurrency ?? String(DEFAULT_CONCURRENCY)
+   if (!Array.isArray(workspaces) || typeof named !== "string" || typeof limit !== "string" || typeof concurrency !== "string")
+@@ -140,9 +156,12 @@ export function parseAnswersArgs(args: string[]): AnswersOptions | undefined {
+   if (workspaces.length === 0 || !everyVersionOnce || !/^\d+(\.\d+)?$/.test(limit) || !/^[1-9]\d?$/.test(concurrency)) return undefined
+   if ((out !== undefined && typeof out !== "string") || (question !== undefined && typeof question !== "string")) return undefined
+   if (homes !== undefined && (typeof homes !== "string" || homes === "")) return undefined
++  if ((picks !== undefined && (typeof picks !== "string" || picks === "")) || typeof primary !== "boolean") return undefined
++  // One question is asked whatever it is, so the two cannot be told together.
++  if (primary && question !== undefined) return undefined
+   // One question is printed and not kept, so it takes no file; every other run is kept in one.
+   if (question === undefined ? out === undefined : workspaces.length !== 1 || question === "") return undefined
+-  return { workspaces, versions, out, limitUsd: Number(limit), concurrency: Number(concurrency), question, homes }
++  return { workspaces, versions, out, limitUsd: Number(limit), concurrency: Number(concurrency), question, homes, picks, primary }
+ }
+ 
+ function isVersion(name: string): name is VersionName {
+@@ -176,6 +195,11 @@ export async function runAnswers(options: AnswersOptions, host: EvalHost, seams:
+     host.stderr.write(`${byCore} is answered by a core on the homes prepare made: give --homes\n`)
+     return EXIT_NOT_DONE
+   }
++  const picked = options.versions.find((version) => isPromptedVersion(version) && VERSIONS[version].evidence === "picked")
++  if (picked !== undefined && (options.homes === undefined || options.picks === undefined)) {
++    host.stderr.write(`${picked} is shown the chunks a picks file names by their ids in the homes prepare made: give --homes and --picks\n`)
++    return EXIT_NOT_DONE
++  }
+   const unprepared = options.homes === undefined ? undefined : unpreparedHome(options.homes, workspaces, homesOf(options.versions))
+   if (unprepared !== undefined) {
+     host.stderr.write(`${unprepared}\n`)
+@@ -185,7 +209,8 @@ export async function runAnswers(options: AnswersOptions, host: EvalHost, seams:
+     seams.runner === undefined
+       ? openModels({ clock: seams.clock, provider: PROVIDER, apiKey, roles: ANSWER_ROLES })
+       : { runner: seams.runner, close() {} }
+-  const run: Run = { host, clock: seams.clock, runner: models.runner, apiKey, seams, homes: options.homes }
++  const picks = picked === undefined || options.picks === undefined ? undefined : readPicks(options.picks)
++  const run: Run = { host, clock: seams.clock, runner: models.runner, apiKey, seams, homes: options.homes, picks }
+   try {
+     const [workspace] = workspaces
+     if (options.question !== undefined && workspace !== undefined) return await printOne(run, workspace, options.versions, options.question)
+@@ -201,7 +226,7 @@ async function answerAll(run: Run, workspaces: readonly Workspace[], options: An
+   const { host, clock } = run
+   const { out, versions, limitUsd, concurrency } = options
+   const metaFile = `${out}.meta.json`
+-  const meta = metaNow(options.homes === undefined ? undefined : homesMeta(options.homes, workspaces))
++  const meta = metaNow(options.homes === undefined ? undefined : homesMeta(options.homes, workspaces), run.picks?.hash)
+   const kept = fs.existsSync(metaFile) ? fs.readFileSync(metaFile, "utf8") : undefined
+   if (kept !== undefined && !sameMaking(kept, meta)) {
+     host.stderr.write(
+@@ -209,8 +234,10 @@ async function answerAll(run: Run, workspaces: readonly Workspace[], options: An
+     )
+     return EXIT_NOT_DONE
+   }
++  const asked = (questions: Workspace["questions"]): Workspace["questions"] =>
++    options.primary ? questions.filter(({ primary }) => primary) : questions
+   const planned = new Set(
+-    workspaces.flatMap(({ name, questions }) => questions.flatMap(({ id }) => versions.map((version) => keyOf(name, id, version))))
++    workspaces.flatMap(({ name, questions }) => asked(questions).flatMap(({ id }) => versions.map((version) => keyOf(name, id, version))))
+   )
+   const answered = answeredIn(out, planned)
+   fs.mkdirSync(path.dirname(out), { recursive: true })
+@@ -219,18 +246,18 @@ async function answerAll(run: Run, workspaces: readonly Workspace[], options: An
+   const pastLimit = (): boolean => tally.costUsd > limitUsd
+   for (const workspace of workspaces) {
+     const isOpen = (questionId: string, version: VersionName): boolean => !answered.has(keyOf(workspace.name, questionId, version))
+-    const open = workspace.questions.filter(({ id }) => versions.some((version) => isOpen(id, version)))
++    const open = asked(workspace.questions).filter(({ id }) => versions.some((version) => isOpen(id, version)))
+     if (open.length === 0 || pastLimit()) continue
+     await onCores(run, workspace, homesOf(versions), async (cores) => {
+       const view = workspaceView(workspace.dir)
+       const onCore = await coreAnswererFor(cores, versions)
+       await inLanes(open, concurrency, pastLimit, async ({ id, question }) => {
+-        const asked: Asked = { workspace: workspace.name, questionId: id, question, today: workspace.today }
+-        const gathered = await gatherFor(cores, clock, question, versions)
+-        fs.appendFileSync(`${out}.evidence.jsonl`, `${JSON.stringify(foundFor(asked, gathered, versions))}\n`)
++        const put: Asked = { workspace: workspace.name, questionId: id, question, today: workspace.today }
++        const gathered = await gatherFor(cores, clock, question, versions, run.picks?.of(workspace.name, id))
++        fs.appendFileSync(`${out}.evidence.jsonl`, `${JSON.stringify(foundFor(put, gathered, versions, view))}\n`)
+         for (const version of versions.filter((name) => isOpen(id, name))) {
+           if (pastLimit()) return
+-          const line = await answerBy(run, onCore, version, asked, (prompted) => shownFor(prompted, question, gathered, view))
++          const line = await answerBy(run, onCore, version, put, (prompted) => shownFor(prompted, question, gathered, view))
+           fs.appendFileSync(out, `${JSON.stringify(line)}\n`)
+           tally.lines += 1
+           tally.errors += line.error === null ? 0 : 1
+@@ -251,13 +278,24 @@ async function answerAll(run: Run, workspaces: readonly Workspace[], options: An
+ /**
+  * What a question's versions drew on, for a line of the file beside the answers: which objects the search brought and which
+  * tracker items had their history read, so that an answer can be told from a search that never found its evidence. With two homes,
+- * whether their searches brought the same hits; and what a wider search brought, and each pack, where a version was shown them.
++ * whether their searches brought the same hits; and what a wider search brought, what of the widest search and of the picked
++ * chunks fit the budget, and each pack, where a version was shown them.
+  */
+-function foundFor({ workspace, questionId }: Asked, gathered: Gathered, versions: readonly VersionName[]): Record<string, unknown> {
++function foundFor(
++  { workspace, questionId }: Asked,
++  gathered: Gathered,
++  versions: readonly VersionName[],
++  view: WorkspaceView
++): Record<string, unknown> {
+   const { on, off } = gathered.evidence
+   const { excerpts, items, retrievalMs, searches, factsMs } = topOf(gathered)
+   const same = on !== undefined && off !== undefined ? sameHits(on.excerpts, off.excerpts) : undefined
+-  const { wide, packs } = gathered
++  const { wide, deep, picked, packs } = gathered
++  // The chunk as well as its objects: several chunks are cut from one document, and only one of them holds a given heading.
++  const budgeted = (evidence: "deep" | "picked", ms: number): Record<string, unknown> => ({
++    retrievalMs: Math.round(ms),
++    shown: budgetedFor(evidence, gathered, view.days()).map(({ chunkId, source, objectIds, ts }) => ({ chunkId, source, objectIds, ts }))
++  })
+   return {
+     workspace,
+     questionId,
+@@ -277,6 +315,8 @@ function foundFor({ workspace, questionId }: Asked, gathered: Gathered, versions
+             later: objectsOf(wide.later?.excerpts ?? [])
+           }
+         }),
++    ...(deep === undefined ? {} : { deep: budgeted("deep", deep.retrievalMs) }),
++    ...(picked === undefined ? {} : { picked: budgeted("picked", picked.retrievalMs) }),
+     ...(packs.length === 0 ? {} : { packs: packs.map((made) => packLine(made, versions)) })
+   }
+ }
+@@ -322,7 +362,7 @@ async function printOne(run: Run, workspace: Workspace, versions: readonly Versi
+     today: workspace.today
+   }
+   const lines = await onCores(run, workspace, homesOf(versions), async (cores) => {
+-    const gathered = await gatherFor(cores, clock, asked.question, versions)
++    const gathered = await gatherFor(cores, clock, asked.question, versions, run.picks?.of(workspace.name, asked.questionId))
+     const evidence = topOf(gathered)
+     const histories = evidence.items.map(({ key }) => key).join(", ")
+     const retrievalMs = Math.round(evidence.retrievalMs)
+@@ -533,7 +573,7 @@ function answeredIn(out: string, planned: ReadonlySet<string>): Set<string> {
+   return new Set(answered.map(({ line }) => keyOf(line.workspace, line.questionId, line.version)))
+ }
+ 
+-function metaNow(homes: Meta["homes"]): Meta {
++function metaNow(homes: Meta["homes"], picks?: string): Meta {
+   const { fast, small } = ANSWER_MODELS
+   return {
+     provider: PROVIDER,
+@@ -551,6 +591,8 @@ function metaNow(homes: Meta["homes"]): Meta {
+     promptHash: PROMPT_HASH,
+     everyKindPromptHash: EVERY_KIND_PROMPT_HASH,
+     ...(homes === undefined ? {} : { homes }),
++    budget: { characters: EVIDENCE_BUDGET, deepHits: DEEP_HITS, mostPicked: MOST_PICKED },
++    ...(picks === undefined ? {} : { picks }),
+     commit: commitNow()
+   }
+ }
+diff --git a/packages/evals/src/answers/everyKindHash.ts b/packages/evals/src/answers/everyKindHash.ts
+index fb4f4f1a..83e6037f 100644
+--- a/packages/evals/src/answers/everyKindHash.ts
++++ b/packages/evals/src/answers/everyKindHash.ts
+@@ -1,4 +1,5 @@
+ import { createHash } from "node:crypto"
++import { withinBudget } from "./budget"
+ import type { Excerpt } from "./evidence"
+ import { PROMPTED_VERSION_NAMES, VERSIONS, type Version } from "./line"
+ import { firstWrittenDays, showLineDays, showWide, wideHits, withLineDays } from "./lineDays"
+@@ -156,6 +157,9 @@ function sampleBlock(version: Version): Shown {
+       return showPack(excerpts, SAMPLE_PACK, [])
+     case "wide-pack":
+       return showPack(withLineDays(wideHits(SAMPLE_EXCERPTS, [SAMPLE_DOCUMENT]), days), SAMPLE_PACK, [])
++    case "deep":
++    case "picked":
++      return showLineDays(withinBudget(excerpts, days), days)
+   }
+ }
+ 
+diff --git a/packages/evals/src/answers/line.ts b/packages/evals/src/answers/line.ts
+index 366a7266..5b6e5e9f 100644
+--- a/packages/evals/src/answers/line.ts
++++ b/packages/evals/src/answers/line.ts
+@@ -29,7 +29,9 @@ export const PROMPTED_VERSION_NAMES = [
+   "rag-new",
+   "rag-history-new",
+   "timeline-tracker",
+-  "wide-full"
++  "wide-full",
++  "rag-deep",
++  "decision-index"
+ ] as const
+ 
+ /**
+@@ -63,9 +65,10 @@ export interface Version {
+    * document marked with the day it was first written; `wide-line-days` the same over a wider search; `statements` the hits with
+    * line days, then the dated statements code picks from a wider search; `workspace` everything the workspace holds, and no search;
+    * `pack` the hits, then what the product's pack adds to them; `wide-pack` the wider search as `wide-line-days` shows it, then what
+-   * the pack of the top hits adds to them.
++   * the pack of the top hits adds to them; `deep` the hits of the widest search the core answers, as many as fit a budget of
++   * characters, with line days; `picked` the chunks a picks file names for the question, as many as fit that budget, with line days.
+    */
+-  evidence: "hits" | "line-days" | "wide-line-days" | "statements" | "workspace" | "pack" | "wide-pack"
++  evidence: "hits" | "line-days" | "wide-line-days" | "statements" | "workspace" | "pack" | "wide-pack" | "deep" | "picked"
+   /** Whether the excerpt of an issue or a pull request is shown with the record of its changes that the core wrote at its end. */
+   excerptHistory: boolean
+   /** `dated` shows each value with the days it held and marks today's; `undated` shows the values alone, in alphabetical order. */
+@@ -110,7 +113,10 @@ export const VERSIONS: Readonly<Record<PromptedVersionName, Version>> = {
+   "rag-history-new": { ...LATER, evidence: "hits", excerptHistory: true, model: "fast" },
+   "timeline-tracker": { ...LATER, evidence: "hits", excerptHistory: false, tracker: "dated", model: "fast" },
+   // What rag-wide is shown, with the timeline's records and marks added: the timeline over the wider search.
+-  "wide-full": { ...LATER, evidence: "wide-pack", excerptHistory: true, model: "fast" }
++  "wide-full": { ...LATER, evidence: "wide-pack", excerptHistory: true, model: "fast" },
++  // Two ways to fill one budget of characters: the core's own ranking, and the ranking of an index of what each chunk settles.
++  "rag-deep": { ...LATER, evidence: "deep", excerptHistory: true, model: "fast" },
++  "decision-index": { ...LATER, evidence: "picked", excerptHistory: true, model: "fast" }
+ }
+ 
+ const CITATION_SCHEMA = z.strictObject({ source: z.string(), objectId: z.string() })
+diff --git a/packages/evals/src/answers/shown.ts b/packages/evals/src/answers/shown.ts
+index 1360ba61..e9031f23 100644
+--- a/packages/evals/src/answers/shown.ts
++++ b/packages/evals/src/answers/shown.ts
+@@ -2,6 +2,7 @@ import type { Clock } from "@kuroko/core/clock"
+ import type { Client } from "@kuroko/protocol"
+ import { LINKINGS, type Linking } from "../prepare/homes"
+ import type { ShownEvidence } from "./answer"
++import { DEEP_HITS, MOST_PICKED, withinBudget } from "./budget"
+ import { gatherEvidence, openExcerpt, searchExcerpts, type Evidence, type Excerpt, type Searched } from "./evidence"
+ import { isPromptedVersion, VERSIONS, type PromptedVersionName, type VersionName } from "./line"
+ import { firstWrittenDays, newestDate, showLineDays, showWide, WIDE_HITS, wideHits, withLineDays, type LineDays } from "./lineDays"
+@@ -61,9 +62,19 @@ export interface Gathered {
+   evidence: Partial<Record<Linking, Evidence>>
+   /** The hits of a wider search, and those of what is dated from the newest of them on, for a version shown more than the top. */
+   wide: { first: Searched; later: Searched | undefined } | undefined
++  /** The hits of the widest search the core answers, for a version filled to a budget from them. */
++  deep: Searched | undefined
++  /** The chunks picked for the question, opened in their order, for a version filled to a budget from them. */
++  picked: Opened | undefined
+   packs: Packed[]
+ }
+ 
++/** Chunks opened as excerpts in a given order, and how long their opening took. */
++export interface Opened {
++  excerpts: Excerpt[]
++  retrievalMs: number
++}
++
+ /** The home a version answers on when there are prepared homes: its pack's, and the home that links by meaning for the rest. */
+ export function homeOf(version: VersionName): Linking {
+   return PACKS[version]?.home ?? "on"
+@@ -85,10 +96,17 @@ export function workspaceView(dir: string): WorkspaceView {
+ }
+ 
+ /**
+- * Gathers what the versions of a question are shown: the top hits on each home they answer on, the wider search of the versions
+- * shown more, and each distinct pack, made by the core of its home from that home's hits and timed.
++ * Gathers what the versions of a question are shown: the top hits on each home they answer on, the wider and the widest search of
++ * the versions shown more, the chunks picked for the question, and each distinct pack, made by the core of its home from that home's
++ * hits and timed.
+  */
+-export async function gatherFor(cores: Cores, clock: Clock, question: string, versions: readonly VersionName[]): Promise<Gathered> {
++export async function gatherFor(
++  cores: Cores,
++  clock: Clock,
++  question: string,
++  versions: readonly VersionName[],
++  pickedIds?: readonly string[]
++): Promise<Gathered> {
+   const prompted = versions.filter(isPromptedVersion)
+   const withTracker = prompted.some((version) => VERSIONS[version].tracker !== "none")
+   const evidence: Partial<Record<Linking, Evidence>> = {}
+@@ -106,12 +124,30 @@ export async function gatherFor(cores: Cores, clock: Clock, question: string, ve
+       later: since === undefined ? undefined : await searchExcerpts(client, clock, { query: question, limit: WIDE_HITS, since })
+     }
+   }
++  const deep = kinds.has("deep") ? await searchExcerpts(coreOf(cores, "on"), clock, { query: question, limit: DEEP_HITS }) : undefined
++  const picked = kinds.has("picked") ? await openPicked(coreOf(cores, "on"), clock, pickedIds) : undefined
+   const packs: Packed[] = []
+   for (const setting of versions.flatMap((version) => PACKS[version] ?? [])) {
+     if (packs.some((packed) => samePack(packed.setting, setting))) continue
+     packs.push(await packed(coreOf(cores, setting.home), clock, evidenceOn(evidence, setting.home), setting))
+   }
+-  return { evidence, wide, packs }
++  return { evidence, wide, deep, picked, packs }
++}
++
++/** Opens the first of the chunks picked for a question, in their order; a question no chunks were picked for cannot be answered. */
++async function openPicked(client: Client, clock: Clock, chunkIds: readonly string[] | undefined): Promise<Opened> {
++  if (chunkIds === undefined) throw new Error("the picks file names no chunks for the question")
++  const began = clock.monotonic()
++  const excerpts: Excerpt[] = []
++  for (const chunkId of chunkIds.slice(0, MOST_PICKED)) excerpts.push(await openExcerpt(client, chunkId))
++  return { excerpts, retrievalMs: clock.monotonic() - began }
++}
++
++/** The excerpts a version filled to the budget is shown of a question: those of the widest search, or of the picked chunks, that fit. */
++export function budgetedFor(evidence: "deep" | "picked", gathered: Gathered, days: LineDays): Excerpt[] {
++  const from = evidence === "deep" ? gathered.deep : gathered.picked
++  if (from === undefined) throw new Error(`nothing was gathered for a version shown ${evidence} evidence`)
++  return withinBudget(from.excerpts, days)
+ }
+ 
+ /** What a version is shown of a question, with the time of the searches it rests on and of what it waited for besides them. */
+@@ -135,6 +171,11 @@ export function shownFor(version: PromptedVersionName, question: string, gathere
+     }
+     case "workspace":
+       return { ...view.everything(), retrievalMs: 0, factsMs: 0 }
++    case "deep":
++    case "picked": {
++      const retrievalMs = (shown === "deep" ? gathered.deep : gathered.picked)?.retrievalMs ?? 0
++      return { ...showLineDays(budgetedFor(shown, gathered, view.days()), view.days()), retrievalMs, factsMs: 0 }
++    }
+     case "pack": {
+       const setting = packOf(version)
+       const hits = evidenceOn(gathered.evidence, setting.home)
+diff --git a/packages/evals/src/answers/workspace.ts b/packages/evals/src/answers/workspace.ts
+index 649cbfa9..c90b55dc 100644
+--- a/packages/evals/src/answers/workspace.ts
++++ b/packages/evals/src/answers/workspace.ts
+@@ -9,6 +9,8 @@ export interface Question {
+   id: string
+   kind: string
+   question: string
++  /** Whether the question is one of those a comparison is decided on, as its labels say; false where it has none. */
++  primary: boolean
+ }
+ 
+ export interface Workspace {
+@@ -22,7 +24,13 @@ export interface Workspace {
+ const WORKSPACE_SCHEMA = z.looseObject({ name: z.string().min(1), end: z.iso.datetime() })
+ // Any text is a kind and a basis: both are for the scorer, and a workspace written before either was added is read all the same.
+ const QUESTIONS_SCHEMA = z.array(
+-  z.looseObject({ id: z.string().min(1), kind: z.string(), basis: z.string().nullable().optional(), question: z.string().min(1) })
++  z.looseObject({
++    id: z.string().min(1),
++    kind: z.string(),
++    basis: z.string().nullable().optional(),
++    question: z.string().min(1),
++    labels: z.looseObject({ primary: z.boolean().optional() }).optional()
++  })
+ )
+ const DAY_LENGTH = "YYYY-MM-DD".length
+ 
+@@ -35,7 +43,7 @@ export function readWorkspace(dir: string): Workspace {
+     dir: absolute,
+     name,
+     today: end.slice(0, DAY_LENGTH),
+-    questions: questions.map(({ id, kind, question }) => ({ id, kind, question }))
++    questions: questions.map(({ id, kind, question, labels }) => ({ id, kind, question, primary: labels?.primary === true }))
+   }
+ }
+ 
+diff --git a/packages/evals/src/cli.ts b/packages/evals/src/cli.ts
+index 006e1249..8586cc04 100644
+--- a/packages/evals/src/cli.ts
++++ b/packages/evals/src/cli.ts
+@@ -107,6 +107,7 @@ const USAGE = `usage: pnpm eval <command>
+                      told otherwise, then --warm calls back to back, from 1 to 500 and 50 unless told otherwise; print
+                      the median, the 95th percentile and the slowest of each, and keep no reply
+   answers --workspace <dir> [--workspace <dir> …] --versions <a,b,…> --out <file> [--limit-usd <n>] [--concurrency <n>] [--homes <dir>]
++          [--picks <file>] [--primary]
+                      load each workspace folder into a core of its own, or with --homes start a core on each home of it
+                      that prepare made, with the key in OPENAI_API_KEY, put every question of its questions.json to each
+                      named version of the answerer (rag, rag-recheck, rag-history, timeline, timeline-nocheck,
+@@ -116,12 +117,16 @@ const USAGE = `usage: pnpm eval <command>
+                      timeline-built-small and timeline-full-small, and rag-new, rag-history-new and timeline-tracker, shown
+                      what rag, rag-history and timeline are under the later versions' prompt, and wide-full, shown what
+                      rag-wide is with the records and marks of timeline-full's pack; those shown the product's
+-                     pack only with --homes; and agent and product, answered by the core of the home that links by meaning
++                     pack only with --homes; rag-deep, shown as many of the 50 top hits as fit 12000 characters, and
++                     decision-index, shown as many of the chunks <file> names for the question as fit them, a JSON line
++                     for each question with its workspace, its questionId and its chunkIds in a home, best first, only
++                     with --homes and --picks; and agent and product, answered by the core of the home that links by meaning
+                      with its own models, only with --homes: agent by its deeper search offered search and read alone, and
+                      product by its own answer to the question typed),
+                      <n> questions at a time, 4 unless told otherwise, and append a line for each answer to <file>; what
+                      the file holds an answer of is not asked again, and the run stops once the answers it wrote cost more
+-                     than <n> dollars, 5 unless told otherwise
++                     than <n> dollars, 5 unless told otherwise; with --primary, only the questions whose labels mark
++                     them primary are put
+   answers --workspace <dir> --versions <a,b,…> --question "<text or id>"
+                      put that one question to the versions and print their answers under each other; nothing is kept
+   prepare --workspace <dir> [--workspace <dir> …] --homes <dir> [--linking on|off|both] [--concurrency <n>] --limit-usd <n> [--again]
+diff --git a/packages/evals/test/answers/command.test.ts b/packages/evals/test/answers/command.test.ts
+index 22b52fdc..d1866903 100644
+--- a/packages/evals/test/answers/command.test.ts
++++ b/packages/evals/test/answers/command.test.ts
+@@ -1,3 +1,4 @@
++import { createHash } from "node:crypto"
+ import fs from "node:fs"
+ import path from "node:path"
+ import { withCore } from "@kuroko/core"
+@@ -38,7 +39,16 @@ const EVERY_ANSWER_AND_CHECK = (call: Call): MadeUpReply => ({
+ 
+ /** The options of a run that keeps its answers, as the command line would read them. */
+ function options(given: Partial<AnswersOptions> & Pick<AnswersOptions, "workspaces" | "versions">): AnswersOptions {
+-  return { out: undefined, limitUsd: DEFAULT_LIMIT_USD, concurrency: DEFAULT_CONCURRENCY, question: undefined, homes: undefined, ...given }
++  return {
++    out: undefined,
++    limitUsd: DEFAULT_LIMIT_USD,
++    concurrency: DEFAULT_CONCURRENCY,
++    question: undefined,
++    homes: undefined,
++    picks: undefined,
++    primary: false,
++    ...given
++  }
+ }
+ 
+ /**
+@@ -65,7 +75,10 @@ async function ran(
+ }
+ 
+ /** A copy of the small workspace under another name, with the questions given in place of its own. */
+-function ownWorkspace(name: string, questions: { id: string; kind: string; basis?: string | null; question: string }[]): string {
++function ownWorkspace(
++  name: string,
++  questions: { id: string; kind: string; basis?: string | null; question: string; labels?: { primary: boolean } }[]
++): string {
+   const dir = path.join(ownTempFolder(), name)
+   fs.cpSync(SMALL_WORKSPACE_DIR, dir, { recursive: true })
+   const workspace: unknown = JSON.parse(fs.readFileSync(path.join(dir, "workspace.json"), "utf8"))
+@@ -145,6 +158,7 @@ describe("pnpm eval answers", () => {
+       itemsInPlay: "among the hits, or mentioned by key in the question or a hit",
+       promptHash: PROMPT_HASH,
+       everyKindPromptHash: EVERY_KIND_PROMPT_HASH,
++      budget: { characters: 12_000, deepHits: 50, mostPicked: 100 },
+       commit: expect.toSatisfy((commit: unknown) => commit === null || (typeof commit === "string" && /^[0-9a-f]{40}$/.test(commit)))
+     })
+   })
+@@ -511,6 +525,87 @@ describe("pnpm eval answers", () => {
+     expect(fs.readdirSync(homes)).toEqual([])
+   })
+ 
++  test("fills rag-deep from the widest search and decision-index from the chunks its picks file names, in their order", async () => {
++    const homes = ownTempFolder()
++    const out = path.join(ownTempFolder(), "answers.jsonl")
++    const dir = ownWorkspace("picked", FOUR_QUESTIONS.slice(2, 3))
++    await preparedHomes(dir, homes)
++    const chunks = (await chunksOn(homes, "picked", "webhook retries")).toReversed()
++    expect(chunks.length).toBeGreaterThan(1)
++    const picks = path.join(ownTempFolder(), "picks.jsonl")
++    const versions: VersionName[] = ["rag-deep", "decision-index"]
++    const given = options({ workspaces: [dir], versions, out, homes, picks })
++
++    // A file that names no chunks for the question stops the run before anything is asked.
++    fs.writeFileSync(picks, `${JSON.stringify({ workspace: "picked", questionId: "budget", chunkIds: [] })}\n`)
++    await expect(ran(given, EVERY_ANSWER_AND_CHECK)).rejects.toThrow(
++      "the run on the workspace picked stopped: the picks file names no chunks for the question"
++    )
++    fs.rmSync(`${out}.meta.json`)
++    const named = `${JSON.stringify({ workspace: "picked", questionId: "retries", chunkIds: chunks.map(({ chunkId }) => chunkId) })}\n`
++    fs.writeFileSync(picks, named)
++    const { status, calls, stderr } = await ran(given, EVERY_ANSWER_AND_CHECK)
++
++    expect(stderr).toBe("")
++    expect(status).toBe(0)
++    const [deep, picked] = calls.map(messageOf) as [string, string]
++    const labels = (message: string): number => message.match(/^\[E\d+\] /gm)?.length ?? 0
++    expect(labels(deep)).toBeGreaterThan(8)
++    expect(labels(picked)).toBe(chunks.length)
++    const shown = z.array(z.looseObject({ chunkId: z.string(), objectIds: z.array(z.string()) }))
++    const found = z
++      .looseObject({ deep: z.looseObject({ shown }), picked: z.looseObject({ shown }) })
++      .parse(JSON.parse(fs.readFileSync(`${out}.evidence.jsonl`, "utf8")))
++    expect(found.deep.shown).toHaveLength(labels(deep))
++    expect(found.picked.shown.map(({ chunkId, objectIds }) => ({ chunkId, objectIds }))).toEqual(
++      chunks.map(({ chunkId, objectIds }) => ({ chunkId, objectIds }))
++    )
++    const meta = z.looseObject({ picks: z.string() }).parse(JSON.parse(fs.readFileSync(`${out}.meta.json`, "utf8")))
++    expect(meta.picks).toBe(createHash("sha256").update(named).digest("hex"))
++  })
++
++  test("refuses decision-index without prepared homes or without a picks file, before it starts a core", async () => {
++    const out = path.join(ownTempFolder(), "answers.jsonl")
++    const dir = ownWorkspace("unpicked", FOUR_QUESTIONS.slice(2, 3))
++    const refusal =
++      "decision-index is shown the chunks a picks file names by their ids in the homes prepare made: give --homes and --picks\n"
++
++    const homeless = await ran(
++      options({ workspaces: [dir], versions: ["decision-index"], out, picks: "picks.jsonl" }),
++      EVERY_ANSWER_AND_CHECK
++    )
++    const pickless = await ran(
++      options({ workspaces: [dir], versions: ["decision-index"], out, homes: ownTempFolder() }),
++      EVERY_ANSWER_AND_CHECK
++    )
++
++    expect([homeless.status, pickless.status]).toEqual([1, 1])
++    expect([homeless.stderr, pickless.stderr]).toEqual([refusal, refusal])
++    expect([...homeless.calls, ...pickless.calls]).toEqual([])
++    expect(fs.existsSync(out)).toBe(false)
++  })
++
++  test("with --primary, puts only the questions whose labels mark them primary, and a later run without it asks the rest", async () => {
++    const out = path.join(ownTempFolder(), "answers.jsonl")
++    const [retries, budget] = FOUR_QUESTIONS.slice(2) as [(typeof FOUR_QUESTIONS)[number], (typeof FOUR_QUESTIONS)[number]]
++    const dir = ownWorkspace("primary", [
++      { ...retries, labels: { primary: true } },
++      { ...budget, labels: { primary: false } }
++    ])
++
++    const first = await ran(options({ workspaces: [dir], versions: ["rag"], out, primary: true }), EVERY_ANSWER_AND_CHECK)
++
++    expect(first.status).toBe(0)
++    expect(keysOf(linesOf(out))).toEqual(["primary retries rag"])
++    expect(first.stdout).toContain("0 answers were there already, and 0 are still to ask\n")
++
++    const second = await ran(options({ workspaces: [dir], versions: ["rag"], out }), EVERY_ANSWER_AND_CHECK)
++
++    expect(second.status).toBe(0)
++    expect(keysOf(linesOf(out))).toEqual(["primary budget rag", "primary retries rag"])
++    expect(second.stdout).toContain("1 answers were there already, and 0 are still to ask\n")
++  })
++
+   test("refuses agent and product without prepared homes, before it starts a core", async () => {
+     const out = path.join(ownTempFolder(), "answers.jsonl")
+     const dir = ownWorkspace("coreless", FOUR_QUESTIONS.slice(2, 3))
+@@ -689,6 +784,20 @@ function capReplaced(request: ScriptedLlm["extractRequests"][number]): ReplyStep
+   return [JSON.stringify({ claims: [{ ...claim, new_topic: "What is the webhook retry cap?", ...empty }] })]
+ }
+ 
++/** The chunks a search on a workspace's prepared home brings, best first, each with the objects it was cut from. */
++async function chunksOn(homes: string, workspace: string, query: string): Promise<{ chunkId: string; objectIds: string[] }[]> {
++  const home = homeFiles(homes, workspace, "on").home
++  return withCore({ home, client: "test", platform: createTestPlatform() }, async (client) => {
++    const { hits } = await client.call("search.query", { query, limit: 5 })
++    const chunks: { chunkId: string; objectIds: string[] }[] = []
++    for (const { chunkId } of hits) {
++      const { spans } = await client.call("search.open", { chunkId })
++      chunks.push({ chunkId, objectIds: [...new Set(spans.map((span) => span.objectId))] })
++    }
++    return chunks
++  })
++}
++
+ /** Prepares both homes of a workspace folder on cores of test doubles, whose extraction model reads the cap's decision. */
+ async function preparedHomes(dir: string, homes: string, read: typeof decidingTheCap = decidingTheCap): Promise<void> {
+   const clock = new FakeClock(AFTER_THE_WORKSPACE)
+@@ -716,7 +825,14 @@ describe("the arguments of answers", () => {
+       limitUsd: 5,
+       concurrency: 4,
+       question: undefined,
+-      homes: undefined
++      homes: undefined,
++      picks: undefined,
++      primary: false
++    })
++    expect(parseAnswersArgs([...needed, "--homes", "homes", "--picks", "picks.jsonl", "--primary"])).toMatchObject({
++      homes: "homes",
++      picks: "picks.jsonl",
++      primary: true
+     })
+     expect(parseAnswersArgs([...needed, "--workspace", "two", "--limit-usd", "0.5", "--concurrency", "2"])).toMatchObject({
+       workspaces: ["one", "two"],
+@@ -744,7 +860,10 @@ describe("the arguments of answers", () => {
+     [[...needed, "--seed", "1"]],
+     [[...needed, "extra"]],
+     [["--workspace", "one", "--workspace", "two", "--versions", "rag", "--question", "owner"]],
+-    [["--workspace", "one", "--versions", "rag", "--question", ""]]
++    [["--workspace", "one", "--versions", "rag", "--question", ""]],
++    [["--workspace", "one", "--versions", "rag", "--question", "owner", "--primary"]],
++    [[...needed, "--picks", ""]],
++    [[...needed, "--primary", "yes"]]
+   ])("%j are not understood", (args) => {
+     expect(parseAnswersArgs(args)).toBeUndefined()
+   })
+diff --git a/packages/evals/test/answers/line.test.ts b/packages/evals/test/answers/line.test.ts
+index ee06e2a0..d1c40e65 100644
+--- a/packages/evals/test/answers/line.test.ts
++++ b/packages/evals/test/answers/line.test.ts
+@@ -33,7 +33,9 @@ const LATER: Record<string, [string, string]> = {
+   "rag-new": ["hits", "fast"],
+   "rag-history-new": ["hits", "fast"],
+   "timeline-tracker": ["hits", "fast"],
+-  "wide-full": ["wide-pack", "fast"]
++  "wide-full": ["wide-pack", "fast"],
++  "rag-deep": ["deep", "fast"],
++  "decision-index": ["picked", "fast"]
+ }
+ 
+ describe("the later versions", () => {
+@@ -76,6 +78,11 @@ describe("the later versions", () => {
+     expect(VERSIONS["wide-full"]).toEqual({ ...VERSIONS["rag-wide"], evidence: "wide-pack" })
+   })
+ 
++  test("rag-deep and decision-index are shown as rag-wide is, and differ from it and from each other in what fills them alone", () => {
++    expect(VERSIONS["rag-deep"]).toEqual({ ...VERSIONS["rag-wide"], evidence: "deep" })
++    expect(VERSIONS["decision-index"]).toEqual({ ...VERSIONS["rag-wide"], evidence: "picked" })
++  })
++
+   test.each(Object.keys(LATER))("an answer of %s can be kept in the answers file", (version) => {
+     const line = { ...LINE, version }
+ 
+diff --git a/packages/evals/test/answers/shown.test.ts b/packages/evals/test/answers/shown.test.ts
+index dabc8620..db84625c 100644
+--- a/packages/evals/test/answers/shown.test.ts
++++ b/packages/evals/test/answers/shown.test.ts
+@@ -1,10 +1,11 @@
+ import { describe, expect, test } from "vitest"
++import { EVIDENCE_BUDGET } from "../../src/answers/budget"
+ import type { Evidence, Excerpt, Searched } from "../../src/answers/evidence"
+ import { PROMPTED_VERSION_NAMES, VERSION_NAMES, VERSIONS } from "../../src/answers/line"
+ import { showLineDays, showWide, wideHits } from "../../src/answers/lineDays"
+ import { showPack, type EvidencePack } from "../../src/answers/pack"
+ import { showEvidence } from "../../src/answers/prompt"
+-import { homeOf, homesOf, PACKS, shownFor, type Gathered, type PackSetting, type WorkspaceView } from "../../src/answers/shown"
++import { budgetedFor, homeOf, homesOf, PACKS, shownFor, type Gathered, type PackSetting, type WorkspaceView } from "../../src/answers/shown"
+ import { showSameLayout } from "../../src/answers/statements"
+ import { EXCERPTS, ITEMS } from "./support"
+ 
+@@ -69,9 +70,15 @@ const FIRST = searched([...EXCERPTS, DECISION_CHUNK], 90)
+ const LATER = searched([DECISION_CHUNK], 30)
+ const BUILT_PACK = pack(OFF.excerpts, "decision (slack), written 2026-10-28, the latest read: Decision: cap webhook retries at 3")
+ const FULL_PACK = pack(ON.excerpts, "proposal (meeting), decided aloud in a meeting on 2026-11-02, not written down yet: let's make it 4")
++// The widest search and the picked chunks: each brings an excerpt too long for the budget between two that fit it.
++const TOO_LONG: Excerpt = { ...DECISION_CHUNK, chunkId: "chunk-long-0", text: "long ".repeat(EVIDENCE_BUDGET / 5) }
++const DEEP = searched([CHANNEL, TOO_LONG, ISSUE], 70)
++const PICKED = { excerpts: [DECISION_CHUNK, TOO_LONG, CHANNEL], retrievalMs: 4 }
+ const GATHERED: Gathered = {
+   evidence: { on: ON, off: OFF },
+   wide: { first: FIRST, later: LATER },
++  deep: DEEP,
++  picked: PICKED,
+   packs: [
+     { setting: BUILT, pack: BUILT_PACK, opened: [DECISION_CHUNK], ms: 12 },
+     { setting: FULL, pack: FULL_PACK, opened: [DECISION_CHUNK], ms: 18 }
+@@ -167,4 +174,27 @@ describe("what a version is shown", () => {
+   test("a version shown a pack that was not made for it is not answered on another", () => {
+     expect(() => shownFor("full-no-marks", QUESTION, GATHERED, VIEW)).toThrow("no pack was made for full-no-marks")
+   })
++
++  test("rag-deep is shown the hits of the widest search that fit the budget, in the time of that search", () => {
++    const shown = shownFor("rag-deep", QUESTION, GATHERED, VIEW)
++
++    expect(shown).toEqual({ ...showLineDays([CHANNEL, ISSUE], VIEW.days()), retrievalMs: 70, factsMs: 0 })
++    expect(budgetedFor("deep", GATHERED, VIEW.days())).toEqual([CHANNEL, ISSUE])
++  })
++
++  test("decision-index is shown the picked chunks that fit the budget, in their order and in the time of their opening", () => {
++    const shown = shownFor("decision-index", QUESTION, GATHERED, VIEW)
++
++    expect(shown).toEqual({ ...showLineDays([DECISION_CHUNK, CHANNEL], VIEW.days()), retrievalMs: 4, factsMs: 0 })
++    expect(budgetedFor("picked", GATHERED, VIEW.days())).toEqual([DECISION_CHUNK, CHANNEL])
++  })
++
++  test.each([
++    ["rag-deep", "deep"],
++    ["decision-index", "picked"]
++  ] as const)("%s is not answered where nothing was gathered for it", (version, evidence) => {
++    const without = { ...GATHERED, deep: undefined, picked: undefined }
++
++    expect(() => shownFor(version, QUESTION, without, VIEW)).toThrow(`nothing was gathered for a version shown ${evidence} evidence`)
++  })
+ })
+diff --git a/packages/evals/test/answers/workspace.test.ts b/packages/evals/test/answers/workspace.test.ts
+index fb22d91b..60a0f6ed 100644
+--- a/packages/evals/test/answers/workspace.test.ts
++++ b/packages/evals/test/answers/workspace.test.ts
+@@ -1,7 +1,7 @@
+ import fs from "node:fs"
+ import path from "node:path"
+ import { describe, expect, test } from "vitest"
+-import { readVersions } from "../../src/answers/workspace"
++import { readVersions, readWorkspace } from "../../src/answers/workspace"
+ import { ownTempFolder } from "../support"
+ import { documentVersion, message, person } from "./events"
+ 
+@@ -24,6 +24,32 @@ function folderOf(files: Record<string, readonly unknown[] | string>): string {
+   return dir
+ }
+ 
++describe("a workspace folder's questions", () => {
++  test("are read with their last day and with whether their labels mark them primary, and with nothing of their gold answers", () => {
++    const question = { id: "retries", kind: "changed", question: "What is the cap on webhook retries?", answer: "3" }
++    const dir = folderOf({
++      "workspace.json": JSON.stringify({ name: "made-up", end: "2026-11-06T18:00:00.000Z" }),
++      "questions.json": JSON.stringify([
++        { ...question, labels: { primary: true, changes: 2 } },
++        { ...question, id: "owner", labels: { changes: 0 } },
++        { ...question, id: "budget" }
++      ])
++    })
++
++    expect(readWorkspace(dir)).toEqual({
++      dir,
++      name: "made-up",
++      today: "2026-11-06",
++      questions: ["retries", "owner", "budget"].map((id) => ({
++        id,
++        kind: "changed",
++        question: "What is the cap on webhook retries?",
++        primary: id === "retries"
++      }))
++    })
++  })
++})
++
+ describe("the versions a workspace folder holds", () => {
+   test("are read stream by stream in the order of their names, line by line, as a core loads the folder", () => {
+     const dir = folderOf({
+diff --git a/packages/evals/test/cli.test.ts b/packages/evals/test/cli.test.ts
+index 39c7d317..5f96b2ff 100644
+--- a/packages/evals/test/cli.test.ts
++++ b/packages/evals/test/cli.test.ts
+@@ -49,6 +49,7 @@ const USAGE = `usage: pnpm eval <command>
+                      told otherwise, then --warm calls back to back, from 1 to 500 and 50 unless told otherwise; print
+                      the median, the 95th percentile and the slowest of each, and keep no reply
+   answers --workspace <dir> [--workspace <dir> …] --versions <a,b,…> --out <file> [--limit-usd <n>] [--concurrency <n>] [--homes <dir>]
++          [--picks <file>] [--primary]
+                      load each workspace folder into a core of its own, or with --homes start a core on each home of it
+                      that prepare made, with the key in OPENAI_API_KEY, put every question of its questions.json to each
+                      named version of the answerer (rag, rag-recheck, rag-history, timeline, timeline-nocheck,
+@@ -58,12 +59,16 @@ const USAGE = `usage: pnpm eval <command>
+                      timeline-built-small and timeline-full-small, and rag-new, rag-history-new and timeline-tracker, shown
+                      what rag, rag-history and timeline are under the later versions' prompt, and wide-full, shown what
+                      rag-wide is with the records and marks of timeline-full's pack; those shown the product's
+-                     pack only with --homes; and agent and product, answered by the core of the home that links by meaning
++                     pack only with --homes; rag-deep, shown as many of the 50 top hits as fit 12000 characters, and
++                     decision-index, shown as many of the chunks <file> names for the question as fit them, a JSON line
++                     for each question with its workspace, its questionId and its chunkIds in a home, best first, only
++                     with --homes and --picks; and agent and product, answered by the core of the home that links by meaning
+                      with its own models, only with --homes: agent by its deeper search offered search and read alone, and
+                      product by its own answer to the question typed),
+                      <n> questions at a time, 4 unless told otherwise, and append a line for each answer to <file>; what
+                      the file holds an answer of is not asked again, and the run stops once the answers it wrote cost more
+-                     than <n> dollars, 5 unless told otherwise
++                     than <n> dollars, 5 unless told otherwise; with --primary, only the questions whose labels mark
++                     them primary are put
+   answers --workspace <dir> --versions <a,b,…> --question "<text or id>"
+                      put that one question to the versions and print their answers under each other; nothing is kept
+   prepare --workspace <dir> [--workspace <dir> …] --homes <dir> [--linking on|off|both] [--concurrency <n>] --limit-usd <n> [--again]
+diff --git a/packages/evals/results/decision-index/decision_index.py b/packages/evals/results/decision-index/decision_index.py
+new file mode 100644
+index 00000000..65d96b13
+--- /dev/null
++++ b/packages/evals/results/decision-index/decision_index.py
+@@ -0,0 +1,374 @@
++#!/usr/bin/env python3
++"""Makes the picks file that `pnpm eval answers --versions decision-index --picks <file>` answers on.
++
++The decision index is read at ingest to find, never to decide. A small model reads each chunk of a prepared home once and lists
++what the chunk settles: for each statement one plain sentence that names the thing and its value, and the question that sentence
++answers. Those sentences are embedded beside the chunk. A question is then ranked against the chunks by meaning alone, a chunk
++scoring as the best of its own vector and its sentences' vectors, and the chunks that settle something come before all others.
++Nothing the model wrote is shown to the model that answers: that one reads the chunks themselves, with their dates.
++
++It reads a workspace's questions for their ids and words alone, never their answers. Every call of the small model is kept with
++its model, its raw reply and its cost, by a hash of the request, and every vector by a hash of its text: a second run asks nothing
++again. The key is read from OPENAI_API_KEY and is never printed or written.
++
++usage: python3 decision_index.py --homes <dir> --cache <dir> --out <picks.jsonl> --workspace <dir> [--workspace <dir> ...]
++           [--summary <file>] [--limit-usd <n>]
++"""
++import argparse
++import hashlib
++import json
++import os
++import re
++import sqlite3
++import sys
++import threading
++import time
++import urllib.error
++import urllib.request
++from concurrent.futures import ThreadPoolExecutor
++
++import numpy as np
++
++NOTES_MODEL = "gpt-6-luna"
++NOTES_EFFORT = "none"
++NOTES_VERSION = "find-1"
++# A reply cut off at the first limit is asked again with room for a long list.
++FIRST_OUTPUT_TOKENS = 600
++LONG_OUTPUT_TOKENS = 4000
++EMBEDDING_MODEL = "text-embedding-3-small"
++DIMENSIONS = 512
++# The chunks the small model reads. An issue or a pull request is not read: its fields are values already.
++READ_KINDS = ("thread", "window", "meeting", "document")
++ITEM_KINDS = ("issue", "pull_request")
++# How many chunks are named for a question: more than the answers command opens.
++MOST_PICKED = 100
++LANES = 24
++EMBEDDING_BATCH = 1000
++# Dollars for a million tokens, as the core's price list has them.
++PRICES = {"gpt-6-luna": dict(input=0.1, cached=0.01, write=0.125, output=0.5), "text-embedding-3-small": dict(input=0.02)}
++# An issue's key or a pull request's number as people write one: ENG-101, #214.
++WRITTEN_KEY = re.compile(r"(?<![\w#/-])(?:[A-Z][A-Z0-9]*-\d+|#\d+)(?![\w-])")
++
++INSTRUCTIONS = """You index one excerpt of a software team's chat, meeting or document so that it can be found later. You do not judge what is true or current, and you add nothing the excerpt does not say.
++
++List every statement in the excerpt that settles or changes something a person could later ask the value of: a number, a limit, a duration, a date, an owner, a vendor, a choice between options, a rule.
++- For each, write "says": one plain sentence that names the thing and gives its value, complete enough to be understood without the excerpt. Where the excerpt says "it" or "that", name what is meant, if the excerpt itself tells. Keep the value word for word.
++- Then write "answers": the question that sentence answers, in general words, as someone who has not read the excerpt would ask it. Do not put the value in the question.
++- A statement for a narrower case than the general rule is listed with that case named.
++
++Do not list a question, a guess, a proposal nobody accepts, a reminder, a request for help, small talk, or talk that names a thing without settling a value of it.
++
++Example. Excerpt:
++#design-system: Can we revisit the body font? It reads badly on small screens.
++Dana Whitlock (2026-03-02 10:15): Can we revisit the body font? It reads badly on small screens.
++Lee Marchetti (2026-03-02 10:17): Fine, go with Inter.
++Reply: {"statements": [{"says": "The body font is changed to Inter.", "answers": "Which typeface is used for body text?"}]}
++
++Example. Excerpt:
++#design-system, 2026-03-04 09:30
++Dana Whitlock (2026-03-04 09:31): Does anyone have the specimen sheet for the body font handy?
++Reply: {"statements": []}
++
++Reply with JSON only, in this form: {"statements": [{"says": "...", "answers": "..."}]}. An excerpt that settles nothing gets {"statements": []}."""
++
++SCHEMA = {
++    "type": "object",
++    "additionalProperties": False,
++    "required": ["statements"],
++    "properties": {
++        "statements": {
++            "type": "array",
++            "items": {
++                "type": "object",
++                "additionalProperties": False,
++                "required": ["says", "answers"],
++                "properties": {"says": {"type": "string"}, "answers": {"type": "string"}},
++            },
++        }
++    },
++}
++
++_lock = threading.Lock()
++
++
++def api_key():
++    key = os.environ.get("OPENAI_API_KEY")
++    if not key:
++        sys.exit("no key to ask with: set OPENAI_API_KEY")
++    return key
++
++
++def post(path, body, timeout):
++    """One call of the provider, asked again after a failure that another try can mend."""
++    data = json.dumps(body).encode()
++    for attempt in range(7):
++        try:
++            request = urllib.request.Request(
++                f"https://api.openai.com/v1/{path}", data=data, headers={"Authorization": f"Bearer {api_key()}", "Content-Type": "application/json"}
++            )
++            with urllib.request.urlopen(request, timeout=timeout) as response:
++                return json.load(response)
++        except urllib.error.HTTPError as err:
++            # A request the provider turns down for what it holds would fail the same way again.
++            if err.code in (400, 401, 403, 404):
++                raise RuntimeError(f"the provider refused the request with {err.code}") from err
++            if attempt == 6:
++                raise
++        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
++            if attempt == 6:
++                raise
++        time.sleep(min(60, 2**attempt))
++
++
++def read_chunks(db_file):
++    """The chunks of a prepared home as its core cut them, read with nothing written beside the file."""
++    con = sqlite3.connect(f"file:{db_file}?mode=ro&immutable=1", uri=True)
++    rows = con.execute("select id, source, unit_kind, title, text, spans_json from chunk order by rowid").fetchall()
++    con.close()
++    chunks = []
++    for chunk_id, source, unit_kind, title, text, spans in rows:
++        object_ids = list(dict.fromkeys(span["objectId"] for span in json.loads(spans)))
++        chunks.append(dict(id=chunk_id, source=source, unit_kind=unit_kind, title=title, text=text, objectIds=object_ids))
++    return chunks
++
++
++class Cassette:
++    """The small model's raw replies by the hash of their requests, one a line, in a file that is only ever added to."""
++
++    def __init__(self, file):
++        self.file = file
++        self.kept = {}
++        if os.path.exists(file):
++            with open(file) as f:
++                for line in f:
++                    if line.strip():
++                        row = json.loads(line)
++                        self.kept[row["key"]] = row
++        self.asked = 0
++        self.spent = 0.0
++
++    def ask(self, user, max_output_tokens):
++        body = {
++            "model": NOTES_MODEL,
++            "input": [{"role": "developer", "content": INSTRUCTIONS}, {"role": "user", "content": user}],
++            "reasoning": {"effort": NOTES_EFFORT},
++            "max_output_tokens": max_output_tokens,
++            "text": {"format": {"type": "json_schema", "name": "indexed_excerpt", "schema": SCHEMA, "strict": True}},
++            "store": False,
++        }
++        key = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
++        row = self.kept.get(key)
++        if row is None:
++            began = time.time()
++            reply = post("responses", body, 180)
++            usage = reply.get("usage") or {}
++            text = "".join(
++                content.get("text", "")
++                for item in reply.get("output") or []
++                if item.get("type") == "message"
++                for content in item.get("content") or []
++                if content.get("type") == "output_text"
++            )
++            row = dict(key=key, model=NOTES_MODEL, effort=NOTES_EFFORT, ms=round((time.time() - began) * 1000), usage=usage, text=text, status=reply.get("status"))
++            row["usd"] = cost_of(usage)
++            with _lock:
++                self.kept[key] = row
++                self.asked += 1
++                self.spent += row["usd"]
++                with open(self.file, "a") as f:
++                    f.write(json.dumps(row) + "\n")
++        try:
++            return json.loads(row["text"])
++        except (json.JSONDecodeError, TypeError):
++            return None
++
++    def cost(self):
++        return sum(row["usd"] for row in self.kept.values())
++
++
++def cost_of(usage):
++    price = PRICES[NOTES_MODEL]
++    details = usage.get("input_tokens_details") or {}
++    cached = details.get("cached_tokens", 0) or 0
++    written = details.get("cache_write_tokens", 0) or 0
++    fresh = usage.get("input_tokens", 0) - cached - written
++    return (fresh * price["input"] + cached * price["cached"] + written * price["write"] + usage.get("output_tokens", 0) * price["output"]) / 1e6
++
++
++class Vectors:
++    """Unit-length vectors by the hash of their text, in one file of keys and one of numbers."""
++
++    def __init__(self, base):
++        self.keys_file, self.vectors_file = f"{base}.keys.json", f"{base}.vectors.npy"
++        self.keys, self.vectors = {}, np.zeros((0, DIMENSIONS), dtype=np.float32)
++        if os.path.exists(self.keys_file):
++            with open(self.keys_file) as f:
++                self.keys = json.load(f)
++            self.vectors = np.load(self.vectors_file)
++        self.tokens = 0
++
++    def get(self, texts):
++        key = lambda text: hashlib.sha256(f"{EMBEDDING_MODEL}\n{DIMENSIONS}\n{text}".encode()).hexdigest()
++        missing = [text for text in dict.fromkeys(texts) if key(text) not in self.keys]
++        if missing:
++            new = []
++            for start in range(0, len(missing), EMBEDDING_BATCH):
++                batch = [text if text.strip() else " " for text in missing[start : start + EMBEDDING_BATCH]]
++                reply = post("embeddings", {"model": EMBEDDING_MODEL, "input": batch, "dimensions": DIMENSIONS}, 120)
++                new.extend(row["embedding"] for row in sorted(reply["data"], key=lambda row: row["index"]))
++                self.tokens += reply["usage"]["total_tokens"]
++            base = len(self.vectors)
++            self.vectors = np.vstack([self.vectors, np.array(new, dtype=np.float32)])
++            for place, text in enumerate(missing):
++                self.keys[key(text)] = base + place
++            np.save(self.vectors_file, self.vectors)
++            with open(self.keys_file, "w") as f:
++                json.dump(self.keys, f)
++        found = self.vectors[[self.keys[key(text)] for text in texts]] if texts else np.zeros((0, DIMENSIONS), dtype=np.float32)
++        norms = np.linalg.norm(found, axis=1, keepdims=True)
++        return found / np.where(norms == 0, 1, norms)
++
++
++def notes_of(chunks, cassette):
++    """What the small model says each chunk settles, by the chunk's place: a list of statements, empty where it settles nothing."""
++
++    def read(place):
++        chunk = chunks[place]
++        excerpt = f"{chunk['title']}\n{chunk['text']}"
++        reply = cassette.ask(excerpt, FIRST_OUTPUT_TOKENS)
++        if reply is None:
++            reply = cassette.ask(excerpt, LONG_OUTPUT_TOKENS)
++        statements = [s for s in (reply or {}).get("statements", []) if s.get("says", "").strip()]
++        return place, statements, reply is None
++
++    todo = [place for place, chunk in enumerate(chunks) if chunk["unit_kind"] in READ_KINDS and chunk["text"].strip()]
++    with ThreadPoolExecutor(max_workers=LANES) as pool:
++        results = list(pool.map(read, todo))
++    return {place: statements for place, statements, _ in results}, sum(1 for _, _, unread in results if unread)
++
++
++def tracker_key(object_id):
++    found = re.match(r"^issue:(.+)$", object_id) or re.match(r"^pull_request:.*(#\d+)$", object_id)
++    return found.group(1) if found else None
++
++
++class Index:
++    """A home's chunks with the vectors a question is ranked by, and which of them settle something."""
++
++    def __init__(self, chunks, notes, cache_base):
++        self.chunks = chunks
++        own, of_lines = Vectors(f"{cache_base}-chunks"), Vectors(f"{cache_base}-librarian")
++        self.chunk_vectors = own.get([f"{c['title']}\n{c['text']}" for c in chunks])
++        # One line for each sentence of the notes, and the place of the chunk it belongs to.
++        lines, owner = [], []
++        for place, statements in notes.items():
++            for statement in statements:
++                for text in (statement["says"], statement["answers"]):
++                    if text.strip():
++                        lines.append(text)
++                        owner.append(place)
++        self.owner = np.array(owner, dtype=np.int64)
++        self.line_vectors = of_lines.get(lines)
++        self.embedded_tokens = own.tokens + of_lines.tokens
++        noted = np.array([bool(notes.get(place)) for place in range(len(chunks))])
++        self.settled = noted | np.array([c["unit_kind"] in ITEM_KINDS for c in chunks])
++        self.lines = len(lines)
++
++    def ranked(self, question, question_vector):
++        """Every chunk's place, best first: those of an item the question names by key, then those that settle something, then the rest."""
++        # The Mac's own matrix library warns of a division here that never happens.
++        with np.errstate(all="ignore"):
++            scores = self.chunk_vectors @ question_vector
++            if self.lines:
++                best = np.full(len(self.chunks), -2.0, dtype=np.float32)
++                np.maximum.at(best, self.owner, self.line_vectors @ question_vector)
++                scores = np.maximum(scores, best)
++        by_meaning = [int(place) for place in np.argsort(-scores, kind="stable")]
++        order = [place for place in by_meaning if self.settled[place]] + [place for place in by_meaning if not self.settled[place]]
++        keys = {key.lower() for key in WRITTEN_KEY.findall(question)}
++        if not keys:
++            return order
++        named = [place for place in order if any((tracker_key(o) or "").lower() in keys for o in self.chunks[place]["objectIds"])]
++        taken = set(named)
++        return named + [place for place in order if place not in taken]
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument("--workspace", action="append", required=True, help="a workspace folder, for its name and its questions")
++    parser.add_argument("--homes", required=True, help="the folder of the homes prepare made")
++    parser.add_argument("--cache", required=True, help="where the small model's replies and the vectors are kept")
++    parser.add_argument("--out", required=True, help="the picks file to write")
++    parser.add_argument("--summary", help="a file for what each workspace's index came to")
++    parser.add_argument("--limit-usd", type=float, default=5.0, help="no further workspace is read once the run's calls cost more")
++    args = parser.parse_args()
++    os.makedirs(args.cache, exist_ok=True)
++    picks, summary, spent = [], [], 0.0
++    for folder in args.workspace:
++        if spent > args.limit_usd:
++            sys.exit(f"stopped: this run's calls cost ${spent:.2f}, more than the limit; the picks file was not written")
++        with open(os.path.join(folder, "workspace.json")) as f:
++            name = json.load(f)["name"]
++        with open(os.path.join(folder, "questions.json")) as f:
++            questions = [(q["id"], q["question"]) for q in json.load(f)]
++        chunks = read_chunks(os.path.join(args.homes, name, "on", "db", "kuroko.db"))
++        base = os.path.join(args.cache, name)
++        cassette = Cassette(f"{base}-librarian-{NOTES_VERSION}.cassette.jsonl")
++        began = time.time()
++        notes, unread = notes_of(chunks, cassette)
++        seconds = time.time() - began
++        index = Index(chunks, notes, base)
++        asked = Vectors(f"{base}-questions")
++        question_vectors = asked.get([words for _, words in questions])
++        embedded_usd = (index.embedded_tokens + asked.tokens) * PRICES[EMBEDDING_MODEL]["input"] / 1e6
++        times = []
++        for (question_id, words), vector in zip(questions, question_vectors):
++            began_ranking = time.perf_counter()
++            order = index.ranked(words, vector)
++            times.append((time.perf_counter() - began_ranking) * 1000)
++            picks.append(dict(workspace=name, questionId=question_id, chunkIds=[chunks[place]["id"] for place in order[:MOST_PICKED]]))
++        spent += cassette.spent + embedded_usd
++        summary.append(
++            dict(
++                workspace=name,
++                chunks=len(chunks),
++                read=len(notes),
++                unreadable=unread,
++                withNotes=sum(1 for statements in notes.values() if statements),
++                items=sum(1 for c in chunks if c["unit_kind"] in ITEM_KINDS),
++                settled=int(index.settled.sum()),
++                statements=sum(len(statements) for statements in notes.values()),
++                sentences=index.lines,
++                notesUsd=round(cassette.cost(), 6),
++                askedNow=cassette.asked,
++                embeddedTokensNow=index.embedded_tokens + asked.tokens,
++                embeddingUsdNow=round(embedded_usd, 6),
++                readingSeconds=round(seconds, 1),
++                rankingMsMedian=round(float(np.median(times)), 3),
++                questions=len(questions),
++            )
++        )
++        now = f"{cassette.asked} asked now for ${cassette.spent:.4f}, vectors for ${embedded_usd:.4f}"
++        print(f"{name}: {len(chunks)} chunks, {summary[-1]['settled']} settle something, {now}", file=sys.stderr)
++    with open(args.out, "w") as f:
++        for line in picks:
++            f.write(json.dumps(line) + "\n")
++    if args.summary:
++        made = dict(
++            notesModel=NOTES_MODEL,
++            notesEffort=NOTES_EFFORT,
++            notesVersion=NOTES_VERSION,
++            instructionsHash=hashlib.sha256(INSTRUCTIONS.encode()).hexdigest(),
++            embeddingModel=EMBEDDING_MODEL,
++            dimensions=DIMENSIONS,
++            mostPicked=MOST_PICKED,
++            workspaces=summary,
++        )
++        with open(args.summary, "w") as f:
++            json.dump(made, f, indent=2)
++            f.write("\n")
++    print(f"wrote {len(picks)} questions' picks to {args.out}", file=sys.stderr)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/packages/evals/src/answers/budget.ts b/packages/evals/src/answers/budget.ts
+new file mode 100644
+index 00000000..f4b47987
+--- /dev/null
++++ b/packages/evals/src/answers/budget.ts
+@@ -0,0 +1,29 @@
++import type { Excerpt } from "./evidence"
++import { withLineDays, type LineDays } from "./lineDays"
++import { excerptHead, excerptText } from "./prompt"
++
++/** How many characters of excerpts a version filled to a budget is shown: about what rag-wide's block held at its median in practice. */
++export const EVIDENCE_BUDGET = 12_000
++/** How many hits the widest search the core answers brings: `search.query` takes no higher limit. */
++export const DEEP_HITS = 50
++/** How many of a question's picked chunks are opened at most: more than fit the budget, since one too long for what is left is passed over. */
++export const MOST_PICKED = 100
++
++const BETWEEN_PIECES = "\n\n".length
++
++/**
++ * The excerpts that fit a budget of characters, in their order: each next one is taken whose piece of the block, with its lines'
++ * days and the blank line after it, still fits what is left.
++ */
++export function withinBudget(excerpts: readonly Excerpt[], days: LineDays, budget: number = EVIDENCE_BUDGET): Excerpt[] {
++  const taken: Excerpt[] = []
++  let left = budget
++  for (const excerpt of excerpts) {
++    const [dated = excerpt] = withLineDays([excerpt], days)
++    const piece = `${excerptHead(dated, `E${taken.length + 1}`)}\n${excerptText(dated, true)}`
++    if (piece.length + BETWEEN_PIECES > left) continue
++    taken.push(excerpt)
++    left -= piece.length + BETWEEN_PIECES
++  }
++  return taken
++}
+diff --git a/packages/evals/src/answers/picks.ts b/packages/evals/src/answers/picks.ts
+new file mode 100644
+index 00000000..f9893543
+--- /dev/null
++++ b/packages/evals/src/answers/picks.ts
+@@ -0,0 +1,51 @@
++import { createHash } from "node:crypto"
++import fs from "node:fs"
++import { z } from "zod"
++
++/** The chunks picked for each question, as a run holds a picks file. */
++export interface Picks {
++  /** A hash of the file: answers made from two files are not answers to one ranking. */
++  hash: string
++  /** The chunks picked for a question, best first, by their ids in the workspace's home; undefined for a question the file does not name. */
++  of(workspace: string, questionId: string): readonly string[] | undefined
++}
++
++// One line of a picks file: the chunks an index made outside the core ranks for one question, best first.
++const LINE_SCHEMA = z.strictObject({
++  workspace: z.string().min(1),
++  questionId: z.string().min(1),
++  chunkIds: z.array(z.string().min(1))
++})
++
++/** Reads a picks file, one JSON line a question; throws on a line that is none, and on a question named twice. */
++export function readPicks(file: string): Picks {
++  const bytes = fs.readFileSync(file)
++  const picked = new Map<string, readonly string[]>()
++  const lines = bytes.toString("utf8").split("\n")
++  for (const [index, line] of lines.entries()) {
++    if (line.trim() === "") continue
++    const read = LINE_SCHEMA.safeParse(parsed(line))
++    if (!read.success) throw new Error(`line ${index + 1} of ${file} names no question's picked chunks`)
++    const key = keyOf(read.data.workspace, read.data.questionId)
++    if (picked.has(key)) throw new Error(`line ${index + 1} of ${file} names a question the file named before`)
++    picked.set(key, read.data.chunkIds)
++  }
++  return {
++    hash: createHash("sha256").update(bytes).digest("hex"),
++    of: (workspace, questionId) => picked.get(keyOf(workspace, questionId))
++  }
++}
++
++/** A line as JSON; undefined for a line that is none. */
++function parsed(line: string): unknown {
++  try {
++    return JSON.parse(line)
++  } catch (err) {
++    if (!(err instanceof SyntaxError)) throw err
++    return undefined
++  }
++}
++
++function keyOf(workspace: string, questionId: string): string {
++  return JSON.stringify([workspace, questionId])
++}
+diff --git a/packages/evals/test/answers/budget.test.ts b/packages/evals/test/answers/budget.test.ts
+new file mode 100644
+index 00000000..05b8a599
+--- /dev/null
++++ b/packages/evals/test/answers/budget.test.ts
+@@ -0,0 +1,59 @@
++import { describe, expect, test } from "vitest"
++import { DEEP_HITS, EVIDENCE_BUDGET, MOST_PICKED, withinBudget } from "../../src/answers/budget"
++import type { Excerpt } from "../../src/answers/evidence"
++import type { LineDays } from "../../src/answers/lineDays"
++import { excerptHead } from "../../src/answers/prompt"
++
++const NO_DAYS: LineDays = new Map()
++const BLANK_LINE = 2
++
++function excerpt(chunkId: string, text: string, objectIds: string[] = [`message:${chunkId}`]): Excerpt {
++  return { chunkId, source: "slack", title: "#billing", ts: "2026-10-28T09:00:00.000Z", text, objectIds }
++}
++
++/** What an excerpt takes of a budget when it is the first one taken: its head, a line break, its text and the blank line after it. */
++function costOf(one: Excerpt, text = one.text): number {
++  return excerptHead(one, "E1").length + 1 + text.length + BLANK_LINE
++}
++
++describe("the excerpts that fit a budget of characters", () => {
++  test("the budget is 12,000 characters, the widest search brings 50 hits, and 100 picked chunks are opened at most", () => {
++    expect([EVIDENCE_BUDGET, DEEP_HITS, MOST_PICKED]).toEqual([12_000, 50, 100])
++  })
++
++  test("an excerpt is taken at a budget of its head, its text and the blank line after it, and not at one character less", () => {
++    const one = excerpt("a", "Ada Quill (2026-10-28 09:00): Decision: cap webhook retries at 3")
++
++    expect(withinBudget([one], NO_DAYS, costOf(one))).toEqual([one])
++    expect(withinBudget([one], NO_DAYS, costOf(one) - 1)).toEqual([])
++  })
++
++  test("are taken in their order, and one too long for what is left is passed over for the next that fits", () => {
++    const first = excerpt("a", "short")
++    const long = excerpt("b", "long ".repeat(200))
++    const last = excerpt("c", "short too")
++
++    expect(withinBudget([first, long, last], NO_DAYS, costOf(first) + costOf(last))).toEqual([first, last])
++    expect(withinBudget([first, long, last], NO_DAYS, costOf(first) + costOf(long) + costOf(last))).toEqual([first, long, last])
++  })
++
++  test("a document's lines count with the days they are shown with", () => {
++    const line = "The cap on retries is 3."
++    const document = excerpt("d", line, ["document:design-notes"])
++    const days: LineDays = new Map([[JSON.stringify(["slack", "document:design-notes"]), new Map([[line, "2026-10-20"]])]])
++    const dated = costOf(document, `[first written 2026-10-20] ${line}`)
++
++    expect(withinBudget([document], days, dated)).toEqual([document])
++    expect(withinBudget([document], days, dated - 1)).toEqual([])
++    expect(withinBudget([document], NO_DAYS, costOf(document))).toEqual([document])
++  })
++
++  test("the tenth excerpt taken counts the longer label it is shown under", () => {
++    const nine = Array.from({ length: 9 }, (_, index) => excerpt(`n${index}`, "text"))
++    const tenth = excerpt("t", "text")
++    const first = nine.reduce((sum, one) => sum + costOf(one), 0)
++
++    expect(withinBudget([...nine, tenth], NO_DAYS, first + costOf(tenth) + 1)).toHaveLength(10)
++    expect(withinBudget([...nine, tenth], NO_DAYS, first + costOf(tenth))).toHaveLength(9)
++  })
++})
+diff --git a/packages/evals/test/answers/picks.test.ts b/packages/evals/test/answers/picks.test.ts
+new file mode 100644
+index 00000000..b41833b2
+--- /dev/null
++++ b/packages/evals/test/answers/picks.test.ts
+@@ -0,0 +1,44 @@
++import { createHash } from "node:crypto"
++import fs from "node:fs"
++import path from "node:path"
++import { describe, expect, test } from "vitest"
++import { readPicks } from "../../src/answers/picks"
++import { ownTempFolder } from "../support"
++
++function fileOf(text: string): string {
++  const file = path.join(ownTempFolder(), "picks.jsonl")
++  fs.writeFileSync(file, text)
++  return file
++}
++
++const RETRIES = { workspace: "team-1", questionId: "retries", chunkIds: ["b", "a"] }
++const OWNER = { workspace: "team-2", questionId: "retries", chunkIds: [] }
++
++describe("a picks file", () => {
++  test("names each question's chunks in their order, by its workspace and its id, and passes over a blank line", () => {
++    const text = `${JSON.stringify(RETRIES)}\n\n${JSON.stringify(OWNER)}\n`
++
++    const picks = readPicks(fileOf(text))
++
++    expect(picks.of("team-1", "retries")).toEqual(["b", "a"])
++    expect(picks.of("team-2", "retries")).toEqual([])
++    expect(picks.of("team-1", "owner")).toBeUndefined()
++    expect(picks.hash).toBe(createHash("sha256").update(text).digest("hex"))
++  })
++
++  test.each([
++    ["no JSON", '{"workspace": "team-1",'],
++    ["no question's chunks", JSON.stringify({ workspace: "team-1", questionId: "owner" })],
++    ["chunks with another member beside them", JSON.stringify({ ...RETRIES, questionId: "owner", rank: 1 })]
++  ])("is not read past a line that is %s, which is named", (_, line) => {
++    const file = fileOf(`${JSON.stringify(RETRIES)}\n${line}\n`)
++
++    expect(() => readPicks(file)).toThrow(`line 2 of ${file} names no question's picked chunks`)
++  })
++
++  test("is not read past a question it named before", () => {
++    const file = fileOf(`${JSON.stringify(RETRIES)}\n${JSON.stringify(OWNER)}\n${JSON.stringify({ ...RETRIES, chunkIds: ["c"] })}\n`)
++
++    expect(() => readPicks(file)).toThrow(`line 3 of ${file} names a question the file named before`)
++  })
++})

@@ -12,6 +12,7 @@ import type { EvalHost } from "../cli"
 import { inCalendarZone } from "../extraction/command"
 import { homeFiles, LINKINGS, readPrepared, workspaceHash, type Linking } from "../prepare/homes"
 import { answerVersion, type Asked, type ShownEvidence } from "./answer"
+import { DEEP_HITS, EVIDENCE_BUDGET, MOST_PICKED } from "./budget"
 import { coreAnswerer, type CoreAnswerer } from "./coreAnswer"
 import { ITEMS_IN_PLAY, MOST_TRACKER_ITEMS, TOP_HITS, type Evidence, type Excerpt } from "./evidence"
 import { EVERY_KIND_PROMPT_HASH } from "./everyKindHash"
@@ -20,13 +21,16 @@ import {
   isCoreVersion,
   isPromptedVersion,
   VERSION_NAMES,
+  VERSIONS,
   type AnswerLine,
   type PromptedVersionName,
   type VersionName
 } from "./line"
 import { ANSWER_MODELS, ANSWER_ROLES, EMBEDDING_MODEL, KEY_NAME, openModels, PROVIDER } from "./models"
+import { readPicks, type Picks } from "./picks"
 import { CHECK_EFFORT, PROMPT_HASH, readJson } from "./prompt"
 import {
+  budgetedFor,
   gatherFor,
   homesOf,
   MOST_PACKED,
@@ -37,7 +41,8 @@ import {
   workspaceView,
   type Cores,
   type Gathered,
-  type Packed
+  type Packed,
+  type WorkspaceView
 } from "./shown"
 import { readWorkspace, type Workspace } from "./workspace"
 
@@ -57,6 +62,10 @@ export interface AnswersOptions {
   question: string | undefined
   /** The folder of the homes `prepare` made, which the versions answer on; undefined for a core of the run's own for each workspace. */
   homes: string | undefined
+  /** The file that names the chunks picked for each question, for a version shown those; undefined where no version is. */
+  picks: string | undefined
+  /** Whether only the primary questions are asked. */
+  primary: boolean
 }
 
 export interface AnswersSeams {
@@ -82,6 +91,10 @@ interface Meta {
   everyKindPromptHash: string
   /** The prepared homes answered on, for a run that answers on them: each home by a hash of what its preparation came to. */
   homes?: { dir: string; prepared: Record<string, string>; mostPacked: number; packs: typeof PACKS }
+  /** What the versions filled to a budget are filled by: its characters, the widest search's hits and the most picked chunks opened. */
+  budget: { characters: number; deepHits: number; mostPicked: number }
+  /** A hash of the picks file, for a run that was given one. */
+  picks?: string
   /** The commit the code was at when the file was last written to; null where no checkout says. */
   commit: string | null
 }
@@ -94,6 +107,7 @@ interface Run {
   apiKey: string
   seams: AnswersSeams
   homes: string | undefined
+  picks: Picks | undefined
 }
 
 const EXIT_DONE = 0
@@ -121,7 +135,9 @@ export function parseAnswersArgs(args: string[]): AnswersOptions | undefined {
         "limit-usd": { type: "string" },
         concurrency: { type: "string" },
         question: { type: "string" },
-        homes: { type: "string" }
+        homes: { type: "string" },
+        picks: { type: "string" },
+        primary: { type: "boolean" }
       },
       strict: true,
       allowPositionals: false
@@ -130,7 +146,7 @@ export function parseAnswersArgs(args: string[]): AnswersOptions | undefined {
     if (err instanceof Error && "code" in err && typeof err.code === "string" && err.code.startsWith("ERR_PARSE_ARGS_")) return undefined
     throw err
   }
-  const { workspace: workspaces = [], versions: named, out, question, homes } = values
+  const { workspace: workspaces = [], versions: named, out, question, homes, picks, primary = false } = values
   const limit = values["limit-usd"] ?? String(DEFAULT_LIMIT_USD)
   const concurrency = values.concurrency ?? String(DEFAULT_CONCURRENCY)
   if (!Array.isArray(workspaces) || typeof named !== "string" || typeof limit !== "string" || typeof concurrency !== "string")
@@ -140,9 +156,12 @@ export function parseAnswersArgs(args: string[]): AnswersOptions | undefined {
   if (workspaces.length === 0 || !everyVersionOnce || !/^\d+(\.\d+)?$/.test(limit) || !/^[1-9]\d?$/.test(concurrency)) return undefined
   if ((out !== undefined && typeof out !== "string") || (question !== undefined && typeof question !== "string")) return undefined
   if (homes !== undefined && (typeof homes !== "string" || homes === "")) return undefined
+  if ((picks !== undefined && (typeof picks !== "string" || picks === "")) || typeof primary !== "boolean") return undefined
+  // One question is asked whatever it is, so the two cannot be told together.
+  if (primary && question !== undefined) return undefined
   // One question is printed and not kept, so it takes no file; every other run is kept in one.
   if (question === undefined ? out === undefined : workspaces.length !== 1 || question === "") return undefined
-  return { workspaces, versions, out, limitUsd: Number(limit), concurrency: Number(concurrency), question, homes }
+  return { workspaces, versions, out, limitUsd: Number(limit), concurrency: Number(concurrency), question, homes, picks, primary }
 }
 
 function isVersion(name: string): name is VersionName {
@@ -176,6 +195,11 @@ export async function runAnswers(options: AnswersOptions, host: EvalHost, seams:
     host.stderr.write(`${byCore} is answered by a core on the homes prepare made: give --homes\n`)
     return EXIT_NOT_DONE
   }
+  const picked = options.versions.find((version) => isPromptedVersion(version) && VERSIONS[version].evidence === "picked")
+  if (picked !== undefined && (options.homes === undefined || options.picks === undefined)) {
+    host.stderr.write(`${picked} is shown the chunks a picks file names by their ids in the homes prepare made: give --homes and --picks\n`)
+    return EXIT_NOT_DONE
+  }
   const unprepared = options.homes === undefined ? undefined : unpreparedHome(options.homes, workspaces, homesOf(options.versions))
   if (unprepared !== undefined) {
     host.stderr.write(`${unprepared}\n`)
@@ -185,7 +209,8 @@ export async function runAnswers(options: AnswersOptions, host: EvalHost, seams:
     seams.runner === undefined
       ? openModels({ clock: seams.clock, provider: PROVIDER, apiKey, roles: ANSWER_ROLES })
       : { runner: seams.runner, close() {} }
-  const run: Run = { host, clock: seams.clock, runner: models.runner, apiKey, seams, homes: options.homes }
+  const picks = picked === undefined || options.picks === undefined ? undefined : readPicks(options.picks)
+  const run: Run = { host, clock: seams.clock, runner: models.runner, apiKey, seams, homes: options.homes, picks }
   try {
     const [workspace] = workspaces
     if (options.question !== undefined && workspace !== undefined) return await printOne(run, workspace, options.versions, options.question)
@@ -201,7 +226,7 @@ async function answerAll(run: Run, workspaces: readonly Workspace[], options: An
   const { host, clock } = run
   const { out, versions, limitUsd, concurrency } = options
   const metaFile = `${out}.meta.json`
-  const meta = metaNow(options.homes === undefined ? undefined : homesMeta(options.homes, workspaces))
+  const meta = metaNow(options.homes === undefined ? undefined : homesMeta(options.homes, workspaces), run.picks?.hash)
   const kept = fs.existsSync(metaFile) ? fs.readFileSync(metaFile, "utf8") : undefined
   if (kept !== undefined && !sameMaking(kept, meta)) {
     host.stderr.write(
@@ -209,8 +234,10 @@ async function answerAll(run: Run, workspaces: readonly Workspace[], options: An
     )
     return EXIT_NOT_DONE
   }
+  const asked = (questions: Workspace["questions"]): Workspace["questions"] =>
+    options.primary ? questions.filter(({ primary }) => primary) : questions
   const planned = new Set(
-    workspaces.flatMap(({ name, questions }) => questions.flatMap(({ id }) => versions.map((version) => keyOf(name, id, version))))
+    workspaces.flatMap(({ name, questions }) => asked(questions).flatMap(({ id }) => versions.map((version) => keyOf(name, id, version))))
   )
   const answered = answeredIn(out, planned)
   fs.mkdirSync(path.dirname(out), { recursive: true })
@@ -219,18 +246,18 @@ async function answerAll(run: Run, workspaces: readonly Workspace[], options: An
   const pastLimit = (): boolean => tally.costUsd > limitUsd
   for (const workspace of workspaces) {
     const isOpen = (questionId: string, version: VersionName): boolean => !answered.has(keyOf(workspace.name, questionId, version))
-    const open = workspace.questions.filter(({ id }) => versions.some((version) => isOpen(id, version)))
+    const open = asked(workspace.questions).filter(({ id }) => versions.some((version) => isOpen(id, version)))
     if (open.length === 0 || pastLimit()) continue
     await onCores(run, workspace, homesOf(versions), async (cores) => {
       const view = workspaceView(workspace.dir)
       const onCore = await coreAnswererFor(cores, versions)
       await inLanes(open, concurrency, pastLimit, async ({ id, question }) => {
-        const asked: Asked = { workspace: workspace.name, questionId: id, question, today: workspace.today }
-        const gathered = await gatherFor(cores, clock, question, versions)
-        fs.appendFileSync(`${out}.evidence.jsonl`, `${JSON.stringify(foundFor(asked, gathered, versions))}\n`)
+        const put: Asked = { workspace: workspace.name, questionId: id, question, today: workspace.today }
+        const gathered = await gatherFor(cores, clock, question, versions, run.picks?.of(workspace.name, id))
+        fs.appendFileSync(`${out}.evidence.jsonl`, `${JSON.stringify(foundFor(put, gathered, versions, view))}\n`)
         for (const version of versions.filter((name) => isOpen(id, name))) {
           if (pastLimit()) return
-          const line = await answerBy(run, onCore, version, asked, (prompted) => shownFor(prompted, question, gathered, view))
+          const line = await answerBy(run, onCore, version, put, (prompted) => shownFor(prompted, question, gathered, view))
           fs.appendFileSync(out, `${JSON.stringify(line)}\n`)
           tally.lines += 1
           tally.errors += line.error === null ? 0 : 1
@@ -251,13 +278,24 @@ async function answerAll(run: Run, workspaces: readonly Workspace[], options: An
 /**
  * What a question's versions drew on, for a line of the file beside the answers: which objects the search brought and which
  * tracker items had their history read, so that an answer can be told from a search that never found its evidence. With two homes,
- * whether their searches brought the same hits; and what a wider search brought, and each pack, where a version was shown them.
+ * whether their searches brought the same hits; and what a wider search brought, what of the widest search and of the picked
+ * chunks fit the budget, and each pack, where a version was shown them.
  */
-function foundFor({ workspace, questionId }: Asked, gathered: Gathered, versions: readonly VersionName[]): Record<string, unknown> {
+function foundFor(
+  { workspace, questionId }: Asked,
+  gathered: Gathered,
+  versions: readonly VersionName[],
+  view: WorkspaceView
+): Record<string, unknown> {
   const { on, off } = gathered.evidence
   const { excerpts, items, retrievalMs, searches, factsMs } = topOf(gathered)
   const same = on !== undefined && off !== undefined ? sameHits(on.excerpts, off.excerpts) : undefined
-  const { wide, packs } = gathered
+  const { wide, deep, picked, packs } = gathered
+  // The chunk as well as its objects: several chunks are cut from one document, and only one of them holds a given heading.
+  const budgeted = (evidence: "deep" | "picked", ms: number): Record<string, unknown> => ({
+    retrievalMs: Math.round(ms),
+    shown: budgetedFor(evidence, gathered, view.days()).map(({ chunkId, source, objectIds, ts }) => ({ chunkId, source, objectIds, ts }))
+  })
   return {
     workspace,
     questionId,
@@ -277,6 +315,8 @@ function foundFor({ workspace, questionId }: Asked, gathered: Gathered, versions
             later: objectsOf(wide.later?.excerpts ?? [])
           }
         }),
+    ...(deep === undefined ? {} : { deep: budgeted("deep", deep.retrievalMs) }),
+    ...(picked === undefined ? {} : { picked: budgeted("picked", picked.retrievalMs) }),
     ...(packs.length === 0 ? {} : { packs: packs.map((made) => packLine(made, versions)) })
   }
 }
@@ -322,7 +362,7 @@ async function printOne(run: Run, workspace: Workspace, versions: readonly Versi
     today: workspace.today
   }
   const lines = await onCores(run, workspace, homesOf(versions), async (cores) => {
-    const gathered = await gatherFor(cores, clock, asked.question, versions)
+    const gathered = await gatherFor(cores, clock, asked.question, versions, run.picks?.of(workspace.name, asked.questionId))
     const evidence = topOf(gathered)
     const histories = evidence.items.map(({ key }) => key).join(", ")
     const retrievalMs = Math.round(evidence.retrievalMs)
@@ -533,7 +573,7 @@ function answeredIn(out: string, planned: ReadonlySet<string>): Set<string> {
   return new Set(answered.map(({ line }) => keyOf(line.workspace, line.questionId, line.version)))
 }
 
-function metaNow(homes: Meta["homes"]): Meta {
+function metaNow(homes: Meta["homes"], picks?: string): Meta {
   const { fast, small } = ANSWER_MODELS
   return {
     provider: PROVIDER,
@@ -551,6 +591,8 @@ function metaNow(homes: Meta["homes"]): Meta {
     promptHash: PROMPT_HASH,
     everyKindPromptHash: EVERY_KIND_PROMPT_HASH,
     ...(homes === undefined ? {} : { homes }),
+    budget: { characters: EVIDENCE_BUDGET, deepHits: DEEP_HITS, mostPicked: MOST_PICKED },
+    ...(picks === undefined ? {} : { picks }),
     commit: commitNow()
   }
 }

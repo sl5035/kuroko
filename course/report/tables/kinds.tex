@@ -1,0 +1,18 @@
+\begin{table*}[!h]
+\caption{Every kind of question on the test workspaces, percent correct on GPT-6.2 Sol, with the number of questions of each kind.}
+\label{tab:kinds}
+\small
+\begin{tabularx}{\textwidth}{@{}lCCCCCCCC@{}}
+\toprule
+System & Decision now, changed (primary, 720) & Decision before (240) & When it changed (120) & Tracker now (80) & Tracker before (60) & Tracker on a day (40) & Unchanged (300) & Unanswerable (120) \\
+\midrule
+\sys{rag-history} & 52 & 22 & 33 & 99 & 100 & 100 & 97 & 100 \\
+\sys{rag-wide} & 72 & 49 & 67 & 100 & 100 & 100 & 97 & 100 \\
+\sys{same-layout} & 62 & 42 & 59 & 100 & 97 & 100 & 97 & 100 \\
+\sys{timeline-built} & 52 & 25 & 35 & 100 & 100 & 100 & 97 & 100 \\
+\sys{timeline-full} & 54 & 33 & 38 & 100 & 100 & 100 & 95 & 100 \\
+\sys{wide-full} & 70 & 54 & 64 & 100 & 100 & 100 & 96 & 100 \\
+\sys{read-all} & 100 & 96 & 97 & 100 & 100 & 100 & 99 & 100 \\
+\bottomrule
+\end{tabularx}
+\end{table*}

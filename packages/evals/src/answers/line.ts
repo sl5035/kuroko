@@ -29,7 +29,9 @@ export const PROMPTED_VERSION_NAMES = [
   "rag-new",
   "rag-history-new",
   "timeline-tracker",
-  "wide-full"
+  "wide-full",
+  "rag-deep",
+  "decision-index"
 ] as const
 
 /**
@@ -63,9 +65,10 @@ export interface Version {
    * document marked with the day it was first written; `wide-line-days` the same over a wider search; `statements` the hits with
    * line days, then the dated statements code picks from a wider search; `workspace` everything the workspace holds, and no search;
    * `pack` the hits, then what the product's pack adds to them; `wide-pack` the wider search as `wide-line-days` shows it, then what
-   * the pack of the top hits adds to them.
+   * the pack of the top hits adds to them; `deep` the hits of the widest search the core answers, as many as fit a budget of
+   * characters, with line days; `picked` the chunks a picks file names for the question, as many as fit that budget, with line days.
    */
-  evidence: "hits" | "line-days" | "wide-line-days" | "statements" | "workspace" | "pack" | "wide-pack"
+  evidence: "hits" | "line-days" | "wide-line-days" | "statements" | "workspace" | "pack" | "wide-pack" | "deep" | "picked"
   /** Whether the excerpt of an issue or a pull request is shown with the record of its changes that the core wrote at its end. */
   excerptHistory: boolean
   /** `dated` shows each value with the days it held and marks today's; `undated` shows the values alone, in alphabetical order. */
@@ -110,7 +113,10 @@ export const VERSIONS: Readonly<Record<PromptedVersionName, Version>> = {
   "rag-history-new": { ...LATER, evidence: "hits", excerptHistory: true, model: "fast" },
   "timeline-tracker": { ...LATER, evidence: "hits", excerptHistory: false, tracker: "dated", model: "fast" },
   // What rag-wide is shown, with the timeline's records and marks added: the timeline over the wider search.
-  "wide-full": { ...LATER, evidence: "wide-pack", excerptHistory: true, model: "fast" }
+  "wide-full": { ...LATER, evidence: "wide-pack", excerptHistory: true, model: "fast" },
+  // Two ways to fill one budget of characters: the core's own ranking, and the ranking of an index of what each chunk settles.
+  "rag-deep": { ...LATER, evidence: "deep", excerptHistory: true, model: "fast" },
+  "decision-index": { ...LATER, evidence: "picked", excerptHistory: true, model: "fast" }
 }
 
 const CITATION_SCHEMA = z.strictObject({ source: z.string(), objectId: z.string() })

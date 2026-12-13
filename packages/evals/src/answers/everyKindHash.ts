@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { withinBudget } from "./budget"
 import type { Excerpt } from "./evidence"
 import { PROMPTED_VERSION_NAMES, VERSIONS, type Version } from "./line"
 import { firstWrittenDays, showLineDays, showWide, wideHits, withLineDays } from "./lineDays"
@@ -156,6 +157,9 @@ function sampleBlock(version: Version): Shown {
       return showPack(excerpts, SAMPLE_PACK, [])
     case "wide-pack":
       return showPack(withLineDays(wideHits(SAMPLE_EXCERPTS, [SAMPLE_DOCUMENT]), days), SAMPLE_PACK, [])
+    case "deep":
+    case "picked":
+      return showLineDays(withinBudget(excerpts, days), days)
   }
 }
 

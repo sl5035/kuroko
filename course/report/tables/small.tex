@@ -1,0 +1,20 @@
+\begin{table*}[!h]
+\caption{The one-call systems on the small answer model, GPT-6 Luna, on every test workspace: percent correct on the primary questions with 95\% intervals, the outdated share of answers to changed facts, the median time, the cost per answer, and the same system's primary accuracy on GPT-6.2 Sol.}
+\label{tab:small}
+\small
+\begin{tabularx}{\textwidth}{@{}lCCCCC@{}}
+\toprule
+System & Primary, correct & Changed, outdated & Median time (s) & Cost (cents) & On GPT-6.2 Sol \\
+\midrule
+\sys{rag} & 49.4 [46, 53] & 43.4 & 0.75 & 0.02 & 52.6 \\
+\sys{rag-history} & 48.9 [45, 53] & 43.8 & 0.76 & 0.02 & 52.4 \\
+\sys{rag-lines} & 50.7 [47, 54] & 42.2 & 0.76 & 0.02 & 56.5 \\
+\sys{rag-wide} & 61.3 [58, 65] & 32.9 & 0.99 & 0.06 & 71.9 \\
+\sys{same-layout} & 56.5 [53, 60] & 37.1 & 0.97 & 0.02 & 62.1 \\
+\sys{read-all} & 72.8 [69, 76] & 23.2 & 0.80 & 0.17 & 99.7$^{\ddagger}$ \\
+\sys{timeline-built} & 47.1 [43, 51] & 45.5 & 0.76 & 0.02 & 52.1 \\
+\sys{timeline-full} & 50.6 [47, 54] & 41.8 & 0.76 & 0.02 & 53.9 \\
+\bottomrule
+\end{tabularx}
+\par\smallskip\footnotesize $^{\ddagger}$ On GPT-6.2 Sol, \sys{read-all} answered only the first half of the test workspaces.
+\end{table*}

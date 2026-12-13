@@ -9,6 +9,8 @@ export interface Question {
   id: string
   kind: string
   question: string
+  /** Whether the question is one of those a comparison is decided on, as its labels say; false where it has none. */
+  primary: boolean
 }
 
 export interface Workspace {
@@ -22,7 +24,13 @@ export interface Workspace {
 const WORKSPACE_SCHEMA = z.looseObject({ name: z.string().min(1), end: z.iso.datetime() })
 // Any text is a kind and a basis: both are for the scorer, and a workspace written before either was added is read all the same.
 const QUESTIONS_SCHEMA = z.array(
-  z.looseObject({ id: z.string().min(1), kind: z.string(), basis: z.string().nullable().optional(), question: z.string().min(1) })
+  z.looseObject({
+    id: z.string().min(1),
+    kind: z.string(),
+    basis: z.string().nullable().optional(),
+    question: z.string().min(1),
+    labels: z.looseObject({ primary: z.boolean().optional() }).optional()
+  })
 )
 const DAY_LENGTH = "YYYY-MM-DD".length
 
@@ -35,7 +43,7 @@ export function readWorkspace(dir: string): Workspace {
     dir: absolute,
     name,
     today: end.slice(0, DAY_LENGTH),
-    questions: questions.map(({ id, kind, question }) => ({ id, kind, question }))
+    questions: questions.map(({ id, kind, question, labels }) => ({ id, kind, question, primary: labels?.primary === true }))
   }
 }
 

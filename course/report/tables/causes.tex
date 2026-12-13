@@ -1,0 +1,21 @@
+\begin{table}[!h]
+\caption{Why the wrong answers to the primary questions were wrong, for each system. An answer is wrong when the AI grader marked it incorrect or it failed with an error. Each counts once, under the first row that fits, and a failed answer only as failed.}
+\label{tab:causes}
+% source: test.jsonl, its grades and evidence, and the workspaces' questions and streams, by causes.py
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\columnwidth}{@{}lCCCCC@{}}
+\toprule
+Cause & {\footnotesize \sys{rag-wide}} & {\footnotesize \sys{same-}\newline\sys{layout}} & {\footnotesize \sys{timeline-}\newline\sys{full}} & {\footnotesize \sys{wide-full}} & {\footnotesize \sys{rag-lines}} \\
+\midrule
+Not shown & 182 & 263$^{\dagger}$ & 260$^{\dagger}$ & 159$^{\dagger}$ & 305 \\
+Old value & 12 & 4 & 67 & 50 & 6 \\
+Not recorded & 0 & 0 & 0 & 0 & 0 \\
+Other & 8 & 6 & 5 & 8 & 2 \\
+Failed & 0 & 0 & 0 & 0 & 0 \\
+\midrule
+All wrong & 202 & 273 & 332 & 217 & 313 \\
+\bottomrule
+\end{tabularx}
+\par\smallskip\footnotesize Not shown: the newest statement of the gold answer was not among the excerpts the system was shown. Old value: the answer gave a value the gold answer replaced, as the rule scorer reads it. Not recorded: the system said the records do not hold the answer. Other: any other wrong answer. $^{\dagger}$ Not among the search hits. \sys{timeline-full} and \sys{wide-full} also see records built by reading the workspace. \sys{same-layout} also sees statements that code picks from a wider search. The run's files do not show what those held, so the newest statement may have been there.
+\end{table}

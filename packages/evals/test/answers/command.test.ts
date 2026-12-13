@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { withCore } from "@kuroko/core"
@@ -38,7 +39,16 @@ const EVERY_ANSWER_AND_CHECK = (call: Call): MadeUpReply => ({
 
 /** The options of a run that keeps its answers, as the command line would read them. */
 function options(given: Partial<AnswersOptions> & Pick<AnswersOptions, "workspaces" | "versions">): AnswersOptions {
-  return { out: undefined, limitUsd: DEFAULT_LIMIT_USD, concurrency: DEFAULT_CONCURRENCY, question: undefined, homes: undefined, ...given }
+  return {
+    out: undefined,
+    limitUsd: DEFAULT_LIMIT_USD,
+    concurrency: DEFAULT_CONCURRENCY,
+    question: undefined,
+    homes: undefined,
+    picks: undefined,
+    primary: false,
+    ...given
+  }
 }
 
 /**
@@ -65,7 +75,10 @@ async function ran(
 }
 
 /** A copy of the small workspace under another name, with the questions given in place of its own. */
-function ownWorkspace(name: string, questions: { id: string; kind: string; basis?: string | null; question: string }[]): string {
+function ownWorkspace(
+  name: string,
+  questions: { id: string; kind: string; basis?: string | null; question: string; labels?: { primary: boolean } }[]
+): string {
   const dir = path.join(ownTempFolder(), name)
   fs.cpSync(SMALL_WORKSPACE_DIR, dir, { recursive: true })
   const workspace: unknown = JSON.parse(fs.readFileSync(path.join(dir, "workspace.json"), "utf8"))
@@ -145,6 +158,7 @@ describe("pnpm eval answers", () => {
       itemsInPlay: "among the hits, or mentioned by key in the question or a hit",
       promptHash: PROMPT_HASH,
       everyKindPromptHash: EVERY_KIND_PROMPT_HASH,
+      budget: { characters: 12_000, deepHits: 50, mostPicked: 100 },
       commit: expect.toSatisfy((commit: unknown) => commit === null || (typeof commit === "string" && /^[0-9a-f]{40}$/.test(commit)))
     })
   })
@@ -511,6 +525,87 @@ describe("pnpm eval answers", () => {
     expect(fs.readdirSync(homes)).toEqual([])
   })
 
+  test("fills rag-deep from the widest search and decision-index from the chunks its picks file names, in their order", async () => {
+    const homes = ownTempFolder()
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const dir = ownWorkspace("picked", FOUR_QUESTIONS.slice(2, 3))
+    await preparedHomes(dir, homes)
+    const chunks = (await chunksOn(homes, "picked", "webhook retries")).toReversed()
+    expect(chunks.length).toBeGreaterThan(1)
+    const picks = path.join(ownTempFolder(), "picks.jsonl")
+    const versions: VersionName[] = ["rag-deep", "decision-index"]
+    const given = options({ workspaces: [dir], versions, out, homes, picks })
+
+    // A file that names no chunks for the question stops the run before anything is asked.
+    fs.writeFileSync(picks, `${JSON.stringify({ workspace: "picked", questionId: "budget", chunkIds: [] })}\n`)
+    await expect(ran(given, EVERY_ANSWER_AND_CHECK)).rejects.toThrow(
+      "the run on the workspace picked stopped: the picks file names no chunks for the question"
+    )
+    fs.rmSync(`${out}.meta.json`)
+    const named = `${JSON.stringify({ workspace: "picked", questionId: "retries", chunkIds: chunks.map(({ chunkId }) => chunkId) })}\n`
+    fs.writeFileSync(picks, named)
+    const { status, calls, stderr } = await ran(given, EVERY_ANSWER_AND_CHECK)
+
+    expect(stderr).toBe("")
+    expect(status).toBe(0)
+    const [deep, picked] = calls.map(messageOf) as [string, string]
+    const labels = (message: string): number => message.match(/^\[E\d+\] /gm)?.length ?? 0
+    expect(labels(deep)).toBeGreaterThan(8)
+    expect(labels(picked)).toBe(chunks.length)
+    const shown = z.array(z.looseObject({ chunkId: z.string(), objectIds: z.array(z.string()) }))
+    const found = z
+      .looseObject({ deep: z.looseObject({ shown }), picked: z.looseObject({ shown }) })
+      .parse(JSON.parse(fs.readFileSync(`${out}.evidence.jsonl`, "utf8")))
+    expect(found.deep.shown).toHaveLength(labels(deep))
+    expect(found.picked.shown.map(({ chunkId, objectIds }) => ({ chunkId, objectIds }))).toEqual(
+      chunks.map(({ chunkId, objectIds }) => ({ chunkId, objectIds }))
+    )
+    const meta = z.looseObject({ picks: z.string() }).parse(JSON.parse(fs.readFileSync(`${out}.meta.json`, "utf8")))
+    expect(meta.picks).toBe(createHash("sha256").update(named).digest("hex"))
+  })
+
+  test("refuses decision-index without prepared homes or without a picks file, before it starts a core", async () => {
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const dir = ownWorkspace("unpicked", FOUR_QUESTIONS.slice(2, 3))
+    const refusal =
+      "decision-index is shown the chunks a picks file names by their ids in the homes prepare made: give --homes and --picks\n"
+
+    const homeless = await ran(
+      options({ workspaces: [dir], versions: ["decision-index"], out, picks: "picks.jsonl" }),
+      EVERY_ANSWER_AND_CHECK
+    )
+    const pickless = await ran(
+      options({ workspaces: [dir], versions: ["decision-index"], out, homes: ownTempFolder() }),
+      EVERY_ANSWER_AND_CHECK
+    )
+
+    expect([homeless.status, pickless.status]).toEqual([1, 1])
+    expect([homeless.stderr, pickless.stderr]).toEqual([refusal, refusal])
+    expect([...homeless.calls, ...pickless.calls]).toEqual([])
+    expect(fs.existsSync(out)).toBe(false)
+  })
+
+  test("with --primary, puts only the questions whose labels mark them primary, and a later run without it asks the rest", async () => {
+    const out = path.join(ownTempFolder(), "answers.jsonl")
+    const [retries, budget] = FOUR_QUESTIONS.slice(2) as [(typeof FOUR_QUESTIONS)[number], (typeof FOUR_QUESTIONS)[number]]
+    const dir = ownWorkspace("primary", [
+      { ...retries, labels: { primary: true } },
+      { ...budget, labels: { primary: false } }
+    ])
+
+    const first = await ran(options({ workspaces: [dir], versions: ["rag"], out, primary: true }), EVERY_ANSWER_AND_CHECK)
+
+    expect(first.status).toBe(0)
+    expect(keysOf(linesOf(out))).toEqual(["primary retries rag"])
+    expect(first.stdout).toContain("0 answers were there already, and 0 are still to ask\n")
+
+    const second = await ran(options({ workspaces: [dir], versions: ["rag"], out }), EVERY_ANSWER_AND_CHECK)
+
+    expect(second.status).toBe(0)
+    expect(keysOf(linesOf(out))).toEqual(["primary budget rag", "primary retries rag"])
+    expect(second.stdout).toContain("1 answers were there already, and 0 are still to ask\n")
+  })
+
   test("refuses agent and product without prepared homes, before it starts a core", async () => {
     const out = path.join(ownTempFolder(), "answers.jsonl")
     const dir = ownWorkspace("coreless", FOUR_QUESTIONS.slice(2, 3))
@@ -689,6 +784,20 @@ function capReplaced(request: ScriptedLlm["extractRequests"][number]): ReplyStep
   return [JSON.stringify({ claims: [{ ...claim, new_topic: "What is the webhook retry cap?", ...empty }] })]
 }
 
+/** The chunks a search on a workspace's prepared home brings, best first, each with the objects it was cut from. */
+async function chunksOn(homes: string, workspace: string, query: string): Promise<{ chunkId: string; objectIds: string[] }[]> {
+  const home = homeFiles(homes, workspace, "on").home
+  return withCore({ home, client: "test", platform: createTestPlatform() }, async (client) => {
+    const { hits } = await client.call("search.query", { query, limit: 5 })
+    const chunks: { chunkId: string; objectIds: string[] }[] = []
+    for (const { chunkId } of hits) {
+      const { spans } = await client.call("search.open", { chunkId })
+      chunks.push({ chunkId, objectIds: [...new Set(spans.map((span) => span.objectId))] })
+    }
+    return chunks
+  })
+}
+
 /** Prepares both homes of a workspace folder on cores of test doubles, whose extraction model reads the cap's decision. */
 async function preparedHomes(dir: string, homes: string, read: typeof decidingTheCap = decidingTheCap): Promise<void> {
   const clock = new FakeClock(AFTER_THE_WORKSPACE)
@@ -716,7 +825,14 @@ describe("the arguments of answers", () => {
       limitUsd: 5,
       concurrency: 4,
       question: undefined,
-      homes: undefined
+      homes: undefined,
+      picks: undefined,
+      primary: false
+    })
+    expect(parseAnswersArgs([...needed, "--homes", "homes", "--picks", "picks.jsonl", "--primary"])).toMatchObject({
+      homes: "homes",
+      picks: "picks.jsonl",
+      primary: true
     })
     expect(parseAnswersArgs([...needed, "--workspace", "two", "--limit-usd", "0.5", "--concurrency", "2"])).toMatchObject({
       workspaces: ["one", "two"],
@@ -744,7 +860,10 @@ describe("the arguments of answers", () => {
     [[...needed, "--seed", "1"]],
     [[...needed, "extra"]],
     [["--workspace", "one", "--workspace", "two", "--versions", "rag", "--question", "owner"]],
-    [["--workspace", "one", "--versions", "rag", "--question", ""]]
+    [["--workspace", "one", "--versions", "rag", "--question", ""]],
+    [["--workspace", "one", "--versions", "rag", "--question", "owner", "--primary"]],
+    [[...needed, "--picks", ""]],
+    [[...needed, "--primary", "yes"]]
   ])("%j are not understood", (args) => {
     expect(parseAnswersArgs(args)).toBeUndefined()
   })

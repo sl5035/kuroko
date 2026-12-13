@@ -1,0 +1,276 @@
+{
+  "causes": {
+    "rag-deep": {
+      "questions": 360,
+      "wrong": 67,
+      "causes": {
+        "not shown": 55,
+        "shown: gave a replaced value": 5,
+        "shown: the rule scorer accepts the answer": 7
+      }
+    },
+    "decision-index": {
+      "questions": 720,
+      "wrong": 56,
+      "causes": {
+        "not shown: flagged, past the budget": 14,
+        "not shown: flagged, past the first 100": 3,
+        "not shown: the reading did not flag the chunk": 8,
+        "shown: gave a replaced value": 18,
+        "shown: gave another value": 1,
+        "shown: the rule scorer accepts the answer": 12
+      }
+    }
+  },
+  "notShown": {
+    "rag-deep": {
+      "questions": 55,
+      "byPlace": {
+        "meeting": 24,
+        "chat": 31
+      },
+      "byWording": {
+        "other": 37,
+        "reference": 18
+      },
+      "flagged": 55
+    },
+    "decision-index": {
+      "questions": 26,
+      "byPlace": {
+        "meeting": 8,
+        "chat": 18
+      },
+      "byWording": {
+        "reference": 20,
+        "other": 6
+      },
+      "flagged": 17
+    }
+  },
+  "scorers": {
+    "decision-index against rag-wide, primary": {
+      "grader": {
+        "n": 720,
+        "first": 664,
+        "second": 518,
+        "firstOnly": 162,
+        "secondOnly": 16
+      },
+      "rule": {
+        "n": 720,
+        "first": 675,
+        "second": 524,
+        "firstOnly": 161,
+        "secondOnly": 10
+      }
+    },
+    "decision-index against rag-deep, primary": {
+      "grader": {
+        "n": 360,
+        "first": 333,
+        "second": 293,
+        "firstOnly": 49,
+        "secondOnly": 9
+      },
+      "rule": {
+        "n": 360,
+        "first": 341,
+        "second": 299,
+        "firstOnly": 48,
+        "secondOnly": 6
+      }
+    },
+    "decision-index against rag-wide, unchanged and unanswerable": {
+      "grader": {
+        "n": 84,
+        "first": 80,
+        "second": 82,
+        "firstOnly": 1,
+        "secondOnly": 3
+      },
+      "rule": {
+        "n": 84,
+        "first": 82,
+        "second": 82,
+        "firstOnly": 1,
+        "secondOnly": 1
+      }
+    }
+  },
+  "harmDiscordant": [
+    {
+      "workspace": "team-2001",
+      "id": "attachment-store-migration-now-retention-of-deleted-files",
+      "asks": "value-now",
+      "lookAlike": null,
+      "gold": "60 days",
+      "grader": {
+        "decision-index": false,
+        "rag-wide": false
+      },
+      "rule": {
+        "decision-index": false,
+        "rag-wide": false
+      }
+    },
+    {
+      "workspace": "team-2003",
+      "id": "build-acceleration-now-time-limit-of-a-build",
+      "asks": "value-now",
+      "lookAlike": "proposal",
+      "gold": "60 minutes",
+      "grader": {
+        "decision-index": false,
+        "rag-wide": true
+      },
+      "rule": {
+        "decision-index": false,
+        "rag-wide": true
+      }
+    },
+    {
+      "workspace": "team-2003",
+      "id": "primary-database-move-now-switchover-window",
+      "asks": "value-now",
+      "lookAlike": "narrower",
+      "gold": "Wednesday 03:00 to 04:00 UTC",
+      "grader": {
+        "decision-index": false,
+        "rag-wide": true
+      },
+      "rule": {
+        "decision-index": true,
+        "rag-wide": true
+      }
+    },
+    {
+      "workspace": "team-2004",
+      "id": "multi-language-launch-now-length-limit-of-a-button-label",
+      "asks": "value-now",
+      "lookAlike": "narrower",
+      "gold": "24",
+      "grader": {
+        "decision-index": false,
+        "rag-wide": true
+      },
+      "rule": {
+        "decision-index": true,
+        "rag-wide": true
+      }
+    },
+    {
+      "workspace": "team-2004",
+      "id": "build-speed-up-now-vendor-of-the-build-runners",
+      "asks": "value-now",
+      "lookAlike": "proposal",
+      "gold": "Hearthcore",
+      "grader": {
+        "decision-index": true,
+        "rag-wide": false
+      },
+      "rule": {
+        "decision-index": true,
+        "rag-wide": false
+      }
+    }
+  ],
+  "narrower": {
+    "rag-wide": {
+      "questions": 160,
+      "ruleAccepts": 136,
+      "graderRejectsOfThose": 11
+    },
+    "rag-deep": {
+      "questions": 50,
+      "ruleAccepts": 48,
+      "graderRejectsOfThose": 7
+    },
+    "decision-index": {
+      "questions": 112,
+      "ruleAccepts": 111,
+      "graderRejectsOfThose": 13
+    },
+    "read-all": {
+      "questions": 80,
+      "ruleAccepts": 79,
+      "graderRejectsOfThose": 1
+    },
+    "wide-full": {
+      "questions": 160,
+      "ruleAccepts": 133,
+      "graderRejectsOfThose": 6
+    },
+    "same-layout": {
+      "questions": 160,
+      "ruleAccepts": 132,
+      "graderRejectsOfThose": 7
+    },
+    "timeline-full": {
+      "questions": 160,
+      "ruleAccepts": 116,
+      "graderRejectsOfThose": 3
+    },
+    "rag-lines": {
+      "questions": 160,
+      "ruleAccepts": 125,
+      "graderRejectsOfThose": 4
+    }
+  },
+  "notNarrower": {
+    "rag-wide": {
+      "ruleAccepts": 622,
+      "graderRejectsOfThose": 0
+    },
+    "rag-deep": {
+      "ruleAccepts": 251,
+      "graderRejectsOfThose": 0
+    },
+    "decision-index": {
+      "ruleAccepts": 610,
+      "graderRejectsOfThose": 1
+    },
+    "read-all": {
+      "ruleAccepts": 397,
+      "graderRejectsOfThose": 1
+    },
+    "wide-full": {
+      "ruleAccepts": 604,
+      "graderRejectsOfThose": 0
+    },
+    "same-layout": {
+      "ruleAccepts": 553,
+      "graderRejectsOfThose": 0
+    },
+    "timeline-full": {
+      "ruleAccepts": 501,
+      "graderRejectsOfThose": 0
+    },
+    "rag-lines": {
+      "ruleAccepts": 515,
+      "graderRejectsOfThose": 0
+    }
+  },
+  "indexWrong": {
+    "n": 56,
+    "readAll": {
+      "answered": 27,
+      "right": 26
+    },
+    "ragWide": {
+      "answered": 56,
+      "right": 16
+    }
+  },
+  "indexWrongThoughShown": {
+    "n": 19,
+    "readAll": {
+      "answered": 7,
+      "right": 7
+    },
+    "ragWide": {
+      "answered": 19,
+      "right": 4
+    }
+  }
+}
