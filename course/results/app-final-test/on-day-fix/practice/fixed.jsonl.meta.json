@@ -1,0 +1,35 @@
+{
+  "provider": "openai",
+  "models": {
+    "answer": "gpt-6.2-sol",
+    "answerEffort": "low",
+    "small": "gpt-6-luna",
+    "smallEffort": "none",
+    "checkEffort": "low",
+    "embedding": "text-embedding-3-small"
+  },
+  "topHits": 8,
+  "mostTrackerItems": 5,
+  "itemsInPlay": "among the hits, or mentioned by key in the question or a hit",
+  "promptHash": "b8d821b69df9c56bbfedb9028b8728353cb0331c56686ef55f46863f95b29834",
+  "everyKindPromptHash": "37241020c00ae902091189314ee4d38e49d69b21a766ae6919d7d798888b48d0",
+  "homes": {
+    "dir": "study-runs/app/on-day-fix/h/p",
+    "prepared": {
+      "team-1001": "f4d821e13370d1d469ca38b19ce75f5feb196841ca1a3998e2348e7d224f25c7",
+      "team-1002": "e059738857d4a1e347b3bdb62f3e9264c8b169eb5b27b873bb81b72d26bd4404",
+      "team-1003": "81a573b52ee521e88a65bc622dbbcd1cf30cae29e27a41f6933bca6a1cd74049",
+      "team-1004": "f163152337d7af5f0cda765f1478b8c206b5ba42591731d277b11eec90e2c0f5",
+      "team-1005": "5e874d8b83b8b1482469a2ad8af10235a004e5f3a4d5fcbf6fa44b30626213ee",
+      "team-1006": "02451254e52b9b1253ecfdb981e1d9b4f0aa45c9d0132613b75c7bd53b57c54b",
+      "team-1007": "19ee93307b41623fc36863b74522196ca2d9d62c63b5841dc15d7959bef66e39",
+      "team-1008": "9236f851380e31a1a963f8d1d6d98fa600eb84f27d409214fa2e47d7b883f481"
+    }
+  },
+  "budget": {
+    "characters": 12000,
+    "deepHits": 50,
+    "mostPicked": 100
+  },
+  "commit": "b0020ea1d6f0e54067a9f0261d83632bf14818f3"
+}

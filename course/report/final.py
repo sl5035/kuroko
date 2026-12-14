@@ -5,8 +5,10 @@ usage: final.py --result <course/results/app-final-test> --out <dir>
 The numbers the prose quotes are macros in <out>/final-numbers.tex. Reads only, calls no model.
 """
 import argparse
+import gzip
 import json
 import os
+import statistics
 
 from tables import cents, pct, points
 
@@ -58,7 +60,32 @@ def spend_numbers(result, freeze):
     }
 
 
-def numbers(final, freeze, freeze_hash, new, old, runs, spent):
+def answers_of(path):
+    with gzip.open(path, "rt") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def on_day_fix(result):
+    """The fix for questions on who held a tracker item on a given day, run after the test on those questions alone."""
+    folder = os.path.join(result, "on-day-fix")
+    macros = {}
+    for part, key in (("practice", "Practice"), ("test", "")):
+        grades = answers_of(os.path.join(folder, part, "fixed.jsonl.grades.jsonl.gz"))
+        macros[f"FinFix{key}N"] = str(len(grades))
+        macros[f"FinFix{key}Right"] = str(sum(1 for grade in grades if grade["verdict"] == "correct"))
+    fixed = answers_of(os.path.join(folder, "test", "fixed.jsonl.gz"))
+    asked = {(answer["workspace"], answer["questionId"]) for answer in fixed}
+    new = [answer for answer in answers_of(os.path.join(result, "new.jsonl.gz")) if (answer["workspace"], answer["questionId"]) in asked]
+    macros["FinFixMedNew"] = f"{statistics.median(answer['ms'] for answer in new) / 1000:.1f}"
+    macros["FinFixMedFixed"] = f"{statistics.median(answer['ms'] for answer in fixed) / 1000:.1f}"
+    with open(os.path.join(folder, "test", "commit")) as f:
+        macros["FinFixCommit"] = f.read().strip()[:8]
+    with open(os.path.join(folder, "spend.jsonl")) as f:
+        macros["FinFixSpend"] = f"{sum(json.loads(line)['usd'] for line in f if line.strip()):.2f}"
+    return macros
+
+
+def numbers(final, freeze, freeze_hash, new, old, runs, spent, fix):
     macros = {}
     first, last = final["seeds"]
     macros["FinSeedFirst"], macros["FinSeedLast"] = str(first), str(last)
@@ -116,6 +143,7 @@ def numbers(final, freeze, freeze_hash, new, old, runs, spent):
         if run["key"] in ("Fill", "Rank", "Stack"):
             macros[f"FinPractice{run['key']}Acc"] = pct(run["test"]["bar"]["accuracy"])
     macros.update(spent)
+    macros.update(fix)
     return "".join(["% Written by final.py from the final test's files. Do not edit by hand.\n", *(f"\\newcommand{{\\{name}}}{{{value}}}\n" for name, value in sorted(macros.items()))])
 
 
@@ -130,7 +158,7 @@ def main():
         freeze_hash = f.read().split()[0]
     runs = practice_runs(args.result)
     with open(os.path.join(args.out, "final-numbers.tex"), "w") as f:
-        f.write(numbers(final, freeze, freeze_hash, new, old, runs, spend_numbers(args.result, freeze)))
+        f.write(numbers(final, freeze, freeze_hash, new, old, runs, spend_numbers(args.result, freeze), on_day_fix(args.result)))
     print(json.dumps({"ruleMet": final["ruleMet"], "written": ["final-numbers.tex"]}, indent=1))
 
 

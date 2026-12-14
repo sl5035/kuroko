@@ -1,0 +1,48 @@
+questions 40
+old: 39 of 40 correct, 1 incorrect, 0 ungraded; answers cost $0.4598
+new: 30 of 40 correct, 10 incorrect, 0 ungraded; answers cost $0.9054
+fixed: 39 of 40 correct, 1 incorrect, 0 ungraded; answers cost $1.0663
+fixed run: 33 of 40 followed by a deeper search
+fixed states: {'cited': 39, 'not_recorded': 1}
+fixed answers whose lines hold no headline: 0
+per question: old new fixed | fixed state, lines, deeper search
+  team-3001 build-acceleration-owner-on-CI-763: correct correct correct | ('cited', 'H', True)
+  team-3001 metrics-and-logs-move-owner-on-OBS-330: correct correct correct | ('cited', 'H', False)
+  team-3002 primary-database-move-owner-on-DBA-123: correct correct correct | ('cited', 'H', True)
+  team-3002 build-acceleration-owner-on-CI-248: correct correct correct | ('cited', 'H', True)
+  team-3003 new-onboarding-flow-owner-on-ONB-328: correct correct correct | ('cited', 'H', True)
+  team-3003 localization-rollout-owner-on-LOC-136: correct correct correct | ('cited', 'H', True)
+  team-3004 partner-api-relaunch-owner-on-PLAT-221: incorrect correct correct | ('cited', 'H', True)
+  team-3004 multi-language-launch-owner-on-LANG-217: correct correct correct | ('cited', 'H', True)
+  team-3005 database-upgrade-owner-on-DBA-136: correct correct correct | ('cited', 'H', True)
+  team-3005 multi-language-launch-owner-on-LANG-337: correct incorrect correct | ('cited', 'H', True)
+  team-3006 search-relaunch-owner-on-SRCH-540: correct correct correct | ('cited', 'H', True)
+  team-3006 signup-redesign-owner-on-GROW-430: correct incorrect correct | ('cited', 'H', True)
+  team-3007 metrics-and-logs-move-owner-on-MON-740: correct correct correct | ('cited', 'H', True)
+  team-3007 search-relaunch-owner-on-FIND-815: correct correct correct | ('cited', 'H', True)
+  team-3008 public-api-v2-owner-on-PLAT-348: correct incorrect correct | ('cited', 'H', True)
+  team-3008 new-onboarding-flow-owner-on-ONB-419: correct incorrect correct | ('cited', 'H', True)
+  team-3009 partner-api-relaunch-owner-on-PLAT-630: correct correct correct | ('cited', 'H', True)
+  team-3009 new-onboarding-flow-owner-on-ONB-830: correct correct correct | ('cited', 'H', False)
+  team-3010 search-relaunch-owner-on-SRCH-837: correct correct correct | ('cited', 'H', True)
+  team-3010 observability-migration-owner-on-MON-632: correct incorrect correct | ('cited', 'H', True)
+  team-3011 build-acceleration-owner-on-CI-620: correct correct correct | ('cited', 'H', False)
+  team-3011 primary-database-move-owner-on-DBA-817: correct correct correct | ('cited', 'Hb', False)
+  team-3012 metrics-and-logs-move-owner-on-OBS-510: correct correct correct | ('cited', 'H', True)
+  team-3012 localization-rollout-owner-on-LANG-154: correct correct correct | ('cited', 'H', True)
+  team-3013 localization-rollout-owner-on-LOC-228: correct correct correct | ('cited', 'H', False)
+  team-3013 new-onboarding-flow-owner-on-GROW-624: correct correct correct | ('cited', 'H', True)
+  team-3014 build-acceleration-owner-on-BLD-755: correct correct correct | ('cited', 'H', True)
+  team-3014 metrics-and-logs-move-owner-on-MON-223: correct correct correct | ('cited', 'H', True)
+  team-3015 primary-database-move-owner-on-DB-237: correct correct correct | ('cited', 'H', False)
+  team-3015 build-speed-up-owner-on-BLD-428: correct correct correct | ('cited', 'H', True)
+  team-3016 file-storage-move-owner-on-STOR-128: correct incorrect correct | ('cited', 'H', True)
+  team-3016 build-speed-up-owner-on-CI-137: correct correct correct | ('cited', 'H', True)
+  team-3017 localization-rollout-owner-on-LOC-340: correct incorrect incorrect | ('not_recorded', '', True)
+  team-3017 database-upgrade-owner-on-DB-719: correct incorrect correct | ('cited', 'Hb', False)
+  team-3018 build-acceleration-owner-on-BLD-838: correct correct correct | ('cited', 'H', True)
+  team-3018 file-storage-move-owner-on-FILE-825: correct incorrect correct | ('cited', 'H', True)
+  team-3019 search-relaunch-owner-on-FIND-231: correct correct correct | ('cited', 'H', True)
+  team-3019 attachment-store-migration-owner-on-STOR-538: correct correct correct | ('cited', 'H', True)
+  team-3020 file-storage-move-owner-on-STOR-435: correct correct correct | ('cited', 'H', True)
+  team-3020 file-storage-move-owner-on-STOR-426: correct incorrect correct | ('cited', 'H', True)

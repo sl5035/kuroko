@@ -4,7 +4,7 @@ This reading was made after the final test, from `new.jsonl.gz`, `old.jsonl.gz` 
 
 On the 40 questions that ask who held a tracker item on a given day, the new app answered 30 right and the old app 39.
 
-Each of the new app's 10 wrong answers is one line that names a reassignment made after the day asked about, instead of the owner on that day. The old app answered all 10 right. The cause is not yet traced. The product path records no draft of an answer, so whether the second model's check of an answer's lines removed a line here is not known. The presentation's run lost answers of this same kind to that check, which makes it one place to look.
+Each of the new app's 10 wrong answers is one line that names a reassignment made after the day asked about, instead of the owner on that day. The old app answered all 10 right. The cause and the fix are in the last section.
 
 | Workspace | Question | Gold | New app's answer |
 |---|---|---|---|
@@ -20,3 +20,20 @@ Each of the new app's 10 wrong answers is one line that names a reassignment mad
 | team-3020 | Who owned the old file server shutdown ticket on July 18, 2026? | Tamsin Sandoval | The ticket was reassigned to Zoran Castell on 2026-08-13. |
 
 The answers are quoted as the app wrote them, without the leading dash of a list. All names are made up by the generator.
+
+## The cause and the fix
+
+The kept answers show the cause. All 10 wrong answers ended as partial, with one line. In each, the model's first line had failed the check of numbers in code, and no line had been taken back by the second model's check. The first line named the day asked about, which no excerpt holds. The line under it, the item's later reassignment, passed its checks and was shown alone. Because a line was shown, the deeper search never started, though it can read who held the item on that day from the tracker's own record. 23 of the new app's 30 right answers had lost their first line in the same way, but showed no line under it, so the deeper search followed and answered.
+
+The fix, commit `b0020ea1`, shows no line under a first line that failed its checks, whatever that line cites. Such a reply ends with no line, and the deeper search follows. A test of the whole core on scripted models reproduces the wrong answer and stays with the code.
+
+The fixed app was run on these questions alone, on copies of the prepared data folders, one question at a time. The fix does not change what is stored when a workspace is read, so the folders did not need preparing again.
+
+| Run | Old app | New app | Fixed app |
+|---|---|---|---|
+| Practice, the first such question in each of the 8 practice workspaces | 7 of 8 | 6 of 8 | 8 of 8 |
+| Test, the same 40 questions as above, run once | 39 of 40 | 30 of 40 | 39 of 40 |
+
+On the test questions, 9 of the 10 wrong answers became right. The one still wrong, on LOC-340 in team-3017, now ends as not recorded after the deeper search instead of naming a wrong owner. 33 of the 40 fixed answers came from the deeper search, so the median answer took 5.1 seconds against 4.4 for the new app. Since these test questions had been seen before, the run confirms the fix and is not a new test. The runs cost $1.36.
+
+The folder `on-day-fix/` keeps the fixed answers with their grades and evidence, the commit they ran at, the per-question comparison in `compare.txt` and the record of spend. `scripts/only_on_day.py` copies workspaces keeping only these questions, `scripts/check_hashes.py` checks that a copied workspace still matches its prepared data folder, and `scripts/compare.py` writes `compare.txt`.
