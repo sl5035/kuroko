@@ -4,6 +4,8 @@ What Kuroko does for its user today, what it sends to whom, and what to do when 
 
 ## Getting started
 
+<p align="center"><img src="images/setup-guide.png" width="420" alt="The setup guide's first step, as it opens the first time Kuroko starts"></p>
+
 - **Kuroko is an app and its core.** The app shows a toolbar, a panel with an Answers tab and a Transcript tab, and Settings. It starts the core, a separate process that holds everything Kuroko knows. The two talk with no network port. The only port Kuroko opens is the Google sign-in's listener on 127.0.0.1, for at most five minutes while you sign in.
 - **The data folder** is `~/Library/Application Support/Kuroko` for the installed app, and `Kuroko-dev` beside it for a run from the source tree. If `KUROKO_HOME` is set, the app uses the folder it names instead. A `pnpm kuroko` command uses the development folder unless `--home` or `KUROKO_HOME` names another.
 - **The setup guide opens the first time Kuroko starts.** It has five steps: saving your keys, letting Kuroko hear your microphone and what your Mac plays, connecting your sources, choosing shortcuts, and a last one that shows how each stands. Where a key or a credential is made somewhere else, the step's button opens that page in your browser, and the guide stays beside it and says what to do there. Every step can be skipped, and everything it sets is set in Settings as well. Once you finish or skip the guide it opens only when you ask: from **Set up Kuroko…** in Kuroko's menu in the menu bar, or from **Setup guide…** in Settings. Then it shows how each step stands.
