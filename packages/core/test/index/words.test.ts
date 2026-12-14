@@ -11,6 +11,20 @@ describe("failedWords", () => {
     expect(failedWords("Theo Brandt owns it.", ["Assignee: Theo Brandt"])).toBeUndefined()
   })
 
+  test.each([
+    ["capitals that a plural ends", "The PR is merged.", "Both PRs are merged"],
+    ["capitals that a tense ends", "The build passed QA.", "The build was QAed"],
+    ["a word after digits", "The cell reports to the ERP.", "Jobs go out over the Sync2ERP bridge"],
+    ["a word of camel case", "The SDK ships next week.", "HaloSDK ships next week"]
+  ])("finds a name that a source writes only inside a longer word, as %s", (_what, text, source) => {
+    expect(failedWords(text, [source])).toBeUndefined()
+  })
+
+  test("fails a name that a source holds only as the start of a word, or in parts of words that stand apart", () => {
+    expect(failedWords("Brand signed it.", ["Brandt signed it"])).toBe("name")
+    expect(failedWords("We got the Halo Plugin Kit.", ["Got the Halo Dev Kit\n[file: PluginKit_r3.zip]"])).toBe("name")
+  })
+
   test("holds a key to a source that writes it as a key: one that holds its letters and its number as two words holds no key", () => {
     expect(failedWords("ENG-101 is late.", ["title: ENG-101 Billing"])).toBeUndefined()
     expect(failedWords("ENG-101 is late.", ["ENG 101 is late"])).toBe("name")
