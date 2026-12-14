@@ -136,8 +136,9 @@ export function readCursor(cursor: Cursor | null): ConversationCursor | undefine
 }
 
 /**
- * The walk a read of a conversation goes on with: the one under way, else the one due at the window's end, paced on from `takenOver`,
- * which a walk the same run ended hands over and whose length then counts as no gap; none while the cursor is ahead of the window.
+ * The walk a read of a conversation goes on with: the one under way, planned again for the window where it asked Slack nothing yet,
+ * else the one due at the window's end, paced on from `takenOver`, which a walk the same run ended hands over and whose length then
+ * counts as no gap; none while the cursor is ahead of the window.
  */
 export function planWalk(
   cursor: ConversationCursor | undefined,
@@ -145,8 +146,14 @@ export function planWalk(
   since: string | null,
   takenOver: string | null
 ): Walk | null {
-  // A walk keeps its two times until it ends. After the clock was set back, what was planned later waits for the window.
-  if (cursor !== undefined && cursor.walk !== null) return cursor.walk.plannedAt <= window.end ? cursor.walk : null
+  if (cursor !== undefined && cursor.walk !== null) {
+    const { walk } = cursor
+    // After the clock was set back, what was planned later waits for the window.
+    if (walk.plannedAt > window.end) return null
+    // A walk keeps its two times once it has asked. One the pace held before its first request is planned again for this window on
+    // its pace: kept, it would end before the window, and the walk planned at once after it would be held so in turn, for ever.
+    return hasAsked(cursor, walk) ? walk : planWalk({ ...cursor, walk: null }, window, since, walk.paceUntil)
+  }
   if (cursor !== undefined && cursor.walkedAt !== null && cursor.walkedAt > window.end) return null
   const end = Date.parse(window.end)
   const { kind, reach } = dueWalk(cursor, end, takenOver !== null)
@@ -231,6 +238,11 @@ function dueWalk(cursor: ConversationCursor | undefined, end: number, atOnce: bo
     return { kind: "lookBack", reach: Math.min(end - LOOK_BACK_MS, walked - BEHIND_LAST_MS, ...beforeHeld) }
   }
   return { kind: "poll", reach: end - POLL_REACH_MS }
+}
+
+/** Whether a walk has asked Slack anything: read a page, or looked the conversation up for itself. */
+function hasAsked({ place }: ConversationCursor, { plannedAt, counts }: Walk): boolean {
+  return counts.pages > 0 || place?.at === plannedAt
 }
 
 /** A remembered message or reply with every member read, the defaults in place of those left out. */

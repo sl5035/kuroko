@@ -440,6 +440,21 @@ describe("which walk of a Slack conversation comes next", () => {
     expect(planWalk({ ...cursor, caughtUp: false }, { end: UNDER_WAY.plannedAt }, null, null)).toBe(UNDER_WAY)
   })
 
+  test("plans a walk under way that asked Slack nothing again for the window, as at once after the last that ended, on its pace", () => {
+    // The pace held a poll planned at once before its first request. The walk before it was planned 600,000 ms before END: a
+    // walk a new run plans is then a look-back, and one planned at once a poll.
+    const nothingRead = { next: null, threads: [], seen: [], missedReplies: {}, repliesJudged: 0 }
+    const held: Walk = { ...UNDER_WAY, ...nothingRead, counts: { pages: 0, threads: 0, upserts: 0, skipped: 0 } }
+    const cursor = { ...walked(before(GAP_MS), before(3_600_000)), walk: held }
+    const lookedUp = { ...cursor, place: { ...PLACE, at: held.plannedAt }, walk: { ...held, kind: "lookBack" as const } }
+
+    expect(bounds(walked(before(GAP_MS), before(3_600_000)))?.kind).toBe("lookBack")
+    expect(planWalk(cursor, WINDOW, null, null)).toStrictEqual({ ...held, oldest: SEVENTY_TWO_HOURS, latest: TOP, plannedAt: END })
+    // One that read a page, or looked the conversation up for itself, goes on as it is.
+    expect(planWalk({ ...cursor, walk: UNDER_WAY }, WINDOW, null, null)).toBe(UNDER_WAY)
+    expect(planWalk(lookedUp, WINDOW, null, null)).toBe(lookedUp.walk)
+  })
+
   test("plans no walk while its cursor is ahead of the window: the clock was set back", () => {
     const cursor = { ...walked(before(2 * DAY_MS)), walk: UNDER_WAY }
 
