@@ -70,10 +70,13 @@ None of it needs a key: `seed` loads the made-up sample workspace into the devel
 ```bash
 pnpm check    # lint, format check, typecheck and every unit test: run it before every commit
 pnpm e2e      # build the app and run the tests of the whole app under Playwright
+pnpm coverage # every unit test, and how much of the source they reach
 pnpm format   # rewrite files to the formatter's style
 ```
 
 `pnpm e2e` uses a temporary data folder and a stand-in for the Keychain, never yours.
+
+The unit tests reach 92% of the source's lines and 88% of its branches (`pnpm coverage`, 2026-12-14). Every folder of the core is at 95% or more, but for the two files a process starts from. The windows' React code is at 45%: the tests of the whole app cover it instead.
 
 Work is branched from `dev` and merged back into it. `dev` goes to `main` only for a release.
 

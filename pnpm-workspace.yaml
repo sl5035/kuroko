@@ -12,6 +12,8 @@ catalog:
   "@anthropic-ai/sdk": ^1.17.0
   "@types/node": ^24.10.0
   "@types/ws": ^8.18.2
+  # At the version of vitest the lockfile holds: the two are released together and must match.
+  "@vitest/coverage-v8": 5.0.5
   openai: ^7.71.0
   tsx: ^4.23.15
   typescript: ^5.9.3
