@@ -53,6 +53,31 @@ How each condition came out:
 - The evaluation's own analysis, in `analysis-new.*` and `analysis-old.*`, gives the same counts as `final_test.py`.
 - Before the freeze, the whole new app was measured on the 8 practice workspaces against the old app. It met the same rule there with 263 of 288 (91.3%). That run is in `practice/`, beside every earlier practice run of the build, each read against the old app by `final_test.py`.
 
+## Checking it without keys
+
+These commands rebuild `final-test.txt`, and with it the 90.8% against 35.1%, from the kept answers and grades. None calls a model. Run them from the root of a checkout of the current branch once `pnpm install` has run, with Python 3:
+
+```
+R=course/results/app-final-test
+K=$HOME/kk-final && mkdir -p $K
+for x in new old; do for y in "" .grades.jsonl; do gunzip -c $R/$x.jsonl$y.gz > $K/$x.jsonl$y; done; done
+pnpm eval generate team test --seeds 3001-3020
+python3 -I $R/final_test.py --old $K/old.jsonl --new $K/new.jsonl --workspaces packages/evals/generated/team-test/chatter-2000 \
+  --seeds 3001-3020 --out $K/result
+cmp $K/result/final-test.txt $R/final-test.txt
+```
+
+`final_test.py` prints the result, and `cmp` prints nothing when it is the kept one. The `final-test.json` it writes differs from the kept one only in what preparing the homes cost, since the homes are not kept.
+
+`ws.sha256` is not in the format `shasum -c` reads. Each of its lines is a workspace and the first 16 characters of the SHA-256 of what `shasum -a 256 team-<seed>/*` prints in the folder that holds the workspaces. This prints nothing when the 20 workspaces are the ones the test ran on:
+
+```
+(cd packages/evals/generated/team-test/chatter-2000 && for s in {3001..3020}; do
+  echo "team-$s $(shasum -a 256 team-$s/* | shasum -a 256 | cut -c1-16)"; done) | diff - $R/ws.sha256
+```
+
+`rm -r packages/evals/generated` then removes the workspaces, which the repository never keeps.
+
 ## The files
 
 - `freeze.json`, with its hash in `freeze.sha256`: the rule, the commits, the seeds, and the hashes of the files that decide the result.
@@ -65,3 +90,12 @@ How each condition came out:
 - `on-day-fix/`: the fixed app's answers to those questions, on practice workspaces and on the 40 test questions, with their grades, the commit they ran at, the scripts that picked the questions and compared the runs, and the record of what they cost.
 - `spend.jsonl`: what each paid run of the build and the test cost.
 - The cassettes of the reading at ingest hold about 1.5 GB, so they are kept on the author's Mac and not here.
+
+## Running it with your own keys
+
+`run.sh` is kept as it ran. `ROOT` names the folder that holds the two checkouts and the run, under the names the script gives them. The paid stages go through the helper its `KEYS` line names, which handed the author's keys to each command. `prepare` and `answers` read `OPENAI_API_KEY`, and `grade` reads `ANTHROPIC_API_KEY`. `generate` and `test` need no key. To use your own keys, export both as "Before you start" in [timeline-comparison.md](../../timeline-comparison.md) shows, and put at the `KEYS` path an executable file that only runs its arguments:
+
+```
+#!/bin/sh
+exec "$@"
+```

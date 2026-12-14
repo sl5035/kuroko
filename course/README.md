@@ -18,6 +18,8 @@ The report asks how an LLM's context should be built so that answers stay curren
 | `rag` | Plain RAG: the top 8 hits of hybrid search, each dated by the document or thread that holds it | 53.8% |
 | `read-all` | The whole workspace in one prompt, which works only while a workspace fits | 97.6% |
 
+In the runs' files and in [timeline-comparison.md](timeline-comparison.md), `rag` is `rag-new`, `timeline` is `timeline-full` and `timeline-wide` is `wide-full`. The other four names are the same. The presentation's run, in [`results/answers-presentation/`](results/answers-presentation/), has versions of its own called `rag` and `timeline`, which are not these.
+
 - **The first verdict held.** The decision index beat the best one-call baseline by 18.6 points (148 questions won, 14 lost) and the fact timeline by 36.8 points, and passed both of its checks of no harm.
 - **The second verdict did not hold.** The fact timeline did not beat plain RAG (52 questions won, 49 lost), and it failed its check on facts that never changed, with 5 losses and no wins.
 - Both verdicts came out as predicted. The run cost $132.51 under a cap of $150.
@@ -27,7 +29,7 @@ The report asks how an LLM's context should be built so that answers stay curren
 
 | Path | What it holds |
 |---|---|
-| [`report/`](report/) | The final report: `report.pdf`, its LaTeX source, the scripts that write its tables from the runs' files, and the test that checks they still do |
+| [`report/`](report/) | The final report: `report.pdf`, its LaTeX source, the scripts that write its tables from the runs' files, and the test that checks they still do. [`related-work-verified.md`](report/related-work-verified.md) records how each related-work paper the report cites, and each figure it quotes from one, was checked against the paper itself |
 | [`timeline-comparison.md`](timeline-comparison.md) | The tutorial: what was compared, the result, the commands of a small run and of the full runs, how to build the report, and what to do when a step fails |
 | [`notebooks/`](notebooks/) | Two Jupyter notebooks, saved with their outputs: the fresh comparison and the app's final test, read from the kept files |
 | [`results/fresh-comparison/`](results/fresh-comparison/) | The report's main result: plain RAG, line-level dates, a wider search, the fact timeline and the decision index, compared on 20 workspaces made after the rule was written. Its freeze, answers, grades, analysis and the record of spend |
@@ -38,6 +40,25 @@ The report asks how an LLM's context should be built so that answers stay curren
 | [`proposal/`](proposal/) and [`presentation/`](presentation/) | The proposal and the presentation's slides |
 
 The evaluation's commands are part of the product's code, in `packages/evals`. [command-line.md](../docs/command-line.md) gives every option.
+
+## The proposal and what was built
+
+Each row is a part the [proposal](proposal/proposal.pdf) promised. Paths that start with `packages/` or `apps/` are from the repository's root. The report's Appendix D, "Changes from the Proposal" ([report.pdf](report/report.pdf)), gives the reasons in full.
+
+| Promised | Now | Where, or why |
+|---|---|---|
+| A record of every update, and a search index | Built | `packages/core/src/ingest/`, `store/` and `index/` |
+| A fact timeline of the tracker's own record | Built | `packages/core/src/ledger/` |
+| A fact timeline of changes a model reads from conversation | Built, tested, then removed from the app | It did not beat plain RAG, and the decision index beat it ([Appendix D](report/report.pdf)) |
+| A quick answer, and a deeper search | Built | `packages/core/src/answer/`, `fastPath.ts` and `slowPath.ts` |
+| A check of the answer, which would make "not recorded" more reliable | The check built, that hypothesis dropped | A second model checks each line, in `packages/core/src/answer/claimCheck.ts`. Without a check the model already said "not recorded" on all 40 unanswerable questions |
+| The on-screen app, a stretch goal | Built | `apps/desktop/` |
+| 12 projects written by a model, with 560 test questions | Changed | Team workspaces from hand-written templates, which keep the gold answers exact: `packages/evals/src/generate/team/` |
+| Six versions compared with McNemar tests, intervals and a chart of accuracy against time | Built and run | `packages/evals/src/analysis/`. The presentation's run in [`results/answers-presentation/`](results/answers-presentation/) holds five of them, and the first test ran the deeper search as `agent` |
+| An AI grader checked against 200 grades by hand | Done | `results/timeline-comparison/test.jsonl.hand.jsonl`: Cohen's kappa 0.99 |
+| Search models on the laptop | Changed | Cloud embeddings, since no model runs on the Mac |
+| A demo that replays a meeting | Changed | The app was shown live in the presentation |
+| A test on company data, a stretch goal | Not done | The study uses made-up workspaces only |
 
 ## Check the results without keys
 
@@ -66,7 +87,7 @@ python3 -I $R/recompute.py $K/fresh.jsonl $K/ws $R/freeze.json > $K/recompute-ou
 cmp $K/recompute-output.txt $R/recompute-output.txt
 ```
 
-`analyze` runs with the freeze's comparisons at the commit the freeze names, `e8d11d8c`. The evaluation on later commits no longer knows `timeline` and `timeline-wide`, since the fact timeline read from text was taken out of the app after the study. The loop prints nothing when all ten files `analyze` writes are the kept ones:
+`analyze` runs with the freeze's comparisons at the commit the freeze names, `e8d11d8c`. The evaluation on later commits no longer knows `timeline-full` and `wide-full`, the runs' names for `timeline` and `timeline-wide`, since the fact timeline read from text was taken out of the app after the study. The loop prints nothing when all ten files `analyze` writes are the kept ones:
 
 ```
 git worktree add ../kk-harness e8d11d8c && (cd ../kk-harness && pnpm install)
