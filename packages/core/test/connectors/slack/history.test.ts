@@ -64,7 +64,8 @@ function planned(kind: Walk["kind"] = "poll"): Walk {
     missedReplies: {},
     repliesJudged: 0,
     paceUntil: null,
-    counts: { pages: 0, threads: 0, upserts: 0, skipped: 0 }
+    counts: { pages: 0, threads: 0, upserts: 0, skipped: 0 },
+    names: {}
   }
 }
 

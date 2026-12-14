@@ -7,8 +7,14 @@ import { readCursor, type ConversationCursor, type Walk } from "../../../src/con
 import { contentHash, messageEvent, type Place } from "../../../src/connectors/slack/mapping"
 import type { SlackMessage } from "../../../src/connectors/slack/schemas"
 import type { Names } from "../../../src/connectors/slack/text"
-import type { RecordedExchange, RecordedResponse, TestPlatform } from "../../../src/testing/index"
-import { askedOf, authTest, clientOf, failureOf, get, json, NEVER, platformOn, wordOf } from "./scripted"
+import {
+  SLACK_WORKSPACE,
+  type RecordedExchange,
+  type RecordedResponse,
+  type SlackWorkspaceMessage,
+  type TestPlatform
+} from "../../../src/testing/index"
+import { askedOf, authTest, clientOf, failureOf, get, json, NEVER, platformAnswering, platformOn, wordOf } from "./scripted"
 
 // Slack's replies here are written from its reference as it stood on 2026-12-06, not recorded: auth.test, users.info, and
 // conversations.info, history and replies. Made up: Maya and Theo of tallybrook.slack.com, `ledger`, and two direct messages.
@@ -172,7 +178,8 @@ function pollUnderWay(): Walk {
     missedReplies: {},
     repliesJudged: 0,
     paceUntil: "2024-12-06T11:59:30.000Z",
-    counts: { pages: 1, threads: 0, upserts: 0, skipped: 1 }
+    counts: { pages: 1, threads: 0, upserts: 0, skipped: 1 },
+    names: {}
   }
 }
 
@@ -368,7 +375,8 @@ describe("the walk of a Slack conversation", () => {
         missedReplies: {},
         repliesJudged: 0,
         paceUntil: "2024-12-06T12:00:10.500Z",
-        counts: { pages: 1, threads: 2, upserts: 4, skipped: 0 }
+        counts: { pages: 1, threads: 2, upserts: 4, skipped: 0 },
+        names: { [THEO]: "Theo Brandt", [MAYA]: "Maya Okafor" }
       },
       messages: { [M6_TS]: WALKED.messages[M6_TS], [M5_TS]: WALKED.messages[M5_TS] },
       threads: WALKED.threads
@@ -388,12 +396,12 @@ describe("the walk of a Slack conversation", () => {
     expect(walksEnded(platform)).toEqual([counted])
 
     for (const [after, rest] of [
-      [0, [P2, `users.info?user=${MAYA}`, `users.info?user=${THEO}`, P3]],
-      [1, [P3, `users.info?user=${MAYA}`, `users.info?user=${THEO}`]]
+      [0, [P2, P3]],
+      [1, [P3]]
     ] as const) {
-      const again = platformOn([...FIRST_RUN.slice(7 + after), info(MAYA, json(MAYA_INFO)), info(THEO, json(THEO_INFO))])
+      const again = platformOn(FIRST_RUN.slice(7 + after))
       const resumed = await run(again, batches[after]?.cursor ?? null, { pageSize: 2 })
-      // Each run asks for the names its pages need, and nothing it asked before the batch it resumes after.
+      // A run that goes on with the walk asks nothing it asked before the batch it resumes after, nor a name the walk asked.
       expect(askedOf(again)).toEqual(rest)
       expect(resumed.batches.map(({ events }) => events)).toStrictEqual(batches.slice(after + 1).map(({ events }) => events))
       expect(lastCursor(resumed)).toStrictEqual(batches[2]?.cursor)
@@ -405,8 +413,8 @@ describe("the walk of a Slack conversation", () => {
     const whole = await backfillAndPoll()
 
     for (const stop of [1, 2]) {
-      // A run that goes on after another was cut asks again for the names its pages need, and the walk planned after it too.
-      const platform = platformOn([...FIRST_RUN, ...SECOND_RUN, info(MAYA, json(MAYA_INFO)), info(THEO, json(THEO_INFO))])
+      // A run that goes on after another was cut asks for no name the walk asked; the walk planned after it asks its own.
+      const platform = platformOn([...FIRST_RUN, ...SECOND_RUN])
       const cut = await run(platform, null, { pageSize: 2, stop })
       platform.clock.advance(60_000)
       const after = await run(platform, lastCursor(cut), { pageSize: 2 })
@@ -459,8 +467,8 @@ describe("the walk of a Slack conversation", () => {
     expect(due.batches.map(({ resumeAt }) => resumeAt)).toEqual(["2024-12-06T12:00:03.000Z"])
   })
 
-  test("with three conversations, ends its batch before the 7th request with the time 4,500 ms on, a thread's as a page's", async () => {
-    const platform = platformOn([...FIRST_RUN.slice(0, 7), info(THEO, json(THEO_INFO))])
+  test("with three conversations, ends its batch before the 7th request with the time 4,500 ms on, and asks a name once a walk", async () => {
+    const platform = platformOn(FIRST_RUN.slice(0, 7))
     const pace = conversationPace(3)
 
     const first = await run(platform, null, { pageSize: 2, pace })
@@ -473,15 +481,15 @@ describe("the walk of a Slack conversation", () => {
     expect(first.batches[0]).toMatchObject({
       events: [upsertOf(M6, "backfill"), upsertOf(M5, "backfill"), upsertOf(R6, "backfill")],
       resumeAt: "2024-12-06T12:00:04.500Z",
-      cursor: { walk: { threads: [M5_TS], paceUntil: "2024-12-06T12:00:27.000Z" } }
+      cursor: { walk: { threads: [M5_TS], paceUntil: "2024-12-06T12:00:27.000Z", names: { [THEO]: "Theo Brandt", [MAYA]: "Maya Okafor" } } }
     })
-    // The thread left over is read before the next page, which then waits for the request and the name it took.
-    expect(askedOf(platform).slice(askedFirst.length)).toEqual([THREAD_M5, `users.info?user=${THEO}`])
+    // The thread left over is read before the next page, with the name the walk asked in its first run, and the page then waits.
+    expect(askedOf(platform).slice(askedFirst.length)).toEqual([THREAD_M5])
     expect(second.batches).toHaveLength(1)
     expect(second.batches[0]).toMatchObject({
       events: [upsertOf(R5, "backfill")],
-      resumeAt: "2024-12-06T12:00:13.500Z",
-      cursor: { walk: { threads: [], next: M5_TS, paceUntil: "2024-12-06T12:00:36.000Z" } }
+      resumeAt: "2024-12-06T12:00:09.000Z",
+      cursor: { walk: { threads: [], next: M5_TS, paceUntil: "2024-12-06T12:00:31.500Z" } }
     })
     platform.http.assertAllUsed()
   })
@@ -624,11 +632,58 @@ describe("the walk of a Slack conversation", () => {
         missedReplies: {},
         repliesJudged: 0,
         paceUntil: "2024-12-06T12:00:22.500Z",
-        counts: { pages: 0, threads: 0, upserts: 0, skipped: 0 }
+        counts: { pages: 0, threads: 0, upserts: 0, skipped: 0 },
+        names: {}
       }
     })
     expect(batches.map(({ resumeAt }) => resumeAt)).toEqual([...Array<undefined>(19).fill(undefined), "2024-12-06T12:00:01.500Z"])
     expect(batches[19]?.cursor).toMatchObject({ walk: { plannedAt: END, paceUntil: "2024-12-06T12:00:30.000Z" } })
+  })
+
+  test("in a first read the pace holds after each request, asks each person's name once, and a page again only for a new name", async () => {
+    // Three people take turns in 30 first messages, ten days before END; three of them have a reply by each of the other two.
+    const people = [MAYA, THEO, "U0789IJKL"]
+    const firsts = Array.from({ length: 30 }, (_, index): SlackWorkspaceMessage => {
+      const ts = tsAt(1732622400 + index * 60)
+      return { conversation: LEDGER.id, ts, user: people[index % 3] ?? MAYA, text: `Ledger note ${index}.` }
+    })
+    const replies = [5, 15, 25].flatMap((index) =>
+      [1, 2].map((later): SlackWorkspaceMessage => {
+        const first = firsts[index] ?? { ts: TOP }
+        const ts = tsAt(1732622400 + index * 60 + later * 10)
+        return { conversation: LEDGER.id, ts, user: people[(index + later) % 3] ?? MAYA, text: "Agreed.", threadTs: first.ts }
+      })
+    )
+    const platform = platformAnswering({ ...SLACK_WORKSPACE, messages: [...firsts, ...replies] })
+    // With twenty conversations, each request but a run's first waits 30,000 ms: every run is taken up when it asked.
+    const options = { pageSize: 10, pace: conversationPace(20) }
+
+    const runs = [await run(platform, null, options)]
+    for (let last = runs[0]; last?.batches.at(-1)?.resumeAt !== undefined && runs.length < 100; last = runs.at(-1)) {
+      platform.clock.advance(Date.parse(last.batches.at(-1)?.resumeAt ?? END) - platform.clock.now())
+      runs.push(await run(platform, lastCursor(last), options))
+    }
+
+    const methods = askedOf(platform).map((asked) => asked.split("?")[0])
+    expect(runs.map(({ failure }) => failure).filter((failure) => failure !== undefined)).toEqual([])
+    expect(eventsOf(...runs)).toHaveLength(36)
+    expect(lastCursor(runs.at(-1) ?? { batches: [], failure: undefined })).toMatchObject({ caughtUp: true, walk: null })
+    // The backfill's three pages, its first asked again from each of the two people its first run had no name for, and the page
+    // of the poll planned at once after it, which ends the read.
+    expect(
+      Object.fromEntries(
+        ["auth.test", "conversations.info", "conversations.history", "conversations.replies", "users.info"].map((method) => [
+          method,
+          methods.filter((asked) => asked === method).length
+        ])
+      )
+    ).toEqual({
+      "auth.test": 1,
+      "conversations.info": 1,
+      "conversations.history": 6,
+      "conversations.replies": 3,
+      "users.info": 3
+    })
   })
 
   test("plans a walk the pace held before its first request again for the run that sends it, which then ends read through", async () => {
@@ -1037,7 +1092,8 @@ describe("the walk of a Slack conversation", () => {
         missedReplies: {},
         repliesJudged: 0,
         paceUntil: null,
-        counts: { pages: 0, threads: 0, upserts: 0, skipped: 0 }
+        counts: { pages: 0, threads: 0, upserts: 0, skipped: 0 },
+        names: {}
       }
     })
     const pages = [historyAt(LOOK_BACK_OLDEST_A_MINUTE_BEFORE, TOP_A_MINUTE_BEFORE), historyAt(POLL_OLDEST, TOP)]

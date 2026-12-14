@@ -118,7 +118,8 @@ function pollUnderWay(): Walk {
     missedReplies: {},
     repliesJudged: 0,
     paceUntil: null,
-    counts: { pages: 1, threads: 0, upserts: 0, skipped: 0 }
+    counts: { pages: 1, threads: 0, upserts: 0, skipped: 0 },
+    names: {}
   }
 }
 

@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { isoTimeSchema, VISIBILITIES, type Cursor, type SyncWindow } from "../contract"
 import { timeTs, tsTime } from "./mapping"
-import { tsSchema } from "./schemas"
+import { tsSchema, USER_ID } from "./schemas"
 
 /** The messages a page of history or of a thread holds, unless the account's options say fewer: Slack takes 999 and advises 200. */
 export const PAGE_SIZE = 200
@@ -79,7 +79,12 @@ const walkSchema = z.strictObject({
     threads: z.int().nonnegative(),
     upserts: z.int().nonnegative(),
     skipped: z.int().nonnegative()
-  })
+  }),
+  /**
+   * The name of each person this walk asked Slack for, null where Slack shows none: a walk asks each once, whichever run it is in.
+   * A walk stored before walks kept names holds none.
+   */
+  names: z.record(z.string().regex(USER_ID), z.string().min(1).nullable()).default({})
 })
 export type Walk = z.output<typeof walkSchema>
 
@@ -175,7 +180,8 @@ export function planWalk(
     missedReplies: {},
     repliesJudged: 0,
     paceUntil: takenOver,
-    counts: { pages: 0, threads: 0, upserts: 0, skipped: 0 }
+    counts: { pages: 0, threads: 0, upserts: 0, skipped: 0 },
+    names: {}
   }
 }
 
