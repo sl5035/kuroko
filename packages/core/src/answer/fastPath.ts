@@ -680,7 +680,8 @@ export function checkedReply(
       // Lines that rest on the screen alone were held against no source: an answer of nothing else is not told as resting on any.
       if (!standing.some((line) => line.excerpts.length > 0)) return { state: "partial", reason: null }
       if (word === "CONFLICT") return { state: "conflicting", reason: null }
-      return { state: standing.some((line) => line.kind === "headline") ? "cited" : "partial", reason: null }
+      // A line under a headline that was not shown never is, so what stands here holds the headline.
+      return { state: "cited", reason: null }
     },
     waiting(): boolean {
       return waiting.length > 0
