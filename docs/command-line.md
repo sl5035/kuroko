@@ -101,6 +101,13 @@ A Google account's credential is three secrets, in `KUROKO_SOURCE_GOOGLE_CLIENT_
 - Its `questions.json` holds about thirty questions whose gold answers come from the world's own record. A question's `kind` is `changed`, `history` (a value that held earlier), `unchanged` or `unanswerable`, and its `basis` is `tracker` or `conversation`. For a `changed` one, `previous` is the value it replaced and `earlier` every value before that.
 - Prompts and settings may be tuned on the practice set alone. The two sets share no theme.
 
+`pnpm eval generate team <set> [--chatter <n>] [--seeds <first>-<last>]` writes the made-up workspaces of a team to `packages/evals/generated/team-<set>/chatter-<n>/team-<seed>`, which the repository does not keep: `practice` has the seeds 1001 to 1008, and `test` the seeds 2001 to 2020. No model is called, and the same seed writes the same bytes.
+
+- A workspace is six projects of one team, with 84 questions in its `questions.json`. Practice and test draw their wording from separate halves of each pool, so prompts and settings tuned on practice never see the test wording.
+- `--chatter <n>` adds `<n>` lines of chatter, talk that uses a topic's words and states no value: 0, 2000 or 10000, and 2000 unless told otherwise.
+- `--seeds <first>-<last>`, for `test` alone, writes the seeds from `<first>` to `<last>` in place of the set's own, drawn as test draws: at most 100, and none of practice's. A range of more than 100 seeds or with a practice seed is refused with the reason and the usage, and the command exits with 2.
+- A workspace whose truth audit fails is not written, and any folder an earlier run wrote for its seed is removed. The command then exits with 1. For practice it also prints the labels' shares and each workspace's size.
+
 `pnpm eval retrieval` measures search on the sample workspace: how much of the evidence the first five and ten hits held, and the mean reciprocal rank, for keyword search, for search by meaning, for both and for the ranking an answer's evidence is filled from (`ranked`, through `dev.rankEvidence`). It writes `packages/evals/results/retrieval-small.json`.
 
 - It loads the workspace into a test core and asks the ten of its twelve questions that have an answer, through search in each question's own words. The other two are only counted.
@@ -148,7 +155,7 @@ A Google account's credential is three secrets, in `KUROKO_SOURCE_GOOGLE_CLIENT_
 - It exits with 2: with the usage when its command line is not understood, a model the setting would not take included, and with a line that names `OPENAI_API_KEY` when that is not set, before any core is started. A call the core refuses ends the run with 1, the core's code and its words; a refused setting ends it with 1 and the words of the refusal.
 - It is run on `text-embedding-3-small` and on `text-embedding-3-large` to choose Kuroko's embedding model: `-small` stays unless `-large`'s slowest calls are within 100 ms of `-small`'s.
 
-[timeline-comparison.md](../course/timeline-comparison.md) records how the timeline comparison was run with the commands below, as a small run and as the full one, with the time and the money each took, and gives its result. Some of what it ran is gone since: `prepare`'s `--linking`, the `reading` command and the versions `timeline-full` and `wide-full`.
+[timeline-comparison.md](../course/timeline-comparison.md) records how the timeline comparison was run with the commands below, as a small run and as the full one, with the time and the money each took, and gives its result. Some of what it ran is gone since: `prepare`'s `--linking`, the `reading` command and the versions `timeline-built`, `timeline-full`, `full-no-spoken`, `full-no-marks`, `full-no-linking` and `wide-full`, with the small model's `timeline-built-small` and `timeline-full-small`. Each of its blocks of commands that needs an older commit names it.
 
 `pnpm eval prepare --workspace <dir> [--workspace <dir> …] --homes <dir> [--concurrency <n>] --limit-usd <n> [--again]` has a core read each workspace into a data folder that is kept, a home, for `answers --homes` to answer on. It needs `OPENAI_API_KEY`, costs money and is run by hand. On the eight practice workspaces at 2,000 lines of chatter, about 1,950 chunks read in each, a home cost about $0.14 and took about two minutes, nearly all of it the reading.
 

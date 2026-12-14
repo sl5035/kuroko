@@ -1,6 +1,33 @@
 # Comparing plain RAG, the fact timeline and the decision index
 
-Kuroko's study asks how an LLM's context should be built so that answers stay current when a team's decisions change. Each version of the answerer is shown its own evidence for the same questions on the same made-up team workspaces: the hits of a search, a wider search, the whole workspace, the hits with the fact timeline's records and marks, or the chunks the decision index ranks first. An AI grader marks each answer against the gold answer the generator holds. This page covers three runs, each fixed in a freeze file before its test workspaces existed. The fresh comparison, first below, is the report's main result: every method on 20 new workspaces. The first test compared the timeline with search, and the follow-up at its end first scored the decision index on the first test's workspaces. For each run the page gives the result, the commands, and the time and money they take. It ends with how to build the report and what to do when a step fails. [command-line.md](../docs/command-line.md) gives every option.
+Kuroko's study asks how an LLM's context should be built so that answers stay current when a team's decisions change. Each version of the answerer is shown its own evidence for the same questions on the same made-up team workspaces: the hits of a search, a wider search, the whole workspace, the hits with the fact timeline's records and marks, or the chunks the decision index ranks first. An AI grader marks each answer against the gold answer the generator holds. This page covers three runs, each fixed in a freeze file before its test workspaces existed. The fresh comparison, first below, is the report's main result: every method on 20 new workspaces. The first test compared the timeline with search, and the follow-up at its end first scored the decision index on the first test's workspaces. For each run the page gives the result, the commands, and the time and money they take. It ends with how to build the report and what to do when a step fails. [command-line.md](../docs/command-line.md) gives every option of the commands as they are now.
+
+The report, the course's README and the notebooks call three systems by shorter names than the runs' files and this page do. The report's `rag` is `rag-new` here, `timeline` is `timeline-full` and `timeline-wide` is `wide-full`. `rag-lines`, `rag-wide`, `decision-index` and `read-all` have the same name everywhere.
+
+## Before you start
+
+- Node 24 and pnpm 11, as the [README](../README.md) says. Run every command from the root of a checkout once `pnpm install` has run.
+- A git clone, not a download of the files, since the runs reach the commits they ran at with `git worktree` and `git switch`.
+- Python 3. The scripts that recompute the results and write the report's tables use only its standard library. `decision_index.py` also needs numpy.
+- For the notebooks, the packages in [notebooks/requirements.txt](notebooks/requirements.txt). GitHub shows them with their outputs, so Jupyter is needed only to run them again.
+- Tectonic, to build the report.
+
+`prepare`, `answers` and `decision_index.py` call OpenAI with the key in `OPENAI_API_KEY`. `prepare` and `answers` hand it to the cores they start over each core's socket, so no home ever holds it. `grade` calls Anthropic with the key in `ANTHROPIC_API_KEY`. `generate`, `analyze`, `reading`, `hand-grade` and the Python scripts other than `decision_index.py` call no model and read no key. So every step that costs money needs both keys:
+
+| Step | Keys | Cost |
+|---|---|---|
+| Checking the kept results, and building the report | none | nothing |
+| A small run | both | about $3.50 |
+| The fresh comparison | both | $132.51 as kept |
+| The first test's full run | both | about $200, and $174.75 as kept |
+| The follow-up | both | $17.41 as kept |
+
+A key is never typed into a command. Run these, paste each key and press Return: the key is neither shown nor kept in the shell's history.
+
+```
+read -rs OPENAI_API_KEY && export OPENAI_API_KEY
+read -rs ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY
+```
 
 ## The fresh comparison
 
@@ -25,7 +52,7 @@ mkdir -p ~/kk-fresh && ln -sfn $(cd ../kk-generator && pwd)/packages/evals/gener
 (cd ~/kk-fresh && shasum -a 256 -c $OLDPWD/course/results/fresh-comparison/ws.sha256 | grep -vc ': OK$')
 ```
 
-It prints 0 when all 160 files match. The rest runs in `../kk-harness`, with the keys read as in "Before you start" below. `ws` writes `--workspace` and a folder for each seed:
+It prints 0 when all 160 files match. The rest runs in `../kk-harness`, with the keys read as in "Before you start" above. `ws` writes `--workspace` and a folder for each seed:
 
 ```
 cd ../kk-harness
@@ -37,6 +64,8 @@ python3 packages/evals/results/decision-index/decision_index.py $(ws {4001..4020
 ```
 
 Each group of five workspaces answers in two passes into one file: the six versions other than `read-all` first, then `read-all`. The four groups' first passes can run at once. A `read-all` request holds the whole workspace, about 150,000 tokens, so its pass runs one group at a time with 4 requests in flight. The second pass names `decision-index` again only so that the file's record of the picks matches, and the answers already in the file are not asked again.
+
+In `../kk-harness`, at `e8d11d8c`:
 
 ```
 six() {
@@ -60,6 +89,8 @@ The kept run first sent the `read-all` passes of all four groups at once with 8 
 
 The four groups are then joined and analyzed with the freeze's comparisons, none retyped. The `read-all` pass searched again and wrote a second evidence line for each question. The versions that answer from search saw the first pass's search, whose line holds `wide`, so only those lines are joined. On the kept run this changes nothing in the analysis, but `causes.py` needs the first pass's lines.
 
+In `../kk-harness`, at `e8d11d8c`:
+
 ```
 mkdir -p $F/all
 for x in "" .grades.jsonl; do cat $F/answers/group-{a,b,c,d}.jsonl$x > $F/all/fresh.jsonl$x; done
@@ -70,7 +101,9 @@ pnpm eval analyze $F/all/fresh.jsonl $(ws {4001..4020}) --out $F/all/analysis \
   $(node -p "const f = require('$Z'); [...f.deciding.map((c) => '--deciding ' + c), ...[...f.noHarm, ...f.reported].map((c) => '--compare ' + c)].join(' ')")
 ```
 
-The reading measure at this commit knows only the first test's seeds. The freeze's one-line patch lets it take a test seed outside them. It also wants an `off` home beside each `on` home, and this run prepared none, so it is pointed at a folder whose `off` entries link to the `on` home, and only its `on` numbers count:
+The reading measure at this commit knows only the first test's seeds. The freeze's one-line patch lets it take a test seed outside them. It also wants an `off` home beside each `on` home, and this run prepared none, so it is pointed at a folder whose `off` entries link to the `on` home, and only its `on` numbers count.
+
+In `../kk-harness`, at `e8d11d8c`:
 
 ```
 for s in {4001..4020}; do mkdir -p $F/reading/team-$s; for l in on off; do
@@ -124,24 +157,17 @@ An independent script, `recompute.py` in the results, recomputed every deciding 
 
 The results are in `course/results/timeline-comparison/`: the answers, grades and evidence compressed with gzip, the analysis, the reading's measurement against the generator's truth, the causes of wrong answers on the primary questions, the independent recomputation, and an exploratory look at the stale-container questions. Decompress the three answer files with `gunzip -k` before `analyze` or `hand-grade` reads them.
 
-## Before you start
-
-Run every command from the root of a checkout once `pnpm install` has run. To repeat the frozen run, check out the commit that added the freeze file. It changes nothing but that file from the commit the file names in `commit`. That commit is older than the `course` folder, so there the freeze file is still `packages/evals/results/timeline-comparison-freeze.json`, as the full run's commands below have it.
+The small run and the full run below use the commit that added the freeze file, `9a086459`. It changes nothing but that file from the commit the file names in `commit`. That commit is older than the `course` folder, so there the freeze file is still `packages/evals/results/timeline-comparison-freeze.json`, as the full run's commands below have it. Switch a checkout to it from the root:
 
 ```
-git switch --detach $(git log --diff-filter=A --format=%H -1 -- packages/evals/results/timeline-comparison-freeze.json)
-```
-
-`prepare` and `answers` call OpenAI with the key in `OPENAI_API_KEY`, and hand it to the cores they start over each core's socket, so no home ever holds it. `grade` calls Anthropic with the key in `ANTHROPIC_API_KEY`. `generate`, `analyze`, `reading` and `hand-grade` call no model and read no key. A key is never typed into a command. Run these, paste each key and press Return: the key is neither shown nor kept in the shell's history.
-
-```
-read -rs OPENAI_API_KEY && export OPENAI_API_KEY
-read -rs ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY
+git switch --detach $(git log --full-history --diff-filter=A --format=%H -1 -- packages/evals/results/timeline-comparison-freeze.json)
 ```
 
 ## A small run
 
 One practice workspace and four versions, in about half an hour and for about $3.50. It shows that every command works and gives a first look. It decides nothing: the workspace has 36 primary questions, and the analysis draws its intervals over whole workspaces.
+
+From the root of a checkout at `9a086459`:
 
 ```
 pnpm eval generate team practice --chatter 2000
@@ -176,6 +202,8 @@ To price other versions, multiply 84 questions by what one answer costs. At `--c
 
 The freeze file fixes it: every test workspace, seeds 2001 to 2020, both homes of each, the 14 versions of `testRun.versions` and the 8 of `testRun.small` on every workspace, and `agent` on 2001 to 2004 alone. Generate the test set only for this run, since prompts and settings are tuned on practice workspaces alone. The first run of each version decides. Running a command again after a failure completes that run, and a later repeat is reported beside it and decides nothing.
 
+From the root of a checkout at `9a086459`:
+
 ```
 pnpm eval generate team test --chatter 2000
 ws() { for s in "$@"; do printf -- '--workspace packages/evals/generated/team-test/chatter-2000/team-%s\n' "$s"; done; }
@@ -183,6 +211,8 @@ pnpm eval prepare $(ws {2001..2020}) --homes ~/kk-study/homes --linking both --c
 ```
 
 `ws` writes `--workspace` and a folder for each seed it is given. `prepare` reads the 40 homes 20 at a time. If it stops, run it again: a home with its `prepared.json` is left as it is, and a half-prepared one is read again from scratch. The answers come from four processes, one for each group of workspaces, each with a file of its own. A home is opened by one core at a time, and an answers file names the homes it was started on, so no two processes may share a workspace or a file. The versions are read from the freeze file, so none is retyped.
+
+From the root of a checkout at `9a086459`:
 
 ```
 F=packages/evals/results/timeline-comparison-freeze.json
@@ -196,6 +226,8 @@ wait
 ```
 
 Each log ends with how many answers are still to ask. Where any are, run that group's command again: it drops the answers that failed, asks them again and leaves the rest. `analyze` reads one answers file, so the four are then joined. Their workspaces differ, so no answer and no question's evidence is there twice.
+
+From the root of a checkout at `9a086459`:
 
 ```
 cat $O/group-?.jsonl > $O/test.jsonl
@@ -278,9 +310,11 @@ The run met three of the four, so the rule as fixed is not met.
 
 The index reads the `on` homes `prepare` made, so run the full run's `generate` and `prepare` first. The commands below use its `ws`. `decision_index.py` needs Python 3 with numpy and `OPENAI_API_KEY`. It keeps every reply and vector in `--cache`, so a second run asks nothing again. The kept run cost $17.41 on the test workspaces: $2.67 for the index, $13.30 for 1,272 answers and $1.44 to grade them.
 
+From the root of a checkout at `ef46917e`, the commit that added the follow-up's freeze file, where the script is still in `packages/evals/results/decision-index/`:
+
 ```
 P=$HOME/kk-study/follow-up && mkdir -p $P
-python3 course/results/decision-index/decision_index.py $(ws {2001..2020}) --homes ~/kk-study/homes --cache $P/cache \
+python3 packages/evals/results/decision-index/decision_index.py $(ws {2001..2020}) --homes ~/kk-study/homes --cache $P/cache \
   --out $P/picks.jsonl --summary $P/picks.summary.json --limit-usd 3
 pnpm eval answers $(ws {2001..2004}) --homes ~/kk-study/homes --picks $P/picks.jsonl --versions decision-index,rag-deep --primary --out $P/group-a.jsonl --concurrency 8 --limit-usd 8
 pnpm eval answers $(ws {2001..2004}) --homes ~/kk-study/homes --picks $P/picks.jsonl --versions decision-index --out $P/group-a.jsonl --concurrency 8 --limit-usd 8
@@ -291,17 +325,22 @@ pnpm eval grade $P/group-b.jsonl $(ws {2005..2010})
 pnpm eval grade $P/group-c.jsonl $(ws {2011..2020})
 ```
 
-The second command on `group-a.jsonl` asks `decision-index` the questions that are not primary, for the harm check and the other kinds of question. The analysis reads the new answers joined onto the first study's, with the first study's evidence file, so that its label of whether a question's top hits held the newest statement is the one both use. The kept files make it again with no model and no key:
+The second command on `group-a.jsonl` asks `decision-index` the questions that are not primary, for the harm check and the other kinds of question. The analysis reads the new answers joined onto the first study's, with the first study's evidence file, so that its label of whether a question's top hits held the newest statement is the one both use. The kept files make it again with no model and no key. It needs only `../kk-harness`, made as the fresh comparison's "Running it" shows, and the loop prints nothing when the seven `analysis-test.*` files kept are the ones `analyze` writes.
+
+From the root of this checkout, with `analyze` in `../kk-harness` at `e8d11d8c`:
 
 ```
+P=$HOME/kk-study/follow-up && mkdir -p $P
 R=course/results
 gunzip -c $R/timeline-comparison/test.jsonl.gz $R/decision-index/answers.jsonl.gz > $P/test.jsonl
 gunzip -c $R/timeline-comparison/test.jsonl.grades.jsonl.gz $R/decision-index/answers.jsonl.grades.jsonl.gz > $P/test.jsonl.grades.jsonl
 gunzip -c $R/timeline-comparison/test.jsonl.evidence.jsonl.gz > $P/test.jsonl.evidence.jsonl
 cp $R/timeline-comparison/test.jsonl.hand.jsonl $P/
-F=$R/decision-index/freeze.json
-pnpm eval analyze $P/test.jsonl $(ws {2001..2020}) --out $P/analysis \
-  $(node -p "const f = require('./$F'); [...f.deciding.map((c) => '--deciding ' + c), ...[...f.harm, ...f.reported].map((c) => '--compare ' + c)].join(' ')")
+F=$PWD/$R/decision-index/freeze.json
+ws() { for s in "$@"; do printf -- '--workspace packages/evals/generated/team-test/chatter-2000/team-%s\n' "$s"; done; }
+(cd ../kk-harness && pnpm eval generate team test --chatter 2000 && pnpm eval analyze $P/test.jsonl $(ws {2001..2020}) --out $P/analysis \
+  $(node -p "const f = require('$F'); [...f.deciding.map((c) => '--deciding ' + c), ...[...f.harm, ...f.reported].map((c) => '--compare ' + c)].join(' ')"))
+for f in $R/decision-index/analysis-test.*; do cmp $f $P/analysis/${f##*/}; done
 ```
 
 The kept run, in `course/results/decision-index/`:
@@ -322,7 +361,7 @@ The kept run, in `course/results/decision-index/`:
 `test_report.py`, `posthoc.py` and `ablation.py` read the chunks from the prepared `on` homes, and each file's head gives its usage. The freeze's `testRun.tools` also names four shell scripts that held the run's local paths: they are not kept, and the commands above are theirs. To check the code against the freeze, run this at the commit that added the freeze file, where the folder was still `packages/evals/results/decision-index/`. It prints `OK` for each file the freeze pins.
 
 ```
-git switch --detach $(git log --diff-filter=A --format=%H -1 -- packages/evals/results/decision-index/freeze.json)
+git switch --detach $(git log --full-history --diff-filter=A --format=%H -1 -- packages/evals/results/decision-index/freeze.json)
 node -e "const f = require('./packages/evals/results/decision-index/freeze.json'); for (const [p, h] of Object.entries(f.base.files)) console.log(h + '  ' + p)" | shasum -a 256 -c
 ```
 
@@ -335,7 +374,7 @@ python3 course/report/fresh.py --result course/results/fresh-comparison --out co
 cd course/report && tectonic report.tex
 ```
 
-Never write `numbers.tex` or `followup-numbers.tex` again from the whole run folder: its spend root now also holds later runs, so their totals would come out too high.
+Never write `numbers.tex` or `followup-numbers.tex` again. `tables.py` and `followup.py` take the first study's spend from `spend()` in `tables.py`, which adds up what every answers file, prepared home and grading log under `--spend-root` cost. The folder of runs they were written from now also holds later runs, so the totals would come out too high, and `course/results` keeps neither the first test's prepared homes nor its grading logs.
 
 To check that the kept runs still rebuild every table and number the report reads, run the test beside the scripts from the root of the checkout. It runs the four scripts into a temporary folder and compares each file they write with the committed one, byte for byte. It leaves out the macros of `numbers.tex` and `followup-numbers.tex` whose inputs are not kept, such as the first study's spend, and its head names them. It needs only Python 3 and prints `OK` after 9 tests:
 
@@ -345,6 +384,7 @@ python3 -m unittest discover -s course/report -p "test_*.py"
 
 ## Troubleshooting
 
+- **`analyze` or `answers` prints only its usage and exits with 2.** The checkout is at a commit that does not know a version, a flag or a command the line names, such as `timeline-full` or `wide-full`, `prepare`'s `--linking` or the `reading` command on the current branch. There the follow-up's `analyze` prints `usage: pnpm eval <command>` and the list of commands, ends with `[ELIFECYCLE] Command failed with exit code 2.`, and writes nothing. Run the block in the folder and at the commit the line above it names.
 - **`prepare` refuses a home before it spends anything.** A core's socket lies inside its home, and macOS allows its path 103 bytes. Choose a shorter `--homes`.
 - **A command stopped part of the way.** `prepare`, `answers` and `grade` stop at their `--limit-usd`, and a provider's outage can stop them too. Run the same command again: `answers` asks only what its file lacks, `grade` grades only what has no verdict, and `prepare` prepares again from scratch only a home without its `prepared.json`.
 - **`answers` says the file holds answers made with another prompt, other models or another search.** Every run into one file must have the same commit's prompts, the same homes and the same picks. Pass `--picks` on every pass into a file that holds `decision-index`, and name a new file for anything else.
