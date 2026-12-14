@@ -22,6 +22,9 @@ const NUMBER_WORDS: ReadonlySet<string> = new Set(
 // A Roman numeral of two letters or more among i, v and x: a single one of them is a word or a sign far more often.
 const ROMAN = /^(?=[ivx]{2,}$)x{0,3}(?:ix|iv|v?i{0,3})$/
 const WORD = /[\p{L}\p{N}]+/gu
+// The parts a word is written of: its digits, a run of capitals before the small letters that end it, as in PRs and QAed,
+// and each word of camel case.
+const PART = /\p{N}+|\p{Lu}?\p{Ll}+|\p{Lu}+|\p{L}+/gu
 const CAPITALISED = /^\p{Lu}/u
 // What lies between the last word of one sentence and the first word of the next.
 const SENTENCE_BREAK = /[.!?]\S*\s/
@@ -66,9 +69,12 @@ export function numbersOf(text: string): string[] {
   return [...(text.match(NUMBER) ?? []), ...inWords]
 }
 
-/** Whether every proper name in the text is in one of the sources word for word, and every key in one of them as a key. */
+/**
+ * Whether every proper name in the text is in one of the sources word for word, and every key in one of them as a key. A source's
+ * word stands for its parts too: a line writes the ERP that a source wrote as Sync2ERP, and the PR of its PRs.
+ */
 function namesAppear(text: string, sources: readonly string[]): boolean {
-  const said = sources.map((source) => ` ${wordsOf(source).join(" ")} `)
+  const said = sources.flatMap((source) => [` ${wordsOf(source).join(" ")} `, ` ${partsOf(source).join(" ")} `])
   const keys = new Set(sources.flatMap(keysOf))
   return properNames(text).every((name) => said.some((words) => words.includes(` ${name} `))) && keysOf(text).every((key) => keys.has(key))
 }
@@ -116,6 +122,10 @@ export function valuesAppear(values: readonly string[], sources: readonly string
 
 function wordsOf(text: string): string[] {
   return (text.match(WORD) ?? []).map((word) => word.toLowerCase())
+}
+
+function partsOf(text: string): string[] {
+  return (text.match(WORD) ?? []).flatMap((word) => word.match(PART) ?? []).map((part) => part.toLowerCase())
 }
 
 function keysOf(text: string): string[] {
