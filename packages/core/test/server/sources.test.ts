@@ -19,12 +19,13 @@ import { syncRequest, sweepRequest, type Candidates } from "../../src/ingest/acc
 import { calendarRequest } from "../../src/ingest/calendar"
 import { checkHandlers, checkRequest } from "../../src/ingest/check"
 import { disconnectAccount } from "../../src/ingest/disconnect"
-import { createFirstReads } from "../../src/ingest/firstReads"
+import { DERIVE_JOB } from "../../src/ingest/derive"
+import { createFirstReads, createPreparations, SETTLE_MS } from "../../src/ingest/firstReads"
 import { drain, enqueue, type RunSummary } from "../../src/ingest/jobs"
 import { syncStream } from "../../src/ingest/sync"
 import { KurokoError } from "../../src/platform/errors"
 import { memorySecrets, type Secrets } from "../../src/platform/secrets"
-import { sourcesHandlers, type SourcesDependencies } from "../../src/server/sources"
+import { sourcesHandlers, type SearchWork, type SourcesDependencies } from "../../src/server/sources"
 import {
   endSweep,
   giveUpSweep,
@@ -49,6 +50,7 @@ import {
   saveFailure,
   saveLimit,
   setAccountPaused,
+  writeChunk,
   type AccountIdentity,
   type CalendarRow,
   type CheckAnswer,
@@ -56,7 +58,10 @@ import {
   type SourceAccount,
   type StreamRef
 } from "../../src/store/index"
+import { deleteJobs } from "../../src/store/jobs"
+import { queueUnitForNotes } from "../../src/store/notes"
 import { createTestPlatform, ScriptedSource } from "../../src/testing/index"
+import { chunkOf } from "../index/support"
 import {
   ACCOUNT,
   afterMs,
@@ -92,6 +97,7 @@ interface Served {
 const UNMANAGED = {
   managed: false,
   reading: null,
+  preparing: null,
   configured: false,
   containers: [],
   since: null,
@@ -143,6 +149,7 @@ const AS_CONNECTED = {
   secrets: [{ slot: "token", held: false }],
   candidate: null,
   reading: null,
+  preparing: null,
   ...NOTHING_HELD
 }
 const MAYA: AccountIdentity = { ref: "linear:user:u-maya", name: "Maya Okafor" }
@@ -207,6 +214,8 @@ async function serving(bench: Bench = openBench(), served: Partial<Served> = {})
   tracker.stream("issues")
   const candidates: Candidates = new Map()
   const firstReads = createFirstReads(bench)
+  // No embedding model and no reading model unless a test sets one: nothing then waits for a vector or to be read.
+  let work: SearchWork = { index: null, reads: false, embedHeld: null, readHeld: null }
   let woken = 0
   const wired: unknown[][] = []
   const dependencies: SourcesDependencies = {
@@ -222,6 +231,8 @@ async function serving(bench: Bench = openBench(), served: Partial<Served> = {})
     foldersMayHaveChanged: () => void wired.push(["foldersMayHaveChanged", held(secrets)]),
     stopReads: (accountId) => void wired.push(["stopReads", accountId, held(secrets)]),
     firstReads,
+    preparations: createPreparations(bench),
+    searchWork: () => work,
     stopChecks: (accountId) => void wired.push(["stopChecks", accountId, held(secrets)]),
     releaseGrant: (account) => void wired.push(["releaseGrant", account.id, held(secrets)])
   }
@@ -283,7 +294,11 @@ async function serving(bench: Bench = openBench(), served: Partial<Served> = {})
     told,
     wakes,
     wiring,
-    check
+    check,
+    /** Has the core make what a source brought searchable with these from now on. */
+    workWith(next: Partial<SearchWork>): void {
+      work = { ...work, ...next }
+    }
   }
 }
 
@@ -862,6 +877,63 @@ describe("sources.list", () => {
 
     expect(before?.reading).toBeNull()
     expect((await listed(OWN))?.reading).toEqual({ fraction: 0.75, leftMs: null })
+  })
+
+  test("lists the work that makes a first read searchable once the read is over, with its time left, until nothing waits", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    saveAccountConfig(bench.db, OWN, { containers: ["team-quoll"], since: null, options: {} }, ["issues"])
+    const { listed } = await serving(bench)
+    const units = ["issue:1", "issue:2", "issue:3", "issue:4"].map((unitKey) => JSON.stringify([OWN, "fixture", unitKey]))
+    for (const key of units) enqueue(bench, { kind: DERIVE_JOB, key, payload: {} })
+    const whileReading = await listed(OWN)
+    markStreamOk(bench.db, { accountId: OWN, stream: "issues" }, { windowEnd: at(4), at: at(5) })
+    const atTheEnd = await listed(OWN)
+    for (const key of units.slice(0, 2)) deleteJobs(bench.db, DERIVE_JOB, key)
+    const halfway = await listed(OWN)
+    bench.clock.advance(SETTLE_MS)
+    const settled = await listed(OWN)
+    for (const key of units.slice(2)) deleteJobs(bench.db, DERIVE_JOB, key)
+
+    const done = await listed(OWN)
+
+    expect([whileReading?.reading, whileReading?.preparing]).toEqual([UNTOLD, null])
+    expect([atTheEnd, halfway].map((account) => account?.preparing)).toEqual([
+      { fraction: 0, leftMs: null, held: null },
+      { fraction: 0.5, leftMs: null, held: null }
+    ])
+    // 2 of the 4 went before the time was counted from, and none in the 30,000 ms since: the 2 left take as long again.
+    expect(settled?.preparing).toEqual({ fraction: 0.5, leftMs: 30_000, held: null })
+    expect([done?.reading, done?.preparing]).toEqual([null, null])
+  })
+
+  test("lists why the work that makes a first read searchable waits, and then no time left", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    saveAccountConfig(bench.db, OWN, { containers: ["team-quoll"], since: null, options: {} }, ["issues"])
+    markStreamOk(bench.db, { accountId: OWN, stream: "issues" }, { windowEnd: at(4), at: at(5) })
+    const chunk = chunkOf("the rollout starts on monday", { accountId: OWN })
+    writeChunk(bench.db, chunk)
+    queueUnitForNotes(bench.db, chunk, { dueAt: at(5), meetingDueAt: at(6) }, { loadedWorkspaces: false }, "find-2")
+    const { listed, workWith } = await serving(bench)
+    workWith({ reads: true, readHeld: "meeting" })
+    const inMeeting = await listed(OWN)
+    workWith({ readHeld: "over_cap", embedHeld: "unpriced_model" })
+    const capped = await listed(OWN)
+    workWith({ readHeld: null })
+    const going = await listed(OWN)
+    workWith({ reads: false })
+
+    // With no model to read it, the chunk waits for nothing.
+    const unread = await listed(OWN)
+
+    // The embedding's hold is not said: no vector waits.
+    expect([inMeeting, capped, going, unread].map((account) => account?.preparing)).toEqual([
+      { fraction: 0, leftMs: null, held: "meeting" },
+      { fraction: 0, leftMs: null, held: "over_cap" },
+      { fraction: 0, leftMs: null, held: null },
+      null
+    ])
   })
 
   test("another account's limit is not shown", async () => {

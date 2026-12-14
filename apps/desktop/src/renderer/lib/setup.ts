@@ -729,8 +729,8 @@ export function sourceGuides(): SourceGuide[] {
 
 /**
  * How the list of sources marks one: null for none added, that an account needs attention, that the accounts connected with
- * nothing wrong are being read from the start or else how many there are, or else what is left to do for the first, in
- * Settings' own word.
+ * nothing wrong are being read from the start, or that what was read is being made searchable, or else how many there are,
+ * or else what is left to do for the first, in Settings' own word.
  */
 export function guideStateInWords(source: SourceName, accounts: readonly Source[], now: Date): Standing | null {
   const own = accounts.filter((account) => account.source === source)
@@ -740,6 +740,8 @@ export function guideStateInWords(source: SourceName, accounts: readonly Source[
   if (well.length === 0) return { words: accountStateInWords(own[0]), mark: "none" }
   const readings = well.flatMap(({ reading }) => (reading === null ? [] : [reading]))
   if (readings.length > 0) return { words: readingsInWords(readings), mark: "well" }
+  const preparations = well.flatMap(({ preparing }) => (preparing === null ? [] : [preparing]))
+  if (preparations.length > 0) return { words: preparationsInWords(preparations), mark: "well" }
   return { words: well.length === 1 ? t("Connected") : t("{count} connected", { count: counted(well.length) }), mark: "well" }
 }
 
@@ -750,6 +752,16 @@ function readingsInWords(readings: ReadonlyArray<NonNullable<Source["reading"]>>
   const [only] = readings
   if (readings.length === 1 && only.fraction !== null) return t("Reading, {percent}% done", { percent: percentDone(only.fraction) })
   return t("Reading")
+}
+
+/** The work that makes the accounts' first reads searchable, in a few words: the time left once known of each, else why it waits. */
+function preparationsInWords(preparations: ReadonlyArray<NonNullable<Source["preparing"]>>): string {
+  const lefts = preparations.flatMap(({ leftMs }) => (leftMs === null ? [] : [leftMs]))
+  if (lefts.length === preparations.length) return t("Getting ready for search, {left}", { left: timeLeftInWords(Math.max(...lefts)) })
+  if (preparations.every(({ held }) => held !== null)) return t("Getting ready for search, paused")
+  const [only] = preparations
+  if (preparations.length === 1) return t("Getting ready for search, {percent}% done", { percent: percentDone(only.fraction) })
+  return t("Getting ready for search")
 }
 
 /** Whether a source took an account's credential: a sign-in made the account with it, or its last check found nothing wrong. */

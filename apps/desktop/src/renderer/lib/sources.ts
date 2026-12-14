@@ -506,6 +506,29 @@ export function readingInWords({ fraction, leftMs }: NonNullable<Source["reading
     : t("Reading: {percent}% done, {left}", { percent, left })
 }
 
+/** How far the work that makes an account's first read searchable has got, and about how long it has left or why it waits. */
+export function preparingInWords({ fraction, leftMs, held }: NonNullable<Source["preparing"]>): string {
+  const percent = percentDone(fraction)
+  switch (held) {
+    case "over_cap":
+      return t(
+        "Getting ready for search: {percent}% done. Paused: what Kuroko did by itself in the last 24 hours reached the cap. Usage says more.",
+        { percent }
+      )
+    case "unpriced_model":
+      return t(
+        "Getting ready for search: {percent}% done. Paused: Kuroko has no price for a model it uses. Under Models, choose Default.",
+        { percent }
+      )
+    case "meeting":
+      return t("Getting ready for search: {percent}% done. Paused until the meeting ends.", { percent })
+    case null:
+      return leftMs === null
+        ? t("Getting ready for search: {percent}% done, working out the time left", { percent })
+        : t("Getting ready for search: {percent}% done, {left}", { percent, left: timeLeftInWords(leftMs) })
+  }
+}
+
 /** How far a stream's read from the start has got, in words; null where it is not under way or its source cannot tell. */
 function streamReadingInWords(reading: SourceStream["reading"]): string | null {
   if (reading === null || reading.fraction === null) return null

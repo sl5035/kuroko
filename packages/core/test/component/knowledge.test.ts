@@ -154,6 +154,7 @@ describe("a core that has loaded the small workspace", () => {
             reading: null
           })),
           reading: null,
+          preparing: null,
           events: 70,
           chunks: 34,
           failures: 0

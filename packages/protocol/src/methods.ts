@@ -201,6 +201,15 @@ const ACCOUNT_SCHEMA = z.strictObject({
   // The first reads of its streams as one: the share of them done and the time left of the one that takes longest, each once
   // it is known of every one. Null while none is under way.
   reading: READING_SCHEMA.nullable(),
+  // Once its first reads are over, the work that makes what they brought searchable: the share done of the most that waited at
+  // once, the time left, and why that work waits now, if it does. Null while a first read is under way and once nothing waits.
+  preparing: z
+    .strictObject({
+      fraction: z.number().min(0).max(1),
+      leftMs: COUNT_SCHEMA.nullable(),
+      held: z.enum(["over_cap", "unpriced_model", "meeting"]).nullable()
+    })
+    .nullable(),
   events: COUNT_SCHEMA,
   chunks: COUNT_SCHEMA,
   failures: COUNT_SCHEMA

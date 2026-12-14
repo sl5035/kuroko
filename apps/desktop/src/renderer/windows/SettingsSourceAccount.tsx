@@ -18,6 +18,7 @@ import {
   isFolderSource,
   lastReadInWords,
   percentDone,
+  preparingInWords,
   readingInWords,
   removalInWords,
   runFailureInWords,
@@ -136,7 +137,17 @@ export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
       )}
       {candidate && <p className="selectable max-w-prose text-body text-fg-2">{candidate}</p>}
       {source.configured && <p className="text-body text-fg-2">{holdingsInWords(source)}</p>}
-      {source.reading && <ReadingFromTheStart reading={source.reading} />}
+      {source.reading ? (
+        <ProgressFromTheStart label={t("Reading")} fraction={source.reading.fraction} words={readingInWords(source.reading)} />
+      ) : (
+        source.preparing && (
+          <ProgressFromTheStart
+            label={t("Getting ready for search")}
+            fraction={source.preparing.fraction}
+            words={preparingInWords(source.preparing)}
+          />
+        )
+      )}
       {whenRead && <p className="max-w-prose text-body text-fg-2">{whenRead}</p>}
       {failures && <p className="text-body text-amber-200">{failures}</p>}
       <SourceStreams source={source} now={now} />
@@ -176,24 +187,33 @@ export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
   )
 }
 
-/** How far the account's read from the start has got: a bar where the share is known, and words that say the time left. */
-function ReadingFromTheStart({ reading }: { reading: NonNullable<Source["reading"]> }) {
-  const words = readingInWords(reading)
+interface ProgressProps {
+  label: string
+  /** The share done, from 0 to 1; null where the core cannot tell, which draws no bar. */
+  fraction: number | null
+  words: string
+}
+
+/**
+ * How far the account's first read has got, or after it the work that makes what it brought searchable: a bar where the share
+ * is known, and words that say the time left.
+ */
+function ProgressFromTheStart({ label, fraction, words }: ProgressProps) {
   return (
     <div className="max-w-prose space-y-1.5">
-      {reading.fraction !== null && (
+      {fraction !== null && (
         <div
           role="progressbar"
-          aria-label={t("Reading")}
+          aria-label={label}
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-valuenow={percentDone(reading.fraction)}
+          aria-valuenow={percentDone(fraction)}
           aria-valuetext={words}
           className="h-1 overflow-hidden rounded-full bg-white/[0.08]"
         >
           <div
             className="h-full rounded-full bg-accent transition-[width] duration-500 ease-out motion-reduce:transition-none"
-            style={{ width: `${reading.fraction * 100}%` }}
+            style={{ width: `${fraction * 100}%` }}
           />
         </div>
       )}

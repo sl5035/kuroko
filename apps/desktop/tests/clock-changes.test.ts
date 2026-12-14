@@ -34,6 +34,7 @@ function stoppingAt(moment: Date): Source {
         candidate: null,
         streams: [],
         reading: null,
+        preparing: null,
         events: 0,
         chunks: 0,
         failures: 0

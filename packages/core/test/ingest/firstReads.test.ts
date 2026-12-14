@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { createFirstReads, PACE_SPAN_MS, readingOfAll, SETTLE_MS } from "../../src/ingest/firstReads"
+import { createFirstReads, createPreparations, PACE_SPAN_MS, readingOfAll, SETTLE_MS } from "../../src/ingest/firstReads"
 import { FakeClock } from "../../src/testing/index"
 
 const ISSUES = { accountId: "acct-work", stream: "issues" }
@@ -171,5 +171,76 @@ describe("first reads as one", () => {
 
     expect(readingOfAll([{ progress: { done: 1, total: 4 }, leftMs: 5_000 }, untold])).toEqual({ fraction: null, leftMs: null })
     expect(readingOfAll([untold])).toEqual({ fraction: null, leftMs: null })
+  })
+})
+
+/** What the core knows of the work that makes a first read searchable, on a clock of the test's own. */
+function preparing() {
+  const clock = new FakeClock()
+  return { clock, preparations: createPreparations({ clock }) }
+}
+
+describe("what the core knows of the work that makes a first read searchable", () => {
+  test("tells nothing while the read is under way, and how far the work has got from the read's end", () => {
+    const { clock, preparations } = preparing()
+    const whileReading = preparations.look("acct-work", true, 40)
+
+    const atTheEnd = preparations.look("acct-work", false, 400)
+    clock.advance(10_000)
+    const later = preparations.look("acct-work", false, 100)
+
+    expect([whileReading, atTheEnd, later]).toEqual([null, { fraction: 0, leftMs: null }, { fraction: 0.75, leftMs: null }])
+  })
+
+  test("tells no time left until the work was watched for 30,000 ms, and then the time its pace takes for what is left", () => {
+    const { clock, preparations } = preparing()
+    preparations.look("acct-work", true, 0)
+    preparations.look("acct-work", false, 400)
+    clock.advance(SETTLE_MS - 1)
+    const early = preparations.look("acct-work", false, 200)
+    clock.advance(1)
+
+    // 200 of 400 went in 30,000 ms: the 200 left take 30,000 ms at that pace.
+    expect([early, preparations.look("acct-work", false, 200)]).toEqual([
+      { fraction: 0.5, leftMs: null },
+      { fraction: 0.5, leftMs: 30_000 }
+    ])
+  })
+
+  test("counts from the most that waited at once, which a later read can raise", () => {
+    const { preparations } = preparing()
+    preparations.look("acct-work", true, 0)
+    preparations.look("acct-work", false, 100)
+
+    expect(preparations.look("acct-work", false, 300)).toEqual({ fraction: 0, leftMs: null })
+    expect(preparations.look("acct-work", false, 150)).toEqual({ fraction: 0.5, leftMs: null })
+  })
+
+  test("is over once nothing waits, and says nothing of what a later poll brings", () => {
+    const { preparations } = preparing()
+    preparations.look("acct-work", true, 0)
+    preparations.look("acct-work", false, 10)
+
+    expect([preparations.look("acct-work", false, 0), preparations.look("acct-work", false, 3)]).toEqual([null, null])
+  })
+
+  // The core stopped before what a read brought was searchable: no read is under way, and the rest still waits.
+  test("takes what waits at the first look since the core started for work a read left, and nothing at a later first", () => {
+    const { preparations } = preparing()
+
+    const left = preparations.look("acct-work", false, 50)
+    const quiet = preparations.look("acct-side", false, 0)
+
+    expect([left, quiet, preparations.look("acct-side", false, 4)]).toEqual([{ fraction: 0, leftMs: null }, null, null])
+  })
+
+  test("starts again when a read of the account begins anew", () => {
+    const { preparations } = preparing()
+    preparations.look("acct-work", true, 0)
+    preparations.look("acct-work", false, 100)
+    preparations.look("acct-work", false, 50)
+    preparations.look("acct-work", true, 60)
+
+    expect(preparations.look("acct-work", false, 80)).toEqual({ fraction: 0, leftMs: null })
   })
 })

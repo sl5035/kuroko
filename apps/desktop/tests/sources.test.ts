@@ -43,6 +43,7 @@ import {
   offeredSources,
   otherWayInWords,
   percentDone,
+  preparingInWords,
   readingInWords,
   removalInWords,
   runFailureInWords,
@@ -100,6 +101,7 @@ function source(accountId: string, more: Partial<Source> = {}): Source {
     candidate: null,
     streams: [],
     reading: null,
+    preparing: null,
     events: 0,
     chunks: 0,
     failures: 0,
@@ -1725,6 +1727,25 @@ describe("what an account's row says of its read from the start", () => {
   it("says only that it reads where the core cannot tell how far it has got", () => {
     expect(readingInWords({ fraction: null, leftMs: null })).toBe("Reading")
     expect(readingInWords({ fraction: null, leftMs: 30_000 })).toBe("Reading: less than a minute left")
+  })
+})
+
+describe("what an account's row says of the work that makes its first read searchable", () => {
+  it("says how far it has got and about how long it has left, or that the time left is being worked out", () => {
+    expect(preparingInWords({ fraction: 0.75, leftMs: 60_000, held: null })).toBe("Getting ready for search: 75% done, about 1 minute left")
+    expect(preparingInWords({ fraction: 0, leftMs: null, held: null })).toBe("Getting ready for search: 0% done, working out the time left")
+  })
+
+  // A hold leaves no time to say: the work waits for the cap, a price or the meeting's end, and for no pace.
+  it("says why it waits, and what to do where the user can do something", () => {
+    const held = (hold: "over_cap" | "unpriced_model" | "meeting") => preparingInWords({ fraction: 0.5, leftMs: null, held: hold })
+    expect(held("over_cap")).toBe(
+      "Getting ready for search: 50% done. Paused: what Kuroko did by itself in the last 24 hours reached the cap. Usage says more."
+    )
+    expect(held("unpriced_model")).toBe(
+      "Getting ready for search: 50% done. Paused: Kuroko has no price for a model it uses. Under Models, choose Default."
+    )
+    expect(held("meeting")).toBe("Getting ready for search: 50% done. Paused until the meeting ends.")
   })
 })
 

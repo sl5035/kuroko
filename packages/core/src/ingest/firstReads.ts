@@ -59,15 +59,9 @@ export function createFirstReads({ clock }: { clock: Pick<Clock, "monotonic"> })
         watched.delete(keyOf(ref))
         return
       }
-      const at = clock.monotonic()
       const before = watched.get(keyOf(ref))
       const earlier = before === undefined || before.halted ? [] : before.samples
-      const last = earlier.at(-1)
-      // A read heard of no more for longer than the span was paused, or the Mac slept: its pace before then says nothing now.
-      const kept = last === undefined || at - last.at > PACE_SPAN_MS ? [] : earlier
-      const samples = [...kept, { at, left: progress.total - progress.done }]
-      const anchor = samples.findLastIndex((sample) => sample.at <= at - PACE_SPAN_MS)
-      watched.set(keyOf(ref), { halted: false, progress, samples: samples.slice(Math.max(0, anchor)) })
+      watched.set(keyOf(ref), { halted: false, progress, samples: sampled(earlier, clock.monotonic(), progress.total - progress.done) })
     },
     caughtUp(ref) {
       watched.delete(keyOf(ref))
@@ -81,6 +75,16 @@ export function createFirstReads({ clock }: { clock: Pick<Clock, "monotonic"> })
       return { halted: false, progress: found.progress, leftMs: leftMsOf(found.samples, clock.monotonic()) }
     }
   }
+}
+
+/** The samples a pace is measured over once one more is taken: from the newest older than PACE_SPAN_MS on. */
+function sampled(earlier: readonly Sample[], at: number, left: number): Sample[] {
+  const last = earlier.at(-1)
+  // A read heard of no more for longer than the span was paused, or the Mac slept: its pace before then says nothing now.
+  const kept = last === undefined || at - last.at > PACE_SPAN_MS ? [] : earlier
+  const samples = [...kept, { at, left }]
+  const anchor = samples.findLastIndex((sample) => sample.at <= at - PACE_SPAN_MS)
+  return samples.slice(Math.max(0, anchor))
 }
 
 function isShare({ done, total }: ReadProgress): boolean {
@@ -126,5 +130,53 @@ export function readingOfAll(reads: readonly ReadUnderWay[]): Reading | null {
   return {
     fraction: told.length === reads.length && total > 0 ? done / total : null,
     leftMs: lefts.length === reads.length ? Math.max(...lefts) : null
+  }
+}
+
+/** How far the work that makes what an account's first read brought searchable has got, once the read is over. */
+export interface Preparation {
+  /** The share done of the most that waited at once since the read ended. */
+  fraction: number
+  /** About how many milliseconds it has left at the pace of the last PACE_SPAN_MS; null until that is known. */
+  leftMs: number | null
+}
+
+/** What the core knows, since it started, of the work that makes what each account's first read brought searchable. */
+export interface Preparations {
+  /**
+   * Told, as an account is listed, whether a first read of it is under way and how much of what it brought waits to be cut,
+   * embedded or read for search: answers how far that work has got from the read's end until nothing waits, and null otherwise.
+   */
+  look(accountId: string, reading: boolean, waiting: number): Preparation | null
+}
+
+type Prepared = { reading: true } | { reading: false; most: number; samples: Sample[] }
+
+export function createPreparations({ clock }: { clock: Pick<Clock, "monotonic"> }): Preparations {
+  const watched = new Map<string, Prepared>()
+  const looked = new Set<string>()
+
+  return {
+    look(accountId, reading, waiting) {
+      // What waits at the first look since the core started is what a read left when the core stopped before it was searchable.
+      const first = !looked.has(accountId)
+      looked.add(accountId)
+      const before = watched.get(accountId)
+      if (reading) {
+        watched.set(accountId, { reading: true })
+        return null
+      }
+      // Once nothing waits, a few items a later read brings are made searchable as they come, with no word of it.
+      if (waiting === 0 || (before === undefined && !first)) {
+        watched.delete(accountId)
+        return null
+      }
+      const at = clock.monotonic()
+      const earlier = before === undefined || before.reading ? undefined : before
+      const most = Math.max(waiting, earlier?.most ?? 0)
+      const samples = sampled(earlier?.samples ?? [], at, waiting)
+      watched.set(accountId, { reading: false, most, samples })
+      return { fraction: (most - waiting) / most, leftMs: leftMsOf(samples, at) }
+    }
   }
 }

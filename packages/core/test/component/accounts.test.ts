@@ -38,6 +38,7 @@ function asConnected(accountId: string, label = "fixture"): Listed {
     candidate: null,
     streams: [],
     reading: null,
+    preparing: null,
     events: 0,
     chunks: 0,
     failures: 0

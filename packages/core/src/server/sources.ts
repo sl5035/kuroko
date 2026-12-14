@@ -17,8 +17,10 @@ import { CALENDAR_JOB, eraseCalendar } from "../ingest/calendar"
 import { CHECK_JOB, checkRequest, ownAccount, takeCandidate } from "../ingest/check"
 import { disconnectAccount } from "../ingest/disconnect"
 import { isoTime } from "../ingest/encoding"
-import { readingOfAll, type FirstReads, type ReadUnderWay } from "../ingest/firstReads"
+import { DERIVE_JOB } from "../ingest/derive"
+import { readingOfAll, type FirstReads, type Preparations, type ReadUnderWay } from "../ingest/firstReads"
 import { enqueue } from "../ingest/jobs"
+import { MOST_READING_TRIES } from "../ingest/notes"
 import { queueRefetches } from "../ingest/refetch"
 import { dropWaitingCheck, queueDailyCheck } from "../ingest/schedule"
 import { queueSweeps, SWEEP_EVERY_MS, sweepNow } from "../ingest/sweep"
@@ -40,6 +42,7 @@ import {
 } from "../store/accounts"
 import type { Db } from "../store/database"
 import { deleteAccountJobs, openJob, openStreamRunTimes } from "../store/jobs"
+import { countSearchWaits, type SearchWaits } from "../store/searchWaits"
 import { limitedUntil, setAsideCounts } from "../store/streamRuns"
 import { confirmSweep, sweepsShown } from "../store/sweeps"
 import type { CallContext, ServiceHandlers } from "./rpc"
@@ -57,6 +60,10 @@ export interface SourcesDependencies extends ConnectorSeams {
   stopReads(accountId: string): void
   /** What the core knows of how far the first reads of the accounts' streams have got. */
   firstReads: Pick<FirstReads, "of">
+  /** What the core knows of the work that makes what those reads brought searchable. */
+  preparations: Pick<Preparations, "look">
+  /** What makes what a source brought searchable now, and why any of it waits. */
+  searchWork(): SearchWork
   /** Calls off the check of the account that is under way: for an account on its way out alone. */
   stopChecks(accountId: string): void
   /** Told that a secret of the account was set: what waited for it is asked for. */
@@ -70,6 +77,21 @@ export interface SourcesDependencies extends ConnectorSeams {
   releaseGrant(account: SourceAccount): void
   /** Told that an account was set up, paused, resumed or removed: the folders the core watches may be others now. */
   foldersMayHaveChanged(): void
+}
+
+/** Why work that makes what a source brought searchable waits: the cap, a model with no price, or a live meeting. */
+export type SearchHold = "over_cap" | "unpriced_model" | "meeting"
+
+/** What makes what a source brought searchable now, and why any of it waits. */
+export interface SearchWork {
+  /** The name of the index the vectors are made in now; null while none is. */
+  index: string | null
+  /** Whether a model reads chunks for search. */
+  reads: boolean
+  /** Why the embedding of chunks and notes waits now; null while it goes on. */
+  embedHeld: SearchHold | null
+  /** Why the reading of chunks for search waits now; null while it goes on. */
+  readHeld: SearchHold | null
 }
 
 type SourcesHandlers = Pick<
@@ -96,6 +118,7 @@ const NOT_READ = { lastOkAt: null, lastError: null }
 const UNMANAGED = {
   managed: false,
   reading: null,
+  preparing: null,
   configured: false,
   containers: [],
   since: null,
@@ -117,7 +140,7 @@ const READ_ANOTHER_WAY =
 /** The methods that report on the connected sources, and that connect, set up, pause and remove the accounts the core runs. */
 export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandlers {
   const { db, clock, random, logger, secrets, devMethods, candidates, wake, stopReads, stopChecks, secretSet, firstReads } = dependencies
-  const { credentialsMayHaveChanged, foldersMayHaveChanged } = dependencies
+  const { credentialsMayHaveChanged, foldersMayHaveChanged, preparations, searchWork } = dependencies
   const seams = { db, clock, random }
   const changed = ({ publish }: CallContext, accountId: string): void => publish("sources.changed", { accountIds: [accountId] })
 
@@ -153,7 +176,24 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
     return lastOkAt === null ? { progress: undefined, leftMs: null } : null
   }
 
-  function listed({ id, source, label, status, config }: AccountInUse): Listed {
+  /**
+   * How the work that makes what an account's first reads brought searchable stands, once they are over and while any of it
+   * waits: with why it waits now, where it does, and then no time left.
+   */
+  function preparing(accountId: string, reading: boolean, work: SearchWork): Listed["preparing"] {
+    const waits = countSearchWaits(db, accountId, {
+      cutKind: DERIVE_JOB,
+      index: work.index,
+      reads: work.reads,
+      mostReadingTries: MOST_READING_TRIES
+    })
+    const preparation = preparations.look(accountId, reading, waits.cuts + waits.chunks)
+    if (preparation === null) return null
+    const held = heldBy(waits, work)
+    return { fraction: preparation.fraction, leftMs: held === null ? preparation.leftMs : null, held }
+  }
+
+  function listed({ id, source, label, status, config }: AccountInUse, work: SearchWork): Listed {
     const state = readAccountState(db, id)
     const named = { accountId: id, source, label, status }
     const counts = countAccountRows(db, id)
@@ -176,6 +216,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       const found = underWays.get(stream)
       return found === undefined || found === null ? [] : [found]
     }
+    const accountReading = readingOfAll(state.streams.flatMap(reading))
     return {
       ...named,
       managed: true,
@@ -205,14 +246,16 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
           reading: readingOfAll(reading(stream))
         }
       }),
-      reading: readingOfAll(state.streams.flatMap(reading)),
+      reading: accountReading,
+      preparing: preparing(id, accountReading !== null, work),
       ...counts
     }
   }
 
   return {
     "sources.list"() {
-      return { accounts: listAccounts(db).map(listed) }
+      const work = searchWork()
+      return { accounts: listAccounts(db).map((account) => listed(account, work)) }
     },
     "sources.connect"({ source, label = source, options = {} }, context) {
       if (DEVELOPMENT_SOURCE_NAMES.includes(source) && !devMethods) {
@@ -432,4 +475,9 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       return { offerId }
     }
   }
+}
+
+/** Why what waits of an account waits now: the embedding's hold where a vector waits, else the reading's where a chunk waits to be read. */
+function heldBy({ vectors, readings }: SearchWaits, { embedHeld, readHeld }: SearchWork): SearchHold | null {
+  return (vectors > 0 ? embedHeld : null) ?? (readings > 0 ? readHeld : null)
 }

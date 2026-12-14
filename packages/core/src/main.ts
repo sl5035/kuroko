@@ -13,7 +13,7 @@ import { derivationHandlers } from "./ingest/derive"
 import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
 import { isoTime } from "./ingest/encoding"
 import { bringFactsUpToDate, enqueueFactsOwed, factDerivationHandlers } from "./ingest/facts"
-import { createFirstReads } from "./ingest/firstReads"
+import { createFirstReads, createPreparations } from "./ingest/firstReads"
 import { createFolderWatches } from "./ingest/folderWatches"
 import {
   NOTE_JOB,
@@ -60,6 +60,7 @@ import { createMeetingLog, type MeetingLog } from "./server/meetingLog"
 import { createCoreQuestionWatch } from "./server/questions"
 import { createRpcServer, type RpcServer } from "./server/rpc"
 import { createScheduler, NOTHING_HELD } from "./server/scheduler"
+import type { SearchHold, SearchWork } from "./server/sources"
 import { createSessionService } from "./server/session"
 import { chooseStt, type SttProviderTable } from "./server/stt"
 import { createCoreSuggestions } from "./server/suggestions"
@@ -68,6 +69,7 @@ import {
   deleteUnshownLeftovers,
   eraseUnshownAnswers,
   failRunningAnswers,
+  findVectorIndex,
   finishRestore,
   listAccounts,
   markErased,
@@ -511,6 +513,7 @@ async function serve(parts: Parts): Promise<Core> {
   const watches = createFolderWatches({ ...seams, folderWatch: platform.folderWatch, wake: () => scheduler.wake() })
   const stops = createAccountStops()
   const firstReads = createFirstReads({ clock })
+  const preparations = createPreparations({ clock })
   // A check is called off only when its account is removed: it runs for a paused account, and an offer waits for it.
   const leaving = createAccountStops()
   // One for the calendar's reads and the removals alike: the token a removal forgets is the one the reads would use.
@@ -530,6 +533,29 @@ async function serve(parts: Parts): Promise<Core> {
   }
   // Live alone: a paused meeting hears nothing, and one left paused must not hold a first read to five jobs a second.
   const inMeeting = (): boolean => meetings.sessionService.standing().state === "live"
+  /**
+   * The jobs that call a model unasked, the embedding of chunks and notes and the reading of chunks for search, that wait now: each
+   * while the cap holds work on its role's model, and the reading while a meeting is live, whose answers share its provider and key.
+   */
+  const holds = (): Array<{ kind: string; hold: SearchHold; until: number | null }> => [
+    ...UNPROMPTED_JOBS.flatMap(({ kind, role }) => {
+      const { paused, nextLookAt } = budget.standing(role)
+      return paused === null ? [] : [{ kind, hold: paused, until: nextLookAt }]
+    }),
+    // The meeting's end is a new state, which wakes the queue.
+    ...(inMeeting() ? [{ kind: NOTE_JOB, hold: "meeting" as const, until: null }] : [])
+  ]
+  const holdOf = (kind: string): SearchHold | null => holds().find((one) => one.kind === kind)?.hold ?? null
+  /** What makes what a source brought searchable now, and why any of it waits. */
+  const searchWork = (): SearchWork => {
+    const model = models.embedding()
+    return {
+      index: model === null ? null : (findVectorIndex(db, model)?.name ?? null),
+      reads: extractionModel() !== null,
+      embedHeld: holdOf(EMBED_JOB),
+      readHeld: holdOf(NOTE_JOB)
+    }
+  }
   const scheduler = createScheduler({
     db,
     clock,
@@ -538,15 +564,11 @@ async function serve(parts: Parts): Promise<Core> {
     // short, and reads and cuts are many.
     first: [CHECK_JOB, DISCONNECT_JOB, TRUNCATE_LOG_JOB],
     inMeeting,
-    // The embedding of chunks and notes and the reading of chunks for search are the jobs that call a model unasked: each waits while the
-    // cap holds work on its role's model.
     held() {
-      const capped = UNPROMPTED_JOBS.map(({ kind, role }) => ({ kind, ...budget.standing(role) })).filter(({ paused }) => paused !== null)
-      // A live meeting's answers share the reading's provider and key: it waits for the meeting's end, whose new state wakes the queue.
-      const kinds = new Set([...capped.map(({ kind }) => kind), ...(inMeeting() ? [NOTE_JOB] : [])])
-      if (kinds.size === 0) return NOTHING_HELD
-      const ends = capped.flatMap(({ nextLookAt }) => (nextLookAt === null ? [] : [nextLookAt]))
-      return { kinds: [...kinds], until: ends.length === 0 ? null : Math.min(...ends) }
+      const all = holds()
+      if (all.length === 0) return NOTHING_HELD
+      const ends = all.flatMap(({ until }) => (until === null ? [] : [until]))
+      return { kinds: [...new Set(all.map(({ kind }) => kind))], until: ends.length === 0 ? null : Math.min(...ends) }
     },
     handlers: {
       // A unit that was cut again may hold chunks that wait for their vectors and to be read.
@@ -692,6 +714,8 @@ async function serve(parts: Parts): Promise<Core> {
     },
     stopReads: (accountId) => stops.stop(accountId),
     firstReads,
+    preparations,
+    searchWork,
     stopChecks: (accountId) => leaving.stop(accountId),
     credentialsMayHaveChanged: () => sourceHosts.mayHaveChanged(),
     releaseGrant(account) {
