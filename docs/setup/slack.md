@@ -2,7 +2,7 @@
 
 Kuroko reads the channels you choose in one Slack workspace with the user token of a Slack app that you create there from Kuroko's manifest. It reads, and never writes.
 
-**What was run.** The connector is written from Slack's Web API reference and is tested against responses written from it. It has **not yet been run against a real workspace.** Settings connects Slack; this page says what that takes, and what Kuroko then does.
+**What was run.** The connector is written from Slack's Web API reference and is tested against responses written from it. On 2026-12-14 the installed app read two channels of a real workspace, about 600 messages. That read found two faults, both fixed since: a channel never showed as read through and was asked every few seconds instead of every two minutes, and the first read took 11.4 minutes, since it asked again for people's names it had already asked for. **The fixed connector has not yet read a real workspace.** Settings connects Slack; this page says what that takes, and what Kuroko then does.
 
 **The app's setup guide has these steps, each with a button that opens the page it names:** choose **Set up Kuroko…** in Kuroko's menu in the menu bar, then **Sources**, then **Slack**.
 
