@@ -1,8 +1,14 @@
+<p align="center"><img src="apps/desktop/resources/icon-1024.png" width="112" alt="Kuroko's icon"></p>
+
 # Kuroko
 
 Kuroko is an open-source meeting copilot for software teams that runs on your own Mac. It listens to a meeting through your Mac's audio. When you ask, and only then, it shows a short answer, each line marked with what it rests on, or says a fact about your team isn't recorded. No bot joins the call.
 
 The name comes from kabuki's kuroko, the black-clad stagehands who help actors in plain sight and are, by convention, invisible.
+
+<p align="center"><img src="docs/images/panel-answers.png" width="560" alt="Two answers about the made-up sample workspace, one From the record and one Confirmed"></p>
+
+The pictures show the real interface with made-up data from the sample workspace.
 
 ## Status: early
 
@@ -12,6 +18,8 @@ What works today:
 - **Answers.** A question you type is answered from your sources, the meeting or general knowledge, on your own model key (OpenAI or Anthropic). A second, small model marks each line a model wrote from your sources Confirmed or Not confirmed. A plain question about an issue's owner, state or due date is answered from its tracker's record with no model. When the first reply falls short, Kuroko searches further on an OpenAI model. While Kuroko listens, the Answer button answers the last thing the other side said. A question about your screen is answered from a picture of it.
 - **Your data.** A daily backup, made anew soon after a deletion and kept out of Time Machine, and a cap of $5 in any 24 hours on what Kuroko spends by itself.
 - **Sources.** The meetings you keep. A folder of Markdown, text and PDF files (not yet tried in the installed app), Linear, GitHub, Slack, Notion and Google's calendar, connected in Settings. For development, a made-up sample workspace.
+
+<p align="center"><img src="docs/images/meeting.png" alt="A made-up meeting: its transcript beside the answer to the other side's last question"></p>
 
 Not built yet: Slack's live events, Google's documents, and searching further on Anthropic's models.
 
@@ -36,14 +44,26 @@ pnpm build:local    # or build, sign and install /Applications/Kuroko.app
 
 Or download the disk image of a [release](https://github.com/sl5035/kuroko/releases), made at every push to `main`. The first time, macOS refuses to open it: allow it under System Settings > Privacy & Security.
 
-The first time it starts, Kuroko opens a setup guide: save one key for answers and one for speech-to-text, let it hear your microphone and your Mac, then press Listen or type a question. The guide opens again from Kuroko's menu bar icon. For something to answer from, connect a source in the guide or in Settings, or load the sample workspace:
+The first time it starts, Kuroko opens a setup guide: save one key for answers and one for speech-to-text, let it hear your microphone and your Mac, then press Listen or type a question. The guide opens again from Kuroko's menu bar icon. For something to answer from, connect a source in the guide or in Settings, or load the sample workspace as below.
+
+<p align="center"><img src="docs/images/settings-sources.png" width="560" alt="Settings, Sources, with a made-up Linear account"></p>
+
+Trouble installing or starting: [docs/using-kuroko.md](docs/using-kuroko.md#installing-and-starting).
+
+## Try it without a Mac or keys
+
+The command line and the tests need no Mac: CI runs `pnpm check` on Linux.
 
 ```bash
+git clone https://github.com/sl5035/kuroko.git
+cd kuroko
+pnpm install
+pnpm check
 pnpm kuroko seed fixtures/workspaces/small
 pnpm kuroko ask "what is the status of ENG-101"
 ```
 
-These use the development data folder, as `pnpm dev` does, and `ask` answers this question from the issue's record with no model key ([docs/command-line.md](docs/command-line.md)).
+None of it needs a key: `seed` loads the made-up sample workspace into the development data folder, which `pnpm dev` uses, and `ask` answers from the issue's record. [course/README.md](course/README.md#check-the-results-without-keys) says how to check the study's results without keys.
 
 ## Development
 
@@ -53,7 +73,7 @@ pnpm e2e      # build the app and run the tests of the whole app under Playwrigh
 pnpm format   # rewrite files to the formatter's style
 ```
 
-`pnpm e2e` uses a temporary data folder and a stand-in for the Keychain, never yours. Run it with the screen unlocked and in use, or the tests that need the focus or the microphone skip themselves.
+`pnpm e2e` uses a temporary data folder and a stand-in for the Keychain, never yours.
 
 Work is branched from `dev` and merged back into it. `dev` goes to `main` only for a release.
 
