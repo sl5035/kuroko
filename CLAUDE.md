@@ -56,7 +56,7 @@ Inside `packages/core/src`:
 
 Beside the folders, `main.ts` builds the real seams and starts a core (`startCore`), `entry.ts` runs a core as a process, and `bench.ts` hands the evaluation some of the core's own parts (`@kuroko/core/bench`).
 
-**Built:** everything in the table. Of the sources, the `fixture` connector, and those Settings and the setup guide connect: a folder on this Mac, Linear, GitHub, Slack, Notion, and Google's calendar, read only for the brief and the cue. None has been run by hand. A second model's check of an answer's lines, and facts from a tracker's own record. Key terms for speech-to-text, chips, and a meeting's brief and cue, each off until switched on. **Not built:** the slow path on Anthropic's models, Slack's live events, Google's documents, an answer that opens by itself, and the evaluation's simulator and scorers of whole answers.
+**Built:** everything in the table. Of the sources, the `fixture` connector, and those Settings and the setup guide connect: a folder on this Mac, Linear, GitHub, Slack, Notion, and Google's calendar, read only for the brief and the cue. Only Slack's has been run by hand, on a real workspace on 2026-12-14; the two faults it found are fixed. A second model's check of an answer's lines, and facts from a tracker's own record. Key terms for speech-to-text, chips, and a meeting's brief and cue, each off until switched on. The evaluation's simulator (`packages/evals/src/generate/`) and its scoring of whole answers. **Not built:** the slow path on Anthropic's models, Slack's live events, Google's documents and an answer that opens by itself.
 
 ### Dependency rules
 
