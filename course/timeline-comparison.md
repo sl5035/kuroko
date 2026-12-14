@@ -337,6 +337,12 @@ cd course/report && tectonic report.tex
 
 Never write `numbers.tex` or `followup-numbers.tex` again from the whole run folder: its spend root now also holds later runs, so their totals would come out too high.
 
+To check that the kept runs still rebuild every table and number the report reads, run the test beside the scripts from the root of the checkout. It runs the four scripts into a temporary folder and compares each file they write with the committed one, byte for byte. It leaves out the macros of `numbers.tex` and `followup-numbers.tex` whose inputs are not kept, such as the first study's spend, and its head names them. It needs only Python 3 and prints `OK` after 9 tests:
+
+```
+python3 -m unittest discover -s course/report -p "test_*.py"
+```
+
 ## Troubleshooting
 
 - **`prepare` refuses a home before it spends anything.** A core's socket lies inside its home, and macOS allows its path 103 bytes. Choose a shorter `--homes`.

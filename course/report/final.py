@@ -1,47 +1,27 @@
-"""Write the final test's tables and numbers from the files kept in course/results/app-final-test, so that no number is typed by hand.
+"""Write the final test's numbers from the files kept in course/results/app-final-test, so that no number is typed by hand.
 
 usage: final.py --result <course/results/app-final-test> --out <dir>
 
-The tables are whole LaTeX floats in <out>/final-<name>.tex, and the numbers the prose quotes are macros in <out>/final-numbers.tex.
-Reads only, calls no model.
+The numbers the prose quotes are macros in <out>/final-numbers.tex. Reads only, calls no model.
 """
 import argparse
+import gzip
 import json
 import os
+import statistics
 
-from tables import cents, p_text, pct, points
+from tables import cents, pct, points
 
 # The runs on the practice workspaces, each against the old app on the same 8, in the order they were made.
 PRACTICE = [
-    ("deeper-fill-first", "Deeper fill, first version", "FillFirst"),
-    ("deeper-fill", "Deeper fill, after its review", "Fill"),
-    ("ranking-meaning", "Ranked by notes, dense retrieval alone", "RankMeaning"),
-    ("ranking-keyword", "Keyword search fused in, fewer candidates", "RankKeyword"),
-    ("ranking-exact", "Keyword search fused in, ranked exactly", "RankExact"),
-    ("ranking-reserve", "As above, the plain search's first 3 kept", "RankReserve"),
-    ("ranking", "As above, hits found by dense retrieval alone shown", "Rank"),
-    ("whole-stack", "All four changes", "Stack"),
-]
-KINDS = [
-    ("changed", "A fact that changed"),
-    ("history", "A fact's history"),
-    ("unchanged", "A fact that never changed"),
-    ("unanswerable", "Not in the sources"),
-]
-ASKS = [
-    ("value-now", "Value now, changed or not"),
-    ("tracker-now", "Tracker value now"),
-    ("changed-when", "When it changed"),
-    ("value-before", "Value before the change"),
-    ("tracker-before", "Tracker value before"),
-    ("tracker-on-day", "Tracker value on a day"),
-    ("tracker-unchanged", "Unchanged tracker value"),
-    ("unanswerable", "Not in the sources"),
-]
-SLICES = [
-    ("Where the last change was told", "lastChangePlace", [("chat", "Chat"), ("meeting", "Meeting"), ("document", "Document")]),
-    ("How it was worded", "lastChangeWording", [("same", "In the first statement's words"), ("other", "In other words"), ("reference", "By reference only")]),
-    ("The document saved again after the change", "staleContainer", [("true", "Yes"), ("false", "No (control)")]),
+    ("deeper-fill-first", "FillFirst"),
+    ("deeper-fill", "Fill"),
+    ("ranking-meaning", "RankMeaning"),
+    ("ranking-keyword", "RankKeyword"),
+    ("ranking-exact", "RankExact"),
+    ("ranking-reserve", "RankReserve"),
+    ("ranking", "Rank"),
+    ("whole-stack", "Stack"),
 ]
 
 
@@ -54,10 +34,6 @@ def whole(n):
     return f"{n:,.0f}"
 
 
-def of(correct, n):
-    return f"{whole(correct)} ({pct(correct / n)}\\%)"
-
-
 def slice_counts(analysis, key):
     """The questions, and the correct answers, of each value of one label."""
     for row in analysis["slices"]:
@@ -68,190 +44,7 @@ def slice_counts(analysis, key):
 
 def practice_runs(result):
     folder = os.path.join(result, "practice")
-    runs = []
-    for stem, label, key in PRACTICE:
-        test = load(folder, f"{stem}-vs-baseline.json")
-        meta = load(folder, f"{stem}.meta.json")
-        runs.append({"stem": stem, "label": label, "key": key, "test": test, "commit": meta["commit"][:8]})
-    return runs, load(folder, "baseline.meta.json")["commit"][:8]
-
-
-def failed_conditions(test):
-    names = [("bar", test["bar"]["met"]), ("lead", test["lead"]["met"]), ("harm", test["noHarm"]["met"]), ("time", test["time"]["met"])]
-    failed = [name for name, met in names if not met]
-    return "none" if not failed else ", ".join(failed)
-
-
-def rule_table(final, freeze):
-    bar, lead, harm, time = final["bar"], final["lead"], final["noHarm"], final["time"]
-    yes = lambda value: "Yes" if value else "No"
-    rows = [
-        f"1. Bar & At least 85\\% of the {bar['n']} primary questions, and the lower bound of the 95\\% interval at least 80\\% & "
-        f"{pct(bar['accuracy'])}\\%, lower bound {pct(bar['low'])}\\% & {yes(bar['met'])} \\\\",
-        f"2. Lead & At least 20 points over the old app, exact McNemar $p<0.05$ & {points(lead['difference'])} points, "
-        f"{lead['wins']} won and {lead['losses']} lost, $p$ {p_text(lead['p'])} & {yes(lead['met'])} \\\\",
-        f"3. No harm & On the {harm['n']} questions about a fact that never changed or is not in the sources, the lower bound of the paired "
-        f"difference's 95\\% interval at least $-$2 points & {points(harm['difference'])} points ({harm['new']} against {harm['old']}), "
-        f"lower bound {points(harm['low'])} & {yes(harm['met'])} \\\\",
-        f"4. Time & Median at most 300\\,ms over the old app's, 95th percentile at most 8,000\\,ms & median {whole(time['newMedianMs'])} "
-        f"against {whole(time['oldMedianMs'])}\\,ms, 95th percentile {whole(time['newP95Ms'])}\\,ms & {yes(time['met'])} \\\\",
-        "\\midrule",
-        f"\\multicolumn{{3}}{{@{{}}l}}{{\\textbf{{Rule met}}}} & \\textbf{{{yes(final['ruleMet'])}}} \\\\",
-    ]
-    return "\n".join(
-        [
-            "\\begin{table*}[t]",
-            "\\caption{The final test's rule, fixed in its freeze before any of the "
-            f"{final['seeds'][1] - final['seeds'][0] + 1} workspaces existed, and how the new app met it. An answer counts as right only when "
-            "it ended with no error and the LLM judge called it correct. Each lower bound is the lower of two intervals: Wilson's and a bootstrap "
-            f"over workspaces for the bar, a bootstrap over workspaces and a paired Wald interval for the harm check, with "
-            f"{whole(freeze['rule']['bootstrap']['resamples'])} resamples.}}",
-            "\\label{tab:final-rule}",
-            "\\small",
-            "\\begin{tabularx}{\\textwidth}{@{}p{0.1\\textwidth}LLc@{}}",
-            "\\toprule",
-            "Condition & Required & New app & Met \\\\",
-            "\\midrule",
-            *rows,
-            "\\bottomrule",
-            "\\end{tabularx}",
-            "\\end{table*}",
-            "",
-        ]
-    )
-
-
-def main_table(final, new, old):
-    reported, money, prepare = final["reported"], final["reported"]["money"], final["reported"]["prepare"]
-    grader = lambda analysis: analysis["accuracy"][0]["grader"]["primary"]
-    rule = lambda analysis: analysis["accuracy"][0]["rule"]["primary"]
-    counts = lambda analysis: analysis["outcomes"][0]["counts"]
-    interval = lambda acc: f"[{pct(acc['interval']['low'])}, {pct(acc['interval']['high'])}]"
-    every = reported["everyQuestion"]
-    rows = [
-        f"Primary, the rule's & {grader(new)['n']} & {of(grader(new)['correct'], grader(new)['n'])} & {of(grader(old)['correct'], grader(old)['n'])} \\\\",
-        f"\\quad Wilson 95\\% interval & & {interval(grader(new))} & {interval(grader(old))} \\\\",
-        f"\\quad by the string-match scorer & {rule(new)['n']} & {of(rule(new)['correct'], rule(new)['n'])} & {of(rule(old)['correct'], rule(old)['n'])} \\\\",
-        f"Every question & {whole(every['n'])} & {of(every['new'], every['n'])} & {of(every['old'], every['n'])} \\\\",
-    ]
-    for kind, label in KINDS:
-        row = reported["byKind"][kind]
-        rows.append(f"\\quad {label} & {row['n']} & {of(row['new'], row['n'])} & {of(row['old'], row['n'])} \\\\")
-    rows += [
-        "\\midrule",
-        "\\multicolumn{4}{@{}l}{\\emph{Wrong answers of every question, by the string-match scorer's kind}} \\\\",
-        f"\\quad Gave an older value & & {counts(new)['outdated']} & {counts(old)['outdated']} \\\\",
-        f"\\quad Said not recorded, though it was & & {counts(new)['not_recorded']} & {counts(old)['not_recorded']} \\\\",
-        f"\\quad Other wrong & & {counts(new)['wrong']} & {counts(old)['wrong']} \\\\",
-        f"\\quad Made up & & {counts(new)['made_up']} & {counts(old)['made_up']} \\\\",
-        "\\midrule",
-        f"Median answer (ms) & & {whole(final['time']['newMedianMs'])} & {whole(final['time']['oldMedianMs'])} \\\\",
-        f"95th percentile (ms) & & {whole(final['time']['newP95Ms'])} & {whole(final['time']['oldP95Ms'])} \\\\",
-        f"Input tokens an answer & & {whole(money['new']['meanInputTokens'])} & {whole(money['old']['meanInputTokens'])} \\\\",
-        f"Cost an answer (cents) & & {cents(money['new']['meanUsd'])} & {cents(money['old']['meanUsd'])} \\\\",
-        f"Answered from the record, no model & & {money['new']['fromRecord']} & {money['old']['fromRecord']} \\\\",
-        f"Preparing a workspace (\\$) & & {prepare['new']['meanUsd']:.2f} & {prepare['old']['meanUsd']:.2f} \\\\",
-        f"Preparing a workspace (minutes) & & {prepare['new']['meanSeconds'] / 60:.1f} & {prepare['old']['meanSeconds'] / 60:.1f} \\\\",
-    ]
-    return "\n".join(
-        [
-            "\\begin{table}[t]",
-            "\\caption{The new app against the old one on the "
-            f"{final['seeds'][1] - final['seeds'][0] + 1} new workspaces. Right answers by the LLM judge, with Wilson 95\\% intervals for "
-            "the primary questions, and by the string-match scorer, which accepts an answer that holds the gold value anywhere. Times are of the "
-            "search and the answer together. Preparing is the mean of a workspace's ingest and notes, by wall clock.}",
-            "\\label{tab:final-main}",
-            "\\small",
-            "\\begin{tabularx}{\\columnwidth}{@{}Lrll@{}}",
-            "\\toprule",
-            "Questions & $n$ & New app & Old app \\\\",
-            "\\midrule",
-            *rows,
-            "\\bottomrule",
-            "\\end{tabularx}",
-            "\\end{table}",
-            "",
-        ]
-    )
-
-
-def practice_table(runs, baseline_commit):
-    first = runs[0]["test"]
-    lead_old = first["lead"]["old"]
-    harm_old = first["noHarm"]["old"]
-    rows = [
-        f"The old app & \\texttt{{{baseline_commit}}} & {of(lead_old, first['lead']['n'])} & & & {harm_old} & & "
-        f"{whole(first['time']['oldMedianMs'])} & \\\\",
-        "\\midrule",
-    ]
-    for run in runs:
-        test = run["test"]
-        if run["stem"] == "ranking-meaning":
-            rows.append("\\midrule")
-        if run["stem"] == "whole-stack":
-            rows.append("\\midrule")
-        rows.append(
-            f"{run['label']} & \\texttt{{{run['commit']}}} & {of(test['bar']['correct'], test['bar']['n'])} & {pct(test['bar']['low'])} & "
-            f"{points(test['lead']['difference'])} ({test['lead']['wins']} / {test['lead']['losses']}) & {test['noHarm']['new']} & "
-            f"{points(test['noHarm']['low'])} & {whole(test['time']['newMedianMs'])} & {failed_conditions(test)} \\\\"
-        )
-    return "\n".join(
-        [
-            "\\begin{table*}[t]",
-            "\\caption{Every run of the app on the "
-            f"{len(range(first['seeds'][0], first['seeds'][1] + 1))} practice workspaces, each against the old app on the same "
-            f"{first['bar']['n']} primary questions and {first['noHarm']['n']} questions of the harm set, read by the final test's own "
-            "script. The deeper fill came first, then the rankings by notes on top of it, in the order they were tried. The last ranking "
-            "was kept, and the whole app was run once more before the freeze. Won / lost count the questions only the new run, or only "
-            "the old app, answered correctly. Primary and harm set count right answers. Lower bound is the bar's, in percent, and harm bound the "
-            "harm check's, in points. Failed names the rule's conditions a run did not meet.}",
-            "\\label{tab:final-practice}",
-            "\\small",
-            "\\begin{tabularx}{\\textwidth}{@{}Lcrrrrrrl@{}}",
-            "\\toprule",
-            "Run & Commit & Primary & Lower bound & Lead (won / lost) & Harm set & Harm bound & Median ms & Failed \\\\",
-            "\\midrule",
-            *rows,
-            "\\bottomrule",
-            "\\end{tabularx}",
-            "\\end{table*}",
-            "",
-        ]
-    )
-
-
-def asks_table(new, old):
-    rows = []
-    new_asks, old_asks = slice_counts(new, "asks"), slice_counts(old, "asks")
-    for value, label in ASKS:
-        n, right = new_asks[value]
-        rows.append(f"\\quad {label} & {n} & {pct(right / n)} & {pct(old_asks[value][1] / n)} & {points((right - old_asks[value][1]) / n)} \\\\")
-    for title, key, values in SLICES:
-        new_slice, old_slice = slice_counts(new, key), slice_counts(old, key)
-        rows.append(f"\\multicolumn{{5}}{{@{{}}l}}{{\\emph{{{title}}}}} \\\\")
-        for value, label in values:
-            n, right = new_slice[value]
-            rows.append(f"\\quad {label} & {n} & {pct(right / n)} & {pct(old_slice[value][1] / n)} & {points((right - old_slice[value][1]) / n)} \\\\")
-    return "\n".join(
-        [
-            "\\begin{table}[!h]",
-            "\\caption{The final test by what a question asks, and by how the last change of its fact was told. Right answers in percent "
-            "by the LLM judge, and the difference in points. The slices of the change hold every question about a fact that changed, "
-            "primary or history. None of these rows decides, and they carry no interval.}",
-            "\\label{tab:final-asks}",
-            "\\small",
-            "\\begin{tabularx}{\\columnwidth}{@{}Lcccc@{}}",
-            "\\toprule",
-            "Questions & $n$ & New app & Old app & Difference \\\\",
-            "\\midrule",
-            "\\multicolumn{5}{@{}l}{\\emph{What the question asks}} \\\\",
-            *rows,
-            "\\bottomrule",
-            "\\end{tabularx}",
-            "\\end{table}",
-            "",
-        ]
-    )
+    return [{"stem": stem, "key": key, "test": load(folder, f"{stem}-vs-baseline.json")} for stem, key in PRACTICE]
 
 
 def spend_numbers(result, freeze):
@@ -267,7 +60,32 @@ def spend_numbers(result, freeze):
     }
 
 
-def numbers(final, freeze, freeze_hash, new, old, runs, spent):
+def answers_of(path):
+    with gzip.open(path, "rt") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def on_day_fix(result):
+    """The fix for questions on who held a tracker item on a given day, run after the test on those questions alone."""
+    folder = os.path.join(result, "on-day-fix")
+    macros = {}
+    for part, key in (("practice", "Practice"), ("test", "")):
+        grades = answers_of(os.path.join(folder, part, "fixed.jsonl.grades.jsonl.gz"))
+        macros[f"FinFix{key}N"] = str(len(grades))
+        macros[f"FinFix{key}Right"] = str(sum(1 for grade in grades if grade["verdict"] == "correct"))
+    fixed = answers_of(os.path.join(folder, "test", "fixed.jsonl.gz"))
+    asked = {(answer["workspace"], answer["questionId"]) for answer in fixed}
+    new = [answer for answer in answers_of(os.path.join(result, "new.jsonl.gz")) if (answer["workspace"], answer["questionId"]) in asked]
+    macros["FinFixMedNew"] = f"{statistics.median(answer['ms'] for answer in new) / 1000:.1f}"
+    macros["FinFixMedFixed"] = f"{statistics.median(answer['ms'] for answer in fixed) / 1000:.1f}"
+    with open(os.path.join(folder, "test", "commit")) as f:
+        macros["FinFixCommit"] = f.read().strip()[:8]
+    with open(os.path.join(folder, "spend.jsonl")) as f:
+        macros["FinFixSpend"] = f"{sum(json.loads(line)['usd'] for line in f if line.strip()):.2f}"
+    return macros
+
+
+def numbers(final, freeze, freeze_hash, new, old, runs, spent, fix):
     macros = {}
     first, last = final["seeds"]
     macros["FinSeedFirst"], macros["FinSeedLast"] = str(first), str(last)
@@ -325,6 +143,7 @@ def numbers(final, freeze, freeze_hash, new, old, runs, spent):
         if run["key"] in ("Fill", "Rank", "Stack"):
             macros[f"FinPractice{run['key']}Acc"] = pct(run["test"]["bar"]["accuracy"])
     macros.update(spent)
+    macros.update(fix)
     return "".join(["% Written by final.py from the final test's files. Do not edit by hand.\n", *(f"\\newcommand{{\\{name}}}{{{value}}}\n" for name, value in sorted(macros.items()))])
 
 
@@ -337,18 +156,10 @@ def main():
     new, old = load(args.result, "analysis-new.json"), load(args.result, "analysis-old.json")
     with open(os.path.join(args.result, "freeze.sha256")) as f:
         freeze_hash = f.read().split()[0]
-    runs, baseline_commit = practice_runs(args.result)
-    made = {
-        "final-numbers.tex": numbers(final, freeze, freeze_hash, new, old, runs, spend_numbers(args.result, freeze)),
-        "final-rule.tex": rule_table(final, freeze),
-        "final-main.tex": main_table(final, new, old),
-        "final-practice.tex": practice_table(runs, baseline_commit),
-        "final-asks.tex": asks_table(new, old),
-    }
-    for name, text in made.items():
-        with open(os.path.join(args.out, name), "w") as f:
-            f.write(text)
-    print(json.dumps({"ruleMet": final["ruleMet"], "written": sorted(made)}, indent=1))
+    runs = practice_runs(args.result)
+    with open(os.path.join(args.out, "final-numbers.tex"), "w") as f:
+        f.write(numbers(final, freeze, freeze_hash, new, old, runs, spend_numbers(args.result, freeze), on_day_fix(args.result)))
+    print(json.dumps({"ruleMet": final["ruleMet"], "written": ["final-numbers.tex"]}, indent=1))
 
 
 if __name__ == "__main__":

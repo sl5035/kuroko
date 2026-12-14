@@ -1,0 +1,47 @@
+{
+  "provider": "openai",
+  "models": {
+    "answer": "gpt-6.2-sol",
+    "answerEffort": "low",
+    "small": "gpt-6-luna",
+    "smallEffort": "none",
+    "checkEffort": "low",
+    "embedding": "text-embedding-3-small"
+  },
+  "topHits": 8,
+  "mostTrackerItems": 5,
+  "itemsInPlay": "among the hits, or mentioned by key in the question or a hit",
+  "promptHash": "b8d821b69df9c56bbfedb9028b8728353cb0331c56686ef55f46863f95b29834",
+  "everyKindPromptHash": "37241020c00ae902091189314ee4d38e49d69b21a766ae6919d7d798888b48d0",
+  "homes": {
+    "dir": "study-runs/app/on-day-fix/h/t",
+    "prepared": {
+      "team-3001": "36795b14c9bf8557ba6b2498516c97ed5ea3c27b7f3941618387e54d2551b5d0",
+      "team-3002": "5be6ff078af5ff05641d5407a95aadbf59994a6adcdedeb1941933a087eb73aa",
+      "team-3003": "55dec01721c44e216f4f20236a324db39063e040c7fb929325f7b2c6c019fd4c",
+      "team-3004": "066d004974ea556d2e136b146315197546790aaad901062c30b2601ea4d041be",
+      "team-3005": "32158358ee70c6cde71d8ef9ef9adc99320c470f5d90d548b6767ae66aa11809",
+      "team-3006": "febf4a8ed27adf1969c22f7b72e3848f3aa5ccc74f5f3ad2c948d553c360c6bc",
+      "team-3007": "594a82a2df3913d286b1a41b132669fe8e74cdc0dd9868503ca37357148bd030",
+      "team-3008": "e13383d5759369c67d8bb9238745c37c99d9a572d6e23b2371922e4e758021dc",
+      "team-3009": "1d70a689883e9e507bd839c0ab810e3327c7f4074a5341d3c96d4a062c4eb7c0",
+      "team-3010": "8be865976daa4236e9ee1d7dd253480b19f8966155194904a1d8bd7bc0df8b7d",
+      "team-3011": "6b1df421bdd4786016130dd2c36cba8536f3324eebbaf122943b42777aa0aa80",
+      "team-3012": "ea8c818796124a81c7ad8b43eee11926feb1b3120e4ef96b2381f7dfd412257f",
+      "team-3013": "78791939d3a1ed24e5c2865afdf0d121f1f43f93b53ed831e01dfceff842d7d3",
+      "team-3014": "a2d90868003258fea4c54f105b3ea886cf1f479ee790d04b23b7ffe158a17e7c",
+      "team-3015": "9c2da3bfaa5093c858f9ad4a94056abc2ebd131451e39c879bc7b6bac7b5770f",
+      "team-3016": "0cc9df976fcc3169c94c5dbcaf2f7c3a5666d4c3fb4f5bed88b954553b81b285",
+      "team-3017": "57cc9d6b60ad032d2ec7e4c4f4057595d7dbe48d68bb8e9926a966a1f9a6d0fa",
+      "team-3018": "02b6a388558e99572c2163ff2465237014ad89706f1c057c0d045c34ff613a26",
+      "team-3019": "57afffc64298b6811a1b2da5891be388df7932caeba28bd01047139be83dab0b",
+      "team-3020": "9a2cc92294968d17fec92b09986b50b518f5169355bcbd86a192bbbd15dc5ca3"
+    }
+  },
+  "budget": {
+    "characters": 12000,
+    "deepHits": 50,
+    "mostPicked": 100
+  },
+  "commit": "b0020ea1d6f0e54067a9f0261d83632bf14818f3"
+}

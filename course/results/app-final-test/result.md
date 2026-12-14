@@ -61,6 +61,7 @@ How each condition came out:
 - `final-test.json` and `final-test.txt`: the outcome of each condition.
 - `new.jsonl.gz` and `old.jsonl.gz`: every answer, with its model and text. The grades and the evidence each answer was shown are beside them, and the settings of each run are in the `.meta.json` files.
 - `practice/`: each practice run against the old app, with its settings in a `.meta.json` file.
-- `read-by-hand.md`: the new app's wrong answers to questions about who held a tracker item on a given day, read after the test.
+- `read-by-hand.md`: the new app's wrong answers to questions about who held a tracker item on a given day, read after the test, with their cause and the fix.
+- `on-day-fix/`: the fixed app's answers to those questions, on practice workspaces and on the 40 test questions, with their grades, the commit they ran at, the scripts that picked the questions and compared the runs, and the record of what they cost.
 - `spend.jsonl`: what each paid run of the build and the test cost.
 - The cassettes of the reading at ingest hold about 1.5 GB, so they are kept on the author's Mac and not here.
