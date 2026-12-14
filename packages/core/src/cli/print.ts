@@ -44,7 +44,7 @@ const FAILED: Readonly<Record<NonNullable<AnswerEnd["error"]>, string>> = {
 }
 // What is said of an answer whose lines do not tell how it ended.
 const ENDED_AS: Readonly<Partial<Record<AnswerEnd["outcome"], string>>> = {
-  partial: "partial: the reply's headline did not pass its checks, or no line that did cites a source",
+  partial: "partial: no line cites a source, only the screen, the meeting or general knowledge",
   conflicting: "conflicting: the sources disagree, and nothing says which of them holds",
   cancelled: "cancelled"
 }

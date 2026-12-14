@@ -677,12 +677,13 @@ describe("the reply of the model", () => {
     expect(progress.dropped).toEqual({ citation: 0, number: 1, name: 0, link: 0 })
   })
 
-  test("whose headline is dropped ends the answer as partial when a line under it passes", async () => {
-    const { ending, lines, progress } = await answered([said(`Theo Brandt owns it since 2026-10-12 [E1]\n${BULLET}\n`), ended()])
+  test("whose headline is dropped shows no line under it, though one passes: the answer ends unsupported, so a deeper search can follow", async () => {
+    const { ending, lines, progress, runner } = await answered([said(`Theo Brandt owns it since 2026-10-12 [E1]\n${BULLET}\n`), ended()])
 
-    expect(ending).toEqual({ state: "partial", reason: null })
-    expect(lines).toEqual([BULLET_LINE])
-    expect(progress.dropped.number).toBe(1)
+    expect(ending).toEqual({ state: "not_recorded", reason: "unsupported" })
+    expect(lines).toEqual([])
+    expect(progress).toMatchObject({ dropped: { number: 1 }, droppedWithdrawn: 1 })
+    expect(runner.callsTo("classify")).toEqual([])
   })
 
   test.each([
@@ -915,26 +916,18 @@ describe("a reply that quotes the word CONFLICT from an excerpt, as git writes i
     expect(plan.lines).toEqual([{ ...QUOTE, kind: "headline", text: headline }, RESOLVED, PUSHED])
   })
 
-  test("below a headline that did not pass is a line like any other: what follows it is handed on as a line, not held back as a side", async () => {
+  test("below a headline that did not pass is a line like any other: it and what follows it go with the headline, none taken as a side", async () => {
     const plan = await rebased()
-    const afterTheQuote = pause()
     plan.runner.reply(
-      said(`Mallory Voss hit a problem with the rebase [E1]\n- ${QUOTE.text} [E1]\n`),
-      afterTheQuote.step,
-      said("- Theo Brandt resolved it [E1]\n- Theo Brandt pushed again [E1]\n"),
+      said(`Mallory Voss hit a problem with the rebase [E1]\n- ${QUOTE.text} [E1]\n- Theo Brandt resolved it [E1]\n`),
       ended()
     )
 
-    const run = plan.start()
-    await afterTheQuote.reached
-    const withTheQuote = [...plan.lines]
-    afterTheQuote.resume()
-    const ending = await run
+    const ending = await plan.start()
 
-    expect(withTheQuote).toEqual([QUOTE])
-    expect(ending).toEqual({ state: "partial", reason: null })
-    expect(plan.lines).toEqual([QUOTE, RESOLVED])
-    expect(plan.progress.dropped).toEqual({ citation: 0, number: 0, name: 1, link: 0 })
+    expect(ending).toEqual({ state: "not_recorded", reason: "unsupported" })
+    expect(plan.lines).toEqual([])
+    expect(plan.progress).toMatchObject({ dropped: { citation: 0, number: 0, name: 1, link: 0 }, droppedWithdrawn: 2 })
   })
 
   test("below a headline that passed is handed on as a line under it", async () => {
@@ -977,15 +970,15 @@ describe("a reply that quotes the word CONFLICT from an excerpt, as git writes i
     ])
   })
 
-  test("is told from the reply's own word by nothing but standing alone: a reply that adds to its CONFLICT is read as an answer", async () => {
+  test("is told from the reply's own word by nothing but standing alone: a reply that adds to its CONFLICT is read as an answer, whose lines go with its headline", async () => {
     const plan = await rebased()
     plan.runner.reply(said("CONFLICT: the excerpts disagree.\n- Theo Brandt resolved it [E1]\n- Theo Brandt pushed again [E1]\n"), ended())
 
     const ending = await plan.start()
 
-    expect(ending).toEqual({ state: "partial", reason: null })
-    expect(plan.lines).toEqual([RESOLVED, PUSHED])
-    expect(plan.progress.dropped.citation).toBe(1)
+    expect(ending).toEqual({ state: "not_recorded", reason: "unsupported" })
+    expect(plan.lines).toEqual([])
+    expect(plan.progress).toMatchObject({ dropped: { citation: 1 }, droppedWithdrawn: 2 })
   })
 })
 
