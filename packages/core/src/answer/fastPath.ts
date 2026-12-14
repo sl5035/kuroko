@@ -94,7 +94,7 @@ export interface FastPathProgress {
   droppedHeld: number
   /**
    * Lines that passed their checks and were never shown: the line they stand with was withdrawn, or was held and found against, or they
-   * rest on the meeting or general knowledge alone under a headline that was not shown.
+   * stand under a headline that was not shown.
    */
   droppedWithdrawn: number
   /** Whether `answer.withdraw` was on as the answer began: an answer reads it once, and a deeper search goes by the same. */
@@ -500,7 +500,7 @@ export function checkedReply(
   const waiting: Waiting[] = []
   /** Whether the headline, or a side of a conflict, was withdrawn: nothing more is shown of such an answer. */
   let closed = false
-  /** Whether the headline failed a check, in code or by a held line's check: a line of the meeting or general knowledge alone adds to nothing. */
+  /** Whether the headline failed a check, in code or by a held line's check: a line under it then adds to nothing. */
   let headlineFell = false
   const checks = new Set<Promise<void>>()
   const failures: unknown[] = []
@@ -589,11 +589,11 @@ export function checkedReply(
   }
 
   /**
-   * Whether a line under the headline rests on the meeting or general knowledge alone below a headline that is not shown: shown, it would
-   * stand for an answer it only adds to, and take the place of the deeper search that an answer with no line can follow with.
+   * Whether a line stands under a headline that is not shown: shown, it would stand for an answer it only adds to, whatever it cites, and
+   * take the place of the deeper search that an answer with no line can follow with.
    */
   function orphaned(line: ReplyLine): boolean {
-    return headlineFell && line.kind === "bullet" && line.excerpts.length === 0 && (line.general || line.meeting)
+    return headlineFell && line.kind === "bullet"
   }
 
   /** Keeps a check until it is over. What telling of it throws is thrown once the checks are waited for, never into the background. */
@@ -680,7 +680,8 @@ export function checkedReply(
       // Lines that rest on the screen alone were held against no source: an answer of nothing else is not told as resting on any.
       if (!standing.some((line) => line.excerpts.length > 0)) return { state: "partial", reason: null }
       if (word === "CONFLICT") return { state: "conflicting", reason: null }
-      return { state: standing.some((line) => line.kind === "headline") ? "cited" : "partial", reason: null }
+      // A line under a headline that was not shown never is, so what stands here holds the headline.
+      return { state: "cited", reason: null }
     },
     waiting(): boolean {
       return waiting.length > 0

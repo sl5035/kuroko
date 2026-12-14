@@ -990,6 +990,54 @@ describe("a core asked a plain question about one issue of the small workspace",
   })
 })
 
+describe("a core asked who held an issue on a day before it changed hands", () => {
+  // Asked as people ask it, so it is searched for and put to the model. The ticket went to Theo Brandt on 2026-10-10, and no text of the
+  // workspace holds the day asked about: only the question and the record looked up for that day do.
+  const ON_A_DAY = "Who owned ENG-101 on 2026-10-08?"
+  const HELD_THEN = `${OWNER_BEFORE} owned ENG-101 on 2026-10-08`
+  // True, and what the ticket's history says, but by itself an answer to another question.
+  const HANDED_OVER = `${OWNER} took over ENG-101 on 2026-10-10`
+
+  /** The number a deeper search's look-up gave the ticket's record, among what the turn was sent back. */
+  function lookedUp(request: LlmRequest): number {
+    const sent = (request.toolRounds ?? []).flatMap((round) => round.results.map((result) => result.text)).join("\n")
+    const number = /^\[E(\d+)\] source: linear · record of the issue: /m.exec(sent)?.[1]
+    if (number === undefined) throw new Error("the turn was sent no record of the ticket")
+    return Number(number)
+  }
+
+  test("shows no line of a reply whose headline names that day, which no excerpt holds, though the hand-over under it passes: the deeper search that follows reads the ticket's record for the day and answers", async () => {
+    const core = await answeringCore()
+    core.llm
+      .reply((request) => {
+        const ticket = excerptTitled(request, TICKET_TITLE)
+        return [`${HELD_THEN} [E${ticket}]\n- ${HANDED_OVER} [E${ticket}]\n`, { end: USED }]
+      })
+      .reply([{ call: { id: "call-1", name: "timeline", input: { about: "ENG-101", fact: "owner", on: "2026-10-08" } } }, { end: USED }])
+      .reply((request) => [`${HELD_THEN} [E${lookedUp(request)}]\n`, { end: USED }])
+      .checkReplyAlways(confirming)
+
+    const answer = await ask(core, ON_A_DAY)
+
+    expect(answer.lines.map(({ kind, text, state }) => ({ kind, text, state }))).toEqual([
+      { kind: "headline", text: HELD_THEN, state: "checking" }
+    ])
+    expect(answer.done).toMatchObject({ outcome: "cited" })
+    expect(stagesOf(core, answer.answerId)).toEqual(["retrieving", "generating", "following_up", "generating", "checking"])
+    expect(answerCalls(core)).toEqual([
+      { role: "answer.deep", calls: 2 },
+      { role: "answer.fast", calls: 1 },
+      { role: "classify", calls: 1 }
+    ])
+    expect(core.platform.logger.records.find((record) => record.event === "timing")?.fields).toMatchObject({
+      lines: 1,
+      confirmed: 1,
+      droppedNumber: 1,
+      droppedWithdrawn: 1
+    })
+  })
+})
+
 describe("a question about something the workspace does not hold, its budget", () => {
   test("ends as not recorded, nothing found, while no chunk has its vector yet: the model is sent no excerpt", async () => {
     const core = await answeringCore({ slowEmbedding: true })

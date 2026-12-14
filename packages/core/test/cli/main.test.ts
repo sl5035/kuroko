@@ -1523,22 +1523,19 @@ describe("kuroko ask", () => {
     expect(sent()).toEqual(sentBefore)
   })
 
-  test("says of a partial answer how it fell short, after the lines that passed", async () => {
+  test("says of a partial answer how it fell short, after its lines", async () => {
     const { home, llm } = await coreWithModels()
-    llm.reply((request) => {
-      const ticket = excerptTitled(request, TICKET)
-      return [`Zed Quillfeather has ENG-101 now [E${ticket}]\n`, `- ${HEADLINE} [E${ticket}]\n`]
-    })
+    llm.reply(["A budget is a plan of what may be spent [G]\n"])
     const host = ownHost()
 
-    expect(await runCommand(["ask", STATUS_QUESTION, ...homeFlag(home)], host)).toBe(0)
+    expect(await runCommand(["ask", "What is a budget?", ...homeFlag(home)], host)).toBe(0)
 
     expect(host.stdout().split("\n")).toEqual([
-      `- ${HEADLINE} [1]`,
-      "partial: the reply's headline did not pass its checks, or no line that did cites a source",
-      ...ONE_NOT_STATED,
-      "sources:",
-      TICKET_SOURCE,
+      "A budget is a plan of what may be spent [general]",
+      "partial: no line cites a source, only the screen, the meeting or general knowledge",
+      "checks:",
+      "  line 1: not confirmed (unavailable)",
+      NOT_CONFIRMED,
       NO_TIME,
       ""
     ])
