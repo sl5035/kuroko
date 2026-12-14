@@ -8,9 +8,9 @@ Kuroko is an open-source meeting copilot for software teams that runs on your ow
 
 The name comes from kabuki's kuroko, the black-clad stagehands who help actors in plain sight and are, by convention, invisible.
 
-<p align="center"><img src="docs/images/panel-answers.png" width="560" alt="Two answers about the made-up sample workspace, one From the record and one Confirmed"></p>
+<p align="center"><img src="docs/images/answer-demo.gif" width="560" alt="The panel answers a question about the made-up sample workspace: it searches, writes the answer, checks each line and marks it Confirmed, under an earlier answer From the record"></p>
 
-The pictures show the real interface with made-up data from the sample workspace.
+The pictures show the real interface with made-up data from the sample workspace. The animation plays an answer's steps at a set pace.
 
 ## Status: early
 
