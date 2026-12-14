@@ -1,12 +1,12 @@
-"""Write the report's tables, chart and numbers from the run's own files, so that no number is typed by hand.
+"""Write the first test's numbers and the table of the grader's agreement from the run's own files, so that no number is typed by hand.
 
 usage: tables.py --freeze <freeze.json> --analysis <analysis.json> --out <dir>
-                 [--reading <reading.json>] [--homes <dir>] [--workspaces <dir>]
-                 [--labelled-extraction <json>] [--labelled-verdict <json>]
+                 [--reading <reading.json>] [--homes <dir>] [--workspaces <dir>] [--spend-root <dir>]
+                 [--answers <answers file>] [--causes <causes.json>]
                  [--pilot <analysis.json>] [--pilot-reading-before <json>] [--pilot-reading-after <json>]
 
-Each table is a whole LaTeX float in <out>/<name>.tex, which the report puts in place with \\input. Numbers the prose
-quotes are macros in <out>/numbers.tex. Reads only, calls no model.
+The table is a whole LaTeX float in <out>/agreement.tex, which the report puts in place with \\input. Numbers the prose
+quotes are macros in <out>/numbers.tex. Reads only, calls no model. fresh.py, followup.py and final.py import the helpers here.
 """
 import argparse
 import glob
@@ -16,63 +16,33 @@ import os
 import statistics
 
 FAST_NAMES = {"rag-new": "rag", "rag-history-new": "rag-history"}
-SMALL_OF = {
-    "rag-small": "rag-new",
-    "rag-history-small": "rag-history-new",
-    "rag-lines-small": "rag-lines",
-    "rag-wide-small": "rag-wide",
-    "same-layout-small": "same-layout",
-    "read-all-small": "read-all",
-    "timeline-built-small": "timeline-built",
-    "timeline-full-small": "timeline-full",
-}
-EXISTING = ["rag-new", "rag-history-new", "rag-lines", "rag-wide", "same-layout", "read-all", "agent"]
-TIMELINE = ["timeline-tracker", "timeline-built", "timeline-full", "wide-full", "product"]
 BASELINE = "rag-wide"
 SLICE_VERSIONS = ["rag-lines", "same-layout", "timeline-built", "timeline-full", "wide-full"]
-SLICE_ROWS = [
-    ("Stale container", [("staleContainer=true", "Saved again after the change"), ("staleContainer=false", "Not saved again (control)")]),
-    (
-        "Look-alike line",
-        [
-            ("lookAlike=echo", "Echo of the old value"),
-            ("lookAlike=proposal", "Proposal nobody takes up"),
-            ("lookAlike=narrower", "Narrower case"),
-            ("lookAlike=none", "None (control)"),
-        ],
-    ),
-    (
-        "Wording of the change",
-        [("lastChangeWording=same", "First statement's words"), ("lastChangeWording=other", "Other words"), ("lastChangeWording=reference", "By reference only")],
-    ),
-    ("Where the change is told", [("lastChangePlace=chat", "Chat thread"), ("lastChangePlace=meeting", "Meeting"), ("lastChangePlace=document", "Document edit")]),
-    ("Changes", [("changes=1", "One"), ("changes=2", "Two"), ("changes=4", "Four")]),
-    ("Newest statement", [("newestShown=yes", "Among the 8 hits"), ("newestShown=no", "Not among them")]),
+SLICE_CONDITIONS = [
+    "staleContainer=true",
+    "staleContainer=false",
+    "lookAlike=echo",
+    "lookAlike=proposal",
+    "lookAlike=narrower",
+    "lookAlike=none",
+    "lastChangeWording=same",
+    "lastChangeWording=other",
+    "lastChangeWording=reference",
+    "lastChangePlace=chat",
+    "lastChangePlace=meeting",
+    "lastChangePlace=document",
+    "changes=1",
+    "changes=2",
+    "changes=4",
+    "newestShown=yes",
+    "newestShown=no",
 ]
-ABLATIONS = [("full-no-spoken", "No spoken changes"), ("full-no-linking", "No linking"), ("full-no-marks", "No marks on decisions")]
-CLAIM_SLICES = [("", "Primary"), ("@staleContainer=true", "Stale"), ("@lookAlike!=none", "Look-alike"), ("@newestShown=no", "Not among hits")]
-SCOPE_WORDS = {
-    "primary": "Primary",
-    "primary staleContainer=true": "Stale container",
-    "primary lookAlike!=none": "Look-alike line",
-    "primary newestShown=no": "Newest statement not among the 8 hits",
-}
 WORD_NUMBERS = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
 
 
 def camel(name):
     spelled = "".join(f"-{WORD_NUMBERS[int(ch) - 1] if ch != '0' else 'Zero'}-" if ch.isdigit() else ch for ch in name)
     return "".join(part[:1].upper() + part[1:] for part in spelled.replace(".", "-").split("-") if part)
-
-
-def sys_name(version):
-    return f"\\sys{{{FAST_NAMES.get(version, version)}}}"
-
-
-def header_name(version):
-    name = FAST_NAMES.get(version, version)
-    head, _, tail = name.partition("-")
-    return f"\\sys{{{head}-}}\\newline\\sys{{{tail}}}" if tail and len(name) > 9 else f"\\sys{{{name}}}"
 
 
 def pct(x, digits=1):
@@ -148,7 +118,7 @@ class Analysis:
         return None
 
 
-def float_table(env, label, caption, colspec, header, rows, note=None, width="\\textwidth", placement="t"):
+def float_table(env, label, caption, colspec, header, rows, width="\\textwidth", placement="t"):
     lines = [
         f"\\begin{{{env}}}[{placement}]",
         f"\\caption{{{caption}}}",
@@ -161,10 +131,7 @@ def float_table(env, label, caption, colspec, header, rows, note=None, width="\\
     ]
     for row in rows:
         lines.append(row if isinstance(row, str) else " & ".join(row) + " \\\\")
-    lines += ["\\bottomrule", "\\end{tabularx}"]
-    if note:
-        lines.append(f"\\par\\smallskip\\footnotesize {note}")
-    lines.append(f"\\end{{{env}}}")
+    lines += ["\\bottomrule", "\\end{tabularx}", f"\\end{{{env}}}"]
     return "\n".join(lines) + "\n"
 
 
@@ -190,221 +157,31 @@ def rule_of(analysis, first, harm_name, decide_name):
     }
 
 
-def main_table(a):
-    rows = []
-    notes = []
-    for group, versions in (("Existing methods", EXISTING), ("The timeline", TIMELINE)):
-        rows.append(f"\\multicolumn{{7}}{{@{{}}l}}{{\\emph{{{group}}}}} \\\\")
-        for v in versions:
-            if not a.has(v):
-                rows.append([sys_name(v)] + ["n/r"] * 6)
-                continue
-            mark = ""
-            covered = a.workspaces_of(v)
-            if covered < a.workspaces:
-                mark = "$^{\\dagger}$" if v == "agent" else "$^{\\ddagger}$"
-                notes.append(f"{sys_name(v)} on {covered} of the {a.workspaces} workspaces.")
-            t = a.time[v]
-            rows.append(
-                [
-                    sys_name(v) + mark,
-                    pct_ci(a.primary(v)),
-                    pct(a.outdated_changed(v)),
-                    pct(a.harm_share(v)),
-                    seconds(t["medianMs"]),
-                    seconds(t["p95Ms"]),
-                    cents(t["meanUsd"]),
-                ]
-            )
-    primary_n = a.primary(BASELINE)["n"] if a.has(BASELINE) else 0
-    caption = (
-        f"Every system on the {a.workspaces} test workspaces, answered by GPT-6.2 Sol at low effort. Correct answers on the "
-        f"{primary_n} primary questions in percent, with Wilson 95\\% intervals. Outdated is the share of the "
-        "answers to changed facts that gave a replaced value. Time is from the question to the last word of the answer. "
-        "\\sys{rag} and \\sys{rag-history} are answered under the same prompt as every other system."
-    )
-    header = [
-        "System",
-        "Primary questions, correct",
-        "Changed facts, outdated",
-        "Unchanged and unanswerable, correct",
-        "Median time (s)",
-        "95th percentile time (s)",
-        "Cost per answer (cents)",
-    ]
-    return float_table("table*", "tab:main", caption, "@{}lCCCCCC@{}", header, rows, " ".join(notes) or None)
-
-
-def deciding_table(a, freeze):
-    rows = []
-    for i, name in enumerate(freeze["deciding"], 1):
-        c = a.comparisons[name]
-        diff = f"{points(c['difference'])} [{points(c['interval']['low'])}, {points(c['interval']['high'])}]"
-        rows.append(
-            [
-                str(i),
-                f"{sys_name(c['first'])} vs {sys_name(c['second'])}",
-                SCOPE_WORDS.get(c["scope"].replace(",", ""), c["scope"]),
-                str(c["n"]),
-                f"{c['firstOnly']} / {c['secondOnly']}",
-                diff,
-                p_text(c["pValue"]),
-                p_text(c["holmP"]),
-            ]
-        )
-    rows.append("\\midrule")
-    for reading, first, harm_name, decide_name in readings(freeze):
-        r = rule_of(a, first, harm_name, decide_name)
-        h = r["harm"]
-        harm_text = "n/a" if h is None else f"{points(h['difference'])} [{points(h['interval']['low'])}, {points(h['interval']['high'])}]"
-        rows.append(
-            f"\\multicolumn{{3}}{{@{{}}l}}{{Reading {reading}, harm check: unchanged and unanswerable}} & {h['n'] if h else ''} & "
-            f"{h['firstOnly'] if h else ''} / {h['secondOnly'] if h else ''} & {harm_text} & {p_text(h['pValue']) if h else ''} & \\\\"
-        )
-        slower = "n/a" if r["slowerMs"] is None else f"{r['slowerMs']:+.0f}\\,ms".replace("-", "$-$")
-        rows.append(f"\\multicolumn{{3}}{{@{{}}l}}{{Reading {reading}, median time against \\sys{{{BASELINE}}}}} & & & {slower} & & \\\\")
-        verdict = "Yes" if r["met"] else "No"
-        why = ", ".join(
-            reason
-            for reason, ok in (
-                ("gain under 5 points", r["gain"]),
-                ("Holm $p \\geq 0.05$", r["significant"]),
-                ("harm over 1 point", r["harmless"]),
-                ("over 300\\,ms slower", r["quick"]),
-            )
-            if not ok
-        )
-        rows.append(
-            f"\\multicolumn{{3}}{{@{{}}l}}{{\\textbf{{Reading {reading}: rule met}}}} & \\multicolumn{{5}}{{l}}{{\\textbf{{{verdict}}}{(': ' + why) if why else ''}}} \\\\"
-        )
-    caption = (
-        "The seven deciding comparisons, fixed in the freeze, and the rule's other conditions for its two readings. "
-        "Differences in points on the same questions, positive when the first system is ahead, with 95\\% bootstrap intervals over "
-        "workspaces. Wins / losses count the questions only the first, or only the second, answered correctly."
-    )
-    header = ["\\#", "Compared", "Questions", "$n$", "Wins / losses", "Difference (95\\% interval)", "Exact McNemar $p$", "Holm $p$"]
-    return float_table("table*", "tab:deciding", caption, "@{}lp{0.21\\textwidth}p{0.17\\textwidth}ccp{0.16\\textwidth}CC@{}", header, rows)
-
-
 def readings(freeze):
     harm_a, harm_b = freeze["harm"]
     return [("A", "timeline-full", harm_a, freeze["deciding"][0]), ("B", "wide-full", harm_b, freeze["deciding"][5])]
 
 
-SLICE_MACROS = {}
-
-
-def slices_table(a):
+def slice_macros(a):
+    """Each system's share correct on the primary questions of a slice, and the baseline's on the same questions."""
+    macros = {}
     versions = [v for v in SLICE_VERSIONS if a.has(v)]
-    rows = []
-    for label, values in SLICE_ROWS:
-        for j, (cond, words) in enumerate(values):
-            cells = [label if j == 0 else "", words]
-            base = None
-            n = ""
-            per = []
-            for v in versions:
-                c = a.comparisons.get(f"{v},{BASELINE}@primary@{cond}")
-                if c is None or c["n"] == 0:
-                    per.append("n/a")
-                    continue
-                n = str(c["n"])
-                base = pct(c["secondCorrect"] / c["n"], 0)
-                per.append(pct(c["firstCorrect"] / c["n"], 0))
-                SLICE_MACROS[f"Slice{camel(v)}{camel(cond.replace('=', '-'))}"] = per[-1]
-                SLICE_MACROS[f"Slice{camel(BASELINE)}{camel(cond.replace('=', '-'))}"] = base
-                SLICE_MACROS[f"SliceN{camel(cond.replace('=', '-'))}"] = n
-            rows.append(cells + [n, base or "n/a"] + per)
+    for cond in SLICE_CONDITIONS:
+        key = camel(cond.replace("=", "-"))
+        for v in versions:
+            c = a.comparisons.get(f"{v},{BASELINE}@primary@{cond}")
+            if c is None or c["n"] == 0:
+                continue
+            macros[f"Slice{camel(v)}{key}"] = pct(c["firstCorrect"] / c["n"], 0)
+            macros[f"Slice{camel(BASELINE)}{key}"] = pct(c["secondCorrect"] / c["n"], 0)
+            macros[f"SliceN{key}"] = str(c["n"])
     # Plain dated chunks on the stale container, for the text only: the wrong clock with nothing to correct it.
     for v in ("rag-new", "rag-history-new"):
         for cond in ("staleContainer=true", "staleContainer=false"):
             c = a.comparisons.get(f"{v},{BASELINE}@primary@{cond}")
             if c and c["n"]:
-                SLICE_MACROS[f"Slice{camel(FAST_NAMES.get(v, v))}{camel(cond.replace('=', '-'))}"] = pct(c["firstCorrect"] / c["n"], 0)
-    header = ["Label", "Value", "$n$", header_name(BASELINE)] + [header_name(v) for v in versions]
-    caption = (
-        "The primary questions by label, percent correct on GPT-6.2 Sol. The rows where the timeline should not help are reported "
-        "with the same weight as those where it should. ``Among the 8 hits'' means that the newest statement of the gold answer was "
-        "among the 8 hits of the search every system shares."
-    )
-    colspec = "@{}ll" + "C" * (2 + len(versions)) + "@{}"
-    return float_table("table*", "tab:slices", caption, colspec, header, rows, placement="!h")
-
-
-def kinds_table(a):
-    versions = [v for v in ["rag-history-new", "rag-wide", "same-layout", "timeline-built", "timeline-full", "wide-full", "read-all"] if a.has(v)]
-    asks = [("value-before", "Decision before"), ("changed-when", "When it changed"), ("tracker-now", "Tracker now"), ("tracker-before", "Tracker before"), ("tracker-on-day", "Tracker on a day")]
-    rows = []
-    for v in versions:
-        cells = [sys_name(v), pct(a.primary(v)["accuracy"], 0)]
-        for value, _ in asks:
-            s = a.slice_accuracy("asks", value, v)
-            cells.append("n/a" if s is None else pct(s["accuracy"], 0))
-        for kind in ("unchanged", "unanswerable"):
-            k = a.kind(v, kind)
-            cells.append("n/a" if k is None else pct(k["accuracy"], 0))
-        rows.append(cells)
-    n_of = lambda value: a.slices.get("asks", {}).get(value, {}).get("questions", "")
-    header = (
-        ["System", f"Decision now, changed (primary, {a.primary(BASELINE)['n']})"]
-        + [f"{words} ({n_of(value)})" for value, words in asks]
-        + [f"Unchanged ({a.kind(BASELINE, 'unchanged')['n']})", f"Unanswerable ({a.kind(BASELINE, 'unanswerable')['n']})"]
-    )
-    caption = "Every kind of question on the test workspaces, percent correct on GPT-6.2 Sol, with the number of questions of each kind."
-    return float_table("table*", "tab:kinds", caption, "@{}l" + "C" * 8 + "@{}", header, rows, placement="!h")
-
-
-def ablation_table(a):
-    rows = []
-    whole = []
-    for cond, _ in CLAIM_SLICES:
-        c = a.comparisons.get(f"{ABLATIONS[0][0]},timeline-full@primary{cond}")
-        whole.append("n/a" if c is None or not c["n"] else f"{pct(c['secondCorrect'] / c['n'], 1)} ({c['n']})")
-    rows.append(["\\sys{timeline-full}"] + whole)
-    for v, words in ABLATIONS:
-        cells = [words]
-        for cond, _ in CLAIM_SLICES:
-            c = a.comparisons.get(f"{v},timeline-full@primary{cond}")
-            if c is None or not c["n"]:
-                cells.append("n/a")
-                continue
-            cells.append(f"{pct(c['firstCorrect'] / c['n'], 1)} ({points(c['difference'])}, $p$ {p_text(c['pValue'])})")
-        rows.append(cells)
-    caption = (
-        "\\sys{timeline-full} with one part switched off, percent correct on the primary questions and the slices of three deciding comparisons, "
-        "with the number of questions in the first row. In brackets: the difference in points from \\sys{timeline-full}, and the "
-        "exact McNemar $p$. The version with the days left out of the records was not run."
-    )
-    header = ["Version"] + [words for _, words in CLAIM_SLICES]
-    return float_table("table*", "tab:ablation", caption, "@{}lCCCC@{}", header, rows, placement="!h")
-
-
-def small_table(a):
-    rows = []
-    for small, fast in SMALL_OF.items():
-        if not a.has(small):
-            continue
-        t = a.time[small]
-        fast_acc = a.primary(fast)
-        mark = "$^{\\ddagger}$" if a.has(fast) and a.workspaces_of(fast) < a.workspaces else ""
-        rows.append(
-            [
-                sys_name(fast),
-                pct_ci(a.primary(small)),
-                pct(a.outdated_changed(small)),
-                seconds(t["medianMs"]),
-                cents(t["meanUsd"]),
-                (pct(fast_acc["accuracy"]) + mark) if fast_acc else "n/r",
-            ]
-        )
-    caption = (
-        "The one-call systems on the small answer model, GPT-6 Luna, on every test workspace: percent correct on the primary "
-        "questions with 95\\% intervals, the outdated share of answers to changed facts, the median time, the cost per answer, and "
-        "the same system's primary accuracy on GPT-6.2 Sol."
-    )
-    header = ["System", "Primary, correct", "Changed, outdated", "Median time (s)", "Cost (cents)", "On GPT-6.2 Sol"]
-    note = "$^{\\ddagger}$ On GPT-6.2 Sol, \\sys{read-all} answered only the first half of the test workspaces." if any("ddagger" in r[-1] for r in rows) else None
-    return float_table("table*", "tab:small", caption, "@{}lCCCCC@{}", header, rows, note, placement="!h")
+                macros[f"Slice{camel(FAST_NAMES.get(v, v))}{camel(cond.replace('=', '-'))}"] = pct(c["firstCorrect"] / c["n"], 0)
+    return macros
 
 
 def agreement_table(a):
@@ -448,171 +225,28 @@ def ratio(entry):
     return f"{share:.2f}{ci} ({entry['hits']} of {entry['n']})"
 
 
-def ingest(homes, workspaces_dir):
+def ingest(homes):
+    """What preparing the homes cost, for each kind of linking, from each home's prepared.json."""
     out = {}
     for linking in ("on", "off"):
         files = sorted(glob.glob(os.path.join(homes, "*", f"{linking}.prepared.json")))
-        if not files:
-            continue
-        rows = [json.load(open(f)) for f in files]
-        events = 0
-        for row in rows:
-            ws = os.path.join(workspaces_dir, row["workspace"]) if workspaces_dir else None
-            if ws and os.path.isdir(ws):
-                for stream in ("slack", "meetings", "docs", "linear", "github"):
-                    path = os.path.join(ws, f"{stream}.jsonl")
-                    if os.path.exists(path):
-                        events += sum(1 for _ in open(path))
-        out[linking] = {
-            "homes": len(rows),
-            "usd": sum(r["costUsd"] for r in rows),
-            "seconds": sum(r["seconds"] for r in rows),
-            "units": sum(r["read"] for r in rows),
-            "events": events,
-            "unanswered": sum(r["unanswered"] for r in rows),
-            "statements": statistics.median(r["statements"] for r in rows),
-        }
+        if files:
+            rows = [json.load(open(f)) for f in files]
+            out[linking] = {"homes": len(rows), "usd": sum(r["costUsd"] for r in rows)}
     return out
 
 
-def reading_table(reading, labelled_extraction, labelled_verdict, ingested, a, set_name):
-    on = reading["pooled"]["on"] if reading else None
-    off = reading["pooled"]["off"] if reading else None
-    rows = []
-    if labelled_extraction:
-        sc = labelled_extraction["score"]
-        rows.append(["Extraction precision", f"{sc['units']} labelled units", f"{sc['precision']:.2f} ({sc['correct']} of {sc['passed']})"])
-        rows.append(["Extraction recall", f"{sc['units']} labelled units", f"{sc['recall']:.2f} ({sc['found']} of {sc['gold']})"])
-    if labelled_verdict:
-        sc = labelled_verdict["score"]
-        right = sum(row[k] for k, row in sc["confusion"].items() if k in row)
-        rows.append(["Verdict accuracy", f"{sc['pairs']} labelled pairs", f"{right / sc['pairs']:.2f} ({right} of {sc['pairs']})"])
-    if on:
-        for words, entry in reading_rows(on):
-            rows.append([words, f"{set_name}, linking on", ratio(entry)])
-        rows.append(["Look-alike lines read as a decision", f"{set_name}, linking on", ratio(on["lookAlikes"]["all"]["lines"])])
-        for kind in ("echo", "proposal", "narrower"):
-            rows.append([f"\\quad {kind}", f"{set_name}, linking on", ratio(on["lookAlikes"]["byKind"][kind]["lines"])])
-        rows.append(["Linking precision", f"{set_name}, linking on", ratio(on["linking"]["precision"])])
-        rows.append(["Linking recall", f"{set_name}, linking on", ratio(on["linking"]["recall"])])
-        rows.append(["Statements read, all", f"{set_name}, linking off", ratio(off["statements"]["all"])])
-        rows.append(["Linking recall", f"{set_name}, linking off", ratio(off["linking"]["recall"])])
-    break_even = {}
-    if ingested.get("on"):
-        g = ingested["on"]
-        per_ws = g["usd"] / g["homes"]
-        rows.append(["Ingest cost, linking on", "Dollars per 1,000 events", f"{1000 * g['usd'] / g['events']:.3f}" if g["events"] else "n/a"])
-        rows.append(["Ingest cost, linking on", "Dollars per workspace", f"{per_ws:.2f}"])
-        rows.append(["Ingest time, linking on", "Seconds per 1,000 events, one at a time", f"{1000 * g['seconds'] / g['events']:.0f}" if g["events"] else "n/a"])
-        for other in ("rag-wide", "read-all"):
-            if a.has(other) and a.has("timeline-full"):
-                saving = a.time[other]["meanUsd"] - a.time["timeline-full"]["meanUsd"]
-                value = "never" if saving <= 0 else f"{math.ceil(per_ws / saving)}"
-                break_even[other] = value
-                rows.append(["Break-even", f"Questions a workspace, against \\sys{{{other}}}", value])
-    caption = (
-        "How well extraction at ingest works. The labelled sets were extracted before the study's changes to the extractor. On the test "
-        "workspaces extraction is measured against the generator's truth, with 95\\% intervals. Break-even is the number of "
-        "questions to one workspace after which extraction at ingest and answering with \\sys{timeline-full} costs less than answering "
-        "with the other system, counting all of the ingest's cost."
-    )
-    return float_table("table*", "tab:reading", caption, "@{}LLl@{}", ["Measure", "Set", "Value"], rows, placement="!h"), break_even
-
-
-def pilot_tables(pilot, before, after):
-    out = []
-    if before and after:
-        b, f = before["pooled"]["on"], after["pooled"]["on"]
-        rows = []
-        for (words, eb), (_, ef) in zip(reading_rows(b), reading_rows(f)):
-            rows.append([words, ratio(eb), ratio(ef)])
-        rows.append(["Linking precision", ratio(b["linking"]["precision"]), ratio(f["linking"]["precision"])])
-        rows.append(["Linking recall", ratio(b["linking"]["recall"]), ratio(f["linking"]["recall"])])
-        rows.append(["Narrower look-alikes read as a decision", ratio(b["lookAlikes"]["byKind"]["narrower"]["lines"]), ratio(f["lookAlikes"]["byKind"]["narrower"]["lines"])])
-        rows.append(["Echoes and proposals read as a decision", ratio(merge(b, ["echo", "proposal"])), ratio(merge(f, ["echo", "proposal"]))])
-        caption = (
-            "Extraction on the 8 practice workspaces against the generator's truth, linking on, before and after the decisions on "
-            "record were shown to the extractor and its output limit was raised."
-        )
-        out.append(float_table("table*", "tab:pilot-reading", caption, "@{}Lll@{}", ["Measure", "Before", "After"], rows, placement="!h"))
-    if pilot:
-        order = sorted(pilot.accuracy, key=lambda v: -pilot.primary(v)["accuracy"])
-        rows = []
-        for v in order:
-            label = "\\sys{timeline-full}, before the fix" if v == "timeline-nocheck" else sys_name(v)
-            depends = v in ("timeline-built", "full-no-spoken", "full-no-marks", "full-no-linking")
-            rows.append([label + ("$^{*}$" if depends else ""), pct_ci(pilot.primary(v)), seconds(pilot.time[v]["medianMs"]), cents(pilot.time[v]["meanUsd"])])
-        caption = (
-            f"The practice pilot: every system on the {pilot.workspaces} practice workspaces, percent correct on the "
-            f"{pilot.primary('rag-wide')['n']} primary questions, GPT-6.2 Sol. These are the numbers the freeze rests on."
-        )
-        note = "$^{*}$ Answered on the data folders prepared before the fix."
-        out.append(float_table("table*", "tab:pilot", caption, "@{}lCCC@{}", ["System", "Primary, correct", "Median time (s)", "Cost (cents)"], rows, note, placement="!h"))
-    return "\n".join(out)
-
-
-def merge(home, kinds):
-    hits = sum(home["lookAlikes"]["byKind"][k]["lines"]["hits"] for k in kinds)
-    n = sum(home["lookAlikes"]["byKind"][k]["lines"]["n"] for k in kinds)
-    return {"hits": hits, "n": n}
-
-
-# Labels only where they do not sit on each other: plain rag and rag-history lie under timeline-full's label.
-CHART_LABELLED = {"rag-lines", "rag-wide", "same-layout", "read-all", "agent", "timeline-full", "wide-full", "product"}
-CHART_LABELLED_SMALL = {"rag-wide", "read-all"}
-# Labels that would run into a neighbouring point if they sat to the right of their own.
-CHART_LABEL_LEFT = {"rag-wide"}
-CHART_TICKS = [500, 700, 1000, 1500, 2000, 3000, 5000, 7000, 10000, 15000, 20000, 30000, 50000]
-
-
-def chart(a):
-    fast, small = [], []
-    for p in a.data["chart"]["points"]:
-        if p["medianMs"] is None or p["accuracy"] is None:
-            continue
-        version = SMALL_OF.get(p["version"], p["version"])
-        labelled = CHART_LABELLED_SMALL if p["version"] in SMALL_OF else CHART_LABELLED
-        label = FAST_NAMES.get(version, version) if version in labelled else ""
-        (small if p["version"] in SMALL_OF else fast).append((p, label))
-
-    def coords(series):
-        return "\n".join(
-            f"      ({p['medianMs']:.0f}, {100 * p['accuracy']:.1f}) +- (0, {100 * (p['high'] - p['low']) / 2:.1f})" for p, _ in series
-        )
-
-    # Each label is its own node, so that one that would run into a neighbour's point can sit to the left of its own.
-    def labels(series, colour):
-        return "".join(
-            f"    \\node[font=\\tiny, text={colour}, inner sep=3pt, anchor={'east' if label in CHART_LABEL_LEFT else 'west'}] "
-            f"at (axis cs:{p['medianMs']:.0f},{100 * p['accuracy']:.1f}) {{{label}}};\n"
-            for p, label in series
-            if label
-        )
-
-    times = [p["medianMs"] for p, _ in fast + small]
-    ticks = ",".join(str(t) for t in CHART_TICKS if min(times) / 1.3 <= t <= max(times) * 1.3)
-    small_plot = (
-        f"""    \\addplot+[only marks, mark=triangle*, error bars/.cd, y dir=both, y explicit] coordinates {{
-{coords(small)}
-    }};
-    \\addlegendentry{{GPT-6 Luna}}
-"""
-        if small
-        else ""
-    )
-    return f"""\\begin{{tikzpicture}}
-  \\begin{{axis}}[
-    width=\\columnwidth, height=7cm, xmode=log, log ticks with fixed point, xtick={{{ticks}}},
-    xlabel={{Median time to answer (ms, log scale)}}, ylabel={{Primary questions correct (\\%)}},
-    legend pos=south east, legend style={{font=\\scriptsize}}, tick label style={{font=\\scriptsize}},
-    enlarge x limits=0.15, clip=false]
-    \\addplot+[only marks, mark=*, error bars/.cd, y dir=both, y explicit] coordinates {{
-{coords(fast)}
-    }};
-    \\addlegendentry{{GPT-6.2 Sol}}
-{small_plot}{labels(fast, "blue")}{labels(small, "red")}  \\end{{axis}}
-\\end{{tikzpicture}}
-"""
+def break_even(ingested, a):
+    """The questions to one workspace after which ingest and answering with timeline-full cost less than the other system."""
+    if not ingested.get("on"):
+        return {}
+    per_ws = ingested["on"]["usd"] / ingested["on"]["homes"]
+    out = {}
+    for other in ("rag-wide", "read-all"):
+        if a.has(other) and a.has("timeline-full"):
+            saving = a.time[other]["meanUsd"] - a.time["timeline-full"]["meanUsd"]
+            out[other] = "never" if saving <= 0 else f"{math.ceil(per_ws / saving)}"
+    return out
 
 
 def comparison_macros(macros, prefix, comparisons, skip=()):
@@ -659,7 +293,7 @@ def reading_macros(macros, prefix, reading):
     macros[f"{prefix}LinkRecallN"] = f"{on['linking']['recall']['hits']} of {on['linking']['recall']['n']}"
 
 
-def numbers(a, freeze, reading, ingested, break_even, pilot=None, pilot_before=None, pilot_after=None):
+def numbers(a, freeze, reading, ingested, pilot=None, pilot_before=None, pilot_after=None):
     macros = {}
     if pilot:
         macros["PilotWorkspaces"] = str(pilot.workspaces)
@@ -735,7 +369,7 @@ def numbers(a, freeze, reading, ingested, break_even, pilot=None, pilot_before=N
         g = ingested["on"]
         macros["IngestPerWorkspace"] = f"{g['usd'] / g['homes']:.2f}"
         macros["IngestAllHomes"] = f"{sum(v['usd'] for v in ingested.values()):.2f}"
-    for other, value in break_even.items():
+    for other, value in break_even(ingested, a).items():
         macros[f"BreakEven{camel(other)}"] = value
     lines = ["% Written by tables.py from the run's files. Do not edit by hand."]
     for key in sorted(macros):
@@ -818,9 +452,6 @@ def main():
     parser.add_argument("--reading")
     parser.add_argument("--homes")
     parser.add_argument("--workspaces")
-    parser.add_argument("--labelled-extraction")
-    parser.add_argument("--labelled-verdict")
-    parser.add_argument("--set-name", default="Test")
     parser.add_argument("--spend-root")
     parser.add_argument("--answers")
     parser.add_argument("--causes")
@@ -831,36 +462,23 @@ def main():
     freeze = load(args.freeze)
     a = Analysis(args.analysis)
     reading = load(args.reading)
-    ingested = ingest(args.homes, args.workspaces) if args.homes else {}
+    ingested = ingest(args.homes) if args.homes else {}
     os.makedirs(args.out, exist_ok=True)
-    reading_tex, break_even = reading_table(reading, load(args.labelled_extraction), load(args.labelled_verdict), ingested, a, args.set_name)
-    files = {
-        "main": main_table(a),
-        "deciding": deciding_table(a, freeze),
-        "slices": slices_table(a),
-        "kinds": kinds_table(a),
-        "ablation": ablation_table(a),
-        "small": small_table(a),
-        "agreement": agreement_table(a),
-        "reading": reading_tex,
-        "chart": chart(a),
-    }
+    files = {"agreement": agreement_table(a)}
     pilot = Analysis(args.pilot) if args.pilot else None
     pilot_before, pilot_after = load(args.pilot_reading_before), load(args.pilot_reading_after)
-    files["numbers"] = numbers(a, freeze, reading, ingested, break_even, pilot, pilot_before, pilot_after)
+    files["numbers"] = numbers(a, freeze, reading, ingested, pilot, pilot_before, pilot_after)
     if args.answers and args.workspaces:
         files["numbers"] += "".join(f"\\newcommand{{\\{k}}}{{{v}}}\n" for k, v in record_route(args.answers, args.workspaces).items())
     if args.spend_root:
         spent = spend(args.spend_root)
         files["numbers"] += "".join(f"\\newcommand{{\\Spend{camel(k)}}}{{{v:.0f}}}\n" for k, v in spent.items())
         files["numbers"] += f"\\newcommand{{\\TotalSpend}}{{{spent['total']:.0f}}}\n"
-    files["numbers"] += "".join(f"\\newcommand{{\\{k}}}{{{v}}}\n" for k, v in sorted(SLICE_MACROS.items()))
+    files["numbers"] += "".join(f"\\newcommand{{\\{k}}}{{{v}}}\n" for k, v in sorted(slice_macros(a).items()))
     if args.causes:
         for version, counts in load(args.causes)["counts"].items():
             for cause in ("wrong", "not shown", "not among the hits", "old value", "other"):
                 files["numbers"] += f"\\newcommand{{\\Causes{camel(version)}{camel(cause.replace(' ', '-'))}}}{{{counts[cause]}}}\n"
-    if pilot or args.pilot_reading_before:
-        files["pilot"] = pilot_tables(pilot, pilot_before, pilot_after)
     for name, text in files.items():
         with open(os.path.join(args.out, f"{name}.tex"), "w") as f:
             f.write(text)
