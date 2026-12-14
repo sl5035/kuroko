@@ -1,0 +1,224 @@
+{
+  "homes": [
+    {
+      "workspace": "team-4001",
+      "units": 1920,
+      "chunks": 2029,
+      "stored": 248,
+      "unanswered": 0,
+      "costUsd": 0.27033014,
+      "embeddingUsd": 0.0041147399999999995,
+      "seconds": 1585.442446875,
+      "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+    },
+    {
+      "workspace": "team-4002",
+      "units": 1872,
+      "chunks": 1981,
+      "stored": 245,
+      "unanswered": 1,
+      "costUsd": 0.26190976,
+      "embeddingUsd": 0.003994660000000001,
+      "seconds": 1534.237187875,
+      "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+    },
+    {
+      "workspace": "team-4003",
+      "units": 1903,
+      "chunks": 2011,
+      "stored": 219,
+      "unanswered": 0,
+      "costUsd": 0.26425964,
+      "embeddingUsd": 0.00402904,
+      "seconds": 1532.353898042,
+      "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+    },
+    {
+      "workspace": "team-4004",
+      "units": 1906,
+      "chunks": 2018,
+      "stored": 254,
+      "unanswered": 0,
+      "costUsd": 0.26762147999999997,
+      "embeddingUsd": 0.00406448,
+      "seconds": 1575.5199128749998,
+      "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+    },
+    {
+      "workspace": "team-4005",
+      "units": 1908,
+      "chunks": 2015,
+      "stored": 226,
+      "unanswered": 0,
+      "costUsd": 0.26673626,
+      "embeddingUsd": 0.00402946,
+      "seconds": 1551.448057125,
+      "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+    },
+    {
+      "workspace": "team-4006",
+      "units": 1921,
+      "chunks": 2028,
+      "stored": 280,
+      "unanswered": 0,
+      "costUsd": 0.2713568,
+      "embeddingUsd": 0.0040508,
+      "seconds": 1586.932729208,
+      "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+    },
+    {
+      "workspace": "team-4007",
+      "units": 1912,
+      "chunks": 2019,
+      "stored": 255,
+      "unanswered": 1,
+      "costUsd": 0.2683074,
+      "embeddingUsd": 0.0040631,
+      "seconds": 1583.0611727079997,
+      "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+    },
+    {
+      "workspace": "team-4008",
+      "units": 1926,
+      "chunks": 2030,
+      "stored": 262,
+      "unanswered": 0,
+      "costUsd": 0.26990264,
+      "embeddingUsd": 0.00404084,
+      "seconds": 1582.0413556669998,
+      "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+    },
+    {
+      "workspace": "team-4009",
+      "units": 1909,
+      "chunks": 2016,
+      "stored": 281,
+      "unanswered": 0,
+      "costUsd": 0.26907262,
+      "embeddingUsd": 0.0040484200000000005,
+      "seconds": 1576.0321493340002,
+      "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+    },
+    {
+      "workspace": "team-4010",
+      "units": 1896,
+      "chunks": 2001,
+      "stored": 247,
+      "unanswered": 0,
+      "costUsd": 0.26565294,
+      "embeddingUsd": 0.00404514,
+      "seconds": 1545.643291291,
+      "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+    },
+    {
+      "workspace": "team-4011",
+      "units": 1921,
+      "chunks": 2028,
+      "stored": 255,
+      "unanswered": 0,
+      "costUsd": 0.26864580000000005,
+      "embeddingUsd": 0.0040464,
+      "seconds": 1596.4729636250001,
+      "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+    },
+    {
+      "workspace": "team-4012",
+      "units": 1888,
+      "chunks": 1992,
+      "stored": 275,
+      "unanswered": 0,
+      "costUsd": 0.26487184,
+      "embeddingUsd": 0.00400654,
+      "seconds": 1548.5720293749998,
+      "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+    },
+    {
+      "workspace": "team-4013",
+      "units": 1908,
+      "chunks": 2013,
+      "stored": 240,
+      "unanswered": 1,
+      "costUsd": 0.26640876,
+      "embeddingUsd": 0.00402876,
+      "seconds": 1575.607047334,
+      "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+    },
+    {
+      "workspace": "team-4014",
+      "units": 1918,
+      "chunks": 2029,
+      "stored": 258,
+      "unanswered": 0,
+      "costUsd": 0.26925842,
+      "embeddingUsd": 0.00409662,
+      "seconds": 1590.052131916,
+      "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+    },
+    {
+      "workspace": "team-4015",
+      "units": 1922,
+      "chunks": 2026,
+      "stored": 234,
+      "unanswered": 0,
+      "costUsd": 0.26855284,
+      "embeddingUsd": 0.0040706399999999995,
+      "seconds": 1571.656832959,
+      "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+    },
+    {
+      "workspace": "team-4016",
+      "units": 1923,
+      "chunks": 2030,
+      "stored": 275,
+      "unanswered": 0,
+      "costUsd": 0.269013,
+      "embeddingUsd": 0.0040359,
+      "seconds": 1561.83671225,
+      "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+    },
+    {
+      "workspace": "team-4017",
+      "units": 1924,
+      "chunks": 2035,
+      "stored": 226,
+      "unanswered": 0,
+      "costUsd": 0.26697704,
+      "embeddingUsd": 0.00408584,
+      "seconds": 1554.7723119999998,
+      "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+    },
+    {
+      "workspace": "team-4018",
+      "units": 1913,
+      "chunks": 2026,
+      "stored": 267,
+      "unanswered": 0,
+      "costUsd": 0.26886012000000004,
+      "embeddingUsd": 0.00408902,
+      "seconds": 1581.4401661250001,
+      "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+    },
+    {
+      "workspace": "team-4019",
+      "units": 1900,
+      "chunks": 2012,
+      "stored": 272,
+      "unanswered": 0,
+      "costUsd": 0.26718736000000004,
+      "embeddingUsd": 0.0040612600000000006,
+      "seconds": 1574.594040458,
+      "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+    },
+    {
+      "workspace": "team-4020",
+      "units": 1926,
+      "chunks": 2035,
+      "stored": 295,
+      "unanswered": 0,
+      "costUsd": 0.27040194,
+      "embeddingUsd": 0.00405594,
+      "seconds": 1589.9126697909999,
+      "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+    }
+  ]
+}

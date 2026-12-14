@@ -8,7 +8,8 @@ table float the report puts in place with \\input. Reads only, calls no model.
 An answer is wrong when the AI grader's last grade of it is incorrect, or when it failed with an error. Its cause is the first
 that fits:
   error              the answer failed; counted apart from the rest
-  not shown          the newest statement of the gold answer was not among what the version was shown
+  not shown          the newest statement of the gold answer was not among what the version was shown, which for
+                     decision-index and rag-deep is the chunks they fitted into their budget
   not among the hits the same, for a version also shown text built from more than the hits, which these files do not hold:
                      the records of the core's reading, or the statements code picks from the wider search
   not recorded       the version said nothing is recorded
@@ -37,6 +38,8 @@ RECORDS = {
     "wide-full",
 }
 STATEMENTS = {"same-layout", "same-layout-small"}
+# These are shown the chunks their own ranking fits into the budget, which the evidence line keeps under the key named.
+FILLED = {"decision-index": "picked", "rag-deep": "deep"}
 # These answer on the home that does not link by meaning, whose hits the evidence file keeps apart where they differ.
 OFF_HOME = {"timeline-built", "full-no-linking", "timeline-built-small"}
 # Every stream a workspace folder may hold, as packages/evals/src/workspaces/emit.ts names them.
@@ -311,6 +314,8 @@ def shown_to(version, question, line):
     if line is None:
         return None
     where = f"the evidence line of {line['workspace']} {line['questionId']}"
+    if version in FILLED:
+        return set(objects(need(need(line, FILLED[version], (dict,), where), "shown", (list,), where), where))
     hits = line["offExcerpts"] if version in OFF_HOME and "offExcerpts" in line else line["excerpts"]
     shown = set(objects(hits, where))
     if version in WIDE:
@@ -352,7 +357,7 @@ def sort_causes(answers_file, workspace_dirs, versions):
     evidence = {key[:2]: line for key, line in last_by_key(f"{answers_file}.evidence.jsonl", {"workspace": (str,), "questionId": (str,), "excerpts": (list,)}).items()}
     # As the analysis has it: every question is primary where no question says whether it is.
     labelled = any("primary" in question["labels"] for question in questions.values())
-    counts = {version: {"primaryAnswers": 0, "wrong": 0, **{cause: 0 for cause in CAUSES}} for version in versions}
+    counts = {version: {"primaryAnswers": 0, "newestShown": 0, "newestKnown": 0, "wrong": 0, **{cause: 0 for cause in CAUSES}} for version in versions}
     wrong = []
     for version in versions:
         of_version = [answer for key, answer in answers.items() if key[2] == version]
@@ -369,9 +374,11 @@ def sort_causes(answers_file, workspace_dirs, versions):
             if answer["error"] is None and grade is None:
                 fail(f"the answer of {version} to {key[1]} of {key[0]} did not fail and has no grade")
             counts[version]["primaryAnswers"] += 1
+            newest = newest_shown(key[0], question["evidence"], shown_to(version, question, evidence.get(key[:2])), times)
+            counts[version]["newestKnown"] += newest is not None
+            counts[version]["newestShown"] += newest is True
             if answer["error"] is None and grade["verdict"] == "correct":
                 continue
-            newest = newest_shown(key[0], question["evidence"], shown_to(version, question, evidence.get(key[:2])), times)
             cause = cause_of(version, question, answer, newest)
             counts[version]["wrong"] += 1
             counts[version][cause] += 1
@@ -412,12 +419,12 @@ def table_of(result):
         rows.append(" & ".join([label, *cells]) + " \\\\")
     total = " & ".join(["All wrong", *(str(counts[version]["wrong"]) for version in versions)]) + " \\\\"
     caption = (
-        "Why the wrong answers to the primary questions were wrong, for each system. An answer is wrong when the AI grader marked "
+        "Why the wrong answers to the primary questions were wrong, for each system. An answer is wrong when the LLM judge marked "
         "it incorrect or it failed with an error. Each counts once, under the first row that fits, and a failed answer only as failed."
     )
     note = (
         "Not shown: the newest statement of the gold answer was not among the excerpts the system was shown. Old value: the answer "
-        "gave a value the gold answer replaced, as the rule scorer reads it. Not recorded: the system said the records do not hold "
+        "gave a value the gold answer replaced, as the string-match scorer reads it. Not recorded: the system said the records do not hold "
         "the answer. Other: any other wrong answer."
     )
     lines = [
@@ -443,7 +450,7 @@ def table_of(result):
     if with_records or with_statements:
         seen = []
         if with_records:
-            seen.append(f"{listed(with_records)} also {'sees' if len(with_records) == 1 else 'see'} records built by reading the workspace")
+            seen.append(f"{listed(with_records)} also {'sees' if len(with_records) == 1 else 'see'} records built by extraction from the workspace")
         if with_statements:
             seen.append(f"{listed(with_statements)} also {'sees' if len(with_statements) == 1 else 'see'} statements that code picks from a wider search")
         note += f" $^{{\\dagger}}$ Not among the search hits. {'. '.join(seen)}. The run's files do not show what those held, so the newest statement may have been there."

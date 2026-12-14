@@ -1,0 +1,25 @@
+% Accuracy on the primary questions against the median time of an answer, a point a version, from fresh.jsonl.
+% \input it in a document that loads pgfplots.
+\begin{tikzpicture}
+  \begin{axis}[
+    xmode=log,
+    xlabel={Median time of an answer (ms)},
+    ylabel={Accuracy on the primary questions},
+    enlarge x limits=0.2,
+    enlarge y limits=0.1,
+    clip=false,
+    nodes near coords,
+    point meta=explicit symbolic,
+    every node near coord/.append style={font=\scriptsize, anchor=west}
+  ]
+    \addplot+[only marks, mark=*] coordinates {
+      (1136.5, 0.575) [rag-lines]
+      (1408, 0.723611) [rag-wide]
+      (1399, 0.976389) [read-all]
+      (1142, 0.541667) [timeline-full]
+      (1122.5, 0.5375) [rag-new]
+      (1628, 0.704167) [wide-full]
+      (1010.5, 0.909722) [decision-index]
+    };
+  \end{axis}
+\end{tikzpicture}

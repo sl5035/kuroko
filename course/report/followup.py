@@ -60,14 +60,14 @@ def main_table(analysis, report):
         [
             "\\begin{table*}[t]",
             "\\caption{The decision index on the test workspaces' primary questions, beside the best existing one-call method, the same "
-            "budget filled by the product's own ranking, and reading the whole workspace. Correct answers in percent by the AI grader "
-            "with Wilson 95\\% intervals, and by the rule. The gold chunk is the one that states the newest value. Tokens and cost are "
+            "budget filled by the product's own ranking, and reading the whole workspace. Correct answers in percent by the LLM judge "
+            "with Wilson 95\\% intervals, and by the string-match scorer. The gold chunk is the one that states the newest value. Tokens and cost are "
             "the mean of one answer, and leave out the index's one reading of each workspace.}",
             "\\label{tab:followup-main}",
             "\\small",
             "\\begin{tabularx}{\\textwidth}{@{}lCp{0.15\\textwidth}CCCCCC@{}}",
             "\\toprule",
-            "System & Questions & Correct, grader & Correct, rule & Gold chunk shown & Correct with it & Correct without it & Input tokens & Cost per answer (cents) \\\\",
+            "System & Questions & Correct, judge & Correct, string match & Gold chunk shown & Correct with it & Correct without it & Input tokens & Cost per answer (cents) \\\\",
             "\\midrule",
             *rows,
             "\\bottomrule",
@@ -124,7 +124,7 @@ def deciding_table(freeze, analysis, held):
     primary = next(row for row in analysis["accuracy"] if row["version"] == "decision-index")["grader"]["primary"]
     yes = lambda value: "Yes" if value else "No"
     room = lambda value: "" if value else ", but not with room to spare"
-    bar = f"{pct(primary['accuracy'])}\\%, and the low end of its 95\\% interval is {pct(held['lowEnd'])}\\%"
+    bar = f"{pct(primary['accuracy'])}\\%, and the lower bound of its 95\\% interval is {pct(held['lowEnd'])}\\%"
     failed = [
         name
         for name, ok in (("the bar", held["barLower"]), ("the first comparison", held["beatsWide"]), ("the second comparison", held["beatsDeep"]), ("the harm check", held["noHarm"]))
@@ -180,7 +180,7 @@ def kinds_table(report):
     return "\n".join(
         [
             "\\begin{table}[t]",
-            "\\caption{The other kinds of question on test workspaces 2001 to 2004: correct answers by the AI grader.}",
+            "\\caption{The other kinds of question on test workspaces 2001 to 2004: correct answers by the LLM judge.}",
             "\\label{tab:followup-kinds}",
             "\\small",
             "\\begin{tabularx}{\\columnwidth}{@{}lCCC@{}}",
@@ -232,7 +232,7 @@ def slices_table(analysis):
             "\\begin{table*}[!h]",
             "\\caption{The decision index by slice of the primary questions: against \\sys{rag-wide} on all 20 test workspaces, and against "
             "\\sys{rag-deep}, the same budget filled by the product's own ranking, on the 10 both answered. Correct answers in percent by the "
-            "AI grader, and the difference in points with its 95\\% bootstrap interval over workspaces. Only the first row decides. Whether "
+            "LLM judge, and the difference in points with its 95\\% bootstrap interval over workspaces. Only the first row decides. Whether "
             "the newest statement was among the top 8 hits is a label of the question, from the product's standard search.}",
             "\\label{tab:followup-slices}",
             "\\small",
@@ -271,7 +271,7 @@ def reach_table(ablation):
             "\\begin{table*}[t]",
             "\\caption{Which part of the index brings the newest statement into the budget. The share of the "
             f"{questions} primary test questions, in percent, whose gold chunk is among the chunks that fill "
-            f"{ablation['budget']:,} characters, for four rankings by meaning. The last row is the decision index. Worked out after the "
+            f"{ablation['budget']:,} characters, for four dense rankings. The last row is the decision index. Worked out after the "
             "test from the kept vectors and replies, with no new answer, so it says what each ranking would show and decides nothing.}",
             "\\label{tab:followup-reach}",
             "\\small",
@@ -291,13 +291,13 @@ def reach_table(ablation):
 
 CAUSES = [
     ("The newest statement was not shown", None),
-    ("\\quad the reading did not flag its chunk", "not shown: the reading did not flag the chunk"),
+    ("\\quad the notes did not flag its chunk", "not shown: the reading did not flag the chunk"),
     ("\\quad flagged, ranked past the budget", "not shown: flagged, past the budget"),
     ("\\quad flagged, ranked past the first 100", "not shown: flagged, past the first 100"),
     ("Shown, and a replaced value given", "shown: gave a replaced value"),
     ("Shown, and another value given", "shown: gave another value"),
     ("Shown, and called not recorded", "shown: said it is not recorded"),
-    ("Shown, and the rule scorer accepts the answer", "shown: the rule scorer accepts the answer"),
+    ("Shown, and the string-match scorer accepts the answer", "shown: the rule scorer accepts the answer"),
 ]
 
 

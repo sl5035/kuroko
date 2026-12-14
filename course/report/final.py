@@ -15,11 +15,11 @@ from tables import cents, p_text, pct, points
 PRACTICE = [
     ("deeper-fill-first", "Deeper fill, first version", "FillFirst"),
     ("deeper-fill", "Deeper fill, after its review", "Fill"),
-    ("ranking-meaning", "Ranked by notes, by meaning alone", "RankMeaning"),
+    ("ranking-meaning", "Ranked by notes, dense retrieval alone", "RankMeaning"),
     ("ranking-keyword", "Keyword search fused in, fewer candidates", "RankKeyword"),
     ("ranking-exact", "Keyword search fused in, ranked exactly", "RankExact"),
     ("ranking-reserve", "As above, the plain search's first 3 kept", "RankReserve"),
-    ("ranking", "As above, hits found by meaning alone shown", "Rank"),
+    ("ranking", "As above, hits found by dense retrieval alone shown", "Rank"),
     ("whole-stack", "All four changes", "Stack"),
 ]
 KINDS = [
@@ -86,13 +86,13 @@ def rule_table(final, freeze):
     bar, lead, harm, time = final["bar"], final["lead"], final["noHarm"], final["time"]
     yes = lambda value: "Yes" if value else "No"
     rows = [
-        f"1. Bar & At least 85\\% of the {bar['n']} primary questions, and the low end of the 95\\% interval at least 80\\% & "
-        f"{pct(bar['accuracy'])}\\%, low end {pct(bar['low'])}\\% & {yes(bar['met'])} \\\\",
+        f"1. Bar & At least 85\\% of the {bar['n']} primary questions, and the lower bound of the 95\\% interval at least 80\\% & "
+        f"{pct(bar['accuracy'])}\\%, lower bound {pct(bar['low'])}\\% & {yes(bar['met'])} \\\\",
         f"2. Lead & At least 20 points over the old app, exact McNemar $p<0.05$ & {points(lead['difference'])} points, "
         f"{lead['wins']} won and {lead['losses']} lost, $p$ {p_text(lead['p'])} & {yes(lead['met'])} \\\\",
-        f"3. No harm & On the {harm['n']} questions about a fact that never changed or is not in the sources, the low end of the paired "
+        f"3. No harm & On the {harm['n']} questions about a fact that never changed or is not in the sources, the lower bound of the paired "
         f"difference's 95\\% interval at least $-$2 points & {points(harm['difference'])} points ({harm['new']} against {harm['old']}), "
-        f"low end {points(harm['low'])} & {yes(harm['met'])} \\\\",
+        f"lower bound {points(harm['low'])} & {yes(harm['met'])} \\\\",
         f"4. Time & Median at most 300\\,ms over the old app's, 95th percentile at most 8,000\\,ms & median {whole(time['newMedianMs'])} "
         f"against {whole(time['oldMedianMs'])}\\,ms, 95th percentile {whole(time['newP95Ms'])}\\,ms & {yes(time['met'])} \\\\",
         "\\midrule",
@@ -103,7 +103,7 @@ def rule_table(final, freeze):
             "\\begin{table*}[t]",
             "\\caption{The final test's rule, fixed in its freeze before any of the "
             f"{final['seeds'][1] - final['seeds'][0] + 1} workspaces existed, and how the new app met it. An answer counts as right only when "
-            "it ended with no error and the AI grader called it correct. Each low end is the lower of two intervals: Wilson's and a bootstrap "
+            "it ended with no error and the LLM judge called it correct. Each lower bound is the lower of two intervals: Wilson's and a bootstrap "
             f"over workspaces for the bar, a bootstrap over workspaces and a paired Wald interval for the harm check, with "
             f"{whole(freeze['rule']['bootstrap']['resamples'])} resamples.}}",
             "\\label{tab:final-rule}",
@@ -131,7 +131,7 @@ def main_table(final, new, old):
     rows = [
         f"Primary, the rule's & {grader(new)['n']} & {of(grader(new)['correct'], grader(new)['n'])} & {of(grader(old)['correct'], grader(old)['n'])} \\\\",
         f"\\quad Wilson 95\\% interval & & {interval(grader(new))} & {interval(grader(old))} \\\\",
-        f"\\quad by the rule scorer & {rule(new)['n']} & {of(rule(new)['correct'], rule(new)['n'])} & {of(rule(old)['correct'], rule(old)['n'])} \\\\",
+        f"\\quad by the string-match scorer & {rule(new)['n']} & {of(rule(new)['correct'], rule(new)['n'])} & {of(rule(old)['correct'], rule(old)['n'])} \\\\",
         f"Every question & {whole(every['n'])} & {of(every['new'], every['n'])} & {of(every['old'], every['n'])} \\\\",
     ]
     for kind, label in KINDS:
@@ -139,7 +139,7 @@ def main_table(final, new, old):
         rows.append(f"\\quad {label} & {row['n']} & {of(row['new'], row['n'])} & {of(row['old'], row['n'])} \\\\")
     rows += [
         "\\midrule",
-        "\\multicolumn{4}{@{}l}{\\emph{Wrong answers of every question, by the rule scorer's kind}} \\\\",
+        "\\multicolumn{4}{@{}l}{\\emph{Wrong answers of every question, by the string-match scorer's kind}} \\\\",
         f"\\quad Gave an older value & & {counts(new)['outdated']} & {counts(old)['outdated']} \\\\",
         f"\\quad Said not recorded, though it was & & {counts(new)['not_recorded']} & {counts(old)['not_recorded']} \\\\",
         f"\\quad Other wrong & & {counts(new)['wrong']} & {counts(old)['wrong']} \\\\",
@@ -157,9 +157,9 @@ def main_table(final, new, old):
         [
             "\\begin{table}[t]",
             "\\caption{The new app against the old one on the "
-            f"{final['seeds'][1] - final['seeds'][0] + 1} new workspaces. Right answers by the AI grader, with Wilson 95\\% intervals for "
-            "the primary questions, and by the rule scorer, which accepts an answer that holds the gold value anywhere. Times are of the "
-            "search and the answer together. Preparing is the mean of a workspace's ingest and reading, by wall clock.}",
+            f"{final['seeds'][1] - final['seeds'][0] + 1} new workspaces. Right answers by the LLM judge, with Wilson 95\\% intervals for "
+            "the primary questions, and by the string-match scorer, which accepts an answer that holds the gold value anywhere. Times are of the "
+            "search and the answer together. Preparing is the mean of a workspace's ingest and notes, by wall clock.}",
             "\\label{tab:final-main}",
             "\\small",
             "\\begin{tabularx}{\\columnwidth}{@{}Lrll@{}}",
@@ -203,13 +203,13 @@ def practice_table(runs, baseline_commit):
             f"{first['bar']['n']} primary questions and {first['noHarm']['n']} questions of the harm set, read by the final test's own "
             "script. The deeper fill came first, then the rankings by notes on top of it, in the order they were tried. The last ranking "
             "was kept, and the whole app was run once more before the freeze. Won / lost count the questions only the new run, or only "
-            "the old app, answered correctly. Primary and harm set count right answers. Low end is the bar's, in percent, and harm low the "
+            "the old app, answered correctly. Primary and harm set count right answers. Lower bound is the bar's, in percent, and harm bound the "
             "harm check's, in points. Failed names the rule's conditions a run did not meet.}",
             "\\label{tab:final-practice}",
             "\\small",
             "\\begin{tabularx}{\\textwidth}{@{}Lcrrrrrrl@{}}",
             "\\toprule",
-            "Run & Commit & Primary & Low end & Lead (won / lost) & Harm set & Harm low & Median ms & Failed \\\\",
+            "Run & Commit & Primary & Lower bound & Lead (won / lost) & Harm set & Harm bound & Median ms & Failed \\\\",
             "\\midrule",
             *rows,
             "\\bottomrule",
@@ -236,7 +236,7 @@ def asks_table(new, old):
         [
             "\\begin{table}[!h]",
             "\\caption{The final test by what a question asks, and by how the last change of its fact was told. Right answers in percent "
-            "by the AI grader, and the difference in points. The slices of the change hold every question about a fact that changed, "
+            "by the LLM judge, and the difference in points. The slices of the change hold every question about a fact that changed, "
             "primary or history. None of these rows decides, and they carry no interval.}",
             "\\label{tab:final-asks}",
             "\\small",

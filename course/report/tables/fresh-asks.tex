@@ -1,0 +1,19 @@
+\begin{table*}[!h]
+\caption{Correct answers in percent to every kind of question, all workspaces. Each workspace has 84 questions.}
+\label{tab:fresh-asks}
+\small
+\begin{tabularx}{\textwidth}{@{}lcCCCCCCC@{}}
+\toprule
+Question asks for & $n$ & \sys{rag} & \sys{rag-}\newline\sys{lines} & \sys{rag-}\newline\sys{wide} & \sys{read-}\newline\sys{all} & \sys{timeline} & \sys{timeline-}\newline\sys{wide} & \sys{decision-}\newline\sys{index} \\
+\midrule
+Decision's value now & 960 & 64 & 66 & 78 & 98 & 64 & 77 & 92 \\
+Tracker value now & 80 & 95 & 100 & 100 & 100 & 100 & 100 & 100 \\
+Decision's value before its last change & 240 & 25 & 26 & 47 & 96 & 25 & 46 & 85 \\
+When a decision changed & 120 & 32 & 51 & 72 & 97 & 42 & 70 & 91 \\
+Tracker value before its change & 60 & 57 & 100 & 100 & 100 & 100 & 100 & 100 \\
+Tracker value on a given day & 40 & 45 & 100 & 100 & 100 & 100 & 100 & 100 \\
+Tracker value that never changed & 60 & 100 & 100 & 100 & 100 & 100 & 100 & 100 \\
+Not in the sources & 120 & 100 & 100 & 100 & 100 & 100 & 100 & 100 \\
+\bottomrule
+\end{tabularx}
+\end{table*}

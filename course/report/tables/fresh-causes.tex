@@ -1,0 +1,19 @@
+\begin{table*}[t]
+\caption{Why the wrong answers to the primary questions were wrong. Each wrong answer counts once, under the first row that fits. Not shown means the newest statement of the gold answer was not in what the system was shown. For \sys{timeline} and \sys{timeline-wide} this counts only the search hits, and their records may have held the statement. The last row is the share of all primary questions whose newest statement was shown.}
+\label{tab:fresh-causes}
+\small
+\begin{tabularx}{\textwidth}{@{}lCCCCCCC@{}}
+\toprule
+Cause & \sys{rag} & \sys{rag-}\newline\sys{lines} & \sys{rag-}\newline\sys{wide} & \sys{read-}\newline\sys{all} & \sys{timeline} & \sys{timeline-}\newline\sys{wide} & \sys{decision-}\newline\sys{index} \\
+\midrule
+Newest statement not shown & 294 & 294 & 169 & 0 & 253 & 145 & 14 \\
+Shown, old value given & 36 & 6 & 11 & 1 & 62 & 49 & 29 \\
+Said not recorded & 0 & 0 & 0 & 0 & 0 & 0 & 0 \\
+Other & 3 & 6 & 19 & 16 & 15 & 19 & 22 \\
+Failed & 0 & 0 & 0 & 0 & 0 & 0 & 0 \\
+\midrule
+All wrong & 333 & 306 & 199 & 17 & 330 & 213 & 65 \\
+Newest statement shown (\%) & 59 & 59 & 77 & 100 & 59 & 77 & 98 \\
+\bottomrule
+\end{tabularx}
+\end{table*}

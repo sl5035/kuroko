@@ -1,51 +1,60 @@
 \documentclass[sigconf,nonacm]{acmart}
 
-% Where every number comes from. Each number in the text has a comment beside it.
+% Where every number comes from. Numbers from the runs reach the text only as macros, which the scripts beside
+% this file write from the runs' own files (fresh.py, tables.py, followup.py, causes.py and final.py, into tables/).
+% The few numbers typed in the text carry a comment that names their source:
 %   plan     = the study plan (research-plan-timeline-vs-metadata.md), by section
-%   proposal = the final proposal (course-proposal/proposal.tex), by section
-%   notes    = the proposal's backing notes (course-proposal/proposal-notes.md), by section
-%   slides   = the presentation of 2026-12-07 (course-presentation/slides.pdf), by page
+%   slides   = the presentation of 2026-12-07 (course/presentation/slides.pdf), by page
 %   docs     = the repository's docs/architecture.md and docs/core.md, by section
-%   brief    = the framing the owner approved for this report (model names)
-%   related-work-verified.md = the check of every published figure, 2026-12-12.
-%     Each figure from published work was matched to it and carries this source.
-%   course/results/app-final-test = the app's final test: its freeze, answers, grades, analyses,
-%     practice runs and spend. Its numbers reach the text through final.py, into tables/final-*.tex.
-% Slots for results are \TBD cells and \slot{} boxes. Fill them from the scripts
-% of the analysis, never by hand.
+%   related-work-verified.md = the check of every published figure, 2026-12-12
+%   course/results/... = the kept runs, their freeze files and the looks made after each test
+
+% Times New Roman for the text, the headings and the captions, and newtx's Times design for the math.
+% System names stay in the class's monospaced Inconsolata. Where Times New Roman is not installed, its free clone TeX Gyre Termes stands in.
+\IfFontExistsTF{Times New Roman}{\def\reportfont{Times New Roman}}{\def\reportfont{TeX Gyre Termes}}
+\setmainfont{\reportfont}
+\setsansfont{\reportfont}
+\DeclareSymbolFont{operators}{OT1}{ntxtlf}{m}{n}
+\SetSymbolFont{operators}{bold}{OT1}{ntxtlf}{b}{n}
+\DeclareSymbolFont{letters}{OML}{ntxmi}{m}{it}
+\SetSymbolFont{letters}{bold}{OML}{ntxmi}{b}{it}
 
 \usepackage{tabularx}
 \usepackage{pgfplots}
 \pgfplotsset{compat=1.18}
+\usetikzlibrary{positioning,arrows.meta}
 \newcolumntype{L}{>{\raggedright\arraybackslash}X}
 \newcolumntype{C}{>{\centering\arraybackslash}X}
-\newcommand{\TBD}{\textbf{TBD}}
-\newcommand{\sys}[1]{\texttt{#1}}
-\newcommand{\slot}[1]{\par\smallskip\noindent\fbox{\parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule\relax}{\small\textbf{TBD.} #1}}\par\smallskip}
+\usepackage{xstring}
+% A system's name may break after its hyphen, so that two-column lines stay inside the margin.
+\DeclareRobustCommand{\sys}[1]{\texttt{\StrSubstitute{#1}{-}{-\allowbreak{}}}}
 
 \input{tables/numbers}
 \input{tables/followup-numbers}
 \input{tables/final-numbers}
+\input{tables/fresh-numbers}
 \settopmatter{printacmref=false}
 \setlength{\emergencystretch}{2em}
+% Columns may end at different heights rather than stretch the space between paragraphs.
+\raggedbottom
 
 \begin{document}
 
-\title{Kuroko: Can a Fact Timeline Keep an LLM Meeting Assistant's Answers Up to Date?}
-\subtitle{What an LLM needs in its context when a team's facts change}
+\title{Find, Don't Decide: Keeping an LLM Meeting Assistant Current When a Team's Facts Change}
+\subtitle{A study of context construction in Kuroko}
 
 \author{Robin Lee}
 \affiliation{%
-  \department{COMS E6998-007, Fall 2026, solo project (UNI sl5035)} % source: proposal, header
+  \department{COMS E6998-007, Fall 2026, solo project (UNI sl5035)}
   \institution{Columbia University}
   \city{New York}
   \country{USA}}
 
 \begin{abstract}
-An LLM assistant that answers questions about a team's work is shown passages found by search, and when the team's facts change, old passages still read as true. A chunk carries the date of its container, such as a document's last save, not the day its statement was made, so a document saved again after a change makes its old value look newest. This study tests whether Kuroko's fact timeline, which reads every text at ingest into dated claims and decisions, gives the model better context than plain RAG, chunks with change logs, chunks whose document lines carry the day they were first written, a wider search, the same layout filled by code, reading the whole workspace, and an agent. The data are \TestWorkspaces{} made-up team workspaces with chat, meetings, documents and a tracker, whose gold answers come from the generator, with \PrimaryQuestions{} primary questions about decisions that changed. Claude Sonnet 5.5 grades every answer, checked against a rule scorer and blind hand grades, and a rule for reading the result was fixed before the test workspaces existed. The rule was not met. The timeline lost to a wider search with line days by \DecOneGap{} points, and its records over that same search did not beat it. The wrong clock is real: chunks dated by their container fell from \SliceRagStaleContainerFalse\% to \SliceRagStaleContainerTrue\% correct on re-saved documents. But line days, worked out with no model, fixed that, and reading the whole workspace answered \AccReadAll\% of the primary questions within the time of one call. The timeline's records reached changes the search missed, but the reading at ingest kept only \TestRecall{} of the statements, and the model trusted the incomplete records over the evidence beside them. A follow-up, under a second rule fixed before its test, kept a reading at ingest but used it only to find. A small model lists what each chunk settles, chunks that settle something are ranked first, and the answer model reads the chunks themselves. On the wider search's budget this index answered \FuAccIndex\% of the primary questions, against \FuAccWide\% for the wider search and \FuAccDeep\% for the same budget filled by the product's own ranking. It failed its rule's harm check by two answers of \FuHarmN, so that rule was not met as fixed either. The index was then built into the app, with line days and a deeper fill, and the records read from conversation were removed. Under a third rule, fixed before \FinWorkspaces{} new workspaces were generated, the app answered \FinAccNew\% of their primary questions against \FinAccOld\% for the app as it was. It met its harm check on \FinHarmN{} questions and its time limit, with a median answer \FinMedSlower\,ms slower. One kind of question got worse: who held a tracker item on a given day.
+Assistants that answer questions about a team's work depend on retrieval, and retrieval returns old text as readily as new. When a decision changes, the replaced statement often survives in a design document, and if that document is saved again for an unrelated edit, its old value even looks newest. We compare two ways to use an LLM at ingest so that answers stay current. A \emph{fact timeline} has the model extract dated claims and shows the answer model a record of the value in force. A \emph{decision index} has the model note only what each chunk settles, uses the notes to rank chunks, and lets the answer model read the original text. We tested both against plain RAG, RAG with line-level dates, a wider RAG search and reading the whole workspace, under a rule written before its \FrWorkspaces{} synthetic team workspaces were generated. On the \FrPrimary{} questions about a decision that changed, the decision index answered \FrAccDecisionIndex\% correctly, against \FrAccRagWide\% for the wider search. The fact timeline answered \FrAccTimeline\%, no better than plain RAG at \FrAccRag\%, and it was slightly worse on facts that never changed. Its extractor read only \FrReadRecall{} of the statements it needed, and the answer model trusted the resulting records over newer evidence beside them. Reading the whole workspace scored \FrAccReadAll\%, which works only while a workspace fits in the prompt. Built into the app, the index raised accuracy on another set of fresh workspaces from \FinAccOld\% to \FinAccNew\%.
 \end{abstract}
 
-\keywords{retrieval-augmented generation, stale context, temporal knowledge, LLM-as-a-judge, meeting assistants}
+\keywords{retrieval-augmented generation, temporal knowledge, stale context, document expansion, LLM-as-a-judge, meeting assistants}
 
 \maketitle
 
@@ -53,348 +62,292 @@ An LLM assistant that answers questions about a team's work is shown passages fo
 \section{Introduction}
 \label{sec:intro}
 
-Software teams change their minds. A task moves to a new owner. A limit agreed in a design document is cut in a meeting a month later. The old text does not go away. It stays in the document, the chat and the tracker, and it still reads as if it were true.
+Software teams change their minds all the time. A task moves to a new owner, and a limit agreed in a design document is cut in a meeting a month later. The old text does not go away. It stays in the document, in the chat history and in the issue tracker, and it still reads as if it were true.
 
-An LLM assistant that answers questions about a team's work reads that text through retrieval-augmented generation (RAG). Search finds a few passages, and the model writes its answer from them. The model trusts its context. Given a stale passage, it writes a stale answer. This report asks one question about context construction: \emph{what does an LLM need in its context when a team's facts change?}
+An LLM assistant that answers questions about a team's work usually sees that text through retrieval-augmented generation (RAG)~\cite{lewis2020rag}. A search step selects a few passages and the model writes its answer from them. Because the model trusts its context, a stale passage tends to produce a stale answer. Dates ought to help, but the date a chunk carries usually belongs to its container. A design document is dated by its last save and a thread by its last reply. If a document is saved again after a decision has changed, perhaps to fix a typo elsewhere, its outdated line now carries a date later than the change itself, and the old value looks newest.
 
-It is an LLM problem in three places.
-\begin{itemize}
-\item \textbf{Building the context.} Questions come in free words, and the evidence is free text spread across tools. A lookup table reads neither. A model reads both, but it answers from what it is shown. Which passages it sees, with which dates and in what form, decides whether its answer is current.
-\item \textbf{Reading at ingest.} A change said in chat or in a meeting has no structure. A small model reads such lines into dated claims before anyone asks. Its mistakes reach every later answer.
-\item \textbf{Grading.} Free-text answers cannot all be scored by string match. An LLM grader scores every answer, and it is trusted only as far as hand grades confirm it.
-\end{itemize}
+This paper studies one question: \emph{when a team's facts change, how should an LLM's context be built so that it answers with the value in force?} We study it in Kuroko, an open-source meeting assistant that runs on its user's Mac and answers questions during meetings. We compare two methods, both of which put a small LLM to work when data arrives. The first is a \emph{fact timeline}, Kuroko's original design. An LLM extracts dated claims from chat, meetings and documents, code folds them into records of which value is in force, and the answer model reads those records beside its search hits. The model at ingest therefore decides what is current. The second is a \emph{decision index}. The model at ingest only notes what each chunk settles, the notes decide which chunks enter the context, and the answer model reads the original text with the date each line was written. Here the model at ingest helps to find the evidence and leaves the deciding to the answer model.
 
-Kuroko is an open-source meeting assistant that runs on its user's Mac. Its core is a \emph{fact timeline}: a record, built mostly by code, of when each fact about the team held and what replaced it. For the course presentation, seven versions of Kuroko's answerer answered 235 questions over 8 made-up projects. % source: plan 2.1, slides p7
-The timeline beat plain RAG by 12 points. % source: slides p8 (rule scorer)
-Read again with care, the run says less. A RAG baseline that keeps each issue's change log in its chunk tied the timeline. The three questions that every version missed had one cause. The date on the chunk was the day the document was last saved, not the day the statement in it was made (Section~\ref{sec:reread}). % source: plan 2.1, findings 1 and 5
+We built the timeline first, and the index grew out of its failures. A pilot for the course presentation favoured the timeline, but a closer reading found that a baseline with change logs tied it (Section~\ref{sec:problem}). A first test on 20 workspaces then showed the timeline losing to a wider search, and the index, designed afterwards on practice workspaces, did much better on those same 20. Because the index had been scored on the workspaces whose errors inspired it, we wrote one rule for every method and tested them all on \FrWorkspaces{} new workspaces that did not exist when the rule was written. That fresh test is the main result of this paper. % source: course/results/timeline-comparison and decision-index
 
-That cause is this study's claim. \emph{A chunk's date is the wrong clock.} A team's tools date the container: the document's last save, the thread's last reply. An answer needs the time of the claim: when it was made, and whether a later one replaced it. The fact timeline works that out when a text arrives. Chunk metadata that comes free from the source cannot.
+In the fresh test the decision index answered \FrAccDecisionIndex\% of the \FrPrimary{} questions about a changed decision, ahead of every one-call baseline and of the timeline. The timeline did not beat plain RAG. Its extractor missed more than half of the statements, and the answer model trusted a record built from what it did find even when newer evidence sat beside it. Line-level dates, computed by code, took plain RAG from \FrSliceRagStaleContainerTrue\% to \FrSliceRagLinesStaleContainerTrue\% on re-saved documents. Reading the whole workspace remained best where it fits in the prompt.
 
-The study tests that claim against strong baselines on made-up team workspaces whose gold answers come from the generator, never from a model. Every result is stated as what the model does with a given context. GPT-6.2 Sol at low effort writes the answers. GPT-6 Luna is the small model, as a cheaper answerer and as the reader at ingest. Claude Sonnet 5.5 grades. Search by meaning uses text-embedding-3-small. % source: brief, slides p5 and p7, plan 2.1 finding 9
-
-The contributions, said narrowly, are these. % source: plan 2.2, "What is new here"
-\begin{itemize}
-\item The wrong-clock finding, and a control for it in the data.
-\item A baseline with dates and change logs, and a control with the timeline's layout and none of its reading.
-\item Several kinds of source of one team, meetings among them.
-\item Missed and wrong links between decisions, measured together with what they cost in answers.
-\item The cost of reading at ingest, set against the time budget of a meeting.
-\item A rule for reading the result, fixed before the run that counts.
-\item A second method that the first run's errors pointed to, an index of what each text settles that is used only to find, tested under its own rule fixed in advance.
-\item That index built into the app, and the whole app tested once against the app as it was, on workspaces generated after a third rule was fixed.
-\end{itemize}
-
-\textbf{The result.} On \TestWorkspaces{} test workspaces with \PrimaryQuestions{} primary questions, the rule fixed before the run was not met. \sys{timeline-full} lost to the best one-call baseline, \sys{rag-wide}, by \DecOneGap{} points (95\% interval \DecOneLow{} to \DecOneHigh). The timeline's records over \sys{rag-wide}'s own search, \sys{wide-full}, were \DecSixGap{} points behind it (\DecSixLow{} to \DecSixHigh), so neither reading of the rule holds. \textbf{A}: the wrong clock is real. Chunks dated by their container fell from \SliceRagStaleContainerFalse\% to \SliceRagStaleContainerTrue\% correct when the document was saved again. But line days, worked out by code with no model, fixed it, and the timeline did not (\DecThreeDiff{} points against \sys{rag-wide}). \textbf{B}: look-alike lines misled no system, so there was nothing to win (\DecFourDiff{} points). \textbf{C}: over the wider search, the records reached changes the search missed (\DecSevenDiff{} points, \DecSevenLow{} to \DecSevenHigh), and lost as much where the change was already shown. \textbf{D}: reading the whole workspace answered \AccReadAll\% at \MedReadAll\,s, so the timeline is not needed for workspaces that fit in a prompt. \textbf{E}: where it fired, the route with no model was right every time (\RecordCorrect{} of \RecordAnswers) in \RecordMedianMs\,ms, but it fired on \RecordPlainRouted{} of \RecordPlainQuestions{} plain questions. \textbf{Harm}: on the unchanged and unanswerable questions \sys{timeline-full} was \RuleAHarm{} points against \sys{rag-wide}, past the 1 point allowed. The main cause was the reading at ingest. It kept \TestRecall{} of the statements of a decision's value, and the model trusted the records built from them over the evidence beside them.
-
-\textbf{The follow-up.} The run's errors pointed to a second method, tested under a rule of its own that was fixed before its test (Section~\ref{sec:followup}). A \emph{decision index} keeps a reading at ingest but uses it only to find. A small model lists what each chunk settles, chunks that settle something are ranked first, and the answer model reads the chunks themselves. On \sys{rag-wide}'s budget it answered \FuAccIndex\% of the primary questions. That is \FuVsWideDiff{} points over \sys{rag-wide} (\FuVsWideLow{} to \FuVsWideHigh) and \FuVsDeepDiff{} over the same budget filled by the product's own search (\FuVsDeepLow{} to \FuVsDeepHigh). Its harm check failed, at \FuHarmFirst{} against \FuHarmSecond{} of \FuHarmN{} unchanged and unanswerable questions, so that rule too was not met as fixed. Reading the whole workspace still did better where it fits. % source: tables/followup-numbers.tex
-
-\textbf{The final test.} The index was then built into the app, together with line days, a deeper fill and the removal of the records read from conversation (Section~\ref{sec:final}). A third rule was fixed and hashed before \FinWorkspaces{} new workspaces were generated, and the new app was tested once against the app as it was. It answered \FinCorrectNew{} of the \FinPrimaryN{} primary questions, \FinAccNew\% (low end \FinLowEnd\%), against \FinAccOld\%. It won \FinLeadWins{} questions and lost \FinLeadLosses. On the \FinHarmN{} questions about a fact that never changed or is not in the sources it was \FinHarmDiff{} points ahead, and its median answer was \FinMedSlower\,ms slower. All four conditions held. One kind of history question, outside the harm check, got worse. % source: tables/final-numbers.tex
+Our contributions are as follows. We describe a generator of team workspaces with gold answers and controlled slices for re-saved documents and misleading look-alike lines. We propose the decision index, which uses an LLM at ingest only to find evidence. We compare seven ways of building the context in one test fixed in advance on fresh workspaces. Finally, we trace why each method wins or loses, through dates, extraction recall, trust in records and reach.
 
 % =====================================================================
 \section{Related Work}
 \label{sec:related}
 
-\paragraph{Memory that tracks changes.}
-Zep keeps a temporal knowledge graph and ends a fact when a newer one replaces it~\cite{rasmussen2025zep}. On LongMemEval~\cite{wu2025longmemeval} with GPT-4o, Zep scored 71.2\% against 60.2\% for reading the whole conversation. % source: related-work-verified.md % source: plan 2.2, point 1
-On questions about updated knowledge it rose from 78.2\% to 83.3\% with GPT-4o. With GPT-4o-mini it was slightly worse than reading the whole conversation (74.4\% against 76.9\%). So the gain on updated facts is not clear. % source: related-work-verified.md % source: plan 2.2, point 1
-The clear gains, with GPT-4o, are on reasoning about time (45.1\% to 62.4\%) and in speed (28.9\,s to 2.58\,s). Zep was compared only with reading the whole conversation, never with plain retrieval. The paper is the vendor's own and is not peer reviewed. % source: related-work-verified.md % source: plan 2.2, point 1
-Mem0's own paper reports that on LoCoMo~\cite{maharana2024locomo} with GPT-4o-mini, reading the full conversation (72.90) beats Mem0 with its graph (68.44) and the best retrieval setting tried, two chunks of 256 tokens (60.97)~\cite{chhikara2025mem0}. Mem0 does not beat reading everything on accuracy. Its gain is speed and cost. % source: related-work-verified.md % source: plan 2.2, point 1
+\paragraph{Memory systems that track change.}
+Zep keeps a temporal knowledge graph and closes a fact when a newer one replaces it~\cite{rasmussen2025zep}. On LongMemEval~\cite{wu2025longmemeval} with GPT-4o it scored 71.2\% against 60.2\% for reading the whole conversation, but its gain on questions about updated knowledge was modest (78.2\% to 83.3\%), and with GPT-4o-mini it was slightly worse than full context (74.4\% against 76.9\%). The paper comes from the vendor, is not peer reviewed, and compares Zep only with full-context reading, never with retrieval. Mem0's own evaluation on LoCoMo~\cite{maharana2024locomo} finds that reading the full conversation (72.90) beats Mem0 with its graph (68.44)~\cite{chhikara2025mem0}, so Mem0's gains are in speed and cost. % source: related-work-verified.md
 
 \paragraph{Simple baselines are strong.}
-In an independent test, MemoryAgentBench~\cite{hu2025memoryagentbench}, plain BM25 (45.3) beats Zep (38.3) and Mem0 (36.0) on its rebuild of LongMemEval, though search by embeddings beats BM25. On single-hop questions at 262K tokens where a later fact replaces an earlier one, BM25 scores 48, Mem0 18 and Zep 7. These figures are from its ICLR 2026 version (arXiv v4). Its first version had no Zep. % source: related-work-verified.md % source: plan 2.2, point 1
-MEMTRACK holds Slack, Linear and Git timelines with conflicts~\cite{deshpande2025memtrack}. GPT-5 scores about 0.60 with no memory product, with Mem0 and with Zep alike. % source: related-work-verified.md % source: plan 2.2, point 1
-So a reviewer asks for simple baselines first, and this study gives them dates and change logs.
+In the independent MemoryAgentBench~\cite{hu2025memoryagentbench}, plain BM25~\cite{robertson2009bm25} (45.3) beats Zep (38.3) and Mem0 (36.0) on a rebuild of LongMemEval. On single-hop questions at 262K tokens where a later fact replaces an earlier one, BM25 scores 48, Mem0 18 and Zep 7. MEMTRACK, built from Slack, Linear and Git timelines that contain conflicts, finds GPT-5 at about 0.60 with no memory product, with Mem0 and with Zep alike~\cite{deshpande2025memtrack}. A study of revision ledgers on 2,907 questions found that the ledger beat a flat baseline by 0.182 on its hardest slice, yet once the baseline was given the same layout, the ledger's own logic added only about 0.02~\cite{presentation2026mechanism}. These results shaped our baselines, which see dates, change logs and a wider search. % source: related-work-verified.md
 
-\paragraph{Layout or mechanism.}
-A gain can come from how evidence is laid out and not from the mechanism behind it. One study tested a revision ledger on 2,907 questions, among them GitHub issue histories~\cite{presentation2026mechanism}. % source: related-work-verified.md % source: plan 2.2, point 2
-On its hardest slice, 439 paired items, the ledger beat a flat baseline by 0.182. When the baseline was given the same layout without the revision logic, the ledger's own logic added only about 0.02 (0.025 or 0.021, by judge). That is not distinguishable from zero. % source: related-work-verified.md % source: plan 2.2, point 2
-Finding~2 of Section~\ref{sec:reread} is the same effect in our own run. So this study has a control with the timeline's layout and none of its reading.
+\paragraph{Extraction is the weak point.}
+On a synthetic benchmark where most facts change, 70.3\% of memory blocks held an outdated value when nothing resolved updates, and serving only the value in force removed every such case as long as each revision was filed under the right key~\cite{stale2026misattributed}. Filing it correctly was the hard part. On HaluMem, six memory systems applied between 5\% and 62\% of updates correctly~\cite{halumem2025}, most often failing because the earlier fact had never been stored. MemStrata's extractor caught about 97\% of changes written from templates but only about 44\% in free prose, where retrieval with reranking did better (0.74 against 0.62)~\cite{yadav2026memstrata}. MemStrata is also the closest prior work on project facts~\cite{yadav2026software}. It reports 0.91 against 0.57 to 0.59 for RAG on 130 changes drawn from SWE-bench issues, but its RAG baselines saw no dates or order, and a change was kept only if its own extractor could key it. % source: related-work-verified.md
 
-\paragraph{Reading at ingest makes mistakes.}
-On a synthetic benchmark where most facts change, 70.3\% of memory blocks held an outdated value when nothing resolved updates~\cite{stale2026misattributed}. Serving only the value in force removed every case, when every revision had the right key. % source: related-work-verified.md % source: plan 2.2, point 3
-The hard part was filing a revision under the right key. A missed link leaves the old value in force. A false link removes the current one. On HaluMem, six memory systems, open source and hosted, applied between 5\% and 62\% of updates correctly on its medium set, and between 1\% and 65\% on its long set~\cite{halumem2025}. Most failures were updates that never happened, usually because the earlier fact was never stored. The best system, MemOS, comes from the company where six of the nine authors work. % source: related-work-verified.md % source: plan 2.2, point 3
-In MemStrata's first paper, its fact extractor caught about 97\% of changes written from templates but only about 44\% in free prose~\cite{yadav2026memstrata}. The author set the free-prose set aside, and on it retrieval with reranking did better than MemStrata (0.74 against 0.62). % source: related-work-verified.md % source: plan 2.2, point 3
-Templates flatter extraction, so this study measures linking on its own.
+\paragraph{Reading at question time.}
+A strong model given a small, correctly dated set of evidence usually picks the newest statement. It degrades in long contexts, where GPT-4o falls from 88 to 60 on single-hop replaced facts between 32K and 262K tokens~\cite{hu2025memoryagentbench} and where models use the middle of the input poorly~\cite{liu2024lost}. It also degrades when stale copies sit beside the current one~\cite{hoh2025}. We found no prior study of a document that goes stale and is later saved again. % source: related-work-verified.md
 
-\paragraph{When reading at question time works.}
-A strong model with a small, rightly dated set of evidence usually picks the newest statement. It breaks in long contexts: GPT-4o falls from 88 to 60 on single-hop replaced facts between 32K and 262K tokens~\cite{hu2025memoryagentbench}. % source: related-work-verified.md % source: plan 2.2, point 4
-It breaks with stale copies beside the current one~\cite{hoh2025}, with small models, and with dates that are wrong or missing. The survey behind this study found no study of a document that goes stale and is saved again later. % source: related-work-verified.md % source: plan 2.2, point 4
-
-\paragraph{Project facts.}
-The nearest earlier work is MemStrata~\cite{yadav2026memstrata,yadav2026software}, a store that replaces facts by key. It was tested on code facts and on 130 changes taken from 707 SWE-bench issues and their GitHub fixes, with 0.91 correct against 0.57 to 0.59 for RAG. A change was kept only if the system's own extractor could key it. Both MemStrata papers use one local 7B model and come from the system's developer. % source: related-work-verified.md % source: plan 2.2, point 5
-The RAG baselines in both were shown no dates and no order, so they had no way to tell old from new. A baseline with dates and change logs is harder and fairer. % source: related-work-verified.md
-
-\paragraph{LLM graders.}
-An LLM grader can stand in for people when its agreement with them is measured~\cite{zheng2023judge}. This study reports that agreement as a full table against hand grades.
+\paragraph{Document expansion and LLM judges.}
+Our decision index borrows from document expansion. doc2query appends the questions a passage answers~\cite{nogueira2019doc2query}, proposition retrieval indexes self-contained statements~\cite{chen2024densex}, HyDE writes a hypothetical answer on the query side~\cite{gao2023hyde}, and contextual retrieval has a model annotate each chunk before it is embedded~\cite{anthropic2024contextual}. What is new here is the division of labour for facts that change, described in Section~\ref{sec:index}. Finally, an LLM judge can stand in for human graders when its agreement with them is measured~\cite{zheng2023judge}, and we report that agreement.
 
 % =====================================================================
-\section{Problem and Claim}
-\label{sec:claim}
+\section{The Problem}
+\label{sec:problem}
 
 \subsection{Setting}
-A workspace holds one team's chat, tracker, design documents and recorded meetings. During a meeting, someone asks about the team's facts, such as ``How many colleagues may a trial account invite?'' The assistant searches the workspace, packs evidence into the model's context and makes one model call. It has about 2 seconds. % source: plan 4, claim D
-An answer is correct, outdated (it gives a replaced value as the current one), wrong, ``not recorded'', or made up. For an assistant that speaks in a meeting, a confident old value is the costly error. % source: plan 7
+Kuroko is a meeting assistant for one person on one Mac. It listens to a meeting through the Mac's audio and, when asked, shows a short answer in which every line is marked with what it rests on: a source, the meeting, the screen or the model's general knowledge. A fact about the team that none of these states is reported as not recorded. Everything Kuroko stores stays on the Mac, and the models are cloud services the user configures. Connectors turn each source into events in an append-only log that keeps every version of every object, and text is split into chunks of at most 1,600 characters. Search combines exact keys such as issue identifiers, keyword search with BM25 and dense retrieval over embeddings, and fuses the three lists with reciprocal rank fusion~\cite{cormack2009rrf}. % source: docs, architecture "The knowledge path" and "Search", packages/core/src/ingest/chunker.ts, packages/core/src/index/fusion.ts
 
-\subsection{The claim}
-\textbf{A chunk's date is the wrong clock.} The claim splits into five parts. Each has its own control in the data and its own switch in the system, so a gain can be traced to its cause. % source: plan 4
-\begin{description}
-\item[A. Stale container.] An old statement sits in a document saved after the change. Dated chunks give the old value. The timeline dates the claim, not the document.
-\item[B. Not every later mention is a change.] A later line repeats the old value, asks about it, proposes a value nobody takes up, or decides something for a narrower case. ``The newer one counts'' is then wrong. The timeline reads what kind of statement a line is.
-\item[C. Reach.] Search does not bring the newest statement, since it uses other words or many older statements crowd it out. The timeline brings it through the link from a decision to the one that replaced it.
-\item[D. The meeting's budget.] With one model call and about 2 seconds, the timeline answers changed facts better than any method that does its work at question time. Methods that match it need many times the time or the money. % source: plan 4
-\item[E. The record alone.] A plain question about one issue is answered from the record with no model: in milliseconds, for nothing, and with no made-up owner.
-\end{description}
-One check runs against the timeline: \textbf{harm}. A wrong reading at ingest can mark a true statement as replaced. The unchanged and unanswerable questions measure that. Section~\ref{sec:setup} gives each part its control in the data and its deciding comparison or measure.
+A typical question arrives in the middle of a meeting, such as ``How many colleagues may a trial account invite?'' The assistant has about two seconds and one model call. We classify every answer as correct, outdated (a replaced value given as current), otherwise wrong, not recorded, or made up. For an assistant that speaks during a meeting, a confident outdated value is the costliest of these errors. % source: plan 4 and 7
+
+\subsection{A re-saved document}
+For the course presentation, seven versions of the answerer answered 235 questions over eight synthetic projects, and an early timeline beat plain RAG by 12 points. Read again, the run supported a weaker claim. Against a RAG baseline whose issue chunks kept their change logs, the timeline won 5 questions and lost 1, and four of the five wins were correct baseline answers that a second checking call had withdrawn (Appendix~\ref{app:development}). Search was never under strain either. It found the gold evidence for all 195 answerable questions at a median rank of 1 or 2. % source: plan 2.1, findings 1 to 4
+
+The three questions that every version missed had one cause. In one project a design document had said ``A trial account may invite up to 20 colleagues'' since 2026-08-11 and was saved eleven more times until 2026-10-05. A meeting on 2026-09-15 changed the limit to 5. Search ranked the document first and the meeting second, and the model, told that the newer statement counts, read the document's date and answered 20. Neither the model nor the search had failed. The chunk simply carried the date of its container. Everything that follows was designed around this case, with harder search, varied wording, a control for re-saved documents, and baselines that see dates and change logs. % source: plan 2.1, finding 5
 
 % =====================================================================
-\section{System: Kuroko's Fact Timeline}
-\label{sec:system}
+\section{Two Ways to Use an LLM at Ingest}
+\label{sec:methods}
 
-\subsection{Kuroko in brief}
-Kuroko is a meeting copilot for one person on one Mac. It listens to a meeting through the Mac's audio. When its user asks, it shows a short answer, and each line is marked with what it rests on: a source, what was said in the meeting, the screen, or the model's general knowledge. A fact about the team that none of them states is ``not recorded''. Everything Kuroko stores stays on the Mac. No AI model runs there. Answers, embeddings and speech-to-text are cloud services the user configures. % source: docs, architecture "What shapes the design"
+Every system in this paper answers with one call to the same answer model under the same prompt, and differs only in the evidence it is shown (Table~\ref{tab:systems}).
 
-Connectors turn each source's API into events, and an append-only log keeps every version. Search runs three legs and fuses them by rank: exact keys such as an issue key, keyword search with BM25, and search by meaning over embeddings. % source: docs, architecture "The knowledge path" and "Search"
+\subsection{Baselines}
+\sys{rag} is plain RAG. It shows the top 8 chunks of hybrid search, each dated by its container. \sys{rag-lines} adds two kinds of metadata that code computes without a model. Each issue's chunk keeps its change log, and each document line opens with the date it was first written, read from the document's stored versions. \sys{rag-wide} keeps those dates and widens the search to the top 24 hits, plus a second search limited to texts newer than the newest hit. It was the strongest one-call baseline in our first test. \sys{read-all} skips search and puts the whole workspace in the prompt, oldest first, with dates. It is an upper bound, since it only works while a workspace fits in the prompt. % source: plan 5, packages/evals/src/answers/line.ts
 
-\subsection{Claims, tiers and facts}
-A \emph{claim} is one assertion read from one stored version of one object. Code folds every claim about one key, a subject and a field, into dated facts. What is believed never depends on the order in which claims arrived. Each fact keeps two clocks: when its value held, and when this installation believed it. % source: docs, core "The fact timeline"
+\subsection{The fact timeline}
+\label{sec:timeline}
+A \emph{claim} is one assertion read from one stored version of one object. Code folds all claims about a key, which is a subject and a field, into dated facts. Each fact keeps two clocks, one for when its value held and one for when the installation came to believe it, and the result does not depend on the order in which claims arrive.
 
-Claims come in tiers.
-\begin{itemize}
-\item \textbf{The tracker's own record} decides an issue's owner, state and due date. Code reads it with no model, with the day each change began.
-\item \textbf{What people write and say} is read by a model, GPT-6 Luna with no reasoning effort. % source: plan 2.1 finding 9
-Each statement it lists must pass checks in code. Its quote must stand in its line, an owner must be a person the quote names, and a due date must be a day code reads from the same words.
-It was tested on 72 hand-labelled units holding 82 statements. Of the 51 statements it kept, 50 were correct, a precision of 0.98. It found 50 of the 82, a recall of 0.61. % source: record-extraction and record-verdicts runs, 2026-12-12
-With a low reasoning effort, precision was 0.94 and recall 0.65. So the reader rarely invents a fact, but it misses about two in five. % source: record-extraction and record-verdicts runs, 2026-12-12
-\item \textbf{A weaker claim never decides.} A written statement about an issue is weaker than the tracker's record, and a spoken one is weaker still. A weaker claim supports the value in force, or proposes or disputes another. Speech never ends what was written.
-\end{itemize}
+Claims come in tiers. The tracker's own record decides an issue's owner, state and due date, and code reads it without a model. Statements in chat, meetings and documents are extracted by a small model, GPT-6 Luna, and each must pass checks in code: its quote must appear in its line, an owner must be a person the quote names, and a due date must be a day that code can read from the same words. On 72 hand-labelled units holding 82 statements, the extractor kept 51 statements, of which 50 were correct, for a precision of 0.98 and a recall of 0.61. A weaker claim never overrides a stronger one, so speech never ends what was written. % source: docs, core "The fact timeline", record-extraction runs of 2026-12-12
 
-\subsection{Decisions on topics}
-A decision that no tracker field holds, such as ``a trial account may invite up to 20 colleagues'', is filed on the question it settles, its \emph{topic}. The model words the question, and code looks it up by an exact match of its folded words. A new decision joins the one topic its question names, or founds a new one. When it differs from the decision in force, a second model call gives a verdict on the pair. ``Supersedes'' and ``same'' file it on the topic. ``Conflicts'' files it one tier weaker, so that it is proposed and closes nothing. Anything else founds a topic of its own. % source: docs, core "The fact timeline"
-The verdict uses the same model, GPT-6 Luna. It was tested on 51 hand-written pairs, 21 where the later decision replaces the earlier one and 30 where it does not. On the 21 replacing pairs it had a precision of 1.00 and a recall of 1.00. % source: record-extraction and record-verdicts runs, 2026-12-12
+A decision that no tracker field holds, such as ``a trial account may invite up to 20 colleagues'', is filed under a \emph{topic}, which is the question it settles. Before a unit is read, its text is searched, and the decisions on record that the hits state are shown to the extractor, so that a change worded differently can name the right topic. When a new decision differs from the one in force, a second model call classifies the pair. A verdict of ``supersedes'' or ``same'' files it on the topic, ``conflicts'' files it one tier weaker so that it remains a proposal, and anything else starts a new topic. On 51 hand-written pairs, 21 of which were true replacements, the verdict found every replacement and no false one. A written decision is dated by the oldest stored version of its document that still contains its words, so the timeline dates the claim rather than the container. % source: docs, core "The fact timeline", record-verdicts runs of 2026-12-12, study-frozen commit 50979408
 
-A written decision is dated from the oldest stored version of its document that still holds its words. A document saved again restates nothing as news. This is the claim's clock, not the container's.
+The answer model sees three kinds of record beside its search hits: the tracker's history of each issue a hit names, the record of a topic whose decision a hit states, and a mark on any hit whose value has since been replaced. \sys{timeline} shows these records with \sys{rag}'s hits, as the product did. \sys{timeline-wide} shows them with \sys{rag-wide}'s search and line-level dates, so that the records are the only difference from that baseline. % source: docs, core "Answers"
 
-Two limits of the timeline as built matter here. A spoken decision is at most a proposal, and while a proposal is open, the record of the decision gives nothing to the answer. And two decisions are linked only when the model words their questions the same way. ``Invite up to 20 colleagues'' and ``let's make it 5'' will not meet. % source: plan 2.1, findings 6 and 7
+\subsection{The decision index}
+\label{sec:index}
+The decision index keeps an LLM at ingest but takes the deciding away from it (Figure~\ref{fig:paths}b). A small model, GPT-6 Luna with reasoning switched off, reads each chunk of chat, meeting or document once and lists what the chunk settles. For each statement it writes one plain sentence that names the thing and its value, together with the question that sentence answers, and it is told not to judge what is true or current. These sentences are embedded beside the chunk. At question time a chunk's dense score is the best of its own vector and its sentences' vectors. Chunks of a tracker item that the question names by key come first, then the chunks that settle something, including every issue and pull request, and then the rest. \sys{decision-index} fills \FuBudget{} characters of evidence from this ranking, about what \sys{rag-wide}'s context holds at its median, and skips any chunk too long for the room that is left. The answer model reads the chunks themselves with their dates and line-level dates, and never sees a sentence the small model wrote. % source: course/results/decision-index/freeze.json, method and answering
 
-\subsection{What the answer model is shown}
-The fast path is a fixed plan with no tools. It searches, packs at most eight excerpts and asks the answer model once. Each excerpt is numbered, labelled with its source and date, and wrapped as quoted material. Three kinds of record join the pack. % source: docs, core "Answers", plan 5
-\begin{itemize}
-\item \textbf{The tracker's record} of each issue an excerpt names by key. It lists each value the owner, state and due date held, oldest first, with the days each began and ended (Figure~\ref{fig:record}).
-\item \textbf{The record of a topic} whose decision an excerpt states. It gives the latest decision and the one it replaced, each in its own words, with its source and day.
-\item \textbf{A mark} on an excerpt that states a value the tracker has since replaced, such as \texttt{superseded: owner of ENG-101 on 2026-10-10}. % source: docs, core "Answers"
-\end{itemize}
-Code checks every line before it is shown. A line must cite what it rests on, and its numbers and names must appear in what it cites. A second, small model then checks what each line claims against the excerpts.
+This design changes what an extraction error costs. In the timeline a missed statement leaves a record that vouches for the old value. In the index it only lowers its chunk's rank. A wrong note costs one place in the context, and the answer model still reads the original line. In one workspace of the first test, a chat message said, ``To be clear, 100 is only for keys of the free plan. That's not a change to the default rate limit in general.'' The note read, ``The free plan allows 100 keys.'' The note is wrong, but because it is used only for ranking, no answer can repeat it. % source: course/results/decision-index/read-by-hand.md
 
-\begin{figure}[t]
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  node distance=10mm and 6mm,
+  every node/.style={font=\footnotesize},
+  box/.style={draw, rounded corners=2pt, align=center, inner sep=3pt, minimum height=11mm, text width=#1},
+  box/.default=28mm,
+  model/.style={box=#1, fill=black!8},
+  model/.default=28mm,
+  arrow/.style={-{Stealth[length=1.8mm]}, thick},
+  heading/.style={anchor=south west, font=\footnotesize\bfseries, inner sep=0pt}]
+  \node[box=22mm] (srcA) {Sources: chat, meetings,\\documents, tracker};
+  \node[model, right=of srcA] (extract) {LLM extraction\\into dated claims};
+  \node[box, right=of extract] (records) {Topic records of the\\value in force,\\shown to the model};
+  \node[box=32mm, right=of records] (contextA) {Context: 8 search hits\\dated by their container,\\with the records};
+  \node[model=18mm, right=of contextA] (answerA) {Answer\\model};
+  \draw[arrow] (srcA) -- (extract);
+  \draw[arrow] (extract) -- (records);
+  \draw[arrow] (records) -- (contextA);
+  \draw[arrow] (contextA) -- (answerA);
+  \node[heading] at ([yshift=2mm]srcA.north west) {(a) Fact timeline: the model at ingest decides};
+  \node[box=22mm, below=of srcA] (srcB) {Sources: chat, meetings,\\documents, tracker};
+  \node[model, right=of srcB] (notes) {LLM notes on what\\each chunk settles};
+  \node[box, right=of notes] (rank) {Ranking only: chunks\\that settle something\\first, notes not shown};
+  \node[box=32mm, right=of rank] (contextB) {Context: the chunks\\themselves, up to 12,000\\characters, line-level dates};
+  \node[model=18mm, right=of contextB] (answerB) {Answer\\model};
+  \draw[arrow] (srcB) -- (notes);
+  \draw[arrow] (notes) -- (rank);
+  \draw[arrow] (rank) -- (contextB);
+  \draw[arrow] (contextB) -- (answerB);
+  \node[heading] at ([yshift=2mm]srcB.north west) {(b) Decision index: the model at ingest only helps to find};
+\end{tikzpicture}
+\caption{Our two methods. In (a) the extracted records tell the answer model which value is in force, next to search hits that carry their container's date. In (b) the notes only decide which chunks enter the context, and the answer model reads the original chunks with the date each line was first written. Shaded boxes are model calls.}
+\label{fig:paths}
+\end{figure*}
+
+\begin{table}[t]
+\caption{The seven systems of the fresh test. All answer with one call to GPT-6.2 Sol at low effort, under one prompt.}
+\label{tab:systems}
 \small
-\begin{verbatim}
-[T1] tracker history of ENG-101 | issue | source: linear
-owner:
-- Maya Okafor, from 2026-10-01 until 2026-10-10
-- Theo Brandt, from 2026-10-10, holds today
-\end{verbatim}
-% source: slides p6 (made-up project)
-\caption{A tracker's record as the answer model reads it, from a made-up project. Code builds it with no model call.}
-\label{fig:record}
-% source: slides p6 (made-up project ENG-101, dates and names as shown there)
-\end{figure}
-
-\subsection{The route with no model}
-A plain question that names one issue by its key and asks only who owns it, what state it is in or when it is due goes to no search and no model. Code composes one line from the tracker's record, in the item's own words, and cites the item's own text. This is claim E. % source: docs, core "Answers"
-
-\subsection{Three changes built for this study}
-Each change is a change to the product, with tests. Each can be switched off by a parameter the evaluation passes, so each can be tested alone. None is a setting a user sees. % source: plan 10, step 5
-\begin{description}
-\item[Spoken changes shown, dated.] Today an open spoken proposal silences the whole record of a decision. Instead, the record lists the written decision in force and then each open proposal: said in a meeting on its day, not yet written down. Speech still never ends what was written. The answer can then say the later value, that it was said in the meeting of that day, and that the document still says the old one.
-\item[Topics found by meaning.] When a new decision's question names no topic by its words, the workspace is searched with the question and the decision's sentence. The topics the hits state, three at most, are each put to the verdict the product already has. A wrong link is worse than a missing one, so the target is a linking precision of 0.9 or more on practice workspaces. % source: plan 10, step 5b
-\item[A hit that states a replaced decision is marked,] as a hit that states a replaced owner or due date is today. A line that rests on marked hits alone is dropped.
-\end{description}
-All three were built and tested before the freeze. In the run that counts each is switched off in turn (\sys{full-no-spoken}, \sys{full-no-linking} and \sys{full-no-marks}). The version with the days left out of its records was cut for time. % source: freeze.json testRun.versions
-
-\textbf{Two more changes, after the practice pilot.} The pilot on the 8 practice workspaces (Section~\ref{sec:pilot}) showed that the reading linked only half of the changes to their decision. The model that reads a unit never saw the decisions already on record, so a change said in new words started a new decision. The owner chose one fix, tuned on practice workspaces only. Before a unit is read, its text is cut into at most 4 slices of 1,000 characters and each slice is searched. The decisions the hits state, 8 at most, are shown to the reading model with their question and the value in force. A statement that settles one of them again names that decision, however it is worded. The example in the instructions is about a font, a theme the generator never uses. The second change raised the reading's output limit from 2,048 to 3,072 tokens. Nine replies on practice homes had been cut off at the limit, and each lost every statement of a long document. % source: study-frozen commits 50979408 and 3db0d65f, freeze.json instructions.knownDecisions
+\begin{tabularx}{\columnwidth}{@{}lL@{}}
+\toprule
+System & What the answer model is shown \\
+\midrule
+\multicolumn{2}{@{}l}{\emph{Baselines}} \\
+\sys{rag} & The top 8 hits of hybrid search, each dated by its container. \\
+\sys{rag-lines} & As \sys{rag}, with issues' change logs and line-level dates. \\
+\sys{rag-wide} & As \sys{rag-lines}, with 24 hits and a second search for newer texts. \\
+\sys{read-all} & The whole workspace, oldest first, with dates. \\
+\midrule
+\multicolumn{2}{@{}l}{\emph{Our methods}} \\
+\sys{timeline} & \sys{rag}'s hits with the timeline's records and marks. \\
+\sys{timeline-wide} & \sys{rag-wide}'s evidence with the same records and marks. \\
+\sys{decision-index} & Up to 12,000 characters of chunks, ranked by the index, with line-level dates. \\
+\bottomrule
+\end{tabularx}
+\end{table}
 
 % =====================================================================
 \section{Experimental Setup}
 \label{sec:setup}
 
-\subsection{Data}
-Made-up workspaces are the main instrument, since their gold answers come from the generator's world and never from a model. The presentation's generator is kept as it was, under its own profile, so its numbers stay reproducible. A second profile, \sys{team}, is added. % source: plan 6.1
-\begin{itemize}
-\item \textbf{Workspaces.} One workspace holds 6 projects that share a pool of about 20 people, a team channel and the tracker. Each project keeps its own channel and design document. Two projects share a kind of topic, so that look-alikes compete in search. % source: plan 6.1
-\item \textbf{Decisions.} Each project has 8 decisions. Six change: three once, two twice and one four times. Two never change, as controls. % source: plan 6.1
-\item \textbf{Where and how a change is told.} In a chat thread, a meeting or an edit to the document, each about a third of the time. In the first statement's words, in other words, or by reference only (``let's make it 5''), each about a third. % source: plan 6.1
-\item \textbf{Stale container.} For a decision first written in the document and changed elsewhere, the document is saved again after the change in half the cases. The other half is the control of claim A.
-\item \textbf{Later lines that are not changes.} Half the decisions get one: an echo of the old value (``the doc still says 20, right?''), a proposal nobody takes up, or a decision for a narrower case (``20 for paid accounts''). These are the controls of claim B. % source: plan 6.1
-\item \textbf{Chatter.} Lines that use a topic's words and state no value, at 0, 2,000 or 10,000 lines a workspace. The main test uses 2,000. % source: plan 6.1
-\item \textbf{Wording.} At least 12 hand-written forms for each kind of line, split in two by a fixed rule. Practice workspaces draw from one half and test workspaces from the other, so nothing tuned on practice wording has seen the test wording. % source: plan 6.1
-\item \textbf{Tracker facts} stay as in the presentation: owners, states and due dates that change in the tracker, told or not told in conversation.
-\end{itemize}
+\subsection{Synthetic team workspaces}
+We use generated workspaces because their gold answers come from the generator's world and never from a model. Each workspace holds six projects that share a pool of about 20 people, a team channel and an issue tracker. Each project has its own channel and design document, and pairs of projects share a kind of topic so that similar text competes in search. Every project has eight decisions. Six of them change, three once, two twice and one four times, and two never change and serve as controls. A change is told in a chat thread, a meeting or a document edit, each about a third of the time, and it is worded like the first statement, in other words, or by reference only (``let's make it 5''), again about a third each. % source: plan 6.1
 
-\textbf{Questions.} For each decision: its value now, its value before the last change, and when it changed. The ``value now'' questions about changed decisions are the \emph{primary} questions. Tracker items get the presentation's kinds (now, before, on a day, unchanged), and unanswerable questions stay as before. Each question carries labels for the analysis: where the first statement and the change are, the wording, stale container or not, how many changes, which look-alike line is present, and the days between. % source: plan 6.1 and 9
+Two further kinds of line target specific failures. When a decision is first written in the document and changed elsewhere, half the time the document is saved again after the change, which creates a \emph{stale container}, and the other half serves as the control. Half of all decisions also receive a later \emph{look-alike} line that is not a change: an echo of the old value (``the doc still says 20, right?''), a proposal nobody takes up, or a decision for a narrower case (``20 for paid accounts''). Each workspace also contains 2,000 lines of chatter that use a topic's words without stating a value. Every line is drawn from at least 12 hand-written forms for its kind, split in two by a fixed rule. Practice workspaces use one half and test workspaces the other, so nothing tuned on practice wording has seen the test wording. % source: plan 6.1
 
-\textbf{Truth audit.} For every question, the gold value stands in a text the generator noted as stating it, and no text dated after the last change states another value as a decision. % source: plan 10, step 3
+For each decision we ask for its value now, its value before the last change, and when it changed. The ``value now'' questions about changed decisions are the \emph{primary} questions, 36 in each workspace. Tracker items get questions about their current value, an earlier value, the value on a given day and a value that never changed, and each workspace also has questions its sources cannot answer, for \FrPerWorkspace{} questions in all. Every question carries labels for analysis, such as where and how the change was told and whether the container is stale. A truth audit checks that each gold value appears in a text the generator marked as stating it, and that no later text states another value as a decision. % source: plan 6.1, the generator's questions.json
 
-\textbf{Seeds and size.} The presentation's seeds (101 to 108) were looked at closely and are practice from now on. The \sys{team} profile uses practice seeds 1001 to 1008 and test seeds 2001 to 2020. Test workspaces are generated only after the freeze, and nobody reads them before the run. % source: plan 6.1
-The plan asks for at least 12 test workspaces and 400 primary questions. With 15\% of pairs discordant, about 470 pairs give 80\% power for a difference of 5 points, and about 120 pairs for 10 points. % source: plan 6.1
-The run that counts used all \TestWorkspaces{} test workspaces, at 2,000 lines of chatter, with \AllQuestions{} questions of which \PrimaryQuestions{} are primary. Every one passed the truth audit, since the generator refuses to write a workspace that fails it. They were generated after the freeze commit, and no one read them before the run. % source: freeze.json seeds, tables/numbers.tex from the test analysis, cli.ts usage of generate team
+\subsection{How the methods were developed}
+\label{sec:development}
+All tuning used eight practice workspaces, seeds 1001 to 1008. As first built, the timeline's extractor found only \PilotBeforeRecall{} of the statements of a decision's value there, because it never saw the decisions already on record. Showing it those decisions raised recall to \PilotAfterRecall{} (Section~\ref{sec:timeline}). We then froze the timeline and tested it on 20 workspaces, seeds 2001 to 2020, under a rule fixed in advance. It lost to \sys{rag-wide} by \DecOneGap{} points (\AccTimelineFull\% against \AccRagWide\%), and \sys{timeline-wide} trailed \sys{rag-wide} as well (\AccWideFull\%). % source: freeze.json seeds, study-frozen commits 50979408 and 3db0d65f
 
-\subsection{Systems}
-One answerer, one set of instructions, one answer model and one search, unless a row of Table~\ref{tab:systems} says otherwise. Versions differ only in the evidence they are shown. No version's answer goes to the second model's check, except \sys{product}, which runs the product's own path with it. % source: answers/line.ts (check: false for the later versions) Every one-call system also runs on GPT-6 Luna, which costs about a tenth as much. The published work says the gap between methods is widest with a small reader. No existing memory product, such as Graphiti or Mem0, is in the first run. % source: plan 5
+The decision index came from reading that test's errors. Most wrong answers of every system lacked the newest statement, and when the model did see it with correct dates, it almost always chose the right value. We designed the index on the practice workspaces, froze it, and scored it on the same 20 test workspaces. It answered \FuAccIndex\% of their primary questions, but it missed its check on unchanged facts by two answers, \FuHarmFirst{} against \FuHarmSecond{} of \FuHarmN. Appendix~\ref{app:development} gives both runs. The index had been conceived from those workspaces' errors, and its check covered every kind of question on only four of them, so its result there could flatter it. That is why the comparison below uses new workspaces.
 
-\begin{table*}[t]
-\caption{The systems compared. Every one-call system is also run on the small answer model, GPT-6 Luna.}
-\label{tab:systems}
-% source: plan 5 (top 8, top 24, the small model), brief (GPT-6 Luna)
-\small
-\begin{tabularx}{\textwidth}{@{}lL@{}}
-\toprule
-System & What the answer model is shown \\
-\midrule
-\multicolumn{2}{@{}l}{\emph{Existing methods}} \\
-\sys{rag} & The top 8 chunks, each with its date. Plain RAG. \\
-\sys{rag-history} & The same, and an issue's chunk keeps its change log. ``Chunks with metadata'' as most people mean it. \\
-\sys{rag-lines} & \sys{rag-history}, and every line of a document carries the day it was first written, worked out from the document's stored versions with no model. The strongest metadata that needs no reading. \\
-\sys{rag-wide} & \sys{rag-lines} with a wider search: the top 24, and a second search limited to texts dated after the newest hit. Still one model call. \\
-\sys{same-layout} & \sys{rag-lines} laid out as \sys{timeline-full} lays out its evidence, filled by code with no model. Nothing is marked as replaced, left out or fetched through a link. It shows what the layout alone is worth. \\
-\sys{read-all} & No search. The whole workspace in the prompt, oldest first, with dates, where it fits. The upper bound of reading at question time. \\
-\sys{agent} & The product's deeper search with its search and read tools and without its timeline tool. Many calls, tens of seconds. \\
-\midrule
-\multicolumn{2}{@{}l}{\emph{The timeline}} \\
-\sys{timeline-tracker} & \sys{rag} plus the tracker's record of the items in play. The presentation's timeline. \\
-\sys{timeline-built} & What the product adds today: the tracker's records, the record of a decision a hit states, and the mark on a hit that states a replaced value. Extraction runs first on every unit. The hits are \sys{rag}'s, so a document carries the day it was last saved and no line days. \\
-\sys{timeline-full} & \sys{timeline-built} with the three changes of Section~\ref{sec:system}. \\
-\sys{timeline-full} less one & \sys{timeline-full} with each change switched off in turn. \\
-\sys{wide-full} & \sys{timeline-full}'s records and marks over \sys{rag-wide}'s own search and line days. Added after the practice pilot, before the freeze. \\
-\sys{product} & The product's own answer path, end to end, with its route that needs no model. Reported apart, since its instructions differ. \\
-\bottomrule
-\end{tabularx}
-% source: plan 5
-\end{table*}
+\subsection{The fresh test}
+\label{sec:protocol}
+Before any new workspace existed, we wrote a freeze file and recorded its hash, which begins \texttt{\FrFreezeHash}. It fixes the code at commit \texttt{\FrHarnessCommit}, which holds every system above unchanged from the two earlier tests, together with the models, the seeds, the comparisons and the rule. Only then did the generator write \FrWorkspaces{} workspaces from seeds \FrSeedFirst{} to \FrSeedLast, using the test half of every wording pool. Every system answered all \FrQuestions{} questions of these workspaces once. Many of \sys{read-all}'s very long requests first failed with errors from the provider, and those were asked again with fewer requests at a time, so no answer in the final files carries an error. % source: course/results/fresh-comparison (group meta files), logs of the run % source: course/results/fresh-comparison/freeze.json
 
-\subsection{Measures}
-\begin{itemize}
-\item \textbf{Each answer} is correct, outdated, wrong, not recorded or made up. The outdated share is reported on its own. % source: plan 7
-\item \textbf{By slice:} every label of the questions, and whether the newest statement was among the 8 hits, worked out from the run. % source: plan 7
-\item \textbf{Time and cost at question time:} the median and the 95th percentile, tokens and dollars for each answer. % source: plan 7
-\item \textbf{Ingest:} dollars and seconds for each 1,000 messages, and from them the number of questions after which reading at ingest is the cheaper way. % source: plan 7
-\item \textbf{How well the reading works:} the precision and recall of extraction on 72 labelled units, and against the generator's truth on the generated workspaces, the share of the statements of a decision's value that were read and the share of look-alike lines read as a decision. How often two statements of one decision land on one topic, and how often two statements of different decisions do (linking recall and precision). The verdict's accuracy on 51 labelled pairs. % source: plan 7
-\item \textbf{Why each wrong answer is wrong:} the newest statement was not found, the wrong clock, the model misread, the check withdrew a right draft, extraction missed a statement, the link was missing, or the link was false.
-\item \textbf{Accuracy against latency,} as a chart with every system as a point.
-\end{itemize}
+Claude Sonnet 5.5 judges every answer against the generator's gold value. It comes from a different model family than the answer model, which limits any preference for its own family's writing. A string-match scorer, which accepts an answer that holds the gold value anywhere, runs beside it. Systems are compared on the same questions with the exact McNemar test, the interval of a difference comes from a paired bootstrap over workspaces with 10,000 resamples and a fixed seed, and the interval of a single accuracy is Wilson's score interval. % source: plan 7 and 8
 
-\subsection{Grading}
-Claude Sonnet 5.5 grades every answer, as in the presentation. A rule scorer runs beside it, and every disagreement is listed. The author grades 200 answers by hand without seeing which version wrote each. The sample over-samples wrong answers and questions where versions disagree. The presentation's 100 hand grades held only 6 wrong answers, which proves little. The grader's agreement with the hand grades is shown as a full table, with kappa beside it. % source: plan 7, Grading
-The answer models come from one model family and the grader from another, which limits a grader's preference for its own family's writing. % source: notes 2, item 1
+The freeze names six deciding comparisons on the primary questions, corrected together with Holm's method. A comparison holds if the first system leads by at least 5 points with Holm $p<0.05$. Three set the decision index against \sys{rag-wide}, \sys{timeline} and \sys{timeline-wide}. One repeats the presentation's hypothesis, \sys{timeline} against \sys{rag}, and one asks whether the timeline's records add anything to \sys{rag-wide}'s own search. The last asks whether line-level dates beat container dates on the stale-container questions. With about 15\% of pairs discordant, 720 paired questions give more than 80\% power to detect a difference of 5 points. % source: freeze.json deciding, plan 9
 
-\subsection{Statistics}
-Each pair of systems is compared with the exact McNemar test on the same questions. The interval of a difference comes from a paired bootstrap over workspaces, with 10,000 resamples and a seed fixed in the code. The interval of one system's accuracy is Wilson's score interval. The seven deciding comparisons below are corrected together by Holm's method. Every other comparison is exploratory. The plan had the deciding systems answer the primary questions three times. The budget allowed one run, so the first run of each version decides, and any repeat is reported beside it and decides nothing. % source: plan 8, freeze.json testRun.decidingRun
-
-\subsection{The rule, fixed before the run that counts}
-\label{sec:rule}
-\textbf{The timeline is shown to be better} if \sys{timeline-full} beats the best one-call baseline on the primary questions by at least 5 points with $p < 0.05$, loses no more than 1 point on the unchanged and unanswerable questions together, and its median answer takes no more than 300\,ms longer. % source: plan 9
-
-The best one-call baseline is whichever of \sys{rag-history}, \sys{rag-lines}, \sys{rag-wide} and \sys{same-layout} scores highest on the practice workspaces. It is named in the freeze, before the test workspaces exist. On practice it was \sys{rag-wide}. % source: plan 9, freeze.json bestOneCallBaseline
-
-This is reading A, the rule as planned. The pilot showed that most of \sys{rag-wide}'s lead came from its wider search, which \sys{timeline-full} does not have. So a second reading, B, was added before the freeze: the same test for \sys{wide-full}, the timeline's records over \sys{rag-wide}'s own search, against \sys{rag-wide}. Both readings are reported, and neither replaces the other. % source: freeze.json rule
-
-The seven deciding comparisons, all on GPT-6.2 Sol, are these. % source: freeze.json deciding
-\begin{enumerate}
-\item \sys{timeline-full} against \sys{rag-wide} on the primary questions. This one decides reading A.
-\item \sys{timeline-full} against \sys{same-layout} on the primary questions. A win here says that reading at ingest helps, and not only the layout.
-\item \sys{timeline-full} against \sys{rag-wide} on the stale-container slice (claim A).
-\item \sys{timeline-full} against \sys{rag-wide} on the slice with a look-alike line (claim B).
-\item \sys{timeline-full} against \sys{rag-wide} where the newest statement was not among the 8 hits (claim C).
-\item \sys{wide-full} against \sys{rag-wide} on the primary questions. This one decides reading B.
-\item \sys{wide-full} against \sys{rag-wide} where the newest statement was not among the 8 hits (claim C).
-\end{enumerate}
-Claims D and E are reported as measurements with intervals, not as tests. If the timeline does not win, the report says which parts held and which did not, and the product keeps only what earned its place. % source: plan 9
-
-\textbf{The freeze.} Before the test workspaces are generated, everything is committed with a freeze file: the commit, every instruction's hash, the models and efforts, the seeds, the name of the best one-call baseline and the rule above. % source: plan 10, step 7
-
-\textbf{What was expected, written before any run.} A tie with \sys{rag-history} on tracker fields. On claim A, both \sys{timeline-full} and \sys{rag-lines} fix the stale document, and a tie between them is likely. Claim B is the best chance of a clean win, if the reading of the kind of statement holds up on natural wording. Claim C stands or falls with the precision of topics found by meaning. On claim D, \sys{read-all} and \sys{agent} may match the timeline's accuracy at many times the time. Claim E is certain in kind. % source: plan 9, "What is expected"
+Four checks guard against harm. The decision index is compared with \sys{rag-wide}, and the timeline with \sys{rag}, on the \FrHarmN{} questions about facts that never changed or are not in the sources, and on the \FrHistoryN{} questions about the past. A check holds if the low end of the difference's 95\% interval is at or above $-2$ points. The freeze then states two verdicts. The decision index is better than both the best one-call baseline and the timeline if it beats \sys{rag-wide} and \sys{timeline}, passes both checks of no harm, and answers no more than 300\,ms slower than \sys{rag-wide} at the median. The fact timeline is better than plain RAG on the same terms against \sys{rag}. We also wrote down a prediction for every comparison, based on the earlier tests. % source: freeze.json noHarm, rule and predictions
 
 % =====================================================================
 \section{Results}
 \label{sec:results}
 
-\subsection{What is built, on the presentation's questions}
-Before anything changed, the timeline as built was measured on the presentation's 235 questions. The prediction, written before the run, was that \sys{timeline-built} ties \sys{rag-history} within 2 questions of 235, and that the three stale-document questions stay wrong. % source: plan 10, step 2
+\input{tables/fresh-main}
 
-\begin{table*}[t]
-\caption{The timeline as built, on the presentation's 8 projects, every version under one prompt and with no second check. Correct answers by the AI grader. The rule scorer gives the same count for every cell.}
-\label{tab:built}
-% source: study-runs/step2/compare-answers-fair.json (rule, by group) and analysis-fair/analysis-answers-fair.md (grader), findings-fair.md (stale-document questions)
+\input{tables/fresh-deciding}
+
+Table~\ref{tab:fresh-main} gives every system's accuracy, and Table~\ref{tab:fresh-deciding} the comparisons that decide the two verdicts. All \FrAnswers{} answers were graded, and Figure~\ref{fig:fresh-chart} sets each system's accuracy against its median time. We report the LLM judge, as the freeze specifies. The string-match scorer ranks the systems in the same order, with the index at \FrRuleDecisionIndex\% and \sys{rag-wide} at \FrRuleRagWide\%.
+
+\paragraph{The decision index.} The first verdict held. On the primary questions the decision index answered \FrAccDecisionIndex\% (95\% interval \FrLowDecisionIndex{} to \FrHighDecisionIndex), against \FrAccRagWide\% for \sys{rag-wide}, the best one-call baseline. Of the questions on which the two disagreed, the index won \FrDecOneWins{} and lost \FrDecOneLosses. It also beat \sys{timeline} by \FrDecTwoGap{} points and \sys{timeline-wide} by \FrDecThreeGap. Both of its checks of no harm held. Its difference from \sys{rag-wide} was \FrNoHarmOneDiff{} points on facts that never changed or are not in the sources, and \FrNoHarmTwoDiff{} points on the questions about the past. It also gave the fewest outdated answers of any system that searches. Of its answers about a changed fact, \FrOutdatedDecisionIndex\% gave a replaced value, against \FrOutdatedRagWide\% for \sys{rag-wide} and \FrOutdatedRag\% for \sys{rag}. Its median answer took \FrMedMsDecisionIndex\,ms, against \FrMedMsRagWide\,ms for \sys{rag-wide}. That comparison flatters the index, because its ranking ran in a script before the questions were asked, so its time leaves out embedding the question. The app's own build of the index does that work at question time, and its median answer was \FinMedSlower\,ms slower than the old app's (Section~\ref{sec:product}).
+
+\paragraph{The fact timeline.} The second verdict, the hypothesis of the course presentation, did not hold. \sys{timeline} answered \FrAccTimeline\% of the primary questions and \sys{rag} \FrAccRag\%. Each won about as many questions from the other (\FrDecFourWins{} against \FrDecFourLosses), and the interval of the difference runs from \FrDecFourLow{} to \FrDecFourHigh{} points. The timeline also failed a check of no harm that we had predicted it would pass. On the \FrHarmN{} questions about unchanged and unanswerable facts it won none against \sys{rag} and lost \FrNoHarmThreeLosses, so the interval's low end of \FrNoHarmThreeLow{} points fell below the floor of $-2$. Three of the five were decisions followed by a line about a narrower case, which the extractor can read as a change. The timeline did help on the questions about the past, with a difference of \FrNoHarmFourDiff{} points, and Section~\ref{sec:analysis} shows where that gain comes from. Adding the timeline's records to the wider search did not help either. \sys{timeline-wide} trailed \sys{rag-wide} by \FrDecFiveGap{} points, with \FrDecFiveWins{} wins and \FrDecFiveLosses{} losses. % source: the five answers read in all/fresh.jsonl, labels lookAlike=narrower
+
+\paragraph{Dates and the ceiling.} Line-level dates did what they were built to do. On the \FrDecSixN{} primary questions whose document was saved again after the change, \sys{rag} answered \FrSliceRagStaleContainerTrue\% correctly and \sys{rag-lines} \FrSliceRagLinesStaleContainerTrue\%, close to the \FrSliceRagLinesStaleContainerFalse\% both reach when the document was not saved again. Over all primary questions the difference is only \FrCmpRagLinesVsRagNewAtPrimaryDiff{} points, because most changes do not involve a re-saved document. \sys{read-all} answered \FrAccReadAll\%, a difference of \FrCmpReadAllVsDecisionIndexAtPrimaryDiff{} points over the index, at \FrCostReadAll{} cents an answer and a mean of \FrTokensReadAll{} input tokens. Every workspace here fits in the answer model's prompt, so this is a ceiling rather than a method that scales.
+
+\paragraph{Replication.} Every system that searches scored within 1.2 points of its result in the first test (Table~\ref{tab:replication}). The decision index, which had been designed after seeing the first test's errors, lost 1.2 points on workspaces it had never seen. \sys{read-all} scored 2.1 points lower than on the 10 workspaces it read in the first test. All six deciding comparisons came out as we had predicted. The one prediction that failed was the timeline's check of no harm on unchanged facts. % source: tab:replication, freeze.json predictions
+
+\begin{table}[t]
+\caption{Primary questions correct, in percent, in the first test (seeds 2001 to 2020) and in the fresh test (seeds \FrSeedFirst{} to \FrSeedLast). The decision index was designed after the first test and then scored on its workspaces.}
+\label{tab:replication}
+% source: tables/numbers.tex and followup-numbers.tex (first test), tables/fresh-numbers.tex (fresh test)
 \small
-\begin{tabularx}{\textwidth}{@{}lCCCCCCC@{}}
+\begin{tabularx}{\columnwidth}{@{}lCC@{}}
 \toprule
-System & Tracker changes (80) & Conversation changes (17) & History (48) & Unchanged (50) & Unanswerable (40) & Total (235) & Stale-document questions (3) \\
+System & First test & Fresh test \\
 \midrule
-\sys{rag} & 78 & 15 & 29 & 50 & 39 & 211 & 1 \\
-\sys{rag-history} & 80 & 15 & 48 & 50 & 40 & 233 & 1 \\
-\sys{rag-lines} & 80 & 17 & 48 & 50 & 39 & 234 & 3 \\
-\sys{same-layout} & 80 & 17 & 48 & 49 & 39 & 233 & 3 \\
-\sys{timeline-tracker} & 80 & 15 & 48 & 50 & 40 & 233 & 1 \\
-\sys{timeline-built} & 80 & 16 & 48 & 50 & 39 & 233 & 2 \\
-\sys{timeline-full} & 80 & 16 & 48 & 50 & 40 & 234 & 2 \\
+\sys{rag} & \AccRagNew & \FrAccRag \\
+\sys{rag-lines} & \AccRagLines & \FrAccRagLines \\
+\sys{rag-wide} & \AccRagWide & \FrAccRagWide \\
+\sys{read-all} & \AccReadAll$^{a}$ & \FrAccReadAll \\
+\sys{timeline} & \AccTimelineFull & \FrAccTimeline \\
+\sys{timeline-wide} & \AccWideFull & \FrAccTimelineWide \\
+\sys{decision-index} & \FuAccIndex & \FrAccDecisionIndex \\
 \bottomrule
 \end{tabularx}
-\end{table*}
+\par\smallskip\footnotesize $^{a}$ On 10 of the first test's 20 workspaces.
+\end{table}
 
-\textbf{A first run misled.} The first run of this comparison answered \sys{rag-history} with the presentation's prompt and its second check, and the new versions with the later prompt and no check. On that run \sys{timeline-built} won 5 questions and lost 1 against \sys{rag-history}, and the prediction looked wrong. The versions were then answered again, all under the later prompt and none with a check (Table~\ref{tab:built}). Now \sys{timeline-built} and \sys{rag-history} both answer 233 of 235. Each wins one question the other loses (exact McNemar $p = 1.0$). So the first run's gain came from the prompt and the check, not from the timeline, and the predicted tie holds. % source: findings-fair.md
-
-\textbf{The stale documents.} The second half of the prediction failed. The three stale-document questions did not all stay wrong. \sys{rag-history} answers 1 of them, \sys{timeline-built} and \sys{timeline-full} answer 2, and \sys{rag-lines} and \sys{same-layout} answer all 3. For the invitations a trial may send, the decision's record held only the old written value, but the meeting excerpt with the new value came with it and the answer model chose the newer one. For the translator's turnaround, \sys{timeline-full}'s record listed the old value as a proposal said aloud, which is wrong, and the answer was still right. For the vendor of the build runners, the pack held no record of the decision at all: the tracker's records of three issues took every place the pack keeps for records. Line days, worked out by code from a document's saved versions with no model, fixed every stale-document question here. % source: findings-fair.md, first run's evidence look
-
-\textbf{The scorer's fix.} With the rule scorer's defect fixed (it marked ``on Sunday from 04:00 to 05:00 UTC'' wrong against the gold ``Sunday 04:00 to 05:00 UTC'', since the word ``from'' broke the run of the gold's words), its totals for the presentation's seven versions become 202, 193, 227, 231, 232, 196 and 231. They were 200, 191, 225, 229, 230, 194 and 231. The new totals equal the AI grader's on every version, and the two agree on all 1,645 answers. % source: step 1 check, scoring/verdict.ts fix
-
-\subsection{The practice pilot, and the change it led to}
-\label{sec:pilot}
-Before the freeze, every system answered the \PilotWorkspaces{} practice workspaces, with \PilotPrimaryQuestions{} primary questions (Table~\ref{tab:pilot} in the appendix). The pilot chose the best one-call baseline. Nothing else in the run that counts was tuned on it, except the one change below. % source: study-runs/pilot/all/analysis-final, made by study-runs/test/analyze.sh
-
-\textbf{The timeline as first built lost.} \sys{timeline-full} answered \PilotAccTimelineNocheck\% of the primary questions, against \PilotAccRagWide\% for \sys{rag-wide} and \PilotAccReadAll\% for \sys{read-all}. Measured against the generator's truth, the reading at ingest kept only \PilotBeforeRecall{} of the statements of a decision's value, and \PilotBeforeRecallDocument{} of those in a document (Table~\ref{tab:pilot-reading}). Of the pairs of claims about one decision, only \PilotBeforeLinkRecall{} were filed on one topic. The cause was plain once seen. The reading model saw a unit's text, the items it names and the facts still open, but never the decisions already on record. So a change in new words started a new decision, and the record of the old one went on saying the old value. % source: study-runs/reading/practice.json
-
-\textbf{The fix.} At the pilot's gate the owner chose one fix to the reading, tuned on practice workspaces only, and then the test. The fix shows the reading model the decisions on record that the unit's text may bear on, and gives its reply more room (Section~\ref{sec:system}). On the same practice workspaces, the share of statements read rose from \PilotBeforeRecall{} to \PilotAfterRecall, and in documents from \PilotBeforeRecallDocument{} to \PilotAfterRecallDocument. Linking recall rose from \PilotBeforeLinkRecall{} to \PilotAfterLinkRecall. Linking precision went from \PilotBeforeLinkPrecision{} to \PilotAfterLinkPrecision{} (95\% interval \PilotAfterLinkPrecisionLow{} to \PilotAfterLinkPrecisionHigh). That is below the plan's bar of 0.9, and the plan said to keep the change only above it. The owner chose to test it anyway, so this is a deviation from the plan. The version \sys{full-no-linking} in the run that counts shows what the change adds. The fix also had a cost: \PilotAfterNarrower{} lines about a narrower case were read as a decision, against \PilotBeforeNarrower{} before. Echoes of an old value and proposals nobody took up were still never read as a decision (\PilotAfterEchoProposal{} lines). % source: study-runs/reading/practice-known.json
-
-\textbf{After the fix.} \sys{timeline-full} gained \PilotCmpTimelineFullVsTimelineNocheckAtPrimaryDiff{} points over itself before the fix ($p = \PilotCmpTimelineFullVsTimelineNocheckAtPrimaryP$) and reached \PilotAccTimelineFull\%. That tied \sys{rag-lines} (\PilotCmpTimelineFullVsRagLinesAtPrimaryDiff{} points) and beat \sys{rag-history} by \PilotCmpTimelineFullVsRagHistoryNewAtPrimaryDiff{} points ($p = \PilotCmpTimelineFullVsRagHistoryNewAtPrimaryP$). It still trailed \sys{rag-wide}, by \PilotCmpTimelineFullVsRagWideAtPrimaryGap{} points. Most of that gap was search. Where the newest statement was not among the 8 hits, \sys{timeline-full} lost \PilotCmpTimelineFullVsRagWideAtPrimaryAtNewestShownIsNoLosses{} questions to \sys{rag-wide} and won \PilotCmpTimelineFullVsRagWideAtPrimaryAtNewestShownIsNoWins. So \sys{wide-full} was built before the freeze: the timeline's records over \sys{rag-wide}'s own search. On practice it tied \sys{rag-wide} overall (\PilotAccWideFull\% against \PilotAccRagWide\%, $p = \PilotCmpWideFullVsRagWideAtPrimaryP$). Where the newest statement was not among the 8 hits it won \PilotCmpWideFullVsRagWideAtPrimaryAtNewestShownIsNoWins{} questions and lost \PilotCmpWideFullVsRagWideAtPrimaryAtNewestShownIsNoLosses{} ($p = \PilotCmpWideFullVsRagWideAtPrimaryAtNewestShownIsNoP$). Reading B of the rule was written for it, and both readings were frozen before any test workspace existed. % source: study-runs/pilot/all/analysis-final
-
-\textbf{Reading everything won.} One practice workspace fits in the prompt whole, and \sys{read-all} answered \PilotAccReadAll\% of the primary questions at \PilotCostReadAll{} cents an answer, against \PilotCostTimelineFull{} for \sys{timeline-full}. At this size, the question for the timeline is not accuracy against reading everything but cost, time and what happens when a workspace no longer fits. % source: study-runs/pilot/all/analysis-final
-
-\subsection{The rule}
-Table~\ref{tab:main} gives every system on the test workspaces, and Table~\ref{tab:deciding} the seven deciding comparisons.
-
-\input{tables/main}
-
-\input{tables/deciding}
-
-\textbf{The rule was not met under either reading.} Under reading A, \sys{timeline-full} did not beat \sys{rag-wide}. It lost by \DecOneGap{} points on the primary questions (95\% interval \DecOneLow{} to \DecOneHigh, Holm $p$ \DecOneHolm). It was right on \DecOneWins{} questions that \sys{rag-wide} got wrong, and wrong on \DecOneLosses{} that \sys{rag-wide} got right. It also failed the harm check, at \RuleAHarm{} points on the unchanged and unanswerable questions against the 1 point allowed. Only its time passed: its median answer took \MedTimelineFull\,s against \MedRagWide\,s. Under reading B, \sys{wide-full} came closest. It was \DecSixGap{} points behind \sys{rag-wide} (\DecSixLow{} to \DecSixHigh, Holm $p = \DecSixHolm$), so it showed no gain. It passed the harm check (\RuleBHarm{} points) and the time limit (\MedWideFull\,s against \MedRagWide\,s). A second script, written apart from the analysis code, recomputed the seven deciding comparisons and both harm checks from the raw files. It matched every count and every $p$ value. % source: tables/numbers.tex, study-runs/test/recompute/output.txt
-
-\textbf{Reading at ingest did not help beyond the layout.} \sys{timeline-full} lost to \sys{same-layout} by \DecTwoGap{} points (\DecTwoLow{} to \DecTwoHigh, Holm $p$ \DecTwoHolm). Code that fills the same layout with no model did better than the model's reading. One difference between the two matters for what follows. \sys{same-layout} is built from \sys{rag-lines}, so each line of a document it shows carries the day the line was first written. \sys{timeline-full} is shown the plain hits, where a document carries the day it was last saved, and it relies on its records to date what the document says. Where the reading missed a statement, nothing in its context dated it. % source: answers/shown.ts (pack and statements), tables/numbers.tex
-
-\subsection{Claims A to C: where the gain comes from}
-Table~\ref{tab:slices} in the appendix breaks the primary questions down by every label. The slices where the timeline should not help are reported with the same weight as those where it should.
-\textbf{A. The wrong clock is real, and line days fix it, not the timeline.} The stale container does what the claim says to chunks with dates. Plain \sys{rag} answered \SliceRagStaleContainerFalse\% of the control questions, where the document was not saved again, and \SliceRagStaleContainerTrue\% where it was. \sys{rag-history} did the same (\SliceRagHistoryStaleContainerFalse\% and \SliceRagHistoryStaleContainerTrue\%). These two figures are exploratory, added after the run. With line days, \sys{rag-lines} held at \SliceRagLinesStaleContainerTrue\% against \SliceRagLinesStaleContainerFalse\% on its control, on the same 8 hits. The timeline did not. \sys{timeline-built} answered \SliceTimelineBuiltStaleContainerTrue\% of the stale questions and \sys{timeline-full} \SliceTimelineFullStaleContainerTrue\%, against \SliceTimelineFullStaleContainerFalse\% on its control. Against \sys{rag-wide}, \sys{timeline-full} won \DecThreeWins{} and lost \DecThreeLosses{} of \DecThreeN{} (\DecThreeDiff{} points, \DecThreeLow{} to \DecThreeHigh). A look at the 40 such questions in the first ten workspaces, made after the run, found why. The timeline dated every document claim it held by the day its line was first written, as designed. But it held few. The change was read in 15 of the 40, the document's statement in 10 and both onto one topic in 3. In 33 of the 35 wrong answers \sys{timeline-full} gave the re-saved document's value, which its context showed under the day of the last save. With the wider search and line days under its records, \sys{wide-full} answered \SliceWideFullStaleContainerTrue\% of the stale questions, against \SliceRagWideStaleContainerTrue\% for \sys{rag-wide}. % source: tables/numbers.tex, study-runs/test/stale/FINDINGS.md
-
-\textbf{B. The look-alike lines misled no system.} The reading told echoes and unused proposals from changes perfectly: none of the 320 such lines was read as a decision (Table~\ref{tab:reading}). But the answer model was not misled by them either. \sys{rag-wide} answered \SliceRagWideLookAlikeEcho\% of the questions with an echo, \SliceRagWideLookAlikeProposal\% with a proposal and \SliceRagWideLookAlikeNarrower\% with a narrower case, against \SliceRagWideLookAlikeNone\% with no look-alike. So there was little for the timeline to win, and \sys{timeline-full} lost on this slice as it lost everywhere (\DecFourDiff{} points, \DecFourLow{} to \DecFourHigh). Lines about a narrower case were the one look-alike the reading took for the decision (\TestNarrower), and there \sys{timeline-full} lost \CmpTimelineFullVsRagWideAtPrimaryAtLookAlikeIsNarrowerGap{} points to \sys{rag-wide} ($p = \CmpTimelineFullVsRagWideAtPrimaryAtLookAlikeIsNarrowerP$). % source: tables/numbers.tex, tables/reading.tex
-
-\textbf{C. Reach held, but only over the wider search, and the records also misled.} Where the newest statement was not among the 8 hits, \sys{rag-lines} answered \SliceRagLinesNewestShownNo\% and \sys{timeline-full} \SliceTimelineFullNewestShownNo\%. So the records did bring some changes the search missed. With topics found by meaning switched off, \sys{full-no-linking} lost \CmpFullNoLinkingVsTimelineFullAtPrimaryAtNewestShownIsNoLosses{} of those answers and won \CmpFullNoLinkingVsTimelineFullAtPrimaryAtNewestShownIsNoWins{} (Table~\ref{tab:ablation}). But a wider search brought more: \sys{rag-wide} answered \SliceRagWideNewestShownNo\%, and \sys{timeline-full} lost to it by \DecFiveGap{} points (\DecFiveLow{} to \DecFiveHigh). Over the wider search, the records added reach. \sys{wide-full} beat \sys{rag-wide} where the newest statement was not among the 8 hits, by \DecSevenDiff{} points (\DecSevenLow{} to \DecSevenHigh, Holm $p = \DecSevenHolm$), the one deciding comparison the timeline won. It lost the gain where the newest statement was among the hits: \CmpWideFullVsRagWideAtPrimaryAtNewestShownIsYesDiff{} points, with \CmpWideFullVsRagWideAtPrimaryAtNewestShownIsYesWins{} wins and \CmpWideFullVsRagWideAtPrimaryAtNewestShownIsYesLosses{} losses. The losses gather where the change was made by editing the document (\CmpWideFullVsRagWideAtPrimaryAtLastChangePlaceIsDocumentDiff{} points, \CmpWideFullVsRagWideAtPrimaryAtLastChangePlaceIsDocumentWins{} wins and \CmpWideFullVsRagWideAtPrimaryAtLastChangePlaceIsDocumentLosses{} losses). An exploratory look at the first ten workspaces found one pattern behind such losses. Outside the stale questions, the records of \sys{timeline-full}, set against \sys{rag-history} on the same 8 hits, turned 24 right answers wrong and 24 wrong answers right. In 14 of those 24 losses, the verdict at ingest had called a newer written decision a conflict with the old one, not a replacement. So the record showed the old value as the latest read and the new one as a proposal not taken as the decision, and the answer model followed the record. % source: tables/numbers.tex, study-runs/test/stale/FINDINGS.md ("Beyond the slice")
-
-\subsection{Claim D: the meeting's budget}
 \begin{figure}[t]
 \centering
-\input{tables/chart}
-\caption{Accuracy on the primary questions against the median time to answer. Each point is one system, on GPT-6.2 Sol (circles) and GPT-6 Luna (triangles), with Wilson 95\% intervals. Unlabelled on GPT-6.2 Sol are plain \sys{rag} and \sys{rag-history}, the earlier timelines and the timeline with one part switched off, which all sit beside \sys{timeline-full}. On GPT-6 Luna only the two best are labelled.}
-\label{fig:pareto}
+\input{tables/fresh-chart}
+\caption{Accuracy on the primary questions against median time in the fresh test. Bars are Wilson 95\% intervals. The index's time leaves out embedding the question.}
+\label{fig:fresh-chart}
 \end{figure}
-\textbf{D. Reading everything won, inside the meeting's budget.} Claim D said that within one model call and about 2 seconds, the timeline answers changed facts better than any method that does its work at question time. It did not. \sys{read-all}, which puts the whole workspace in the prompt, answered \AccReadAll\% of the primary questions on the half of the test workspaces it ran on. Its median answer took \MedReadAll\,s and cost \CostReadAll{} cents. On the same questions it beat \sys{timeline-full} by \CmpReadAllVsTimelineFullAtPrimaryDiff{} points and \sys{wide-full} by \CmpReadAllVsWideFullAtPrimaryDiff{}, and lost not one question to either. The deeper search of \sys{agent} answered \AccAgent\% on four workspaces at a median of \MedAgent\,s. It tied \sys{timeline-full} (\CmpAgentVsTimelineFullAtPrimaryDiff{} points, $p = \CmpAgentVsTimelineFullAtPrimaryP$) and lost to \sys{rag-wide} by \CmpAgentVsRagWideAtPrimaryGap{} points. On the small model the order held. \sys{read-all} answered \AccReadAllSmall\%, \sys{rag-wide} \AccRagWideSmall\% and \sys{timeline-full} \AccTimelineFullSmall\% (Table~\ref{tab:small}). Reading at ingest cost \$\IngestPerWorkspace{} a workspace. It pays for itself in money after \BreakEvenRagWide{} questions to one workspace against \sys{rag-wide}, and after \BreakEvenReadAll{} against \sys{read-all}. That only matters if the answers are as good, and here they were not. One test workspace fits in the prompt whole, so this result holds for workspaces of this size only (Section~\ref{sec:limits}). % source: tables/numbers.tex, tables/reading.tex
 
-\subsection{Claim E: the record alone}
-\textbf{E held where the route fired, and it fired rarely.} Of the \RecordPlainQuestions{} plain questions about one issue's owner, state or due date, the product answered \RecordPlainRouted{} from the tracker's record with no search and no model. All \RecordCorrect{} were correct (95\% interval \RecordCorrectLow\% to \RecordCorrectHigh\%), at a median of \RecordMedianMs\,ms and no cost, with no made-up owner. The rest went to a model, though most named their issue by its key. The route reads only a few fixed phrasings, such as ``What is the due date of'' and ``Who owns \ldots{} now'', and missed others like ``Who has \ldots{} at the moment'' or an issue named by its title. The model answered such questions well too: every system in Table~\ref{tab:kinds} scored 99 or 100\% on an issue's current values. So the route gains time and money, not accuracy. % source: tables/numbers.tex, product answers in test.jsonl (fromRecord), questions.json
+% =====================================================================
+\section{Why the Methods Win or Lose}
+\label{sec:analysis}
 
-\textbf{The product's own path did worst.} \sys{product}, which runs the product's whole answer path with its second check, answered \AccProduct\% of the primary questions, below every one-call system. Its answers often led with the value the record called the latest read and named the newer value second, as ``the decision record still lists 5 days''. The rule scorer, which looks for the gold value anywhere in the answer, counted many of these as correct, and the AI grader did not. That gap is \DisagreementsProduct{} of the \Disagreements{} answers on which the two disagree (Appendix~\ref{app:tables}). % source: tables/numbers.tex, analysis-test.disagreements.jsonl
+\input{tables/fresh-slices}
 
-\begin{table*}[t]
-\caption{The presentation's run, read again. Correct answers by the AI grader, out of the number of questions in each column. Time and cost come from the presentation. On the slides the versions were called Plain RAG, RAG + re-check, RAG + history text, Timeline + check, Timeline no check, Timeline no dates and Timeline small model.}
+\input{tables/fresh-causes}
+
+We traced each wrong answer to a primary question to one cause, using the file that records what each system was shown (Table~\ref{tab:fresh-causes}). The slices of Table~\ref{tab:fresh-slices} were named in the freeze as reported comparisons, and the causes were counted afterwards. Both explain the verdicts, and neither decides anything.
+
+\paragraph{Reach decides most answers.} Most wrong answers never had the newest statement in front of the model. That was the case for \FrNotShownRag{} of \sys{rag}'s \FrWrongRag{} wrong answers and for \FrNotShownRagWide{} of \sys{rag-wide}'s \FrWrongRagWide. When plain search put the newest statement among its top 8 hits, \sys{rag} answered \FrSliceRagNewestShownYes\% of those questions correctly. When it did not, \sys{rag} and \sys{rag-lines} answered none, and \sys{rag-wide}, whose wider search sometimes found it, \FrSliceRagWideNewestShownNo\%. The index's gain over \sys{rag-wide} sits almost entirely in that second group, where it won \FrCmpDecisionIndexVsRagWideAtPrimaryAtNewestShownIsNoWins{} questions and lost \FrCmpDecisionIndexVsRagWideAtPrimaryAtNewestShownIsNoLosses. On the questions plain search already handled, it won and lost \FrCmpDecisionIndexVsRagWideAtPrimaryAtNewestShownIsYesWins{} each. Over all primary questions, the index put the newest statement in front of the model \FrShownDecisionIndex\% of the time, against \FrShownRagWide\% for \sys{rag-wide} and \FrShownRag\% for plain search.
+
+The notes help where keyword and vector search struggle. Against \sys{rag-wide}, the index's difference was \FrCmpDecisionIndexVsRagWideAtPrimaryAtLastChangePlaceIsChatDiff{} points when the change was told in chat, \FrCmpDecisionIndexVsRagWideAtPrimaryAtLastChangePlaceIsMeetingDiff{} in a meeting, and \FrCmpDecisionIndexVsRagWideAtPrimaryAtLastChangeWordingIsReferenceDiff{} when it was worded by reference only, as in ``let's make it 5''. A note restates such a line as a sentence that names the thing and its value, so a question about that thing can find it. When the change was a document edit, or worded like the first statement, plain search already found it, and the index changed little (\FrCmpDecisionIndexVsRagWideAtPrimaryAtLastChangePlaceIsDocumentDiff{} and \FrCmpDecisionIndexVsRagWideAtPrimaryAtLastChangeWordingIsSameDiff{} points).
+
+\paragraph{The timeline's records cut both ways.} \sys{timeline} starts from \sys{rag}'s 8 hits and adds records. Where the newest statement was missing from those hits, the records rescued \FrCmpTimelineFullVsRagNewAtPrimaryAtNewestShownIsNoWins{} questions and lost none. Where it was among the hits, the records cost \FrCmpTimelineFullVsRagNewAtPrimaryAtNewestShownIsYesLosses{} questions and won only \FrCmpTimelineFullVsRagNewAtPrimaryAtNewestShownIsYesWins, so the two effects nearly cancel. The losses come from records that vouch for an old value. A record is built only from the statements the extractor read, and the extractor read \FrReadRecall{} of the statements of a decision's value (Table~\ref{tab:fresh-reading}). It read \FrReadRecallDocument{} of those in documents and \FrReadRecallOther{} of changes worded differently from the first statement. When the change itself went unread, the record still named the old value as the one in force, and the answer model believed the record over the newer line beside it. The timeline gave a replaced value \FrOldValueTimeline{} times on the primary questions, against \FrOldValueRag{} times for \sys{rag}. The damage was worst where the change was a document edit, which plain search finds easily. There the timeline lost \FrCmpTimelineFullVsRagNewAtPrimaryAtLastChangePlaceIsDocumentLosses{} questions to \sys{rag} and won none. The extractor's other work was mostly sound. It linked a change to the right topic with a precision of \FrReadLinkPrecision, and it never read an echo of an old value or an unadopted proposal as a decision. It did read \FrReadNarrower{} lines about a narrower case as decisions.
+
+\paragraph{Where the timeline does help.} The timeline's gains on the past came from the tracker's own record, which code reads without a model. On a tracker item's value before its change, it won \FrCmpTimelineFullVsRagNewAtAsksIsTrackerBeforeWins{} questions against \sys{rag} and lost none, and on an item's value on a given day it won \FrCmpTimelineFullVsRagNewAtAsksIsTrackerOnDayWins. \sys{rag-lines}, which keeps each issue's change log in its chunk, answered all of these correctly too (Table~\ref{tab:fresh-asks}). The tracker's record is valuable, but metadata on the chunk delivers it just as well.
+
+\paragraph{What the index still gets wrong.} The index answered \FrWrongDecisionIndex{} primary questions wrongly. In \FrNotShownDecisionIndex{} of them its ranking missed the newest statement, and in \FrOldValueDecisionIndex{} the model saw it but still gave the replaced value. Its weakest slice is a later decision about a narrower case, such as ``20 for paid accounts'', where it answered \FrSliceDecisionIndexLookAlikeNarrower\%. A note states such a line as a decision, so it ranks as high as the real change, and the answer model has to tell the two apart.
+
+\paragraph{Cost.} The index's notes cost \$\FrPrepNotes{} and about \FrPrepNotesSec{} seconds per workspace, half the timeline's extraction at \$\FrPrepExtract{} per workspace. Preparing a workspace for the timeline took about \FrPrepExtractMin{} minutes. At question time the index cost \FrCostDecisionIndex{} cents an answer, close to \sys{rag-wide}'s \FrCostRagWide{} cents, because both fill a context of about 5,000 tokens. \sys{read-all} cost \FrCostReadAll{} cents. % source: tab:fresh-main tokens column
+
+% =====================================================================
+\section{The Index in the Product}
+\label{sec:product}
+
+We built the index into Kuroko and tested the whole app once against its previous version, which answered from the 12 best hits of hybrid search together with the text-derived timeline. The product's index differs from \sys{decision-index} in two ways chosen on practice workspaces. Its ranking also fuses in keyword search, and it keeps plain search's first three hits. The app also fills its context to 12,000 characters with line-level dates, and the text-derived timeline was removed. Under its own freeze, on \FinWorkspaces{} further fresh workspaces from seeds \FinSeedFirst{} to \FinSeedLast, the new app answered \FinAccNew\% of the primary questions against \FinAccOld\% for the old one, and \FinHarmFirst{} against \FinHarmSecond{} of the \FinHarmN{} questions about unchanged and unanswerable facts. Its median answer was \FinMedSlower\,ms slower. One kind of history question got worse. Asked who held a tracker item on a given day, the new app answered \FinOnDayNew{} of \FinOnDayN{} and the old app \FinOnDayOld, and each wrong answer named a later reassignment. We have not yet traced this regression, and it must be fixed before a release. % source: course/results/app-final-test (RESULT.md, read-by-hand.md), packages/core/src/index/ranking.ts
+
+% =====================================================================
+\section{Discussion}
+\label{sec:discussion}
+
+\paragraph{Find, don't decide.} Both methods put the same small model to work at ingest. They differ in what its output is allowed to do. In the timeline, the model's reading becomes a record that the answer model trusts. A record built from fewer than half of the statements is wrong whenever the missing statement was the change, and the answer model has no way to know that. In the index, the same kind of reading only moves a chunk up the list. A missed note leaves a chunk where plain search would have put it, and a wrong note costs one place in the context. The answer model always reads the original text with the date each line was written, and when it sees the newest statement with the right date it almost always gives the right value. This matches what others found about extraction. On HaluMem, memory systems failed most updates because the earlier fact was never stored~\cite{halumem2025}, and MemStrata's extractor caught about 44\% of changes written in free prose~\cite{yadav2026memstrata}, close to our extractor's \FrReadRecall.
+
+\paragraph{What we would tell a builder.} First, date lines rather than containers. Line-level dates cost nothing at question time and remove most of the stale-container failure. Second, spend the model calls at ingest on reach. A note that restates a chat line as a plain sentence lets search find a change that was worded by reference. Third, read everything while it fits. Here a whole workspace was about 150,000 tokens, and \sys{read-all} beat every method at more than twice the index's cost per answer. The index is for the point where a team's records outgrow the prompt.
+
+\paragraph{The presentation's hypothesis.} The pilot that favoured the timeline compared it with a RAG baseline whose chunks lacked change logs. Its gains were on tracker items and their history, and change logs in the chunks give the same gains. In the presentation's run read again, in the first test and in the fresh test, the timeline never beat a baseline that saw the same history under the same prompt.
+
+% =====================================================================
+\section{Limitations}
+\label{sec:limits}
+
+\paragraph{Data.} All workspaces are synthetic and were built by the designer of the systems under test. Their wording comes from hand-written templates, which is still kinder to an extractor than natural prose, so our extraction numbers are best read as an upper bound. The fresh workspaces are new draws from the same generator, so they test whether the earlier results replicate, not whether they hold on new kinds of text. Every workspace fits in the answer model's prompt, so \sys{read-all} is an upper bound that larger workspaces would not allow. The answers come from one model family.
+
+\paragraph{Evaluation.} Each system ran once, so run-to-run variance is not measured. The fresh test has no hand grades. In the first test the judge agreed with \HandGrades{} blind hand grades \HandAgree\% of the time (Cohen's $\kappa=\HandKappa$), and here the string-match scorer is reported beside the judge. It disagreed with the judge on \FrDisagreements{} of the \FrAnswers{} answers. The slices are reported comparisons and the causes were counted afterwards, so neither decides anything. Preparing the timeline left one unit unread in each of three workspaces, as the frozen code does when a reply runs too long. % source: analysis-fresh.json disagreements, homes' prepare records
+
+\paragraph{The index.} Its instructions were written knowing the kinds of statement and look-alike the generator makes, although their wording and every constant were fixed on practice workspaces. Its ranking runs in a script before the questions are answered, so its answer time leaves out the question's embedding and the ranking. Putting settled chunks first suits this benchmark, where every primary answer stands in a chunk that settles a value. How often the note model misses on real text is unknown.
+
+\paragraph{Scope.} A public benchmark with natural wording, an existing memory product such as Graphiti or Mem0 as a baseline, larger workspaces and repeated runs were planned but fall after the deadline.
+
+% =====================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+We asked how an LLM's context should be built so that a meeting assistant answers with the value in force after a team's facts change. Under a rule fixed before its workspaces existed, a decision index that uses a small model at ingest only to find evidence answered \FrAccDecisionIndex\% of the questions about changed decisions, \FrDecOneGap{} points above the best one-call baseline. A fact timeline that lets the model at ingest decide did no better than plain RAG and was slightly worse on facts that never changed. The lesson we take is to let the model at ingest help to find evidence, to leave the deciding to the model that reads the original text with the date of each line, and to read everything while it fits. The index is now built into Kuroko. The next steps are natural text from a public benchmark, workspaces too large for one prompt, and a fix for the app's regression on a tracker item's value on a given day.
+
+\begin{acks}
+AI use: Claude Code helped write the code, run the experiments and draft this report. The author reviewed all of it.
+\end{acks}
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+
+% =====================================================================
+\clearpage
+\onecolumn
+\appendix
+
+\section{Reproducibility}
+\label{app:repro}
+The code, the generator, the scorers and the results are in the public repository \url{https://github.com/sl5035/kuroko} under the Apache 2.0 licence. The results, the page of commands and this report live in its \texttt{course} folder. Every random choice comes from a seed passed in explicitly, every model call that a score rests on keeps its model's name and raw reply, and every number from the runs reaches this report through a script rather than by hand. In the runs' own files \sys{rag} is called \texttt{rag-new}, \sys{timeline} is \texttt{timeline-full} and \sys{timeline-wide} is \texttt{wide-full}. % source: plan 10, step 8, and plan 13
+
+The fresh test is in \nolinkurl{course/results/fresh-comparison/}: its freeze and the freeze's hash, the one-line patch that lets the reading measure accept the new seeds, the hashes of the \FrWorkspaces{} workspaces' files, every answer with its grade and evidence, the index's picks, the analysis, the reading measure, the causes of wrong answers and the record of spend. Every system ran at commit \texttt{\FrHarnessCommit}, and the workspaces were generated at commit \texttt{\FrGeneratorCommit}, whose generator writes the first test's workspaces byte for byte. The page \nolinkurl{course/timeline-comparison.md} gives the commands, which took about 75 minutes on one laptop. The run cost \$\FrSpendTotal{} of a cap of \$150: \$\FrSpendPrepare{} to prepare the data folders, \$\FrSpendIndex{} for the index's notes, \$\FrSpendAnswers{} for the answers and \$\FrSpendGrade{} to grade them. Its tables are written by \texttt{fresh.py}, and the causes of wrong answers by \texttt{causes.py}. A separate script, \texttt{recompute.py}, uses only Python's standard library and reads the raw files again. It matched every accuracy, win, loss, $p$-value and median the verdicts rest on. % source: course/results/fresh-comparison (freeze.json, spend.json, recompute-output.txt), the run's logs for the time
+
+The earlier runs are kept beside it. The first test is in \nolinkurl{course/results/timeline-comparison/}, frozen at commit \texttt{e7222935}, and with its pilot it cost \$\TotalSpend. The follow-up that first scored the decision index is in \nolinkurl{course/results/decision-index/} and added \$\FuSpend, for \$\FuSpendAll{} against that study's cap of \$300. The app's final test is in \nolinkurl{course/results/app-final-test/}, and the app's build and that test spent \$\FinSpendBuild{} of a separate cap of \$\FinSpendCap. Their tables are written by \texttt{tables.py}, \texttt{followup.py} and \texttt{final.py}. % source: git log of chore/study-frozen, tables/followup-numbers.tex, course/results/app-final-test (spend.jsonl)
+
+\section{How the Methods Were Developed}
+\label{app:development}
+
+\paragraph{The presentation's run.} Table~\ref{tab:reread} counts the presentation's answers by the LLM judge. The slides showed the string-match scorer's counts, which were 2 lower for six versions because the scorer then marked answers such as ``on Sunday from 04:00 to 05:00 UTC'' wrong against the gold ``Sunday 04:00 to 05:00 UTC''. After that defect was fixed, the scorer agrees with the judge on all 1,645 answers. Without a check, the model already said ``not recorded'' on all 40 unanswerable questions, so the proposal's second hypothesis, that a check makes ``not recorded'' more reliable, was dropped. With every version under one prompt and no check, the timeline as built tied the baseline with change logs at 233 of 235 questions each, and line-level dates alone fixed all three stale-document questions. % source: plan 2.1, slides p8 to p10, findings-fair.md
+
+\begin{table*}[!h]
+\caption{The presentation's run, read again. Correct answers by the LLM judge, out of the number of questions in each column. Time and cost come from the presentation. On the slides the versions were called Plain RAG, RAG + re-check, RAG + history text, Timeline + check, Timeline no check, Timeline no dates and Timeline small model.}
 \label{tab:reread}
-% source: plan 2.1 (counts by the AI grader), slides p14 (median time and cost per answer), slides p7 and p13 (names on the slides)
+% source: plan 2.1 (counts by the judge), slides p14 (median time and cost per answer), slides p7 and p13 (names on the slides)
 \small
 \begin{tabularx}{\textwidth}{@{}p{0.22\textwidth}CCCCCCCC@{}}
 \toprule
@@ -409,332 +362,73 @@ Version & Tracker changes (80) & Conversation changes (17) & History (48) & Unch
 \sys{timeline-small}: on the small model & 80 & 14 & 48 & 50 & 39 & 231 & 2.3 & 0.04 \\
 \bottomrule
 \end{tabularx}
-% source: counts from plan 2.1 (AI grader), time and cost from slides p14
 \end{table*}
 
-\subsection{Reading at ingest}
-Table~\ref{tab:reading} in the appendix gives the precision and recall of extraction, of linking and of the verdict, and the cost of reading at ingest.
-\textbf{Missing statements cost the most.} On the test workspaces the reading kept \TestRecall{} of the statements of a decision's value: \TestRecallChat{} in chat, \TestRecallMeeting{} in meetings and \TestRecallDocument{} in documents. A change in other words than the first statement was read \TestRecallOther{} of the time. This is below the recall of 0.61 on the hand-labelled units, so the generated wording did not flatter the reader. A missed statement is silent. The record then holds the old value as the latest read, or nothing, and the answer model falls back on the hits. In the stale-container look above, 25 of the 40 change lines were never read, and that one cause accounts for most of the losses there. \textbf{False links cost less.} Of the pairs of read claims that the reading filed on one topic, \TestLinkPrecision{} were about the same decision (\TestLinkPrecisionN, interval \TestLinkPrecisionLow{} to \TestLinkPrecisionHigh), below the plan's bar of 0.9. Of the pairs about one decision, \TestLinkRecall{} were filed together (\TestLinkRecallN). Without topics found by meaning, linking recall was \TestOffLinkRecall. A false link would show in the harm check, where \sys{timeline-full} was \RuleAHarm{} points against \sys{rag-wide} on the unchanged and unanswerable questions. Those few losses were not traced to their cause. Switching topics by meaning off cost \CmpFullNoLinkingVsTimelineFullAtPrimaryGap{} points on the primary questions ($p = \CmpFullNoLinkingVsTimelineFullAtPrimaryP$), but \CmpFullNoLinkingVsTimelineFullAtPrimaryAtNewestShownIsNoGap{} points where the newest statement was not among the hits, so the links did more good than harm. % source: tables/reading.tex, tables/numbers.tex, study-runs/test/stale/FINDINGS.md
+\paragraph{The first test and the follow-up.} The first test ran 23 versions, including ablations of the timeline, a control that copied its layout, an agent with search tools, the product's own answer path and versions on the small model, on seeds 2001 to 2020. Its rule, that \sys{timeline} beat \sys{rag-wide} by 5 points, was not met under either of its two readings, and the one deciding comparison the timeline won was \sys{timeline-wide} against \sys{rag-wide} where the newest statement was not among the top 8 hits. The follow-up scored \sys{decision-index} and a control, \sys{rag-deep}, which fills the same budget from the product's own search. On ten workspaces \sys{rag-deep} reached \FuAccDeep\%, so about half of the index's gain over \sys{rag-wide} came from filling a larger budget at all. Table~\ref{tab:agreement} compares the judge with the author's blind grades from the first test. % source: course/results/timeline-comparison and decision-index
 
-\subsection{Can the AI grader be trusted?}
 \input{tables/agreement}
-The rule scorer and the AI grader disagreed on \Disagreements{} of the \AllAnswers{} answers. In \DisagreementsGraderStricter{} of them the AI grader rejected an answer the rule scorer accepted, most often one that held the gold value but gave another as current. \DisagreementsProduct{} of the \Disagreements{} were answers of \sys{product}. The author graded \HandGrades{} answers by hand, blind to the version, drawn to over-sample wrong answers and questions on which versions disagree (Table~\ref{tab:agreement}). The AI grader agreed with the hand grades on \HandAgree\% of them, with Cohen's kappa \HandKappa. Weighting each drawn answer by the size of its stratum estimates the agreement over every answer of the run at \HandWeightedAgree\%, with kappa \HandWeightedKappa. The AI grader called \HandGraderOnly{} answers correct that the author called incorrect, and \HandHandOnly{} incorrect that the author called correct. That one answer gave the gold value, 5\,MB parts for a large upload, and added an exception for uploads from mobile apps that the gold answer does not hold. The rule scorer and the author accepted it, and the AI grader did not. It is an answer of \sys{full-no-marks}, which is in no deciding comparison, so no result changes. The draw held only that one of the \Disagreements{} answers on which the AI grader and the rule scorer disagree, so the hand grades confirm the AI grader in general but do not settle those cases. % source: tables/numbers.tex, analysis-test.json agreement, test.jsonl.hand.jsonl
-The verdict of the rule does not rest on the AI grader alone. The rule scorer, which uses no model, ranks the deciding systems the same way on the primary questions: \sys{rag-wide} \RuleAccRagWide\%, \sys{wide-full} \RuleAccWideFull\%, \sys{same-layout} \RuleAccSameLayout\% and \sys{timeline-full} \RuleAccTimelineFull\%. Reading A rests on \DecOneLosses{} losses against \DecOneWins{} wins. To erase that loss, the AI grader would have to have misgraded at least \DecOneNetLosses{} of these answers, all against the timeline, while over every system it disagreed with the rule scorer on \Disagreements{} of \AllAnswers{} answers. Reading B rests on \DecSixLosses{} losses against \DecSixWins{} wins, and \sys{wide-full} trails under both graders. % source: tables/numbers.tex (accuracy by the rule, analysis-test.json)
 
-\subsection{Why answers were wrong}
-For every system, most wrong answers to the primary questions had one cause: the newest statement of the answer was not in what the model was shown (Table~\ref{tab:causes}). That held for \CausesRagLinesNotShown{} of the \CausesRagLinesWrong{} wrong answers of \sys{rag-lines} and \CausesRagWideNotShown{} of the \CausesRagWideWrong{} of \sys{rag-wide}. The second cause separates the timeline from the rest. Shown the newest statement, \sys{rag-wide} still gave the old value \CausesRagWideOldValue{} times and \sys{same-layout} \CausesSameLayoutOldValue{} times. \sys{timeline-full} did so \CausesTimelineFullOldValue{} times and \sys{wide-full} \CausesWideFullOldValue{} times. \sys{wide-full} differs from \sys{rag-wide} only by the records, so in its case the records turned the model away from evidence it had. For \sys{timeline-full}, a document dated by its last save adds to that. Three cases from the first ten workspaces show how. % source: tables/numbers.tex from causes-test.json
-
-\emph{A missed change.} A design document says an access token lives for 8 hours. The line was first written on 21 July, and the document was last saved on 5 October. On 24 September someone wrote in chat, ``12 hours, starting today.'' The reading read nothing from that line, nor from the document's. \sys{timeline-full} was shown both texts, the document dated 5 October and the chat dated 24 September, with no record, and answered 8 hours. \sys{rag-wide} was shown the same chat line and the document's line marked ``[first written 2026-07-21]'', and answered 12 hours. % source: study-runs/test/stale/FINDINGS.md, case 1
-
-\emph{A record that vouches for the old value.} A document says a failed build job is retried at most 3 times. A later chat message corrects it to 5. The reading kept the document's statement and missed the correction. So the record said, of 3, ``the latest read'', and \sys{timeline-full} answered 3 though the chat line was among its hits. \sys{wide-full} had the same record but also the line days, and answered 5. % source: study-runs/test/stale/FINDINGS.md, case 2
-
-\emph{The tier rule.} A document says an unacknowledged page is sent again after 30 minutes. In a meeting the team agreed on 5 minutes, and in a later meeting someone said that only pages at night would move to 1 hour. All three were read onto one topic. Speech never ends what was written, so 30 minutes stayed in force, and the later spoken line closed the 5-minute proposal as an equal-tier proposal does. The record listed 30 minutes and the night rule, and not 5 minutes. \sys{timeline-full} answered 30 minutes. This was the only loss in that slice that the tier rule decided. % source: study-runs/test/stale/FINDINGS.md, case 3
-
-% =====================================================================
-\section{Presentation Results Re-read}
-\label{sec:reread}
-
-For the presentation, seven versions of the answerer answered the same 235 questions over 8 made-up projects. Each version differs from another by one switch. Table~\ref{tab:reread} counts correct answers by the AI grader. % source: plan 2.1, slides p7
-
-The slides showed the rule scorer's counts, which were 2 lower for six versions (200, 191, 225, 229, 230 and 194). The rule scorer marked two right answers wrong, such as ``on Sunday from 04:00 to 05:00 UTC'' against the gold ``Sunday 04:00 to 05:00 UTC''. The AI grader marked them right. So the small model did not do best. It tied. % source: plan 2.1
-After a fix, the rule scorer agrees with the AI grader on all 1,645 answers, and its totals now equal the grader's (202, 193, 227, 231, 232, 196 and 231 of 235). % source: rule-scorer fix, 2026-12-12 (the brief for this edit)
-
-The presentation stated these results. The timeline with its check beat plain RAG by 12 points (95\% range 9 to 15, $p < 0.001$, by the rule scorer). It cited outdated sources in 3 of the 97 answers that changed, against 9 for plain RAG. Without dates, the timeline gave no gain. % source: slides p8
-H2 was not supported: without a check, the model already said ``not recorded'' on all 40 unanswerable questions. The median answer took 1.4 to 2.3\,s, against a limit of 4\,s, and the check added about 0.7\,s. All 100 hand grades matched the AI grader. % source: slides p9 and p10
-Read again, the run says five more things. % source: plan 2.1, findings 1 to 5
-
-\paragraph{1. The timeline and chunk history are tied.} On final answers the timeline won 5 questions against \sys{rag-history} and lost 1 (McNemar $p = 0.22$). Four of the five wins were right answers of \sys{rag-history} that the second model's check withdrew. Before the check, the two differed on one question of 235, where \sys{rag-history} named the old owner. % source: plan 2.1, finding 1
-
-\paragraph{2. Those four withdrawn answers all ask who owned an item on a given day.} The small checking model confirmed such an answer from spans (``X from day A until day B'') and not from a list of changes. That is an effect of form. It is real and small. % source: plan 2.1, finding 2
-
-\paragraph{3. For tracker fields a tie is built in.} Only the tracker's own record can change the believed owner, state or due date. For these fields the timeline holds the tracker's change log, and \sys{rag-history} has the same log in its chunk. No gain in accuracy is possible there. What is left is form, the answer with no model, and reach when the item's chunk is not found. % source: plan 2.1, finding 3
-
-\paragraph{4. Search was never under strain.} Search brought the gold evidence among its 8 hits for 195 of 195 answerable questions, at a median rank of 1 or 2. One made-up project holds 78 chat lines, 30 meeting segments, one document of under 1,000 characters and 11 issues, about 2,300 tokens of current text. The whole project is smaller than one timeline prompt, at 3,586 input tokens on average. A version that reads everything would have fitted. % source: plan 2.1, finding 4
-
-\paragraph{5. The three questions every version failed have one cause: the wrong clock.} Seven conversation changes had their old value in the design document, which kept it. In all seven, search brought both the document and the statement of the new value. The answer was right in the 4 where the new statement was dated after the document's last save. It was wrong in the 3 where the document was saved again, for other edits, on or after the day of the change. % source: plan 2.1, finding 5
-In one project, the document says ``A trial account may invite up to 20 colleagues'' from 2026-08-11, and it was saved 11 more times until 2026-10-05. A meeting on 2026-09-15 said 5. Search ranked the document first and that meeting second. The model was told that the newer statement counts. It read the document's date and answered 20. The model was not weak, and search did not miss. The date on the chunk was the date of the container, not of the claim. % source: plan 2.1, finding 5
-
-\paragraph{What this changes.} The gain over plain RAG came from the history in the context, which chunk metadata gives too. The data could not tell methods apart: search never missed, and each change was told in the question's own words. The timeline as built would not fix the three failures, since each new value was said in a meeting, and a spoken decision is at most a proposal. So the data, the baselines and the timeline all change before the run that counts (Section~\ref{sec:setup}). % source: plan 2.1 findings 4, 6 and 10, plan 3
-
-% =====================================================================
-\section{Follow-up: Reading at Ingest to Find, Not to Decide}
-\label{sec:followup}
-
-The timeline lost, but the run said why, and that pointed to a second method. This section tests it under a rule of its own, fixed before its test. The first study was finished before the follow-up began. % source: study-runs/reach/freeze/freeze.json
-
-\subsection{The idea}
-Two results of Section~\ref{sec:results} set it up. First, wrong answers had one main cause: the newest statement was not in what the model was shown (Table~\ref{tab:causes}). Shown it with the right dates, the model picked the current value nearly every time. Second, the timeline's reading failed where it had to decide. It kept \TestRecall{} of the statements, and each record built from the rest told the model which value was in force. % source: tables/numbers.tex, tables/causes.tex
-
-So the follow-up keeps a reading at ingest and takes the deciding away from it. A small model reads each chunk of chat, meeting or document once and lists what the chunk settles. For each statement it writes one plain sentence that names the thing and its value, and the question that sentence answers. It is told to judge nothing, neither what is true nor what is current. Those sentences are embedded beside the chunk. A question is then ranked against the chunks by meaning alone, and a chunk scores as the best of its own vector and its sentences' vectors. Chunks of a tracker item that the question names by its key come first. Then come the chunks that settle something, with every issue and pull request among them, and then the rest. The answer model is shown the chunks themselves with their dates and line days, laid out as \sys{rag-wide} lays out its hits. It never sees a sentence the small model wrote. This study calls it the \emph{decision index}. % source: packages/evals/results/decision-index/decision_index.py
-
-The difference from the timeline is what a mistake costs. A statement the reading misses is ranked lower, where the timeline's record would have vouched for the old value. A line listed by mistake takes one place in the prompt, and the answer model reads the line itself. One chat line of a test workspace says, ``To be clear, 100 is only for keys of the free plan. That's not a change to the default rate limit in general.'' The reading wrote, ``The free plan allows 100 keys.'' That sentence is wrong, and no answer can repeat it, since it is used only to rank the chunk. % source: decision_index.py, study-runs/reach/test/READ-BY-HAND.md
-
-The parts are known. Expanding a passage with the questions it answers is doc2query~\cite{nogueira2019doc2query}. Indexing self-contained statements is proposition retrieval~\cite{chen2024densex}. HyDE writes a made-up answer on the question's side~\cite{gao2023hyde}, and contextual retrieval has a model add a note to each chunk before it is embedded~\cite{anthropic2024contextual}. What is specific here is the split for facts that change. The model at ingest only helps to find. The model at question time decides, with every dated statement in front of it. And the index puts first what settles a value, so chatter cannot crowd out an old statement or a new one. % source: references.bib, each entry checked on 2026-12-12
-
-\subsection{Setup}
-\textbf{Two new systems on one budget.} The budget is \FuBudget{} characters of evidence, about what \sys{rag-wide}'s block held at its median on the practice workspaces. Both new systems take each next chunk of their ranking that still fits, and pass over one too long for the room left. \sys{decision-index} fills the budget from the index's ranking. \sys{rag-deep} fills it from the 50 top hits of the product's own search. It is the control for the budget and the layout, since it differs from \sys{decision-index} only in the ranking. The answer model, its instructions, the grader and the test workspaces are those of Section~\ref{sec:setup}. GPT-6 Luna, with reasoning switched off, reads for the index. % source: freeze.json answering and method, answers/budget.ts
-
-\textbf{What was fixed, and when.} The index's instructions, the embedding, the ranking and the budget were all fixed on the practice workspaces. On \FuPilotN{} practice primary questions the index answered \FuPilotIndex\% by the rule scorer, against \FuPilotWide\% for \sys{rag-wide} by the AI grader, in a pilot made outside the repository's own command. A freeze then recorded the hash of every changed file, the method's constants, the runs and the rule, before the index read any test workspace. The test workspaces are the first study's \TestWorkspaces. This is their second use. The first study's results on them had been seen in full, and the idea came from its errors. No setting was tuned on them (Section~\ref{sec:limits}). % source: freeze.json practicePilot, base and known
-
-\textbf{The rule} has four conditions, all read by the AI grader on the first run. (1) \sys{decision-index} answers at least 80\% of the \PrimaryQuestions{} primary questions, with 85\% as a higher bar. A bar is passed with room to spare only if the low end of the 95\% interval is at or above it. (2) It beats \sys{rag-wide} there by at least 5 points with Holm $p < 0.05$. (3) It beats \sys{rag-deep} the same way on the ten workspaces both answered. (4) On the unchanged and unanswerable questions of four workspaces it is no more than 1 point below \sys{rag-wide}. Time decides nothing, since the ranking was made before the run. The \$300 cap set the sizes: \sys{rag-deep} answered ten workspaces, and the other kinds of question were asked on four. % source: freeze.json rule and money
-
-\subsection{The rule's result}
-\input{tables/followup-deciding}
-
-\input{tables/followup-main}
-
-\textbf{Three conditions held, and the harm check did not.} Table~\ref{tab:followup-deciding} gives the rule and Table~\ref{tab:followup-main} the systems. \sys{decision-index} answered \FuCorrectIndex{} of the \FuNIndex{} primary questions, \FuAccIndex\%. The low end of its 95\% interval is \FuLowIndex\% by Wilson's interval and \FuOverLowIndex\% over workspaces, so both bars were passed with room to spare. It beat \sys{rag-wide}, at \FuAccWide\%, by \FuVsWideDiff{} points (\FuVsWideLow{} to \FuVsWideHigh, Holm $p$ \FuVsWideHolm), with \FuVsWideWins{} wins and \FuVsWideLosses{} losses. On the ten workspaces both answered, it beat \sys{rag-deep}, at \FuAccDeep\%, by \FuVsDeepDiff{} points (\FuVsDeepLow{} to \FuVsDeepHigh, Holm $p$ \FuVsDeepHolm). The fourth condition failed. On the \FuHarmN{} unchanged and unanswerable questions of four workspaces, \sys{decision-index} answered \FuHarmFirst{} and \sys{rag-wide} \FuHarmSecond. That is \FuHarmDiff{} points (\FuHarmLow{} to \FuHarmHigh, $p = \FuHarmP$), against the 1 point allowed. So the rule as fixed was not met, and this report does not claim that the index does no harm on facts that never changed. The bar the follow-up was set up to reach, 80 to 85\% of the primary questions, was passed. A second script, written apart from the analysis code, recomputed the three accuracies, both deciding comparisons and the harm check from the raw files. It matched every count and every $p$ value, and put the low end over workspaces at 89.9\% with another seed. % source: tables/followup-numbers.tex, study-runs/reach/test/recompute/recompute-output.txt
-
-\textbf{The harm check, read answer by answer.} This reading was made after the result was seen, and it changes nothing in the result. The two systems differed on four of the \FuHarmN{} questions. \sys{decision-index} won one, where \sys{rag-wide} said the vendor of the build machines was not recorded. It lost three. One loss is a real error. A meeting chunk holds a proposal of 30 minutes for a build's time limit, which is turned down, and four lines later ``Fine, go with 30'', said of another topic that had just been reopened. The index's reading listed that as a time limit of 30 minutes, the chunk was shown third, and the answer model gave 30 minutes against the gold 60. The other two losses give the gold value and add the rule for a narrower case, which the workspace does hold. One says ``up to 24 characters generally, or 15 characters in the mobile apps'' for a gold answer of 24. On that same question the AI grader accepted \sys{rag-wide}'s answer, ``at most 24 characters, except in the mobile apps, where the limit is 15 characters''. The rule scorer accepts both, and by it the two systems tie at \FuRuleHarmFirst{} of \FuRuleHarmN{} each. The check was also small. At \FuHarmN{} questions the loss allowed is less than one answer, so two systems that are equally good would fail it often by chance. One part of the question could be counted with no new answer. After the test, the filling of the budget was worked out for the \FuUnchangedKnown{} questions about an unchanged fact on all \TestWorkspaces{} workspaces. The chunk that states the gold value fit the budget for \FuUnchangedShown{} of them. So the index did not hide an unchanged fact on these workspaces, and what harm it does comes from what it shows beside that fact, as in the real error above. % source: study-runs/reach/test/READ-BY-HAND.md, posthoc.json harmDiscordant and scorers, ablation.json otherKinds
-
-\textbf{The grader is strict on one pattern, for every system.} The AI grader and the rule scorer disagree on 15 answers of \sys{decision-index}, and the freeze said each would be read. Thirteen give the gold value and add the narrower case, as above. In the other two the grader is right: it rejects ``9 retries (10 delivery attempts total)'' for a gold of 10, and accepts ``800 milliseconds'' for 800\,ms. The pattern is not the index's alone. On questions about a value now whose decision has a line about a narrower case, the grader rejected \FuNarrowerRejectedIndex{} of the \FuNarrowerHeldIndex{} answers of \sys{decision-index} that the rule scorer accepts, \FuNarrowerRejectedWide{} of \FuNarrowerHeldWide{} for \sys{rag-wide} and \FuNarrowerRejectedDeep{} of \FuNarrowerHeldDeep{} for \sys{rag-deep}. Where the decision has no such line, it rejected at most one for any of the three. It is the pattern of the one miss among the 200 hand grades of Section~\ref{sec:results}, where the author accepted such an answer and the grader did not. So the deciding comparisons do not rest on it. By the rule scorer the index answered \FuRuleIndex\% of the primary questions and \sys{rag-wide} \FuRuleWide\%, a difference of \FuRuleVsWideDiff{} points, and it led \sys{rag-deep} by \FuRuleVsDeepDiff. % source: READ-BY-HAND.md, posthoc.json narrower, notNarrower and scorers
-
-\subsection{Where the gain comes from}
-\textbf{The gain is reach.} \sys{decision-index} was shown the chunk that states the newest value for \FuShownIndex{} primary questions (\FuReachIndex\%), and \sys{rag-deep} for \FuShownDeep{} (\FuReachDeep\%). With that chunk shown, the two were right equally often, \FuRightShownShareIndex\% and \FuRightShownShareDeep\% of the time. Without it, they were right on \FuRightUnshownIndex{} and \FuRightUnshownDeep{} questions. So the answer model reads the same either way, and the index changes only what it is shown. The slices say the same (Table~\ref{tab:followup-slices} in the appendix). Where the product's standard search had already brought the newest statement among its top 8 hits, \sys{decision-index} and \sys{rag-wide} both answered \FuFoundFirst\%. Where it had not, the index answered \FuMissedFirst\% and \sys{rag-wide} \FuMissedSecond\%. % source: tables/followup-numbers.tex from report.json and analysis-test.json
-
-\textbf{About half of the gain needs no index.} \sys{rag-deep} beat \sys{rag-wide} by \FuDeepVsWideDiff{} points on its ten workspaces ($p$ \FuDeepVsWideP), on fewer input tokens (\FuTokensDeep{} against \FuTokensWide{} an answer). It uses the product's own search and reads nothing at ingest. It takes the first 50 hits, where \sys{rag-wide} takes 24 and then searches again among later texts, and it passes over a hit too long for the room left, so one long document cannot crowd out many short messages. That alone reached the lower bar on those workspaces, at \FuAccDeep\% (\FuLowDeep{} to \FuHighDeep). % source: tables/followup-numbers.tex, answers/budget.ts
-
-\textbf{The index adds the changes told in other words.} Against \sys{rag-deep}, the index gained nothing where the change was told in the words of the first statement (\FuDeepSameFirst\% against \FuDeepSameSecond\%). It gained \FuDeepOtherDiff{} points where the change was told in other words (\FuDeepOtherFirst\% against \FuDeepOtherSecond\%), and \FuDeepReferenceDiff{} where it was told by reference only, which is within chance at this size ($p = \FuDeepReferenceP$). A change made by editing the document was found by every system, since the line days date it and it stands under the topic's heading (\FuDocumentFirst\% against \FuDocumentSecond\% for \sys{rag-wide}). The gain is in chat and in meetings, at \FuChatDiff{} and \FuMeetingDiff{} points over \sys{rag-wide}. % source: tables/followup-slices.tex, tables/followup-numbers.tex
-
-\input{tables/followup-reach}
-
-\textbf{The flag does most of the work.} Table~\ref{tab:followup-reach} ranks each primary question four ways and counts how often the chunk with the newest value fits the budget. It was worked out after the test from the kept vectors and replies, with no new answer, and its filling names the same chunks as the answers command did for all \FuFillingChecked{} questions it could be checked on. Ranked by the chunks' own vectors alone, the gold chunk fits for \FuReachChunks\% of the questions. Putting first the chunks that settle something lifts that to \FuReachChunksSettled\%. The sentences' vectors without that order give \FuReachSentences\%, and both together \FuReachUsed\%, which is what the test measured. So most of the gain comes from knowing which \FuIndexSettledShare\% of the chunks settle anything, which keeps the chatter out of the budget. The sentences add one point on top of that and ten without it. On this benchmark an index that kept only the flag would do nearly as well. % source: tables/followup-reach.tex from study-runs/reach/test/ablation.json
-
-\textbf{Questions about the past gained too.} On the four workspaces where every kind of question was asked, the index answered \FuBeforeFirst\% of the \FuBeforeN{} questions about a value before its last change, against \FuBeforeSecond\% for \sys{rag-wide}, and \FuHistoryDiff{} points more over all \FuHistoryN{} history questions ($p$ \FuHistoryP). An older statement settles a value too, so the index ranks it first as well. Both systems answered every question about a tracker's values and every unanswerable one (Table~\ref{tab:followup-kinds} in the appendix). % source: tables/followup-numbers.tex, tables/followup-kinds.tex
-
-\subsection{What is left}
-\input{tables/followup-causes}
-
-\textbf{The \FuWrongIndex{} wrong answers} fall in three groups (Table~\ref{tab:followup-causes}, counted after the test). In \FuWrongNotShownIndex{} the newest statement was not shown. The reading had not flagged its chunk in \FuWrongNotFlagged{} of them, and in the rest the chunk was flagged but ranked too low. Of the \FuUnseen{} questions whose gold chunk was not shown, \FuUnseenReference{} had the change told by reference only and \FuUnseenChat{} in chat. A line like ``let's make it 5'' names no topic, so neither its own vector nor its sentence comes near the question. In \FuWrongMisread{} answers the newest statement was shown and the model still gave another value, mostly a change in other words that it did not take as the same thing. One question asks how many colleagues a trial account may invite. The thread that set 5 was shown first, and the later line ``free accounts can bring in at most 15 teammates'' third. Both new systems answered 5. \sys{read-all} answered all \FuMisreadReadAllRight{} of the \FuMisreadReadAllAnswered{} such questions it was asked, so the whole history let the model tie the two wordings together where about \FuChunksIndex{} chunks did not. The last \FuWrongRuleAccepts{} are answers the rule scorer accepts, the answers with an exception above and the one with 9 retries. % source: tables/followup-causes.tex from posthoc.json, READ-BY-HAND.md
-
-\textbf{Reading everything is still better where it fits.} On the ten workspaces both answered, \sys{read-all} answered \FuVsReadAllSecond\% and the index \FuVsReadAllFirst\%. The index won no question from it and lost \FuVsReadAllLosses. \sys{read-all} takes about \FuTokensReadAllTimes{} times the input tokens and \FuCostReadAllTimes{} times the cost of an answer. The index is for a workspace too large to read whole, and no such workspace was tested (Section~\ref{sec:limits}). % source: tables/followup-numbers.tex
-
-\textbf{Cost and time.} The index's reading cost \$\FuIndexUsd{} for a workspace of about \FuIndexChunks{} chunks, half of what the timeline's reading cost (\$\IngestPerWorkspace). It took a median of \FuIndexSeconds{} seconds a workspace at 24 calls at a time, and no reply was unreadable. An answer cost \FuCostIndex{} cents, against \FuCostWide{} for \sys{rag-wide}. The median answer took \FuMedIndex\,s, but that leaves out the embedding of the question and the ranking, which were made before the run. The ranking itself took \FuRankingMs\,ms a question. \sys{rag-deep}, whose time includes the product's search, took \FuMedDeep\,s, and that is the fairer guide to what the index would take inside the product. % source: tables/followup-numbers.tex from picks.summary.json and analysis-test.json
-
-% =====================================================================
-\section{The Index in the App: a Final Test on New Workspaces}
-\label{sec:final}
-
-The follow-up left two doubts. It used the test workspaces a second time, and its ranking ran outside the product. So the index was built into the app, and the whole app was tested once against the app as it was, on workspaces generated after the rule for reading the test was fixed. % source: course/results/app-final-test/freeze.json
-
-\subsection{What changed in the app}
-The old app is the product at commit \texttt{\FinOldCommit}. Its fast answer reads the 12 best hits of the product's hybrid search, with the fact timeline read from what people write and say, and the records of decisions built from it. The new app differs from it in four changes, each made to the product with its tests. % source: freeze.json old and new, the descriptions of the four pull requests into dev
-\begin{enumerate}
-\item \textbf{A deeper fill with line days.} The fast answer fills 12,000 characters of excerpts from up to 100 ranked hits, where it took the first 12. Each line of a document excerpt opens with the day it was first written, worked out by code as each version is stored. This brings \sys{rag-deep}'s fill and \sys{rag-lines}' clock into the product.
-\item \textbf{Notes at ingest.} A small model reads each chunk once as it arrives and lists the statements it settles, as the decision index did. Each statement gets a vector of its own. The notes are used only to rank, and the answer model never sees them.
-\item \textbf{Ranking by the notes.} An answer's evidence is ranked in four parts: the chunks of a tracker item the question names by its key, the first 3 hits of the plain hybrid search, the chunks that settle something, and the rest. A chunk not yet read counts as one that settles something. Inside each part, a chunk's place by meaning, from the nearer of its own vector and its nearest note, is fused with its place in the keyword search.
-\item \textbf{No timeline read from text.} The model's reading of text into claims, the records of decisions and the marks of replaced values are removed, and a migration deletes them. The timeline keeps only what a tracker's own record says, and the answer from that record with no model stays.
-\end{enumerate}
-The ranking differs from the follow-up's index in two ways, both chosen on practice workspaces. Keyword search is fused in, and the plain search's first three hits are kept whatever they settle. % source: the pull requests' descriptions, practice/*-vs-baseline.json
-
-\subsection{How it was tested}
-\textbf{Practice first.} Every setting was chosen on the \FinPracticeWorkspaces{} practice workspaces, and each run was read against the old app by the final test's own script (Table~\ref{tab:final-practice}). The deeper fill alone took the app from \FinPracticeBaseAcc\% of the \FinPracticeN{} primary questions to \FinPracticeFillAcc\%, with no reading at ingest, but it did not meet the rule. Then \FinRankingsTried{} rankings by the notes were tried on top of it. Of these, \FinRankingsMet{} met the rule, and the last of them was kept, at \FinPracticeRankAcc\%. The whole app, with all four changes, then answered \FinPracticeStackAcc\% and met the rule. Since several rankings were tried on the same workspaces, these numbers flatter the one kept. A review's fixes changed the answer path in a few lines after that run, and the freeze lists the files. % source: tables/final-practice.tex, freeze.json practice
-
-\input{tables/final-practice}
-
-\textbf{New workspaces.} The rule, the two commits, the commands, and the hashes of the script that applies the rule and of the run's own script were written into a freeze file, whose hash begins \texttt{\FinFreezeHash}. Only then did the generator write \FinWorkspaces{} workspaces, from seeds \FinSeedFirst{} to \FinSeedLast. They draw on the test half of every wording pool and the test themes, as the first study's test workspaces did, and no workspace of these seeds had existed before. At the new commit the generator writes the practice workspaces and two of the first study's test workspaces exactly as at the old one, by their files' hashes. Each app prepared its own homes from the same copied files and answered all \FinPerWorkspace{} questions of every workspace through its own product path, both apps at the same time. Claude Sonnet 5.5 graded every answer, through scoring code identical at both commits. The freeze allowed one thing after the start: asking again an answer that ended in a provider error. At the end no answer was missing, failed or ungraded. % source: freeze.json workspaces, grading and running, final-test.json gaps, file times of freeze.json and the workspaces
-
-\textbf{The rule} has four conditions, and all must hold (Table~\ref{tab:final-rule}). (1) The new app answers at least 85\% of the \FinPrimaryN{} primary questions, and the low end of the 95\% interval is at least 80\%. (2) It leads the old app there by at least 20 points, with exact McNemar $p<0.05$. (3) On the \FinHarmN{} questions about a fact that never changed or is not in the sources, the low end of the paired difference's 95\% interval is no lower than $-2$ points. The follow-up's harm check had \FuHarmN{} questions. (4) The median answer is at most 300\,ms slower than the old app's, and the 95th percentile is at most 8\,s. % source: freeze.json rule
-
-\input{tables/final-rule}
-
-\input{tables/final-main}
-
-\subsection{The result}
-\textbf{All four conditions held.} The new app answered \FinCorrectNew{} of the \FinPrimaryN{} primary questions, \FinAccNew\% (Table~\ref{tab:final-main}). The low end of its interval is \FinLowEnd\%, the lower of Wilson's \FinWilsonLow\% and \FinOverLow\% over workspaces. The old app answered \FinCorrectOld, \FinAccOld\%, near the \AccProduct\% that the product's path answered in the first study. The lead is \FinLeadDiff{} points: the new app was right on \FinLeadWins{} questions the old app got wrong, and wrong on \FinLeadLosses{} it got right ($p = \FinLeadP$). On the harm set the new app answered \FinHarmFirst{} and the old app \FinHarmSecond{} of \FinHarmN, \FinHarmDiff{} points with a low end of \FinHarmLow, so it gained there rather than lost. The median answer took \FinMedNew\,ms against \FinMedOld, and the 95th percentile \FinPNew\,ms against \FinPOld. The rule scorer, which accepts an answer that holds the gold value anywhere, gives the new app \FinRuleNew\% of the primary questions and the old app \FinRuleOld\%, so the lead does not rest on the AI grader's strictness. % source: tables/final-numbers.tex from final-test.json and analysis-new.json, analysis-old.json
-
-\textbf{Practice predicted the new app.} The whole app answered \FinPracticeStackAcc\% of the practice primary questions and \FinAccNew\% of the new ones. The old app answered \FinPracticeBaseAcc\% on practice and \FinAccOld\% here. % source: tables/final-numbers.tex
-
-\textbf{What the old app got wrong.} Of the \FinChangedN{} questions about a fact that changed, the old app gave an older value for \FinOutdatedShareOld\%, and the new app for \FinOutdatedShareNew\%. The old app also said ``not recorded'' on \FinNotRecordedOld{} questions whose answer the sources hold, and the new app on \FinNotRecordedNew. Neither made up an answer. The gain was largest where the last change was told in a meeting or in chat, not in a document. Where it was told in a meeting, the new app answered \FinMeetingNew\% against \FinMeetingOld\%, in chat \FinChatNew\% against \FinChatOld\%, and in a document \FinDocumentNew\% against \FinDocumentOld\%. Where a document was saved again after its change, it answered \FinStaleNew\% against \FinStaleOld\% (Table~\ref{tab:final-asks} in the appendix). % source: tables/final-numbers.tex, tables/final-asks.tex from analysis-*.json outcomes and slices
-
-\textbf{One kind of question got worse.} On the \FinOnDayN{} questions that ask who held a tracker item on a given day, the new app answered \FinOnDayNew{} and the old app \FinOnDayOld. Read one by one after the test, each of the new app's wrong answers there is one line that names a reassignment made after the day asked about, instead of the owner on that day. These questions are history, which the harm check leaves out, so the rule could not see this. The cause is not yet traced. The presentation's run lost answers of this same kind to the second model's check of an answer's lines (Section~\ref{sec:reread}), so that check is one place to look. It needs a fix before the app is released. On the other kinds of question about a tracker's values, the new app lost at most one question to the old app in each. % source: course/results/app-final-test/read-by-hand.md, tables/final-asks.tex
-
-\textbf{Cost and time.} An answer of the new app costs about \FinCostTimes{} times as much, \FinCostNew{} cents against \FinCostOld, since it reads \FinTokensNew{} input tokens against \FinTokensOld. Each answer also sends up to 12,000 characters of the user's sources to the model's provider. Preparing a workspace became cheaper and faster, \$\FinPrepUsdNew{} and about \FinPrepMinNew{} minutes against \$\FinPrepUsdOld{} and about \FinPrepMinOld{} minutes, since one short reading of each chunk replaced the reading of every text into claims and the linking of decisions. These times are by wall clock on one laptop. The new app answered \FinFromRecordNew{} questions from the tracker's record with no model, and the old app \FinFromRecordOld. % source: tables/final-numbers.tex from final-test.json reported
-
-% =====================================================================
-\section{Discussion}
-\label{sec:discussion}
-\paragraph{The premise held, and the cheap fix was enough.} Shown chunks dated by their container, the model gives a re-saved document's old value almost every time (\SliceRagStaleContainerTrue\% correct, against \SliceRagStaleContainerFalse\% when the document was not saved again). The claim's first sentence holds: a chunk's date is the wrong clock. But the right clock needs no reading. Line days, worked out by code from the stored versions of a document, put \sys{rag-lines} at \SliceRagLinesStaleContainerTrue\% on the same questions. \sys{timeline-full} and \sys{rag-lines} tied on the primary questions overall (\CmpTimelineFullVsRagLinesAtPrimaryDiff{} points, $p = \CmpTimelineFullVsRagLinesAtPrimaryP$), and on the stale container the line days did better. So the right clock matters more than the timeline that was meant to supply it.
-
-\paragraph{The model trusts a record over the evidence.} Given a record that names a value as the latest read, the model answers with that value, even when a newer statement sits among its excerpts. That makes a record a strong lever in both directions. Where the record was right and reached a change that search missed, it helped (claim C, over the wider search). Where the reading had missed a statement, or the verdict called a change a conflict, the record was confidently wrong and the model followed it. The reading missed more than half the statements of a decision's value. A record built from half the statements is worse than no record, since a missing record leaves the model to weigh the excerpts itself, and it does that well when they are dated right.
-
-\paragraph{Reach mattered more than form.} The wider search gave \sys{rag-wide} \CmpRagWideVsRagLinesAtPrimaryDiff{} points over \sys{rag-lines}, the largest effect of any one change but reading everything. Where the newest statement was among the 8 hits, the systems with no records were right \SliceRagLinesNewestShownYes\% of the time (\sys{rag-lines}), and \sys{timeline-full} \SliceTimelineFullNewestShownYes\%. Where it was not, the systems on 8 hits were nearly all wrong (\sys{rag-lines} \SliceRagLinesNewestShownNo\%, \sys{timeline-full} \SliceTimelineFullNewestShownNo\%). And a workspace of this size fits in the prompt, where the model, shown everything in date order, picked the current value of nearly every decision itself, in about the time of one search and one call.
-
-\paragraph{A reading at ingest helps when it only finds.} The follow-up kept a reading at ingest and changed its job (Section~\ref{sec:followup}). The timeline's reading had to say which value is in force, and a reading that keeps half the statements cannot say that. The index's reading only marks which chunks settle something, and in what words, and the answer model decides from the dated chunks themselves. On the same budget that answered \FuAccIndex\% of the primary questions, against \FuAccWide\% for \sys{rag-wide}. A miss by the reading now costs a rank, not a wrong record. So the first run's lesson is not that reading at ingest is useless. It is that what a model read should not be shown to the answer model as the truth. Two cheaper lessons came with it. Filling the budget from deeper in the product's own ranking gave about half of the gain with no reading at all. And most of the index's gain came from one flag for each chunk, whether it settles anything. % source: tables/followup-numbers.tex, tables/followup-reach.tex
-
-\paragraph{The app now follows most of this.} The final test (Section~\ref{sec:final}) put three lessons into the product at once: line days with a deeper fill, an index used only to find, and no records read from conversation. Together they took the app from \FinAccOld\% to \FinAccNew\% of the primary questions on workspaces no run had seen, and gained on facts that never changed too. The test cannot say what each change gave alone. The practice runs suggest it: the deeper fill alone took the old app from \FinPracticeBaseAcc\% to \FinPracticeFillAcc\%, and the ranking by notes added most of the rest. Reading the whole workspace when it fits is not built yet. % source: tables/final-numbers.tex, tables/final-practice.tex
-
-\paragraph{What a meeting assistant should put in its model's context.} From this run: every text of the workspace, oldest first, while it fits, and past that a wide search whose document lines carry the day they were first written. A record built by code from a tracker's own history did no harm: every timeline in Table~\ref{tab:kinds} answered every question about a tracker's values correctly. A record built by a model's reading of free text should not be shown as the value in force until that reading keeps far more of the statements than it does now, and a conflict should not leave the older value in force. For the product, that means keeping the tracker's record and the route with no model, and widening the phrasings that route reads. It means adding line days and the wider search to the fast path, and reading the whole workspace when it fits. The decision records should stay off the fast path until the reading is fixed. The timeline's dating rules were sound where they had their inputs. The weak part was the reading that feeds them. From the follow-up, for a workspace too large to read whole: fill the prompt from deeper in the ranking, and put first the chunks that an index marks as settling something. That index failed its harm check by two answers of \FuHarmN. Built into the app, it passed a harm check of \FinHarmN{} questions on new workspaces.
-
-% =====================================================================
-\section{Limitations}
-\label{sec:limits}
-
-\begin{itemize}
-\item \textbf{The layout beat the reading, but not on equal dates.} \sys{same-layout} beat \sys{timeline-full}. Its document lines carry the day they were first written, and \sys{timeline-full}'s hits carry a document's last save, as fixed before the run. So comparison 2 and claim A measure the reading together with that difference. \sys{wide-full} has the line days under its records, and it did not beat \sys{rag-wide} either. % source: plan 9, "What could go wrong", answers/shown.ts
-\item \textbf{False links.} Topics found by meaning can join two decisions that are not about the same question, and a right answer turns wrong. The unchanged questions and the linking precision show it. The plan kept the change only at a precision of 0.9 or more on practice workspaces. It reached \PilotAfterLinkPrecision{} there, and \TestLinkPrecision{} on the test workspaces, and was tested anyway by the owner's choice. % source: plan 9, "What could go wrong", reading/practice-known.json, the test reading
-\item \textbf{Lines about a narrower case read as the decision.} On practice, showing the reading model the decisions on record made it read more of these lines as the decision itself (\PilotAfterNarrower, against \PilotBeforeNarrower{} before). On test wording the reading made this error with or without the fix (\TestNarrower{} with it, \TestOffNarrower{} on the homes without linking), so the wording held for test, not only the fix, causes it. % source: reading/practice-known.json, reading/test.json
-\item \textbf{Some analyses came after the run.} The stale container split by where the change was told, plain chunks on the stale container, the causes of wrong answers and the cases were chosen after the answers were seen. They explain the result and decide nothing. The causes look covered only the first ten workspaces and rests on the stored replies of the reading model, which are kept by hash without their request. % source: study-runs/test/analyze.sh comments, study-runs/test/stale/FINDINGS.md
-\item \textbf{One run.} The plan had the deciding systems answer three times. The budget allowed one, so the run-to-run spread is not measured, and the first run decides. % source: freeze.json testRun.decidingRun
-\item \textbf{Not every system on every workspace.} For the \$300 cap, \sys{read-all} answered half the test workspaces (2001 to 2010) and \sys{agent} four (2001 to 2004), as fixed before the run. Their comparisons pair only the questions both systems answered. The version with the days left out of the timeline's records was not run. % source: study-runs/test/RUN-NOTES.md, freeze.json testRun.agent
-\item \textbf{The agent and the product ran on the real date.} They answer through a whole core, whose day is the day of the run and not the workspace's last day, which the other systems are told. The agent's instructions still mention the timeline's records and tool, though neither was offered to it. A few calls of the product's (the embedding of its first search, and line checks still running when an answer ends) may be missing from its cost. % source: agent and product versions' notes, 2026-12-12
-\item \textbf{Workspaces that fit in a prompt.} One test workspace fits in the answer model's prompt whole, so \sys{read-all} is a strong bound here. Larger workspaces, where it does not fit, were not tested.
-\item \textbf{Wording written by one hand is still a template.} The extraction numbers on it are an upper bound. A public benchmark comes after the deadline. % source: plan 9, "What could go wrong"
-\item \textbf{Worlds built by the system's designer favour the system.} The controls where the timeline should not help (unchanged decisions, the half without a stale document, tracker fields) are reported with the same weight as the slices where it should. % source: plan 9, "What could go wrong"
-\item \textbf{Made-up projects and one family of answer models.} No real team's data is used, and the answers come from one model family. % source: slides p10, "Limits"
-% Check with the owner: the plan names no second grader, while the proposal's notes had a classmate double-label 50.
-\item \textbf{One hand grader.} The author, who built the system, grades by hand. The grades are blind to the version, but there is no second grader.
-\item \textbf{The follow-up used the test workspaces a second time.} Its idea came from the first run's errors on these workspaces, whose results had been seen in full. Its settings were fixed on practice workspaces and frozen before the index read a test workspace. A second use is still weaker evidence than a first. The final test ran on workspaces from new seeds (Section~\ref{sec:final}), but it tested the app's version of the index against the old app, not the follow-up's comparisons. % source: freeze.json known, course/results/app-final-test/freeze.json
-\item \textbf{The follow-up's instructions were written with the generator in view.} The generator's source had been read, the test wording among it. The index's instructions name the kinds of statement and of look-alike line that the benchmark has. Their wording and their example were fixed on practice workspaces alone. % source: freeze.json known
-\item \textbf{Putting settled chunks first leans on the benchmark.} Every primary question's answer stands in a chunk that settles a value, and the reading flagged \FuGoldFlaggedShare\% of those chunks. A chunk the reading passes over is all but lost, which was the cause of \FuWrongNotFlagged{} wrong answers. On real text the share of such misses is not known. % source: freeze.json known, tables/followup-numbers.tex
-\item \textbf{The follow-up's harm check was small, and it failed.} It covers \FuHarmN{} questions on four workspaces. The index may do harm on unchanged facts, as in the one real error found there, and this run cannot size it. The harm did not come from hiding the fact, whose chunk fit the budget for every such question on all the workspaces. The app's version later passed a check of \FinHarmN{} questions on \FinWorkspaces{} new workspaces, against the old app rather than \sys{rag-wide}. % source: tables/followup-numbers.tex, tables/final-numbers.tex
-\item \textbf{The follow-up's ranking ran outside the product.} A script ranked the chunks before the run, and the answers command only opened them. The measured time leaves out the question's embedding and the ranking, and the index is not yet part of the product's search. \sys{rag-deep} answered ten workspaces, and the other kinds of question were asked on four. It was one run, and none of its answers was graded by hand. The ranking now runs inside the product's search, and the final test's times include it. % source: freeze.json known and testRun, course/results/app-final-test
-\item \textbf{The final test compares two whole apps.} It shows that the four changes together beat the old app, not what each one gave. The practice runs show the steps, on the workspaces where the settings were chosen. % source: tables/final-practice.tex
-\item \textbf{The final test ran no strong baseline.} Only the old app answered the new workspaces. \sys{rag-wide}, \sys{read-all} and the follow-up's index did not, so the test says nothing new about them, and reading the whole workspace may still do better where it fits. The new workspaces are the size of the first study's, so each still fits in the answer model's prompt. % source: course/results/app-final-test/freeze.json
-\item \textbf{The final test was one run with no hand grades.} The AI grader decided it alone. The rule scorer gives the same direction (\FinRuleNew\% against \FinRuleOld\%), and the AI grader agreed with the author on \HandAgree\% of the first study's hand grades, but none of the final test's answers was graded by hand. % source: tables/final-numbers.tex, tables/numbers.tex
-\item \textbf{The final test's freeze rests on the author's record.} Its hash was not published before the run. That it was written before the workspaces rests on the files' times and the author's log. % source: file times of freeze.json and the workspaces
-\item \textbf{The rule did not look at every kind of question.} Its harm check covers facts that never changed and questions the sources cannot answer. Questions about history are outside it, and one kind of them got worse (Section~\ref{sec:final}). % source: freeze.json rule, read-by-hand.md
-\item \textbf{Time.} The run reached the plan's last cut, with the agent baseline, but parts of the plan run after the deadline: the public benchmark, an existing memory product as a baseline, larger workspaces, and repeat runs. So the study says nothing yet about natural wording written by many hands, about memory products such as Graphiti or Mem0, or about workspaces too large to read whole. % source: plan 10, step 10, and plan 11
-\end{itemize}
-
-% =====================================================================
-\section{Changes from the Proposal}
-\label{sec:changes}
-
-Table~\ref{tab:changes} in Appendix~\ref{app:changes} sets what the proposal promised beside what was done, and says why. Three changes matter most.
-\begin{itemize}
-\item \textbf{The question.} The proposal asked whether a fact timeline beats plain RAG. The presentation's gain over plain RAG came from history in the context, which chunk metadata gives too. So the study now asks what context the model needs, with a claim in five parts and a rule fixed before the run.
-\item \textbf{The baselines.} Plain RAG was too weak. The published work finds simple baselines strong, and a gain from layout alone. The baselines now carry change logs and line dates, and one copies the timeline's layout.
-\item \textbf{H2 is dropped as a hypothesis.} Without a check, the model already said ``not recorded'' on all 40 unanswerable questions. Those questions stay, as the harm check. % source: slides p10
-\end{itemize}
-The data, the hand grades, the models and the budget changed too, as the table shows. The follow-up of Section~\ref{sec:followup} was not in the proposal. It was added after the first run, under its own rule. Nor was the final test of Section~\ref{sec:final}, which built the follow-up's index into the app and tested the whole app on new workspaces under a third rule.
-
-% =====================================================================
-\section{How the TA's Feedback Was Addressed}
-\label{sec:feedback}
-
-Table~\ref{tab:feedback} in Appendix~\ref{app:feedback} lists the feedback from the TA meeting before the proposal, and the proposal grader's request, beside what this study does about each. In short:
-\begin{itemize}
-\item \textbf{Research, not a product.} The hypotheses became a claim in five parts, each with its own control in the data, and a rule fixed before the run.
-\item \textbf{A concrete evaluation.} Correct, outdated and made-up answers are each counted, and unanswerable questions are the harm check.
-\item \textbf{Latency against accuracy.} Each change of the timeline is switched off in turn, every one-call system also runs on the small model, and every system is a point on the chart (Figure~\ref{fig:pareto}).
-\item \textbf{A trusted grader.} The AI grader is checked against 200 blind hand grades in a full table with kappa (Table~\ref{tab:agreement}). % source: plan 7
-\item \textbf{A solo scope.} The plan is cut in three, and each cut leaves a report that stands. % source: plan 11
-\end{itemize}
-
-% =====================================================================
-\section{Reproducibility}
-\label{sec:repro}
-The code, the generator, the scorers and the results are in the public repository, the results, the page of commands and this report in its \texttt{course} folder. Every random choice comes from a seed passed in. Every model call a score rests on keeps its model's name and its raw reply. Every number of the run in this report reaches it through a script, never by hand. The few counts from the exploratory look at causes are copied from that look's files, which the source comments name. % source: plan 10, step 8, and plan 13
-The repository is \url{https://github.com/sl5035/kuroko}, under the Apache 2.0 licence. The settings of the run that counts were frozen at commit \texttt{e7222935} and written down in \nolinkurl{packages/evals/results/timeline-comparison-freeze.json} (commit \texttt{9a086459}, now kept as \nolinkurl{course/results/timeline-comparison-freeze.json}): every instruction's hash, the models and efforts, the seeds, the best one-call baseline, the rule's two readings and the seven deciding comparisons. The page \nolinkurl{course/timeline-comparison.md} gives the commands. The run's answers, grades, evidence, analysis and the independent recomputation are in \nolinkurl{course/results/timeline-comparison/}. A small run, one practice workspace and a few systems, takes under an hour and costs a few dollars. The run that counts took an afternoon on one laptop. With the pilot and everything before it, the recorded spend was \$\TotalSpend: \$\SpendAnswers{} for answers, \$\SpendPrepared{} for reading at ingest and \$\SpendGraded{} for grading. The tables and the figure of this report are written from the run's files by the script \texttt{tables.py} beside it, and the causes of wrong answers by \texttt{causes.py}.
-The follow-up's script, its freeze, its answers, grades, evidence and analysis, the independent recomputation and the looks made after its test are in \nolinkurl{course/results/decision-index/}. Its freeze pins the hash of each file changed on commit \texttt{\FuFreezeCommit}, with the whole change as a patch. Nothing was committed before its test, so the commit that holds the freeze was made after the run. That the freeze came before the test rests on the author's own record, not on a public one. The follow-up added \$\FuSpend{} to the recorded spend, which makes \$\FuSpendAll{} in all: \$\FuSpendPractice{} on practice workspaces, \$\FuSpendIndex{} for the index's reading of the test workspaces, \$\FuSpendAnswers{} for answers and \$\FuSpendGrading{} for grading. Its tables are written by \texttt{followup.py}. % source: git log of chore/study-frozen, LICENSE, tables/numbers.tex (spend from the run's own files)
-The final test is in \nolinkurl{course/results/app-final-test/}: its freeze and the freeze's hash, the script that applies the rule, the run's own script, the hashes of the \FinWorkspaces{} workspaces' files, every answer with its grade and the evidence it was shown, both analyses, the practice runs and the record of spend. The test ran at commit \texttt{\FinNewCommit}. Outside the \texttt{course} folder, the development branch as merged differs from it only in two sentences of documentation. The new workspaces can be written again by the repository's generator from their seeds, and their hashes checked. The build of the four changes and the final test had a cap of their own, \$\FinSpendCap, and spent \$\FinSpendBuild: \$\FinSpendBefore{} on practice runs and checks, and \$\FinSpendTest{} on the final test. Its tables are written by \texttt{final.py}. % source: course/results/app-final-test (result.md, freeze.json, spend.jsonl), tables/final-numbers.tex
-
-% =====================================================================
-\section{Conclusion}
-\label{sec:conclusion}
-When a team's facts change, an LLM needs the statement that changed them in its context, dated by when it was said and not by when its container was last saved. Under a rule fixed before the run, Kuroko's fact timeline did not beat a wider search with line days, and reading the whole workspace beat both, inside the meeting's time budget. The timeline's records helped only where they reached a change the search had missed, and they misled the model wherever the reading at ingest had missed a statement. For the product, the run says to keep the tracker's record and the route with no model, to add line days and the wider search, and to leave the decision records out of answers until the reading keeps most of what people say.
-
-A follow-up kept a reading at ingest and used it only to find. An index of what each chunk settles, with the answer model reading the chunks themselves, answered \FuAccIndex\% of the primary questions on the budget of the best existing one-call method, which answered \FuAccWide\%. It failed its own harm check by two answers of \FuHarmN. So a reading at ingest earns its place when it helps to find the statement that changed a fact, and loses it when it tells the model which statement is true.
-
-That index was then built into the app, with line days and a deeper fill, and the records read from conversation were removed. On \FinWorkspaces{} workspaces generated after its rule was fixed, the app answered \FinAccNew\% of the primary questions against \FinAccOld\% before, gained on facts that never changed, and answered a median \FinMedSlower\,ms slower. Questions about who held a tracker item on a given day got worse, and need a fix before the app is released.
-
-\begin{acks}
-AI use: Claude Code helped write the code, run the experiment and draft this report. The author reviewed all of it.
-\end{acks}
-
-\bibliographystyle{ACM-Reference-Format}
-\bibliography{references}
-
-% =====================================================================
-\clearpage
-\onecolumn
-\appendix
-\section{Further Tables}
+\section{Further Results of the Fresh Test}
 \label{app:tables}
 
-\input{tables/reading}
+\input{tables/fresh-asks}
 
-\input{tables/slices}
-
-\input{tables/kinds}
-
-\input{tables/ablation}
-
-\input{tables/small}
-
-\input{tables/causes}
-
-\input{tables/pilot}
-
-\input{tables/followup-slices}
-
-\input{tables/followup-kinds}
-
-\input{tables/final-asks}
-
-\paragraph{The rule scorer and the AI grader.} Of the \AllAnswers{} answers of the run that counts, the rule scorer and the AI grader disagree on \Disagreements. The AI grader decides. Each disagreement is listed with the question, the gold value and the answer in \texttt{analysis-test.disagreements.jsonl} among the run's results in the repository. % source: tables/numbers.tex from the test analysis
-
-\paragraph{The freeze file.} It holds the commit and whether its tree was clean, the hash of every instruction the models are given, the extraction's output limit and the number of decisions on record shown to it, each model with its effort and price, the practice and test seeds and the chatter, the best one-call baseline, the rule's two readings in words, the seven deciding comparisons and the two harm checks, the systems of the test run and the practice pilot's accuracy for each system. % source: freeze.json
-
-\paragraph{The follow-up's freeze file.} It holds the commit and the hash of every file changed on it, with the whole change kept as a patch. It holds the index's script and instructions by their hashes, its models and constants, the budget, the seeds, the two bars, the rule's four conditions in words, the two deciding comparisons and the harm check, the comparisons reported beside them, the runs, the money, the practice pilot, and six things known to weaken the test. % source: study-runs/reach/freeze/freeze.json
-
-\paragraph{The final test's freeze file.} It holds the question, the two commits with what each app is and the commands that prepare and answer with it, the seeds and the command that generates their workspaces, the rule's four conditions in words with the bootstrap's seed, the grader with the hash of its code at both commits, how the run is laid out and what may be done again, the hashes of the script that applies the rule and of the run's script, the money's cap and limits, and the practice run of the whole app with the files of the answer path changed since. % source: course/results/app-final-test/freeze.json
+\input{tables/fresh-reading}
 
 \clearpage
-\section{Changes from the Proposal, in Full}
+\section{Changes from the Proposal}
 \label{app:changes}
+
+Three changes matter most. The proposal asked whether a fact timeline beats plain RAG. The presentation's gain over plain RAG came from history in the context, which chunk metadata provides too, so the study asks what context the model needs and compares the timeline with stronger baselines under a rule fixed before each test. The decision index was not in the proposal. It came from the first test's errors, and the fresh test compares it with everything else on new workspaces. Finally, the second hypothesis was dropped, because without a check the model already said ``not recorded'' on all 40 unanswerable questions. Those questions stay in the checks of no harm. Table~\ref{tab:changes} gives the full comparison.
 
 \begin{table}[!h]
 \caption{What the proposal promised, what was done, and why.}
 \label{tab:changes}
-% source: proposal 1 to 6 (H1 +10 points, H3 5 times, 12 projects, 560 questions, 4 s, 30 s, $186, $223, 20%, models), notes 3.4 (measures), slides p8 to p14 (235, 8, 100, 6, 1.4 to 2.3 s, $4.90), slides p10 (all 40), plan 6.1 (12 workspaces, 400 questions), plan 9 (300 ms), plan 12 ($250), plan 7 (200 hand grades), brief and docs (models, no model on the Mac)
+% source: proposal 1 to 6, notes 3.4, slides p8 to p14, plan 6.1, 7, 9 and 12, brief and docs
 \small
 \begin{tabularx}{\textwidth}{@{}p{0.13\textwidth}LLL@{}}
 \toprule
 Topic & Proposed (October 26) & Done & Why \\
 \midrule
-Question & Does a fact timeline make quick answers more correct and less outdated than plain RAG? H1: +10 points. & What does the model need in its context when facts change? The wrong-clock claim in five parts, a harm check, and a rule fixed before the run. & The presentation's gain over plain RAG came from history in the context, which chunk metadata gives too (Section~\ref{sec:reread}). \\
-Baselines & Plain RAG, and RAG that re-checks its sources & Chunks with change logs, with line dates, with a wider search, the same layout, reading everything, and an agent & The published work finds simple baselines strong, and a gain from layout alone. \\
-H2 & A check makes ``not recorded'' more reliable & Dropped as a hypothesis. Unanswerable questions stay, as the harm check. & Without a check, the model already said ``not recorded'' on all 40. \\
-Data & 12 made-up projects and 560 test questions, text written by a model & Presentation: 235 questions on 8 projects, text from templates. Report: a team profile with \TestWorkspaces{} test workspaces, \PrimaryQuestions{} primary questions, and hand-written wording kept apart for test & The live app was built first, so the presentation's run was smaller. The templated text was too kind. \\
-Timeline & Fed by the tracker and by conversation & Presentation: the tracker only. Report: conversation reading measured, three changes built, and one fix to the reading after the practice pilot & Nothing of the conversation reading had been measured, and all three failures were conversation changes. \\
-Deeper search & H3: helps multi-step questions only, at 5 times the latency & Not in the presentation. Report: the \sys{agent} baseline, on four test workspaces & Time and money. \\
+Question & Does a fact timeline make quick answers more correct and less outdated than plain RAG? H1: +10 points. & What should the context hold when facts change? Seven ways to build it, compared on fresh workspaces under a rule written before they existed. & The presentation's gain over plain RAG came from history in the context, which chunk metadata gives too (Section~\ref{sec:problem}). \\
+Method & A fact timeline fed by the tracker and by conversation & The timeline as proposed, measured and improved, and a second method, the decision index, which uses the model at ingest only to find evidence & The timeline lost to a wider search in the first test, and its errors pointed to the index. \\
+Baselines & Plain RAG, and RAG that re-checks its sources & Plain RAG, line-level dates, a wider search and reading everything. The first test also had a layout control and an agent & Published work finds simple baselines strong, and gains from layout alone. \\
+H2 & A check makes ``not recorded'' more reliable & Dropped as a hypothesis. Unanswerable questions stay, in the checks of no harm. & Without a check, the model already said ``not recorded'' on all 40. \\
+Data & 12 synthetic projects and 560 test questions, text written by a model & Team workspaces of six projects from templates, with practice and test wording kept apart. The fresh test has \FrWorkspaces{} workspaces and \FrQuestions{} questions & The live app was built first, and templated text keeps the gold answers exact. \\
 Measures & Citation precision and recall, stale citations, ``not recorded'' F1 & Each answer correct, outdated, wrong, not recorded or made up, and the cause of each wrong answer & A confident old value is the costly error in a meeting. \\
-Hand grades & 200 answers & Presentation: 100, all matching, with 6 wrong answers. Report: 200, over-sampling wrong answers and disagreements & 100 grades with 6 wrong answers prove little. \\
-Models & GPT-6.1 Sol and GPT-6 Luna answer, Claude Sonnet and Haiku 5.5 grade, Gemini 3.8 Flash writes the data, search models on the laptop & GPT-6.2 Sol at low effort and GPT-6 Luna answer, Claude Sonnet 5.5 grades, text-embedding-3-small searches, templates write the data & No AI model runs on the Mac in the product. The study uses the product's own models. \\
-Speed & Quick answers within 4\,s, deeper search within 30\,s & Presentation: median 1.4 to 2.3\,s. Report: no more than 300\,ms slower than the best baseline & The meeting's budget is part D of the claim. \\
-Cost & \$186, or \$223 with a 20\% buffer & Presentation run: \$4.90. Report: a cap of \$300, \$\TotalSpend{} spent, with a spend limit on every run. The app's build and final test: a separate cap of \$\FinSpendCap, \$\FinSpendBuild{} spent & More systems and twenty test workspaces, in one run instead of three. \\
+Hand grades & 200 answers & 200 in the first test, weighted toward wrong answers and disagreements. None in the fresh test & Time. The judge agreed with 199 of the 200. \\
+Models & GPT-6.1 Sol and GPT-6 Luna answer, Claude Sonnet and Haiku 5.5 grade, Gemini 3.8 Flash writes the data, search models on the laptop & GPT-6.2 Sol answers, GPT-6 Luna reads at ingest, Claude Sonnet 5.5 grades, text-embedding-3-small searches, templates write the data & No AI model runs on the Mac in the product, and the study uses the product's own models. \\
+Speed & Quick answers within 4\,s & No more than 300\,ms slower than the baseline it is set against & The meeting's time budget is part of the claim. \\
+Cost & \$186, or \$223 with a 20\% buffer & \$\FuSpendAll{} for the first test and the follow-up, \$\FrSpendTotal{} for the fresh test, and \$\FinSpendBuild{} for the app's build and final test & More systems, and three test sets instead of one. \\
 \bottomrule
 \end{tabularx}
-% source: proposal sections 1 to 6, notes 3.1 and 3.4, slides p8 to p14, plan 2.1, 5, 6.1, 7, 9, 11 and 12, docs (architecture, "What shapes the design")
 \end{table}
 
-\clearpage
-\section{The Feedback, in Full}
+\section{The Feedback, and How It Was Addressed}
 \label{app:feedback}
+
+Table~\ref{tab:feedback} lists the feedback from the TA meeting before the proposal and the proposal grader's request, beside what this study does about each.
 
 \begin{table}[!h]
 \caption{The feedback, and where this study addresses it.}
 \label{tab:feedback}
-% source: notes 1 (the TA's feedback), slides p12 (proposal grader, demo), proposal 6 ($186), slides p15 ($4.90), plan 12 ($250), plan 7 (200 hand grades), plan 11 (cut in three)
+% source: notes 1 (the TA's feedback), slides p12 (proposal grader, demo), proposal 6, slides p15, plan 7, 11 and 12
 \small
 \begin{tabularx}{\textwidth}{@{}p{0.3\textwidth}L@{}}
 \toprule
 The feedback asked for & What this study does \\
 \midrule
-Milestones and a stretch goal, since the project is solo & The plan is cut in three, and each cut leaves a report that stands. The stretch goal, the live app, was built first. \\
-A concrete evaluation: correct answers, correct sources, unanswerable questions & Every answer is graded as correct, outdated, wrong, not recorded or made up. Unanswerable questions are the harm check. Each wrong answer is traced to its cause in the run's own files. \\
-Ablations that trade latency against accuracy & \sys{timeline-full} with each change switched off in turn. Every one-call system on the small model. The accuracy against latency chart with every system as a point (Figure~\ref{fig:pareto}). \\
-A demo around one research question, where 30\,s is fine if the sources are right & The presentation's demo ran the comparison on one question. The study measures the median and 95th-percentile time of every system. \\
-A dollar estimate & \$186 in the proposal. The presentation's run cost \$4.90. The study's estimate is about \$250, with a spend limit on every run. \\
-Research, not a product: hypotheses & A claim in five parts, each with its own control in the data. A rule fixed before the run that counts, and expectations written before any run. \\
-Made-up data, or possibly real team data & Made-up workspaces with gold answers from the generator. A public benchmark after the deadline. \\
+Milestones and a stretch goal, since the project is solo & The plan was cut in three, and each cut leaves a report that stands. The stretch goal, the live app, was built first. \\
+A concrete evaluation: correct answers, correct sources, unanswerable questions & Every answer is graded as correct, outdated, wrong, not recorded or made up. Unanswerable questions are part of the checks of no harm. Each wrong answer is traced to its cause in the run's own files. \\
+Ablations that trade latency against accuracy & Seven systems as points of accuracy against latency (Figure~\ref{fig:fresh-chart}). \sys{timeline-wide} against \sys{rag-wide} isolates the timeline's records. In the first test each change to the timeline was also switched off in turn. \\
+A demo around one research question, where 30\,s is fine if the sources are right & The presentation's demo ran the comparison on one question. The study measures the median time of every system. \\
+A dollar estimate & \$186 in the proposal. Every run since had a spend limit, and the fresh test a cap of \$150. \\
+Research, not a product: hypotheses & One question, two methods, six deciding comparisons with written predictions, and a rule fixed before the workspaces existed. \\
+Synthetic data, or possibly real team data & Synthetic workspaces with gold answers from the generator. A public benchmark after the deadline. \\
 The solo penalty is small & The scope is cut to what one person can run with care by the deadline. \\
-Proposal grader: the AI grader's agreement with hand grades, and the chart & 200 blind hand grades and a full agreement table with kappa (Table~\ref{tab:agreement}). The chart is Figure~\ref{fig:pareto}. \\
+Proposal grader: the judge's agreement with hand grades, and the chart & 200 blind hand grades with kappa (Table~\ref{tab:agreement}). The chart is Figure~\ref{fig:fresh-chart}. \\
 \bottomrule
 \end{tabularx}
-% source: notes 1, slides p12, plan 5, 7, 9, 11 and 12, proposal 6
 \end{table}
 
 \end{document}

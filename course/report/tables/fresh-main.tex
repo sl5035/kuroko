@@ -1,0 +1,20 @@
+\begin{table*}[t]
+\caption{Every system on the 20 fresh workspaces, answered by GPT-6.2 Sol at low effort and judged by Claude Sonnet 5.5. Correct answers on the 720 primary questions in percent, with Wilson 95\% intervals. Outdated is the share of answers to a changed fact that gave a replaced value. History covers the questions about a value before its change, when it changed and a tracker's value on a day. Time runs from the question to the end of the answer. Ingest is what the models cost to prepare one workspace for the system.}
+\label{tab:fresh-main}
+\small
+\begin{tabularx}{\textwidth}{@{}lp{0.15\textwidth}CCCCCC@{}}
+\toprule
+System & Primary, correct & Changed facts, outdated & Unchanged and unanswer\-able, correct & History, correct & Median time (s) & Cost per answer (cents) & Ingest per workspace (cents) \\
+\midrule
+\multicolumn{8}{@{}l}{\emph{Baselines}} \\
+\sys{rag} & 53.8 [50, 57] & 40.6 & 96.7 & 32.8 & 1.12 & 0.41 & 0.4 \\
+\sys{rag-lines} & 57.5 [54, 61] & 36.4 & 95.5 & 48.5 & 1.14 & 0.43 & 0.4 \\
+\sys{rag-wide} & 72.4 [69, 76] & 22.4 & 97.1 & 65.2 & 1.41 & 1.12 & 0.4 \\
+\sys{read-all} & 97.6 [96, 99] & 0.1 & 98.3 & 97.2 & 1.40 & 2.40 & 0.0 \\
+\multicolumn{8}{@{}l}{\emph{Our methods}} \\
+\sys{timeline} & 54.2 [51, 58] & 37.9 & 95.5 & 45.4 & 1.14 & 0.47 & 26.8 \\
+\sys{timeline-wide} & 70.4 [67, 74] & 24.0 & 97.6 & 64.1 & 1.63 & 1.17 & 26.8 \\
+\sys{decision-index} & 91.0 [89, 93] & 5.4 & 98.3 & 89.8 & 1.01 & 1.05 & 13.7 \\
+\bottomrule
+\end{tabularx}
+\end{table*}

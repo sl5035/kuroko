@@ -1,0 +1,21 @@
+\begin{table}[!h]
+\caption{Why the wrong answers to the primary questions were wrong, for each system. An answer is wrong when the LLM judge marked it incorrect or it failed with an error. Each counts once, under the first row that fits, and a failed answer only as failed.}
+\label{tab:causes}
+% source: fresh.jsonl, its grades and evidence, and the workspaces' questions and streams, by causes.py
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\columnwidth}{@{}lCCCCCCC@{}}
+\toprule
+Cause & {\footnotesize \sys{rag}} & {\footnotesize \sys{rag-lines}} & {\footnotesize \sys{rag-wide}} & {\footnotesize \sys{read-all}} & {\footnotesize \sys{timeline-}\newline\sys{full}} & {\footnotesize \sys{wide-full}} & {\footnotesize \sys{decision-}\newline\sys{index}} \\
+\midrule
+Not shown & 294 & 294 & 169 & 0 & 253$^{\dagger}$ & 145$^{\dagger}$ & 14 \\
+Old value & 36 & 6 & 11 & 1 & 62 & 49 & 29 \\
+Not recorded & 0 & 0 & 0 & 0 & 0 & 0 & 0 \\
+Other & 3 & 6 & 19 & 16 & 15 & 19 & 22 \\
+Failed & 0 & 0 & 0 & 0 & 0 & 0 & 0 \\
+\midrule
+All wrong & 333 & 306 & 199 & 17 & 330 & 213 & 65 \\
+\bottomrule
+\end{tabularx}
+\par\smallskip\footnotesize Not shown: the newest statement of the gold answer was not among the excerpts the system was shown. Old value: the answer gave a value the gold answer replaced, as the string-match scorer reads it. Not recorded: the system said the records do not hold the answer. Other: any other wrong answer. $^{\dagger}$ Not among the search hits. \sys{timeline-full} and \sys{wide-full} also see records built by extraction from the workspace. The run's files do not show what those held, so the newest statement may have been there.
+\end{table}
