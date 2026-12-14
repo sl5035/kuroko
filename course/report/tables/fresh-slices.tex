@@ -1,0 +1,30 @@
+\begin{table*}[t]
+\caption{Correct answers to the primary questions in percent, by the labels the generator gives each question, for the five systems the freeze compared in these slices. The look-alike, the place and the wording are those of the decision's last change. Top 8 hits are the plain search's first eight, which every system's search starts from.}
+\label{tab:fresh-slices}
+\small
+\begin{tabularx}{\textwidth}{@{}lcCCCCC@{}}
+\toprule
+Slice & $n$ & \sys{rag} & \sys{rag-}\newline\sys{lines} & \sys{rag-}\newline\sys{wide} & \sys{timeline} & \sys{decision-}\newline\sys{index} \\
+\midrule
+\multicolumn{7}{@{}l}{\emph{Document saved again after the change}} \\
+\quad Yes & 80 & 0 & 39 & 61 & 19 & 89 \\
+\quad No (control) & 80 & 44 & 44 & 68 & 42 & 95 \\
+\multicolumn{7}{@{}l}{\emph{Later look-alike line}} \\
+\quad None & 360 & 53 & 57 & 74 & 54 & 94 \\
+\quad Echo of the old value & 160 & 54 & 56 & 72 & 56 & 92 \\
+\quad Proposal not taken up & 100 & 56 & 59 & 81 & 55 & 92 \\
+\quad Narrower case & 100 & 54 & 59 & 57 & 49 & 77 \\
+\multicolumn{7}{@{}l}{\emph{Newest statement among the top 8 hits}} \\
+\quad Yes & 426 & 91 & 97 & 96 & 82 & 96 \\
+\quad No & 294 & 0 & 0 & 38 & 14 & 84 \\
+\multicolumn{7}{@{}l}{\emph{Where the last change was told}} \\
+\quad Chat & 240 & 33 & 39 & 58 & 40 & 86 \\
+\quad Meeting & 240 & 30 & 36 & 63 & 38 & 91 \\
+\quad Document edit & 240 & 98 & 97 & 96 & 85 & 96 \\
+\multicolumn{7}{@{}l}{\emph{How the last change was worded}} \\
+\quad As the first statement & 240 & 85 & 92 & 94 & 78 & 97 \\
+\quad In other words & 240 & 49 & 49 & 57 & 50 & 85 \\
+\quad By reference only & 240 & 27 & 32 & 65 & 35 & 91 \\
+\bottomrule
+\end{tabularx}
+\end{table*}

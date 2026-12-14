@@ -1,0 +1,5244 @@
+{
+  "workspaces": [
+    {
+      "workspace": "team-4001",
+      "seed": 4001,
+      "set": "test",
+      "chatter": 2000,
+      "homes": {
+        "on": {
+          "claims": 52,
+          "statements": {
+            "all": {
+              "hits": 48,
+              "n": 104,
+              "share": 0.46153846153846156
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 18,
+                "n": 36,
+                "share": 0.5
+              },
+              "meeting": {
+                "hits": 22,
+                "n": 45,
+                "share": 0.4888888888888889
+              },
+              "document": {
+                "hits": 8,
+                "n": 23,
+                "share": 0.34782608695652173
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 21,
+                "n": 41,
+                "share": 0.5121951219512195
+              },
+              "same": {
+                "hits": 6,
+                "n": 20,
+                "share": 0.3
+              },
+              "other": {
+                "hits": 8,
+                "n": 21,
+                "share": 0.38095238095238093
+              },
+              "reference": {
+                "hits": 13,
+                "n": 22,
+                "share": 0.5909090909090909
+              }
+            },
+            "notInLastVersion": 10
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 4,
+                "n": 24,
+                "share": 0.16666666666666666
+              },
+              "speechActs": {
+                "decides": 4
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 4,
+                  "n": 8,
+                  "share": 0.5
+                },
+                "speechActs": {
+                  "decides": 4
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 48,
+            "precision": {
+              "hits": 18,
+              "n": 22,
+              "share": 0.8181818181818182
+            },
+            "recall": {
+              "hits": 18,
+              "n": 26,
+              "share": 0.6923076923076923
+            },
+            "topicsPerDecision": {
+              "1": 26,
+              "2": 3,
+              "3": 1
+            },
+            "decisionsPerTopic": {
+              "1": 30,
+              "2": 1,
+              "3": 1
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1920,
+            "read": 1920,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        },
+        "off": {
+          "claims": 52,
+          "statements": {
+            "all": {
+              "hits": 48,
+              "n": 104,
+              "share": 0.46153846153846156
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 18,
+                "n": 36,
+                "share": 0.5
+              },
+              "meeting": {
+                "hits": 22,
+                "n": 45,
+                "share": 0.4888888888888889
+              },
+              "document": {
+                "hits": 8,
+                "n": 23,
+                "share": 0.34782608695652173
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 21,
+                "n": 41,
+                "share": 0.5121951219512195
+              },
+              "same": {
+                "hits": 6,
+                "n": 20,
+                "share": 0.3
+              },
+              "other": {
+                "hits": 8,
+                "n": 21,
+                "share": 0.38095238095238093
+              },
+              "reference": {
+                "hits": 13,
+                "n": 22,
+                "share": 0.5909090909090909
+              }
+            },
+            "notInLastVersion": 10
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 4,
+                "n": 24,
+                "share": 0.16666666666666666
+              },
+              "speechActs": {
+                "decides": 4
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 4,
+                  "n": 8,
+                  "share": 0.5
+                },
+                "speechActs": {
+                  "decides": 4
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 48,
+            "precision": {
+              "hits": 18,
+              "n": 22,
+              "share": 0.8181818181818182
+            },
+            "recall": {
+              "hits": 18,
+              "n": 26,
+              "share": 0.6923076923076923
+            },
+            "topicsPerDecision": {
+              "1": 26,
+              "2": 3,
+              "3": 1
+            },
+            "decisionsPerTopic": {
+              "1": 30,
+              "2": 1,
+              "3": 1
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1920,
+            "read": 1920,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        }
+      }
+    },
+    {
+      "workspace": "team-4002",
+      "seed": 4002,
+      "set": "test",
+      "chatter": 2000,
+      "homes": {
+        "on": {
+          "claims": 53,
+          "statements": {
+            "all": {
+              "hits": 51,
+              "n": 111,
+              "share": 0.4594594594594595
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 22,
+                "n": 43,
+                "share": 0.5116279069767442
+              },
+              "meeting": {
+                "hits": 23,
+                "n": 42,
+                "share": 0.5476190476190477
+              },
+              "document": {
+                "hits": 6,
+                "n": 26,
+                "share": 0.23076923076923078
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 21,
+                "n": 45,
+                "share": 0.4666666666666667
+              },
+              "same": {
+                "hits": 10,
+                "n": 24,
+                "share": 0.4166666666666667
+              },
+              "other": {
+                "hits": 8,
+                "n": 20,
+                "share": 0.4
+              },
+              "reference": {
+                "hits": 12,
+                "n": 22,
+                "share": 0.5454545454545454
+              }
+            },
+            "notInLastVersion": 3
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 2,
+                "n": 24,
+                "share": 0.08333333333333333
+              },
+              "speechActs": {
+                "decides": 2
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 2,
+                  "n": 8,
+                  "share": 0.25
+                },
+                "speechActs": {
+                  "decides": 2
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 51,
+            "precision": {
+              "hits": 31,
+              "n": 34,
+              "share": 0.9117647058823529
+            },
+            "recall": {
+              "hits": 31,
+              "n": 38,
+              "share": 0.8157894736842105
+            },
+            "topicsPerDecision": {
+              "1": 23,
+              "2": 4
+            },
+            "decisionsPerTopic": {
+              "1": 27,
+              "2": 2
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1872,
+            "read": 1871,
+            "unanswered": 1,
+            "skipped": 0
+          }
+        },
+        "off": {
+          "claims": 53,
+          "statements": {
+            "all": {
+              "hits": 51,
+              "n": 111,
+              "share": 0.4594594594594595
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 22,
+                "n": 43,
+                "share": 0.5116279069767442
+              },
+              "meeting": {
+                "hits": 23,
+                "n": 42,
+                "share": 0.5476190476190477
+              },
+              "document": {
+                "hits": 6,
+                "n": 26,
+                "share": 0.23076923076923078
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 21,
+                "n": 45,
+                "share": 0.4666666666666667
+              },
+              "same": {
+                "hits": 10,
+                "n": 24,
+                "share": 0.4166666666666667
+              },
+              "other": {
+                "hits": 8,
+                "n": 20,
+                "share": 0.4
+              },
+              "reference": {
+                "hits": 12,
+                "n": 22,
+                "share": 0.5454545454545454
+              }
+            },
+            "notInLastVersion": 3
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 2,
+                "n": 24,
+                "share": 0.08333333333333333
+              },
+              "speechActs": {
+                "decides": 2
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 2,
+                  "n": 8,
+                  "share": 0.25
+                },
+                "speechActs": {
+                  "decides": 2
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 51,
+            "precision": {
+              "hits": 31,
+              "n": 34,
+              "share": 0.9117647058823529
+            },
+            "recall": {
+              "hits": 31,
+              "n": 38,
+              "share": 0.8157894736842105
+            },
+            "topicsPerDecision": {
+              "1": 23,
+              "2": 4
+            },
+            "decisionsPerTopic": {
+              "1": 27,
+              "2": 2
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1872,
+            "read": 1871,
+            "unanswered": 1,
+            "skipped": 0
+          }
+        }
+      }
+    },
+    {
+      "workspace": "team-4003",
+      "seed": 4003,
+      "set": "test",
+      "chatter": 2000,
+      "homes": {
+        "on": {
+          "claims": 48,
+          "statements": {
+            "all": {
+              "hits": 47,
+              "n": 109,
+              "share": 0.43119266055045874
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 22,
+                "n": 47,
+                "share": 0.46808510638297873
+              },
+              "meeting": {
+                "hits": 19,
+                "n": 36,
+                "share": 0.5277777777777778
+              },
+              "document": {
+                "hits": 6,
+                "n": 26,
+                "share": 0.23076923076923078
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 23,
+                "n": 44,
+                "share": 0.5227272727272727
+              },
+              "same": {
+                "hits": 10,
+                "n": 21,
+                "share": 0.47619047619047616
+              },
+              "other": {
+                "hits": 9,
+                "n": 23,
+                "share": 0.391304347826087
+              },
+              "reference": {
+                "hits": 5,
+                "n": 21,
+                "share": 0.23809523809523808
+              }
+            },
+            "notInLastVersion": 5
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 1,
+                "n": 24,
+                "share": 0.041666666666666664
+              },
+              "speechActs": {
+                "decides": 1
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 1,
+                  "n": 8,
+                  "share": 0.125
+                },
+                "speechActs": {
+                  "decides": 1
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 47,
+            "precision": {
+              "hits": 21,
+              "n": 25,
+              "share": 0.84
+            },
+            "recall": {
+              "hits": 21,
+              "n": 29,
+              "share": 0.7241379310344828
+            },
+            "topicsPerDecision": {
+              "1": 25,
+              "2": 3
+            },
+            "decisionsPerTopic": {
+              "1": 25,
+              "2": 3
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1903,
+            "read": 1903,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        },
+        "off": {
+          "claims": 48,
+          "statements": {
+            "all": {
+              "hits": 47,
+              "n": 109,
+              "share": 0.43119266055045874
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 22,
+                "n": 47,
+                "share": 0.46808510638297873
+              },
+              "meeting": {
+                "hits": 19,
+                "n": 36,
+                "share": 0.5277777777777778
+              },
+              "document": {
+                "hits": 6,
+                "n": 26,
+                "share": 0.23076923076923078
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 23,
+                "n": 44,
+                "share": 0.5227272727272727
+              },
+              "same": {
+                "hits": 10,
+                "n": 21,
+                "share": 0.47619047619047616
+              },
+              "other": {
+                "hits": 9,
+                "n": 23,
+                "share": 0.391304347826087
+              },
+              "reference": {
+                "hits": 5,
+                "n": 21,
+                "share": 0.23809523809523808
+              }
+            },
+            "notInLastVersion": 5
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 1,
+                "n": 24,
+                "share": 0.041666666666666664
+              },
+              "speechActs": {
+                "decides": 1
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 1,
+                  "n": 8,
+                  "share": 0.125
+                },
+                "speechActs": {
+                  "decides": 1
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 47,
+            "precision": {
+              "hits": 21,
+              "n": 25,
+              "share": 0.84
+            },
+            "recall": {
+              "hits": 21,
+              "n": 29,
+              "share": 0.7241379310344828
+            },
+            "topicsPerDecision": {
+              "1": 25,
+              "2": 3
+            },
+            "decisionsPerTopic": {
+              "1": 25,
+              "2": 3
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1903,
+            "read": 1903,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        }
+      }
+    },
+    {
+      "workspace": "team-4004",
+      "seed": 4004,
+      "set": "test",
+      "chatter": 2000,
+      "homes": {
+        "on": {
+          "claims": 57,
+          "statements": {
+            "all": {
+              "hits": 54,
+              "n": 112,
+              "share": 0.48214285714285715
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 21,
+                "n": 41,
+                "share": 0.5121951219512195
+              },
+              "meeting": {
+                "hits": 20,
+                "n": 44,
+                "share": 0.45454545454545453
+              },
+              "document": {
+                "hits": 13,
+                "n": 27,
+                "share": 0.48148148148148145
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 24,
+                "n": 46,
+                "share": 0.5217391304347826
+              },
+              "same": {
+                "hits": 10,
+                "n": 24,
+                "share": 0.4166666666666667
+              },
+              "other": {
+                "hits": 10,
+                "n": 21,
+                "share": 0.47619047619047616
+              },
+              "reference": {
+                "hits": 10,
+                "n": 21,
+                "share": 0.47619047619047616
+              }
+            },
+            "notInLastVersion": 2
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 3,
+                "n": 24,
+                "share": 0.125
+              },
+              "speechActs": {
+                "decides": 2,
+                "states": 1
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 3,
+                  "n": 8,
+                  "share": 0.375
+                },
+                "speechActs": {
+                  "decides": 2,
+                  "states": 1
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 54,
+            "precision": {
+              "hits": 29,
+              "n": 31,
+              "share": 0.9354838709677419
+            },
+            "recall": {
+              "hits": 29,
+              "n": 32,
+              "share": 0.90625
+            },
+            "topicsPerDecision": {
+              "1": 31,
+              "2": 2
+            },
+            "decisionsPerTopic": {
+              "1": 33,
+              "2": 1
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1906,
+            "read": 1906,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        },
+        "off": {
+          "claims": 57,
+          "statements": {
+            "all": {
+              "hits": 54,
+              "n": 112,
+              "share": 0.48214285714285715
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 21,
+                "n": 41,
+                "share": 0.5121951219512195
+              },
+              "meeting": {
+                "hits": 20,
+                "n": 44,
+                "share": 0.45454545454545453
+              },
+              "document": {
+                "hits": 13,
+                "n": 27,
+                "share": 0.48148148148148145
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 24,
+                "n": 46,
+                "share": 0.5217391304347826
+              },
+              "same": {
+                "hits": 10,
+                "n": 24,
+                "share": 0.4166666666666667
+              },
+              "other": {
+                "hits": 10,
+                "n": 21,
+                "share": 0.47619047619047616
+              },
+              "reference": {
+                "hits": 10,
+                "n": 21,
+                "share": 0.47619047619047616
+              }
+            },
+            "notInLastVersion": 2
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 3,
+                "n": 24,
+                "share": 0.125
+              },
+              "speechActs": {
+                "decides": 2,
+                "states": 1
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 3,
+                  "n": 8,
+                  "share": 0.375
+                },
+                "speechActs": {
+                  "decides": 2,
+                  "states": 1
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 54,
+            "precision": {
+              "hits": 29,
+              "n": 31,
+              "share": 0.9354838709677419
+            },
+            "recall": {
+              "hits": 29,
+              "n": 32,
+              "share": 0.90625
+            },
+            "topicsPerDecision": {
+              "1": 31,
+              "2": 2
+            },
+            "decisionsPerTopic": {
+              "1": 33,
+              "2": 1
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1906,
+            "read": 1906,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        }
+      }
+    },
+    {
+      "workspace": "team-4005",
+      "seed": 4005,
+      "set": "test",
+      "chatter": 2000,
+      "homes": {
+        "on": {
+          "claims": 64,
+          "statements": {
+            "all": {
+              "hits": 58,
+              "n": 109,
+              "share": 0.5321100917431193
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 24,
+                "n": 40,
+                "share": 0.6
+              },
+              "meeting": {
+                "hits": 25,
+                "n": 45,
+                "share": 0.5555555555555556
+              },
+              "document": {
+                "hits": 9,
+                "n": 24,
+                "share": 0.375
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 26,
+                "n": 43,
+                "share": 0.6046511627906976
+              },
+              "same": {
+                "hits": 11,
+                "n": 22,
+                "share": 0.5
+              },
+              "other": {
+                "hits": 8,
+                "n": 21,
+                "share": 0.38095238095238093
+              },
+              "reference": {
+                "hits": 13,
+                "n": 23,
+                "share": 0.5652173913043478
+              }
+            },
+            "notInLastVersion": 5
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 4,
+                "n": 24,
+                "share": 0.16666666666666666
+              },
+              "speechActs": {
+                "decides": 4
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 4,
+                  "n": 8,
+                  "share": 0.5
+                },
+                "speechActs": {
+                  "decides": 4
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 58,
+            "precision": {
+              "hits": 28,
+              "n": 32,
+              "share": 0.875
+            },
+            "recall": {
+              "hits": 28,
+              "n": 37,
+              "share": 0.7567567567567568
+            },
+            "topicsPerDecision": {
+              "1": 29,
+              "2": 4
+            },
+            "decisionsPerTopic": {
+              "1": 35,
+              "2": 1
+            }
+          },
+          "otherClaims": 2,
+          "units": {
+            "units": 1908,
+            "read": 1908,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        },
+        "off": {
+          "claims": 64,
+          "statements": {
+            "all": {
+              "hits": 58,
+              "n": 109,
+              "share": 0.5321100917431193
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 24,
+                "n": 40,
+                "share": 0.6
+              },
+              "meeting": {
+                "hits": 25,
+                "n": 45,
+                "share": 0.5555555555555556
+              },
+              "document": {
+                "hits": 9,
+                "n": 24,
+                "share": 0.375
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 26,
+                "n": 43,
+                "share": 0.6046511627906976
+              },
+              "same": {
+                "hits": 11,
+                "n": 22,
+                "share": 0.5
+              },
+              "other": {
+                "hits": 8,
+                "n": 21,
+                "share": 0.38095238095238093
+              },
+              "reference": {
+                "hits": 13,
+                "n": 23,
+                "share": 0.5652173913043478
+              }
+            },
+            "notInLastVersion": 5
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 4,
+                "n": 24,
+                "share": 0.16666666666666666
+              },
+              "speechActs": {
+                "decides": 4
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 4,
+                  "n": 8,
+                  "share": 0.5
+                },
+                "speechActs": {
+                  "decides": 4
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 58,
+            "precision": {
+              "hits": 28,
+              "n": 32,
+              "share": 0.875
+            },
+            "recall": {
+              "hits": 28,
+              "n": 37,
+              "share": 0.7567567567567568
+            },
+            "topicsPerDecision": {
+              "1": 29,
+              "2": 4
+            },
+            "decisionsPerTopic": {
+              "1": 35,
+              "2": 1
+            }
+          },
+          "otherClaims": 2,
+          "units": {
+            "units": 1908,
+            "read": 1908,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        }
+      }
+    },
+    {
+      "workspace": "team-4006",
+      "seed": 4006,
+      "set": "test",
+      "chatter": 2000,
+      "homes": {
+        "on": {
+          "claims": 58,
+          "statements": {
+            "all": {
+              "hits": 55,
+              "n": 104,
+              "share": 0.5288461538461539
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 24,
+                "n": 40,
+                "share": 0.6
+              },
+              "meeting": {
+                "hits": 26,
+                "n": 40,
+                "share": 0.65
+              },
+              "document": {
+                "hits": 5,
+                "n": 24,
+                "share": 0.20833333333333334
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 28,
+                "n": 41,
+                "share": 0.6829268292682927
+              },
+              "same": {
+                "hits": 8,
+                "n": 20,
+                "share": 0.4
+              },
+              "other": {
+                "hits": 6,
+                "n": 20,
+                "share": 0.3
+              },
+              "reference": {
+                "hits": 13,
+                "n": 23,
+                "share": 0.5652173913043478
+              }
+            },
+            "notInLastVersion": 10
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 2,
+                "n": 24,
+                "share": 0.08333333333333333
+              },
+              "speechActs": {
+                "decides": 2,
+                "states": 1
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 2,
+                  "n": 8,
+                  "share": 0.25
+                },
+                "speechActs": {
+                  "decides": 2,
+                  "states": 1
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 55,
+            "precision": {
+              "hits": 31,
+              "n": 31,
+              "share": 1
+            },
+            "recall": {
+              "hits": 31,
+              "n": 38,
+              "share": 0.8157894736842105
+            },
+            "topicsPerDecision": {
+              "1": 27,
+              "2": 3
+            },
+            "decisionsPerTopic": {
+              "1": 33
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1921,
+            "read": 1921,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        },
+        "off": {
+          "claims": 58,
+          "statements": {
+            "all": {
+              "hits": 55,
+              "n": 104,
+              "share": 0.5288461538461539
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 24,
+                "n": 40,
+                "share": 0.6
+              },
+              "meeting": {
+                "hits": 26,
+                "n": 40,
+                "share": 0.65
+              },
+              "document": {
+                "hits": 5,
+                "n": 24,
+                "share": 0.20833333333333334
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 28,
+                "n": 41,
+                "share": 0.6829268292682927
+              },
+              "same": {
+                "hits": 8,
+                "n": 20,
+                "share": 0.4
+              },
+              "other": {
+                "hits": 6,
+                "n": 20,
+                "share": 0.3
+              },
+              "reference": {
+                "hits": 13,
+                "n": 23,
+                "share": 0.5652173913043478
+              }
+            },
+            "notInLastVersion": 10
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 2,
+                "n": 24,
+                "share": 0.08333333333333333
+              },
+              "speechActs": {
+                "decides": 2,
+                "states": 1
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 2,
+                  "n": 8,
+                  "share": 0.25
+                },
+                "speechActs": {
+                  "decides": 2,
+                  "states": 1
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 55,
+            "precision": {
+              "hits": 31,
+              "n": 31,
+              "share": 1
+            },
+            "recall": {
+              "hits": 31,
+              "n": 38,
+              "share": 0.8157894736842105
+            },
+            "topicsPerDecision": {
+              "1": 27,
+              "2": 3
+            },
+            "decisionsPerTopic": {
+              "1": 33
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1921,
+            "read": 1921,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        }
+      }
+    },
+    {
+      "workspace": "team-4007",
+      "seed": 4007,
+      "set": "test",
+      "chatter": 2000,
+      "homes": {
+        "on": {
+          "claims": 51,
+          "statements": {
+            "all": {
+              "hits": 50,
+              "n": 108,
+              "share": 0.46296296296296297
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 23,
+                "n": 35,
+                "share": 0.6571428571428571
+              },
+              "meeting": {
+                "hits": 19,
+                "n": 50,
+                "share": 0.38
+              },
+              "document": {
+                "hits": 8,
+                "n": 23,
+                "share": 0.34782608695652173
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 23,
+                "n": 43,
+                "share": 0.5348837209302325
+              },
+              "same": {
+                "hits": 10,
+                "n": 18,
+                "share": 0.5555555555555556
+              },
+              "other": {
+                "hits": 5,
+                "n": 23,
+                "share": 0.21739130434782608
+              },
+              "reference": {
+                "hits": 12,
+                "n": 24,
+                "share": 0.5
+              }
+            },
+            "notInLastVersion": 6
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 1,
+                "n": 24,
+                "share": 0.041666666666666664
+              },
+              "speechActs": {
+                "decides": 1
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 1,
+                  "n": 8,
+                  "share": 0.125
+                },
+                "speechActs": {
+                  "decides": 1
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 50,
+            "precision": {
+              "hits": 23,
+              "n": 25,
+              "share": 0.92
+            },
+            "recall": {
+              "hits": 23,
+              "n": 26,
+              "share": 0.8846153846153846
+            },
+            "topicsPerDecision": {
+              "1": 30,
+              "3": 1
+            },
+            "decisionsPerTopic": {
+              "1": 31,
+              "2": 1
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1912,
+            "read": 1911,
+            "unanswered": 1,
+            "skipped": 0
+          }
+        },
+        "off": {
+          "claims": 51,
+          "statements": {
+            "all": {
+              "hits": 50,
+              "n": 108,
+              "share": 0.46296296296296297
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 23,
+                "n": 35,
+                "share": 0.6571428571428571
+              },
+              "meeting": {
+                "hits": 19,
+                "n": 50,
+                "share": 0.38
+              },
+              "document": {
+                "hits": 8,
+                "n": 23,
+                "share": 0.34782608695652173
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 23,
+                "n": 43,
+                "share": 0.5348837209302325
+              },
+              "same": {
+                "hits": 10,
+                "n": 18,
+                "share": 0.5555555555555556
+              },
+              "other": {
+                "hits": 5,
+                "n": 23,
+                "share": 0.21739130434782608
+              },
+              "reference": {
+                "hits": 12,
+                "n": 24,
+                "share": 0.5
+              }
+            },
+            "notInLastVersion": 6
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 1,
+                "n": 24,
+                "share": 0.041666666666666664
+              },
+              "speechActs": {
+                "decides": 1
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 1,
+                  "n": 8,
+                  "share": 0.125
+                },
+                "speechActs": {
+                  "decides": 1
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 50,
+            "precision": {
+              "hits": 23,
+              "n": 25,
+              "share": 0.92
+            },
+            "recall": {
+              "hits": 23,
+              "n": 26,
+              "share": 0.8846153846153846
+            },
+            "topicsPerDecision": {
+              "1": 30,
+              "3": 1
+            },
+            "decisionsPerTopic": {
+              "1": 31,
+              "2": 1
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1912,
+            "read": 1911,
+            "unanswered": 1,
+            "skipped": 0
+          }
+        }
+      }
+    },
+    {
+      "workspace": "team-4008",
+      "seed": 4008,
+      "set": "test",
+      "chatter": 2000,
+      "homes": {
+        "on": {
+          "claims": 60,
+          "statements": {
+            "all": {
+              "hits": 58,
+              "n": 104,
+              "share": 0.5576923076923077
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 21,
+                "n": 37,
+                "share": 0.5675675675675675
+              },
+              "meeting": {
+                "hits": 27,
+                "n": 43,
+                "share": 0.627906976744186
+              },
+              "document": {
+                "hits": 10,
+                "n": 24,
+                "share": 0.4166666666666667
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 26,
+                "n": 41,
+                "share": 0.6341463414634146
+              },
+              "same": {
+                "hits": 14,
+                "n": 23,
+                "share": 0.6086956521739131
+              },
+              "other": {
+                "hits": 8,
+                "n": 21,
+                "share": 0.38095238095238093
+              },
+              "reference": {
+                "hits": 10,
+                "n": 19,
+                "share": 0.5263157894736842
+              }
+            },
+            "notInLastVersion": 10
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 2,
+                "n": 24,
+                "share": 0.08333333333333333
+              },
+              "speechActs": {
+                "decides": 2
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 2,
+                  "n": 8,
+                  "share": 0.25
+                },
+                "speechActs": {
+                  "decides": 2
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 58,
+            "precision": {
+              "hits": 36,
+              "n": 37,
+              "share": 0.972972972972973
+            },
+            "recall": {
+              "hits": 36,
+              "n": 42,
+              "share": 0.8571428571428571
+            },
+            "topicsPerDecision": {
+              "1": 27,
+              "2": 4
+            },
+            "decisionsPerTopic": {
+              "1": 33,
+              "2": 1
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1926,
+            "read": 1926,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        },
+        "off": {
+          "claims": 60,
+          "statements": {
+            "all": {
+              "hits": 58,
+              "n": 104,
+              "share": 0.5576923076923077
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 21,
+                "n": 37,
+                "share": 0.5675675675675675
+              },
+              "meeting": {
+                "hits": 27,
+                "n": 43,
+                "share": 0.627906976744186
+              },
+              "document": {
+                "hits": 10,
+                "n": 24,
+                "share": 0.4166666666666667
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 26,
+                "n": 41,
+                "share": 0.6341463414634146
+              },
+              "same": {
+                "hits": 14,
+                "n": 23,
+                "share": 0.6086956521739131
+              },
+              "other": {
+                "hits": 8,
+                "n": 21,
+                "share": 0.38095238095238093
+              },
+              "reference": {
+                "hits": 10,
+                "n": 19,
+                "share": 0.5263157894736842
+              }
+            },
+            "notInLastVersion": 10
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 2,
+                "n": 24,
+                "share": 0.08333333333333333
+              },
+              "speechActs": {
+                "decides": 2
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 2,
+                  "n": 8,
+                  "share": 0.25
+                },
+                "speechActs": {
+                  "decides": 2
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 58,
+            "precision": {
+              "hits": 36,
+              "n": 37,
+              "share": 0.972972972972973
+            },
+            "recall": {
+              "hits": 36,
+              "n": 42,
+              "share": 0.8571428571428571
+            },
+            "topicsPerDecision": {
+              "1": 27,
+              "2": 4
+            },
+            "decisionsPerTopic": {
+              "1": 33,
+              "2": 1
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1926,
+            "read": 1926,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        }
+      }
+    },
+    {
+      "workspace": "team-4009",
+      "seed": 4009,
+      "set": "test",
+      "chatter": 2000,
+      "homes": {
+        "on": {
+          "claims": 57,
+          "statements": {
+            "all": {
+              "hits": 53,
+              "n": 107,
+              "share": 0.4953271028037383
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 27,
+                "n": 42,
+                "share": 0.6428571428571429
+              },
+              "meeting": {
+                "hits": 17,
+                "n": 41,
+                "share": 0.4146341463414634
+              },
+              "document": {
+                "hits": 9,
+                "n": 24,
+                "share": 0.375
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 24,
+                "n": 42,
+                "share": 0.5714285714285714
+              },
+              "same": {
+                "hits": 13,
+                "n": 21,
+                "share": 0.6190476190476191
+              },
+              "other": {
+                "hits": 5,
+                "n": 25,
+                "share": 0.2
+              },
+              "reference": {
+                "hits": 11,
+                "n": 19,
+                "share": 0.5789473684210527
+              }
+            },
+            "notInLastVersion": 7
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 4,
+                "n": 24,
+                "share": 0.16666666666666666
+              },
+              "speechActs": {
+                "decides": 4
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 4,
+                  "n": 8,
+                  "share": 0.5
+                },
+                "speechActs": {
+                  "decides": 4
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 53,
+            "precision": {
+              "hits": 25,
+              "n": 29,
+              "share": 0.8620689655172413
+            },
+            "recall": {
+              "hits": 25,
+              "n": 27,
+              "share": 0.9259259259259259
+            },
+            "topicsPerDecision": {
+              "1": 30,
+              "2": 2
+            },
+            "decisionsPerTopic": {
+              "1": 32,
+              "2": 1
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1909,
+            "read": 1909,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        },
+        "off": {
+          "claims": 57,
+          "statements": {
+            "all": {
+              "hits": 53,
+              "n": 107,
+              "share": 0.4953271028037383
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 27,
+                "n": 42,
+                "share": 0.6428571428571429
+              },
+              "meeting": {
+                "hits": 17,
+                "n": 41,
+                "share": 0.4146341463414634
+              },
+              "document": {
+                "hits": 9,
+                "n": 24,
+                "share": 0.375
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 24,
+                "n": 42,
+                "share": 0.5714285714285714
+              },
+              "same": {
+                "hits": 13,
+                "n": 21,
+                "share": 0.6190476190476191
+              },
+              "other": {
+                "hits": 5,
+                "n": 25,
+                "share": 0.2
+              },
+              "reference": {
+                "hits": 11,
+                "n": 19,
+                "share": 0.5789473684210527
+              }
+            },
+            "notInLastVersion": 7
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 4,
+                "n": 24,
+                "share": 0.16666666666666666
+              },
+              "speechActs": {
+                "decides": 4
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 4,
+                  "n": 8,
+                  "share": 0.5
+                },
+                "speechActs": {
+                  "decides": 4
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 53,
+            "precision": {
+              "hits": 25,
+              "n": 29,
+              "share": 0.8620689655172413
+            },
+            "recall": {
+              "hits": 25,
+              "n": 27,
+              "share": 0.9259259259259259
+            },
+            "topicsPerDecision": {
+              "1": 30,
+              "2": 2
+            },
+            "decisionsPerTopic": {
+              "1": 32,
+              "2": 1
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1909,
+            "read": 1909,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        }
+      }
+    },
+    {
+      "workspace": "team-4010",
+      "seed": 4010,
+      "set": "test",
+      "chatter": 2000,
+      "homes": {
+        "on": {
+          "claims": 46,
+          "statements": {
+            "all": {
+              "hits": 44,
+              "n": 106,
+              "share": 0.41509433962264153
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 21,
+                "n": 42,
+                "share": 0.5
+              },
+              "meeting": {
+                "hits": 16,
+                "n": 41,
+                "share": 0.3902439024390244
+              },
+              "document": {
+                "hits": 7,
+                "n": 23,
+                "share": 0.30434782608695654
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 25,
+                "n": 42,
+                "share": 0.5952380952380952
+              },
+              "same": {
+                "hits": 4,
+                "n": 21,
+                "share": 0.19047619047619047
+              },
+              "other": {
+                "hits": 6,
+                "n": 24,
+                "share": 0.25
+              },
+              "reference": {
+                "hits": 9,
+                "n": 19,
+                "share": 0.47368421052631576
+              }
+            },
+            "notInLastVersion": 8
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 2,
+                "n": 24,
+                "share": 0.08333333333333333
+              },
+              "speechActs": {
+                "decides": 2
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 2,
+                  "n": 8,
+                  "share": 0.25
+                },
+                "speechActs": {
+                  "decides": 2
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 44,
+            "precision": {
+              "hits": 11,
+              "n": 12,
+              "share": 0.9166666666666666
+            },
+            "recall": {
+              "hits": 11,
+              "n": 19,
+              "share": 0.5789473684210527
+            },
+            "topicsPerDecision": {
+              "1": 26,
+              "2": 4
+            },
+            "decisionsPerTopic": {
+              "1": 32,
+              "2": 1
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1896,
+            "read": 1896,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        },
+        "off": {
+          "claims": 46,
+          "statements": {
+            "all": {
+              "hits": 44,
+              "n": 106,
+              "share": 0.41509433962264153
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 21,
+                "n": 42,
+                "share": 0.5
+              },
+              "meeting": {
+                "hits": 16,
+                "n": 41,
+                "share": 0.3902439024390244
+              },
+              "document": {
+                "hits": 7,
+                "n": 23,
+                "share": 0.30434782608695654
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 25,
+                "n": 42,
+                "share": 0.5952380952380952
+              },
+              "same": {
+                "hits": 4,
+                "n": 21,
+                "share": 0.19047619047619047
+              },
+              "other": {
+                "hits": 6,
+                "n": 24,
+                "share": 0.25
+              },
+              "reference": {
+                "hits": 9,
+                "n": 19,
+                "share": 0.47368421052631576
+              }
+            },
+            "notInLastVersion": 8
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 2,
+                "n": 24,
+                "share": 0.08333333333333333
+              },
+              "speechActs": {
+                "decides": 2
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 2,
+                  "n": 8,
+                  "share": 0.25
+                },
+                "speechActs": {
+                  "decides": 2
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 44,
+            "precision": {
+              "hits": 11,
+              "n": 12,
+              "share": 0.9166666666666666
+            },
+            "recall": {
+              "hits": 11,
+              "n": 19,
+              "share": 0.5789473684210527
+            },
+            "topicsPerDecision": {
+              "1": 26,
+              "2": 4
+            },
+            "decisionsPerTopic": {
+              "1": 32,
+              "2": 1
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1896,
+            "read": 1896,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        }
+      }
+    },
+    {
+      "workspace": "team-4011",
+      "seed": 4011,
+      "set": "test",
+      "chatter": 2000,
+      "homes": {
+        "on": {
+          "claims": 58,
+          "statements": {
+            "all": {
+              "hits": 56,
+              "n": 107,
+              "share": 0.5233644859813084
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 26,
+                "n": 43,
+                "share": 0.6046511627906976
+              },
+              "meeting": {
+                "hits": 26,
+                "n": 41,
+                "share": 0.6341463414634146
+              },
+              "document": {
+                "hits": 4,
+                "n": 23,
+                "share": 0.17391304347826086
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 25,
+                "n": 41,
+                "share": 0.6097560975609756
+              },
+              "same": {
+                "hits": 10,
+                "n": 20,
+                "share": 0.5
+              },
+              "other": {
+                "hits": 6,
+                "n": 22,
+                "share": 0.2727272727272727
+              },
+              "reference": {
+                "hits": 15,
+                "n": 24,
+                "share": 0.625
+              }
+            },
+            "notInLastVersion": 7
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 1,
+                "n": 24,
+                "share": 0.041666666666666664
+              },
+              "speechActs": {
+                "decides": 1
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 1,
+                  "n": 8,
+                  "share": 0.125
+                },
+                "speechActs": {
+                  "decides": 1
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 56,
+            "precision": {
+              "hits": 18,
+              "n": 26,
+              "share": 0.6923076923076923
+            },
+            "recall": {
+              "hits": 18,
+              "n": 30,
+              "share": 0.6
+            },
+            "topicsPerDecision": {
+              "1": 29,
+              "2": 6
+            },
+            "decisionsPerTopic": {
+              "1": 36,
+              "2": 1,
+              "3": 1
+            }
+          },
+          "otherClaims": 1,
+          "units": {
+            "units": 1921,
+            "read": 1921,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        },
+        "off": {
+          "claims": 58,
+          "statements": {
+            "all": {
+              "hits": 56,
+              "n": 107,
+              "share": 0.5233644859813084
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 26,
+                "n": 43,
+                "share": 0.6046511627906976
+              },
+              "meeting": {
+                "hits": 26,
+                "n": 41,
+                "share": 0.6341463414634146
+              },
+              "document": {
+                "hits": 4,
+                "n": 23,
+                "share": 0.17391304347826086
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 25,
+                "n": 41,
+                "share": 0.6097560975609756
+              },
+              "same": {
+                "hits": 10,
+                "n": 20,
+                "share": 0.5
+              },
+              "other": {
+                "hits": 6,
+                "n": 22,
+                "share": 0.2727272727272727
+              },
+              "reference": {
+                "hits": 15,
+                "n": 24,
+                "share": 0.625
+              }
+            },
+            "notInLastVersion": 7
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 1,
+                "n": 24,
+                "share": 0.041666666666666664
+              },
+              "speechActs": {
+                "decides": 1
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 1,
+                  "n": 8,
+                  "share": 0.125
+                },
+                "speechActs": {
+                  "decides": 1
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 56,
+            "precision": {
+              "hits": 18,
+              "n": 26,
+              "share": 0.6923076923076923
+            },
+            "recall": {
+              "hits": 18,
+              "n": 30,
+              "share": 0.6
+            },
+            "topicsPerDecision": {
+              "1": 29,
+              "2": 6
+            },
+            "decisionsPerTopic": {
+              "1": 36,
+              "2": 1,
+              "3": 1
+            }
+          },
+          "otherClaims": 1,
+          "units": {
+            "units": 1921,
+            "read": 1921,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        }
+      }
+    },
+    {
+      "workspace": "team-4012",
+      "seed": 4012,
+      "set": "test",
+      "chatter": 2000,
+      "homes": {
+        "on": {
+          "claims": 51,
+          "statements": {
+            "all": {
+              "hits": 48,
+              "n": 105,
+              "share": 0.45714285714285713
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 16,
+                "n": 41,
+                "share": 0.3902439024390244
+              },
+              "meeting": {
+                "hits": 23,
+                "n": 42,
+                "share": 0.5476190476190477
+              },
+              "document": {
+                "hits": 9,
+                "n": 22,
+                "share": 0.4090909090909091
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 25,
+                "n": 42,
+                "share": 0.5952380952380952
+              },
+              "same": {
+                "hits": 6,
+                "n": 22,
+                "share": 0.2727272727272727
+              },
+              "other": {
+                "hits": 5,
+                "n": 16,
+                "share": 0.3125
+              },
+              "reference": {
+                "hits": 12,
+                "n": 25,
+                "share": 0.48
+              }
+            },
+            "notInLastVersion": 9
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 3,
+                "n": 24,
+                "share": 0.125
+              },
+              "speechActs": {
+                "decides": 3
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 3,
+                  "n": 8,
+                  "share": 0.375
+                },
+                "speechActs": {
+                  "decides": 3
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 48,
+            "precision": {
+              "hits": 18,
+              "n": 25,
+              "share": 0.72
+            },
+            "recall": {
+              "hits": 18,
+              "n": 22,
+              "share": 0.8181818181818182
+            },
+            "topicsPerDecision": {
+              "1": 29,
+              "2": 3
+            },
+            "decisionsPerTopic": {
+              "1": 29,
+              "2": 3
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1888,
+            "read": 1888,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        },
+        "off": {
+          "claims": 51,
+          "statements": {
+            "all": {
+              "hits": 48,
+              "n": 105,
+              "share": 0.45714285714285713
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 16,
+                "n": 41,
+                "share": 0.3902439024390244
+              },
+              "meeting": {
+                "hits": 23,
+                "n": 42,
+                "share": 0.5476190476190477
+              },
+              "document": {
+                "hits": 9,
+                "n": 22,
+                "share": 0.4090909090909091
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 25,
+                "n": 42,
+                "share": 0.5952380952380952
+              },
+              "same": {
+                "hits": 6,
+                "n": 22,
+                "share": 0.2727272727272727
+              },
+              "other": {
+                "hits": 5,
+                "n": 16,
+                "share": 0.3125
+              },
+              "reference": {
+                "hits": 12,
+                "n": 25,
+                "share": 0.48
+              }
+            },
+            "notInLastVersion": 9
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 3,
+                "n": 24,
+                "share": 0.125
+              },
+              "speechActs": {
+                "decides": 3
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 3,
+                  "n": 8,
+                  "share": 0.375
+                },
+                "speechActs": {
+                  "decides": 3
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 48,
+            "precision": {
+              "hits": 18,
+              "n": 25,
+              "share": 0.72
+            },
+            "recall": {
+              "hits": 18,
+              "n": 22,
+              "share": 0.8181818181818182
+            },
+            "topicsPerDecision": {
+              "1": 29,
+              "2": 3
+            },
+            "decisionsPerTopic": {
+              "1": 29,
+              "2": 3
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1888,
+            "read": 1888,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        }
+      }
+    },
+    {
+      "workspace": "team-4013",
+      "seed": 4013,
+      "set": "test",
+      "chatter": 2000,
+      "homes": {
+        "on": {
+          "claims": 48,
+          "statements": {
+            "all": {
+              "hits": 45,
+              "n": 104,
+              "share": 0.4326923076923077
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 20,
+                "n": 43,
+                "share": 0.46511627906976744
+              },
+              "meeting": {
+                "hits": 24,
+                "n": 39,
+                "share": 0.6153846153846154
+              },
+              "document": {
+                "hits": 1,
+                "n": 22,
+                "share": 0.045454545454545456
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 24,
+                "n": 40,
+                "share": 0.6
+              },
+              "same": {
+                "hits": 4,
+                "n": 25,
+                "share": 0.16
+              },
+              "other": {
+                "hits": 4,
+                "n": 21,
+                "share": 0.19047619047619047
+              },
+              "reference": {
+                "hits": 13,
+                "n": 18,
+                "share": 0.7222222222222222
+              }
+            },
+            "notInLastVersion": 10
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 3,
+                "n": 24,
+                "share": 0.125
+              },
+              "speechActs": {
+                "decides": 2,
+                "states": 1
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 3,
+                  "n": 8,
+                  "share": 0.375
+                },
+                "speechActs": {
+                  "decides": 2,
+                  "states": 1
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 45,
+            "precision": {
+              "hits": 14,
+              "n": 16,
+              "share": 0.875
+            },
+            "recall": {
+              "hits": 14,
+              "n": 17,
+              "share": 0.8235294117647058
+            },
+            "topicsPerDecision": {
+              "1": 30,
+              "2": 2
+            },
+            "decisionsPerTopic": {
+              "1": 32,
+              "2": 1
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1908,
+            "read": 1907,
+            "unanswered": 1,
+            "skipped": 0
+          }
+        },
+        "off": {
+          "claims": 48,
+          "statements": {
+            "all": {
+              "hits": 45,
+              "n": 104,
+              "share": 0.4326923076923077
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 20,
+                "n": 43,
+                "share": 0.46511627906976744
+              },
+              "meeting": {
+                "hits": 24,
+                "n": 39,
+                "share": 0.6153846153846154
+              },
+              "document": {
+                "hits": 1,
+                "n": 22,
+                "share": 0.045454545454545456
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 24,
+                "n": 40,
+                "share": 0.6
+              },
+              "same": {
+                "hits": 4,
+                "n": 25,
+                "share": 0.16
+              },
+              "other": {
+                "hits": 4,
+                "n": 21,
+                "share": 0.19047619047619047
+              },
+              "reference": {
+                "hits": 13,
+                "n": 18,
+                "share": 0.7222222222222222
+              }
+            },
+            "notInLastVersion": 10
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 3,
+                "n": 24,
+                "share": 0.125
+              },
+              "speechActs": {
+                "decides": 2,
+                "states": 1
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 3,
+                  "n": 8,
+                  "share": 0.375
+                },
+                "speechActs": {
+                  "decides": 2,
+                  "states": 1
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 45,
+            "precision": {
+              "hits": 14,
+              "n": 16,
+              "share": 0.875
+            },
+            "recall": {
+              "hits": 14,
+              "n": 17,
+              "share": 0.8235294117647058
+            },
+            "topicsPerDecision": {
+              "1": 30,
+              "2": 2
+            },
+            "decisionsPerTopic": {
+              "1": 32,
+              "2": 1
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1908,
+            "read": 1907,
+            "unanswered": 1,
+            "skipped": 0
+          }
+        }
+      }
+    },
+    {
+      "workspace": "team-4014",
+      "seed": 4014,
+      "set": "test",
+      "chatter": 2000,
+      "homes": {
+        "on": {
+          "claims": 47,
+          "statements": {
+            "all": {
+              "hits": 43,
+              "n": 108,
+              "share": 0.39814814814814814
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 19,
+                "n": 41,
+                "share": 0.4634146341463415
+              },
+              "meeting": {
+                "hits": 16,
+                "n": 42,
+                "share": 0.38095238095238093
+              },
+              "document": {
+                "hits": 8,
+                "n": 25,
+                "share": 0.32
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 19,
+                "n": 43,
+                "share": 0.4418604651162791
+              },
+              "same": {
+                "hits": 8,
+                "n": 25,
+                "share": 0.32
+              },
+              "other": {
+                "hits": 6,
+                "n": 22,
+                "share": 0.2727272727272727
+              },
+              "reference": {
+                "hits": 10,
+                "n": 18,
+                "share": 0.5555555555555556
+              }
+            },
+            "notInLastVersion": 6
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 4,
+                "n": 24,
+                "share": 0.16666666666666666
+              },
+              "speechActs": {
+                "decides": 4
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 4,
+                  "n": 8,
+                  "share": 0.5
+                },
+                "speechActs": {
+                  "decides": 4
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 43,
+            "precision": {
+              "hits": 13,
+              "n": 14,
+              "share": 0.9285714285714286
+            },
+            "recall": {
+              "hits": 13,
+              "n": 16,
+              "share": 0.8125
+            },
+            "topicsPerDecision": {
+              "1": 26,
+              "2": 3
+            },
+            "decisionsPerTopic": {
+              "1": 30,
+              "2": 1
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1918,
+            "read": 1918,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        },
+        "off": {
+          "claims": 47,
+          "statements": {
+            "all": {
+              "hits": 43,
+              "n": 108,
+              "share": 0.39814814814814814
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 19,
+                "n": 41,
+                "share": 0.4634146341463415
+              },
+              "meeting": {
+                "hits": 16,
+                "n": 42,
+                "share": 0.38095238095238093
+              },
+              "document": {
+                "hits": 8,
+                "n": 25,
+                "share": 0.32
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 19,
+                "n": 43,
+                "share": 0.4418604651162791
+              },
+              "same": {
+                "hits": 8,
+                "n": 25,
+                "share": 0.32
+              },
+              "other": {
+                "hits": 6,
+                "n": 22,
+                "share": 0.2727272727272727
+              },
+              "reference": {
+                "hits": 10,
+                "n": 18,
+                "share": 0.5555555555555556
+              }
+            },
+            "notInLastVersion": 6
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 4,
+                "n": 24,
+                "share": 0.16666666666666666
+              },
+              "speechActs": {
+                "decides": 4
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 4,
+                  "n": 8,
+                  "share": 0.5
+                },
+                "speechActs": {
+                  "decides": 4
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 43,
+            "precision": {
+              "hits": 13,
+              "n": 14,
+              "share": 0.9285714285714286
+            },
+            "recall": {
+              "hits": 13,
+              "n": 16,
+              "share": 0.8125
+            },
+            "topicsPerDecision": {
+              "1": 26,
+              "2": 3
+            },
+            "decisionsPerTopic": {
+              "1": 30,
+              "2": 1
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1918,
+            "read": 1918,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        }
+      }
+    },
+    {
+      "workspace": "team-4015",
+      "seed": 4015,
+      "set": "test",
+      "chatter": 2000,
+      "homes": {
+        "on": {
+          "claims": 54,
+          "statements": {
+            "all": {
+              "hits": 52,
+              "n": 103,
+              "share": 0.5048543689320388
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 27,
+                "n": 42,
+                "share": 0.6428571428571429
+              },
+              "meeting": {
+                "hits": 23,
+                "n": 39,
+                "share": 0.5897435897435898
+              },
+              "document": {
+                "hits": 2,
+                "n": 22,
+                "share": 0.09090909090909091
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 21,
+                "n": 39,
+                "share": 0.5384615384615384
+              },
+              "same": {
+                "hits": 10,
+                "n": 25,
+                "share": 0.4
+              },
+              "other": {
+                "hits": 5,
+                "n": 18,
+                "share": 0.2777777777777778
+              },
+              "reference": {
+                "hits": 16,
+                "n": 21,
+                "share": 0.7619047619047619
+              }
+            },
+            "notInLastVersion": 11
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 2,
+                "n": 24,
+                "share": 0.08333333333333333
+              },
+              "speechActs": {
+                "decides": 2
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 2,
+                  "n": 8,
+                  "share": 0.25
+                },
+                "speechActs": {
+                  "decides": 2
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 52,
+            "precision": {
+              "hits": 21,
+              "n": 27,
+              "share": 0.7777777777777778
+            },
+            "recall": {
+              "hits": 21,
+              "n": 23,
+              "share": 0.9130434782608695
+            },
+            "topicsPerDecision": {
+              "1": 32,
+              "2": 1
+            },
+            "decisionsPerTopic": {
+              "1": 28,
+              "2": 3
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1922,
+            "read": 1922,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        },
+        "off": {
+          "claims": 54,
+          "statements": {
+            "all": {
+              "hits": 52,
+              "n": 103,
+              "share": 0.5048543689320388
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 27,
+                "n": 42,
+                "share": 0.6428571428571429
+              },
+              "meeting": {
+                "hits": 23,
+                "n": 39,
+                "share": 0.5897435897435898
+              },
+              "document": {
+                "hits": 2,
+                "n": 22,
+                "share": 0.09090909090909091
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 21,
+                "n": 39,
+                "share": 0.5384615384615384
+              },
+              "same": {
+                "hits": 10,
+                "n": 25,
+                "share": 0.4
+              },
+              "other": {
+                "hits": 5,
+                "n": 18,
+                "share": 0.2777777777777778
+              },
+              "reference": {
+                "hits": 16,
+                "n": 21,
+                "share": 0.7619047619047619
+              }
+            },
+            "notInLastVersion": 11
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 2,
+                "n": 24,
+                "share": 0.08333333333333333
+              },
+              "speechActs": {
+                "decides": 2
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 2,
+                  "n": 8,
+                  "share": 0.25
+                },
+                "speechActs": {
+                  "decides": 2
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 52,
+            "precision": {
+              "hits": 21,
+              "n": 27,
+              "share": 0.7777777777777778
+            },
+            "recall": {
+              "hits": 21,
+              "n": 23,
+              "share": 0.9130434782608695
+            },
+            "topicsPerDecision": {
+              "1": 32,
+              "2": 1
+            },
+            "decisionsPerTopic": {
+              "1": 28,
+              "2": 3
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1922,
+            "read": 1922,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        }
+      }
+    },
+    {
+      "workspace": "team-4016",
+      "seed": 4016,
+      "set": "test",
+      "chatter": 2000,
+      "homes": {
+        "on": {
+          "claims": 44,
+          "statements": {
+            "all": {
+              "hits": 42,
+              "n": 104,
+              "share": 0.40384615384615385
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 22,
+                "n": 40,
+                "share": 0.55
+              },
+              "meeting": {
+                "hits": 17,
+                "n": 40,
+                "share": 0.425
+              },
+              "document": {
+                "hits": 3,
+                "n": 24,
+                "share": 0.125
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 19,
+                "n": 42,
+                "share": 0.4523809523809524
+              },
+              "same": {
+                "hits": 7,
+                "n": 21,
+                "share": 0.3333333333333333
+              },
+              "other": {
+                "hits": 6,
+                "n": 23,
+                "share": 0.2608695652173913
+              },
+              "reference": {
+                "hits": 10,
+                "n": 18,
+                "share": 0.5555555555555556
+              }
+            },
+            "notInLastVersion": 10
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 2,
+                "n": 24,
+                "share": 0.08333333333333333
+              },
+              "speechActs": {
+                "decides": 1,
+                "states": 1
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 2,
+                  "n": 8,
+                  "share": 0.25
+                },
+                "speechActs": {
+                  "decides": 1,
+                  "states": 1
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 42,
+            "precision": {
+              "hits": 17,
+              "n": 22,
+              "share": 0.7727272727272727
+            },
+            "recall": {
+              "hits": 17,
+              "n": 21,
+              "share": 0.8095238095238095
+            },
+            "topicsPerDecision": {
+              "1": 25,
+              "2": 2
+            },
+            "decisionsPerTopic": {
+              "1": 23,
+              "2": 3
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1923,
+            "read": 1923,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        },
+        "off": {
+          "claims": 44,
+          "statements": {
+            "all": {
+              "hits": 42,
+              "n": 104,
+              "share": 0.40384615384615385
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 22,
+                "n": 40,
+                "share": 0.55
+              },
+              "meeting": {
+                "hits": 17,
+                "n": 40,
+                "share": 0.425
+              },
+              "document": {
+                "hits": 3,
+                "n": 24,
+                "share": 0.125
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 19,
+                "n": 42,
+                "share": 0.4523809523809524
+              },
+              "same": {
+                "hits": 7,
+                "n": 21,
+                "share": 0.3333333333333333
+              },
+              "other": {
+                "hits": 6,
+                "n": 23,
+                "share": 0.2608695652173913
+              },
+              "reference": {
+                "hits": 10,
+                "n": 18,
+                "share": 0.5555555555555556
+              }
+            },
+            "notInLastVersion": 10
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 2,
+                "n": 24,
+                "share": 0.08333333333333333
+              },
+              "speechActs": {
+                "decides": 1,
+                "states": 1
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 2,
+                  "n": 8,
+                  "share": 0.25
+                },
+                "speechActs": {
+                  "decides": 1,
+                  "states": 1
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 42,
+            "precision": {
+              "hits": 17,
+              "n": 22,
+              "share": 0.7727272727272727
+            },
+            "recall": {
+              "hits": 17,
+              "n": 21,
+              "share": 0.8095238095238095
+            },
+            "topicsPerDecision": {
+              "1": 25,
+              "2": 2
+            },
+            "decisionsPerTopic": {
+              "1": 23,
+              "2": 3
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1923,
+            "read": 1923,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        }
+      }
+    },
+    {
+      "workspace": "team-4017",
+      "seed": 4017,
+      "set": "test",
+      "chatter": 2000,
+      "homes": {
+        "on": {
+          "claims": 47,
+          "statements": {
+            "all": {
+              "hits": 46,
+              "n": 111,
+              "share": 0.4144144144144144
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 20,
+                "n": 46,
+                "share": 0.43478260869565216
+              },
+              "meeting": {
+                "hits": 23,
+                "n": 40,
+                "share": 0.575
+              },
+              "document": {
+                "hits": 3,
+                "n": 25,
+                "share": 0.12
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 23,
+                "n": 45,
+                "share": 0.5111111111111111
+              },
+              "same": {
+                "hits": 7,
+                "n": 18,
+                "share": 0.3888888888888889
+              },
+              "other": {
+                "hits": 4,
+                "n": 29,
+                "share": 0.13793103448275862
+              },
+              "reference": {
+                "hits": 12,
+                "n": 19,
+                "share": 0.631578947368421
+              }
+            },
+            "notInLastVersion": 3
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 0,
+                "n": 24,
+                "share": 0
+              },
+              "speechActs": {}
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              }
+            }
+          },
+          "linking": {
+            "claims": 46,
+            "precision": {
+              "hits": 16,
+              "n": 17,
+              "share": 0.9411764705882353
+            },
+            "recall": {
+              "hits": 16,
+              "n": 21,
+              "share": 0.7619047619047619
+            },
+            "topicsPerDecision": {
+              "1": 26,
+              "2": 3
+            },
+            "decisionsPerTopic": {
+              "1": 30,
+              "2": 1
+            }
+          },
+          "otherClaims": 1,
+          "units": {
+            "units": 1924,
+            "read": 1924,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        },
+        "off": {
+          "claims": 47,
+          "statements": {
+            "all": {
+              "hits": 46,
+              "n": 111,
+              "share": 0.4144144144144144
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 20,
+                "n": 46,
+                "share": 0.43478260869565216
+              },
+              "meeting": {
+                "hits": 23,
+                "n": 40,
+                "share": 0.575
+              },
+              "document": {
+                "hits": 3,
+                "n": 25,
+                "share": 0.12
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 23,
+                "n": 45,
+                "share": 0.5111111111111111
+              },
+              "same": {
+                "hits": 7,
+                "n": 18,
+                "share": 0.3888888888888889
+              },
+              "other": {
+                "hits": 4,
+                "n": 29,
+                "share": 0.13793103448275862
+              },
+              "reference": {
+                "hits": 12,
+                "n": 19,
+                "share": 0.631578947368421
+              }
+            },
+            "notInLastVersion": 3
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 0,
+                "n": 24,
+                "share": 0
+              },
+              "speechActs": {}
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              }
+            }
+          },
+          "linking": {
+            "claims": 46,
+            "precision": {
+              "hits": 16,
+              "n": 17,
+              "share": 0.9411764705882353
+            },
+            "recall": {
+              "hits": 16,
+              "n": 21,
+              "share": 0.7619047619047619
+            },
+            "topicsPerDecision": {
+              "1": 26,
+              "2": 3
+            },
+            "decisionsPerTopic": {
+              "1": 30,
+              "2": 1
+            }
+          },
+          "otherClaims": 1,
+          "units": {
+            "units": 1924,
+            "read": 1924,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        }
+      }
+    },
+    {
+      "workspace": "team-4018",
+      "seed": 4018,
+      "set": "test",
+      "chatter": 2000,
+      "homes": {
+        "on": {
+          "claims": 47,
+          "statements": {
+            "all": {
+              "hits": 44,
+              "n": 103,
+              "share": 0.42718446601941745
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 22,
+                "n": 37,
+                "share": 0.5945945945945946
+              },
+              "meeting": {
+                "hits": 18,
+                "n": 43,
+                "share": 0.4186046511627907
+              },
+              "document": {
+                "hits": 4,
+                "n": 23,
+                "share": 0.17391304347826086
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 18,
+                "n": 41,
+                "share": 0.43902439024390244
+              },
+              "same": {
+                "hits": 8,
+                "n": 21,
+                "share": 0.38095238095238093
+              },
+              "other": {
+                "hits": 4,
+                "n": 23,
+                "share": 0.17391304347826086
+              },
+              "reference": {
+                "hits": 14,
+                "n": 18,
+                "share": 0.7777777777777778
+              }
+            },
+            "notInLastVersion": 11
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 3,
+                "n": 24,
+                "share": 0.125
+              },
+              "speechActs": {
+                "decides": 2,
+                "states": 1
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 3,
+                  "n": 8,
+                  "share": 0.375
+                },
+                "speechActs": {
+                  "decides": 2,
+                  "states": 1
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 44,
+            "precision": {
+              "hits": 14,
+              "n": 19,
+              "share": 0.7368421052631579
+            },
+            "recall": {
+              "hits": 14,
+              "n": 14,
+              "share": 1
+            },
+            "topicsPerDecision": {
+              "1": 31
+            },
+            "decisionsPerTopic": {
+              "1": 25,
+              "2": 3
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1913,
+            "read": 1913,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        },
+        "off": {
+          "claims": 47,
+          "statements": {
+            "all": {
+              "hits": 44,
+              "n": 103,
+              "share": 0.42718446601941745
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 22,
+                "n": 37,
+                "share": 0.5945945945945946
+              },
+              "meeting": {
+                "hits": 18,
+                "n": 43,
+                "share": 0.4186046511627907
+              },
+              "document": {
+                "hits": 4,
+                "n": 23,
+                "share": 0.17391304347826086
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 18,
+                "n": 41,
+                "share": 0.43902439024390244
+              },
+              "same": {
+                "hits": 8,
+                "n": 21,
+                "share": 0.38095238095238093
+              },
+              "other": {
+                "hits": 4,
+                "n": 23,
+                "share": 0.17391304347826086
+              },
+              "reference": {
+                "hits": 14,
+                "n": 18,
+                "share": 0.7777777777777778
+              }
+            },
+            "notInLastVersion": 11
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 3,
+                "n": 24,
+                "share": 0.125
+              },
+              "speechActs": {
+                "decides": 2,
+                "states": 1
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 3,
+                  "n": 8,
+                  "share": 0.375
+                },
+                "speechActs": {
+                  "decides": 2,
+                  "states": 1
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 44,
+            "precision": {
+              "hits": 14,
+              "n": 19,
+              "share": 0.7368421052631579
+            },
+            "recall": {
+              "hits": 14,
+              "n": 14,
+              "share": 1
+            },
+            "topicsPerDecision": {
+              "1": 31
+            },
+            "decisionsPerTopic": {
+              "1": 25,
+              "2": 3
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1913,
+            "read": 1913,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        }
+      }
+    },
+    {
+      "workspace": "team-4019",
+      "seed": 4019,
+      "set": "test",
+      "chatter": 2000,
+      "homes": {
+        "on": {
+          "claims": 53,
+          "statements": {
+            "all": {
+              "hits": 51,
+              "n": 112,
+              "share": 0.45535714285714285
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 21,
+                "n": 43,
+                "share": 0.4883720930232558
+              },
+              "meeting": {
+                "hits": 20,
+                "n": 42,
+                "share": 0.47619047619047616
+              },
+              "document": {
+                "hits": 10,
+                "n": 27,
+                "share": 0.37037037037037035
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 25,
+                "n": 46,
+                "share": 0.5434782608695652
+              },
+              "same": {
+                "hits": 9,
+                "n": 23,
+                "share": 0.391304347826087
+              },
+              "other": {
+                "hits": 9,
+                "n": 24,
+                "share": 0.375
+              },
+              "reference": {
+                "hits": 8,
+                "n": 19,
+                "share": 0.42105263157894735
+              }
+            },
+            "notInLastVersion": 2
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 2,
+                "n": 24,
+                "share": 0.08333333333333333
+              },
+              "speechActs": {
+                "decides": 2
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 2,
+                  "n": 8,
+                  "share": 0.25
+                },
+                "speechActs": {
+                  "decides": 2
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 51,
+            "precision": {
+              "hits": 17,
+              "n": 23,
+              "share": 0.7391304347826086
+            },
+            "recall": {
+              "hits": 17,
+              "n": 27,
+              "share": 0.6296296296296297
+            },
+            "topicsPerDecision": {
+              "1": 25,
+              "2": 5
+            },
+            "decisionsPerTopic": {
+              "1": 29,
+              "2": 3
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1900,
+            "read": 1900,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        },
+        "off": {
+          "claims": 53,
+          "statements": {
+            "all": {
+              "hits": 51,
+              "n": 112,
+              "share": 0.45535714285714285
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 21,
+                "n": 43,
+                "share": 0.4883720930232558
+              },
+              "meeting": {
+                "hits": 20,
+                "n": 42,
+                "share": 0.47619047619047616
+              },
+              "document": {
+                "hits": 10,
+                "n": 27,
+                "share": 0.37037037037037035
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 25,
+                "n": 46,
+                "share": 0.5434782608695652
+              },
+              "same": {
+                "hits": 9,
+                "n": 23,
+                "share": 0.391304347826087
+              },
+              "other": {
+                "hits": 9,
+                "n": 24,
+                "share": 0.375
+              },
+              "reference": {
+                "hits": 8,
+                "n": 19,
+                "share": 0.42105263157894735
+              }
+            },
+            "notInLastVersion": 2
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 2,
+                "n": 24,
+                "share": 0.08333333333333333
+              },
+              "speechActs": {
+                "decides": 2
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 2,
+                  "n": 8,
+                  "share": 0.25
+                },
+                "speechActs": {
+                  "decides": 2
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 51,
+            "precision": {
+              "hits": 17,
+              "n": 23,
+              "share": 0.7391304347826086
+            },
+            "recall": {
+              "hits": 17,
+              "n": 27,
+              "share": 0.6296296296296297
+            },
+            "topicsPerDecision": {
+              "1": 25,
+              "2": 5
+            },
+            "decisionsPerTopic": {
+              "1": 29,
+              "2": 3
+            }
+          },
+          "otherClaims": 0,
+          "units": {
+            "units": 1900,
+            "read": 1900,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        }
+      }
+    },
+    {
+      "workspace": "team-4020",
+      "seed": 4020,
+      "set": "test",
+      "chatter": 2000,
+      "homes": {
+        "on": {
+          "claims": 57,
+          "statements": {
+            "all": {
+              "hits": 53,
+              "n": 107,
+              "share": 0.4953271028037383
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 19,
+                "n": 43,
+                "share": 0.4418604651162791
+              },
+              "meeting": {
+                "hits": 21,
+                "n": 40,
+                "share": 0.525
+              },
+              "document": {
+                "hits": 13,
+                "n": 24,
+                "share": 0.5416666666666666
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 23,
+                "n": 44,
+                "share": 0.5227272727272727
+              },
+              "same": {
+                "hits": 8,
+                "n": 20,
+                "share": 0.4
+              },
+              "other": {
+                "hits": 11,
+                "n": 22,
+                "share": 0.5
+              },
+              "reference": {
+                "hits": 11,
+                "n": 21,
+                "share": 0.5238095238095238
+              }
+            },
+            "notInLastVersion": 7
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 3,
+                "n": 24,
+                "share": 0.125
+              },
+              "speechActs": {
+                "decides": 3
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 3,
+                  "n": 8,
+                  "share": 0.375
+                },
+                "speechActs": {
+                  "decides": 3
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 53,
+            "precision": {
+              "hits": 20,
+              "n": 21,
+              "share": 0.9523809523809523
+            },
+            "recall": {
+              "hits": 20,
+              "n": 26,
+              "share": 0.7692307692307693
+            },
+            "topicsPerDecision": {
+              "1": 29,
+              "2": 4
+            },
+            "decisionsPerTopic": {
+              "1": 35,
+              "2": 1
+            }
+          },
+          "otherClaims": 1,
+          "units": {
+            "units": 1926,
+            "read": 1926,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        },
+        "off": {
+          "claims": 57,
+          "statements": {
+            "all": {
+              "hits": 53,
+              "n": 107,
+              "share": 0.4953271028037383
+            },
+            "byPlace": {
+              "chat": {
+                "hits": 19,
+                "n": 43,
+                "share": 0.4418604651162791
+              },
+              "meeting": {
+                "hits": 21,
+                "n": 40,
+                "share": 0.525
+              },
+              "document": {
+                "hits": 13,
+                "n": 24,
+                "share": 0.5416666666666666
+              }
+            },
+            "byWording": {
+              "first": {
+                "hits": 23,
+                "n": 44,
+                "share": 0.5227272727272727
+              },
+              "same": {
+                "hits": 8,
+                "n": 20,
+                "share": 0.4
+              },
+              "other": {
+                "hits": 11,
+                "n": 22,
+                "share": 0.5
+              },
+              "reference": {
+                "hits": 11,
+                "n": 21,
+                "share": 0.5238095238095238
+              }
+            },
+            "notInLastVersion": 7
+          },
+          "lookAlikes": {
+            "all": {
+              "lines": {
+                "hits": 3,
+                "n": 24,
+                "share": 0.125
+              },
+              "speechActs": {
+                "decides": 3
+              }
+            },
+            "byKind": {
+              "echo": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "proposal": {
+                "lines": {
+                  "hits": 0,
+                  "n": 8,
+                  "share": 0
+                },
+                "speechActs": {}
+              },
+              "narrower": {
+                "lines": {
+                  "hits": 3,
+                  "n": 8,
+                  "share": 0.375
+                },
+                "speechActs": {
+                  "decides": 3
+                }
+              }
+            }
+          },
+          "linking": {
+            "claims": 53,
+            "precision": {
+              "hits": 20,
+              "n": 21,
+              "share": 0.9523809523809523
+            },
+            "recall": {
+              "hits": 20,
+              "n": 26,
+              "share": 0.7692307692307693
+            },
+            "topicsPerDecision": {
+              "1": 29,
+              "2": 4
+            },
+            "decisionsPerTopic": {
+              "1": 35,
+              "2": 1
+            }
+          },
+          "otherClaims": 1,
+          "units": {
+            "units": 1926,
+            "read": 1926,
+            "unanswered": 0,
+            "skipped": 0
+          }
+        }
+      }
+    }
+  ],
+  "pooled": {
+    "on": {
+      "claims": 1052,
+      "statements": {
+        "all": {
+          "hits": 998,
+          "n": 2138,
+          "share": 0.4667913938260056,
+          "interval": {
+            "low": 0.4457225767981205,
+            "high": 0.48797933217595174
+          }
+        },
+        "byPlace": {
+          "chat": {
+            "hits": 435,
+            "n": 822,
+            "share": 0.5291970802919708,
+            "interval": {
+              "low": 0.49501797998200825,
+              "high": 0.5631045561141381
+            }
+          },
+          "meeting": {
+            "hits": 425,
+            "n": 835,
+            "share": 0.5089820359281437,
+            "interval": {
+              "low": 0.47511040519993086,
+              "high": 0.5427714005242261
+            }
+          },
+          "document": {
+            "hits": 138,
+            "n": 481,
+            "share": 0.2869022869022869,
+            "interval": {
+              "low": 0.2482938190163264,
+              "high": 0.3288875538418601
+            }
+          }
+        },
+        "byWording": {
+          "first": {
+            "hits": 463,
+            "n": 851,
+            "share": 0.5440658049353702,
+            "interval": {
+              "low": 0.5104798346128656,
+              "high": 0.5772557322880041
+            }
+          },
+          "same": {
+            "hits": 173,
+            "n": 434,
+            "share": 0.3986175115207373,
+            "interval": {
+              "low": 0.3536374098183232,
+              "high": 0.445376598044194
+            }
+          },
+          "other": {
+            "hits": 133,
+            "n": 439,
+            "share": 0.30296127562642367,
+            "interval": {
+              "low": 0.2618361695644057,
+              "high": 0.3475048337357223
+            }
+          },
+          "reference": {
+            "hits": 229,
+            "n": 414,
+            "share": 0.5531400966183575,
+            "interval": {
+              "low": 0.504978997350911,
+              "high": 0.6003241004416934
+            }
+          }
+        },
+        "notInLastVersion": 142
+      },
+      "lookAlikes": {
+        "all": {
+          "lines": {
+            "hits": 48,
+            "n": 480,
+            "share": 0.1,
+            "interval": {
+              "low": 0.07625664992367186,
+              "high": 0.1300949493461505
+            }
+          },
+          "speechActs": {
+            "decides": 44,
+            "states": 5
+          }
+        },
+        "byKind": {
+          "echo": {
+            "lines": {
+              "hits": 0,
+              "n": 160,
+              "share": 0,
+              "interval": {
+                "low": 0,
+                "high": 0.02344619517150519
+              }
+            },
+            "speechActs": {}
+          },
+          "proposal": {
+            "lines": {
+              "hits": 0,
+              "n": 160,
+              "share": 0,
+              "interval": {
+                "low": 0,
+                "high": 0.02344619517150519
+              }
+            },
+            "speechActs": {}
+          },
+          "narrower": {
+            "lines": {
+              "hits": 48,
+              "n": 160,
+              "share": 0.3,
+              "interval": {
+                "low": 0.23436363950797706,
+                "high": 0.37501483856062506
+              }
+            },
+            "speechActs": {
+              "decides": 44,
+              "states": 5
+            }
+          }
+        }
+      },
+      "linking": {
+        "claims": 998,
+        "precision": {
+          "hits": 421,
+          "n": 488,
+          "share": 0.8627049180327869,
+          "interval": {
+            "low": 0.8293249792856933,
+            "high": 0.8904191448652038
+          }
+        },
+        "recall": {
+          "hits": 421,
+          "n": 531,
+          "share": 0.7928436911487758,
+          "interval": {
+            "low": 0.7563298416347776,
+            "high": 0.8251508847953378
+          }
+        },
+        "topicsPerDecision": {
+          "1": 556,
+          "2": 58,
+          "3": 2
+        },
+        "decisionsPerTopic": {
+          "1": 608,
+          "2": 32,
+          "3": 2
+        }
+      },
+      "otherClaims": 5
+    },
+    "off": {
+      "claims": 1052,
+      "statements": {
+        "all": {
+          "hits": 998,
+          "n": 2138,
+          "share": 0.4667913938260056,
+          "interval": {
+            "low": 0.4457225767981205,
+            "high": 0.48797933217595174
+          }
+        },
+        "byPlace": {
+          "chat": {
+            "hits": 435,
+            "n": 822,
+            "share": 0.5291970802919708,
+            "interval": {
+              "low": 0.49501797998200825,
+              "high": 0.5631045561141381
+            }
+          },
+          "meeting": {
+            "hits": 425,
+            "n": 835,
+            "share": 0.5089820359281437,
+            "interval": {
+              "low": 0.47511040519993086,
+              "high": 0.5427714005242261
+            }
+          },
+          "document": {
+            "hits": 138,
+            "n": 481,
+            "share": 0.2869022869022869,
+            "interval": {
+              "low": 0.2482938190163264,
+              "high": 0.3288875538418601
+            }
+          }
+        },
+        "byWording": {
+          "first": {
+            "hits": 463,
+            "n": 851,
+            "share": 0.5440658049353702,
+            "interval": {
+              "low": 0.5104798346128656,
+              "high": 0.5772557322880041
+            }
+          },
+          "same": {
+            "hits": 173,
+            "n": 434,
+            "share": 0.3986175115207373,
+            "interval": {
+              "low": 0.3536374098183232,
+              "high": 0.445376598044194
+            }
+          },
+          "other": {
+            "hits": 133,
+            "n": 439,
+            "share": 0.30296127562642367,
+            "interval": {
+              "low": 0.2618361695644057,
+              "high": 0.3475048337357223
+            }
+          },
+          "reference": {
+            "hits": 229,
+            "n": 414,
+            "share": 0.5531400966183575,
+            "interval": {
+              "low": 0.504978997350911,
+              "high": 0.6003241004416934
+            }
+          }
+        },
+        "notInLastVersion": 142
+      },
+      "lookAlikes": {
+        "all": {
+          "lines": {
+            "hits": 48,
+            "n": 480,
+            "share": 0.1,
+            "interval": {
+              "low": 0.07625664992367186,
+              "high": 0.1300949493461505
+            }
+          },
+          "speechActs": {
+            "decides": 44,
+            "states": 5
+          }
+        },
+        "byKind": {
+          "echo": {
+            "lines": {
+              "hits": 0,
+              "n": 160,
+              "share": 0,
+              "interval": {
+                "low": 0,
+                "high": 0.02344619517150519
+              }
+            },
+            "speechActs": {}
+          },
+          "proposal": {
+            "lines": {
+              "hits": 0,
+              "n": 160,
+              "share": 0,
+              "interval": {
+                "low": 0,
+                "high": 0.02344619517150519
+              }
+            },
+            "speechActs": {}
+          },
+          "narrower": {
+            "lines": {
+              "hits": 48,
+              "n": 160,
+              "share": 0.3,
+              "interval": {
+                "low": 0.23436363950797706,
+                "high": 0.37501483856062506
+              }
+            },
+            "speechActs": {
+              "decides": 44,
+              "states": 5
+            }
+          }
+        }
+      },
+      "linking": {
+        "claims": 998,
+        "precision": {
+          "hits": 421,
+          "n": 488,
+          "share": 0.8627049180327869,
+          "interval": {
+            "low": 0.8293249792856933,
+            "high": 0.8904191448652038
+          }
+        },
+        "recall": {
+          "hits": 421,
+          "n": 531,
+          "share": 0.7928436911487758,
+          "interval": {
+            "low": 0.7563298416347776,
+            "high": 0.8251508847953378
+          }
+        },
+        "topicsPerDecision": {
+          "1": 556,
+          "2": 58,
+          "3": 2
+        },
+        "decisionsPerTopic": {
+          "1": 608,
+          "2": 32,
+          "3": 2
+        }
+      },
+      "otherClaims": 5
+    }
+  }
+}

@@ -49,13 +49,13 @@ SLICE_ROWS = [
     ("Changes", [("changes=1", "One"), ("changes=2", "Two"), ("changes=4", "Four")]),
     ("Newest statement", [("newestShown=yes", "Among the 8 hits"), ("newestShown=no", "Not among them")]),
 ]
-ABLATIONS = [("full-no-spoken", "No spoken changes"), ("full-no-linking", "No topics by meaning"), ("full-no-marks", "No marks on decisions")]
-CLAIM_SLICES = [("", "Primary"), ("@staleContainer=true", "Stale (A)"), ("@lookAlike!=none", "Look-alike (B)"), ("@newestShown=no", "Not among hits (C)")]
+ABLATIONS = [("full-no-spoken", "No spoken changes"), ("full-no-linking", "No linking"), ("full-no-marks", "No marks on decisions")]
+CLAIM_SLICES = [("", "Primary"), ("@staleContainer=true", "Stale"), ("@lookAlike!=none", "Look-alike"), ("@newestShown=no", "Not among hits")]
 SCOPE_WORDS = {
     "primary": "Primary",
-    "primary staleContainer=true": "Stale container (A)",
-    "primary lookAlike!=none": "Look-alike line (B)",
-    "primary newestShown=no": "Newest statement not among the 8 hits (C)",
+    "primary staleContainer=true": "Stale container",
+    "primary lookAlike!=none": "Look-alike line",
+    "primary newestShown=no": "Newest statement not among the 8 hits",
 }
 WORD_NUMBERS = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
 
@@ -371,7 +371,7 @@ def ablation_table(a):
             cells.append(f"{pct(c['firstCorrect'] / c['n'], 1)} ({points(c['difference'])}, $p$ {p_text(c['pValue'])})")
         rows.append(cells)
     caption = (
-        "\\sys{timeline-full} with one part switched off, percent correct on the primary questions and the three claims' slices, "
+        "\\sys{timeline-full} with one part switched off, percent correct on the primary questions and the slices of three deciding comparisons, "
         "with the number of questions in the first row. In brackets: the difference in points from \\sys{timeline-full}, and the "
         "exact McNemar $p$. The version with the days left out of the records was not run."
     )
@@ -417,16 +417,16 @@ def agreement_table(a):
         cell = lambda key: f"{raw['cells'][key]} ({weighted['cells'][key]:.1f})"
         rows = [["Correct", cell("bothCorrect"), cell("firstOnly")], ["Incorrect", cell("secondOnly"), cell("bothIncorrect")]]
         tail = (
-            f"Answers graded by hand: {ag['handGrades']}, matched to an AI grade: {ag['matched']}. Agreement {pct(raw['agree'])}\\% "
+            f"Answers graded by hand: {ag['handGrades']}, matched to a judge's grade: {ag['matched']}. Agreement {pct(raw['agree'])}\\% "
             f"counted and {pct(weighted['agree'])}\\% weighted. Cohen's kappa {raw['kappa']:.2f} counted and {weighted['kappa']:.2f} weighted."
         )
     rows.append(f"\\midrule\n\\multicolumn{{3}}{{@{{}}p{{0.95\\columnwidth}}}}{{{tail}}} \\\\")
     caption = (
-        "The AI grader against the author's blind grades by hand. Rows are the AI grader's verdict, columns the hand grade. Each "
+        "The LLM judge against the author's blind grades by hand. Rows are the judge's verdict, columns the hand grade. Each "
         "cell counts the grades as drawn, and in brackets weights each drawn answer by its stratum's size, which estimates the "
         "table over every answer of the run."
     )
-    return float_table("table", "tab:agreement", caption, "@{}lCC@{}", ["AI grader", "Hand: correct", "Hand: incorrect"], rows, width="\\columnwidth")
+    return float_table("table", "tab:agreement", caption, "@{}lCC@{}", ["LLM judge", "Hand: correct", "Hand: incorrect"], rows, width="\\columnwidth")
 
 
 def reading_rows(pooled_home):
@@ -511,9 +511,9 @@ def reading_table(reading, labelled_extraction, labelled_verdict, ingested, a, s
                 break_even[other] = value
                 rows.append(["Break-even", f"Questions a workspace, against \\sys{{{other}}}", value])
     caption = (
-        "How well the reading at ingest works. The labelled sets were read before the study's changes to the reading. On the test "
-        "workspaces the reading is measured against the generator's truth, with 95\\% intervals. Break-even is the number of "
-        "questions to one workspace after which reading at ingest and answering with \\sys{timeline-full} costs less than answering "
+        "How well extraction at ingest works. The labelled sets were extracted before the study's changes to the extractor. On the test "
+        "workspaces extraction is measured against the generator's truth, with 95\\% intervals. Break-even is the number of "
+        "questions to one workspace after which extraction at ingest and answering with \\sys{timeline-full} costs less than answering "
         "with the other system, counting all of the ingest's cost."
     )
     return float_table("table*", "tab:reading", caption, "@{}LLl@{}", ["Measure", "Set", "Value"], rows, placement="!h"), break_even
@@ -531,8 +531,8 @@ def pilot_tables(pilot, before, after):
         rows.append(["Narrower look-alikes read as a decision", ratio(b["lookAlikes"]["byKind"]["narrower"]["lines"]), ratio(f["lookAlikes"]["byKind"]["narrower"]["lines"])])
         rows.append(["Echoes and proposals read as a decision", ratio(merge(b, ["echo", "proposal"])), ratio(merge(f, ["echo", "proposal"]))])
         caption = (
-            "The reading on the 8 practice workspaces against the generator's truth, linking on, before and after the decisions on "
-            "record were shown to the reading model and its output limit was raised."
+            "Extraction on the 8 practice workspaces against the generator's truth, linking on, before and after the decisions on "
+            "record were shown to the extractor and its output limit was raised."
         )
         out.append(float_table("table*", "tab:pilot-reading", caption, "@{}Lll@{}", ["Measure", "Before", "After"], rows, placement="!h"))
     if pilot:
@@ -546,7 +546,7 @@ def pilot_tables(pilot, before, after):
             f"The practice pilot: every system on the {pilot.workspaces} practice workspaces, percent correct on the "
             f"{pilot.primary('rag-wide')['n']} primary questions, GPT-6.2 Sol. These are the numbers the freeze rests on."
         )
-        note = "$^{*}$ Answered on the homes read before the fix."
+        note = "$^{*}$ Answered on the data folders prepared before the fix."
         out.append(float_table("table*", "tab:pilot", caption, "@{}lCCC@{}", ["System", "Primary, correct", "Median time (s)", "Cost (cents)"], rows, note, placement="!h"))
     return "\n".join(out)
 
@@ -560,6 +560,8 @@ def merge(home, kinds):
 # Labels only where they do not sit on each other: plain rag and rag-history lie under timeline-full's label.
 CHART_LABELLED = {"rag-lines", "rag-wide", "same-layout", "read-all", "agent", "timeline-full", "wide-full", "product"}
 CHART_LABELLED_SMALL = {"rag-wide", "read-all"}
+# Labels that would run into a neighbouring point if they sat to the right of their own.
+CHART_LABEL_LEFT = {"rag-wide"}
 CHART_TICKS = [500, 700, 1000, 1500, 2000, 3000, 5000, 7000, 10000, 15000, 20000, 30000, 50000]
 
 
@@ -575,8 +577,16 @@ def chart(a):
 
     def coords(series):
         return "\n".join(
-            f"      ({p['medianMs']:.0f}, {100 * p['accuracy']:.1f}) +- (0, {100 * (p['high'] - p['low']) / 2:.1f}) [{label}]"
+            f"      ({p['medianMs']:.0f}, {100 * p['accuracy']:.1f}) +- (0, {100 * (p['high'] - p['low']) / 2:.1f})" for p, _ in series
+        )
+
+    # Each label is its own node, so that one that would run into a neighbour's point can sit to the left of its own.
+    def labels(series, colour):
+        return "".join(
+            f"    \\node[font=\\tiny, text={colour}, inner sep=3pt, anchor={'east' if label in CHART_LABEL_LEFT else 'west'}] "
+            f"at (axis cs:{p['medianMs']:.0f},{100 * p['accuracy']:.1f}) {{{label}}};\n"
             for p, label in series
+            if label
         )
 
     times = [p["medianMs"] for p, _ in fast + small]
@@ -595,13 +605,12 @@ def chart(a):
     width=\\columnwidth, height=7cm, xmode=log, log ticks with fixed point, xtick={{{ticks}}},
     xlabel={{Median time to answer (ms, log scale)}}, ylabel={{Primary questions correct (\\%)}},
     legend pos=south east, legend style={{font=\\scriptsize}}, tick label style={{font=\\scriptsize}},
-    nodes near coords, point meta=explicit symbolic,
-    every node near coord/.append style={{font=\\tiny, anchor=west}}, enlarge x limits=0.15, clip=false]
+    enlarge x limits=0.15, clip=false]
     \\addplot+[only marks, mark=*, error bars/.cd, y dir=both, y explicit] coordinates {{
 {coords(fast)}
     }};
     \\addlegendentry{{GPT-6.2 Sol}}
-{small_plot}  \\end{{axis}}
+{small_plot}{labels(fast, "blue")}{labels(small, "red")}  \\end{{axis}}
 \\end{{tikzpicture}}
 """
 
@@ -668,7 +677,7 @@ def numbers(a, freeze, reading, ingested, break_even, pilot=None, pilot_before=N
         reading_macros(macros, "Test", reading)
     macros["TestWorkspaces"] = str(a.workspaces)
     macros["PrimaryQuestions"] = str(a.primary(BASELINE)["n"]) if a.has(BASELINE) else "n/a"
-    macros["AllQuestions"] = str(a.data["questions"]["all"])
+    macros["AllQuestions"] = f"{a.data['questions']['all']:,}"
     macros["AllAnswers"] = f"{a.data['answers']:,}"
     macros["Disagreements"] = f"{a.data['disagreements']:,}"
     listed = a.path.removesuffix(".json") + ".disagreements.jsonl"

@@ -1,0 +1,28 @@
+\begin{tikzpicture}
+  \begin{axis}[
+    width=\columnwidth, height=6.5cm, xmode=log, log ticks with fixed point, xtick={1000,1500,2000},
+    xlabel={Median time to answer (ms, log scale)}, ylabel={Primary questions correct (\%)},
+    legend pos=south east, legend style={font=\scriptsize}, tick label style={font=\scriptsize},
+    enlarge x limits=0.2, clip=false]
+    \addplot+[only marks, mark=*, error bars/.cd, y dir=both, y explicit] coordinates {
+      (1122, 53.8) +- (0, 3.6)
+      (1136, 57.5) +- (0, 3.6)
+      (1408, 72.4) +- (0, 3.3)
+      (1399, 97.6) +- (0, 1.1)
+    };
+    \addlegendentry{Baselines}
+    \addplot+[only marks, mark=square*, error bars/.cd, y dir=both, y explicit] coordinates {
+      (1142, 54.2) +- (0, 3.6)
+      (1628, 70.4) +- (0, 3.3)
+      (1010, 91.0) +- (0, 2.1)
+    };
+    \addlegendentry{Our methods}
+    \node[font=\tiny, inner sep=4pt, anchor=north east] at (axis cs:1122,53.8) {rag};
+    \node[font=\tiny, inner sep=4pt, anchor=south east] at (axis cs:1136,57.5) {rag-lines};
+    \node[font=\tiny, inner sep=4pt, anchor=east] at (axis cs:1408,72.4) {rag-wide};
+    \node[font=\tiny, inner sep=4pt, anchor=west] at (axis cs:1399,97.6) {read-all};
+    \node[font=\tiny, inner sep=4pt, anchor=west] at (axis cs:1142,54.2) {timeline};
+    \node[font=\tiny, inner sep=4pt, anchor=west] at (axis cs:1628,70.4) {timeline-wide};
+    \node[font=\tiny, inner sep=4pt, anchor=south west] at (axis cs:1010,91.0) {decision-index};
+  \end{axis}
+\end{tikzpicture}

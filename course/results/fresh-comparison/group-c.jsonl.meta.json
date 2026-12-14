@@ -1,0 +1,76 @@
+{
+  "provider": "openai",
+  "models": {
+    "answer": "gpt-6.2-sol",
+    "answerEffort": "low",
+    "small": "gpt-6-luna",
+    "smallEffort": "none",
+    "checkEffort": "low",
+    "embedding": "text-embedding-3-small"
+  },
+  "topHits": 8,
+  "mostTrackerItems": 5,
+  "itemsInPlay": "among the hits, or mentioned by key in the question or a hit",
+  "promptHash": "b8d821b69df9c56bbfedb9028b8728353cb0331c56686ef55f46863f95b29834",
+  "everyKindPromptHash": "7afacb172739584d9acbe1bf0fbc3ac64775232e3c3d5c9e2bd5bb9bb322dec9",
+  "homes": {
+    "dir": "study-runs/fresh/homes",
+    "prepared": {
+      "team-4011 on": "1452bdd95a2cb3f3fa8bf5957cb010d2dc8e2f65ad35cd816ffda7318df673ee",
+      "team-4012 on": "b55f7891722743847f6915b7a70bfce040dd6776cb226ad19bc604c30aa915b7",
+      "team-4013 on": "be111251e5649289abc8483e2cd3bd880c828299fca10263e6860da6273134ac",
+      "team-4014 on": "dd19f4c7e4f28b8e28cb98707155ca22bd53fdfde45778713560d6ca47883131",
+      "team-4015 on": "f56beb160f50c78eaee7600e84d4473a129a954ca36d26e47ac13384dcb21d26"
+    },
+    "mostPacked": 11,
+    "packs": {
+      "timeline-built": {
+        "home": "off",
+        "spokenInRecords": false,
+        "replacedDecisionMarks": false
+      },
+      "timeline-full": {
+        "home": "on",
+        "spokenInRecords": true,
+        "replacedDecisionMarks": true
+      },
+      "full-no-spoken": {
+        "home": "on",
+        "spokenInRecords": false,
+        "replacedDecisionMarks": true
+      },
+      "full-no-marks": {
+        "home": "on",
+        "spokenInRecords": true,
+        "replacedDecisionMarks": false
+      },
+      "full-no-linking": {
+        "home": "off",
+        "spokenInRecords": true,
+        "replacedDecisionMarks": true
+      },
+      "timeline-built-small": {
+        "home": "off",
+        "spokenInRecords": false,
+        "replacedDecisionMarks": false
+      },
+      "timeline-full-small": {
+        "home": "on",
+        "spokenInRecords": true,
+        "replacedDecisionMarks": true
+      },
+      "wide-full": {
+        "home": "on",
+        "spokenInRecords": true,
+        "replacedDecisionMarks": true
+      }
+    }
+  },
+  "budget": {
+    "characters": 12000,
+    "deepHits": 50,
+    "mostPicked": 100
+  },
+  "picks": "975e82391536f0572d2ccfb84148fa9c454e2c1d4c20bcd7f83c42e5addb5292",
+  "commit": "e8d11d8ccd7b23385ab9e1acc81a7473db760fc3"
+}

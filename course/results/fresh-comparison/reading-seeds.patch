@@ -1,0 +1,12 @@
+--- a/packages/evals/src/reading/command.ts	2026-12-12 20:28:48
++++ b/packages/evals/src/reading/command.ts	2026-12-13 12:11:53
+@@ -118,7 +118,8 @@
+ function measuredOf(dir: string, homes: string): Measured | string[] {
+   const { name } = readWorkspace(dir)
+   const seed = Number(TEAM_NAME.exec(name)?.[1] ?? Number.NaN)
+-  const set = (["practice", "test"] as const).find((one) => TEAM_SETS[one].some((held) => held === seed))
++  // A seed outside practice is drawn as test draws, as generate team test --seeds writes it on the later commit.
++  const set: TeamSet | undefined = Number.isInteger(seed) ? (TEAM_SETS.practice.some((held) => held === seed) ? "practice" : "test") : undefined
+   if (set === undefined) return [`${dir} holds ${name}, which is no team workspace of a seed of a set`]
+   const generated = madeAgain(dir, seed, set)
+   if (generated === undefined) return [`${dir} holds other files than the generator writes for ${name} at any level of chatter`]

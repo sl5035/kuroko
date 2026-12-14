@@ -1,8 +1,118 @@
-# The timeline comparison
+# Comparing plain RAG, the fact timeline and the decision index
 
-Kuroko keeps a fact timeline that records when each of a team's facts was true. The timeline comparison asks whether answers drawn with it beat search over the same data (RAG) when a team's decisions change. Each version of the answerer is shown its own evidence for the same questions on the same made-up team workspaces: the hits of a search, a wider search, the whole workspace, the hits with the timeline's records and marks, or the app's own answer. An AI grader marks each answer against the gold answer the generator holds, and `course/results/timeline-comparison-freeze.json` fixed the versions, the seeds, the deciding comparisons and the rule before any test workspace existed. This page gives the result, the commands of a small run on one practice workspace and of the full run the freeze file fixes, with the time and the money each takes. Its last section is a follow-up on the same test workspaces, the decision index. [command-line.md](../docs/command-line.md) gives every option.
+Kuroko's study asks how an LLM's context should be built so that answers stay current when a team's decisions change. Each version of the answerer is shown its own evidence for the same questions on the same made-up team workspaces: the hits of a search, a wider search, the whole workspace, the hits with the fact timeline's records and marks, or the chunks the decision index ranks first. An AI grader marks each answer against the gold answer the generator holds. This page covers three runs, each fixed in a freeze file before its test workspaces existed. The fresh comparison, first below, is the report's main result: every method on 20 new workspaces. The first test compared the timeline with search, and the follow-up at its end first scored the decision index on the first test's workspaces. For each run the page gives the result, the commands, and the time and money they take. It ends with how to build the report and what to do when a step fails. [command-line.md](../docs/command-line.md) gives every option.
 
-## The result
+## The fresh comparison
+
+The report rests on this run. The two tests below it each answered a narrower question, and the decision index was scored on the same workspaces whose errors had suggested it. Here every method meets every other on 20 workspaces that did not exist when the rule was written: plain RAG (`rag-new`), RAG with line-level dates (`rag-lines`), the wider search (`rag-wide`), the fact timeline over plain and over wide search (`timeline-full` and `wide-full`), the decision index (`decision-index`) and the whole workspace in the prompt (`read-all`), each on all 84 questions of each workspace. `course/results/fresh-comparison/freeze.json` fixed the code, the seeds, six deciding comparisons, four checks of no harm and two verdicts before the generator wrote the first workspace, and its hash is in `freeze.sha256`.
+
+The first verdict held and the second did not. On the 720 primary questions `decision-index` answered 91.0%, against 72.4% for `rag-wide` (148 questions won, 14 lost), 54.2% for `timeline-full` and 53.8% for `rag-new`, and it passed both of its checks of no harm. `timeline-full` tied `rag-new` (52 won, 49 lost) and failed its check on facts that never changed, with 5 losses and no wins. `read-all` answered 97.6%. All six deciding comparisons came out as the freeze predicted. `recompute.py`, which uses only Python's standard library, read the raw files again and matched every accuracy, win, loss, p-value and median.
+
+### Running it
+
+The systems run at the commit the freeze names, `e8d11d8c`, which holds every version of the earlier tests and the decision index. That commit's generator writes only the seeds 2001 to 2020, so the workspaces come from a later commit, whose generator writes those seeds byte for byte and takes `--seeds`. The analysis scripts in `course/report` come from a third checkout, the one this page is in. Make the two older checkouts beside it, and install each:
+
+```
+git worktree add ../kk-harness e8d11d8c && (cd ../kk-harness && pnpm install)
+git worktree add ../kk-generator 3084d043 && (cd ../kk-generator && pnpm install)
+(cd ../kk-generator && pnpm eval generate team test --chatter 2000 --seeds 4001-4020)
+```
+
+Check the workspaces against the kept hashes, which name each file under `ws/`:
+
+```
+mkdir -p ~/kk-fresh && ln -sfn $(cd ../kk-generator && pwd)/packages/evals/generated/team-test/chatter-2000 ~/kk-fresh/ws
+(cd ~/kk-fresh && shasum -a 256 -c $OLDPWD/course/results/fresh-comparison/ws.sha256 | grep -vc ': OK$')
+```
+
+It prints 0 when all 160 files match. The rest runs in `../kk-harness`, with the keys read as in "Before you start" below. `ws` writes `--workspace` and a folder for each seed:
+
+```
+cd ../kk-harness
+F=~/kk-fresh
+ws() { for s in "$@"; do printf -- '--workspace\n%s/ws/team-%s\n' "$F" "$s"; done; }
+pnpm eval prepare $(ws {4001..4020}) --homes $F/homes --linking on --concurrency 20 --limit-usd 7
+python3 packages/evals/results/decision-index/decision_index.py $(ws {4001..4020}) --homes $F/homes --cache $F/cache \
+  --out $F/picks.jsonl --summary $F/picks.summary.json --limit-usd 3.5
+```
+
+Each group of five workspaces answers in two passes into one file: the six versions other than `read-all` first, then `read-all`. The four groups' first passes can run at once. A `read-all` request holds the whole workspace, about 150,000 tokens, so its pass runs one group at a time with 4 requests in flight. The second pass names `decision-index` again only so that the file's record of the picks matches, and the answers already in the file are not asked again.
+
+```
+six() {
+  pnpm eval answers $(ws "${@:2}") --homes $F/homes --picks $F/picks.jsonl --out $F/answers/group-$1.jsonl --concurrency 8 \
+    --versions rag-new,rag-lines,rag-wide,timeline-full,wide-full,decision-index --limit-usd 22 > $F/logs/group-$1.log 2>&1
+}
+everything() {
+  pnpm eval answers $(ws "${@:2}") --homes $F/homes --picks $F/picks.jsonl --out $F/answers/group-$1.jsonl --concurrency 4 \
+    --versions decision-index,read-all --limit-usd 10.5 >> $F/logs/group-$1.log 2>&1
+}
+mkdir -p $F/answers $F/logs
+six a {4001..4005} & six b {4006..4010} & six c {4011..4015} & six d {4016..4020} & wait
+everything a {4001..4005}; everything b {4006..4010}; everything c {4011..4015}; everything d {4016..4020}
+pnpm eval grade $F/answers/group-a.jsonl $(ws {4001..4005}) --limit-usd 2
+pnpm eval grade $F/answers/group-b.jsonl $(ws {4006..4010}) --limit-usd 2
+pnpm eval grade $F/answers/group-c.jsonl $(ws {4011..4015}) --limit-usd 2
+pnpm eval grade $F/answers/group-d.jsonl $(ws {4016..4020}) --limit-usd 2
+```
+
+The kept run first sent the `read-all` passes of all four groups at once with 8 requests in flight each, and 1,123 of those 1,680 answers failed with errors from the provider. The passes above, run again in this way, asked only those and finished with none.
+
+The four groups are then joined and analyzed with the freeze's comparisons, none retyped. The `read-all` pass searched again and wrote a second evidence line for each question. The versions that answer from search saw the first pass's search, whose line holds `wide`, so only those lines are joined. On the kept run this changes nothing in the analysis, but `causes.py` needs the first pass's lines.
+
+```
+mkdir -p $F/all
+for x in "" .grades.jsonl; do cat $F/answers/group-{a,b,c,d}.jsonl$x > $F/all/fresh.jsonl$x; done
+cat $F/answers/group-{a,b,c,d}.jsonl.evidence.jsonl \
+  | python3 -c 'import sys, json; sys.stdout.writelines(l for l in sys.stdin if "wide" in json.loads(l))' > $F/all/fresh.jsonl.evidence.jsonl
+Z=$OLDPWD/course/results/fresh-comparison/freeze.json
+pnpm eval analyze $F/all/fresh.jsonl $(ws {4001..4020}) --out $F/all/analysis \
+  $(node -p "const f = require('$Z'); [...f.deciding.map((c) => '--deciding ' + c), ...[...f.noHarm, ...f.reported].map((c) => '--compare ' + c)].join(' ')")
+```
+
+The reading measure at this commit knows only the first test's seeds. The freeze's one-line patch lets it take a test seed outside them. It also wants an `off` home beside each `on` home, and this run prepared none, so it is pointed at a folder whose `off` entries link to the `on` home, and only its `on` numbers count:
+
+```
+for s in {4001..4020}; do mkdir -p $F/reading/team-$s; for l in on off; do
+  ln -sfn $F/homes/team-$s/on $F/reading/team-$s/$l; ln -sf $F/homes/team-$s/on.prepared.json $F/reading/team-$s/$l.prepared.json; done; done
+git apply $OLDPWD/course/results/fresh-comparison/reading-seeds.patch
+pnpm eval reading $(ws {4001..4020}) --homes $F/reading --out $F/all/reading-fresh
+git apply -R $OLDPWD/course/results/fresh-comparison/reading-seeds.patch
+```
+
+Back in this checkout, `causes.py` sorts the wrong answers, `summarize.py` adds up the spend, and `recompute.py` checks the verdicts with no code of this repository:
+
+```
+cd -
+python3 course/report/causes.py $F/all/fresh.jsonl $(ws {4001..4020}) \
+  --versions rag-new,rag-lines,rag-wide,read-all,timeline-full,wide-full,decision-index --out $F/all/causes-fresh
+python3 course/results/fresh-comparison/summarize.py $F --out $F/all
+python3 -I course/results/fresh-comparison/recompute.py $F/all/fresh.jsonl $F/ws course/results/fresh-comparison/freeze.json
+```
+
+| | Answers | Time | Cost |
+|---|---|---|---|
+| `prepare`, 20 `on` homes | | about 27 minutes | about $5.40 |
+| the index's notes | | about 28 minutes, a workspace at a time | about $2.70 |
+| six versions, then `read-all` | 11,760 | about 15 minutes, with the failed `read-all` answers asked again | about $118.50, about $40 of it `read-all` |
+| `grade`, then `analyze`, `reading` and the scripts | 11,760 | about 5 minutes | about $6 |
+| In all | | about 75 minutes | $132.51, under a cap of $150 |
+
+The kept run, in `course/results/fresh-comparison/`:
+
+| File | What it holds |
+|---|---|
+| `freeze.json`, `freeze.sha256` and `reading-seeds.patch` | What was fixed before the first workspace existed, the hashes of the freeze and the patch, and the patch to the reading measure. |
+| `ws.sha256` | The hash of every file of the 20 workspaces, which the generator writes again from their seeds. |
+| `picks.jsonl.gz`, `picks.summary.json` and `replies/` | The chunks the index names for each of the 1,680 questions, best first, what each workspace's index came to, and every reply of the note model. Decompressed into `--cache`, the replies let `decision_index.py` run again without the model. |
+| `fresh.jsonl.gz`, `fresh.jsonl.grades.jsonl.gz`, `fresh.jsonl.evidence.jsonl.gz` and `group-*.jsonl.meta.json` | The four groups' answers joined, the judge's verdicts, what each question's first search found and each pack, and each group's record of its models, prompts, homes and picks. Decompress them with `gunzip -k` before a command reads them. |
+| `analysis-fresh.*` | What `analyze` wrote, with the freeze's deciding comparisons, checks of no harm and reported comparisons. |
+| `reading-fresh.json` and `.md` | What the reading measure found on the 20 `on` homes. |
+| `causes-fresh.json` and `.tex` | Why each wrong answer to a primary question was wrong, and for every version how often the newest statement was shown. |
+| `recompute.py` and `recompute-output.txt` | A script that uses only Python's standard library and none of this repository's code, and what it printed: the accuracies, the deciding comparisons, the checks of no harm and the medians, from the raw files. |
+| `prepared.json`, `spend.json` and `summarize.py` | What each home's preparation cost, with its embeddings apart, what each step cost, and the script that adds them up from the run's own files. |
+
+## The first test
 
 The run on the 20 test workspaces met neither reading of the freeze's rule. On the 720 primary questions, `timeline-full` answered 53.9% and lost to `rag-wide` (71.9%) by 18.1 points, 29 questions won against 159 lost. `wide-full`, the timeline's records over `rag-wide`'s own search, answered 69.9%, 2.1 points behind (Holm p 0.096). The one deciding comparison the timeline won is `wide-full` against `rag-wide` where the newest statement was not among the 8 hits every version shares: 5.9 points ahead (Holm p 0.003). `read-all`, the whole workspace in the prompt, answered 99.7% on the ten workspaces it ran on, at a median of 1.19 s.
 
@@ -215,3 +325,26 @@ The kept run, in `course/results/decision-index/`:
 git switch --detach $(git log --diff-filter=A --format=%H -1 -- packages/evals/results/decision-index/freeze.json)
 node -e "const f = require('./packages/evals/results/decision-index/freeze.json'); for (const [p, h] of Object.entries(f.base.files)) console.log(h + '  ' + p)" | shasum -a 256 -c
 ```
+
+## Building the report
+
+The report's tables and numbers come only from the scripts beside it, which read the kept runs and call no model. `fresh.py` writes the fresh comparison's, and `tables.py`, `followup.py` and `final.py` the earlier tests', whose arguments are in each script's head. The PDF builds with Tectonic, which fetches the LaTeX packages it needs on its first run:
+
+```
+python3 course/report/fresh.py --result course/results/fresh-comparison --out course/report/tables
+cd course/report && tectonic report.tex
+```
+
+Never write `numbers.tex` or `followup-numbers.tex` again from the whole run folder: its spend root now also holds later runs, so their totals would come out too high.
+
+## Troubleshooting
+
+- **`prepare` refuses a home before it spends anything.** A core's socket lies inside its home, and macOS allows its path 103 bytes. Choose a shorter `--homes`.
+- **A command stopped part of the way.** `prepare`, `answers` and `grade` stop at their `--limit-usd`, and a provider's outage can stop them too. Run the same command again: `answers` asks only what its file lacks, `grade` grades only what has no verdict, and `prepare` prepares again from scratch only a home without its `prepared.json`.
+- **`answers` says the file holds answers made with another prompt, other models or another search.** Every run into one file must have the same commit's prompts, the same homes and the same picks. Pass `--picks` on every pass into a file that holds `decision-index`, and name a new file for anything else.
+- **`decision_index.py` fails on import.** It needs Python 3 with numpy, and `OPENAI_API_KEY` in the environment.
+- **`reading` says a workspace is no team workspace of a seed of a set.** The patch is not on. It is meant to be on only for that one command.
+- **`analyze` or `causes.py` says an answer has no grade.** Run `grade` again on that group's file, and join the groups again.
+- **Many `read-all` answers fail with an error from the provider.** Each request holds a whole workspace. Run that pass again, one group at a time with `--concurrency 4`. It asks only the answers that failed.
+- **`grade` and `answers` on the same file at once.** `answers` writes its file again to drop the lines that failed, so a `grade` running beside it can lose its place. Grade a file only once its answers are done.
+- **The numbers differ a little from the kept ones.** Models write the answers and the grades, so a run again lands near the kept numbers but not on them. The kept files reproduce every table exactly with no model and no key.

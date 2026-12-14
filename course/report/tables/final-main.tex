@@ -1,5 +1,5 @@
 \begin{table}[t]
-\caption{The new app against the old one on the 20 new workspaces. Right answers by the AI grader, with Wilson 95\% intervals for the primary questions, and by the rule scorer, which accepts an answer that holds the gold value anywhere. Times are of the search and the answer together. Preparing is the mean of a workspace's ingest and reading, by wall clock.}
+\caption{The new app against the old one on the 20 new workspaces. Right answers by the LLM judge, with Wilson 95\% intervals for the primary questions, and by the string-match scorer, which accepts an answer that holds the gold value anywhere. Times are of the search and the answer together. Preparing is the mean of a workspace's ingest and notes, by wall clock.}
 \label{tab:final-main}
 \small
 \begin{tabularx}{\columnwidth}{@{}Lrll@{}}
@@ -8,14 +8,14 @@ Questions & $n$ & New app & Old app \\
 \midrule
 Primary, the rule's & 720 & 654 (90.8\%) & 253 (35.1\%) \\
 \quad Wilson 95\% interval & & [88.5, 92.7] & [31.7, 38.7] \\
-\quad by the rule scorer & 720 & 675 (93.8\%) & 385 (53.5\%) \\
+\quad by the string-match scorer & 720 & 675 (93.8\%) & 385 (53.5\%) \\
 Every question & 1,680 & 1,519 (90.4\%) & 915 (54.5\%) \\
 \quad A fact that changed & 800 & 733 (91.6\%) & 333 (41.6\%) \\
 \quad A fact's history & 460 & 383 (83.3\%) & 207 (45.0\%) \\
 \quad A fact that never changed & 300 & 283 (94.3\%) & 255 (85.0\%) \\
 \quad Not in the sources & 120 & 120 (100.0\%) & 120 (100.0\%) \\
 \midrule
-\multicolumn{4}{@{}l}{\emph{Wrong answers of every question, by the rule scorer's kind}} \\
+\multicolumn{4}{@{}l}{\emph{Wrong answers of every question, by the string-match scorer's kind}} \\
 \quad Gave an older value & & 40 & 260 \\
 \quad Said not recorded, though it was & & 8 & 266 \\
 \quad Other wrong & & 113 & 239 \\
