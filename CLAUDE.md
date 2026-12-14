@@ -118,6 +118,7 @@ For the evaluation code:
 ## Commands
 
 - `pnpm check` runs the lint, the format check, the typecheck, `pnpm eval fixtures --check` and every unit test Vitest finds (`tests/**/*.test.ts` in the app, `test/**/*.test.ts` in a package). **It must pass before every commit.** It does not run the tests of the whole app.
+- `pnpm coverage` runs every unit test and reports how much of the source they reach: every file under `packages/*/src` and `apps/desktop/src` but the test doubles, written to `coverage/`.
 - `pnpm format` rewrites files to the formatter's style.
 - `pnpm dev` runs the desktop app from the source tree.
 - `pnpm e2e` builds the app and runs it under Playwright (`apps/desktop/e2e`) on a temporary data folder, with a stand-in for the Keychain. A run that skipped a test is not a full run.
