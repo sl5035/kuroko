@@ -17,10 +17,12 @@ import { CALENDAR_JOB, eraseCalendar } from "../ingest/calendar"
 import { CHECK_JOB, checkRequest, ownAccount, takeCandidate } from "../ingest/check"
 import { disconnectAccount } from "../ingest/disconnect"
 import { isoTime } from "../ingest/encoding"
+import { readingOfAll, type FirstReads, type ReadUnderWay } from "../ingest/firstReads"
 import { enqueue } from "../ingest/jobs"
 import { queueRefetches } from "../ingest/refetch"
 import { dropWaitingCheck, queueDailyCheck } from "../ingest/schedule"
 import { queueSweeps, SWEEP_EVERY_MS, sweepNow } from "../ingest/sweep"
+import { isRead } from "../ingest/syncJob"
 import { newId, type Random } from "../platform/random"
 import {
   countAccountRows,
@@ -33,7 +35,8 @@ import {
   setAccountPaused,
   type AccountInUse,
   type AccountState,
-  type SourceAccount
+  type SourceAccount,
+  type StreamRef
 } from "../store/accounts"
 import type { Db } from "../store/database"
 import { deleteAccountJobs, openJob, openStreamRunTimes } from "../store/jobs"
@@ -52,6 +55,8 @@ export interface SourcesDependencies extends ConnectorSeams {
   wake(): void
   /** Calls off whatever reads the account now. */
   stopReads(accountId: string): void
+  /** What the core knows of how far the first reads of the accounts' streams have got. */
+  firstReads: Pick<FirstReads, "of">
   /** Calls off the check of the account that is under way: for an account on its way out alone. */
   stopChecks(accountId: string): void
   /** Told that a secret of the account was set: what waited for it is asked for. */
@@ -85,11 +90,12 @@ type SourcesHandlers = Pick<
 type Listed = MethodResult<"sources.list">["accounts"][number]
 
 // What is said of the reads of a stream that no job reads: one of an account the core does not run.
-const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null }
+const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null, reading: null }
 const NOT_READ = { lastOkAt: null, lastError: null }
 // How an account the core does not run is listed, whatever it stores: its configuration has another shape, and nothing checks it.
 const UNMANAGED = {
   managed: false,
+  reading: null,
   configured: false,
   containers: [],
   since: null,
@@ -110,7 +116,7 @@ const READ_ANOTHER_WAY =
 
 /** The methods that report on the connected sources, and that connect, set up, pause and remove the accounts the core runs. */
 export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandlers {
-  const { db, clock, random, logger, secrets, devMethods, candidates, wake, stopReads, stopChecks, secretSet } = dependencies
+  const { db, clock, random, logger, secrets, devMethods, candidates, wake, stopReads, stopChecks, secretSet, firstReads } = dependencies
   const { credentialsMayHaveChanged, foldersMayHaveChanged } = dependencies
   const seams = { db, clock, random }
   const changed = ({ publish }: CallContext, accountId: string): void => publish("sources.changed", { accountIds: [accountId] })
@@ -137,6 +143,16 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
     return job !== undefined && (job.status === "running" || job.runAt <= isoTime(clock.now()))
   }
 
+  /** A stream's first read where one is under way, as far as the core knows; null for a stream read through, or that halted. */
+  function underWay(ref: StreamRef, lastOkAt: string | null): ReadUnderWay | null {
+    const known = firstReads.of(ref)
+    // A run that stopped for a check or the user to mend is not read on: its row says why instead.
+    if (known?.halted === true) return null
+    if (known !== undefined) return known
+    // Nothing was heard of it since the core started, or its source cannot tell how far it got: until it was read through, it is read.
+    return lastOkAt === null ? { progress: undefined, leftMs: null } : null
+  }
+
   function listed({ id, source, label, status, config }: AccountInUse): Listed {
     const state = readAccountState(db, id)
     const named = { accountId: id, source, label, status }
@@ -151,6 +167,15 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
     const nextRuns = openStreamRunTimes(db, SYNC_JOB, id)
     const setAside = setAsideCounts(db, id)
     const sweeps = sweepsShown(db, id)
+    // A paused account is read no further, and one with nothing chosen reads nothing.
+    const reads = isRead({ status }, state)
+    const underWays = new Map(
+      reads ? state.streams.map((stream) => [stream, underWay({ accountId: id, stream }, read.get(stream)?.lastOkAt ?? null)]) : []
+    )
+    const reading = (stream: string): ReadUnderWay[] => {
+      const found = underWays.get(stream)
+      return found === undefined || found === null ? [] : [found]
+    }
     return {
       ...named,
       managed: true,
@@ -176,9 +201,11 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
           limitedUntil: limited,
           setAside: setAside.get(stream) ?? 0,
           sweepHeld: sweeps.get(stream)?.held ?? null,
-          sweepFailed: sweeps.get(stream)?.failed ?? null
+          sweepFailed: sweeps.get(stream)?.failed ?? null,
+          reading: readingOfAll(reading(stream))
         }
       }),
+      reading: readingOfAll(state.streams.flatMap(reading)),
       ...counts
     }
   }

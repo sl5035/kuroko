@@ -13,6 +13,7 @@ import {
 } from "../../src/connectors/errors"
 import type { ConnectorEntry } from "../../src/connectors/registry"
 import { queueStreams, STREAM_JOBS, SWEEP_JOB, sweepRequest } from "../../src/ingest/accounts"
+import { createFirstReads } from "../../src/ingest/firstReads"
 import { enqueue, runDue, type JobHandlers, type RunSummary } from "../../src/ingest/jobs"
 import { queueRefetches, refetchHandlers } from "../../src/ingest/refetch"
 import { queueReads } from "../../src/ingest/schedule"
@@ -154,7 +155,8 @@ function openDesk(streams: readonly string[] = ["issues"], listed: EventKind[] =
     onFactsChanged() {},
     onChanged(accountId) {
       changed.push(accountId)
-    }
+    },
+    firstReads: createFirstReads(bench)
   }
   return { bench, tracker, stops, seams, erased, changed }
 }

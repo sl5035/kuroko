@@ -3,6 +3,7 @@ import type { AnswerEngine } from "../answer/engine"
 import type { ConnectorRegistry } from "../connectors/registry"
 import type { Retrieve } from "../index/types"
 import type { Candidates } from "../ingest/accounts"
+import type { FirstReads } from "../ingest/firstReads"
 import { NOTE_VERSION } from "../ingest/notes"
 import type { Suggestions } from "../live/questions/suggestions"
 import type { Budget } from "../models/budget"
@@ -90,6 +91,8 @@ export interface HandlerDependencies extends DevDependencies {
   configurationMayHaveChanged(): void
   /** Calls off whatever reads the account now. */
   stopReads(accountId: string): void
+  /** What the core knows of how far the first reads of the accounts' streams have got. */
+  firstReads: Pick<FirstReads, "of">
   /** Calls off the check of the account that is under way: for an account on its way out alone. */
   stopChecks(accountId: string): void
   /** Told that a secret of the account was set: what waited for it is asked for. */

@@ -13,6 +13,7 @@ import { derivationHandlers } from "./ingest/derive"
 import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
 import { isoTime } from "./ingest/encoding"
 import { bringFactsUpToDate, enqueueFactsOwed, factDerivationHandlers } from "./ingest/facts"
+import { createFirstReads } from "./ingest/firstReads"
 import { createFolderWatches } from "./ingest/folderWatches"
 import {
   NOTE_JOB,
@@ -509,6 +510,7 @@ async function serve(parts: Parts): Promise<Core> {
   const sourceHosts = createSourceHosts({ db, connectors, secrets, settings, allowList: platform.allowList.part() })
   const watches = createFolderWatches({ ...seams, folderWatch: platform.folderWatch, wake: () => scheduler.wake() })
   const stops = createAccountStops()
+  const firstReads = createFirstReads({ clock })
   // A check is called off only when its account is removed: it runs for a paused account, and an offer waits for it.
   const leaving = createAccountStops()
   // One for the calendar's reads and the removals alike: the token a removal forgets is the one the reads would use.
@@ -523,7 +525,8 @@ async function serve(parts: Parts): Promise<Core> {
     stops,
     onAnswersErased: (answerIds) => tellAnswersChanged((event, params) => rpc.publish(event, params), answerIds),
     onFactsChanged: (subjectIds) => tellFactsChanged((event, params) => rpc.publish(event, params), subjectIds),
-    onChanged: tellSourcesChanged
+    onChanged: tellSourcesChanged,
+    firstReads
   }
   // Live alone: a paused meeting hears nothing, and one left paused must not hold a first read to five jobs a second.
   const inMeeting = (): boolean => meetings.sessionService.standing().state === "live"
@@ -688,6 +691,7 @@ async function serve(parts: Parts): Promise<Core> {
       scheduler.wake()
     },
     stopReads: (accountId) => stops.stop(accountId),
+    firstReads,
     stopChecks: (accountId) => leaving.stop(accountId),
     credentialsMayHaveChanged: () => sourceHosts.mayHaveChanged(),
     releaseGrant(account) {

@@ -63,7 +63,7 @@ const CHANGED: Settings = {
   "backups.secondFolder": "/Volumes/Made-up Disk"
 }
 // What a stream says of its reading while no job reads it.
-const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null }
+const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null, reading: null }
 const MEETING = {
   meetingId: "made-up-meeting",
   title: "Cutover check-in",
@@ -403,10 +403,12 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
               lastOkAt: null,
               lastError: "ECONNRESET",
               ...NOT_RUN,
-              sweepFailed: { at: LATER, error: "stream_gone" }
+              sweepFailed: { at: LATER, error: "stream_gone" },
+              reading: { fraction: 0.4, leftMs: 480_000 }
             },
             { stream: "channel:design", lastOkAt: TIME, lastError: null, ...NOT_RUN, sweepHeld: { at: LATER, missing: 21, of: 25 } }
           ],
+          reading: { fraction: 0.4, leftMs: 480_000 },
           events: 54,
           chunks: 33,
           failures: 1
@@ -1516,6 +1518,36 @@ describe("the method table", () => {
       expect(refused.map(([label, stream]) => [label, result.safeParse(account({ streams: [stream] })).success])).toEqual(
         refused.map(([label]) => [label, false])
       )
+    })
+
+    it("a first read takes a share from 0 to 1 and a whole time left of no less than none, either of them none, on a stream and an account", () => {
+      const readings = [
+        { fraction: 0, leftMs: 0 },
+        { fraction: 1, leftMs: 3_600_000 },
+        { fraction: null, leftMs: 480_000 },
+        { fraction: 0.25, leftMs: null },
+        { fraction: null, leftMs: null }
+      ]
+      const refused: [string, object][] = [
+        ["a share over 1", { fraction: 1.01, leftMs: null }],
+        ["a share under 0", { fraction: -0.01, leftMs: null }],
+        ["a time left under none", { fraction: null, leftMs: -1 }],
+        ["a time left that is no whole number", { fraction: null, leftMs: 1.5 }],
+        ["no time left said", { fraction: 0.5 }],
+        ["no share said", { leftMs: 0 }],
+        ["a member more", { fraction: 0.5, leftMs: 0, total: 4 }]
+      ]
+      const taken = readings.map((reading) => account({ streams: [{ ...STREAM, reading }], reading }))
+
+      expect(taken.map((listed) => result.parse(listed))).toStrictEqual(taken)
+      expect(
+        refused.map(([label, reading]) => [
+          label,
+          result.safeParse(account({ streams: [{ ...STREAM, reading }] })).success,
+          result.safeParse(account({ reading })).success
+        ])
+      ).toEqual(refused.map(([label]) => [label, false, false]))
+      expect(result.safeParse(account({ reading: undefined })).success).toBe(false)
     })
 
     it.each([
@@ -3597,7 +3629,9 @@ describe("the method table", () => {
         setAside: number | null
         sweepHeld: { at: string; missing: number; of: number } | null
         sweepFailed: { at: string; error: string } | null
+        reading: { fraction: number | null; leftMs: number | null } | null
       }[]
+      reading: { fraction: number | null; leftMs: number | null } | null
       events: number
       chunks: number
       failures: number

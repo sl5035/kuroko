@@ -153,16 +153,17 @@ describe("ScriptedSource, a sync", () => {
   test("yields what the stream was told to, each batch with the place after it as its cursor", async () => {
     const source = new ScriptedSource()
     const failures = [{ source: "linear", kind: "issue", objectId: "d", reason: "invalid_item" }]
-    source.stream("issues").yields([ISSUE_A], { events: [ISSUE_B], failures, resumeAt: at(30) }, { events: [ISSUE_C] })
+    const progress = { done: 3, total: 4 }
+    source.stream("issues").yields([ISSUE_A], { events: [ISSUE_B], failures, resumeAt: at(30) }, { events: [ISSUE_C], progress })
     const { connector } = connect(source)
 
     const batches = await collect(connector.sync("issues", null, WINDOW, NEVER))
 
-    // Compared strictly: a step that names no time to resume at comes without the member, not with an empty one.
+    // Compared strictly: a step that names no time to resume at, or no progress, comes without the member, not with an empty one.
     expect(batches).toStrictEqual([
       { events: [ISSUE_A], cursor: 1, failures: [] },
       { events: [ISSUE_B], cursor: 2, failures, resumeAt: at(30) },
-      { events: [ISSUE_C], cursor: 3, failures: [] }
+      { events: [ISSUE_C], cursor: 3, failures: [], progress }
     ])
   })
 

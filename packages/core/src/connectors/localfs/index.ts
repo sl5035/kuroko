@@ -186,11 +186,14 @@ async function* scanFolder(
   let readMs = 0
   let changed = false
   let closesAt = batchSizeFor(entries.size, batchSize)
+  // The files of the walk the scan has gone past, read or found unchanged: a first scan cut short finds those it read unchanged.
+  let passed = 0
 
   /** What the scan stored since the last batch, under a cursor of its own that nothing changes once it is yielded. */
   function batch(): Batch {
     const kept: Manifest = { v: 1, root: manifest.root, scanned, lastVersionAt, lastRemovalAt, files: Object.fromEntries(entries) }
-    const made = { events, failures, cursor: kept }
+    const progress = scanned || plan.reads.length === 0 ? {} : { progress: { done: passed, total: plan.reads.length } }
+    const made = { events, failures, cursor: kept, ...progress }
     events = []
     failures = []
     characters = 0
@@ -253,6 +256,7 @@ async function* scanFolder(
     if (isFull()) yield batch()
   }
   for (const planned of plan.reads) {
+    passed += 1
     if (planned.how === "unchanged") {
       counts.unchanged += 1
       continue

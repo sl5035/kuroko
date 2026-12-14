@@ -161,6 +161,7 @@ const HIT = {
 // How a core lists an account it does not run itself, beside what the account holds, and a stream that no job reads.
 const UNMANAGED = {
   managed: false,
+  reading: null,
   configured: false,
   containers: [],
   since: null,
@@ -170,7 +171,7 @@ const UNMANAGED = {
   secrets: [],
   candidate: null
 }
-const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null }
+const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null, reading: null }
 const ACCOUNT = {
   accountId: "fixture-plans",
   source: "fixture",

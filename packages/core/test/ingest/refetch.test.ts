@@ -16,6 +16,7 @@ import type { ConnectorEntry } from "../../src/connectors/registry"
 import { queueStreams, refetchRequest, sweepRequest } from "../../src/ingest/accounts"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { factDerivationHandlers } from "../../src/ingest/facts"
+import { createFirstReads } from "../../src/ingest/firstReads"
 import { drain, enqueue, runDue, type JobHandlers, type RunSummary } from "../../src/ingest/jobs"
 import { failedAskFields, queueRefetches, refetchHandlers, settleFailedAsk, startStreamJob } from "../../src/ingest/refetch"
 import {
@@ -131,7 +132,8 @@ function openDesk(tracker = new ScriptedSource({ source: SOURCE }), streams: rea
     },
     onChanged(accountId) {
       changed.push(accountId)
-    }
+    },
+    firstReads: createFirstReads(bench)
   }
   return { bench, stops, seams, erased, told, changed }
 }

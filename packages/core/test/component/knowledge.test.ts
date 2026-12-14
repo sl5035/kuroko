@@ -150,8 +150,10 @@ describe("a core that has loaded the small workspace", () => {
             limitedUntil: null,
             setAside: null,
             sweepHeld: null,
-            sweepFailed: null
+            sweepFailed: null,
+            reading: null
           })),
+          reading: null,
           events: 70,
           chunks: 34,
           failures: 0

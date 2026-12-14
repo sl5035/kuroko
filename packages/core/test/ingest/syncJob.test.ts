@@ -19,6 +19,7 @@ import { queueStreams, SYNC_JOB, syncRequest } from "../../src/ingest/accounts"
 import { disconnectAccount } from "../../src/ingest/disconnect"
 import { failureCode } from "../../src/ingest/encoding"
 import { factDerivationHandlers } from "../../src/ingest/facts"
+import { createFirstReads } from "../../src/ingest/firstReads"
 import { drain, enqueue, runDue, type RunSummary } from "../../src/ingest/jobs"
 import {
   createAccountStops,
@@ -62,7 +63,7 @@ import {
   type SourceAccount,
   type StreamRef
 } from "../../src/store"
-import { ScriptedSource, type SyncStep } from "../../src/testing/index"
+import { ScriptedSource, type ScriptedBatch, type SyncStep } from "../../src/testing/index"
 import { eventLoopTurn } from "../server/support"
 import {
   ACCOUNT,
@@ -205,7 +206,8 @@ function deskOver(bench: TrackerBench): Desk {
     },
     onChanged(accountId) {
       changed.push(accountId)
-    }
+    },
+    firstReads: createFirstReads(bench)
   }
   return { bench, tracker: bench.tracker, stops, seams, erased, factsChanged, told, changed }
 }
@@ -659,6 +661,35 @@ describe("the job that reads a stream", () => {
     })
     expect(reads(desk.bench)).toEqual([waiting("issues", 1_000 + 60_000)])
     expect(reads(other.bench)).toEqual([waiting("issues", 120_000)])
+  })
+
+  test("tells how far each stored batch says the stream's first read has got, and forgets that read once a run reaches the window", async () => {
+    const tracker = new ScriptedSource({ source: "linear" })
+    const told = (done: number): ScriptedBatch => ({ events: [issue(`i${done}`)], progress: { done, total: 7 } })
+    tracker.stream("issues").yields(...[1, 2, 3, 4, 5, 6].map(told), [issue("last")])
+    const desk = reading(tracker)
+
+    await run(desk)
+    const midway = desk.seams.firstReads.of(ISSUES)
+    await run(desk)
+
+    expect(midway).toEqual({ halted: false, progress: { done: 5, total: 7 }, leftMs: null })
+    expect(desk.seams.firstReads.of(ISSUES)).toBeUndefined()
+  })
+
+  test("tells that a stream's read halted where its source refused the stream, and not where it was only limited", async () => {
+    const [refused, limited] = [new ScriptedSource({ source: "linear" }), new ScriptedSource({ source: "linear" })]
+    const first = { events: [issue("a")], progress: { done: 1, total: 4 } }
+    refused.stream("issues").yields(first, { fail: new ForbiddenError() })
+    limited.stream("issues").yields(first, { fail: new RateLimitedError(null) })
+    const desks = [reading(refused), reading(limited)]
+
+    for (const desk of desks) await run(desk)
+
+    expect(desks.map(({ seams }) => seams.firstReads.of(ISSUES))).toEqual([
+      { halted: true },
+      { halted: false, progress: { done: 1, total: 4 }, leftMs: null }
+    ])
   })
 
   test("a stream with nothing new is current too", async () => {

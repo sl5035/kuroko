@@ -18,6 +18,7 @@ import {
   remembered,
   rememberedReply,
   replyMemoryOf,
+  walkProgress,
   type ConversationCursor,
   type Remembered,
   type RememberedReply,
@@ -481,6 +482,35 @@ describe("which walk of a Slack conversation comes next", () => {
 
     expect(cursor.walk?.kind).toBe("poll")
     expect(JSON.stringify(readBack(cursor))).toBe(JSON.stringify(cursor))
+  })
+})
+
+describe("how far a Slack conversation's first walk has got", () => {
+  // From the walk's newest end back to 90 days before the window's end: 5,000 ms short of 90 days.
+  const RANGE_MS = HISTORY_MS - NEWEST_UNREAD_MS
+  const firstWalk = (walk: Partial<Walk>): ConversationCursor => {
+    const planned = planWalk(undefined, WINDOW, null, null)
+    if (planned === null) throw new Error("no first walk was planned")
+    return { ...walked(END), caughtUp: false, walkedAt: null, lookedBackAt: null, walk: { ...planned, ...walk } }
+  }
+
+  test("counts the milliseconds read back from the newest end, out of the walk's whole range", () => {
+    expect(walkProgress(firstWalk({}))).toEqual({ done: 0, total: RANGE_MS })
+    // A page reached back 30 days and 5,000 ms before the window's end: 30 days of the range are read.
+    expect(walkProgress(firstWalk({ next: "1730894395.000000" }))).toEqual({ done: 30 * DAY_MS, total: RANGE_MS })
+    expect(walkProgress(firstWalk({ next: NINETY_DAYS }))).toEqual({ done: RANGE_MS, total: RANGE_MS })
+  })
+
+  test("counts the range read whole once a page said there is no more, while threads are still to be read", () => {
+    expect(walkProgress(firstWalk({ next: SEVENTY_TWO_HOURS, read: true, threads: [POSTED] }))).toEqual({ done: RANGE_MS, total: RANGE_MS })
+  })
+
+  test("says nothing once a walk has ended, nor of a look-back or a poll, which are short", () => {
+    expect(walkProgress(walked(END))).toBeUndefined()
+    expect(walkProgress({ ...walked(END), caughtUp: false })).toBeUndefined()
+    expect(walkProgress(firstWalk({ kind: "lookBack" }))).toBeUndefined()
+    expect(walkProgress({ ...firstWalk({}), caughtUp: true })).toBeUndefined()
+    expect(walkProgress(FULL)).toBeUndefined()
   })
 })
 

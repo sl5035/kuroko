@@ -33,6 +33,7 @@ function stoppingAt(moment: Date): Source {
         secrets: [{ slot: "token", held: true }],
         candidate: null,
         streams: [],
+        reading: null,
         events: 0,
         chunks: 0,
         failures: 0
@@ -43,7 +44,7 @@ function stoppingAt(moment: Date): Source {
 
 /** What a stream's row says of a limit that ends at a moment, a time's blank made a plain one. */
 function limitedUntil(moment: Date, now: Date): string[] {
-  const stream = { lagMs: null, limitedUntil: moment.toISOString(), setAside: null }
+  const stream = { reading: null, lagMs: null, limitedUntil: moment.toISOString(), setAside: null }
   return streamFactsInWords(stream, { status: "connected" }, now).map((fact) => fact.replace(/\s/g, " "))
 }
 

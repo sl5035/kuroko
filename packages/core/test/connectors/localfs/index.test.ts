@@ -779,6 +779,22 @@ describe("a scan of a folder's text and Markdown files", () => {
     expect(eventsOf(later).map(({ via }) => via)).toEqual(["poll"])
   })
 
+  test("says how many files of the walk a first scan has gone past, also where a run before it stopped, and nothing once through", async () => {
+    const all = notes(5)
+    const { connector } = madeUp(all, { batchSize: 2 })
+    const stopped = await scanned(connector, null, END, 1)
+    const resumed = await scanned(connector, cursorAfter(stopped), LATER)
+    const edited = all.map((file, at) =>
+      at === 0 ? { ...file, bytes: Buffer.from("note 00000, edited"), modifiedAt: Date.parse(EDITED) } : file
+    )
+
+    const later = await scanned(madeUp(edited).connector, cursorAfter(resumed), LATEST)
+
+    // The second run finds unchanged the two files the first one read, and goes past them first.
+    expect([...stopped, ...resumed].map(({ progress }) => progress)).toEqual([{ done: 2, total: 5 }, { done: 4, total: 5 }, undefined])
+    expect(later.map(({ progress }) => progress)).toEqual([undefined])
+  })
+
   test("yields nothing when its window ends before the newest version it yielded", async () => {
     const plan: MadeUpEntry = { path: "plan.md", bytes: Buffer.from("# Plan\n"), modifiedAt: Date.parse(WRITTEN), createdAt: 0, inode: 1 }
     const late: MadeUpEntry = {

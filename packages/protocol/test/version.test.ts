@@ -21,6 +21,7 @@ import { PROTOCOL_VERSION } from "../src/version"
 // hits as the fast path does (dev.packEvidence), runs a deeper search at once (dev.deepAnswer) or lists an answer's calls (dev.answerCalls).
 // Version 13 had no word in health on the chunks read for search, those that wait to be, and their notes that wait for a vector, and no
 // development method that ranks a question's chunks as an answer's search does and fills the evidence from them (dev.rankEvidence).
-it("speaks protocol version 14", () => {
-  expect(PROTOCOL_VERSION).toBe(14)
+// Version 14 had no word in sources.list on how far a stream's first read, or an account's, has got and how long it may still take.
+it("speaks protocol version 15", () => {
+  expect(PROTOCOL_VERSION).toBe(15)
 })

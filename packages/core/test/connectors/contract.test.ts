@@ -6,6 +6,7 @@ import {
   fieldChangeSchema,
   PAYLOAD_SCHEMAS,
   personRef,
+  progressThrough,
   sourceEventSchema,
   STATUS_CATEGORIES,
   type Batch,
@@ -21,6 +22,7 @@ import {
   type ItemRef,
   type PushHandlers,
   type Reading,
+  type ReadProgress,
   type SourceEvent,
   type Subscription,
   type SyncWindow,
@@ -169,6 +171,23 @@ describe("what an item carries beside its fields", () => {
     expect([DOCUMENT, project].map((payload) => PAYLOAD_SCHEMAS.document.parse(payload))).toEqual([DOCUMENT, project])
     expect(faultOf(PAYLOAD_SCHEMAS.document, { ...DOCUMENT, changes: [] })).toBe("(root): unrecognized_keys")
     expect(faultOf(PAYLOAD_SCHEMAS.document, { ...DOCUMENT, key: "ENG-142" })).toBe("(root): unrecognized_keys")
+  })
+})
+
+describe("how far a read through a stretch of time has got", () => {
+  test("counts from the start towards the end, either way in time, and never past either", () => {
+    expect(progressThrough(1_000, 1_250, 2_000)).toEqual({ done: 250, total: 1_000 })
+    expect(progressThrough(2_000, 1_250, 1_000)).toEqual({ done: 750, total: 1_000 })
+    expect([progressThrough(1_000, 900, 2_000), progressThrough(1_000, 2_100, 2_000)]).toEqual([
+      { done: 0, total: 1_000 },
+      { done: 1_000, total: 1_000 }
+    ])
+  })
+
+  test("says nothing of a stretch of no length, or of a time that is no moment", () => {
+    expect(progressThrough(1_000, 1_000, 1_000)).toBeUndefined()
+    expect(progressThrough(Number.NaN, 1_000, 2_000)).toBeUndefined()
+    expect(progressThrough(1_000, Number.NaN, 2_000)).toBeUndefined()
   })
 })
 
@@ -325,7 +344,14 @@ describe("a connector", () => {
       expiresAt: string | null
     }>()
     expectTypeOf<Container>().toEqualTypeOf<{ id: string; name: string; visibility: Visibility }>()
-    expectTypeOf<Batch>().toEqualTypeOf<{ events: SourceEvent[]; cursor: Cursor; failures: ItemFailure[]; resumeAt?: string }>()
+    expectTypeOf<Batch>().toEqualTypeOf<{
+      events: SourceEvent[]
+      cursor: Cursor
+      failures: ItemFailure[]
+      resumeAt?: string
+      progress?: ReadProgress
+    }>()
+    expectTypeOf<ReadProgress>().toEqualTypeOf<{ done: number; total: number }>()
     expectTypeOf<Reading>().toEqualTypeOf<{ events: SourceEvent[]; gone: GoneItem[]; failures: ItemFailure[]; at: string }>()
     expectTypeOf<GoneItem>().toEqualTypeOf<{ objectId: string; kind: EventKind; how: "deleted" | "hidden" }>()
     expectTypeOf<IdPage>().toEqualTypeOf<{ ids: ItemRef[]; cursor: Cursor }>()

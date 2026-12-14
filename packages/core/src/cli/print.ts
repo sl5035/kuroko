@@ -362,15 +362,22 @@ function accountLines({ accountId, source, label, status, streams, events, chunk
   const holds = [counted(events, "event"), counted(chunks, "chunk"), counted(failures, "failure")].join(", ")
   return [
     `${printable(accountId)}: ${printable(source)} ${printable(JSON.stringify(label))}, ${status}, ${holds}`,
-    ...streams.map(({ stream, lastOkAt, lastError, sweepHeld, sweepFailed }) => {
+    ...streams.map(({ stream, lastOkAt, lastError, sweepHeld, sweepFailed, reading }) => {
       // A run reads a stream up to the moment it began, which for a made-up workspace can lie before the file's end.
-      const read = lastOkAt === null ? "never read through" : `last read at ${lastOkAt}`
+      const read = `${lastOkAt === null ? "never read through" : `last read at ${lastOkAt}`}${reading === null ? "" : readingWords(reading)}`
       const failed = lastError === null ? "" : `, last run failed with ${printable(lastError)}`
       const swept = sweepFailed === null ? "" : `, last sweep failed with ${printable(sweepFailed.error)} at ${sweepFailed.at}`
       const held = sweepHeld === null ? "" : `, a sweep is held: ${sweepHeld.missing} of ${counted(sweepHeld.of, "item")} were not listed`
       return `  ${printable(stream)}: ${read}${failed}${swept}${held}`
     })
   ]
+}
+
+/** How far a stream's first read has got, and about how long it has left, as far as the core can tell. */
+function readingWords({ fraction, leftMs }: NonNullable<Account["reading"]>): string {
+  const share = fraction === null ? "" : `, ${Math.floor(fraction * 100)}% of it`
+  const left = leftMs === null ? "" : `, about ${Math.max(1, Math.round(leftMs / 60_000))} min left`
+  return `, first read under way${share}${left}`
 }
 
 /** A stretch on one line: its value, its days, how its first day is known, and what it is when it is no value the thing had. */

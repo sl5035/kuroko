@@ -124,6 +124,10 @@ const EXISTING_TIME_SCHEMA = TIME_SCHEMA.refine(
 /** Something an account can be set to read, as a check of its credential offered it: a team, a repository, a channel. */
 const CONTAINER_SCHEMA = z.strictObject({ id: z.string(), name: z.string(), visibility: VISIBILITY_SCHEMA })
 
+// How far a first read has got: the share of it done, where its source can tell, and about how many milliseconds it has left,
+// once the pace it has gone at is known. A read is first until it reaches the time it began at.
+const READING_SCHEMA = z.strictObject({ fraction: z.number().min(0).max(1).nullable(), leftMs: COUNT_SCHEMA.nullable() })
+
 const STREAM_SCHEMA = z.strictObject({
   stream: z.string(),
   lastOkAt: TIME_SCHEMA.nullable(),
@@ -142,7 +146,10 @@ const STREAM_SCHEMA = z.strictObject({
   sweepHeld: z.strictObject({ at: TIME_SCHEMA, missing: COUNT_SCHEMA, of: COUNT_SCHEMA }).nullable(),
   // The last comparison with everything the source lists that was given up: when, and a short code, never a message. Null
   // once a later one ended compared or held, and for a stream no job reads.
-  sweepFailed: z.strictObject({ at: TIME_SCHEMA, error: z.string() }).nullable()
+  sweepFailed: z.strictObject({ at: TIME_SCHEMA, error: z.string() }).nullable(),
+  // Its first read while one is under way; null once it has been read through, while nothing reads it, and after a run that
+  // stopped for a check or the user to mend.
+  reading: READING_SCHEMA.nullable()
 })
 
 const ACCOUNT_SCHEMA = z.strictObject({
@@ -191,6 +198,9 @@ const ACCOUNT_SCHEMA = z.strictObject({
     .strictObject({ offerId: z.string(), state: z.enum(["checking", "accepted", "refused"]), problem: z.string().nullable() })
     .nullable(),
   streams: z.array(STREAM_SCHEMA),
+  // The first reads of its streams as one: the share of them done and the time left of the one that takes longest, each once
+  // it is known of every one. Null while none is under way.
+  reading: READING_SCHEMA.nullable(),
   events: COUNT_SCHEMA,
   chunks: COUNT_SCHEMA,
   failures: COUNT_SCHEMA

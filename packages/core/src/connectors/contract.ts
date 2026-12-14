@@ -197,6 +197,25 @@ export interface ItemFailure {
   reason: string
 }
 
+/**
+ * How far a stream's first read has got, in whatever its source can count to the end of that read: milliseconds of the
+ * history it reads, or files. `done` is at most `total`, and `total` is more than nothing.
+ */
+export interface ReadProgress {
+  done: number
+  total: number
+}
+
+/**
+ * How far a read through a stretch of time has got, in milliseconds: from `start` to `reached` of the way to `end`, which lies
+ * before `start` for a read that goes back in time. None for a stretch of no length, or of a time that is no moment.
+ */
+export function progressThrough(start: number, reached: number, end: number): ReadProgress | undefined {
+  const total = Math.abs(end - start)
+  if (!Number.isFinite(total) || total === 0 || !Number.isFinite(reached)) return undefined
+  return { done: Math.min(total, Math.max(0, (reached - start) * Math.sign(end - start))), total }
+}
+
 /** Events and the cursor that follows them. Ingest stores both in one transaction. */
 export interface Batch {
   events: SourceEvent[]
@@ -207,6 +226,8 @@ export interface Batch {
    * so, not a refusal of the source.
    */
   resumeAt?: string
+  /** How far the stream's first read has got with this batch; left out once a read has reached its window, or where none can tell. */
+  progress?: ReadProgress
 }
 
 /** A sync run reads changes up to `end`, fixed when the run starts, so a busy source cannot keep it running forever. */

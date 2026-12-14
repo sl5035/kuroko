@@ -6,6 +6,7 @@ import { allowSource, CONNECTORS } from "../../src/connectors/registry"
 import { queueStreams, syncRequest } from "../../src/ingest/accounts"
 import { CHECK_JOB, checkHandlers, checkRequest } from "../../src/ingest/check"
 import { disconnectAccount } from "../../src/ingest/disconnect"
+import { createFirstReads } from "../../src/ingest/firstReads"
 import { enqueue, runDue, type JobHandlers, type RunSummary } from "../../src/ingest/jobs"
 import { CHECK_EVERY_MS, dropWaitingCheck, onSchedule, queueDailyCheck, queueReads, type ScheduleSeams } from "../../src/ingest/schedule"
 import { queueSweeps } from "../../src/ingest/sweep"
@@ -296,7 +297,15 @@ describe("queueReads", () => {
     tracker.stream("issues").yields({ pauseMs: 5_000 }, { fail: new UnavailableError(), times: 2 })
     const bench = openTrackerBench(tracker)
     const { db, clock } = bench
-    const reading = syncHandlers({ ...bench.seams, stops: createAccountStops(), onAnswersErased() {}, onFactsChanged() {}, onChanged() {} })
+    const firstReads = createFirstReads(bench)
+    const reading = syncHandlers({
+      ...bench.seams,
+      stops: createAccountStops(),
+      onAnswersErased() {},
+      onFactsChanged() {},
+      onChanged() {},
+      firstReads
+    })
     queueStreams(bench, OWN, ["issues"])
 
     const running = runDue(bench, reading, { limit: 1 })

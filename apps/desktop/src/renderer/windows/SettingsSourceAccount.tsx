@@ -17,6 +17,8 @@ import {
   holdingsInWords,
   isFolderSource,
   lastReadInWords,
+  percentDone,
+  readingInWords,
   removalInWords,
   runFailureInWords,
   sourceKind,
@@ -134,6 +136,7 @@ export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
       )}
       {candidate && <p className="selectable max-w-prose text-body text-fg-2">{candidate}</p>}
       {source.configured && <p className="text-body text-fg-2">{holdingsInWords(source)}</p>}
+      {source.reading && <ReadingFromTheStart reading={source.reading} />}
       {whenRead && <p className="max-w-prose text-body text-fg-2">{whenRead}</p>}
       {failures && <p className="text-body text-amber-200">{failures}</p>}
       <SourceStreams source={source} now={now} />
@@ -170,6 +173,32 @@ export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
         </p>
       )}
     </section>
+  )
+}
+
+/** How far the account's read from the start has got: a bar where the share is known, and words that say the time left. */
+function ReadingFromTheStart({ reading }: { reading: NonNullable<Source["reading"]> }) {
+  const words = readingInWords(reading)
+  return (
+    <div className="max-w-prose space-y-1.5">
+      {reading.fraction !== null && (
+        <div
+          role="progressbar"
+          aria-label={t("Reading")}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percentDone(reading.fraction)}
+          aria-valuetext={words}
+          className="h-1 overflow-hidden rounded-full bg-white/[0.08]"
+        >
+          <div
+            className="h-full rounded-full bg-accent transition-[width] duration-500 ease-out motion-reduce:transition-none"
+            style={{ width: `${reading.fraction * 100}%` }}
+          />
+        </div>
+      )}
+      <p className="text-body text-fg-2">{words}</p>
+    </div>
   )
 }
 
