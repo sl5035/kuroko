@@ -59,16 +59,20 @@ interface Reading {
   counted: number[]
 }
 
-/** The names of one read of `place`, on a platform that plays `recordings` back, whose pace never asks a wait unless `wouldWait` says. */
+/**
+ * The names of one read of `place`, on a platform that plays `recordings` back, whose pace never asks a wait unless `wouldWait`
+ * says, of a walk that asked none before unless `known` says.
+ */
 function readOn(
   recordings: RecordedExchange[],
   place = LEDGER,
   signal = NEVER,
-  wouldWait: (more: number) => boolean = neverWaits
+  wouldWait: (more: number) => boolean = neverWaits,
+  known: Record<string, string | null> = {}
 ): Reading {
   const platform = platformOn(recordings)
   const counted: number[] = []
-  const names = createNames(clientOf(platform), place, signal, () => counted.push(platform.http.requests.length), wouldWait)
+  const names = createNames(clientOf(platform), place, signal, () => counted.push(platform.http.requests.length), wouldWait, known)
   return { platform, names, counted }
 }
 
@@ -113,10 +117,25 @@ describe("the names a read of Slack meets", () => {
     // Each person in the order the read first met them, by the id alone.
     expect(askedOf(platform)).toEqual([`users.info?user=${MAYA}`, `users.info?user=${THEO}`])
     expect([names.user(MAYA), names.user(THEO)]).toEqual(["Maya Okafor", "Theo Brandt"])
-    // A read of its own asks again: a name may have changed since the last.
+    // A walk of its own asks again: a name may have changed since the last.
     const next = readOn([info(MAYA, json(MAYA_INFO))])
     await next.names.prepare([MAYA, MAYA])
     expect(askedOf(next.platform)).toEqual([`users.info?user=${MAYA}`])
+  })
+
+  test("goes on from the names its walk asked in an earlier run, asks none of them again, and holds every name asked", async () => {
+    const known = { [MAYA]: "Maya Okafor", [GONE]: null }
+    // The pace would hold any request back: a name the walk holds asks none.
+    const held = readOn([], LEDGER, NEVER, () => true, known)
+    const { platform, names } = readOn([info(THEO, json(THEO_INFO))], LEDGER, NEVER, neverWaits, known)
+
+    expect(await held.names.prepare([MAYA, GONE], true)).toBe(true)
+    await names.prepare([MAYA, GONE, THEO])
+
+    expect(askedOf(held.platform)).toEqual([])
+    expect(askedOf(platform)).toEqual([`users.info?user=${THEO}`])
+    expect([names.user(MAYA), names.user(GONE), names.user(THEO)]).toEqual(["Maya Okafor", null, "Theo Brandt"])
+    expect(names.held()).toEqual({ [MAYA]: "Maya Okafor", [GONE]: null, [THEO]: "Theo Brandt" })
   })
 
   test("gives no name for a person Slack has no record of or shows to nobody here, and asks no more of them", async () => {

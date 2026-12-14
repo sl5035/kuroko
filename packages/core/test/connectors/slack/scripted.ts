@@ -9,12 +9,14 @@ import {
 } from "../../../src/connectors/slack/client"
 import { createAllowList, type Http } from "../../../src/platform/http"
 import {
+  answerSlack,
   createTestPlatform,
   FakeClock,
   type ConnectorSubject,
   type LoadedRecordedSource,
   type RecordedExchange,
   type RecordedResponse,
+  type SlackWorkspace,
   type TestPlatform
 } from "../../../src/testing/index"
 
@@ -52,6 +54,14 @@ export function platformOn(recordings: RecordedExchange[], endpoint?: string): T
   const allowList = createAllowList()
   allowSource(allowList, { hosts: SLACK_HOSTS, rateProfile: SLACK_RATE_PROFILE }, endpoint)
   return createTestPlatform({ clock: new FakeClock(NOW), allowList, recordings })
+}
+
+/** A platform whose clock stands at NOW and whose stand-in answers as `workspace` stands at the clock's moment. */
+export function platformAnswering(workspace: SlackWorkspace): TestPlatform {
+  const allowList = createAllowList()
+  allowSource(allowList, { hosts: SLACK_HOSTS, rateProfile: SLACK_RATE_PROFILE }, undefined)
+  const clock = new FakeClock(NOW)
+  return createTestPlatform({ clock, allowList, standIn: (request) => answerSlack(request, workspace, clock.now()) })
 }
 
 /**
