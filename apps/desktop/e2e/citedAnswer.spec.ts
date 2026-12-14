@@ -20,8 +20,8 @@ import {
 } from "./support"
 
 /**
- * Who owns the billing migration of the sample workspace. The question names the issue, which is what brings the
- * tracker's own record among the excerpts: by its words alone it finds what the chat and the design document say.
+ * Who owns the billing migration of the sample workspace. The question names the issue, which is what brings the issue first
+ * among the excerpts: by its words alone it finds what the chat and the design document say.
  */
 const OWNER = "Who owns ENG-101, the billing migration?"
 /** What the scripted provider answers that with: the owner, and in the form of a changed value whom the owner replaced and when. */
@@ -34,7 +34,7 @@ const RECORD_QUESTION = "Who owns ENG-101?"
 const RECORD_LINE = "Theo Brandt owns ENG-101 (since 2026-10-10; was Maya Okafor)"
 /** The sample workspace's own question about the owner. It names no key, so the core searches it and puts it to the model. */
 const BY_NAME = "Who owns the billing migration now?"
-/** A question none of whose words is in the sample workspace, so the core finds nothing to put before a model. */
+/** A question none of whose words is in the sample workspace: search by meaning still brings its chunks, and none of them answers it. */
 const BUDGET = "What is the budget?"
 /** A question about a general term, which the scripted provider answers from general knowledge, and the line it answers with. */
 const GENERAL_QUESTION = "What is n-point jogging?"
@@ -79,6 +79,9 @@ const FOUND_AGAINST =
 /** What it says in the place of a line that was taken back for it, and of an answer whose first line went so. */
 const WITHDRAWN_WHY = "A second model found that a source of the line that was here says otherwise, so the line was taken back."
 const NOTHING_HELD_UP = "Not recorded · The model's answer did not hold up against its sources, so none of it is shown."
+/** What it says of an answer whose model read what the search found and found no answer there, and of one whose search found nothing. */
+const MODEL_SAID_SO = "Not recorded · The model read what was found and said that the answer is not recorded there."
+const NOTHING_FOUND = "Not recorded · Nothing in your sources matches the question."
 
 /** How the shell says its core is doing, asked over the bridge. */
 function coreState(window: Page): Promise<string> {
@@ -216,13 +219,14 @@ test("a key typed into Settings has the core answer a question with its source, 
   await source.getByRole("button", { name: "Open", exact: true }).click()
   await expect.poll(opened).toEqual([issue.url])
 
-  // A question the sources say nothing of is still put to the model, with no excerpt: it may know the answer from elsewhere.
-  // The stand-in does not, and says so.
+  // A question the sources say nothing of is still put to the model, with the chunks nearest it by meaning, which in so small a
+  // workspace are all of them. The stand-in finds no answer there, and says so.
   await ask(panel, BUDGET)
-  await expect(standing(panel, 1)).toHaveText("Not recorded · Nothing in your sources matches the question.")
+  await expect(standing(panel, 1)).toHaveText(MODEL_SAID_SO)
   expect(sentToEmbed()).toContain(BUDGET)
   expect(sentAsText()).toHaveLength(2)
-  expect(sentAsText()[1]).toMatchObject({ question: BUDGET, excerpts: [], reply: "NOT_RECORDED" })
+  expect(sentAsText()[1]).toMatchObject({ question: BUDGET, reply: "NOT_RECORDED" })
+  expect(sentAsText()[1].excerpts).toHaveLength(loaded.chunks)
   expect(sentAsChecks()).toHaveLength(1)
 
   // A core that is killed takes the answer it is working out with it, which the panel says of that answer at once.
@@ -281,7 +285,7 @@ test("a key typed into Settings has the core answer a question with its source, 
   expect(filesHolding(home, MODEL_KEY)).toEqual([])
 })
 
-test("an answer loses its lines, and what it showed of its sources, once a meeting its model was sent is deleted", async ({
+test("an answer loses its lines, and what it showed of its sources, once a meeting its model was sent is deleted, and its question then finds nothing", async ({
   home,
   launchApp,
   models
@@ -318,6 +322,13 @@ test("an answer loses its lines, and what it showed of its sources, once a meeti
   await expect(answer).toContainText(HAND_OVER_QUESTION)
   const [answerId] = await panel.evaluate<string[]>(`window.api.invoke("answers:ids")`)
   expect(await core.call("answer.get", { answerId })).toMatchObject({ state: "cited", lines: [] })
+
+  // The meeting was all the sources held, and its line left the search with it: asked again, the question finds nothing. It is
+  // put to the model all the same, with no excerpt, and the stand-in has nothing to cite.
+  await ask(panel, HAND_OVER_QUESTION)
+  await expect(standing(panel, 1)).toHaveText(NOTHING_FOUND)
+  const asked = models.requests().flatMap((request) => (request.kind === "text" ? [request] : []))
+  expect(asked).toMatchObject([{ question: HAND_OVER_QUESTION }, { question: HAND_OVER_QUESTION, excerpts: [], reply: "NOT_RECORDED" }])
   core.close()
   // What was said in the meeting and what was answered from it are content: no log has a word of them.
   expect(loggedOf(home, ["Theo Brandt", "Maya Okafor"])).toEqual([])
@@ -610,7 +621,11 @@ test("an answer asked in a meeting leaves the panel when the meeting is erased, 
   await core.call("session.pause", {})
   await expect(answerHeard).toHaveCount(0)
   await ask(panel, BUDGET)
-  await expect(standing(panel, 1)).toHaveText("Not recorded · Nothing in your sources matches the question.")
+  await expect(standing(panel, 1)).toHaveText(MODEL_SAID_SO)
+  // It was sent the workspace's chunks and nothing of the meeting, which is not kept and so is no source.
+  const [, budget] = models.requests().flatMap((request) => (request.kind === "text" ? [request] : []))
+  expect(budget).toMatchObject({ question: BUDGET, said: [], reply: "NOT_RECORDED" })
+  expect(budget.excerpts.filter(({ text }) => text.includes(OWNER))).toEqual([])
   const [inMeeting, outside] = await panel.evaluate<string[]>(`window.api.invoke("answers:ids")`)
   expect(inMeeting).toBe(asked.result?.answerId)
   // The shell opens the source the answer cites, while the core has the answer.
@@ -816,7 +831,7 @@ test("a question general knowledge answers is answered so where the sources say 
   expect(loggedOf(home, [GENERAL_LINE])).toEqual([])
 })
 
-test("the owner question that names no key is answered with the issue's record among the excerpts, with when it changed hands and who had it before, and its line is confirmed", async ({
+test("the owner question that names no key is answered from the issue among the excerpts, whose history says when it changed hands and who had it before, and its line is confirmed", async ({
   home,
   launchApp,
   models
@@ -830,24 +845,25 @@ test("the owner question that names no key is answered with the issue's record a
   const answer = panel.getByRole("article").first()
   const sent = models.requests().length
 
-  // What the search finds names the issue, so the model is sent the issue's record with it. Of what it is sent, the record
-  // alone holds both owners and the day the issue changed hands: the provider's line cites it, and Sources names the issue.
+  // The search finds the issue by its words, and the model is sent it as an excerpt, with no record of it. Of what it is sent,
+  // the issue's history alone holds both owners and the day the issue changed hands: the provider's line cites it.
   await ask(panel, BY_NAME)
   await expect(standing(panel, 0)).toHaveText("Cited")
   await expect(answer.getByText(OWNER_LINE)).toBeVisible()
   await expect(answer.getByText("Confirmed", { exact: true })).toBeVisible()
   await expect(answer.getByRole("list", { name: "Sources" }).getByRole("listitem")).toContainText([ISSUE_TITLE])
 
-  // The search by meaning ranks by the stand-in's own vectors, so the record's number is read from what the model was sent.
+  // The search by meaning ranks by the stand-in's own vectors, so the issue's number is read from what the model was sent.
   const since = models.requests().slice(sent)
   const asked = since.flatMap((request) => (request.kind === "text" ? [request] : []))
   expect(asked).toHaveLength(1)
-  const record = asked[0].excerpts.find(({ label }) => label.includes(`record of the issue: ${ISSUE_TITLE}`))
-  if (record === undefined) throw new Error("the model was sent no record of the issue")
-  expect(asked).toMatchObject([{ question: BY_NAME, reply: `${OWNER_LINE} [E${record.n}]` }])
-  // The line was put to the provider once, with the record it cites, which says what the line says.
+  expect(asked[0].excerpts.filter(({ label }) => label.includes("record of the issue"))).toEqual([])
+  const issue = asked[0].excerpts.find(({ label }) => label.includes(`title: ${ISSUE_TITLE}`))
+  if (issue === undefined) throw new Error("the model was sent no excerpt of the issue")
+  expect(asked).toMatchObject([{ question: BY_NAME, reply: `${OWNER_LINE} [E${issue.n}]` }])
+  // The line was put to the provider once, with the issue it cites, whose history says what the line says.
   const checks = since.flatMap((request) => (request.kind === "check" ? [request] : []))
-  expect(checks).toMatchObject([{ question: BY_NAME, line: OWNER_LINE, cites: [record.n] }])
+  expect(checks).toMatchObject([{ question: BY_NAME, line: OWNER_LINE, cites: [issue.n] }])
   expect(JSON.parse(checks[0].reply)).toMatchObject({ verdict: "SUPPORTED" })
   const [answerId] = await panel.evaluate<string[]>(`window.api.invoke("answers:ids")`)
   expect(await core.call("answer.get", { answerId })).toMatchObject({
@@ -858,7 +874,7 @@ test("the owner question that names no key is answered with the issue's record a
         n: 1,
         kind: "headline",
         text: OWNER_LINE,
-        citations: [record.n],
+        citations: [issue.n],
         screenOnly: false,
         general: false,
         meeting: false,
@@ -866,7 +882,7 @@ test("the owner question that names no key is answered with the issue's record a
         reason: "supported"
       }
     ],
-    citations: [{ n: record.n, source: "linear" }]
+    citations: [{ n: issue.n, source: "linear" }]
   })
   core.close()
   expect(loggedOf(home, ["Theo Brandt", "Maya Okafor"])).toEqual([])

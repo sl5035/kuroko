@@ -68,7 +68,9 @@ const UNDER_WAY: Walk = {
   missedReplies: { [BOT_POST]: ["1733400250.000500"] },
   repliesJudged: 2,
   paceUntil: "2024-12-06T11:58:04.500Z",
-  counts: { pages: 1, threads: 1, upserts: 1, skipped: 1 }
+  counts: { pages: 1, threads: 1, upserts: 1, skipped: 1 },
+  // A person Slack shows by a name, and one it shows nobody.
+  names: { U0123ABCD: "Maya Okafor", W0456EFGH: null }
 }
 
 /** A cursor that holds something in every member, written as the schema reads it. */
@@ -196,6 +198,8 @@ describe("a Slack conversation's cursor", () => {
       { ...FULL, place: { ...PLACE, visibility: "secret" } },
       walk({ kind: "sweep" }),
       walk({ pageCursor: "" }),
+      walk({ names: { [POSTED]: "Maya Okafor" } }),
+      walk({ names: { U0123ABCD: "" } }),
       walk({ repliesJudged: -1 }),
       walk({ repliesJudged: 1.5 }),
       ...["pages", "threads", "upserts", "skipped"].map((count) => walk({ counts: { ...UNDER_WAY.counts, [count]: -1 } })),
@@ -252,7 +256,9 @@ describe("a Slack conversation's cursor", () => {
       missedReplies: "needed",
       repliesJudged: "needed",
       paceUntil: "null",
-      counts: "needed"
+      counts: "needed",
+      // A walk stored before walks kept names.
+      names: "left out"
     })
     expect(takes((counts) => ({ ...FULL, walk: { ...UNDER_WAY, counts } }), UNDER_WAY.counts)).toEqual(
       Object.fromEntries(Object.keys(UNDER_WAY.counts).map((count) => [count, "needed"]))
@@ -320,7 +326,8 @@ describe("which walk of a Slack conversation comes next", () => {
       missedReplies: {},
       repliesJudged: 0,
       paceUntil: null,
-      counts: { pages: 0, threads: 0, upserts: 0, skipped: 0 }
+      counts: { pages: 0, threads: 0, upserts: 0, skipped: 0 },
+      names: {}
     })
     expect(bounds(begun)).toEqual({ kind: "backfill", oldest: NINETY_DAYS, latest: TOP })
     expect(planWalk(undefined, { end: "2024-12-06T12:00:00.123Z" }, null, null)?.latest).toBe("1733486395.123000")
@@ -438,6 +445,21 @@ describe("which walk of a Slack conversation comes next", () => {
 
     expect(planWalk(cursor, WINDOW, "2024-12-06T00:00:00.000Z", "2024-12-06T12:00:28.500Z")).toBe(UNDER_WAY)
     expect(planWalk({ ...cursor, caughtUp: false }, { end: UNDER_WAY.plannedAt }, null, null)).toBe(UNDER_WAY)
+  })
+
+  test("plans a walk under way that asked Slack nothing again for the window, as at once after the last that ended, on its pace", () => {
+    // The pace held a poll planned at once before its first request. The walk before it was planned 600,000 ms before END: a
+    // walk a new run plans is then a look-back, and one planned at once a poll.
+    const nothingRead = { next: null, threads: [], seen: [], missedReplies: {}, repliesJudged: 0, names: {} }
+    const held: Walk = { ...UNDER_WAY, ...nothingRead, counts: { pages: 0, threads: 0, upserts: 0, skipped: 0 } }
+    const cursor = { ...walked(before(GAP_MS), before(3_600_000)), walk: held }
+    const lookedUp = { ...cursor, place: { ...PLACE, at: held.plannedAt }, walk: { ...held, kind: "lookBack" as const } }
+
+    expect(bounds(walked(before(GAP_MS), before(3_600_000)))?.kind).toBe("lookBack")
+    expect(planWalk(cursor, WINDOW, null, null)).toStrictEqual({ ...held, oldest: SEVENTY_TWO_HOURS, latest: TOP, plannedAt: END })
+    // One that read a page, or looked the conversation up for itself, goes on as it is.
+    expect(planWalk({ ...cursor, walk: UNDER_WAY }, WINDOW, null, null)).toBe(UNDER_WAY)
+    expect(planWalk(lookedUp, WINDOW, null, null)).toBe(lookedUp.walk)
   })
 
   test("plans no walk while its cursor is ahead of the window: the clock was set back", () => {

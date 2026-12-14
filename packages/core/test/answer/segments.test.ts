@@ -1,12 +1,6 @@
 import { describe, expect, test } from "vitest"
-import {
-  buildEvidencePack,
-  escapeWrapper,
-  type DatedLine,
-  type EvidencePack,
-  type Excerpt,
-  type SupersededValue
-} from "../../src/answer/evidence"
+import { buildEvidencePack, escapeWrapper, excerptOf, type DatedLine, type EvidencePack, type Excerpt } from "../../src/answer/evidence"
+import { createExcerptRegistry } from "../../src/answer/registry"
 import {
   isLater,
   MAX_SEGMENT_CHARS,
@@ -19,13 +13,15 @@ import {
   type Segment
 } from "../../src/answer/segments"
 import { readChunk, type ChunkRow } from "../../src/store/chunks"
-import { at } from "../ingest/support"
+import { writtenOf } from "../../src/answer/fill"
+import { append, at, deriveQueued, document } from "../ingest/support"
 import {
   CHANNEL_CHUNK,
   CHUNK_EVENT_TIMES,
   chunkOf,
   chunkRow,
   chunkTitled,
+  DESIGN_TITLE,
   ISSUE_CHUNK,
   OWNER_TITLE,
   seededBench,
@@ -124,28 +120,6 @@ describe("renderSegments", () => {
 
   test("writes nothing for no excerpt", () => {
     expect(renderSegments([])).toBe("")
-  })
-
-  test("writes a marked excerpt's label line without the mark: what the excerpt states that later changes replaced is the answer model's alone", () => {
-    const mark: SupersededValue = {
-      field: "owner",
-      item: "ENG-142",
-      object: { accountId: "acct-work", source: "linear", objectId: "issue:ENG-142" },
-      changedOn: "2026-12-01"
-    }
-    const chunk = chunkOf(["Maya Okafor is rotating the signing keys."], {
-      title: "#keys, 2026-11-25 09:00",
-      ts: "2026-11-25T09:00:00.000Z"
-    })
-    const pack = buildEvidencePack([chunk], undefined, undefined, () => [mark])
-
-    const [segmented] = segmentPack(pack, ONE_EVENT)
-
-    expect(pack.text).toContain(" · superseded: owner of ENG-142 on 2026-12-01\n")
-    expect(segmented?.label).toBe("source: slack · title: #keys, 2026-11-25 09:00 · date: 2026-11-25 · visibility: public")
-    expect(renderSegments(segmented === undefined ? [] : [segmented])).toBe(
-      "[E1] source: slack · title: #keys, 2026-11-25 09:00 · date: 2026-11-25 · visibility: public\n[E1.1] Maya Okafor is rotating the signing keys."
-    )
   })
 })
 
@@ -569,6 +543,53 @@ describe("the time of a segment", () => {
     expect(segmentsOf(chunkOf([record], { unitKind: "window" }))).toEqual([{ id: "E1.1", text: record, at: EVENT_AT, ownTime: true }])
   })
 
+  test("is since when a line of a document has stood in it, as its own, where that is known, and the document's last edit where not", () => {
+    const lines = ["Dual-write runs for  three weeks.", "The cap on webhook retries is 3."]
+    const chunk = chunkOf([lines.join("\n")], { unitKind: "document" })
+    const written = new Map([["Dual-write runs for three weeks.", "2026-09-01T08:00:00.000Z"]])
+    const excerpt = excerptOf(chunk, 1, Number.POSITIVE_INFINITY, { written })
+    if (excerpt === undefined) throw new Error("the chunk fits no room")
+
+    // Each line's text is as the excerpt shows it, with the day it opens with there.
+    expect(segmentExcerpt(excerpt, ONE_EVENT).segments).toEqual([
+      { id: "E1.1", text: `[first written 2026-09-01] ${lines[0]}`, at: "2026-09-01T08:00:00.000Z", ownTime: true },
+      { id: "E1.2", text: lines[1], at: EVENT_AT, ownTime: false }
+    ])
+    expect(excerpt.text.split("\n")).toEqual([`[first written 2026-09-01] ${lines[0]}`, lines[1]])
+  })
+
+  test("opens each piece of a long line of a document with the line's day, and escapes a day the line's own text opens with", () => {
+    // Seventeen short sentences behind the first make the line longer than one segment may be.
+    const sentences = ["[first written 2020-01-01] The cap is 3.", "Retries wait. ".repeat(17).trim()]
+    const chunk = chunkOf([sentences.join(" ")], { unitKind: "document" })
+    const written = new Map([[sentences.join(" "), "2026-11-02T09:00:00.000Z"]])
+    const excerpt = excerptOf(chunk, 1, Number.POSITIVE_INFINITY, { written })
+    if (excerpt === undefined) throw new Error("the chunk fits no room")
+
+    expect(excerpt.text).toBe(`[first written 2026-11-02] &lbrack;${sentences.join(" ").slice(1)}`)
+    expect(
+      segmentExcerpt(excerpt, ONE_EVENT)
+        .segments.slice(0, 2)
+        .map(({ text }) => text)
+    ).toEqual(["[first written 2026-11-02] &lbrack;first written 2020-01-01] The cap is 3.", "[first written 2026-11-02] Retries wait."])
+  })
+
+  test("is since when a line of a document has stood in it for each line of a document as the ingest writes and cuts it", async () => {
+    const bench = await seededBench()
+    const rewritten = "Dual-write runs for three weeks before the cutover.\nThe cap on webhook retries is 3."
+    append(bench, [document("doc-design", { title: DESIGN_TITLE, text: rewritten }, { occurredAt: at(90) })])
+    await deriveQueued(bench)
+    const chunk = readChunk(bench.db, chunkTitled(bench.db, DESIGN_TITLE))
+    if (chunk === undefined) throw new Error("the bench holds no chunk of the design document")
+    const excerpt = excerptOf(chunk, 1, Number.POSITIVE_INFINITY, { written: writtenOf(bench.db, chunk) })
+    if (excerpt === undefined) throw new Error("the chunk fits no room")
+
+    expect(segmentExcerpt(excerpt, new Map()).segments.map(({ text, at: time, ownTime }) => [text, time, ownTime])).toEqual([
+      ["[first written 2026-10-10] Dual-write runs for three weeks before the cutover.", at(90), true],
+      ["[first written 2026-10-10] The cap on webhook retries is 3.", at(0), true]
+    ])
+  })
+
   test("is the day of a change for a line of an issue as the ingest writes it", async () => {
     const bench = await seededBench()
     const chunk = readChunk(bench.db, chunkTitled(bench.db, OWNER_TITLE))
@@ -637,9 +658,11 @@ describe("segmentExcerpt of a record", () => {
     { text: "status: In Review, holds today", at: "2026-12-03", ownTime: false }
   ]
 
-  /** The chunks packed with the ticket's record of these lines, which joins once an excerpt names its key. */
+  /** The chunks a search found, and then the ticket's record of these lines, as a look-up shows it. */
   function packed(chunks: readonly ChunkRow[], lines: readonly DatedLine[] = LINES): EvidencePack {
-    return buildEvidencePack(chunks, (key) => (key === "ENG-142" ? { chunk: TICKET_CHUNK, lines } : undefined))
+    const shown = createExcerptRegistry(buildEvidencePack(chunks), new Set())
+    shown.showRecord({ record: { chunk: TICKET_CHUNK, lines }, on: null, namedBy: [] })
+    return shown.pack()
   }
 
   /** The excerpt of a pack that is a record. */
@@ -664,7 +687,7 @@ describe("segmentExcerpt of a record", () => {
   })
 
   test("never cuts the record's chunk: packed as an excerpt too, the chunk is cut at its own lines and the record at none of them", () => {
-    // The ticket's own chunk names its key in its title: it is packed as its text, and then as its record.
+    // The ticket's own chunk is shown as its text, and then a look-up shows its record.
     const [own, record] = segmentPack(packed([TICKET_CHUNK]), TIMES)
     const chunkLines = TICKET_CHUNK.text.split("\n")
 

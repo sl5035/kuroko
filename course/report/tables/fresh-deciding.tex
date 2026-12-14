@@ -1,0 +1,28 @@
+\begin{table*}[t]
+\caption{The six deciding comparisons, the four checks of no harm and the two verdicts, all fixed in the freeze before the workspaces existed. Differences are in points on the same questions, positive when the first system is ahead, with 95\% bootstrap intervals over workspaces. Wins / losses count the questions only the first, or only the second, answered correctly. A deciding comparison holds when the first system leads by at least 5 points with Holm $p<0.05$. Predicted is what we wrote down before the run.}
+\label{tab:fresh-deciding}
+\small
+\begin{tabularx}{\textwidth}{@{}lp{0.23\textwidth}p{0.19\textwidth}cp{0.16\textwidth}CCC@{}}
+\toprule
+\# & Compared & Questions & Wins / losses & Difference & Holm $p$ & Predicted & Held \\
+\midrule
+1 & \sys{decision-index} vs \sys{rag-wide} & Primary & 148 / 14 & +18.6 [+15.4, +21.9] & $<$0.001 & Yes & Yes \\
+2 & \sys{decision-index} vs \sys{timeline} & Primary & 281 / 16 & +36.8 [+33.8, +39.9] & $<$0.001 & Yes & Yes \\
+3 & \sys{decision-index} vs \sys{timeline-wide} & Primary & 167 / 19 & +20.6 [+16.5, +24.3] & $<$0.001 & Yes & Yes \\
+4 & \sys{timeline} vs \sys{rag} & Primary & 52 / 49 & +0.4 [$-$2.5, +3.6] & 0.842 & No & No \\
+5 & \sys{timeline-wide} vs \sys{rag-wide} & Primary & 34 / 48 & $-$1.9 [$-$4.4, +0.7] & 0.301 & No & No \\
+6 & \sys{rag-lines} vs \sys{rag} & Primary, document saved again & 31 / 0 & +38.8 [+28.7, +48.8] & $<$0.001 & Yes & Yes \\
+\midrule
+\multicolumn{8}{@{}l}{\emph{Checks of no harm: the interval's low end at or above $-$2 points}} \\
+ & \sys{decision-index} vs \sys{rag-wide} & Unchanged and unanswerable & 8 / 3 & +1.2 [+0.0, +2.4] &  & Unsure & Yes \\
+ & \sys{decision-index} vs \sys{rag-wide} & History & 123 / 10 & +24.6 [+20.0, +29.3] &  & Yes & Yes \\
+ & \sys{timeline} vs \sys{rag} & Unchanged and unanswerable & 0 / 5 & $-$1.2 [$-$2.1, $-$0.5] &  & Yes & No \\
+ & \sys{timeline} vs \sys{rag} & History & 72 / 14 & +12.6 [+9.8, +15.4] &  & Yes & Yes \\
+\midrule
+\multicolumn{4}{@{}l}{Median time, \sys{decision-index} against \sys{rag-wide}} & $-$398\,ms & & & Yes \\
+\multicolumn{4}{@{}l}{\textbf{Verdict: The decision index is better than both}} & & & Yes & \textbf{Yes} \\
+\multicolumn{4}{@{}l}{Median time, \sys{timeline} against \sys{rag}} & +20\,ms & & & Yes \\
+\multicolumn{4}{@{}l}{\textbf{Verdict: The fact timeline is better than plain RAG}} & & & No & \textbf{No} \\
+\bottomrule
+\end{tabularx}
+\end{table*}

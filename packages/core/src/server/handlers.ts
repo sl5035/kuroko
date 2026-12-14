@@ -3,6 +3,7 @@ import type { AnswerEngine } from "../answer/engine"
 import type { ConnectorRegistry } from "../connectors/registry"
 import type { Retrieve } from "../index/types"
 import type { Candidates } from "../ingest/accounts"
+import { NOTE_VERSION } from "../ingest/notes"
 import type { Suggestions } from "../live/questions/suggestions"
 import type { Budget } from "../models/budget"
 import { type ModelCatalog, resolveRole } from "../models/config"
@@ -15,7 +16,8 @@ import type { Workers } from "../platform/workers"
 import type { SourceAccount } from "../store/accounts"
 import { countJobs } from "../store/jobs"
 import { readSettings } from "../store/settings"
-import { countVectors, findVectorIndex } from "../store/vectors"
+import { countReadings } from "../store/notes"
+import { countNoteVectors, countVectors, findVectorIndex } from "../store/vectors"
 import { answerHandlers } from "./answers"
 import { auditHandlers } from "./audit"
 import type { Backups } from "./backups"
@@ -69,6 +71,8 @@ export interface HandlerDependencies extends DevDependencies {
   meetingLog: MeetingLog
   /** The models each provider has: with the keys and the settings, it says whether a model answers. */
   catalog: ModelCatalog
+  /** The model that serves the `extract` role now, or null while none does. */
+  extractionModel(): string | null
   /** Where the cap on what Kuroko spends by itself stands. */
   budget: Budget
   /** What builds each provider's client with its key and allows its hosts. */
@@ -131,6 +135,14 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
     return index === undefined ? { embedded: 0, waiting: 0 } : countVectors(db, index)
   }
 
+  /** The chunks read for search and those that wait to be, and the notes that wait for a vector of the embedding model in use. */
+  function readingCounts(): MethodResult<"health">["notes"] {
+    const embedding = models.embedding()
+    const index = embedding === null ? undefined : findVectorIndex(db, embedding)
+    const read = countReadings(db, { version: NOTE_VERSION, model: dependencies.extractionModel() })
+    return { ...read, unembedded: index === undefined ? 0 : countNoteVectors(db, index).waiting }
+  }
+
   return {
     hello({ protocolVersion }) {
       if (protocolVersion !== PROTOCOL_VERSION) {
@@ -155,6 +167,7 @@ export function createHandlers(dependencies: HandlerDependencies): ServiceHandle
         session: sessionService.standing().state,
         models: { answer: answerModelIsSetUp(), embedding: models.embedding() !== null },
         vectors: vectorCounts(),
+        notes: readingCounts(),
         backups: backupStanding
       }
     },

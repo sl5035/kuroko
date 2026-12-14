@@ -36,7 +36,7 @@ export function fileMode(file: string): string {
  * A connection that notes each statement run on it with what was bound to it, and passes the call on to the real connection:
  * `ran` can be read after an asynchronous walk has been awaited.
  */
-export function notingDb(db: Db): { noting: Db; ran: { sql: string; params: SqlValue[] }[] } {
+function notingDb(db: Db): { noting: Db; ran: { sql: string; params: SqlValue[] }[] } {
   const ran: { sql: string; params: SqlValue[] }[] = []
   const noting: Db = {
     ...db,

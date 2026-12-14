@@ -1,0 +1,331 @@
+{
+  "study": "the decision index against the best existing one-call methods, on the test workspaces of the timeline comparison",
+  "base": {
+    "commit": "9edc2b305937964180171204db09698164068f9a",
+    "branch": "feature/decision-index",
+    "cleanTree": false,
+    "pinnedBy": "nothing is committed: the hash of every file changed or added on that commit is below, and the whole change is kept as a patch",
+    "files": {
+      "docs/command-line.md": "b6dcabad646f9e04eb2b51b434df4ccbac29cc4b8bb976f51cc85ca1c8ab9cc7",
+      "packages/evals/results/decision-index/decision_index.py": "9ccf4866a42843f4ea82c6455eebfaf7a6d7e9af4b72cf54299b608a9691dbfb",
+      "packages/evals/src/answers/budget.ts": "8f24df44628872f3be885496749f4b58958231a30531e1b0a4c35a7ef5775b5b",
+      "packages/evals/src/answers/command.ts": "3ba8e968a3c51fcf8f1eb2ccb51f917f12927297978a2f3a1a0d58df93ccfad6",
+      "packages/evals/src/answers/everyKindHash.ts": "9dfb0a9a257604c97ddfeb9e6d815c137213d2dec075e9c07a0a3ce744a0addc",
+      "packages/evals/src/answers/line.ts": "668e94e551320a884adc67d0aff950a56e6a13868e23fafda2d8349426545a5a",
+      "packages/evals/src/answers/picks.ts": "28d2e122d7985cb37a3b6eb7267cb0c6b8842267ab6c84ea6fbab130cb77390a",
+      "packages/evals/src/answers/shown.ts": "cfdd3c8aae150b093bc5ff10bab99af74d36590147a4a341dc7549d1ab9740ef",
+      "packages/evals/src/answers/workspace.ts": "3d818426806661a8ac7929cc74c446a07131ea9c177a852450875fcba9293eed",
+      "packages/evals/src/cli.ts": "0c29e09668e9a250496fd5d296179a5d8dbe0d0dab55e0535aaabe7394e87461",
+      "packages/evals/test/answers/budget.test.ts": "3567e72c14e7b77966656670adeede0d437ce728178d27835a9de1d1d09003ff",
+      "packages/evals/test/answers/command.test.ts": "695a56c24aaed815cc91771633acc196edcf3f55773ec9e5aef059f79a417220",
+      "packages/evals/test/answers/line.test.ts": "8ad6508d31b001d023cb49a29836bee8278c1503ff8aa2d52a3d14da0612f093",
+      "packages/evals/test/answers/picks.test.ts": "712a207fc7645aa3888d5ae674b94d94d5663d0d94b5cc95853e31c16a4b9065",
+      "packages/evals/test/answers/shown.test.ts": "53805d9134d8d9b61fd4a539cf902ae020107359aaa8f2b29cae5d270c2f7e50",
+      "packages/evals/test/answers/workspace.test.ts": "f4d4a166b81f3e5b6e70034294242351891693630b0d0533fc49d98979dad2d0",
+      "packages/evals/test/cli.test.ts": "cdf1a11288535b62a187b29818fab1af51ba9c526c83bcd6931cc6faea5cd68d"
+    },
+    "fullCheck": "pnpm check passed on exactly these files"
+  },
+  "method": {
+    "what": "Read at ingest to find, never to decide. A small model reads each chunk of chat, meeting or document once and lists what it settles, as a plain sentence and the question that sentence answers. Those sentences are embedded beside the chunk. A question is ranked by meaning alone, a chunk scoring as the best of its own vector and its sentences' vectors; the chunks of an item the question names by key come first, then the chunks that settle something, an issue and a pull request among them, then the rest. The model that answers reads the chunks themselves with their dates, never the small model's sentences.",
+    "script": "packages/evals/results/decision-index/decision_index.py",
+    "scriptHash": "9ccf4866a42843f4ea82c6455eebfaf7a6d7e9af4b72cf54299b608a9691dbfb",
+    "notesModel": "gpt-6-luna",
+    "notesEffort": "none",
+    "notesVersion": "find-1",
+    "instructionsHash": "9da1f6868e6ddcc4b846d4de12e71d1c73cc1e7111a6dc6b70a18c7ec44de065",
+    "firstOutputTokens": 600,
+    "longOutputTokens": 4000,
+    "embedding": {
+      "model": "text-embedding-3-small",
+      "dimensions": 512
+    },
+    "readKinds": ["thread", "window", "meeting", "document"],
+    "itemKinds": ["issue", "pull_request"],
+    "mostPicked": 100,
+    "readsOfAQuestion": "its id and its words, never its answer, its labels or its evidence"
+  },
+  "answering": {
+    "versions": {
+      "decision-index": "as many of the chunks the picks file names for the question, in its order, as fit the budget",
+      "rag-deep": "as many of the 50 top hits of the product's own search, in its order, as fit the same budget"
+    },
+    "budget": {
+      "characters": 12000,
+      "deepHits": 50,
+      "mostPicked": 100
+    },
+    "laidOutAs": "rag-wide lays out its hits: each excerpt with its date and the day each line of a document was first written",
+    "instructions": {
+      "answerFirstVersions": "b8d821b69df9c56bbfedb9028b8728353cb0331c56686ef55f46863f95b29834",
+      "answerLaterVersions": "7afacb172739584d9acbe1bf0fbc3ac64775232e3c3d5c9e2bd5bb9bb322dec9",
+      "answerLaterVersionsText": "b6dad504703b0c8558754aa315bbf462bf782e6a71ad95a545fb6ad4f69b4ea9",
+      "graderFile": "36e08352cf5ae3f5cbec59038c9a3edb110fa6e2a940b8cd9a4d37e9e0c6ca74",
+      "unchangedSinceTheFirstStudy": "the instructions' text and the grader's file hash as the first study's freeze has them; answerLaterVersions differs only because it also covers the rows of the two new versions"
+    },
+    "models": {
+      "answer": {
+        "role": "answer.fast",
+        "model": "gpt-6.2-sol",
+        "effort": "low"
+      },
+      "grader": "claude-sonnet-5-5 through the answer.fast role on Anthropic"
+    }
+  },
+  "seeds": {
+    "practice": [1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008],
+    "test": [
+      2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2011, 2012,
+      2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020
+    ],
+    "chatter": 2000,
+    "bootstrap": "fixed in packages/evals/src/analysis, and the same seed and resamples in the report beside it"
+  },
+  "bars": {
+    "lower": 0.8,
+    "higher": 0.85
+  },
+  "rule": "Fixed before any test question was ranked by the index. The decision index is shown to reach the bar and to be better than the existing one-call methods if all four hold, each by the AI grader on the first run, a failed answer counting as wrong. (1) The bar: decision-index answers at least 80% of the 720 primary questions of the 20 test workspaces. 85% is the higher bar, reported beside it. Either bar is met with room to spare only if the low end of the accuracy's 95% interval is at or above it, by the analysis's own interval and by one that draws whole workspaces again, whichever is lower. (2) Against the best existing method: on those questions it beats rag-wide by at least 5 points with p < 0.05 (exact McNemar, Holm over the two deciding comparisons). (3) Against the same budget filled by the product's own ranking: on the 360 primary questions of test workspaces 2001 to 2010 it beats rag-deep by at least 5 points with p < 0.05, the same way. (4) No harm: on the 84 questions of test workspaces 2001 to 2004 that are neither changed nor history it is no more than 1 point below rag-wide, which at 84 questions means it answers at least as many of them. Time decides nothing here: the picks are ranked before the run, so an answer's measured time leaves out the question's embedding and the ranking, which are reported apart.",
+  "deciding": [
+    "decision-index,rag-wide@primary",
+    "decision-index,rag-deep@primary"
+  ],
+  "harm": ["decision-index,rag-wide@kind!=changed@kind!=history"],
+  "reported": [
+    "decision-index,rag-wide@primary@staleContainer=true",
+    "decision-index,rag-wide@primary@staleContainer=false",
+    "decision-index,rag-wide@primary@lookAlike=echo",
+    "decision-index,rag-wide@primary@lookAlike=proposal",
+    "decision-index,rag-wide@primary@lookAlike=narrower",
+    "decision-index,rag-wide@primary@lookAlike=none",
+    "decision-index,rag-wide@primary@lookAlike!=none",
+    "decision-index,rag-wide@primary@lastChangeWording=same",
+    "decision-index,rag-wide@primary@lastChangeWording=other",
+    "decision-index,rag-wide@primary@lastChangeWording=reference",
+    "decision-index,rag-wide@primary@lastChangePlace=chat",
+    "decision-index,rag-wide@primary@lastChangePlace=meeting",
+    "decision-index,rag-wide@primary@lastChangePlace=document",
+    "decision-index,rag-wide@primary@changes=1",
+    "decision-index,rag-wide@primary@changes=2",
+    "decision-index,rag-wide@primary@changes=4",
+    "decision-index,rag-wide@primary@newestShown=yes",
+    "decision-index,rag-wide@primary@newestShown=no",
+    "decision-index,rag-deep@primary@staleContainer=true",
+    "decision-index,rag-deep@primary@staleContainer=false",
+    "decision-index,rag-deep@primary@lookAlike=echo",
+    "decision-index,rag-deep@primary@lookAlike=proposal",
+    "decision-index,rag-deep@primary@lookAlike=narrower",
+    "decision-index,rag-deep@primary@lookAlike=none",
+    "decision-index,rag-deep@primary@lookAlike!=none",
+    "decision-index,rag-deep@primary@lastChangeWording=same",
+    "decision-index,rag-deep@primary@lastChangeWording=other",
+    "decision-index,rag-deep@primary@lastChangeWording=reference",
+    "decision-index,rag-deep@primary@lastChangePlace=chat",
+    "decision-index,rag-deep@primary@lastChangePlace=meeting",
+    "decision-index,rag-deep@primary@lastChangePlace=document",
+    "decision-index,rag-deep@primary@changes=1",
+    "decision-index,rag-deep@primary@changes=2",
+    "decision-index,rag-deep@primary@changes=4",
+    "decision-index,rag-deep@primary@newestShown=yes",
+    "decision-index,rag-deep@primary@newestShown=no",
+    "decision-index,read-all@primary",
+    "decision-index,agent@primary",
+    "decision-index,timeline-full@primary",
+    "decision-index,wide-full@primary",
+    "decision-index,same-layout@primary",
+    "decision-index,rag-lines@primary",
+    "decision-index,product@primary",
+    "rag-deep,rag-wide@primary",
+    "rag-deep,read-all@primary",
+    "decision-index,rag-wide@kind=history",
+    "decision-index,rag-wide@kind=unchanged",
+    "decision-index,rag-wide@kind=unanswerable",
+    "decision-index,rag-wide@asks=changed-when",
+    "decision-index,rag-wide@asks=value-before",
+    "decision-index,rag-wide@asks=tracker-before",
+    "decision-index,rag-wide@asks=tracker-on-day",
+    "decision-index,rag-wide@asks=tracker-now",
+    "decision-index,rag-wide@asks=tracker-unchanged",
+    "decision-index,rag-wide@asks=unanswerable"
+  ],
+  "reportedBeside": "These decide nothing: each comparison above; the accuracy by the rule; for each new version, how often the chunk that states the gold answer was among those shown, and how right it was with and without it, a gold chunk being one that holds an object of the question's evidence and, of a document, the one under the topic's heading; how many of those chunks the index flagged and where its ranking put them; what the index cost for each workspace; and every decision-index answer the grader and the rule disagree on, read by hand.",
+  "testRun": {
+    "homes": "the on homes the first study prepared for the test workspaces at 9a086459; the core and the protocol are unchanged since",
+    "picks": "decision_index.py over the 20 test workspaces, into one picks file",
+    "groups": [
+      {
+        "name": "group-a",
+        "seeds": [2001, 2002, 2003, 2004],
+        "versions": ["decision-index", "rag-deep"],
+        "questions": "the primary ones for both, then every other question for decision-index"
+      },
+      {
+        "name": "group-b",
+        "seeds": [2005, 2006, 2007, 2008, 2009, 2010],
+        "versions": ["decision-index", "rag-deep"],
+        "questions": "the primary ones"
+      },
+      {
+        "name": "group-c",
+        "seeds": [2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020],
+        "versions": ["decision-index"],
+        "questions": "the primary ones"
+      }
+    ],
+    "baselines": "the answers and grades of rag-wide and every other earlier version are the first study's own",
+    "decidingRun": "the first run of each version; a call that failed is asked again by the same command, which completes the first run",
+    "tools": {
+      "test/index.sh": "8405d3fc05b2e29807daa634ee38725928f7a75bc503f794ff685a04cc69a3b7",
+      "test/answers.sh": "81a3f78e4928a4b2a5468251b82336b947b5757655d6ddebb265d930f3acb546",
+      "test/grade.sh": "425fedef8b4a34f798e4c5f2f069b0c4efcd964536aef9f396e57dd0a6bd2e40",
+      "test/analyze.sh": "19f1fe2f9cec45b6d2209768913e9d2f93f1c29689b1aa2fee3344edb85e55ca",
+      "lab/test_report.py": "cfbc386933551f0b5c8b429dc4a596297f1492e9ec74854ea00339cbb285f5d3",
+      "freeze/working-tree.patch": "7f55f47c04f903796b4cf3e0061367e570b91b68a627ff0172e9c501abae4975"
+    }
+  },
+  "money": {
+    "cap": 300,
+    "spentBefore": 282.4,
+    "expected": 16.4,
+    "why": "rag-deep answers half the test workspaces and the other kinds of question are asked on four, because the cap allows no more"
+  },
+  "practicePilot": {
+    "madeOn": "the bench outside the repository, whose packing differs from the repository's by one rule for the tail of the budget",
+    "primary": {
+      "seeds": [1001, 1002, 1003, 1004],
+      "questions": 144,
+      "decisionIndexByTheRule": {
+        "correct": 140,
+        "n": 144
+      },
+      "goldShown": {
+        "shown": 140,
+        "correctWhenShown": 140,
+        "notShown": 4,
+        "correctWhenNotShown": 0
+      },
+      "firstStudyByTheGraderOnTheSame": {
+        "rag-wide": {
+          "correct": 111,
+          "n": 144
+        },
+        "read-all": {
+          "correct": 138,
+          "n": 144
+        },
+        "rag-lines": {
+          "correct": 83,
+          "n": 144
+        },
+        "timeline-full": {
+          "correct": 87,
+          "n": 144
+        }
+      },
+      "usd": 1.4744
+    },
+    "otherKinds": {
+      "seeds": [1001, 1002],
+      "byAsks": {
+        "changed-when": {
+          "decisionIndexByTheRule": {
+            "correct": 11,
+            "n": 12
+          },
+          "ragWideByTheGrader": {
+            "correct": 8,
+            "n": 12
+          }
+        },
+        "tracker-before": {
+          "decisionIndexByTheRule": {
+            "correct": 6,
+            "n": 6
+          },
+          "ragWideByTheGrader": {
+            "correct": 6,
+            "n": 6
+          }
+        },
+        "tracker-now": {
+          "decisionIndexByTheRule": {
+            "correct": 8,
+            "n": 8
+          },
+          "ragWideByTheGrader": {
+            "correct": 8,
+            "n": 8
+          }
+        },
+        "tracker-on-day": {
+          "decisionIndexByTheRule": {
+            "correct": 4,
+            "n": 4
+          },
+          "ragWideByTheGrader": {
+            "correct": 4,
+            "n": 4
+          }
+        },
+        "tracker-unchanged": {
+          "decisionIndexByTheRule": {
+            "correct": 6,
+            "n": 6
+          },
+          "ragWideByTheGrader": {
+            "correct": 6,
+            "n": 6
+          }
+        },
+        "unanswerable": {
+          "decisionIndexByTheRule": {
+            "correct": 12,
+            "n": 12
+          },
+          "ragWideByTheGrader": {
+            "correct": 12,
+            "n": 12
+          }
+        },
+        "unchanged value-now": {
+          "decisionIndexByTheRule": {
+            "correct": 24,
+            "n": 24
+          },
+          "ragWideByTheGrader": {
+            "correct": 23,
+            "n": 24
+          }
+        },
+        "value-before": {
+          "decisionIndexByTheRule": {
+            "correct": 19,
+            "n": 24
+          },
+          "ragWideByTheGrader": {
+            "correct": 12,
+            "n": 24
+          }
+        }
+      },
+      "usd": 1.0097
+    },
+    "reachAt12000Characters": {
+      "questions": "the 288 primary questions of the 8 practice workspaces, no answer asked",
+      "decisionIndex": 0.969,
+      "benchCopyOfTheProductsRanking": 0.882
+    },
+    "repositoryPipeline": {
+      "team1001Primary": "decision-index, 36 of 36 by the rule",
+      "team1002FirstSixPrimary": "by the AI grader: decision-index 6 of 6, rag-deep 4 of 6, the first study's rag-wide 5 of 6"
+    }
+  },
+  "known": [
+    "This is the second use of the test workspaces. The first study's results on them were seen in full as tables, and the failures of its timeline versions were read case by case.",
+    "The simulator's source was read, the wording forms of the test workspaces among it. The index's instructions name the kinds of statement and of look-alike the benchmark has, which practice and test share. Their wording, the example in them and every constant were fixed on the practice workspaces alone.",
+    "No test workspace was read by the index, and no test question was ranked or answered by either new version, before this file.",
+    "The ranking is made outside the core by a script, and the answers command only opens the chunks it names. A product would have to make the same ranking inside its own search.",
+    "The benchmark has no question whose answer stands only in a chunk that settles nothing, so putting the settled chunks first costs nothing here that it might cost elsewhere.",
+    "The chunks that settle something are put first whatever their score, so a chunk the small model wrongly passes over is all but lost. On practice the index flagged the gold chunk of 286 of the 288 primary questions, and ranked it among the first 10 for 256 of them and among the first 30 for 281."
+  ]
+}

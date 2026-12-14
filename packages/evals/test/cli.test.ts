@@ -12,6 +12,15 @@ const USAGE = `usage: pnpm eval <command>
 
   fixtures           write the small workspace's files to fixtures/workspaces/small
   fixtures --check   change nothing, and fail if those files are not exactly what the code produces
+  generate <set>     write the made-up workspaces of a set, each from its seed, to packages/evals/generated/<set>/project-<seed>:
+                     practice has the seeds 1 to 4, and test the seeds 101 to 108; no model is called
+  generate team <set> [--chatter <n>] [--seeds <first>-<last>]
+                     write the made-up workspaces of six projects in a team, each from its seed, to
+                     packages/evals/generated/team-<set>/chatter-<n>/team-<seed>, refusing one its truth audit fails:
+                     practice has the seeds 1001 to 1008, and test the seeds 2001 to 2020, or for test alone those from
+                     <first> to <last> that --seeds names, drawn as test draws: at most 100, and none of practice's;
+                     <n> lines of chatter, 0, 2000 or 10000, and 2000 unless told otherwise; for practice, print the
+                     labels' shares and each workspace's size; no model is called
   retrieval          load the small workspace into a test core, ask every question of its questions.json through search,
                      and write how well keyword search, search by meaning and both found the evidence to
                      packages/evals/results/retrieval-small.json; no model is called
@@ -19,15 +28,11 @@ const USAGE = `usage: pnpm eval <command>
                      the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, and write its replies to
                      packages/evals/recordings/line-check-<provider>.jsonl and their score to
                      packages/evals/results/line-check-<provider>.json
-  record-extraction  put every labelled unit of what people write and say to the model that reads them for facts, with
-                     the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, print whether that model stays or the role moves up
-                     a tier, and write its replies to packages/evals/recordings/extraction-<provider>.jsonl and their
-                     score to packages/evals/results/extraction-<provider>.json
-  record-verdicts    put every pair of decisions written by hand to the model that judges whether the later replaces
-                     the earlier, with the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, print whether the verdict stays
-                     on that model or moves to the deep one, and write its replies to
-                     packages/evals/recordings/verdict-<provider>.jsonl and their score to
-                     packages/evals/results/verdict-<provider>.json
+  record-notes --limit-usd <n>
+                     load the small workspace into a core of its own that reads every chunk it reads for search with
+                     OpenAI's model and the key in OPENAI_API_KEY, and write every call with its raw reply to
+                     fixtures/recordings/notes/small.jsonl, which a test double replays; nothing is kept when a call
+                     failed or the calls cost more than <n> dollars
   record-meeting     replay the labelled meeting fixtures/sessions/migration-standup.jsonl through a core of its own with
                      suggestions on and the key in OPENAI_API_KEY or ANTHROPIC_API_KEY, opening each chip as it appears,
                      and write the model's replies to packages/evals/recordings/meeting-chips-<provider>.jsonl and which
@@ -40,6 +45,64 @@ const USAGE = `usage: pnpm eval <command>
                      core of its own and the key in OPENAI_API_KEY: --cold calls 25 s apart, from 0 to 100 and 20 unless
                      told otherwise, then --warm calls back to back, from 1 to 500 and 50 unless told otherwise; print
                      the median, the 95th percentile and the slowest of each, and keep no reply
+  answers --workspace <dir> [--workspace <dir> …] --versions <a,b,…> --out <file> [--limit-usd <n>] [--concurrency <n>] [--homes <dir>]
+          [--picks <file>] [--primary]
+                     load each workspace folder into a core of its own, or with --homes start a core on its home that
+                     prepare made, with the key in OPENAI_API_KEY, put every question of its questions.json to each named
+                     version of the answerer (rag, rag-recheck, rag-history, timeline, timeline-nocheck, timeline-nodates,
+                     timeline-small, rag-lines, rag-wide, same-layout, read-all, and the small model's rag-small,
+                     rag-history-small, rag-lines-small, rag-wide-small, same-layout-small and read-all-small, and rag-new,
+                     rag-history-new and timeline-tracker, shown what rag, rag-history and timeline are under the later
+                     versions' prompt; rag-deep, shown as many of the 50 top hits as fit 12000 characters, and
+                     decision-index, shown as many of the chunks <file> names for the question as fit them, a JSON line
+                     for each question with its workspace, its questionId and its chunkIds in a home, best first, only
+                     with --homes and --picks; and agent and product, answered by the core of that home with its own
+                     models, only with --homes: agent by its deeper search offered search and read alone, and product by
+                     its own answer to the question typed),
+                     <n> questions at a time, 4 unless told otherwise, and append a line for each answer to <file>; what
+                     the file holds an answer of is not asked again, and the run stops once the answers it wrote cost more
+                     than <n> dollars, 5 unless told otherwise; with --primary, only the questions whose labels mark
+                     them primary are put
+  answers --workspace <dir> --versions <a,b,…> --question "<text or id>"
+                     put that one question to the versions and print their answers under each other; nothing is kept
+  prepare --workspace <dir> [--workspace <dir> …] --homes <dir> [--concurrency <n>] --limit-usd <n> [--again]
+                     load each workspace into a core of its own on <dir>/<workspace>/home, with the key in
+                     OPENAI_API_KEY; the core reads every chunk it reads for search; wait until every chunk has its vector,
+                     every chunk read its reading and every note its vector, and keep every model call in
+                     <dir>/<workspace>/cassette.jsonl and what came of it in <dir>/<workspace>/prepared.json; <n> homes at a
+                     time, 4 unless told otherwise; a home prepared already is left as it is unless --again says to prepare it
+                     again from scratch, a half-prepared one is prepared again from scratch, and a home's core is stopped once
+                     this run's calls have cost more than the limit
+  score <answers file> --workspace <dir> [--workspace <dir> ...] [--out <dir>]
+                     give each answer of an answers file its verdict by rule against the gold of its workspace, and write
+                     the accuracy, the outdated answers, the citations, the times and the costs of each version, the versions
+                     in pairs, and how the graders agree, to compare-<name>.json and compare-<name>.csv in <dir>,
+                     packages/evals/results unless told otherwise, and each answer's verdict as a line to
+                     compare-<name>.verdicts.jsonl there; no model is called
+  grade <answers file> --workspace <dir> [--workspace <dir> ...] [--limit-usd <n>]
+                     put each answer of an answers file that has no grade yet to an AI grader, Anthropic's model for the fast
+                     answer with the key in ANTHROPIC_API_KEY, with the question and the gold answer and nothing of the version,
+                     and append its verdicts to <answers file>.grades.jsonl; a failed call is tried again twice, and no call
+                     is made once the calls have cost more than <n> dollars, 2 unless told otherwise
+  hand-grade <answers file> --workspace <dir> [--workspace <dir> ...] [--n <count> | --drawn <file>]
+                     show <count> answers of an answers file, 100 unless told otherwise, spread evenly over the versions and
+                     the groups of questions, or the answers <file> lists in its order, such as the draw analyze writes,
+                     one at a time with the question and the gold answer and nothing of the version, and append the grade
+                     each key gives to <answers file>.hand.jsonl: y correct, n incorrect, s skip, q save and leave; what
+                     the file holds already is not shown again
+  analyze <answers file> --workspace <dir> [--workspace <dir> ...] [--out <dir>] [--compare <comparison> ...]
+          [--deciding <comparison> ...] [--primary-versus <version>] [--draw <count>]
+                     read an answers file with the AI grader's verdicts, the grades by hand and the evidence beside it, and
+                     write analysis-<name>.json, a summary in analysis-<name>.md, CSVs, a pgfplots chart and the answers
+                     the grader and the rule disagree on, to <dir>, packages/evals/results unless told otherwise: the
+                     accuracy of each version by the grader, which decides, and by the rule; its outcomes, times, costs and
+                     citations; its accuracy by every value of the questions' labels and by whether the newest statement
+                     of the gold answer was shown; the grader's agreement with the grades by hand; and each comparison,
+                     <a>,<b> with any conditions after an @ (primary, <slice>=<value> or <slice>!=<value>), with its
+                     exact McNemar p and a bootstrap interval over workspaces, Holm's correction across the deciding ones;
+                     --primary-versus sets every other version against <version> on the primary questions; it also draws
+                     <count> answers, 200 unless told otherwise, over-sampling those graded incorrect and the questions the
+                     versions disagree on, to analysis-<name>.hand-draw.jsonl for hand-grade --drawn; no model is called
   record <source> --container <id> --during <instant> --planted <text> [options]
                      ask a throwaway account of a source as the shared connector suite asks it, and write what it said to
                      fixtures/recordings/<source>/recorded.json with its shape beside it; run it once when the scenario's
@@ -229,18 +292,30 @@ describe("a command line that is not understood", () => {
     [["retrieval", "--wombat"]],
     [["retrieval", "small"]],
     [["Retrieval"]],
+    [["generate", "team"]],
+    [["generate", "team", "wombat"]],
+    [["generate", "team", "practice", "test"]],
+    [["generate", "team", "practice", "--chatter"]],
+    [["generate", "team", "practice", "--chatter", "500"]],
+    [["generate", "team", "practice", "--chatter", "2000", "--chatter", "0"]],
+    [["generate", "team", "practice", "--chatty", "0"]],
+    [["generate", "Team", "practice"]],
     [["record-checks", "--wombat"]],
     [["record-checks", "openai"]],
     [["Record-checks"]],
-    [["record-extraction", "--wombat"]],
-    [["record-extraction", "openai"]],
-    [["Record-extraction"]],
-    [["record-verdicts", "--wombat"]],
-    [["record-verdicts", "openai"]],
-    [["Record-verdicts"]],
+    [["record-extraction"]],
+    [["record-verdicts"]],
     [["record-meeting", "--wombat"]],
     [["record-meeting", "openai"]],
     [["Record-meeting"]],
+    [["record-notes"]],
+    [["record-notes", "--wombat"]],
+    [["record-notes", "--limit-usd", "1", "openai"]],
+    [["Record-notes", "--limit-usd", "1"]],
+    [["generate"]],
+    [["generate", "wombat"]],
+    [["generate", "practice", "test"]],
+    [["Generate", "practice"]],
     [["bench-search", "--wombat"]],
     [["bench-search", "--chunks"]],
     [["bench-search", "--chunks", "0"]],
@@ -249,6 +324,7 @@ describe("a command line that is not understood", () => {
     [["time-embeddings"]],
     [["time-embeddings", "--cold", "2"]],
     [["Time-embeddings", "text-embedding-3-small"]],
+    [["reading", "--workspace", "a", "--homes", "h", "--out", "o"]],
     [["Record", "fixture"]],
     [["probes", "fixture"]],
     [["--container", "chat", "record", "fixture"]]

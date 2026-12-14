@@ -10,7 +10,7 @@ Guidance for Claude Code when working in this repository. It stands alone: the p
 - **No AI model runs on the Mac.** Answers a model writes, embeddings and speech-to-text are cloud APIs the user configures.
 - **English only**, for meetings, sources and interface text.
 
-It is also a research project: when a team's facts change, does a timeline that records when each fact was true beat hybrid retrieval (RAG) over the same data?
+It is also a research project: when a team's facts change, what keeps answers correct? A timeline of facts read from text did not beat hybrid retrieval (RAG). Noting at ingest what each chunk settles, and ranking evidence by those notes, did: on 20 made-up workspaces no run had seen, 90.8% of the questions the comparison is decided on were answered right, against 35.1% for the app before it. `course/` holds the studies.
 
 **What shapes every decision.** Kuroko works while its user is talking to other people, so failures are not symmetric. A late or weak answer costs a glance. Taking focus, making noise, showing a wrong answer with confidence, or sending audio or text somewhere the user did not choose costs them the conversation and their trust. Every ambiguity resolves toward staying quiet, staying local and saying "not recorded" for a team fact, never one from general knowledge.
 
@@ -21,7 +21,7 @@ An answer is only useful while the question is still open. New work must not add
 | Part | Runs as | Owns | Never does |
 |---|---|---|---|
 | **Interface** | Sandboxed Chromium windows | Drawing, and capturing audio | Touch files or the network, or read a saved key |
-| **Shell** | The Electron main process | Windows, the tray, macOS permissions, the key vault, the pair of a source's account and its credential, starting the core, telling the core that the Mac woke, running a meeting's capture, the screenshot for a question about the screen, Google's sign-in, the diagnostics export and its own checks | Hold product state or call a model |
+| **Shell** | The Electron main process | Windows, the tray, macOS permissions, the key vault, the pair of a source's account and its credential, starting the core, telling the core that the Mac woke, running a meeting's capture and the setup guide's sound check, the screenshot for a question about the screen, Google's sign-in, the diagnostics export and its own checks | Hold product state or call a model |
 | **Core** | A Node process the shell starts | All product state and logic | Import Electron, draw anything, or assume a window exists |
 
 Every client of a running core speaks one protocol: JSON-RPC 2.0 over a WebSocket on a private Unix socket, with binary frames for audio. There is no network port but the Google sign-in's listener, on 127.0.0.1 for at most five minutes. The clients are the app, the `kuroko` command line, the tests and the evaluation's commands that ask a core. A `kuroko` command or a test that finds no core on its data folder starts one in its own process (`startCore`).
@@ -42,9 +42,9 @@ Inside `packages/core/src`:
 | `platform/` | The seams: clock, random, HTTP, WebSockets, secrets, files, folder watching, worker threads, logger, paths, Time Machine |
 | `store/` | The one SQLite file: connection, migrations, queries |
 | `connectors/` | The connector contract, the transport its HTTP connectors share and one folder per source |
-| `ingest/` | Appending events with the people and names they give, cutting units and chunks, the embedding and job queues, and the jobs that read sources, check credentials, read items again, sweep, read a tracker's record into facts and have a model read what people write and say into claims |
+| `ingest/` | Appending events with the people and names they give, cutting units and chunks, the embedding and job queues, and the jobs that read sources, check credentials, read items again, sweep, read a tracker's record into facts, and have a model list what each chunk settles for search |
 | `index/` | Keyword search, vector search, fusion, and the checks of a text's numbers and names |
-| `ledger/` | The fact timeline's rules, and a meeting's brief. Its queries are in `store/` |
+| `ledger/` | The rules of the fact timeline read from a tracker's own record, and a meeting's brief. Its queries are in `store/` |
 | `answer/` | The answer engine and its prompts |
 | `live/` | The meeting session, speech-to-text clients, the transcript, the echo filter, the watch that notices a question and its chips, and the calendar's cue and match |
 | `models/` | Model roles, one adapter per provider, the cost meter |
@@ -56,7 +56,7 @@ Inside `packages/core/src`:
 
 Beside the folders, `main.ts` builds the real seams and starts a core (`startCore`), `entry.ts` runs a core as a process, and `bench.ts` hands the evaluation some of the core's own parts (`@kuroko/core/bench`).
 
-**Built:** everything in the table. Of the sources, the `fixture` connector, and those Settings connects: a folder on this Mac, Linear, GitHub, Slack, Notion, and Google's calendar, read only for the brief and the cue. None has been run by hand. A second model's check of an answer's lines, and facts from a tracker's own record. Key terms for speech-to-text, chips, and a meeting's brief and cue, each off until switched on. **Not built:** the slow path on Anthropic's models, Slack's live events, Google's documents, an answer that opens by itself, and the evaluation's simulator and scorers of whole answers.
+**Built:** everything in the table. Of the sources, the `fixture` connector, and those Settings and the setup guide connect: a folder on this Mac, Linear, GitHub, Slack, Notion, and Google's calendar, read only for the brief and the cue. Only Slack's has been run by hand, on a real workspace on 2026-12-14; the two faults it found are fixed. A second model's check of an answer's lines, and facts from a tracker's own record. Key terms for speech-to-text, chips, and a meeting's brief and cue, each off until switched on. The evaluation's simulator (`packages/evals/src/generate/`) and its scoring of whole answers. **Not built:** the slow path on Anthropic's models, Slack's live events, Google's documents and an answer that opens by itself.
 
 ### Dependency rules
 
@@ -118,6 +118,7 @@ For the evaluation code:
 ## Commands
 
 - `pnpm check` runs the lint, the format check, the typecheck, `pnpm eval fixtures --check` and every unit test Vitest finds (`tests/**/*.test.ts` in the app, `test/**/*.test.ts` in a package). **It must pass before every commit.** It does not run the tests of the whole app.
+- `pnpm coverage` runs every unit test and reports how much of the source they reach: every file under `packages/*/src` and `apps/desktop/src` but the test doubles, written to `coverage/`.
 - `pnpm format` rewrites files to the formatter's style.
 - `pnpm dev` runs the desktop app from the source tree.
 - `pnpm e2e` builds the app and runs it under Playwright (`apps/desktop/e2e`) on a temporary data folder, with a stand-in for the Keychain. A run that skipped a test is not a full run.

@@ -1,0 +1,32 @@
+Primary accuracy by the judge, an error counting as wrong:
+  decision-index  655 of 720 = 91.0%
+  rag-lines       414 of 720 = 57.5%
+  rag-new         387 of 720 = 53.8%
+  rag-wide        521 of 720 = 72.4%
+  read-all        703 of 720 = 97.6%
+  timeline-full   390 of 720 = 54.2%
+  wide-full       507 of 720 = 70.4%
+
+Deciding comparisons (wins / losses, difference, interval by a separate bootstrap, Holm p, holds at +5 points and p<0.05):
+  decision-index,rag-wide@primary                    148 /  14  +18.6 [+15.3, +21.9]  p=8.33e-29  holds
+  decision-index,timeline-full@primary               281 /  16  +36.8 [+33.8, +39.9]  p=5.8e-63  holds
+  decision-index,wide-full@primary                   167 /  19  +20.6 [+16.5, +24.3]  p=4.81e-30  holds
+  timeline-full,rag-new@primary                       52 /  49  +0.4 [-2.5, +3.5]  p=0.842  does not hold
+  wide-full,rag-wide@primary                          34 /  48  -1.9 [-4.4, +0.7]  p=0.301  does not hold
+  rag-lines,rag-new@primary@staleContainer=true       31 /   0  +38.8 [+28.7, +50.0]  p=2.79e-09  holds
+
+Checks of no harm (holds when the interval's low end is at or above -2 points):
+  decision-index,rag-wide@kind!=changed@kind!=history   8 /   3  +1.2 [-0.2, +2.4]  holds
+  decision-index,rag-wide@kind=history               123 /  10  +24.6 [+20.0, +29.3]  holds
+  timeline-full,rag-new@kind!=changed@kind!=history    0 /   5  -1.2 [-2.1, -0.5]  does not hold
+  timeline-full,rag-new@kind=history                  72 /  14  +12.6 [+9.8, +15.4]  holds
+
+Median time from the question to the end of the answer (retrieval plus answer), in ms:
+  decision-index  1010
+  rag-lines       1136
+  rag-new         1122
+  rag-wide        1408
+  read-all        1399
+  timeline-full   1142
+  wide-full       1628
+  decision-index against rag-wide: -398 ms; timeline-full against rag-new: +20 ms

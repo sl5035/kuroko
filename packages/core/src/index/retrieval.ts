@@ -4,9 +4,9 @@ import { errorFields, type Logger } from "../platform/logger"
 import type { Db } from "../store/database"
 import type { BudgetClass } from "../store/modelCalls"
 import { findVectorIndex, hasVectors, nextEmbeddingAt, type VectorIndex } from "../store/vectors"
-import { fuseByRank, type RankedHit } from "./fusion"
-import { searchKeys, searchKeyword } from "./keyword"
-import type { EmbedQueries, LegStatus, QueryVector, RetrievalFilters, RetrievalLeg, Retrieve } from "./types"
+import { fuseByRank } from "./fusion"
+import { searchKeys, searchKeyword, type KeywordHit } from "./keyword"
+import type { EmbedQueries, LegStatus, QueryVector, RetrievalLeg, Retrieve, RetrieveInput } from "./types"
 import { candidateCount, searchVectors } from "./vectors"
 
 export interface RetrieverDependencies {
@@ -21,21 +21,25 @@ export interface RetrieverDependencies {
   backlogPending?: () => boolean
 }
 
-interface VectorLeg {
+interface MeaningLeg<T> {
   status: LegStatus
-  hits: RankedHit[]
+  found: T[]
 }
 
-/** What a search by meaning is handed: the index to search, and the question's vector once the provider has made it. */
-interface Asked {
-  index: VectorIndex
-  embedding: Promise<Float32Array | typeof FAILED>
-  /** `clock.monotonic()` at the moment the search was asked for. */
-  startedAt: number
-  /** `clock.monotonic()` at the moment the request for the vector had left. */
-  sentAt: number
-  signal: AbortSignal | undefined
+/** What the legs of one search found: by key and by word, and by meaning as the search by meaning it was handed made of the vector. */
+export interface LegsFound<T> {
+  exact: KeywordHit[]
+  keyword: KeywordHit[]
+  meaning: MeaningLeg<T>
+  /** How long the legs searched, without the wait for the question's vector. */
+  searchMs: number
 }
+
+/** What a search by meaning is handed: the legs by key and by word found already, which it may add to what it finds itself. */
+export type SearchByMeaning<T> = (index: VectorIndex, vector: Float32Array, words: Pick<LegsFound<T>, "exact" | "keyword">) => T[]
+
+/** Runs the legs of a search, `depth` hits each by key and by word, and by meaning as `byMeaning` searches with the question's vector. */
+export type SearchLegs = <T>(input: RetrieveInput, depth: number, byMeaning: SearchByMeaning<T>) => Promise<LegsFound<T>>
 
 // How long the embedding model has to turn the question into a vector, from the moment its request has left: one sent
 // 25 seconds or more after the last was measured at up to 870 ms. A whole search has 400 ms more, from when it is asked for.
@@ -63,11 +67,40 @@ export function searchDepths(limit: number): { perLeg: number; firstPass: number
 }
 
 /**
- * Builds the search the answer engine calls: the chunks of what the question names by key, the chunks that hold its words
- * and the chunks that mean what it means, fused by rank, with those found by key first. Search by meaning is cut off at
- * its time limit and never fails a search: each leg says how it ended, and that one whether it could reach every chunk.
+ * Builds the hybrid search: the chunks of what the question names by key, the chunks that hold its words and the chunks that mean what
+ * it means, fused by rank, with those found by key first. Search by meaning is cut off at its time limit and never fails a search: each
+ * leg says how it ended, and that one whether it could reach every chunk.
  */
-export function createRetriever({ db, clock, logger, models, backlogPending }: RetrieverDependencies): Retrieve {
+export function createRetriever(dependencies: RetrieverDependencies): Retrieve {
+  const { db } = dependencies
+  const legsOf = createSearchLegs(dependencies)
+  return async (input) => {
+    const { limit, filters = {}, legs } = input
+    const depth = searchDepths(limit).perLeg
+    const found = await legsOf(input, depth, (index, vector) => searchVectors(db, index, vector, { limit: depth, ...filters }))
+    const fused = fuseByRank([
+      { leg: "exact", hits: found.exact },
+      { leg: "keyword", hits: found.keyword },
+      { leg: "vector", hits: found.meaning.found }
+    ])
+    // A chunk of what the question names by key comes before every other, whatever its score.
+    const named = fused.filter((hit) => hit.legs.includes("exact"))
+    const others = fused.filter((hit) => !hit.legs.includes("exact"))
+    return { hits: [...named, ...others].slice(0, limit), legs: legStatuses(legs, found.meaning.status) }
+  }
+}
+
+/** How each leg of a search ended: by key and by word as asked for, and by meaning as it did. */
+export function legStatuses(legs: RetrieveInput["legs"], meaning: LegStatus): Record<RetrievalLeg, LegStatus> {
+  const searches = (leg: RetrievalLeg): boolean => legs === undefined || legs.includes(leg)
+  return { exact: searches("exact") ? OK : OFF, keyword: searches("keyword") ? OK : OFF, vector: meaning }
+}
+
+/**
+ * Builds what runs the legs of a search: by key and by word at once, while the provider turns the question into a vector, and by meaning
+ * once it has, within the time limits. Search by meaning never fails a search: its leg says how it ended.
+ */
+export function createSearchLegs({ db, clock, logger, models, backlogPending }: RetrieverDependencies): SearchLegs {
   /** Whether the index holds every chunk's vector, as far as can be told at once: none waits for one or is still to be looked for. */
   function reachesEveryChunk(index: VectorIndex): boolean {
     return backlogPending?.() !== true && nextEmbeddingAt(db, index) === undefined
@@ -85,74 +118,52 @@ export function createRetriever({ db, clock, logger, models, backlogPending }: R
     }
   }
 
-  /** Waits for the question's vector as long as its time limit allows, then searches by it, and says how that ended. */
-  async function searchByMeaning(
-    { index, embedding, startedAt, sentAt, signal }: Asked,
-    limit: number,
-    filters: RetrievalFilters
-  ): Promise<VectorLeg> {
-    const vector = await within(clock, embedding, sentAt + EMBEDDING_CAP_MS - clock.monotonic(), signal)
-    return searchByVector(index, vector ?? "timed_out", startedAt, limit, filters)
-  }
-
   /**
    * Searches by the question's vector, unless the search has run out of time, and says how that ended. Told why there is no
    * vector, it ends so; where there is no index to search, it takes no part.
    */
-  function searchByVector(
+  function searchByVector<T>(
     index: VectorIndex | undefined,
     vector: QueryVector,
     startedAt: number,
-    limit: number,
-    filters: RetrievalFilters
-  ): VectorLeg {
-    if (index === undefined) return { status: OFF, hits: [] }
-    if (typeof vector === "string") return { status: vector, hits: [] }
+    search: (index: VectorIndex, vector: Float32Array) => T[]
+  ): MeaningLeg<T> {
+    if (index === undefined) return { status: OFF, found: [] }
+    if (typeof vector === "string") return { status: vector, found: [] }
     // The legs before this one cannot be cut short, so a search they have used up is not made longer still.
-    if (clock.monotonic() - startedAt >= SEARCH_CAP_MS) return { status: "timed_out", hits: [] }
+    if (clock.monotonic() - startedAt >= SEARCH_CAP_MS) return { status: "timed_out", found: [] }
     try {
-      const hits = searchVectors(db, index, vector, { limit, ...filters })
+      const found = search(index, vector)
       // Said with the hits: a chunk that has no vector yet is one this leg could not have found.
-      return { status: reachesEveryChunk(index) ? "ok" : "partial", hits }
+      return { status: reachesEveryChunk(index) ? "ok" : "partial", found }
     } catch (err) {
       // The isolation boundary: whatever search by meaning throws is logged by name, and the search goes on by keyword.
       logger.warn("index", "vector_search_failed", errorFields(err))
-      return { status: FAILED, hits: [] }
+      return { status: FAILED, found: [] }
     }
   }
 
-  return async ({ query, limit, filters = {}, legs, vector: made, budget, signal }) => {
+  return async ({ query, filters = {}, legs, vector: made, budget, signal }, depth, byMeaning) => {
     signal?.throwIfAborted()
     const startedAt = clock.monotonic()
-    const depth = searchDepths(limit).perLeg
     const searches = (leg: RetrievalLeg): boolean => legs === undefined || legs.includes(leg)
     const index = searches("vector") ? searchableIndex(db, models) : undefined
     const asking = new AbortController()
     // Asked first, so that the provider works on the question while the legs that need no provider run. A search handed its
     // vector, or why it has none, asks for nothing.
-    const asked =
-      index === undefined || made !== undefined
-        ? undefined
-        : { index, embedding: embedQuestion(query, budget, asking.signal), startedAt, signal }
+    const embedding = index === undefined || made !== undefined ? undefined : embedQuestion(query, budget, asking.signal)
     try {
       // Those legs hold the event loop until they are done: a request that had not left by then would wait for them.
-      const sentAt = asked === undefined ? startedAt : await requestSent(clock, signal)
+      const sentAt = embedding === undefined ? startedAt : await requestSent(clock, signal)
+      const wordsAt = clock.monotonic()
       const exact = searches("exact") ? searchKeys(db, { query, limit: depth, ...filters }) : []
       const keyword = searches("keyword") ? searchKeyword(db, { query, limit: depth, ...filters }) : []
-      const vector: VectorLeg =
-        asked === undefined
-          ? searchByVector(index, made ?? "off", startedAt, depth, filters)
-          : await searchByMeaning({ ...asked, sentAt }, depth, filters)
-      const fused = fuseByRank([
-        { leg: "exact", hits: exact },
-        { leg: "keyword", hits: keyword },
-        { leg: "vector", hits: vector.hits }
-      ])
-      // A chunk of what the question names by key comes before every other, whatever its score.
-      const named = fused.filter((hit) => hit.legs.includes("exact"))
-      const others = fused.filter((hit) => !hit.legs.includes("exact"))
-      const statuses = { exact: searches("exact") ? OK : OFF, keyword: searches("keyword") ? OK : OFF, vector: vector.status }
-      return { hits: [...named, ...others].slice(0, limit), legs: statuses }
+      const wordsMs = clock.monotonic() - wordsAt
+      const vector =
+        embedding === undefined ? (made ?? "off") : await within(clock, embedding, sentAt + EMBEDDING_CAP_MS - clock.monotonic(), signal)
+      const meaningAt = clock.monotonic()
+      const meaning = searchByVector(index, vector ?? "timed_out", startedAt, (at, of) => byMeaning(at, of, { exact, keyword }))
+      return { exact, keyword, meaning, searchMs: wordsMs + clock.monotonic() - meaningAt }
     } finally {
       // Whatever ended the search, an asking still under way has nobody left to answer.
       asking.abort()

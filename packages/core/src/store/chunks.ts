@@ -119,21 +119,6 @@ export function ownUnitChunks(db: Db, { accountId, source, objectId }: ObjectRef
   return rows.map(chunkOf)
 }
 
-/** The chunks that hold words of one stored version of an object, in the order of unit and ordinal; none of an account on its way out. */
-export function versionChunks(db: Db, { accountId, source, objectId, eventSeq }: ObjectRef & { eventSeq: number }): ChunkRow[] {
-  // The names a chunk holds include the object its title was taken from, which holds no words of the chunk's text.
-  const rows = db.all<StoredChunk>(
-    `SELECT ${CHUNK_COLUMNS} FROM chunk
-     WHERE rowid IN (SELECT chunk_rowid FROM chunk_object WHERE account_id = ?1 AND source = ?2 AND object_id = ?3)
-       AND ?1 NOT IN (SELECT id FROM source_account WHERE status = 'disconnected')
-     ORDER BY unit_key, ordinal`,
-    accountId,
-    source,
-    objectId
-  )
-  return rows.map(chunkOf).filter((chunk) => chunk.spans.some((span) => span.objectId === objectId && span.eventSeq === eventSeq))
-}
-
 /** Whether a chunk was cut from the version that is its object's live one, for every object in it. */
 export function cutFromLive(db: Db, { accountId, source, spans }: ChunkRow): boolean {
   return spans.every(({ objectId, eventSeq }) => readHead(db, { accountId, source, objectId })?.latestSeq === eventSeq)
@@ -229,6 +214,8 @@ export function writeChunk(db: Db, chunk: ChunkRow): void {
       title,
       text
     )
+    // A chunk that says something else leaves the queue of chunks to read: queued anew, no failed try of its old words counts.
+    db.run("DELETE FROM note_queue WHERE chunk_rowid = (SELECT rowid FROM chunk WHERE id = ?)", chunk.id)
   }
   syncChunkVectors(db, chunk)
 }
@@ -256,19 +243,31 @@ export function writeChunkSpans(
   )
 }
 
-/** Deletes a unit's chunks from `firstOrdinal` on, each with its vectors, and returns how many there were. */
+/** Deletes a unit's chunks from `firstOrdinal` on, each with its vectors and its notes, and returns how many there were. */
 export function deleteChunksFrom(db: Db, { accountId, source, unitKey }: UnitRef, firstOrdinal: number): number {
   return db.transaction(() => {
-    const deleted = db.all<{ rowid: number }>(
-      "DELETE FROM chunk WHERE account_id = ? AND source = ? AND unit_key = ? AND ordinal >= ? RETURNING rowid",
+    const found = db.all<{ rowid: number }>(
+      "SELECT rowid FROM chunk WHERE account_id = ? AND source = ? AND unit_key = ? AND ordinal >= ?",
       accountId,
       source,
       unitKey,
       firstOrdinal
     )
-    const rowids = deleted.map((chunk) => chunk.rowid)
-    removeVectors(db, rowids)
+    const rowids = found.map((chunk) => chunk.rowid)
+    deleteChunkRows(db, rowids)
     return rowids.length
+  })
+}
+
+/**
+ * Deletes chunks by their rows, each with its vectors and, by the foreign keys, its reading and notes. The vectors go first: those
+ * of a chunk's notes are found through the notes, which go with the chunk.
+ */
+function deleteChunkRows(db: Db, rowids: readonly number[]): void {
+  if (rowids.length === 0) return
+  db.transaction(() => {
+    removeVectors(db, rowids)
+    db.run("DELETE FROM chunk WHERE rowid IN (SELECT value FROM json_each(?))", JSON.stringify(rowids))
   })
 }
 
@@ -291,15 +290,17 @@ export function countChunksNaming(db: Db, { accountId, source, objectId }: Objec
 export function deleteChunksNaming(db: Db, { accountId, source, objectId }: ObjectRef): string[] {
   return db.transaction(() => {
     // The names are asked for the account and the source: asked of the chunks, the engine walks every chunk of the account's source.
-    const deleted = db.all<{ rowid: number; unitKey: string }>(
-      `DELETE FROM chunk WHERE rowid IN (SELECT chunk_rowid FROM chunk_object WHERE account_id = ? AND source = ? AND object_id = ?)
-       RETURNING rowid, unit_key AS unitKey`,
+    const found = db.all<{ rowid: number; unitKey: string }>(
+      `SELECT rowid, unit_key AS unitKey FROM chunk
+       WHERE rowid IN (SELECT chunk_rowid FROM chunk_object WHERE account_id = ? AND source = ? AND object_id = ?)`,
       accountId,
       source,
       objectId
     )
-    const rowids = deleted.map((chunk) => chunk.rowid)
-    removeVectors(db, rowids)
-    return [...new Set(deleted.map((chunk) => chunk.unitKey))]
+    deleteChunkRows(
+      db,
+      found.map((chunk) => chunk.rowid)
+    )
+    return [...new Set(found.map((chunk) => chunk.unitKey))]
   })
 }

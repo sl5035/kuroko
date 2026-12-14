@@ -2,7 +2,6 @@ import type { EmbedQueries } from "../index/types"
 import type { LlmEvent, LlmReplay, LlmToolCall, LlmToolRound, LlmUsage, ModelRunner, RoleRequest } from "../models/types"
 import { localDay } from "../platform/clock"
 import type { TrailStep } from "../store/answers"
-import type { BudgetClass } from "../store/modelCalls"
 import { readSettings } from "../store/settings"
 import { CHECK_NAMES } from "./checks"
 import { buildEvidencePack, escapeWrapper } from "./evidence"
@@ -21,9 +20,9 @@ import {
 import { createReplyReader } from "./parse"
 import { fastNotes } from "./prompts/fast"
 import { roundNote, SLOW_PROMPT, slowMessage } from "./prompts/slow"
+import { writtenOf } from "./fill"
 import { createExcerptRegistry, type ExcerptRegistry } from "./registry"
-import { supersededOf } from "./superseded"
-import { FOLLOW_UP_TOOLS, runRound, StaleExcerptError, type RoundOutcome } from "./tools"
+import { FOLLOW_UP_TOOLS, runRound, StaleExcerptError, type FollowUpTool, type RoundOutcome } from "./tools"
 
 /** Rounds of calls a deeper search runs at most before its answer turn. */
 export const MAX_ROUNDS = 3
@@ -38,6 +37,8 @@ export const TURN_OUTPUT_TOKENS = 4_096
 
 export interface SlowPathSeams extends FastPathSeams {
   embedQueries: EmbedQueries
+  /** The tools its turns offer; all of them when omitted. */
+  tools?: readonly FollowUpTool[]
 }
 
 /** What a deeper search has done so far. Whoever started it reads this however it ends. */
@@ -51,12 +52,14 @@ export interface SlowPathProgress {
   outputTokens: number
   /** Its steps, in the order they ran. */
   trail: TrailStep[]
+  /** Chunks its calls found gone or changed at their source since they were cut, and dropped. */
+  stale: number
   /** `clock.monotonic()` as it started. */
   startedAt: number
 }
 
 export function newSlowProgress(startedAt: number): SlowPathProgress {
-  return { rounds: 0, refusedCalls: 0, inputTokens: 0, outputTokens: 0, trail: [], startedAt }
+  return { rounds: 0, refusedCalls: 0, inputTokens: 0, outputTokens: 0, trail: [], stale: 0, startedAt }
 }
 
 export interface SlowPathHooks extends FastPathHooks {
@@ -95,8 +98,8 @@ export async function runSlowPath(
   slow: SlowPathProgress,
   hooks: SlowPathHooks
 ): Promise<FastPathEnding> {
-  const { db, clock, logger, runner, retrieve, embedQueries, bringUpToDate } = seams
-  const { answerId, meetingId } = request
+  const { db, clock, logger, runner, retrieve, embedQueries, bringUpToDate, tools = FOLLOW_UP_TOOLS } = seams
+  const { answerId, meetingId, budget } = request
   const stop = new AbortController()
   const cancelStop = clock.setTimeout(() => stop.abort(), slow.startedAt + HARD_STOP_MS - clock.monotonic())
   // Every turn, round and check of the run ends at the stop as at the answer's own end.
@@ -104,19 +107,17 @@ export async function runSlowPath(
   // Escaped once: a question taken from a meeting is the other side's words, and the message and each note carry the same text.
   const question = escapeWrapper(request.question)
   const first = progress.pack ?? buildEvidencePack([])
-  const registry = createExcerptRegistry(first, progress.byMeaning, supersededOf({ db, bringUpToDate }))
+  const registry = createExcerptRegistry(first, progress.byMeaning, (chunk) => writtenOf(db, chunk))
   const notes = readSettings(db, logger)["answer.notes"].trim()
   // The user's today, on the Mac's calendar as a search's days are: a day the model works out from it is the one the user means.
   const today = localDay(clock.now(), clock.timeZone())
-  // Every call of a deeper search is Kuroko's own, its lines' checks and its rounds' embedding among them: it starts by itself.
-  const budget: BudgetClass = "unprompted"
   // The same instructions, message and tools on every turn, so that each turn reads from the cache what the turns before it wrote.
   const base: RoleRequest = {
     system: SLOW_PROMPT.instructions,
     ...(notes === "" ? {} : { cachedContext: fastNotes(notes) }),
     messages: [{ role: "user", text: slowMessage({ today, evidence: first.text, conversation: request.conversation, question }) }],
     maxOutputTokens: TURN_OUTPUT_TOKENS,
-    tools: FOLLOW_UP_TOOLS.map(({ definition }) => definition),
+    tools: tools.map(({ definition }) => definition),
     // A turn the runner cut is not sent again behind the run's back, past the times the run keeps to.
     once: true,
     budget,
@@ -128,8 +129,25 @@ export async function runSlowPath(
     slow.trail.push(step)
     hooks.step(step)
   }
-  const context = { db, clock, retrieve, registry, answerId, meetingId, budget, signal, embedQueries, onStep, bringUpToDate }
-  const asked = { ...request, budget, signal }
+  const onStale = (count: number): void => {
+    slow.stale += count
+  }
+  const context = {
+    db,
+    clock,
+    retrieve,
+    registry,
+    answerId,
+    meetingId,
+    budget,
+    signal,
+    embedQueries,
+    onStep,
+    onStale,
+    bringUpToDate,
+    tools
+  }
+  const asked = { ...request, signal }
   // The one reply the run reads through the checks: that of a turn that answered with no call, or that of the answer turn.
   let reading: Reading | undefined
   // No turn is sent once anything the answer's models were sent is deleted: the answer ends as the fast path's does on a changed source.
@@ -175,7 +193,7 @@ export async function runSlowPath(
     if (request.signal.aborted) throw err
     // Whatever was under way when the time ran out: what the reply under way came to, or with none, the limit.
     if (stop.signal.aborted) return cutShort(reading?.reply)
-    // A tool would show what changed since it was cut: as on the fast path, the older word on it is not answered from.
+    // A read's excerpt changed since it was shown, or an item's text is behind its record: what the model goes on from no longer holds.
     if (err instanceof StaleExcerptError) return STALE
     throw err
   } finally {
@@ -287,7 +305,6 @@ function addUsage(slow: SlowPathProgress, usage: LlmUsage | null): void {
 /** Adds what the checks of a reply dropped to the answer's counts. */
 function addDropped(progress: FastPathProgress, counts: FastPathProgress): void {
   for (const check of CHECK_NAMES) progress.dropped[check] += counts.dropped[check]
-  progress.droppedSuperseded += counts.droppedSuperseded
   progress.droppedStale += counts.droppedStale
   progress.droppedHeld += counts.droppedHeld
   progress.droppedWithdrawn += counts.droppedWithdrawn

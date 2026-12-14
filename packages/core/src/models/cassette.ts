@@ -112,7 +112,7 @@ export function replaying(lines: Iterable<string>, name: ProviderName): LlmProvi
   for (const text of lines) {
     lineNumber += 1
     if (text.trim() === "") continue
-    const line = readLine(text, lineNumber)
+    const line = readCassetteLine(text, lineNumber)
     if (line.kind === "stream") keep(streams, line)
     else keep(embeds, line)
   }
@@ -185,7 +185,8 @@ function failed(name: ProviderName, { failure, status, retryAfterMs, spent }: Fa
   return new ProviderError(name, failure, status, retryAfterMs, spent)
 }
 
-function readLine(text: string, lineNumber: number): StreamLine | EmbedLine {
+/** A line of a recording as the call it keeps; throws CassetteError, naming the line by its number, for one that is no such call. */
+export function readCassetteLine(text: string, lineNumber: number): StreamLine | EmbedLine {
   let json: unknown
   try {
     json = JSON.parse(text)

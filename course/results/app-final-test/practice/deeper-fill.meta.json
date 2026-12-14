@@ -1,0 +1,72 @@
+{
+  "provider": "openai",
+  "models": {
+    "answer": "gpt-6.2-sol",
+    "answerEffort": "low",
+    "small": "gpt-6-luna",
+    "smallEffort": "none",
+    "checkEffort": "low",
+    "embedding": "text-embedding-3-small"
+  },
+  "topHits": 8,
+  "mostTrackerItems": 5,
+  "itemsInPlay": "among the hits, or mentioned by key in the question or a hit",
+  "promptHash": "b8d821b69df9c56bbfedb9028b8728353cb0331c56686ef55f46863f95b29834",
+  "everyKindPromptHash": "7afacb172739584d9acbe1bf0fbc3ac64775232e3c3d5c9e2bd5bb9bb322dec9",
+  "homes": {
+    "dir": "study-runs/app/evidence/run2/homes",
+    "prepared": {
+      "team-1001 on": "29a4f6e1577a957766421d6779cee8a6e3cd6b71d0b3f7a70942240f3eae4139",
+      "team-1002 on": "9ae895d447cbe957ba9a29271d2ce31a1c2f125081799dc23ebac25617eeaf64"
+    },
+    "mostPacked": 11,
+    "packs": {
+      "timeline-built": {
+        "home": "off",
+        "spokenInRecords": false,
+        "replacedDecisionMarks": false
+      },
+      "timeline-full": {
+        "home": "on",
+        "spokenInRecords": true,
+        "replacedDecisionMarks": true
+      },
+      "full-no-spoken": {
+        "home": "on",
+        "spokenInRecords": false,
+        "replacedDecisionMarks": true
+      },
+      "full-no-marks": {
+        "home": "on",
+        "spokenInRecords": true,
+        "replacedDecisionMarks": false
+      },
+      "full-no-linking": {
+        "home": "off",
+        "spokenInRecords": true,
+        "replacedDecisionMarks": true
+      },
+      "timeline-built-small": {
+        "home": "off",
+        "spokenInRecords": false,
+        "replacedDecisionMarks": false
+      },
+      "timeline-full-small": {
+        "home": "on",
+        "spokenInRecords": true,
+        "replacedDecisionMarks": true
+      },
+      "wide-full": {
+        "home": "on",
+        "spokenInRecords": true,
+        "replacedDecisionMarks": true
+      }
+    }
+  },
+  "budget": {
+    "characters": 12000,
+    "deepHits": 50,
+    "mostPicked": 100
+  },
+  "commit": "a8fb60b545bd58f173ae3caad94a8afd18b65bba"
+}

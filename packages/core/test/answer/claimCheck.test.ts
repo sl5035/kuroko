@@ -16,14 +16,18 @@ import {
   type ClaimVerdict,
   type SettledClaim
 } from "../../src/answer/claimCheck"
-import { buildEvidencePack } from "../../src/answer/evidence"
+import { buildEvidencePack, excerptOf, wrapExcerpts, type EvidencePack } from "../../src/answer/evidence"
 import { recordLines } from "../../src/answer/factLine"
+import { writtenOf } from "../../src/answer/fill"
 import type { ReplyLine } from "../../src/answer/parse"
 import { CHECK_PROMPT, checkMessage } from "../../src/answer/prompts/check"
+import { createExcerptRegistry } from "../../src/answer/registry"
 import { renderSegments, segmentPack, type Segment, type SegmentedExcerpt } from "../../src/answer/segments"
 import type { RoleRequest } from "../../src/models/types"
+import { readChunk } from "../../src/store/chunks"
 import type { DatedFact } from "../../src/store/facts"
-import { CHANNEL_CHUNK, CHUNK_EVENT_TIMES, chunkOf, ISSUE_CHUNK, stretch } from "./support"
+import { append, deriveQueued, document } from "../ingest/support"
+import { CHANNEL_CHUNK, CHUNK_EVENT_TIMES, chunkOf, chunkTitled, DESIGN_TITLE, ISSUE_CHUNK, seededBench, stretch } from "./support"
 
 /** Two made-up excerpts as a checker is sent them: a stretch of a channel, and an issue whose history replaces what was said there. */
 const EXCERPTS: SegmentedExcerpt[] = [
@@ -763,10 +767,10 @@ describe("settleClaim against a record's lines", () => {
       basis: "created"
     })
     const lines = recordLines([theo, maya, ...DUE_DATES])
-    return segmentPack(
-      buildEvidencePack([CHANNEL_CHUNK], (key) => (key === "ENG-101" ? { chunk: ISSUE_CHUNK, lines } : undefined)),
-      CHUNK_EVENT_TIMES
-    )
+    // The record a look-up showed after the search that found the channel.
+    const shown = createExcerptRegistry(buildEvidencePack([CHANNEL_CHUNK]), new Set())
+    shown.showRecord({ record: { chunk: ISSUE_CHUNK, lines }, on: null, namedBy: [1] })
+    return segmentPack(shown.pack(), CHUNK_EVENT_TIMES)
   }
 
   function segmentNamed(excerpts: readonly SegmentedExcerpt[], id: string): Segment | undefined {
@@ -835,6 +839,45 @@ describe("settleClaim against a record's lines", () => {
     expect(settled("Theo Brandt owns the billing migration (since 2026-10-11; was Maya Okafor).")).toEqual({
       state: "not_confirmed",
       reason: "pointer_mismatch"
+    })
+  })
+})
+
+describe("settleClaim against a document's lines", () => {
+  /** The design document saved three times: the cap raised to 5 on 2026-11-02, and a line added on 2026-12-01 that leaves it be. */
+  async function savedThrice(): Promise<EvidencePack> {
+    const bench = await seededBench()
+    const head = "Dual-write runs for two weeks before the cutover."
+    const raised = "The cap on webhook retries is 5 (was 3)."
+    append(bench, [
+      document("doc-design", { title: DESIGN_TITLE, text: `${head}\n${raised}` }, { occurredAt: "2026-11-02T09:00:00.000Z" }),
+      document("doc-design", { title: DESIGN_TITLE, text: `${head}\n${raised}\nA retry waits 30 seconds.` }, { occurredAt: LAST_SAVED })
+    ])
+    await deriveQueued(bench)
+    const chunk = readChunk(bench.db, chunkTitled(bench.db, DESIGN_TITLE))
+    if (chunk === undefined) throw new Error("the bench holds no chunk of the design document")
+    const excerpt = excerptOf(chunk, 1, Number.POSITIVE_INFINITY, { written: writtenOf(bench.db, chunk) })
+    if (excerpt === undefined) throw new Error("the chunk fits no room")
+    return { excerpts: [excerpt], text: wrapExcerpts([excerpt]) }
+  }
+  const LAST_SAVED = "2026-12-01T09:00:00.000Z"
+
+  test("confirms a line whose day is the one its line of the document opens with in the excerpt, as the checks in code pass it", async () => {
+    const pack = await savedThrice()
+    const sent = segmentPack(pack, new Map())
+    const line = lineOf("The cap on webhook retries is 5 (since 2026-11-02; was 3).", [1])
+
+    expect(pack.excerpts[0]?.label).toContain("date: 2026-12-01")
+    expect(pack.excerpts[0]?.text.split("\n")[1]).toBe("[first written 2026-11-02] The cap on webhook retries is 5 (was 3).")
+    expect(sent[0]?.segments.map(({ text }) => text)).toEqual([
+      "[first written 2026-10-10] Dual-write runs for two weeks before the cutover.",
+      "[first written 2026-11-02] The cap on webhook retries is 5 (was 3).",
+      "[first written 2026-12-01] A retry waits 30 seconds."
+    ])
+    expect(failedCheck(line, pack, false)).toBeUndefined()
+    expect(settleClaim(line, sent, { support: ["E1.2"], against: [], verdict: "SUPPORTED" }, { withdraw: true })).toEqual({
+      state: "confirmed",
+      reason: "supported"
     })
   })
 })

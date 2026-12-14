@@ -1,15 +1,14 @@
 import type { ClaimVerdict } from "../../src/answer/claimCheck"
 import { createAnswerEngine, type AnswerEngine, type AnswerEvent, type AnswerSink, type FollowUpSeams } from "../../src/answer/engine"
 import type { BringUpToDate, RecordSeams } from "../../src/answer/entityRoute"
-import type { DatedLine } from "../../src/answer/evidence"
+import type { DatedLine, PackedRecord } from "../../src/answer/evidence"
+import { saidRecord } from "../../src/answer/fastPath"
 import type { EventTimes } from "../../src/answer/segments"
 import { personRef, type PayloadOf, type SourceEvent } from "../../src/connectors/contract"
-import type { EmbedQueries, QueryVector, Retrieval, RetrievalLeg, Retrieve, RetrieveInput } from "../../src/index/types"
+import type { EmbedQueries, QueryVector, Rank, Retrieval, RetrievalLeg, RetrieveInput } from "../../src/index/types"
 import { bringFactsUpToDate } from "../../src/ingest/facts"
 import type { MeetingBrief } from "../../src/ledger/brief"
-import { recomputeKey } from "../../src/ledger/facts"
 import { entityIdOf } from "../../src/ledger/ids"
-import { TIERS } from "../../src/ledger/predicates"
 import {
   ProviderError,
   type LlmEvent,
@@ -20,9 +19,8 @@ import {
   type RoleRequest
 } from "../../src/models/types"
 import type { ChunkRow } from "../../src/store/chunks"
-import { insertClaim, objectClaims } from "../../src/store/claims"
 import type { Db } from "../../src/store/database"
-import { readHead, storedVersion, type ObjectRef } from "../../src/store/events"
+import { type ObjectRef } from "../../src/store/events"
 import type { DatedFact } from "../../src/store/facts"
 import { FakeClock, MemoryLogger } from "../../src/testing/index"
 import { ACCOUNT, append, at, deriveQueued, document, issue, message, openBench, type Bench } from "../ingest/support"
@@ -134,6 +132,13 @@ export async function trackedBench(): Promise<Bench> {
   return bench
 }
 
+/** The record `saidRecord` reads of the one item a key names, as a look-up shows it whole: its chunk, and each line's words and day. */
+export function shownRecord(seams: RecordSeams, key: string): PackedRecord | "behind" | undefined {
+  const said = saidRecord(seams, key)
+  if (said === "behind" || said === undefined) return said
+  return { chunk: said.chunk, lines: said.lines.map(({ line: { text, at, ownTime } }) => ({ text, at, ownTime })) }
+}
+
 /** What a core hands its engine to read the record with: a subject's facts brought up to date from the bench's own log. */
 export function upToDateOn(bench: Bench): BringUpToDate {
   return (subjectId) => bringFactsUpToDate(bench, subjectId)
@@ -182,83 +187,8 @@ export async function mentionBench(): Promise<Bench> {
 }
 
 /** The tracked ticket, as an object of its tracker's account and as the subject of its facts. */
-export const TRACKED_TICKET: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "issue-142" }
+const TRACKED_TICKET: ObjectRef = { accountId: ACCOUNT, source: "linear", objectId: "issue-142" }
 export const TRACKED_SUBJECT = entityIdOf(TRACKED_TICKET)
-/** What a model read from the messages below, written while Maya Okafor had the ticket: four days later she handed it on. */
-export const STATED_OWNER = "Maya Okafor is rotating the signing keys"
-const STATED_AT = "2026-11-25T09:00:00.000Z"
-/** A message in a channel of its own that says who is rotating the keys and names the ticket by its key. */
-export const STATING_MESSAGE = message("m-stating", {
-  authorName: "Jonas Reiter",
-  containerId: "C-keys",
-  containerName: "keys",
-  createdAt: STATED_AT,
-  text: `${STATED_OWNER}, tracked in ENG-142.`
-})
-export const STATING_TITLE = "#keys, 2026-11-25 09:00"
-/** The same words in a channel of its own again, naming no key. */
-export const UNKEYED_MESSAGE = message("m-unkeyed", {
-  authorName: "Jonas Reiter",
-  containerId: "C-security",
-  containerName: "security",
-  createdAt: STATED_AT,
-  text: `${STATED_OWNER}.`
-})
-export const UNKEYED_TITLE = "#security, 2026-11-25 09:00"
-
-/**
- * The tracked ticket as of day 0 with its facts read, and a message whose owner of it a model read as extraction stores one; then the
- * ticket as of day 1, handed to Theo Brandt, cut with no facts read. `others` are cut beside the message, with nothing read from them.
- */
-export async function statedBench(stating: SourceEvent = STATING_MESSAGE, others: readonly SourceEvent[] = []): Promise<Bench> {
-  const bench = openBench(new FakeClock(NOW))
-  append(bench, [trackedTicket(0)])
-  await deriveQueued(bench)
-  bringFactsUpToDate(bench, TRACKED_SUBJECT)
-  append(bench, [stating, ...others])
-  await deriveQueued(bench)
-  stateOwner(bench, stating)
-  append(bench, [trackedTicket(1)])
-  await deriveQueued(bench)
-  return bench
-}
-
-/**
- * Stores the claim a model reads from the live version of the message, that Maya Okafor owns the ticket, and folds it into the facts;
- * of a message `statedBench` cut beside its own, before the ticket's later version is read.
- */
-export function stateOwner(bench: Bench, stating: SourceEvent): void {
-  const object = { accountId: ACCOUNT, source: stating.source, objectId: stating.objectId }
-  const eventSeq = readHead(bench.db, object)?.latestSeq ?? 0
-  const start = storedVersion(bench.db, eventSeq)?.text?.indexOf(STATED_OWNER) ?? -1
-  // Extraction keys a person as the item's own account does: the claim then corroborates the tracker's stretch of the same value.
-  const tracked = objectClaims(bench.db, TRACKED_TICKET).find(({ predicate }) => predicate === "owner")
-  if (tracked === undefined || start < 0) throw new Error(`no owner of the ticket, or no "${STATED_OWNER}" in ${stating.objectId}`)
-  const id = `claim:${stating.objectId}`
-  insertClaim(bench.db, {
-    ...object,
-    id,
-    eventSeq,
-    ordinal: start,
-    subjectId: TRACKED_SUBJECT,
-    predicate: "owner",
-    op: "set",
-    valueKind: tracked.valueKind,
-    valueKey: tracked.valueKey,
-    valueText: tracked.valueText,
-    valueCategory: null,
-    effectiveFrom: STATED_AT,
-    effectiveBasis: "stated",
-    assertedAt: STATED_AT,
-    actorIdentityId: null,
-    tier: TIERS.written,
-    method: "llm",
-    quote: { speechAct: "states", start, end: start + STATED_OWNER.length },
-    derivationId: id
-  })
-  recomputeKey(bench.db, { subjectId: TRACKED_SUBJECT, predicate: "owner" }, new Date(NOW).toISOString())
-}
-
 /** The id of the stored chunk with this title. */
 export function chunkTitled(db: Db, title: string): string {
   const chunk = db.get<{ id: string }>("SELECT id FROM chunk WHERE title = ?", title)
@@ -365,6 +295,8 @@ export interface SearchOptions {
   foundBy?: readonly RetrievalLeg[][]
   /** How long a search takes on the bench's clock. */
   searchMs?: number
+  /** How long the search says its ranking took, without the wait for the question's vector. */
+  rankMs?: number
   /** Called while a search is under way. */
   onSearch?: () => void
   /** The chunks a search for each of these queries answers with, best first; a search for any other answers with the chunks given. */
@@ -378,11 +310,11 @@ export interface SearchOptions {
 export function retrieverOf(
   bench: Bench,
   chunkIds: readonly string[],
-  { legs = ALL_LEGS_OK, foundBy = [], searchMs = 0, onSearch, byQuery = {} }: SearchOptions = {}
-): { retrieve: Retrieve; asked: RetrieveInput[] } {
+  { legs = ALL_LEGS_OK, foundBy = [], searchMs = 0, rankMs = 0, onSearch, byQuery = {} }: SearchOptions = {}
+): { retrieve: Rank; asked: RetrieveInput[] } {
   const asked: RetrieveInput[] = []
   const answers = new Map(Object.entries(byQuery))
-  const retrieve: Retrieve = (input) => {
+  const retrieve: Rank = (input) => {
     asked.push(input)
     bench.clock.advance(searchMs)
     onSearch?.()
@@ -390,7 +322,7 @@ export function retrieverOf(
       const row = bench.db.get<{ rowid: number }>("SELECT rowid FROM chunk WHERE id = ?", chunkId)
       return { chunkId, chunkRowid: row?.rowid ?? -1, score: 1 / (index + 1), legs: foundBy[index] ?? ["keyword" as const] }
     })
-    return Promise.resolve({ hits, legs })
+    return Promise.resolve({ hits, legs, rankMs })
   }
   return { retrieve, asked }
 }
@@ -589,7 +521,7 @@ export interface Setup {
 export interface EngineOptions extends SearchOptions {
   runner?: ScriptedRunner
   /** A search to use in place of the one that answers with the chunks. */
-  retrieve?: Retrieve
+  retrieve?: Rank
   /** A sink to use in place of the one that keeps what it is told. */
   sink?: AnswerSink
   /** Where a meeting in session was said to; without it no meeting is in session. */

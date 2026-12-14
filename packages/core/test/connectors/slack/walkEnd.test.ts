@@ -102,23 +102,24 @@ function polled(messages: ConversationCursor["messages"], threads: ConversationC
   }
 }
 
-/** A poll planned a minute before END, with nothing read yet. */
+/** A poll planned a minute before END that read one page, of the first message 2 alone. */
 function pollUnderWay(): Walk {
   return {
     kind: "poll",
     oldest: POLL_OLDEST_A_MINUTE_BEFORE,
     latest: TOP_A_MINUTE_BEFORE,
     plannedAt: A_MINUTE_BEFORE,
-    next: null,
+    next: firstTs(2),
     pageCursor: null,
     read: false,
     whole: true,
     threads: [],
-    seen: [],
+    seen: [firstTs(2)],
     missedReplies: {},
     repliesJudged: 0,
     paceUntil: null,
-    counts: { pages: 0, threads: 0, upserts: 0, skipped: 0 }
+    counts: { pages: 1, threads: 0, upserts: 0, skipped: 0 },
+    names: {}
   }
 }
 
@@ -330,10 +331,11 @@ describe("the end of a walk of a Slack conversation", () => {
   })
 
   test("yields what a walk planned before its window deletes in the batch of its last request, before the next walk's page", async () => {
-    const cursor = { ...polled({ [firstTs(1)]: storedAs(first(1)), [firstTs(0)]: storedAs(first(0)) }), walk: pollUnderWay() }
+    const remembering = { [firstTs(2)]: storedAs(first(2)), [firstTs(1)]: storedAs(first(1)), [firstTs(0)]: storedAs(first(0)) }
+    const cursor = { ...polled(remembering), walk: pollUnderWay() }
     const platform = platformOn([
-      get(historyAt(POLL_OLDEST_A_MINUTE_BEFORE, TOP_A_MINUTE_BEFORE), page([first(1)])),
-      get(POLL_PAGE, page([first(1)]))
+      get(historyAt(POLL_OLDEST_A_MINUTE_BEFORE, firstTs(2)), page([first(1)])),
+      get(POLL_PAGE, page([first(2), first(1)]))
     ])
 
     const ran = await run(platform, cursor)

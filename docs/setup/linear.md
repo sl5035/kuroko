@@ -4,11 +4,13 @@ Kuroko reads a Linear workspace with a personal API key that you make in Linear 
 
 **What was run.** The connector is written from Linear's schema and documentation and is tested against responses written from them. It has **not yet been run against a real workspace.**
 
+**The app's setup guide has these steps, each with a button that opens the page it names:** choose **Set up Kuroko…** in Kuroko's menu in the menu bar, then **Sources**, then **Linear**.
+
 ## Make a key in Linear
 
 The labels are Linear's own, as its help page had them on the day at the foot of this page.
 
-1. In Linear, open **Settings > Account > Security & Access**.
+1. In Linear, open **Settings > Account > Security & Access**: `https://linear.app/settings/account/security`.
 2. Create a personal API key there. If you cannot, an admin of the workspace may have switched members' keys off: admins decide that under **Settings > Administration > API > Member API keys**, and can always create keys themselves.
 3. Do not give the key full access. Restrict it to certain permissions and, of Read, Write, Admin, Create and update issues and Create comments, choose **Read** alone. Kuroko sends Linear nothing but reads.
 4. To keep some teams from Kuroko altogether, limit the key to specific teams. Kuroko cannot read what the key does not show.
@@ -37,7 +39,7 @@ For development, the command line connects an account too: `sources connect line
 ## What leaves your Mac because of it
 
 - **To Linear:** your API key, and read-only queries that name the teams you chose, the times read from and to, the ids of items read again, and the ids of the issues whose longer history is read and of the people and states that history names.
-- **To your model providers:** an item read from Linear is cut into chunks like any other source's. Its title and text go to the embedding provider, and a comment's or a project's to the model that reads facts too, with the names your sources give whoever wrote it, never an issue's own text. With a comment made on an issue, and with any text read for facts that names the issue by its key, the issue's key and title, what its record says now of who owns it, its state and its due date, and the names of its owner go to the model that reads facts too, for twelve issues and pull requests at the most. When a question finds its excerpts, they go to the answer model, and with each line that model writes that names a source, to the model that checks the line. Where an excerpt names an issue by its key, the issue's record, who owned it, its states and its due dates with their days, goes to both with the excerpts, for three issues at the most ([using-kuroko.md](../using-kuroko.md#what-leaves-your-mac)). Where the model that reads facts found in an excerpt of any source who owned an issue, its state or its due date, and the issue's record has since changed that, the answer model is told so with the excerpt, with the issue's key and, where Linear recorded the change, its day. A decision read from a comment or a project can also go to both in its own words, in the record of the latest decision on its question and the one it replaced, when a question finds an excerpt of any source that states one of the two.
+- **To your model providers:** an item read from Linear is cut into chunks like any other source's. Its title and text go to the embedding provider. Each chunk of a comment or a project also goes alone, its title and text and nothing else, to the model that serves Reading for search, which lists what the chunk settles, and those sentences go to the embedding provider. When a question finds its excerpts, they go to the answer model, and with each line that model writes that names a source, to the model that checks the line. A deeper search can look up an issue's record, who owned it, its states and its due dates with their days, by its key ([using-kuroko.md](../using-kuroko.md#what-leaves-your-mac)).
 - **To your speech-to-text provider,** only while key terms are switched on in Settings: as names to listen for in a meeting, the names of the people Linear named in the last 30 days (also in items deleted or hidden since), the titles of its open projects and the prefixes of its issues' keys, without a name that a term you said never to send stops. Names that were sent stay with the provider on its own terms, also after you remove the account ([using-kuroko.md](../using-kuroko.md#what-leaves-your-mac)).
 
 ## What is not read, or read late

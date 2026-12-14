@@ -14,3 +14,8 @@ test-results/
 
 # A test report written by hand must never reach a commit or the format check.
 .vitest/
+# What `pnpm coverage` writes.
+coverage/
+
+# Workspaces the evaluation generates from seeds: made again by `pnpm eval generate <set>`.
+packages/evals/generated/

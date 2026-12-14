@@ -296,7 +296,6 @@ function claimOf(
     actorIdentityId: actorRef === null ? null : identityIdOf(accountId, source, actorRef),
     tier: TIERS.tracker,
     method: "code",
-    quote: null,
     derivationId
   }
 }

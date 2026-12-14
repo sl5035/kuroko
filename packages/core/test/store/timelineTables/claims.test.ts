@@ -1,14 +1,10 @@
 import { describe, expect, test } from "vitest"
 import { deleteAccount, insertAccount } from "../../../src/store/accounts"
 import type { Db, SqlValue } from "../../../src/store/database"
-import { insert, rowsOf, TIMELINE_TABLES } from "../migrations/support"
+import { insert, rowsOf, TIMELINE_TABLES_NOW } from "../migrations/support"
 import { ACCOUNT, CREATED, ISSUE, timelineDatabase } from "./support"
 
 const THEO = "principal-theo"
-// A claim as a model makes one: with what kind of statement its quote is, and where in the stored text the quote lies.
-const QUOTED = { method: "llm", tier: 2, speech_act: "states", quote_start: 0, quote_end: 10 }
-const QUOTE_RULE =
-  /^CHECK constraint failed: \(method = 'llm'\) = \(quote_start IS NOT NULL AND quote_end IS NOT NULL AND speech_act IS NOT NULL\)$/
 
 type Row = Record<string, SqlValue>
 
@@ -56,22 +52,6 @@ function proposed(db: Db, episode: string, more: Row = {}): number {
   return db.get<{ id: number }>("SELECT id FROM fact WHERE episode_id = ?", episode)?.id ?? -1
 }
 
-/** Records that a made-up model read one state of the issue, for the tracker's account unless the test says otherwise. */
-function extraction(db: Db, derivationId: string, more: Row = {}): void {
-  insert(db, "extraction_run", {
-    derivation_id: derivationId,
-    account_id: ACCOUNT,
-    source: "linear",
-    unit_key: "object:issue:ENG-101",
-    model: "made-up-model",
-    prompt_version: "made-up-prompt-1",
-    proposed: 1,
-    kept: 0,
-    at: CREATED,
-    ...more
-  })
-}
-
 /** Stores Theo as one account knows him, under a short name: the tracker's account unless the test says otherwise. */
 function identity(db: Db, key: string, more: Row = {}): void {
   insert(db, "identity", {
@@ -89,18 +69,6 @@ function identity(db: Db, key: string, more: Row = {}): void {
 }
 
 describe("the timeline's tables of claims and of evidence", () => {
-  test("a claim read by code or made by the user carries no quote, and a model's carries its quote and its act", () => {
-    const db = timelineDatabase()
-
-    expect(() => claim(db, "claim-code")).not.toThrow()
-    expect(() => claim(db, "claim-user", { method: "user", tier: 0 })).not.toThrow()
-    expect(() => claim(db, "claim-model", QUOTED)).not.toThrow()
-    for (const missing of ["speech_act", "quote_start", "quote_end"]) {
-      expect(() => claim(db, `claim-no-${missing}`, { ...QUOTED, [missing]: null }), missing).toThrow(QUOTE_RULE)
-    }
-    expect(() => claim(db, "claim-code-quoting", { ...QUOTED, method: "code" })).toThrow(QUOTE_RULE)
-  })
-
   test("a tier is 0, 1, 2 or 3", () => {
     const db = timelineDatabase()
     const tiered = (tier: number): void => claim(db, `claim-tier-${tier}`, { tier })
@@ -117,10 +85,7 @@ describe("the timeline's tables of claims and of evidence", () => {
   ])("claim.%s takes each of the values it has a meaning for, and no other", (column, values, other) => {
     const db = timelineDatabase()
 
-    // A model's claim is taken only with its quote and its act, so that one value comes with them.
-    for (const value of values) {
-      expect(() => claim(db, `claim-${value}`, value === "llm" ? QUOTED : { [column]: value }), value).not.toThrow()
-    }
+    for (const value of values) expect(() => claim(db, `claim-${value}`, { [column]: value }), value).not.toThrow()
     // The engine names the check as the table writes it: the column, then its list in order.
     const list = values.map((value) => `'${value}'`).join(", ")
     expect(() => claim(db, `claim-${other}`, { [column]: other })).toThrow(
@@ -144,15 +109,6 @@ describe("the timeline's tables of claims and of evidence", () => {
     expect(() => insert(db, "principal", { id: THEO, display_name: new Uint8Array([1, 2]), created_at: CREATED })).toThrow(
       /^cannot store BLOB value in TEXT column principal\.display_name$/
     )
-  })
-
-  test("an extraction is recorded once for a derivation", () => {
-    const db = timelineDatabase()
-    extraction(db, "derivation-1")
-
-    expect(() => extraction(db, "derivation-1")).toThrow(/^UNIQUE constraint failed: extraction_run\.derivation_id$/)
-    expect(() => extraction(db, "derivation-2", { account_id: "acct-none" })).toThrow(/^FOREIGN KEY constraint failed$/)
-    expect(() => extraction(db, "derivation-2")).not.toThrow()
   })
 
   test("a link names its role, and one claim backs one version in two roles but not twice in one", () => {
@@ -204,7 +160,7 @@ describe("what goes with a row of the timeline's tables", () => {
     expect(rowsOf(db, ["claim", "fact", "fact_claim"])).toEqual({ claim: [], fact: [], fact_claim: [] })
   })
 
-  test("an account's row that goes takes what refers to it, and leaves the people, every name, the user's decisions and a topic with the facts about it", () => {
+  test("an account's row that goes takes what refers to it, and leaves the people, every name and the user's decisions", () => {
     const db = timelineDatabase()
     insert(db, "principal", { id: THEO, display_name: "Theo Brandt", created_at: CREATED })
     identity(db, "theo")
@@ -217,24 +173,17 @@ describe("what goes with a row of the timeline's tables", () => {
       to_principal: THEO,
       action: "merge"
     })
-    extraction(db, "derivation-1")
     claim(db, "claim-issue")
     insert(db, "fact_claim", { fact_id: proposed(db, "issue-1"), claim_id: "claim-issue", role: "basis" })
-    // A topic is of no account. What is known of this one was read from the account's issue.
-    const topic = { subject_id: "topic-billing" }
-    insert(db, "entity", { id: "topic-billing", type: "topic", label: "Billing migration", created_at: CREATED })
-    claim(db, "claim-topic", topic)
-    insert(db, "fact_claim", { fact_id: proposed(db, "topic-1", topic), claim_id: "claim-topic", role: "basis" })
 
     expect(deleteAccount(db, ACCOUNT)).toBe(true)
 
-    const left = Object.entries(rowsOf(db, TIMELINE_TABLES)).map(([table, rows]) => [table, rows.length])
+    const left = Object.entries(rowsOf(db, TIMELINE_TABLES_NOW)).map(([table, rows]) => [table, rows.length])
     expect(Object.fromEntries(left)).toEqual({
       alias: 2,
       claim: 0,
-      entity: 1,
-      extraction_run: 0,
-      fact: 1,
+      entity: 0,
+      fact: 0,
       fact_claim: 0,
       identity: 0,
       identity_decision: 1,
@@ -251,8 +200,8 @@ describe("what goes with a row of the timeline's tables", () => {
     const handle = { target_kind: "identity", kind: "handle", origin: "code" }
     insert(db, "alias", { ...handle, target_id: "identity-theo-tracker", alias: "tbrandt", alias_norm: "tbrandt" })
     insert(db, "alias", { ...handle, target_id: "identity-theo-chat", alias: "theo-b", alias_norm: "theo-b" })
-    // What a model read in a message of the chat is a claim of the chat's account, about the tracker's issue.
-    claim(db, "claim-said", { ...QUOTED, account_id: "acct-chat", source: "slack", object_id: "message:m1" })
+    // A claim of the chat's account about the tracker's issue, as the table takes one.
+    claim(db, "claim-said", { account_id: "acct-chat", source: "slack", object_id: "message:m1" })
     insert(db, "fact_claim", { fact_id: proposed(db, "maya-1"), claim_id: "claim-said", role: "basis" })
 
     expect(deleteAccount(db, "acct-chat")).toBe(true)
@@ -270,7 +219,7 @@ describe("what goes with a row of the timeline's tables", () => {
 
   test("every reference is followed through an index and never by a scan", () => {
     const db = timelineDatabase()
-    const references = TIMELINE_TABLES.flatMap((table) =>
+    const references = TIMELINE_TABLES_NOW.flatMap((table) =>
       db
         .all<{ from: string }>('SELECT "from" FROM pragma_foreign_key_list(?)', table)
         .map((reference) => ({ table, column: reference.from }))
@@ -282,7 +231,7 @@ describe("what goes with a row of the timeline's tables", () => {
       return !plan.includes("SEARCH") || plan.includes("SCAN")
     })
 
-    expect(references).toHaveLength(9)
+    expect(references).toHaveLength(8)
     expect(scanned).toEqual([])
   })
 })

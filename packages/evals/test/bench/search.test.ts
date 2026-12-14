@@ -36,6 +36,8 @@ describe("benchSearch", () => {
 
     const stepped = { p50: STEP_MS, p95: STEP_MS }
     const timedOnTheClock = { all: stepped, oneSource: stepped }
+    const any = { p50: expect.any(Number), p95: expect.any(Number) }
+    const timedByItself = { all: any, oneSource: any }
     expect(result).toEqual({
       benchmark: "search",
       date: expect.stringMatching(/^2026-12-04T12:00:\d{2}\.\d{3}Z$/),
@@ -58,24 +60,42 @@ describe("benchSearch", () => {
         dimensions: 512,
         clusters: 8,
         vectors: expect.stringMatching(/^made up, by no embedding model: .+ on a real embedding model's vectors is not measured here\.$/),
-        sourceShares: SOURCE_SHARES
+        sourceShares: SOURCE_SHARES,
+        notes: expect.any(Number),
+        settlingNothing: expect.any(Number)
       },
-      build: { chunksMs: expect.any(Number), vectorsMs: expect.any(Number), databaseBytes: expect.any(Number) },
+      build: {
+        chunksMs: expect.any(Number),
+        readingsMs: expect.any(Number),
+        vectorsMs: expect.any(Number),
+        databaseBytes: expect.any(Number)
+      },
       queries: { each: 200, passes: 3, hits: 10, hitsPerLeg: 50, words: 4, commonestLeftOut: STOP_WORD_COUNT, sourceFilter: "linear" },
       latencyMs: {
         keyword: timedOnTheClock,
         vectorExactScan: timedOnTheClock,
         vector: timedOnTheClock,
-        hybrid: {
-          all: { p50: expect.any(Number), p95: expect.any(Number) },
-          oneSource: { p50: expect.any(Number), p95: expect.any(Number) }
-        }
+        hybrid: timedByItself,
+        hybridOf100: timedByItself,
+        ranking: timedByItself
       },
-      recallAt10: { all: expect.any(Number), oneSource: expect.any(Number) }
+      rankingOverHybridP95: { all: expect.any(Number), oneSource: expect.any(Number) },
+      recallAt10: { all: expect.any(Number), oneSource: expect.any(Number) },
+      firstThirty: { questions: 200, changed: expect.any(Number) }
     })
-    // A hybrid search reads the clock itself, to hold its legs to their time limits.
-    expect(result.latencyMs.hybrid.all.p50).toBeGreaterThan(STEP_MS)
-    expect(result.latencyMs.hybrid.all.p95).toBe(result.latencyMs.hybrid.all.p50)
+    // A hybrid search and the ranking read the clock themselves, to hold their legs to their time limits.
+    for (const kind of ["hybrid", "hybridOf100", "ranking"] as const) {
+      expect(result.latencyMs[kind].all.p50, kind).toBeGreaterThan(STEP_MS)
+      expect(result.latencyMs[kind].all.p95, kind).toBe(result.latencyMs[kind].all.p50)
+    }
+    expect(result.rankingOverHybridP95).toEqual({
+      all: result.latencyMs.ranking.all.p95 - result.latencyMs.hybridOf100.all.p95,
+      oneSource: result.latencyMs.ranking.oneSource.p95 - result.latencyMs.hybridOf100.oneSource.p95
+    })
+    // About half a note to a chunk, and six chunks in ten read with none; on these vectors the ranking's first passes miss nothing.
+    expect(result.corpus.notes / 2_000).toBeCloseTo(0.5, 1)
+    expect(result.corpus.settlingNothing).toBeCloseTo(0.6, 1)
+    expect(result.firstThirty.changed).toBe(0)
     // The chunks with their keyword index come to about 2 kB each, the vectors to about as much again.
     expect(result.build.databaseBytes).toBeGreaterThan(2_000 * 3_000)
     expect(result.build.databaseBytes).toBeLessThan(2_000 * 8_000)
@@ -86,11 +106,13 @@ describe("benchSearch", () => {
     expect(result.recallAt10.oneSource).toBe(1)
     expect(stages).toEqual([
       "writing 2000 chunks",
-      "storing their vectors",
+      "writing their readings",
+      "storing their vectors and their notes'",
       "copying the vectors for the exact scan",
-      "timing 200 searches of each kind, 3 times over"
+      "timing 200 searches of each kind, 3 times over",
+      "holding the ranking's first 30 to a ranking that scores every chunk"
     ])
-    expect(whileRunning).toEqual(Array.from({ length: 4 }, () => [expect.stringMatching(/^kuroko-bench-/)]))
+    expect(whileRunning).toEqual(Array.from({ length: 6 }, () => [expect.stringMatching(/^kuroko-bench-/)]))
     expect(fs.readdirSync(temporary)).toEqual([])
   })
 
@@ -121,16 +143,24 @@ describe("pnpm eval bench-search", () => {
       latencyMs: { vector: { all: { p50: STEP_MS } } }
     })
     expect(written).toBe(`${JSON.stringify(result, null, 2)}\n`)
+    const timedByItself = (label: string): RegExp =>
+      new RegExp(`^ {2}${label} +\\d+\\.\\d{2} / \\d+\\.\\d{2} +\\d+\\.\\d{2} / \\d+\\.\\d{2}$`)
     expect(stdout().split("\n")).toEqual([
       "writing 300 chunks",
-      "storing their vectors",
+      "writing their readings",
+      "storing their vectors and their notes'",
       "copying the vectors for the exact scan",
       "timing 200 searches of each kind, 3 times over",
+      "holding the ranking's first 30 to a ranking that scores every chunk",
       "300 chunks: median / 95th percentile in ms, over every source and over linear alone",
       "  keyword             0.50 / 0.50       0.50 / 0.50",
       "  vector, exact scan  0.50 / 0.50       0.50 / 0.50",
       "  vector              0.50 / 0.50       0.50 / 0.50",
-      expect.stringMatching(/^ {2}hybrid {14}\d+\.\d{2} \/ \d+\.\d{2} +\d+\.\d{2} \/ \d+\.\d{2}$/),
+      expect.stringMatching(timedByItself("hybrid")),
+      expect.stringMatching(timedByItself("hybrid of 100")),
+      expect.stringMatching(timedByItself("ranking of 100")),
+      expect.stringMatching(/^the ranking's 95th percentile over the hybrid's: -?\d+\.\d{2} \/ -?\d+\.\d{2} ms$/),
+      "the ranking's first 30 differ from those of every chunk scored exactly for 0 of 200 questions",
       `wrote ${resultFile}`,
       ""
     ])

@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  desktopCapturer,
   dialog,
   powerMonitor,
   safeStorage,
@@ -37,6 +38,8 @@ import { installPermissionHandlers } from "./permissions"
 import { captureConsole, Logger, logSettingsChanges } from "./services/logger"
 import { captureScreen } from "./services/capture"
 import { SettingsStore } from "./services/settings"
+import { setupLinkOpener } from "./setup/links"
+import { soundChecker } from "./setup/soundCheck"
 import { sourceAccounts } from "./sources/accounts"
 import { fileVaultState, runProgram } from "./sources/fileVault"
 import { t } from "../shared/i18n"
@@ -189,8 +192,34 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     sink: (frame) => passFrameOn(frame, meeting, systemAudio),
     logger
   })
-  // What the last capture heard of system audio, for the shell's checks: macOS lets no app read whether it may record it.
-  const systemAudio = systemAudioTracker(capture)
+  // The setup guide's sound check has a capture of its own, so that nothing it hears is a meeting's: its frames are measured
+  // and dropped.
+  const checkCapture = new CaptureManager({
+    makeWindow: () => captureWindow(windows.createCapture()),
+    makeChannel: captureChannel,
+    setTimer,
+    sink: (frame) => {
+      soundCheck.hear(frame)
+      systemAudio.frame(frame)
+    },
+    logger
+  })
+  // What the last capture heard of system audio, a meeting's or a sound check's, for the shell's checks: macOS lets no app
+  // read whether it may record it.
+  const systemAudio = systemAudioTracker({
+    onStatus: (listener) => {
+      capture.onStatus(listener)
+      checkCapture.onStatus(listener)
+    }
+  })
+  const soundCheck = soundChecker({
+    capture: checkCapture,
+    meeting: capture,
+    deviceId: () => settings.get().audioDeviceId,
+    setTimer,
+    tell: (state) => windows.send("setup", "setup:sound", state),
+    logger
+  })
   // The settings window's list of the microphones: each listing makes a capture window of its own, which opens no device.
   const listMicrophones = microphoneLister({
     makeWindow: () => captureWindow(windows.createCapture()),
@@ -204,6 +233,14 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     await systemPreferences.askForMediaAccess("microphone")
     return systemPreferences.getMediaAccessStatus("microphone")
   }
+  // macOS asks for the screen at the first look at it, and once: the look is as small as one can be, and its picture is dropped.
+  const allowScreen = async () => {
+    // A look that failed has made macOS ask all the same, or macOS had answered before: what it says now is the answer.
+    await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 1, height: 1 } }).catch(() => [])
+    return systemPreferences.getMediaAccessStatus("screen")
+  }
+  // The pages the setup guide opens, in the system browser and in System Settings: its window names one, and never an address.
+  const openSetupLink = setupLinkOpener({ openExternal: (address) => shell.openExternal(address), logger })
   const meeting = new MeetingController({
     core,
     capture,
@@ -273,7 +310,22 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
       shortcuts,
       signInToGoogle,
       doctor: { shellChecks: pressedShellChecks(shellCheckDeps) },
-      diagnostics: { export: exportDiagnostics }
+      diagnostics: { export: exportDiagnostics },
+      setup: {
+        facts: () => ({
+          finished: settings.get().setupFinished,
+          microphone: systemPreferences.getMediaAccessStatus("microphone"),
+          screen: systemPreferences.getMediaAccessStatus("screen"),
+          systemAudio: systemAudio.heard()
+        }),
+        finish: () => {
+          settings.update({ setupFinished: true })
+          windows.closeSetup()
+        },
+        open: openSetupLink,
+        soundCheck,
+        allowScreen
+      }
     })
     instrument({ logger, settings, windows })
     applySettings()
@@ -283,6 +335,8 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     windows.createMain()
     createTray(windows, core, { openLogs })
     shortcuts.register()
+    // Until the guide was finished or skipped it opens with the app, which is how a first start says what to do next.
+    if (switches.setupAtStart && !settings.get().setupFinished) windows.showSetup()
 
     // For testing by hand: the user stops it from the toolbar.
     if (switches.listenAtStart) {
@@ -312,7 +366,7 @@ function bootstrap(paths: DataPaths, switches: DevelopmentSwitches): void {
     shortcuts.unregister()
     signInToGoogle.close()
   })
-  finishBeforeQuit(app, { windows, relay, meeting, capture, core, setTimer, logger })
+  finishBeforeQuit(app, { windows, relay, meeting, soundCheck, capture, core, setTimer, logger })
 }
 
 /** What the shell knows of itself and this Mac for a diagnostics export, read afresh for each. */

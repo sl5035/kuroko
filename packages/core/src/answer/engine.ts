@@ -211,14 +211,10 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
       firstConfirmedMs: lines.some((line) => line.state === "confirmed") ? run.firstConfirmedMs : null,
       totalMs: Math.round(endedAt - run.startedAt)
     }
-    // A withdrawn line keeps its number and its state, and nothing of what it said or cited.
-    const standing = lines.filter((line) => line.state !== "withdrawn")
-    const text = standing.length === 0 ? null : standing.map(written).join("\n")
-    const checks = lines.length === 0 ? null : lines.map(kept)
+    const { text, checks, citations } = keptLines(lines, progress.pack)
     // The checks that are still under way are of no use to an answer that has ended.
     run.controller.abort()
     try {
-      const { pack } = progress
       finishAnswer(db, answerId, {
         state,
         reason,
@@ -228,7 +224,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         // A line that code composed was put to no checker: an answer of nothing else was checked under no instructions.
         checkVersion: lines.some((line) => line.reason !== "record") ? CHECK_PROMPT.version : null,
         timings,
-        citations: citedExcerpts(standing, pack),
+        citations,
         objects: sentObjects(progress)
       })
       logger.info(SCOPE, "timing", {
@@ -331,7 +327,9 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
     sink({ type: "state", answerId, state: "following_up" })
     // Whoever was told can have cancelled the answer as it was told: nothing is then sent for it.
     request.signal.throwIfAborted()
-    return runSlowPath({ ...options, embedQueries: followUp.embedQueries }, request, run.progress, run.slow, hooks)
+    // Every call of a deeper search is Kuroko's own, its lines' checks and its rounds' embedding among them: it starts by itself.
+    const unprompted: FastPathRequest = { ...request, budget: "unprompted" }
+    return runSlowPath({ ...options, embedQueries: followUp.embedQueries }, unprompted, run.progress, run.slow, hooks)
   }
 
   function cancel(answerId: string): boolean {
@@ -422,14 +420,27 @@ export function failureCodeOf(err: unknown): FailureCode {
   return err.failure === "rate_limited" ? "rate_limited" : "provider_error"
 }
 
+/** What an answer that ends now keeps of the lines it handed on: the text of those that stand, each one's check, and what they cite. */
+export function keptLines(
+  lines: readonly HandedLine[],
+  pack: EvidencePack | null
+): { text: string | null; checks: LineCheck[] | null; citations: CitedExcerpt[] } {
+  // A withdrawn line keeps its number and its state, and nothing of what it said or cited.
+  const standing = lines.filter((line) => line.state !== "withdrawn")
+  return {
+    text: standing.length === 0 ? null : standing.map(written).join("\n"),
+    checks: lines.length === 0 ? null : lines.map(kept),
+    citations: citedExcerpts(standing, pack)
+  }
+}
+
 /** The excerpts the lines cite, in the order of their numbers. Each points at the object its chunk begins with. */
 function citedExcerpts(lines: readonly ReplyLine[], pack: EvidencePack | null): CitedExcerpt[] {
   const cited = new Set(lines.flatMap((line) => line.excerpts))
   const excerpts = pack?.excerpts.filter((excerpt) => cited.has(excerpt.n)) ?? []
-  return excerpts.map(({ n, chunk, visibility = chunk.visibility }) => {
-    const { id: chunkId, source, title, url, ts } = chunk
+  return excerpts.map(({ n, chunk }) => {
+    const { id: chunkId, source, title, url, ts, visibility } = chunk
     const [first] = chunk.spans
-    // A topic's record can rest on a private channel's words while it is cited as a public one's chunk: it shows the narrower.
     return { n, chunkId, source, objectId: first?.objectId ?? null, eventSeq: first?.eventSeq ?? null, title, url, ts, visibility }
   })
 }
@@ -478,7 +489,7 @@ function written({ kind, text, excerpts, screen, general, meeting }: ReplyLine):
  * The lines are counted by their checks as they are kept: one whose check the end cut short is among those not confirmed.
  */
 function counts({ progress }: Run, checks: readonly LineCheck[]): LogFields {
-  const { legs, hits, stale, pack, dropped, droppedSuperseded, droppedStale, droppedHeld, droppedWithdrawn } = progress
+  const { legs, hits, stale, rankMs, fill, pack, dropped, droppedStale, droppedHeld, droppedWithdrawn } = progress
   const inState = (state: LineCheckState): number => checks.filter((line) => line.state === state).length
   return {
     exact: legs?.exact ?? null,
@@ -486,8 +497,12 @@ function counts({ progress }: Run, checks: readonly LineCheck[]): LogFields {
     vector: legs?.vector ?? null,
     hits,
     stale,
+    rankMs,
+    fillMs: fill?.ms ?? null,
+    opened: fill?.opened ?? null,
+    shown: fill?.shown ?? null,
+    filledChars: fill?.chars ?? null,
     excerpts: pack?.excerpts.length ?? 0,
-    superseded: pack?.excerpts.filter((excerpt) => excerpt.superseded !== undefined).length ?? 0,
     lines: checks.length,
     confirmed: inState("confirmed"),
     notConfirmed: inState("not_confirmed"),
@@ -498,7 +513,6 @@ function counts({ progress }: Run, checks: readonly LineCheck[]): LogFields {
     droppedNumber: dropped.number,
     droppedName: dropped.name,
     droppedLink: dropped.link,
-    droppedSuperseded,
     droppedStale,
     droppedHeld,
     droppedWithdrawn
@@ -513,6 +527,7 @@ function followUpCounts(slow: SlowPathProgress | undefined, endedAt: number): Lo
     refusedCalls: slow?.refusedCalls ?? null,
     deepInputTokens: slow?.inputTokens ?? null,
     deepOutputTokens: slow?.outputTokens ?? null,
+    deepStale: slow?.stale ?? null,
     followUpMs: slow === undefined ? null : Math.round(endedAt - slow.startedAt)
   }
 }

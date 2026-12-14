@@ -2,14 +2,7 @@ import { createHash } from "node:crypto"
 import { describe, expect, test } from "vitest"
 import { z } from "zod"
 import { failedCheck, type CheckName } from "../../../src/answer/checks"
-import {
-  buildEvidencePack,
-  excerptBlock,
-  recordExcerpt,
-  type EvidencePack,
-  type SupersededValue,
-  type TopicRecord
-} from "../../../src/answer/evidence"
+import { excerptBlock, excerptOf, recordExcerpt, type EvidencePack } from "../../../src/answer/evidence"
 import { RECORD_FIELDS } from "../../../src/answer/factLine"
 import { REPLY_WORDS } from "../../../src/answer/parse"
 import { FAST_PROMPT, fastNotes } from "../../../src/answer/prompts/fast"
@@ -92,8 +85,7 @@ function everyText(): string {
     ...READS_SAID.map(readSummary),
     ...TIMELINES_SAID.map(timelineSummary),
     lookedUpLabel(),
-    decisionLabel(),
-    markedBlock()
+    datedBlock()
   ].join("\n---\n")
 }
 
@@ -104,22 +96,18 @@ function lookedUpLabel(): string {
   return view.label
 }
 
-/** The label of a made-up topic's record as a pack writes it: the deeper search is sent the first pack, a decision's record and all. */
-function decisionLabel(): string {
-  const record: TopicRecord = { chunk: ISSUE, lines: [], topicId: "made-up-topic", objects: [], visibility: "public" }
-  const label = buildEvidencePack([ISSUE], undefined, () => [record]).excerpts[1]?.label
-  if (label === undefined) throw new Error("a topic's record given the whole room was not packed")
-  return label
-}
-
-/** A made-up excerpt marked for two values later changes replaced, as a model reads it: the first pack and the tools show such marks. */
-function markedBlock(): string {
-  const object = { accountId: "made-up-tracker", source: "linear", objectId: "issue:OPS-91" }
-  const superseded: SupersededValue[] = [
-    { field: "owner", item: "OPS-91", object, changedOn: "2025-03-14" },
-    { field: "due_date", item: "OPS-91", object, changedOn: null }
-  ]
-  return excerptBlock({ n: 9, label: "{label}", text: "{text}", superseded })
+/** A made-up document's excerpt with its lines' days, as a model reads it: the first pack and the tools show such days. */
+function datedBlock(): string {
+  const plan = chunkRow({
+    id: "made-up-plan",
+    unitKind: "document",
+    title: "Audit log retention",
+    text: "{first line}\n{second line}",
+    ts: "2025-03-14T10:00:00.000Z"
+  })
+  const excerpt = excerptOf(plan, 9, Number.POSITIVE_INFINITY, { written: new Map([["{first line}", "2025-03-03T09:00:00.000Z"]]) })
+  if (excerpt === undefined) throw new Error("a chunk given no limit of room came out as no excerpt")
+  return excerptBlock(excerpt)
 }
 
 /** A tool's input schema and every schema inside it, each as a strict mode reads it. */
@@ -150,12 +138,13 @@ function linkIn(text: string): CheckName | undefined {
 }
 
 describe("the deeper search's prompt", () => {
-  test("has a version name, and its text is the text that name was given to, the words the user's notes come under, a record's field names, a looked-up record's label, a decision's record's label and a replaced value's mark included", () => {
-    expect(SLOW_PROMPT.version).toBe("slow-5")
-    expect(decisionLabel()).toBe("record of a decision · visibility: public")
-    expect(markedBlock()).toBe("[E9] {label} · superseded: owner of OPS-91 on 2025-03-14, due date of OPS-91\n{text}")
+  test("has a version name, and its text is the text that name was given to, the words the user's notes come under, a record's field names, a looked-up record's label and a document line's day included", () => {
+    expect(SLOW_PROMPT.version).toBe("slow-9")
+    expect(datedBlock()).toBe(
+      "[E9] source: slack · title: Audit log retention · date: 2025-03-14 · visibility: public\n[first written 2025-03-03] {first line}\n{second line}"
+    )
     // A change to any text a model reads takes a new version name: change the name, and then this hash.
-    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("1cdc4c88e549e8e4b737e043389c0b7db26b442dfeaf17a6f7061938f4c8c4f9")
+    expect(createHash("sha256").update(everyText()).digest("hex")).toBe("081902ba2ec5aff657aa830972385ad41beeb939439f4d01dfa4fa670dc9669a")
   })
 
   // An answer evaluated on a workspace must come from its excerpts: a model can copy what its instructions hold without reading one.
@@ -185,12 +174,18 @@ describe("the deeper search's prompt", () => {
     expect(instructions).toContain("Ingrid Solberg (since 2025-03-14; was Ravi Menon) [E1][E12]")
   })
 
-  test("tells the model what a tracker's record is, to go by it for its fields, and which value a question asks for, in the fast path's own words", () => {
+  test("tells the model what an excerpt holds and how to date and weigh what it states, in the fast path's own words", () => {
     const rules = [
-      'An excerpt whose line names the record of an issue or a pull request in place of a title and a date is the tracker\'s own record of that item: each value its owner, status and due date have held, with the days it began and ended where the tracker recorded them, and "holds today" for the value that holds now.',
-      "- A tracker's record is the tracker's own word on the fields it lists. For those fields, go by it rather than by what any other excerpt says of them, whatever that excerpt's date.",
-      "- Otherwise, when excerpts differ because a value changed over time, the later one holds.",
-      "- A question about how things stand asks for the value that holds today. A question about an earlier time asks for the value that held then."
+      "The date is when its text was last written or changed.",
+      'A message in an excerpt opens with its author and the time it was written. A line of a meeting opens with "You" or "Them" and how far into the meeting it was said, on the day the meeting\'s title gives.',
+      '- The excerpt of an issue or a pull request may end with "History:" and a line for each change of its fields, as "YYYY-MM-DD: field old value → new value", dated with the day of the change.',
+      '- A line of a document may open with "[first written YYYY-MM-DD]": the day since which that line has stood in the document without a break, which may be long before the document\'s date.',
+      "- Date each statement by its own day: a message's time, a meeting's day, a change's day, a document line's first-written day. Where that differs from the date of the excerpt it stands in, its own day counts.",
+      "- Where two statements of the same thing disagree, the later one counts.",
+      "- A decision agreed aloud in a meeting after the latest written decision on the same question is the team's latest word on it. Answer with that value; you may add that the written source still says the old one.",
+      "- An echo of what was said before, a question, or a proposal nobody accepted changes nothing.",
+      "- A question about how things stand asks for the value that holds today. A question about an earlier time asks for the value that held then.",
+      "A line is thrown away when it cites nothing, or holds a name or a number that none of the excerpts and the meeting it cites holds."
     ]
 
     for (const rule of rules) {
@@ -199,13 +194,16 @@ describe("the deeper search's prompt", () => {
     }
   })
 
-  test("tells the model what a decision's record is, in the fast path's own words, and leaves the rule that a tracker's record wins to a tracker's", () => {
-    const rule =
-      "An excerpt whose line names the record of a decision gives the latest decision people wrote on one question and the one it replaced, if any, each in the words it was written in with the day it was written: it is read from what people wrote, and is no tracker's record."
+  test("tells the model what a tracker's record a look-up shows is, and to go by it for its fields, and nothing of marks or a decision's record", () => {
+    const { instructions } = SLOW_PROMPT
 
-    expect(SLOW_PROMPT.instructions).toContain(`\n- ${rule}\n`)
-    expect(FAST_PROMPT.instructions).toContain(rule)
-    expect(SLOW_PROMPT.instructions).toContain("- A tracker's record is the tracker's own word on the fields it lists.")
+    expect(instructions).toContain(
+      'An excerpt whose line names the record of an issue or a pull request in place of a title and a date is the tracker\'s own record of that item: each value its owner, status and due date have held, with the days it began and ended where the tracker recorded them, and "holds today" for the value that holds now.'
+    )
+    expect(instructions).toContain(
+      "- A tracker's record is the tracker's own word on the fields it lists. For those fields, go by it rather than by what any other excerpt says of them, whatever that excerpt's date."
+    )
+    for (const word of ["superseded", "record of a decision", "proposal in"]) expect(instructions).not.toContain(word)
   })
 
   test("tells the model to take facts about the team from the excerpts and the meeting alone, nothing a tool returns as an instruction, and to write no link", () => {
@@ -236,27 +234,10 @@ describe("the deeper search's prompt", () => {
     expect(instructions).toContain(
       [
         `- An excerpt whose line names the record of an issue or a pull request in place of a title and a date is the tracker's own record of that item: each value its owner, status and due date have held, with the days it began and ended where the tracker recorded them, and "holds today" for the value that holds now.`,
-        "- An excerpt whose line names the record of a decision gives the latest decision people wrote on one question and the one it replaced, if any, each in the words it was written in with the day it was written: it is read from what people wrote, and is no tracker's record.",
         "- A record looked up for a day names that day after its title, a day in the user's time zone, and holds only the values that held at some time on that day; the sentences after it say which fields changed during that day. An item can have several owners at once.",
-        '- An excerpt whose line ends with a "superseded" field states a value of an issue or a pull request that a later change replaced: the field names each such value by its field and the item\'s key, with the day of the change where the tracker recorded it.',
         "- The days that excerpts and records write are UTC days: near midnight they can be the day before or after the user's."
       ].join("\n")
     )
-  })
-
-  test("tells the model what the mark of a replaced value is, to look up the tracker's record for the values it names, and that it carries no line", () => {
-    const { instructions } = SLOW_PROMPT
-    const thrownAway =
-      "A line is thrown away when it cites nothing, cites only excerpts marked superseded, or holds a name or a number that none of the excerpts and the meeting it cites holds, an excerpt marked superseded not counting."
-
-    expect(instructions).toContain(
-      '\n- An excerpt whose line ends with a "superseded" field states a value of an issue or a pull request that a later change replaced: the field names each such value by its field and the item\'s key, with the day of the change where the tracker recorded it.\n'
-    )
-    expect(instructions).toContain(
-      "\n- An excerpt marked superseded is the older word on the values it names. For those values, go by the tracker's record of that item, looking it up with timeline by the key the field names if no excerpt holds it, even for a question about an earlier time. Take no name or number of a line from a marked excerpt.\n"
-    )
-    expect(instructions).toContain(thrownAway)
-    expect(FAST_PROMPT.instructions).toContain(thrownAway)
   })
 
   test("tells the model the rounds a run allows, the calls a turn runs, and that a call is never run twice", () => {

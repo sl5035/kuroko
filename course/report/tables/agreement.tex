@@ -1,0 +1,15 @@
+\begin{table}[t]
+\caption{The LLM judge against the author's blind grades by hand. Rows are the judge's verdict, columns the hand grade. Each cell counts the grades as drawn, and in brackets weights each drawn answer by its stratum's size, which estimates the table over every answer of the run.}
+\label{tab:agreement}
+\small
+\begin{tabularx}{\columnwidth}{@{}lCC@{}}
+\toprule
+LLM judge & Hand: correct & Hand: incorrect \\
+\midrule
+Correct & 120 (24270.0) & 0 (0.0) \\
+Incorrect & 1 (152.3) & 79 (12033.7) \\
+\midrule
+\multicolumn{3}{@{}p{0.95\columnwidth}}{Answers graded by hand: 200, matched to a judge's grade: 200. Agreement 99.5\% counted and 99.6\% weighted. Cohen's kappa 0.99 counted and 0.99 weighted.} \\
+\bottomrule
+\end{tabularx}
+\end{table}

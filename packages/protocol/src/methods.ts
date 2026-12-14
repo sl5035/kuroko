@@ -19,12 +19,13 @@ import {
   ANSWER_OUTCOMES,
   ANSWER_TIMINGS_SCHEMA,
   ANSWER_VERDICT_SCHEMA,
-  DECISION_VERDICTS,
   LEG_STATUSES_SCHEMA,
+  RANK_LEGS,
   SEARCH_LEG_SCHEMA,
   SUGGESTION_STATE_SCHEMA,
   TIME_SCHEMA,
   TRAIL_STEP_SCHEMA,
+  TRAIL_TOOLS,
   VISIBILITY_SCHEMA
 } from "./shapes"
 import { SOURCE_NAME_SCHEMA } from "./sources"
@@ -41,11 +42,25 @@ export interface MethodDefinition {
 const NOTHING_SCHEMA = z.strictObject({})
 const TOPICS_SCHEMA = z.strictObject({ topics: z.array(EVENT_NAME_SCHEMA) })
 const COUNT_SCHEMA = z.int().nonnegative()
+// How many chunks a ranking puts in order for an answer: more than its evidence takes.
+const MOST_RANKED = 100
 const SECRET_NAME_SCHEMA = z.enum(SECRET_NAMES)
 /** Every setting as it stands: the stored value, or the default of a setting that was never changed. */
 const ALL_SETTINGS_SCHEMA = z.strictObject({ settings: SETTINGS_SCHEMA })
 
 const ANSWER_REF_SCHEMA = z.strictObject({ answerId: ANSWER_ID_SCHEMA })
+/** An excerpt an answer's lines cite, by its number in the answer; search.open opens one while its chunk is still there. */
+const CITATION_SCHEMA = z.strictObject({ n: z.int().positive(), chunkId: z.string(), source: z.string() })
+/** What one call made for an answer used, as the cost meter kept it, and nothing of what was said. */
+const METERED_CALL_SCHEMA = z.strictObject({
+  role: z.string().min(1),
+  model: z.string(),
+  // Every token sent, those the provider read from its cache among them.
+  inputTokens: COUNT_SCHEMA,
+  outputTokens: COUNT_SCHEMA,
+  // In US dollars, priced as the call ended; null when the model's price is not known or the provider never said what it used.
+  costUsd: z.number().nonnegative().nullable()
+})
 // Six megabytes of 1,024 kilobytes each, and the characters they take as base64, which writes three bytes as four characters.
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024
 const MAX_IMAGE_CHARS = (MAX_IMAGE_BYTES / 3) * 4
@@ -69,7 +84,8 @@ const SEARCH_HIT_SCHEMA = z.strictObject({
   url: z.string().nullable(),
   ts: TIME_SCHEMA,
   visibility: VISIBILITY_SCHEMA,
-  // How well the text matches, once the legs' lists are fused; greater is better. A hit found by a key comes first whatever its score.
+  // The reciprocal ranks of its places in the legs' lists, added. The hits' order, not this, says which is best: a key's hits come
+  // first, and a ranked search also orders by a hybrid search's first three and by whether a reading found a chunk settling nothing.
   score: z.number(),
   // The legs of the search that found the hit.
   legs: z.array(SEARCH_LEG_SCHEMA)
@@ -182,8 +198,8 @@ const ACCOUNT_SCHEMA = z.strictObject({
 
 // One stretch of a subject's timeline: a value, and from when to when it held.
 const FACT_SCHEMA = z.strictObject({
-  // Only an asserted stretch is a value the subject had: a proposed or a disputed one is what a weaker source said beside it.
-  status: z.enum(["asserted", "proposed", "disputed"]),
+  // Every stretch is asserted: a value the subject had.
+  status: z.enum(["asserted"]),
   valueKind: z.enum(["none", "identity", "category", "date", "text"]),
   // What code compares: an identity's id for an owner, a state's id or its name in lower case, a day; empty for no value.
   valueKey: z.string(),
@@ -195,8 +211,8 @@ const FACT_SCHEMA = z.strictObject({
   validFrom: TIME_SCHEMA,
   validTo: TIME_SCHEMA.nullable(),
   // How `validFrom` is known: `recorded` as a change, `created` with the item, `observed` in a version that says nothing
-  // of before, `stated` by a text, `said` by a speaker.
-  basis: z.enum(["recorded", "created", "observed", "stated", "said"])
+  // of before.
+  basis: z.enum(["recorded", "created", "observed"])
 })
 
 const PERSON_ID_SCHEMA = z.string().min(1).max(100)
@@ -344,15 +360,6 @@ export const PLAIN_CODE_SCHEMA = z.string().regex(/^[A-Za-z][A-Za-z0-9_.:-]{0,63
 const DAY_SCHEMA = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 // The middle and the 95th percentile of a set of durations in milliseconds, each a value of the set.
 const SPREAD_SCHEMA = z.strictObject({ p50: COUNT_SCHEMA, p95: COUNT_SCHEMA })
-// One side of a pair of written decisions: the line, on one line, and its day on the Mac's calendar.
-const DECISION_SIDE_SCHEMA = z.strictObject({
-  line: z
-    .string()
-    .min(1)
-    .max(2_000)
-    .regex(/^[^\n\r\f\v\u2028\u2029]*$/),
-  day: z.iso.date()
-})
 
 /** Every method the core serves. A method with no parameters takes an empty object, and no object accepts an unknown key. */
 export const METHODS = {
@@ -387,6 +394,15 @@ export const METHODS = {
       models: z.strictObject({ answer: z.boolean(), embedding: z.boolean() }),
       // The chunks whose vector the embedding model's index holds, and the chunks that wait for one.
       vectors: z.strictObject({ embedded: COUNT_SCHEMA, waiting: COUNT_SCHEMA }),
+      // The chunks read for search, those that wait to be, those of them that wait after a failed try with the latest failure's code,
+      // and the notes those readings wrote that wait for their vector in the embedding model's index.
+      notes: z.strictObject({
+        read: COUNT_SCHEMA,
+        waiting: COUNT_SCHEMA,
+        failing: COUNT_SCHEMA,
+        failure: PLAIN_CODE_SCHEMA.nullable(),
+        unembedded: COUNT_SCHEMA
+      }),
       // When the newest backup was taken, whether an erasure still waits for a fresh one, whether the latest rewrite or copy
       // failed, and how the second folder stands.
       backups: z.strictObject({
@@ -568,7 +584,7 @@ export const METHODS = {
       since: TIME_SCHEMA.optional(),
       // Only text dated then or earlier.
       until: TIME_SCHEMA.optional(),
-      // Only these legs of the search; every leg when omitted.
+      // Only these legs, fused by reciprocal rank, as an evaluation compares them. Omitted, the chunks are ranked as an answer's are.
       legs: z.array(SEARCH_LEG_SCHEMA).min(1).optional()
     }),
     // The result says how each leg ended, so that hits from keys and words alone are never taken for all there is to find.
@@ -664,11 +680,10 @@ export const METHODS = {
       subject: z
         .strictObject({
           id: z.string(),
-          type: z.enum(["issue", "pull_request", "document", "project", "repository", "channel", "topic"]),
+          type: z.enum(["issue", "pull_request", "document", "project", "repository", "channel"]),
           // What a person calls it: an issue's key, a project's title.
           label: z.string(),
-          // Null for a topic, which no source holds.
-          source: z.string().nullable()
+          source: z.string()
         })
         .nullable(),
       // The properties that have a stretch, in the order they are declared in.
@@ -681,7 +696,7 @@ export const METHODS = {
           current: z.array(FACT_SCHEMA),
           // The value the current one took the place of: null where there was none, and for a property that holds several at once.
           replaced: FACT_SCHEMA.nullable(),
-          // Newest first: what holds, what held, and what is only proposed or disputed.
+          // Newest first: what holds and what held.
           history: z.array(FACT_SCHEMA)
         })
       )
@@ -776,8 +791,8 @@ export const METHODS = {
       error: ANSWER_ERROR_SCHEMA.nullable(),
       // The lines that were shown, each of which had passed its checks; none once a source the answer's model was sent has been deleted.
       lines: z.array(ANSWER_LINE_SCHEMA),
-      // The excerpts those lines cite, in the order of their numbers; search.open opens one while its chunk is still there.
-      citations: z.array(z.strictObject({ n: z.int().positive(), chunkId: z.string(), source: z.string() })),
+      // The excerpts those lines cite, in the order of their numbers.
+      citations: z.array(CITATION_SCHEMA),
       // Null while the answer runs, and for one its core died in the middle of.
       timings: ANSWER_TIMINGS_SCHEMA.nullable(),
       // What the user made of the answer; null until they say.
@@ -1115,73 +1130,85 @@ export const METHODS = {
     window: false,
     dev: true
   },
-  // Puts the unit that holds an object to the extraction model, as the background work would but as asked work, and stores what code
-  // keeps of the reply as it does, also for a unit already read in its state. For measuring extraction on units written by hand.
-  "dev.extractUnit": {
-    params: z.strictObject({ accountId: z.string().min(1), source: z.string().min(1), objectId: z.string().min(1) }),
-    result: z.discriminatedUnion("outcome", [
-      z.strictObject({
-        outcome: z.literal("read"),
-        // The statements the model listed.
-        proposed: COUNT_SCHEMA,
-        // Those that passed every check made in code, in the reply's order, as code read them.
-        passed: z.array(
+  // Ranks a question's chunks as an answer's search does, and fills the evidence from them as the fast path would, asking no model but the
+  // embedding of the question: for measuring what the ranking puts before an answer's model. Nothing of it is stored.
+  "dev.rankEvidence": {
+    params: z.strictObject({ question: z.string().min(1).max(2_000).refine(saysSomething) }),
+    result: z.strictObject({
+      // The first chunks in the ranking's order, each with why it stands there.
+      hits: z
+        .array(
           z.strictObject({
-            // The line's number in the unit, from 1.
-            line: z.int().min(1),
-            speechAct: z.enum(["states", "decides", "commits", "reports"]),
-            // An item by the key people name it by, or null for a decision on a question no known item covers.
-            subject: z.string().min(1).nullable(),
-            predicate: z.enum(["owner", "status", "due_date", "decision"]),
-            // The owner's name now, the status's category, the day as YYYY-MM-DD, or the decision's sentence.
-            value: z.string()
+            chunkId: z.string().min(1),
+            // Its place in the ranking, from 1.
+            rank: z.int().min(1).max(MOST_RANKED),
+            // The legs that found it.
+            found: z.array(z.enum(RANK_LEGS)).min(1),
+            // Whether the question names its item by key: such chunks come first.
+            named: z.boolean(),
+            // Whether it settles something: true where a reading found a statement in it or it is an issue's or a pull request's own
+            // record, false where a reading found none, null where it was not read. Only false puts it behind the others.
+            settled: z.boolean().nullable(),
+            // The cosine of its own vector with the question's, and of its nearest note's; null where it has none.
+            own: z.number().nullable(),
+            note: z.number().nullable(),
+            // What it is ordered by in its group, unless it is reserved: the reciprocal ranks of its places by meaning and by word, added.
+            score: z.number(),
+            // Whether it is one of the first three a hybrid search of the words and the chunks' own vectors gives, which follow the
+            // chunks the question names whatever they settle.
+            reserved: z.boolean()
           })
-        ),
-        // The claims stored of them: a decision's too, on its topic.
-        stored: COUNT_SCHEMA,
-        // How many statements each check dropped.
-        dropped: z.strictObject({
-          not_a_line: COUNT_SCHEMA,
-          quote: COUNT_SCHEMA,
-          speech_act: COUNT_SCHEMA,
-          subject: COUNT_SCHEMA,
-          owner: COUNT_SCHEMA,
-          due_date: COUNT_SCHEMA,
-          decision_words: COUNT_SCHEMA,
-          status: COUNT_SCHEMA,
-          duplicate: COUNT_SCHEMA
-        })
-      }),
-      // The model was asked and its reply gave nothing code could read, or the provider refused the request.
-      z.strictObject({ outcome: z.literal("unanswered"), why: z.enum(["unreadable", "refused", "bad_request"]) }),
-      // Nothing was asked: the object or its unit is gone, the object is in no unit (a person) or its unit is an item's own, a direct
-      // message's or too long, no model serves the role, its account is on its way out, or the unit changed while the model read it.
-      z.strictObject({
-        outcome: z.literal("skipped"),
-        why: z.enum(["gone", "not_read", "direct_message", "too_long", "no_model", "being_removed", "superseded"])
-      })
-    ]),
+        )
+        .max(MOST_RANKED),
+      legs: LEG_STATUSES_SCHEMA,
+      // The chunks the evidence was filled with, in its order: what an answer's model would be shown.
+      shown: z.array(z.string().min(1)).max(MOST_RANKED),
+      // How many hits' chunks the fill read, and how many of those were gone or changed since they were cut.
+      opened: COUNT_SCHEMA,
+      stale: COUNT_SCHEMA,
+      // What the ranking took, without the wait for the question's vector.
+      rankMs: z.number().nonnegative()
+    }),
     window: false,
     dev: true
   },
-  // Puts two decisions on one question to the model that judges whether the later replaces the earlier, as the background
-  // reading does, and answers with what code made of its reply. For measuring the verdict on pairs written by hand.
-  "dev.judgeDecisions": {
+  // Runs an answer's deeper search on a question at once, as asked work, with no fast path before it and so no first excerpts, and with
+  // the tools named: for measuring that search on its own. Nothing of it is stored but the record of what was read and the meter's rows.
+  "dev.deepAnswer": {
     params: z.strictObject({
-      // The question both decide, as a topic is called.
-      question: z.string().min(1).max(300),
-      // The earlier decision, then the later: each the line it was written in, and its day.
-      older: DECISION_SIDE_SCHEMA,
-      newer: DECISION_SIDE_SCHEMA
+      question: z.string().min(1).max(2_000).refine(saysSomething),
+      // Each once. Without timeline, the fact timeline has no part in what the tools show: no record.
+      tools: z
+        .array(z.enum(TRAIL_TOOLS))
+        .min(1)
+        .refine((tools) => new Set(tools).size === tools.length)
     }),
-    result: z.discriminatedUnion("outcome", [
-      // What code keeps of the verdict: compatible wherever a quote of the reply does not stand in its line.
-      z.strictObject({ outcome: z.literal("judged"), verdict: z.enum(DECISION_VERDICTS), quotesFound: z.boolean() }),
-      // The model was asked and its reply gave nothing code could read, or the provider refused the request.
-      z.strictObject({ outcome: z.literal("unanswered"), why: z.enum(["unreadable", "refused", "bad_request"]) }),
-      // Nothing was asked: no model serves the verdict's role.
-      z.strictObject({ outcome: z.literal("skipped"), why: z.literal("no_model") })
-    ]),
+    result: z.strictObject({
+      // What the record of what was read and the meter's rows name the run by; no answer is stored under it.
+      answerId: ANSWER_ID_SCHEMA,
+      state: z.enum(ANSWER_OUTCOMES).exclude(["cancelled"]),
+      // Why nothing is recorded, for a run that ended as not_recorded; deep_unavailable where the model for deep answers cannot be
+      // offered tools. Null for any other.
+      reason: ABSTAIN_REASON_SCHEMA.nullable(),
+      // What the provider failed with, for a run that ended as failed; null for any other. A failure of the core's own fails the call.
+      error: ANSWER_ERROR_SCHEMA.exclude(["internal", "interrupted"]).nullable(),
+      // As answer.get gives an answer's.
+      lines: z.array(ANSWER_LINE_SCHEMA),
+      citations: z.array(CITATION_SCHEMA),
+      trail: z.array(TRAIL_STEP_SCHEMA),
+      // The calls made for it, in the order the meter kept them.
+      calls: z.array(METERED_CALL_SCHEMA),
+      // From its start to its end, by the core's clock.
+      ms: z.number().nonnegative()
+    }),
+    window: false,
+    dev: true
+  },
+  // The calls made for an answer, in the order the cost meter kept them, a call an open breaker turned away left out; none for an id no
+  // answer has. The embedding of the question for its first search names no answer, and is not among them.
+  "dev.answerCalls": {
+    params: ANSWER_REF_SCHEMA,
+    result: z.strictObject({ calls: z.array(METERED_CALL_SCHEMA) }),
     window: false,
     dev: true
   }

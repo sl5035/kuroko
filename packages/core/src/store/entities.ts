@@ -1,15 +1,15 @@
 import type { Db } from "./database"
 import type { ObjectRef } from "./events"
 
-export type EntityType = "issue" | "pull_request" | "document" | "project" | "repository" | "channel" | "topic"
+export type EntityType = "issue" | "pull_request" | "document" | "project" | "repository" | "channel"
 
-/** What a fact can be about. A topic belongs to no account, and so names no source and no object. */
+/** What a fact can be about: an object of a source. */
 export interface Entity {
   id: string
   type: EntityType
-  accountId: string | null
-  source: string | null
-  objectId: string | null
+  accountId: string
+  source: string
+  objectId: string
   /** What a person calls it: an issue's key, a document's title. */
   label: string
   createdAt: string
@@ -33,27 +33,11 @@ export function upsertEntity(db: Db, entity: Entity): void {
   )
 }
 
-/**
- * The entity with this id, unless an account on its way out is where it comes from: such an entity is read no more. A topic's
- * label is the question its earliest decision claim of an account in use was read with, and empty where none kept one.
- */
+/** The entity with this id, unless an account on its way out is where it comes from: such an entity is read no more. */
 export function readEntity(db: Db, id: string): Entity | undefined {
-  // A topic has no account, and its label is made of what was said of it: it goes unread while accounts on their way out
-  // alone speak of it. One that nothing speaks of yet is read.
   return db.get<Entity>(
-    `SELECT id, type, account_id AS accountId, source, object_id AS objectId,
-       CASE WHEN type = 'topic' THEN coalesce((
-         SELECT q.question FROM claim c JOIN decision_question q ON q.claim_id = c.id
-         WHERE c.subject_id = ?1 AND c.predicate = 'decision' AND c.account_id NOT IN ${BEING_REMOVED}
-         ORDER BY c.effective_from, c.id LIMIT 1
-       ), '') ELSE label END AS label,
-       created_at AS createdAt
-     FROM entity
-     WHERE id = ?1 AND CASE
-       WHEN account_id IS NOT NULL THEN account_id NOT IN ${BEING_REMOVED}
-       ELSE EXISTS (SELECT 1 FROM claim WHERE subject_id = ?1 AND account_id NOT IN ${BEING_REMOVED})
-         OR NOT EXISTS (SELECT 1 FROM claim WHERE subject_id = ?1 AND account_id IN ${BEING_REMOVED})
-     END`,
+    `SELECT id, type, account_id AS accountId, source, object_id AS objectId, label, created_at AS createdAt
+     FROM entity WHERE id = ? AND account_id NOT IN ${BEING_REMOVED}`,
     id
   )
 }
@@ -75,26 +59,4 @@ export function accountEntityIds(db: Db, accountId: string, limit: number): stri
  */
 export function deleteEntity(db: Db, id: string): void {
   db.run("DELETE FROM entity WHERE id = ?", id)
-}
-
-/** Deletes a topic that no claim speaks of any more, and says whether it did: its label is made of what was said of it. */
-export function deleteUnspokenTopic(db: Db, id: string): boolean {
-  const deleted = db.run(
-    "DELETE FROM entity WHERE id = ? AND type = 'topic' AND NOT EXISTS (SELECT 1 FROM claim WHERE claim.subject_id = entity.id)",
-    id
-  )
-  return deleted.changes === 1
-}
-
-/**
- * Deletes a topic that no claim speaks of and no version of a fact names, believed or retracted, and says whether it did: what
- * pruning leaves of a topic a re-read left with nothing. Its names refer to nothing and go after it, by the caller.
- */
-export function deleteBareTopic(db: Db, id: string): boolean {
-  const deleted = db.run(
-    `DELETE FROM entity WHERE id = ? AND type = 'topic' AND NOT EXISTS (SELECT 1 FROM claim WHERE claim.subject_id = entity.id)
-       AND NOT EXISTS (SELECT 1 FROM fact WHERE fact.subject_id = entity.id)`,
-    id
-  )
-  return deleted.changes === 1
 }

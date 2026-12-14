@@ -30,6 +30,8 @@ export {
   type StandIn,
   type UnreachableExchange
 } from "./recordedHttp"
+export { recordedNotes } from "./recordedNotes"
+export { referenceRanking, type ReferenceChunk } from "./referenceRanking"
 export {
   loadRecordedSource,
   recordedSourceFileSchema,
@@ -42,9 +44,8 @@ export { scanRecordings } from "./recorder/scan"
 export { shapeOf, shapeProblems, type RecordedShape } from "./recorder/shape"
 export {
   confirming,
-  isExtraction,
   isLineCheck,
-  isVerdict,
+  isNoteReading,
   ScriptedLlm,
   UnscriptedCallError,
   type EmbedStep,

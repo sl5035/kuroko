@@ -11,6 +11,8 @@ export interface QuitDeps {
   /** The bridge to the core, for the calls of windows that the core has still to answer. */
   relay: Pick<CoreRelay, "settled">
   meeting: Pick<MeetingController, "finish">
+  /** The setup guide's sound check, whose capture runs in a window of its own. */
+  soundCheck: { stop(): void }
   capture: { stop(): void }
   core: Pick<Supervisor, "stop">
   /** Runs `fn` once after `ms` milliseconds, and returns what cancels it. */
@@ -25,8 +27,9 @@ const FINISH_WAIT_MS = 5_000
 const LAST_SAVE_WAIT_MS = 2_000
 
 /**
- * Quitting finishes a meeting first, as Stop does, closes the settings window, whose page saves as it goes, stops the capture,
- * then the core, and exits once that has gone. All before Electron closes a window: the capture's would be taken for one that died.
+ * Quitting finishes a meeting first, as Stop does, closes the settings window, whose page saves as it goes, stops a sound check
+ * and the capture, then the core, and exits once that has gone. All before Electron closes a window: a capture's would be taken
+ * for one that died.
  */
 export function finishBeforeQuit(app: Pick<App, "on" | "quit">, deps: QuitDeps): void {
   let state: "waiting" | "finishing" | "finished" = "waiting"
@@ -45,7 +48,7 @@ export function finishBeforeQuit(app: Pick<App, "on" | "quit">, deps: QuitDeps):
   })
 }
 
-async function shutDown({ windows, relay, meeting, capture, core, setTimer }: QuitDeps): Promise<void> {
+async function shutDown({ windows, relay, meeting, soundCheck, capture, core, setTimer }: QuitDeps): Promise<void> {
   try {
     await settledWithin(meeting.finish(), FINISH_WAIT_MS, setTimer)
     // Only a core that still runs can take what the settings page sends as it goes.
@@ -54,6 +57,7 @@ async function shutDown({ windows, relay, meeting, capture, core, setTimer }: Qu
       LAST_SAVE_WAIT_MS,
       setTimer
     )
+    soundCheck.stop()
     capture.stop()
   } finally {
     // Whatever went wrong before it, the core is asked to stop: left alone it would not close what it holds.

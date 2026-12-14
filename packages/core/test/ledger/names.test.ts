@@ -108,8 +108,8 @@ describe("an issue's names", () => {
     expect(names(db, id)).toEqual(["key:OPS-7", "key:ENG-102", "key:WEB-3"])
     for (const key of ["OPS-7", "ENG-102", "web 3"]) expect(resolveName(db, key)).toEqual(matches("issue", id))
     // Each is a name that code read, of the issue and of nothing else.
-    expect(db.all("SELECT DISTINCT target_kind, target_id, origin, claim_id FROM alias")).toEqual([
-      { target_kind: "entity", target_id: id, origin: "code", claim_id: null }
+    expect(db.all("SELECT DISTINCT target_kind, target_id, origin FROM alias")).toEqual([
+      { target_kind: "entity", target_id: id, origin: "code" }
     ])
   })
 

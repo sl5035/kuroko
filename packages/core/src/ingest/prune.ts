@@ -2,9 +2,7 @@ import { z } from "zod"
 import type { Cancel, Clock } from "../platform/clock"
 import { errorFields, type Logger } from "../platform/logger"
 import type { Random } from "../platform/random"
-import { deleteAliases } from "../store/aliases"
 import type { Db } from "../store/database"
-import { deleteBareTopic } from "../store/entities"
 import { deleteRetractedBefore, oldestRetraction } from "../store/facts"
 import { isoTime } from "./encoding"
 import { enqueue, type JobHandlers } from "./jobs"
@@ -28,7 +26,7 @@ export function queuePruneIfDue(seams: { db: Db; clock: Clock; random: Random })
   return true
 }
 
-/** What a job runner needs to delete versions that are due, and the topics that leaves bare, a step a run: a full step queues the next. */
+/** What a job runner needs to delete versions that are due, a step a run: a full step queues the next. */
 export function pruneHandlers(seams: { db: Db; clock: Clock; random: Random; logger: Logger }): JobHandlers {
   const { db, clock, logger } = seams
   return {
@@ -36,19 +34,12 @@ export function pruneHandlers(seams: { db: Db; clock: Clock; random: Random; log
       PAYLOAD_SCHEMA.parse(payload)
       const startedAt = clock.monotonic()
       const pruned = db.transaction(() => {
-        const subjects = deleteRetractedBefore(db, dueThrough(clock), PRUNE_STEP)
-        let topics = 0
-        // A topic is made of what was said of it: once nothing speaks of it and no version names it, it goes with its names.
-        for (const subjectId of new Set(subjects)) {
-          if (!deleteBareTopic(db, subjectId)) continue
-          deleteAliases(db, "entity", subjectId)
-          topics += 1
-        }
+        const versions = deleteRetractedBefore(db, dueThrough(clock), PRUNE_STEP).length
         // Asked for while it runs, the job runs once more afterwards: so a full step leaves the rest to the next run.
-        if (subjects.length === PRUNE_STEP) queuePruneIfDue(seams)
-        return { versions: subjects.length, topics }
+        if (versions === PRUNE_STEP) queuePruneIfDue(seams)
+        return versions
       })
-      if (pruned.versions > 0) logger.info("ingest", "facts_pruned", { ...pruned, durationMs: Math.round(clock.monotonic() - startedAt) })
+      if (pruned > 0) logger.info("ingest", "facts_pruned", { versions: pruned, durationMs: Math.round(clock.monotonic() - startedAt) })
     }
   }
 }

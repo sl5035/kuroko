@@ -1,5 +1,6 @@
 import { METHODS } from "@kuroko/protocol"
 import type { InvokeChannel, MeetingStartOptions } from "../../shared/ipc"
+import { isSetupLink, type SetupLink } from "../../shared/setup"
 import { isShortcut } from "../../shared/shortcuts"
 import {
   DEFAULT_SHORTCUTS,
@@ -58,13 +59,22 @@ const EDITABLE_IN_SETTINGS: Record<keyof SettingsPatch, ValueCheck> = {
   shortcuts: SHORTCUTS_BY_ACTION
 }
 
+// The setup guide shows no model's output either, and has a step that sets the shortcuts.
+const EDITABLE_IN_SETUP: Record<string, ValueCheck> = { ...EDITABLE, shortcuts: SHORTCUTS_BY_ACTION }
+
+/** What a window of each kind may change: the toolbar and the panel what every window may. */
+const EDITABLE_BY_WINDOW: Readonly<Partial<Record<WindowKind, Record<string, ValueCheck>>>> = {
+  settings: EDITABLE_IN_SETTINGS,
+  setup: EDITABLE_IN_SETUP
+}
+
 /**
  * What a window asks to change, reduced to what its kind may change: SettingsPatch. Any other key is dropped; a value that
  * fails its check is an error.
  */
 export function rendererSettingsPatch(input: unknown, sender: WindowKind | null): SettingsPatch {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid settings update")
-  const editable: Record<string, ValueCheck> = sender === "settings" ? EDITABLE_IN_SETTINGS : EDITABLE
+  const editable: Record<string, ValueCheck> = (sender && EDITABLE_BY_WINDOW[sender]) ?? EDITABLE
   const entries = Object.entries(input).filter(([key, value]) => Object.hasOwn(editable, key) && value !== undefined)
   for (const [key, value] of entries) {
     const { valid, expected } = editable[key]
@@ -76,6 +86,19 @@ export function rendererSettingsPatch(input: unknown, sender: WindowKind | null)
 /** Throws for a request of a channel that answers the settings window alone, from any other sender. */
 export function settingsWindowOnly(sender: WindowKind | null, channel: InvokeChannel): void {
   if (sender !== "settings") throw new Error(`${channel} answers the settings window alone`)
+}
+
+/** Throws for a request of a channel that answers the setup guide alone, from any other sender. */
+export function setupWindowOnly(sender: WindowKind | null, channel: InvokeChannel): void {
+  if (sender !== "setup") throw new Error(`${channel} answers the setup guide alone`)
+}
+
+/**
+ * Throws for a request of a channel that answers the two windows a press of the user's is made in, the settings window and
+ * the setup guide, from any other sender: neither shows a model's output.
+ */
+export function userWindowOnly(sender: WindowKind | null, channel: InvokeChannel): void {
+  if (sender !== "settings" && sender !== "setup") throw new Error(`${channel} answers the settings window and the setup guide alone`)
 }
 
 // The protocol's own schema of the calendar event a start names: what a window sends is held to what the core would take.
@@ -109,6 +132,11 @@ export function sourceRef(input: unknown): SourceRef | null {
 /** The section a window asks the settings window to be shown on, or null when it names none that can be asked for. */
 export function settingsSection(input: unknown): SettingsSectionName | null {
   return input === "keys" ? input : null
+}
+
+/** The page the setup guide asks to have opened, or null when it names none of the shell's list. */
+export function setupLink(input: unknown): SetupLink | null {
+  return isSetupLink(input) ? input : null
 }
 
 /** The panel's layout report, or null when malformed. The composer's height is rounded up and kept within reason. */

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { developmentSwitches } from "../src/main/environment"
-import { SETTINGS_BACKGROUND, WINDOW_SPECS } from "../src/main/windows/config"
+import { SETTINGS_BACKGROUND, SETUP_MARGIN, WINDOW_SPECS } from "../src/main/windows/config"
 import { appPage, capturePage } from "../src/main/windows/page"
 import { WindowManager } from "../src/main/windows/WindowManager"
 import type { WindowKind } from "../src/shared/types"
@@ -211,6 +211,14 @@ function openSettings(windows: WindowManager) {
   const settings = fake.state.windows[fake.state.windows.length - 1]
   settings.emit("ready-to-show")
   return settings
+}
+
+/** The setup guide is asked for and its page becomes ready. It is the window made last. */
+function openGuide(windows: WindowManager) {
+  windows.showSetup()
+  const guide = fake.state.windows[fake.state.windows.length - 1]
+  guide.emit("ready-to-show")
+  return guide
 }
 
 const panelX = (toolbar: InstanceType<typeof fake.FakeWindow>, panel: InstanceType<typeof fake.FakeWindow>) =>
@@ -701,6 +709,236 @@ describe("the settings window", () => {
     expect(panel.visible).toBe(true)
     expect(settings.bounds).toEqual(before)
     expect(settings.calls).toEqual([])
+  })
+})
+
+describe("the setup guide", () => {
+  const SPEC = WINDOW_SPECS.setup
+
+  // It stays beside the browser its steps open, and under what the overlay's windows float over: full-screen apps and dialogs.
+  it("is an ordinary window with a frame and a title, kept above other apps' windows and no higher", () => {
+    const { windows } = setup()
+    const guide = openGuide(windows)
+    expect(guide.options).toMatchObject({ title: "Set up Kuroko", backgroundColor: SETTINGS_BACKGROUND })
+    expect(guide.options.type).toBeUndefined()
+    expect(guide.options.frame).not.toBe(false)
+    expect(guide.options.transparent).not.toBe(true)
+    expect(guide.options.movable).not.toBe(false)
+    expect(guide.levels).toEqual(["floating"])
+    expect(guide.hiddenInMissionControl).toBeNull()
+  })
+
+  it("keeps its title when its page names another", () => {
+    const { windows } = setup()
+    const guide = openGuide(windows)
+    const titleChange = { preventDefault: vi.fn() }
+    guide.emit("page-title-updated", titleChange, "Kuroko")
+    expect(titleChange.preventDefault).toHaveBeenCalledOnce()
+  })
+
+  it("can be resized, between a smallest and a largest size", () => {
+    const { windows } = setup()
+    const guide = openGuide(windows)
+    expect(guide.options).toMatchObject(SPEC)
+    expect(SPEC.resizable).toBe(true)
+    expect(SPEC.minWidth).toBeLessThan(SPEC.width)
+    expect(SPEC.width).toBeLessThan(SPEC.maxWidth)
+    expect(SPEC.minHeight).toBeLessThan(SPEC.height)
+    expect(SPEC.height).toBeLessThan(SPEC.maxHeight)
+  })
+
+  // The pages its steps open show in the browser beside it.
+  it("opens against the right edge of the screen the pointer is on, in the middle of its height", () => {
+    fake.state.displays = [LAPTOP, MONITOR]
+    fake.state.cursor = { x: 2000, y: 300 }
+    const { windows } = setup()
+    const guide = openGuide(windows)
+    expect(guide.bounds).toEqual({
+      x: MONITOR.workArea.x + MONITOR.workArea.width - SETUP_MARGIN - SPEC.width,
+      y: Math.round(MONITOR.workArea.y + (MONITOR.workArea.height - SPEC.height) / 2),
+      width: SPEC.width,
+      height: SPEC.height
+    })
+  })
+
+  it("is made no taller than a small screen has room for, its margins kept", () => {
+    const small = { id: 3, bounds: { x: 0, y: 0, width: 1280, height: 720 }, workArea: { x: 0, y: 25, width: 1280, height: 650 } }
+    fake.state.displays = [small]
+    const { windows } = setup()
+    const guide = openGuide(windows)
+    expect(guide.bounds).toEqual({
+      x: 1280 - SETUP_MARGIN - SPEC.width,
+      y: 25 + SETUP_MARGIN,
+      width: SPEC.width,
+      height: 650 - 2 * SETUP_MARGIN
+    })
+  })
+
+  it("takes focus when it is opened, once its page is ready to be seen", () => {
+    const { windows } = setup()
+    windows.showSetup()
+    const guide = fake.state.windows[1]
+    expect(guide.visible).toBe(false)
+    guide.emit("ready-to-show")
+    expect(guide.calls).toEqual(["show", "focus"])
+  })
+
+  it("is the only one: asked for again it is brought forward, out of the Dock if it was put there", () => {
+    const { windows } = setup()
+    const guide = openGuide(windows)
+    guide.calls.length = 0
+
+    windows.showSetup()
+    expect(fake.state.windows).toHaveLength(2)
+    expect(guide.calls).toEqual(["show", "focus"])
+
+    guide.minimized = true
+    guide.calls.length = 0
+    windows.showSetup()
+    expect(fake.state.windows).toHaveLength(2)
+    expect(guide.calls).toEqual(["restore", "show", "focus"])
+  })
+
+  it("is a window beside the settings window, and neither opens or moves the other", () => {
+    const { windows } = setup()
+    const settings = openSettings(windows)
+    const guide = openGuide(windows)
+    expect(fake.state.windows).toHaveLength(3)
+    expect([windows.get("settings"), windows.get("setup")]).toEqual([settings, guide])
+    expect(settings.options.title).toBe("Kuroko Settings")
+  })
+
+  // The guide stays above every ordinary window, the settings window among them, and its steps send the user there.
+  it("leaves the settings window that is opened after it the room beside it, where that window fits", () => {
+    const { windows } = setup()
+    const guide = openGuide(windows)
+
+    const settings = openSettings(windows)
+
+    const SETTINGS = WINDOW_SPECS.settings
+    expect(settings.bounds.x).toBe(Math.round((guide.bounds.x - LAPTOP.workArea.x - SETTINGS.width) / 2))
+    expect(settings.bounds.x + SETTINGS.width).toBeLessThanOrEqual(guide.bounds.x)
+  })
+
+  it("has the settings window opened in the middle of the screen where the room beside it is too narrow", () => {
+    const small = { id: 3, bounds: { x: 0, y: 0, width: 1280, height: 720 }, workArea: { x: 0, y: 25, width: 1280, height: 650 } }
+    fake.state.displays = [small]
+    const { windows } = setup()
+    openGuide(windows)
+
+    const settings = openSettings(windows)
+
+    expect(settings.bounds.x).toBe((1280 - WINDOW_SPECS.settings.width) / 2)
+  })
+
+  // The start is the user's own doing, and the rest a click of theirs: no event in the background can take focus with it.
+  it("is opened in three places only: the app's start, the tray's item and the request a window's button makes", () => {
+    const openers = shellSource().filter(({ text }) => /\.showSetup\(/.test(text))
+    expect(openers.map(({ name }) => name).sort()).toEqual(["src/main/bridge/index.ts", "src/main/index.ts", "src/main/tray.ts"])
+  })
+
+  it("is closed as its close button closes it once the guide is finished, and leaves the other windows as they were", () => {
+    const { windows, toolbar } = setup()
+    const guide = openGuide(windows)
+
+    windows.closeSetup()
+    expect(guide.calls.at(-1)).toBe("close")
+    guide.destroyed = true
+    guide.emit("closed")
+
+    expect(windows.get("setup")).toBeNull()
+    expect([toolbar.destroyed, toolbar.visible]).toEqual([false, true])
+    expect(toolbar.calls).not.toContain("close")
+  })
+
+  it("is not there to be closed when it is not open, and nothing else is closed in its place", () => {
+    const { windows, toolbar } = setup()
+    const settings = openSettings(windows)
+
+    windows.closeSetup()
+
+    expect(toolbar.calls).not.toContain("close")
+    expect(settings.calls).not.toContain("close")
+  })
+
+  it("has every window's web preferences, and is throttled out of sight as the settings window is", () => {
+    const { windows, toolbar } = setup()
+    const guide = openGuide(windows)
+    const preferences = (w: typeof toolbar) => w.options.webPreferences as Record<string, unknown>
+    expect(preferences(guide)).toEqual({ ...preferences(toolbar), backgroundThrottling: true })
+  })
+
+  it("is hidden from screen capture like the others, and follows the setting with them", () => {
+    const { windows } = setup()
+    const guide = openGuide(windows)
+    expect(guide.hiddenFromCapture).toBe(true)
+
+    windows.setStealth(false)
+    expect(guide.hiddenFromCapture).toBe(false)
+
+    windows.setStealth(true)
+    expect(guide.hiddenFromCapture).toBe(true)
+    // Told its level again with each change, it stays where an ordinary window that floats belongs.
+    expect(guide.levels.every((level) => level === "floating")).toBe(true)
+  })
+
+  it("is hidden with everything else, and comes back with it where it was and without focus", () => {
+    const { windows } = setup()
+    const guide = openGuide(windows)
+    guide.calls.length = 0
+
+    windows.hideAll()
+    expect(guide.visible).toBe(false)
+    windows.showAll()
+
+    expect(guide.calls).toEqual(["hide", "showInactive"])
+  })
+
+  it("is opened alone while everything is hidden, and is then not raised again when the rest comes back", () => {
+    const { windows, toolbar } = setup()
+    const guide = openGuide(windows)
+    windows.hideAll()
+
+    windows.showSetup()
+    expect(guide.visible).toBe(true)
+    expect(toolbar.visible).toBe(false)
+
+    guide.calls.length = 0
+    windows.showAll()
+    expect(toolbar.visible).toBe(true)
+    expect(guide.calls).toEqual([])
+  })
+
+  it("is not opened again by a show-all once the user has shown it while everything was hidden, and then closed it", () => {
+    const { windows } = setup()
+    const guide = openGuide(windows)
+    windows.hideAll()
+    windows.showSetup()
+    guide.destroyed = true
+    guide.emit("closed")
+
+    windows.showAll()
+
+    expect(fake.state.windows).toHaveLength(2)
+    expect(windows.get("setup")).toBeNull()
+  })
+
+  it("is not attached to the toolbar: it stays where it is when the toolbar is dragged and when the panel is shown", () => {
+    const { windows } = setup()
+    const panel = openPanel(windows)
+    const guide = openGuide(windows)
+    const before = guide.getBounds()
+    guide.calls.length = 0
+
+    windows.drag({ phase: "start" })
+    windows.drag({ phase: "move", dx: 100, dy: 50 })
+    windows.drag({ phase: "end" })
+    windows.hide("chat")
+    windows.showPanel("answers")
+
+    expect(panel.visible).toBe(true)
+    expect(guide.bounds).toEqual(before)
+    expect(guide.calls).toEqual([])
   })
 })
 

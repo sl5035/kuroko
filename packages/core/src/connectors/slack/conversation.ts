@@ -147,7 +147,7 @@ export async function* syncConversation(
       state = placed(state, place)
     }
     const conversation: Place = { id, name: place.name, visibility: place.visibility, workspaceUrl: place.workspaceUrl }
-    const names = createNames(client, conversation, signal, countRequest, wouldWait)
+    const names = createNames(client, conversation, signal, countRequest, wouldWait, walk.names)
     while (!walk.read || walk.threads.length > 0) {
       const wait = paceWait(paceUntil, clock.now(), pace)
       if (wait > 0) {
@@ -166,7 +166,7 @@ export async function* syncConversation(
       events.push(...read.events)
       failures.push(...read.failures)
       state = { ...state, ...read.memory }
-      walk = read.walk
+      walk = { ...read.walk, names: names.held() }
     }
     const end = judgeAbsence(state, walk, conversation, lastSent)
     events.push(...end.events)

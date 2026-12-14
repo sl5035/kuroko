@@ -12,9 +12,11 @@ import {
 } from "./backup"
 import { markErased } from "./backupState"
 import { openDatabase, truncateLog, type Db } from "./database"
+import { noteOwedLineTimes } from "./documentLines"
 import { clearErasedHashes } from "./events"
 import { migrate, schemaVersion, type Migration } from "./migrate"
 import { MIGRATIONS } from "./migrations"
+import { ensureNoteVectorTables, layOutSignBits } from "./vectors"
 
 export {
   clearFailure,
@@ -66,9 +68,6 @@ export {
 export {
   addAlias,
   deleteAliases,
-  deleteAliasesReadAbout,
-  deleteAliasesReadFrom,
-  deleteAliasesReadFromRuns,
   foldName,
   hasAliases,
   resolveName,
@@ -179,11 +178,8 @@ export {
   type UnitRef
 } from "./chunks"
 export {
-  accountSpeakers,
-  deleteDerivationClaims,
   deleteObjectClaims,
   deleteObjectKeys,
-  derivationSpeakers,
   insertClaim,
   keyClaims,
   liveObjectsWithoutClaims,
@@ -192,7 +188,6 @@ export {
   objectKeys,
   type ClaimMethod,
   type ClaimOp,
-  type ClaimQuote,
   type EffectiveBasis,
   type FactKey,
   type KeyClaim,
@@ -200,17 +195,8 @@ export {
   type ValueKind
 } from "./claims"
 export { openDatabase, truncateLog, type Db, type OpenDatabaseOptions, type SqlValue } from "./database"
-export {
-  accountEntityIds,
-  deleteBareTopic,
-  deleteEntity,
-  deleteUnspokenTopic,
-  objectEntityId,
-  readEntity,
-  upsertEntity,
-  type Entity,
-  type EntityType
-} from "./entities"
+export { forgetLineTimes, lineTimes, lineWords, noteLineTimes, noteOwedLineTimes, VERSIONS_A_READ, type LineTimes } from "./documentLines"
+export { accountEntityIds, deleteEntity, objectEntityId, readEntity, upsertEntity, type Entity, type EntityType } from "./entities"
 export {
   erasePayloadsBefore,
   hasLaterVersion,
@@ -244,26 +230,12 @@ export {
   type Visibility
 } from "./events"
 export {
-  deleteAccountExtractionRuns,
-  deleteExtractionRuns,
-  hasExtractionRun,
-  insertExtractionRun,
-  objectsSentTo,
-  runsSentAccount,
-  runsSentObject,
-  unitRuns,
-  unitsOwedExtraction,
-  type ExtractionRun
-} from "./extractionRuns"
-export {
   deleteKeyFacts,
   deleteRetractedBefore,
   factEvidence,
   factsAsOf,
   oldestRetraction,
-  statedSubjects,
   subjectFacts,
-  supersededKeys,
   timelineKeys,
   writeKey,
   writeKeyCounted,
@@ -275,10 +247,8 @@ export {
   type KeyChange,
   type KeyWrite,
   type RetractReason,
-  type StatingChunk,
   type Stretch,
-  type StretchLink,
-  type SupersededKey
+  type StretchLink
 } from "./facts"
 export {
   countJobs,
@@ -429,37 +399,40 @@ export {
   type SweepShown
 } from "./sweeps"
 export {
-  foundTopic,
-  keepQuestions,
-  objectDecisionClaims,
-  topicDecisionClaims,
-  type DecisionClaim,
-  type DecisionQuestion,
-  type NewTopic
-} from "./topics"
-export {
   correctVectorTimes,
+  countNoteVectors,
   countVectors,
   dueEmbeddings,
+  dueNoteEmbeddings,
+  ensureNoteVectorTables,
   ensureVectorIndex,
   findVectorIndex,
   fullTable,
   hasVectors,
+  layOutSignBits,
   nextEmbeddingAt,
+  notesTable,
   otherIndexes,
   postponeEmbeddings,
+  postponeNoteEmbeddings,
+  queueNoteEmbeddings,
   queueUnembedded,
+  queueUnembeddedNotes,
   queueUnit,
   removeIndexPart,
   removeOrphanVectors,
+  removeReadings,
   removeVectors,
   signBits,
   syncChunkVectors,
   timeKey,
   vectorBytes,
+  writeNoteVectors,
   writeVectors,
   type DueEmbedding,
+  type DueNoteEmbedding,
   type EmbeddingModel,
+  type NewNoteVector,
   type NewVector,
   type VectorCounts,
   type VectorIndex
@@ -477,12 +450,21 @@ export interface OpenStoreOptions {
 
 /**
  * Opens the database in the data folder and migrates it, copying it into the backups folder first when it already has a schema.
- * Before that copy it clears the hash of every content the log has erased, and after migrating in the backups it keeps.
+ * Before that copy it clears the hash of every content the log has erased, and after migrating in the backups it keeps. Then it
+ * notes since when each line of a document has stood in it wherever that is owed, so that no answer shows a document without it.
  */
 export function openStore({ paths, clock, logger, vecExtensionPath, migrations = MIGRATIONS }: OpenStoreOptions): Db {
   const db = openDatabase({ file: paths.dbFile, vecExtensionPath, logger })
   try {
     migrateBehindCopy(db, migrations, { dir: paths.backupsDir, clock, logger })
+    const started = clock.now()
+    const documents = noteOwedLineTimes(db)
+    if (documents > 0) logger.info("store", "line_times_noted", { documents, ms: clock.now() - started })
+    // An index made before notes were read has no tables for their vectors, and a migration cannot make one without the extension.
+    ensureNoteVectorTables(db)
+    const layingOut = clock.now()
+    const rows = layOutSignBits(db)
+    if (rows > 0) logger.info("store", "sign_bits_laid_out", { rows, ms: clock.now() - layingOut })
   } catch (err) {
     db.close()
     throw err

@@ -33,8 +33,8 @@ const MINE = "let me ask the wombat"
 const MINE_WORD = "wombat"
 const SCRIPTED_WORD = "quokka"
 /**
- * What the other side asks. It names the issue, which brings the tracker's own record among the excerpts: by its
- * words alone the question finds what the chat and the design document say.
+ * What the other side asks. It names the issue, which brings the issue first among the excerpts: by its words alone the
+ * question finds what the chat and the design document say.
  */
 const OWNER = "Who owns ENG-101, the billing migration, now?"
 /** What the scripted provider answers that with: the owner, and in the form of a changed value whom the owner replaced and when. */

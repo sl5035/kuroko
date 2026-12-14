@@ -98,7 +98,7 @@ describe("packages/core/src", () => {
     async (specifier) => {
       const refusal = finding(
         "kuroko/package-imports",
-        "only its own source files, Node's built-in modules and @kuroko/protocol, sqlite-vec, ws, zod, chrono-node/en, openai, @anthropic-ai/sdk, unpdf."
+        "only its own source files, Node's built-in modules and @kuroko/protocol, sqlite-vec, ws, zod, openai, @anthropic-ai/sdk, unpdf."
       )
 
       expect(await lint(UNTYPED, "packages/core/src/platform/http.ts", `import "${specifier}"`)).toEqual([refusal])
@@ -743,6 +743,23 @@ describe("the real seams", () => {
     }
   )
 
+  it("the builder of the Http seam may be handed on by the core's bench entry and built by the evaluation's model runner, and no other seam may", async () => {
+    const handsOn = 'export { createHttp } from "./platform/http"'
+    const builds = 'import { createHttp } from "@kuroko/core/bench"\nexport const http = createHttp'
+
+    expect(await lint(UNTYPED, "packages/core/src/bench.ts", handsOn)).toEqual([])
+    expect(await lint(UNTYPED, "packages/evals/src/answers/models.ts", builds)).toEqual([])
+    for (const file of ["packages/evals/src/answers/command.ts", "packages/evals/src/scoring/grader.ts", ...EVALS_SOURCE]) {
+      expect(await lint(UNTYPED, file, builds), file).toEqual([finding("no-restricted-syntax", wiring)])
+    }
+    for (const name of REAL.filter((real) => real !== "createHttp")) {
+      const taken = `export { ${name} } from "./platform/index"`
+      expect(await lint(UNTYPED, "packages/core/src/bench.ts", taken), name).toEqual([finding("no-restricted-syntax", wiring)])
+      const built = `import { ${name} as _taken } from "@kuroko/core"`
+      expect(await lint(UNTYPED, "packages/evals/src/answers/models.ts", built), name).toEqual([finding("no-restricted-syntax", wiring)])
+    }
+  })
+
   it("the evaluation's command line may take the recorder's command, and no other file of the evaluation code may", async () => {
     const recorder = 'import { runRecorder } from "@kuroko/core/testing"\nexport const recorder = runRecorder'
 
@@ -994,38 +1011,4 @@ describe("promises in packages/", () => {
   it("accepts a promise that is awaited or discarded with void", async () => {
     expect(await lint(TYPED, file, `${work}\nawait work()\nvoid work()`)).toEqual([])
   })
-})
-
-describe("the date library", () => {
-  const DATES = "packages/core/src/ledger/dates.ts"
-  const REFUSAL = finding(
-    "kuroko/package-imports",
-    `Only ${DATES} may import chrono-node: there it is always handed the day it counts from, so it reads no clock.`
-  )
-
-  it("may be imported as its English parser by the file that resolves dates", async () => {
-    expect(await lint(UNTYPED, DATES, 'import { parse as _parse } from "chrono-node/en"')).toEqual([])
-  })
-
-  it.each([
-    "packages/core/src/ledger/fold.ts",
-    "packages/core/src/answer/engine.ts",
-    "packages/core/src/platform/clock.ts",
-    "packages/core/src/main.ts",
-    // The model SDKs' adapters, whose rules come from blocks of their own.
-    "packages/core/src/models/openai.ts",
-    "packages/core/src/models/anthropic.ts"
-  ])("may be imported by no other file of the core: %s", async (file) => {
-    expect(await lint(UNTYPED, file, 'import { parse as _parse } from "chrono-node/en"')).toEqual([REFUSAL])
-    expect(await lint(UNTYPED, file, 'await import("chrono-node")')).toContainEqual(REFUSAL)
-  })
-
-  it.each(["chrono-node", "chrono-node/de", "chrono-node/en/parsers"])(
-    "is its English parser only: %s is refused there too",
-    async (specifier) => {
-      expect(await lint(UNTYPED, DATES, `import "${specifier}"`)).toEqual([
-        finding("kuroko/package-imports", "only its own source files, Node's built-in modules and")
-      ])
-    }
-  )
 })

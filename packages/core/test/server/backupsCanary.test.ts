@@ -4,14 +4,13 @@ import { describe, expect, onTestFinished, test } from "vitest"
 import type { SourceEvent } from "../../src/connectors/contract"
 import { drain } from "../../src/ingest/jobs"
 import { TRUNCATE_QUIET_MS, truncateLogSoon, truncationHandlers } from "../../src/ingest/truncate"
-import { recomputeKey } from "../../src/ledger/facts"
 import { homePaths, type HomePaths } from "../../src/platform/paths"
 import { seededRandom, type Random } from "../../src/platform/random"
 import { createBackups, type Backups } from "../../src/server/backups"
-import { deleteAliases, insertClaim, startBackupState, type Db } from "../../src/store/index"
+import { deleteAliases, startBackupState, type Db } from "../../src/store/index"
+import { writeReading } from "../../src/store/notes"
 import { MemoryTimeMachine } from "../../src/testing/index"
-import { ACCOUNT, append, at, deriveQueued, issue, message, openBench, removal, search, type Bench } from "../ingest/support"
-import { said } from "../ledger/support"
+import { ACCOUNT, append, at, deriveQueued, document, issue, openBench, removal, search, type Bench } from "../ingest/support"
 import { insert } from "../store/migrations/support"
 import { tempDir } from "../store/support"
 
@@ -266,12 +265,7 @@ describe("the backups' run after an erasure", () => {
       await emptyLog(bench)
     }
     const deleted = gone.flatMap(({ written, folded }) => [written, folded])
-    expect(heldBy(bench.db.file, deleted)).toEqual([
-      "Wq11x98Quokka Plumbob",
-      "fz11y98zebra quartz",
-      "Wq11x100Quokka Plumbob",
-      "fz11y100zebra quartz"
-    ])
+    expect(heldBy(bench.db.file, deleted)).toEqual(["Wq11x100Quokka Plumbob", "fz11y100zebra quartz"])
 
     const fresh = await runFiveMinutesOn(bench)
 
@@ -279,49 +273,50 @@ describe("the backups' run after an erasure", () => {
     expect(filesHoldingAny(bench, deleted)).toEqual([])
   })
 
-  test("leaves no deleted decision in any file of either folder, though the file kept one whole", async () => {
+  test("leaves no note a reading for search wrote of a deleted document in any file of either folder", async () => {
     const bench = backingUp(openBench())
-    // 24 of 40 messages deleted by their source in three batches, each with a decision read from it: drawn with this seed, the
-    // file keeps one of their words whole.
-    const seed = 28
-    const topics = ["topic-a", "topic-b", "topic-c"]
-    for (const id of topics) insert(bench.db, "entity", { id, type: "topic", label: `Question ${id}`, created_at: at(0) })
-    const decisions = Array.from({ length: 40 }, (_, n) => {
-      const words = { decided: `zq${seed}x${n}quokkaplumbob`, sent: `evt${seed}x${n}payloadword` }
-      return { ...words, event: message(`m${n}`, { createdAt: at(1, n), text: `The cap is ${words.sent}.` }) }
-    })
-    decisions.forEach(({ decided, event }, n) => {
-      const key = { subjectId: topics[n % topics.length] ?? "topic-a", predicate: "decision" }
-      const object = { accountId: ACCOUNT, source: "slack", objectId: event.objectId }
-      insertClaim(
-        bench.db,
-        said({ key, kind: "text", tier: 2, value: `value-${n}`, text: `The cap is ${decided} from now on.`, at: at(1, n), object })
-      )
-    })
+    // 20 of 40 documents deleted by their source in two batches, each read with a note no text of a document holds.
+    const seed = 41
+    const documents = Array.from({ length: 40 }, (_, n) => ({
+      noted: `nq${seed}x${n}quokkanote`,
+      event: document(`doc-${n}`, { title: `Plan ${n}`, text: `Plan ${n} of the launch.` })
+    }))
     append(
       bench,
-      decisions.map((decision) => decision.event)
+      documents.map(({ event }) => event)
     )
-    for (const id of topics) recomputeKey(bench.db, { subjectId: id, predicate: "decision" }, at(2))
+    await deriveQueued(bench)
+    const chunks = bench.db.all<{ rowid: number; textHash: string; objectId: string }>(
+      `SELECT c.rowid, c.text_hash AS textHash, o.object_id AS objectId FROM chunk c JOIN chunk_object o ON o.chunk_rowid = c.rowid`
+    )
+    for (const { noted, event } of documents) {
+      const chunk = chunks.find(({ objectId }) => objectId === event.objectId)
+      if (chunk === undefined) throw new Error(`no chunk was cut of ${event.objectId}`)
+      const note = { place: 0, side: "says" as const, text: `The ${noted} is settled.`, textHash: `hash of ${noted}` }
+      const reading = { chunkRowid: chunk.rowid, textHash: chunk.textHash, version: "find-1", model: "made-up-quoll-mini" }
+      if (!writeReading(bench.db, { ...reading, outcome: "read", notes: [note], readAt: at(2) }, undefined)) {
+        throw new Error(`the reading of ${event.objectId} was not stored`)
+      }
+    }
     const daily = await dailyBackup(bench)
-    const every = decisions.flatMap(({ decided, sent }) => [decided, sent])
-    expect(copiesOf(bench, daily).map((copy) => heldBy(copy, every).length)).toEqual([80, 80])
+    const every = documents.map(({ noted }) => noted)
+    expect(copiesOf(bench, daily).map((copy) => heldBy(copy, every).length)).toEqual([40, 40])
     await after(bench, 7_200_000)
-    const gone = drawn(seededRandom(seed), decisions, 24)
-    for (const batch of [gone.slice(0, 8), gone.slice(8, 16), gone.slice(16)]) {
+    const gone = drawn(seededRandom(seed), documents, 20)
+    for (const batch of [gone.slice(0, 10), gone.slice(10)]) {
       const deletedAt = new Date(bench.clock.now()).toISOString()
       append(
         bench,
-        batch.map((decision) => removal("tombstone", decision.event, deletedAt))
+        batch.map(({ event }) => removal("tombstone", event, deletedAt))
       )
       await emptyLog(bench)
     }
-    const deleted = gone.flatMap(({ decided, sent }) => [decided, sent])
-    expect(heldBy(bench.db.file, deleted)).toEqual(["zq28x14quokkaplumbob"])
+    const deleted = gone.map(({ noted }) => noted)
 
     const fresh = await runFiveMinutesOn(bench)
 
     expect(backupsIn(bench)).toEqual([[fresh], [fresh]])
     expect(filesHoldingAny(bench, deleted)).toEqual([])
+    expect(heldBy(bench.db.file, every)).toHaveLength(20)
   })
 })

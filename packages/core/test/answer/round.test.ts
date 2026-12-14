@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest"
 import { buildEvidencePack, wrapExcerpts, type Excerpt } from "../../src/answer/evidence"
 import { NOT_RUN, SEARCH_FAILED, SLOW_PROMPT } from "../../src/answer/prompts/slow"
-import { createExcerptRegistry, type ExcerptRegistry } from "../../src/answer/registry"
-import { MAX_CALLS_A_ROUND, runRound, StaleExcerptError } from "../../src/answer/tools"
+import { createExcerptRegistry, MAX_RUN_EXCERPTS, type ExcerptRegistry } from "../../src/answer/registry"
+import { FOLLOW_UP_TOOLS, MAX_CALLS_A_ROUND, runRound } from "../../src/answer/tools"
 import type { Retrieve } from "../../src/index/types"
 import type { LlmToolCall } from "../../src/models/types"
 import type { TrailStep } from "../../src/store/answers"
@@ -94,7 +94,9 @@ function contextOf(bench: Bench, registry: ExcerptRegistry, change: Partial<Roun
     signal: NEVER,
     embedQueries: embedderOf().embedQueries,
     onStep: () => {},
+    onStale: () => {},
     bringUpToDate: upToDateOn(bench),
+    tools: FOLLOW_UP_TOOLS,
     ...change
   }
 }
@@ -176,6 +178,35 @@ describe("a round of a deeper search's calls", () => {
     ])
     expect([steps.length, outcome.notRun]).toEqual([6, 4])
     expect(asked.map(({ query }) => query)).toEqual(queries)
+  })
+
+  test("answers a call of a tool its run does not offer as one of no tool, and runs nothing for it", async () => {
+    const bench = await seededBench()
+    const { retrieve, asked } = retrieverOf(bench, [])
+    const steps: TrailStep[] = []
+    const search = FOLLOW_UP_TOOLS.filter(({ definition }) => definition.name === "search")
+    const calls: LlmToolCall[] = [
+      { id: "call-1", name: "timeline", input: { about: "ENG-101", fact: null, on: null } },
+      searchCall("call-2", "billing")
+    ]
+
+    const outcome = await runRound(
+      calls,
+      1,
+      new Set(),
+      contextOf(bench, registryOf([]), { retrieve, tools: search, onStep: (step) => void steps.push(step) })
+    )
+
+    expect(outcome).toStrictEqual({
+      results: [
+        { callId: "call-1", text: NOT_RUN.unknown_tool, failed: true },
+        { callId: "call-2", text: NOTHING_MATCHED }
+      ],
+      notRun: 1,
+      fresh: 0
+    })
+    expect(steps).toEqual([searched("billing")])
+    expect(asked.map(({ query }) => query)).toEqual(["billing"])
   })
 
   test("answers every call in the order its event came, those not run among those that ran", async () => {
@@ -447,7 +478,7 @@ describe("a search in a round that could not be made", () => {
 })
 
 describe("a round whose call finds what has changed at its source since it was cut", () => {
-  test("stops at that call: those after it never run, and what those before it showed stays on the read record", async () => {
+  test("drops that hit and counts it, and runs the calls after it", async () => {
     const bench = await seededBench()
     const [owner, design, kickoff] = [
       chunkTitled(bench.db, OWNER_TITLE),
@@ -457,23 +488,29 @@ describe("a round whose call finds what has changed at its source since it was c
     append(bench, [REWRITTEN_DESIGN])
     const { retrieve, asked } = retrieverOf(bench, [], { byQuery: { owner: [owner], design: [design], kickoff: [kickoff] } })
     const steps: TrailStep[] = []
+    const dropped: number[] = []
     const calls = ["owner", "design", "kickoff"].map((query, place) => searchCall(`call-${place + 1}`, query))
+    const context = contextOf(bench, registryOf([]), {
+      retrieve,
+      onStep: (step) => void steps.push(step),
+      onStale: (count) => void dropped.push(count)
+    })
 
-    const round = runRound(calls, 1, new Set(), contextOf(bench, registryOf([]), { retrieve, onStep: (step) => void steps.push(step) }))
+    const outcome = await runRound(calls, 1, new Set(), context)
 
-    await expect(round).rejects.toThrow(StaleExcerptError)
-    expect(asked.map(({ query }) => query)).toEqual(["owner", "design"])
-    expect(steps).toEqual([searched("owner", 1)])
-    expect(reads(bench)).toEqual(readRows([owner]))
+    expect(asked.map(({ query }) => query)).toEqual(["owner", "design", "kickoff"])
+    expect(steps).toEqual([searched("owner", 1), searched("design", 0), searched("kickoff", 1)])
+    expect([dropped, outcome.fresh]).toEqual([[1], 2])
+    expect(reads(bench)).toEqual(readRows([owner, kickoff]))
   })
 })
 
 describe("a round with no room left for more excerpts", () => {
-  test("runs none of its calls when the answer holds forty excerpts as it starts, and sends no words to be embedded", async () => {
+  test("runs none of its calls when the answer holds its 140 excerpts as it starts, and sends no words to be embedded", async () => {
     const bench = await seededBench()
     const { retrieve, asked } = retrieverOf(bench, [chunkTitled(bench.db, DESIGN_TITLE)])
     const { embedQueries, requests } = embedderOf()
-    const registry = filledTo(40, [stored(bench, KICKOFF_TITLE)])
+    const registry = filledTo(MAX_RUN_EXCERPTS, [stored(bench, KICKOFF_TITLE)])
     const steps: TrailStep[] = []
 
     const outcome = await runRound(
@@ -500,7 +537,7 @@ describe("a round with no room left for more excerpts", () => {
     const [design, owner] = [chunkTitled(bench.db, DESIGN_TITLE), chunkTitled(bench.db, OWNER_TITLE)]
     const { retrieve, asked } = retrieverOf(bench, [], { byQuery: { design: [design], owner: [owner] } })
     const { embedQueries, requests } = embedderOf()
-    const registry = filledTo(39, [stored(bench, KICKOFF_TITLE)])
+    const registry = filledTo(MAX_RUN_EXCERPTS - 1, [stored(bench, KICKOFF_TITLE)])
     const steps: TrailStep[] = []
 
     const outcome = await runRound(
@@ -510,7 +547,7 @@ describe("a round with no room left for more excerpts", () => {
       contextOf(bench, registry, { retrieve, embedQueries, onStep: (step) => void steps.push(step) })
     )
 
-    expect(issued(registry, 40).chunk.id).toBe(design)
+    expect(issued(registry, MAX_RUN_EXCERPTS).chunk.id).toBe(design)
     expect(outcome.results[1]).toStrictEqual({ callId: "call-2", text: NOT_RUN.full, failed: true })
     expect(outcome).toMatchObject({ notRun: 1, fresh: 1 })
     expect(steps).toEqual([searched("design", 1)])

@@ -1,0 +1,4 @@
+# What the notebooks in this folder need. They were last run with Python 3.9.6, jupyter 1.1.1, nbconvert 7.17.2 and matplotlib 3.9.4.
+jupyter>=1.1
+nbconvert>=7.17
+matplotlib>=3.9

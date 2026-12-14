@@ -109,14 +109,6 @@ describe("factLine", () => {
     }
   )
 
-  test.each(["stated", "said"] as const)(
-    "says nothing where the value now, or the value a recorded change replaced, is known as %s",
-    (basis) => {
-      expect(factLine("ENG-101", "owner", [{ ...THEO, basis }, MAYA])).toBeUndefined()
-      expect(factLine("ENG-101", "owner", [THEO, { ...MAYA, basis }])).toBeUndefined()
-    }
-  )
-
   test("says nobody and no due date as values: after a recorded change with what it replaced, and since the item was made alone", () => {
     const nobody = stretch({ ...NONE, episodeId: "owner-nobody" })
     const undated = dueDate({ ...NONE, episodeId: "due-none" })
@@ -193,35 +185,6 @@ describe("factLine", () => {
     expect(factLine("ENG-101", "owner", [{ ...THEO, valueText: "" }, MAYA])).toBeUndefined()
     expect(factLine("ENG-101", "owner", [THEO, { ...MAYA, valueText: "" }])).toBeUndefined()
     expect(factLine("ENG-101", "owner", [{ ...THEO, valueText: " ​\n\t" }, MAYA])).toBeUndefined()
-  })
-
-  test("says nothing while a weaker source proposes a newer value", () => {
-    const proposal = stretch({
-      episodeId: "owner-jonas",
-      valueKey: "identity-jonas",
-      valueText: "Jonas Reiter",
-      validFrom: "2026-11-01T10:00:00.000Z",
-      status: "proposed",
-      tier: 2,
-      basis: "stated"
-    })
-
-    expect(factLine("ENG-101", "owner", [proposal, THEO, MAYA])).toBeUndefined()
-  })
-
-  test("names what the value now replaced, never a disputed stretch that ended between the two", () => {
-    const disputed = stretch({
-      episodeId: "owner-jonas",
-      valueKey: "identity-jonas",
-      valueText: "Jonas Reiter",
-      validFrom: "2026-09-15T10:00:00.000Z",
-      validTo: THEO.validFrom,
-      status: "disputed",
-      tier: 2,
-      basis: "stated"
-    })
-
-    expect(factLine("ENG-101", "owner", [THEO, disputed, MAYA])).toEqual({ text: OWNED_LINE, values: ["Theo Brandt", "Maya Okafor"] })
   })
 
   test("tells no change between two values written alike, as two teams' states of one name are", () => {
@@ -456,27 +419,6 @@ describe("recordLines", () => {
     ])
   })
 
-  test("says nothing of a field while a weaker source proposes a newer value, and never a disputed stretch", () => {
-    const proposal = stretch({
-      episodeId: "owner-jonas",
-      valueKey: "identity-jonas",
-      valueText: "Jonas Reiter",
-      validFrom: "2026-11-01T10:00:00.000Z",
-      status: "proposed",
-      tier: 2,
-      basis: "stated"
-    })
-    const disputed: DatedFact = { ...proposal, validFrom: "2026-09-15T10:00:00.000Z", validTo: HANDED_OVER.validFrom, status: "disputed" }
-
-    expect(recordLines(withOwners(proposal, HANDED_OVER, MADE_WITH_MAYA))).toEqual(UNOWNED_LINES)
-    expect(recordLines(withOwners(HANDED_OVER, disputed, MADE_WITH_MAYA))).toEqual(HISTORY_LINES)
-  })
-
-  test.each(["stated", "said"] as const)("says nothing of a field one of whose values rests on what another object %s", (basis) => {
-    expect(recordLines(withOwners({ ...HANDED_OVER, basis }, MADE_WITH_MAYA))).toEqual(UNOWNED_LINES)
-    expect(recordLines(withOwners(HANDED_OVER, { ...MADE_WITH_MAYA, basis }))).toEqual(UNOWNED_LINES)
-  })
-
   test("says nothing of a field one of whose values has no words, now or before, nor of one named only in what cannot be seen", () => {
     expect(recordLines(withOwners({ ...HANDED_OVER, valueText: "" }, MADE_WITH_MAYA))).toEqual(UNOWNED_LINES)
     expect(recordLines(withOwners(HANDED_OVER, { ...MADE_WITH_MAYA, valueText: "" }))).toEqual(UNOWNED_LINES)
@@ -642,28 +584,6 @@ describe("linesDuring", () => {
     expect(owners("2026-11-05")).toEqual([])
     expect(owners("2026-11-10")).toEqual([])
     expect(owners("2026-11-11")).toEqual(["owner-tbrandt"])
-  })
-
-  test("gives no line of a field on any day while a weaker source proposes a value, and the same lines beside a dispute that ended", () => {
-    const proposal = stretch({
-      episodeId: "owner-jonas",
-      valueKey: "identity-jonas",
-      valueText: "Jonas Reiter",
-      validFrom: "2026-12-02T10:00:00.000Z",
-      status: "proposed",
-      tier: 2,
-      basis: "stated"
-    })
-    const disputed: DatedFact = { ...proposal, validFrom: "2026-12-01T08:00:00.000Z", validTo: TICKET_HANDED_OVER, status: "disputed" }
-    const days = ["2026-11-19", "2026-11-25", "2026-12-01", "2026-12-02", "2026-12-03"].map(utcDay)
-
-    expect(days.map((day) => heldDuring([TICKET_DUE, proposal, TICKET_THEO, TICKET_MAYA, TICKET_DOING], ["owner"], day))).toEqual(
-      days.map(() => [])
-    )
-    expect(heldDuring([proposal, ...TICKET], RECORD_FIELDS, utcDay("2026-11-25"))).toEqual(["status-doing", "due-december-18"])
-    expect(days.map((day) => heldDuring([TICKET_DUE, TICKET_THEO, disputed, TICKET_MAYA, TICKET_DOING], RECORD_FIELDS, day))).toEqual(
-      days.map((day) => heldDuring(TICKET, RECORD_FIELDS, day))
-    )
   })
 
   test("gives over a millisecond the owner the timeline's read gives as of its first instant, on a record as the store keeps it", async () => {

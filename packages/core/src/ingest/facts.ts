@@ -81,9 +81,9 @@ export function factDerivationHandlers(seams: FactsSeams): JobHandlers {
  * is read now. It does nothing for a subject that is no issue or pull request, and writes nothing when nothing is new.
  */
 export function bringFactsUpToDate(seams: FactsSeams, subjectId: string): void {
-  const { accountId, source, objectId } = readEntity(seams.db, subjectId) ?? {}
-  // A topic is no object of any source, and has no record of its own.
-  if (typeof accountId !== "string" || typeof source !== "string" || typeof objectId !== "string") return
+  const subject = readEntity(seams.db, subjectId)
+  if (subject === undefined) return
+  const { accountId, source, objectId } = subject
   tellSubjectsChanged(seams, deriveFacts(seams, { accountId, source, objectId }))
 }
 

@@ -2,28 +2,31 @@ import path from "node:path"
 import { RpcError, type MethodParams, type MethodResult } from "@kuroko/protocol"
 import { checkLine } from "../answer/checkLine"
 import { failedCheck } from "../answer/checks"
-import { failureCodeOf } from "../answer/engine"
+import { failureCodeOf, keptLines, shownLines, type FailureCode, type FollowUpSeams } from "../answer/engine"
 import { buildEvidencePack } from "../answer/evidence"
+import { newProgress, type FastPathEnding, type HandedLine } from "../answer/fastPath"
+import { fillEvidence, MOST_OPENED } from "../answer/fill"
 import type { ReplyLine } from "../answer/parse"
 import { segmentPack } from "../answer/segments"
+import { newSlowProgress, runSlowPath, type SlowPathHooks } from "../answer/slowPath"
+import { FOLLOW_UP_TOOLS } from "../answer/tools"
 import { cursorSchema, type Batch, type Connector } from "../connectors/contract"
 import { createFixtureConnector } from "../connectors/fixture/index"
 import { forgetOtherFailures, itemKey } from "../ingest/append"
 import { derivationHandlers } from "../ingest/derive"
 import { isoTime } from "../ingest/encoding"
-import { extractUnit, type ExtractOutcome } from "../ingest/extract"
-import { factDerivationHandlers } from "../ingest/facts"
+import { bringFactsUpToDate, factDerivationHandlers } from "../ingest/facts"
 import { drain } from "../ingest/jobs"
 import { syncStream } from "../ingest/sync"
-import { hasUnit, unitKeyOf } from "../ingest/units"
-import { judgeDecisions } from "../ingest/verdict"
+import type { Ranked } from "../index/ranking"
+import type { Rank, RetrieveInput } from "../index/types"
 import { NO_EMBEDDING_MODEL } from "../models/run"
 import { ProviderError, type ModelRunner } from "../models/types"
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import { canonicalPath, type Files } from "../platform/files"
 import type { Logger } from "../platform/logger"
-import type { Random } from "../platform/random"
+import { newId, type Random } from "../platform/random"
 import {
   countAccountRows,
   insertAccount,
@@ -37,8 +40,10 @@ import {
 import { recordReads } from "../store/answers"
 import { chunksHolding, cutFromLive, type ChunkRow } from "../store/chunks"
 import type { Db } from "../store/database"
-import { eventTimes, readPlacement } from "../store/events"
-import { tellAnswersChanged } from "./answers"
+import { eventTimes } from "../store/events"
+import { callsMadeFor } from "../store/modelCalls"
+import { readSettings } from "../store/settings"
+import { lineOf, tellAnswersChanged } from "./answers"
 import { tellFactsChanged } from "./facts"
 import type { ServiceHandlers } from "./rpc"
 
@@ -49,18 +54,23 @@ export interface DevDependencies {
   logger: Logger
   /**
    * Says which embedding model is in use, so that the chunks a load cuts are queued for their vectors, embeds a timed
-   * question, and asks the model that checks a line, the one that reads a unit and the one that judges two decisions.
+   * question, and asks the model that checks a line.
    */
   models: ModelRunner
   /** Opens the folder a client names, as the platform's `files` does. */
   files(root: string): Files
-  /** The model that serves the `extract` role now, or null while none does. */
-  extractionModel(): string | null
-  /** The model that serves the verdict's role now, or null while none does. */
-  verdictModel(): string | null
   /** Tells the background work that chunks were cut, and that jobs may have been queued. */
   wake(): void
+  /** Whether the chunks a load cuts are queued to be read for search, as those of the accounts the core runs are; not when omitted. */
+  readLoadedWorkspaces?: boolean
+  /** The ranking an answer's search runs, with the reasons of each hit. */
+  rank(input: RetrieveInput): Promise<Ranked>
+  /** What the answers' deeper searches are handed, which one run at once is handed too; without it, none can run. */
+  deepSearch?: Pick<FollowUpSeams, "embedQueries" | "deepTakesTools"> & { retrieve: Rank }
 }
+
+/** How a deeper search run at once can end: as the engine's would, or failed as a provider failed it. */
+type DeepEnding = FastPathEnding | { state: "failed"; reason: Exclude<FailureCode, "internal"> }
 
 const SOURCE = "fixture"
 // The end of a window that holds nothing back.
@@ -79,10 +89,14 @@ export function devHandlers({
   logger,
   models,
   files,
-  extractionModel,
-  verdictModel,
-  wake
-}: DevDependencies): Pick<ServiceHandlers, "dev.seed" | "dev.embedQuestion" | "dev.checkLine" | "dev.extractUnit" | "dev.judgeDecisions"> {
+  wake,
+  readLoadedWorkspaces,
+  rank,
+  deepSearch
+}: DevDependencies): Pick<
+  ServiceHandlers,
+  "dev.seed" | "dev.embedQuestion" | "dev.checkLine" | "dev.rankEvidence" | "dev.deepAnswer" | "dev.answerCalls"
+> {
   const seams = { db, clock, random, logger }
   return {
     async "dev.seed"(params, { publish, signal }) {
@@ -98,7 +112,10 @@ export function devHandlers({
           await syncStream({ ...seams, onAnswersErased, onFactsChanged }, { account, connector, stream, signal })
         // A seed answers once everything it loaded can be searched and its items' facts are read, so neither a quiet period
         // nor a retry delay is waited out.
-        const handlers = { ...derivationHandlers({ db, clock, models }), ...factDerivationHandlers({ ...seams, onFactsChanged }) }
+        const handlers = {
+          ...derivationHandlers({ db, clock, models, readLoadedWorkspaces }),
+          ...factDerivationHandlers({ ...seams, onFactsChanged })
+        }
         await drain(seams, handlers, { ignoreDelays: true })
       } finally {
         // What a run that failed part-way has queued is left to the background work.
@@ -130,57 +147,71 @@ export function devHandlers({
       const settled = await checkLine(models, { question, above: [], line, excerpts }, { withdraw: true, budget: "asked" })
       return { outcome: "settled", ...settled, chunks: chunkIds }
     },
-    async "dev.extractUnit"({ accountId, source, objectId }, { publish, signal }) {
-      const placement = readPlacement(db, { accountId, source, objectId })
-      if (placement === undefined) return { outcome: "skipped", why: "gone" }
-      // A person is stored and never cut, so no unit holds one.
-      if (!hasUnit(placement.kind)) return { outcome: "skipped", why: "not_read" }
-      const onFactsChanged = (subjectIds: string[]): void => tellFactsChanged(publish, subjectIds)
-      const unit = { accountId, source, unitKey: unitKeyOf(placement) }
-      let reading: ExtractOutcome
-      try {
-        const reader = { ...seams, models, extractionModel, verdictModel, onFactsChanged }
-        reading = await extractUnit(reader, unit, { budget: "asked", again: true, signal })
-      } catch (err) {
-        // Refused with the code an answer that failed so is given, in the provider error's words, which name no text.
-        if (err instanceof ProviderError) throw new RpcError(failureCodeOf(err), err.message)
-        throw err
-      }
-      return devReading(reading)
+    async "dev.rankEvidence"({ question }, { signal }) {
+      const ranked = await rank({ query: question, limit: MOST_OPENED, budget: "asked", signal })
+      const { pack, opened, stale } = fillEvidence(db, ranked.hits)
+      const hits = ranked.hits.map(({ chunkId, found, named, settled, own, note, score, reserved }, place) => {
+        return { chunkId, rank: place + 1, found, named, settled, own, note, score, reserved }
+      })
+      const shown = pack.excerpts.map((excerpt) => excerpt.chunk.id)
+      return { hits, legs: ranked.legs, shown, opened, stale, rankMs: ranked.rankMs }
     },
-    async "dev.judgeDecisions"(pair, { signal }) {
-      if (verdictModel() === null) return { outcome: "skipped", why: "no_model" }
-      try {
-        return await judgeDecisions(models, pair, { budget: "asked", signal })
-      } catch (err) {
-        // Asked again, the pair may be judged: refused in the provider error's words, which name the failure and no text.
-        if (err instanceof ProviderError) throw new RpcError("unavailable", err.message)
-        throw err
+    async "dev.deepAnswer"({ question, tools }, { publish, signal }) {
+      const answerId = newId(clock, random)
+      const slow = newSlowProgress(clock.monotonic())
+      const progress = newProgress()
+      let lines: HandedLine[] = []
+      const ended = (ending: DeepEnding): MethodResult<"dev.deepAnswer"> => {
+        const { text, checks, citations } = keptLines(lines, progress.pack)
+        return {
+          answerId,
+          state: ending.state,
+          reason: ending.state === "not_recorded" ? ending.reason : null,
+          error: ending.state === "failed" ? ending.reason : null,
+          lines: shownLines(text, checks).map(lineOf),
+          citations: citations.map(({ n, chunkId, source }) => ({ n, chunkId, source })),
+          trail: slow.trail,
+          calls: callsMadeFor(db, answerId),
+          ms: clock.monotonic() - slow.startedAt
+        }
       }
-    }
-  }
-}
-
-/** What a developer's call is told of a reading: each passed statement's item by its key, and its value as code read it. */
-function devReading(reading: ExtractOutcome): MethodResult<"dev.extractUnit"> {
-  switch (reading.outcome) {
-    case "read": {
-      const { proposed, passed, stored, dropped } = reading
-      const statements = passed.map(({ line, speechAct, subject, predicate, value }) => ({
-        line,
-        speechAct,
-        subject: "item" in subject ? subject.item.key : null,
-        predicate,
-        value: value.shown
-      }))
-      return { outcome: "read", proposed, passed: statements, stored, dropped }
-    }
-    case "unanswered":
-      return { outcome: "unanswered", why: reading.why }
-    case "skipped":
-      // Read again whatever its state, a unit is never found already read: only the type cannot say so.
-      if (reading.why === "already_read") throw new KurokoError("a unit read again was found already read")
-      return { outcome: "skipped", why: reading.why }
+      if (deepSearch === undefined || !deepSearch.deepTakesTools()) return ended({ state: "not_recorded", reason: "deep_unavailable" })
+      progress.withdraw = readSettings(db, logger)["answer.withdraw"]
+      const onFactsChanged = (subjectIds: string[]): void => tellFactsChanged(publish, subjectIds)
+      const bringUpToDate = (subjectId: string): void => bringFactsUpToDate({ db, clock, logger, onFactsChanged }, subjectId)
+      const offered = FOLLOW_UP_TOOLS.filter(({ definition }) => tools.some((name) => name === definition.name))
+      const seams = { db, clock, logger, runner: models, ...deepSearch, bringUpToDate, tools: offered }
+      const done = new AbortController()
+      const request = {
+        answerId,
+        question,
+        budget: "asked",
+        signal: AbortSignal.any([signal, done.signal]),
+        askedAt: isoTime(clock.now())
+      } as const
+      const hooks: SlowPathHooks = {
+        state: () => {},
+        line: (line) => void lines.push(line),
+        settled(n, { state, reason }) {
+          lines = lines.map((line) => (line.n === n ? { ...line, state, reason } : line))
+        },
+        step: () => {}
+      }
+      let ending: DeepEnding
+      try {
+        ending = await runSlowPath(seams, request, progress, slow, hooks)
+      } catch (err) {
+        const failure = failureCodeOf(err)
+        // A caller that has gone hears of nothing, and a failure of the core's own fails the call as any other method's does.
+        if (signal.aborted || failure === "internal") throw err
+        ending = { state: "failed", reason: failure }
+      } finally {
+        // The checks still under way are of no use to a run that has ended.
+        done.abort()
+      }
+      return ended(ending)
+    },
+    "dev.answerCalls": ({ answerId }) => ({ calls: callsMadeFor(db, answerId) })
   }
 }
 

@@ -1,5 +1,4 @@
 import { nowAndBefore } from "../ledger/timeline"
-import type { EffectiveBasis } from "../store/claims"
 import type { DatedFact } from "../store/facts"
 import type { DatedLine } from "./evidence"
 import type { AskedPredicate } from "./factQuestion"
@@ -20,15 +19,12 @@ const WORDS: Readonly<Record<AskedPredicate, { value(label: string, value: strin
     status: { value: (label, state) => `${label} is ${state}`, was: "not set" },
     due_date: { value: (label, day) => `${label} is due ${day}`, none: (label) => `${label} has no due date`, was: "not set" }
   }
-// How a beginning is known from the item's own record. A statement is read from another object, whose words are not the item's.
-const OWN_RECORD: ReadonlySet<EffectiveBasis> = new Set(["recorded", "created", "observed"])
 
 /**
  * The line that says what the item's record holds of one property now, in its words, with the day and the value before for a change
- * the source recorded. Undefined where it holds no one value now, while a weaker source proposes another, or for a value with no words.
+ * the source recorded. Undefined where it holds no one value now, or for a value with no words.
  */
 export function factLine(label: string, predicate: AskedPredicate, facts: readonly DatedFact[]): FactLine | undefined {
-  if (unsettled(facts)) return undefined
   const { current, replaced } = nowAndBefore(facts)
   const [now] = current
   // Nobody, or several at once: neither is one value to say.
@@ -47,17 +43,8 @@ export function factLine(label: string, predicate: AskedPredicate, facts: readon
   return { text: asLine(`${said} (${aside.join("; ")})`), values: before.value === undefined ? values : [...values, before.value] }
 }
 
-/**
- * What holds now is not settled while a weaker source proposes a newer value, and the record alone cannot say so. Neither a composed
- * line nor the record's lines say such a field: a plain question left unanswered for it is searched, and sent the record.
- */
-function unsettled(facts: readonly DatedFact[]): boolean {
-  return facts.some((fact) => fact.status !== "asserted" && fact.validTo === null)
-}
-
-/** A stretch's value in the item's words: null for none, and undefined where it rests on no record of the item or has no words. */
-function valueOf({ valueKind, valueText, basis }: DatedFact): string | null | undefined {
-  if (!OWN_RECORD.has(basis)) return undefined
+/** A stretch's value in the item's words: null for none, and undefined where it has no words. */
+function valueOf({ valueKind, valueText }: DatedFact): string | null | undefined {
   if (valueKind === "none") return null
   const text = plain(valueText)
   return text === "" ? undefined : text
@@ -105,7 +92,7 @@ export interface StretchLine {
 
 /**
  * What an item's own record says of its owner, status and due date: a line for each value a field held, oldest first, with the days the
- * source recorded. A field says nothing while a weaker source proposes a value, or where a value is another object's word or has none.
+ * source recorded. A field says nothing where a value has no words.
  */
 export function recordLines(facts: readonly DatedFact[]): RecordLine[] {
   return recordStretches(facts).map(({ line }) => line)
@@ -131,9 +118,7 @@ export function linesDuring(
   if (to <= from) return []
   return RECORD_FIELDS.filter((field) => fields.includes(field)).flatMap((field) => {
     const stretches = facts.filter((fact) => fact.predicate === field)
-    const held = stretches.filter(
-      (fact) => fact.status === "asserted" && Date.parse(fact.validFrom) < to && (fact.validTo === null || from < Date.parse(fact.validTo))
-    )
+    const held = stretches.filter((fact) => Date.parse(fact.validFrom) < to && (fact.validTo === null || from < Date.parse(fact.validTo)))
     const lines = said.filter(({ stretch }) => held.some(({ episodeId }) => episodeId === stretch.episodeId))
     // A field told in part would read as every value it had then, and where no change dated an end, or a start within the span,
     // another value may have held in it too.
@@ -159,9 +144,8 @@ export function changedDuring(lines: readonly StretchLine[], { from, to }: { fro
 }
 
 function fieldLines(predicate: AskedPredicate, facts: readonly DatedFact[]): StretchLine[] {
-  if (unsettled(facts)) return []
   // Of several values at once no stretch names what ended it, so the day it ended is not known: only those that hold are said.
-  const said = facts.filter((fact) => fact.status === "asserted" && (fact.single || fact.validTo === null))
+  const said = facts.filter((fact) => fact.single || fact.validTo === null)
   const lines = said.toReversed().map((stretch) => {
     const line = recordLine(predicate, stretch, facts)
     return line === undefined ? undefined : { field: predicate, stretch, line }

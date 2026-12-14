@@ -2,9 +2,10 @@ import { RpcError } from "@kuroko/protocol"
 import { describe, expect, expectTypeOf, test } from "vitest"
 import type { ModelCatalog, TextRole } from "../../src/models/config"
 import type { ProviderClient } from "../../src/models/registry"
-import { EMBED_BATCH, EMBED_LIMIT_MS, FIRST_RETRY_MS, LONGEST_RETRY_MS, ROLE_LIMITS, STALL_MS } from "../../src/models/run"
+import { EMBED_BATCH, EMBED_LIMIT_MS, FIRST_RETRY_MS, LONG_REPLY_MS, LONGEST_RETRY_MS, ROLE_LIMITS, STALL_MS } from "../../src/models/run"
 import {
   ProviderError,
+  TurnedAwayError,
   type LlmEvent,
   type LlmReplay,
   type LlmToolCall,
@@ -341,6 +342,40 @@ describe("the limits on a reply", () => {
       expect(openai.requests).toHaveLength(1)
       expect(openai.requests[0]?.signal?.aborted).toBe(true)
     })
+  })
+
+  test("give a reply with room to be long 35 seconds in all where its role's own limit is shorter, to the millisecond", async () => {
+    const { runner, openai, clock, db } = openModelBench()
+    // A piece every nine seconds: never silent for ten, and never done.
+    openai.reply(Array.from({ length: 20 }, (_, n) => [`piece ${n} `, { pauseMs: 9_000 }]).flat())
+
+    const reply = reading(runner.stream("extract", { ...ASK, longReply: true, budget: "unprompted" }))
+    await clock.turn()
+    await elapse(clock, LONG_REPLY_MS - 250)
+    clock.advance(249)
+    await clock.turn()
+    const justBefore = calls(db)
+    clock.advance(1)
+    await clock.turn()
+
+    expect(LONG_REPLY_MS).toBe(35_000)
+    expect(justBefore).toEqual([])
+    expect(await reply.ended).toMatchObject({ provider: "openai", failure: "timeout" })
+    expect(calls(db)).toMatchObject([{ role: "extract", outcome: "timeout", errorCode: "overall", totalMs: LONG_REPLY_MS }])
+    // What the reply was given room for is the runner's own: the provider is never told.
+    expect(openai.requests[0]).not.toHaveProperty("longReply")
+  })
+
+  test("give a reply with room to be long no less than its role's own limit where that is longer", async () => {
+    const { runner, openai, clock, db } = openModelBench()
+    openai.reply(Array.from({ length: 20 }, (_, n) => [`piece ${n} `, { pauseMs: 9_000 }]).flat())
+
+    const reply = reading(runner.stream("answer.deep", { ...ASK, longReply: true }))
+    await clock.turn()
+    await elapse(clock, ROLE_LIMITS["answer.deep"].totalMs)
+
+    expect(await reply.ended).toMatchObject({ failure: "timeout" })
+    expect(calls(db)).toMatchObject([{ outcome: "timeout", errorCode: "overall", totalMs: ROLE_LIMITS["answer.deep"].totalMs }])
   })
 
   test("end a reply that has begun and then brings nothing for 10 seconds as stalled, to the millisecond", async () => {
@@ -962,6 +997,8 @@ describe("a call that is sent once", () => {
       { failure: "timeout" }
     ])
     expect(fourth).toMatchObject({ provider: "openai", failure: "unavailable" })
+    // Told apart from a provider that is away: nothing was sent, so its caller may wait for the breaker instead of counting a failure.
+    expect([fourth, fifth].map((failure) => failure instanceof TurnedAwayError)).toEqual([true, true])
     expect(afterTheFourth).toEqual({ requests: 3, lastRow: ["error", "breaker_open"] })
     expect(fifth).toMatchObject({ provider: "openai", failure: "unavailable" })
     expect(requestsJustBefore).toBe(3)

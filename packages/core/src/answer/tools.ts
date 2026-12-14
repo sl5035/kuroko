@@ -13,7 +13,7 @@ import type { BringUpToDate } from "./entityRoute"
 import { wrapExcerpts, type Excerpt } from "./evidence"
 import { changedDuring, linesDuring, RECORD_FIELDS } from "./factLine"
 import type { AskedPredicate } from "./factQuestion"
-import { looked, saidRecord, unchanged } from "./fastPath"
+import { looked, ofMeeting, saidRecord, unchanged } from "./fastPath"
 import {
   NOT_RUN,
   READ_TOOL,
@@ -38,7 +38,10 @@ export const MAX_ABOUT_CHARS = 200
 /** How many calls of one round run; the rest are answered as not run. */
 export const MAX_CALLS_A_ROUND = 8
 
-/** Raised when what a tool would show has changed at its source since it was cut: the answer then ends as the fast path's would. */
+/**
+ * Raised when the excerpt a read goes on from has changed at its source since it was shown, or an item's text is behind its record: the
+ * answer then ends as one whose source changed.
+ */
 export class StaleExcerptError extends KurokoError {}
 
 /** What a tool is handed to run one call. */
@@ -60,6 +63,8 @@ export interface ToolContext {
   signal: AbortSignal
   /** Brings an item's facts up to date before its record is read, as every reader of the record does. */
   bringUpToDate: BringUpToDate
+  /** Told how many chunks a call found that are gone or changed at their source since they were cut: none of them is shown. */
+  onStale(count: number): void
 }
 
 /**
@@ -188,16 +193,21 @@ export async function runRound(
   calls: readonly LlmToolCall[],
   round: number,
   ran: Set<string>,
-  context: Omit<ToolContext, "vectorOf" | "shownBefore"> & { embedQueries: EmbedQueries; onStep(step: TrailStep): void }
+  context: Omit<ToolContext, "vectorOf" | "shownBefore"> & {
+    embedQueries: EmbedQueries
+    onStep(step: TrailStep): void
+    /** The tools the run offers: a call of any other is of no tool. */
+    tools: readonly FollowUpTool[]
+  }
 ): Promise<RoundOutcome> {
-  const { embedQueries, onStep, ...shared } = context
+  const { embedQueries, onStep, tools: offered, ...shared } = context
   const { clock, registry, answerId, budget, signal } = shared
   // The model has read the excerpts issued before its turn and no other: a number this round issues is one it has not seen.
   const shownBefore = registry.size()
   // A call this round is to run counts as tried for the calls after it: a turn that asks for one twice runs it once.
   const tried = new Set(ran)
   const taken = calls.map((call, place) => {
-    const ready = prepareCall(call, place, tried, registry)
+    const ready = prepareCall(call, place, tried, registry, offered)
     if (typeof ready !== "string") tried.add(ready.key)
     return { callId: call.id, ready }
   })
@@ -239,9 +249,15 @@ type NotRunReason = keyof typeof NOT_RUN
  * A call ready to run, or why it is not: past the eighth by place, of no tool, of an input its tool refuses, tried before
  * in the run, or with no room left for an excerpt.
  */
-function prepareCall(call: LlmToolCall, place: number, tried: ReadonlySet<string>, registry: ExcerptRegistry): PreparedCall | NotRunReason {
+function prepareCall(
+  call: LlmToolCall,
+  place: number,
+  tried: ReadonlySet<string>,
+  registry: ExcerptRegistry,
+  offered: readonly FollowUpTool[]
+): PreparedCall | NotRunReason {
   if (place >= MAX_CALLS_A_ROUND) return "too_many"
-  const tool = FOLLOW_UP_TOOLS.find(({ definition }) => definition.name === call.name)
+  const tool = offered.find(({ definition }) => definition.name === call.name)
   if (tool === undefined) return "unknown_tool"
   const ready = tool.prepare(call.input)
   if (ready === undefined) return "bad_input"
@@ -324,20 +340,20 @@ async function timeline(context: ToolContext, { about, fact, on }: TimelineInput
 }
 
 /**
- * Shows what a call found in its order, but the meeting in session's lines, and records the chunks new to the answer. It throws
- * StaleExcerptError first, so that nothing is shown or recorded, for one that is gone or has changed as the model would read it.
+ * Shows what a call found in its order, but the meeting in session's lines and what is gone or has changed as the model would read it,
+ * which it counts, and records the chunks new to the answer. The fast path drops such a hit too: the others still say what they say.
  */
 function show(context: ToolContext, found: readonly Found[], whole: boolean): Showing[] {
-  const { db, clock, registry, answerId, meetingId } = context
+  const { db, clock, registry, answerId, meetingId, onStale } = context
   const before = chunksShown(registry)
-  const kept = found.flatMap(({ chunk, foundBy }) => {
-    if (chunk === undefined) throw new StaleExcerptError(STALE)
-    if (ofMeeting(chunk, meetingId)) return []
-    // Under a number the model was shown, a chunk is the text it was shown then, which a widening also starts from.
+  // Under a number the model was shown, a chunk is the text it was shown then, which a widening also starts from.
+  const current = (chunk: ChunkRow): boolean => {
     const shownAs = before.get(chunk.id)
-    if (shownAs === undefined ? !cutFromLive(db, chunk) : !unchanged(db, shownAs)) throw new StaleExcerptError(STALE)
-    return [{ chunk, foundBy }]
-  })
+    return shownAs === undefined ? cutFromLive(db, chunk) : unchanged(db, shownAs)
+  }
+  const elsewhere = found.filter(({ chunk }) => chunk === undefined || !ofMeeting(chunk, meetingId))
+  const kept = elsewhere.flatMap(({ chunk, foundBy }) => (chunk !== undefined && current(chunk) ? [{ chunk, foundBy }] : []))
+  if (kept.length < elsewhere.length) onStale(elsewhere.length - kept.length)
   const showing = kept.map(({ chunk, foundBy }) => ({ chunk, shown: registry.show(chunk, { whole, foundBy }) }))
   const chunkIds = showing.flatMap(({ chunk, shown }) => (shown.status === "new" ? [chunk.id] : []))
   // Written before any of it leaves the Mac: what was read is on record whatever comes of the turn it goes with.
@@ -356,11 +372,6 @@ function excerptsSent(registry: ExcerptRegistry, showing: readonly Showing[]): E
     const excerpt = shown.status === "new" || shown.status === "whole" ? registry.excerpt(shown.n) : undefined
     return excerpt === undefined ? [] : [excerpt]
   })
-}
-
-/** Whether a chunk holds lines of the meeting the question was asked in, whose units are keyed `meeting:<id>:<n>`. */
-function ofMeeting({ source, unitKey }: ChunkRow, meetingId: string | undefined): boolean {
-  return meetingId !== undefined && source === "meeting" && unitKey.startsWith(`meeting:${meetingId}:`)
 }
 
 /** What a look-up that shows no excerpt is answered: the sentence in its place, under a step that found nothing. */

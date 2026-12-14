@@ -24,6 +24,9 @@ import { SQL as BACKUP_STATE } from "./0022_backup_state"
 import { SQL as CALENDAR } from "./0023_calendar"
 import { SQL as EXTRACTION_OBJECTS } from "./0024_extraction_objects"
 import { SQL as TOPIC_QUESTIONS } from "./0025_topic_questions"
+import { SQL as WRITTEN_TIMES } from "./0026_written_times"
+import { SQL as CHUNK_READINGS } from "./0027_chunk_readings"
+import { SQL as TRACKER_FACTS_ALONE } from "./0028_tracker_facts_alone"
 
 /** Every schema change, oldest first. The SQL is imported as text so the core bundles into one file. */
 export const MIGRATIONS: readonly Migration[] = [
@@ -51,5 +54,8 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 22, name: "backup_state", sql: BACKUP_STATE, erases: true },
   { version: 23, name: "calendar", sql: CALENDAR },
   { version: 24, name: "extraction_objects", sql: EXTRACTION_OBJECTS },
-  { version: 25, name: "topic_questions", sql: TOPIC_QUESTIONS }
+  { version: 25, name: "topic_questions", sql: TOPIC_QUESTIONS },
+  { version: 26, name: "written_times", sql: WRITTEN_TIMES },
+  { version: 27, name: "chunk_readings", sql: CHUNK_READINGS },
+  { version: 28, name: "tracker_facts_alone", sql: TRACKER_FACTS_ALONE, erases: true }
 ]

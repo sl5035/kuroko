@@ -3,20 +3,13 @@ import type { ObjectRef } from "./events"
 
 export type ClaimOp = "set" | "add" | "remove"
 export type ValueKind = "none" | "identity" | "category" | "date" | "text"
-export type EffectiveBasis = "recorded" | "created" | "observed" | "stated" | "said"
-export type ClaimMethod = "code" | "llm" | "user"
+export type EffectiveBasis = "recorded" | "created" | "observed"
+export type ClaimMethod = "code" | "user"
 
 /** Names one line of the timeline: a subject, which is an entity's id, and one of its properties. */
 export interface FactKey {
   subjectId: string
   predicate: string
-}
-
-/** Where in the text of its stored version a model read a claim, and what kind of statement it took it for. */
-export interface ClaimQuote {
-  speechAct: string
-  start: number
-  end: number
 }
 
 /** One assertion read from one stored version of one object. The object is the one it was read from, not the one it is about. */
@@ -39,18 +32,10 @@ export interface NewClaim extends ObjectRef, FactKey {
   effectiveBasis: EffectiveBasis
   assertedAt: string
   actorIdentityId: string | null
-  /** 0 is the user, 1 the subject's own tracker, 2 written text, 3 speech. */
+  /** 0 is the user, 1 the subject's own tracker. */
   tier: number
   method: ClaimMethod
-  /** Set exactly when a model read the claim. */
-  quote: ClaimQuote | null
   derivationId: string
-}
-
-interface ClaimRow extends Omit<NewClaim, "quote"> {
-  speechAct: string | null
-  quoteStart: number | null
-  quoteEnd: number | null
 }
 
 /** What the fold reads of a claim. */
@@ -63,9 +48,8 @@ export type KeyClaim = Pick<
 export function insertClaim(db: Db, claim: NewClaim): void {
   db.run(
     `INSERT INTO claim (id, account_id, source, object_id, event_seq, ordinal, subject_id, predicate, op, value_kind, value_key,
-       value_text, value_category, effective_from, effective_basis, asserted_at, actor_identity_id, tier, method, speech_act,
-       quote_start, quote_end, derivation_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       value_text, value_category, effective_from, effective_basis, asserted_at, actor_identity_id, tier, method, derivation_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     claim.id,
     claim.accountId,
     claim.source,
@@ -85,9 +69,6 @@ export function insertClaim(db: Db, claim: NewClaim): void {
     claim.actorIdentityId,
     claim.tier,
     claim.method,
-    claim.quote?.speechAct ?? null,
-    claim.quote?.start ?? null,
-    claim.quote?.end ?? null,
     claim.derivationId
   )
 }
@@ -99,15 +80,6 @@ export function deleteObjectClaims(db: Db, { accountId, source, objectId }: Obje
     accountId,
     source,
     objectId
-  )
-  return eachKeyOnce(deleted)
-}
-
-/** Deletes every claim of the readings named, and returns the keys they spoke of, each once, in the order of subject and predicate. */
-export function deleteDerivationClaims(db: Db, derivationIds: readonly string[]): FactKey[] {
-  const deleted = db.all<FactKey>(
-    "DELETE FROM claim WHERE derivation_id IN (SELECT value FROM json_each(?)) RETURNING subject_id AS subjectId, predicate",
-    JSON.stringify(derivationIds)
   )
   return eachKeyOnce(deleted)
 }
@@ -125,22 +97,18 @@ export function keyClaims(db: Db, { subjectId, predicate }: FactKey): KeyClaim[]
 
 /** Every claim read from one object, whatever the state of its account, in the order of their ids. */
 export function objectClaims(db: Db, { accountId, source, objectId }: ObjectRef): NewClaim[] {
-  return db
-    .all<ClaimRow>(
-      `SELECT id, account_id AS accountId, source, object_id AS objectId, event_seq AS eventSeq, ordinal, subject_id AS subjectId,
-         predicate, op, value_kind AS valueKind, value_key AS valueKey, value_text AS valueText, value_category AS valueCategory,
-         effective_from AS effectiveFrom, effective_basis AS effectiveBasis, asserted_at AS assertedAt,
-         actor_identity_id AS actorIdentityId, tier, method, speech_act AS speechAct, quote_start AS quoteStart, quote_end AS quoteEnd,
-         derivation_id AS derivationId
-       FROM claim WHERE account_id = ? AND source = ? AND object_id = ? ORDER BY id`,
-      accountId,
-      source,
-      objectId
-    )
-    .map(({ speechAct, quoteStart, quoteEnd, ...claim }) => {
-      const quote = speechAct === null || quoteStart === null || quoteEnd === null ? null : { speechAct, start: quoteStart, end: quoteEnd }
-      return { ...claim, quote }
-    })
+  const rows = db.all<NewClaim>(
+    `SELECT id, account_id AS accountId, source, object_id AS objectId, event_seq AS eventSeq, ordinal, subject_id AS subjectId,
+       predicate, op, value_kind AS valueKind, value_key AS valueKey, value_text AS valueText, value_category AS valueCategory,
+       effective_from AS effectiveFrom, effective_basis AS effectiveBasis, asserted_at AS assertedAt,
+       actor_identity_id AS actorIdentityId, tier, method, derivation_id AS derivationId
+     FROM claim WHERE account_id = ? AND source = ? AND object_id = ? ORDER BY id`,
+    accountId,
+    source,
+    objectId
+  )
+  // A row of the driver has no prototype: a plain object compares strictly with a claim read from a record.
+  return rows.map((claim) => ({ ...claim }))
 }
 
 /**
@@ -156,15 +124,6 @@ export function objectDerivations(db: Db, { accountId, source, objectId }: Objec
       objectId
     )
     .map((row) => row.derivationId)
-}
-
-/** The objects the claims of the readings named were read from, each once, in the order of account, source and id. */
-export function derivationSpeakers(db: Db, derivationIds: readonly string[]): ObjectRef[] {
-  return db.all<ObjectRef>(
-    `SELECT DISTINCT account_id AS accountId, source, object_id AS objectId FROM claim
-     WHERE derivation_id IN (SELECT value FROM json_each(?)) ORDER BY account_id, source, object_id`,
-    JSON.stringify(derivationIds)
-  )
 }
 
 /**
@@ -200,19 +159,6 @@ export function liveObjectsWithoutClaims(db: Db, kinds: readonly string[]): Obje
        AND NOT EXISTS (SELECT 1 FROM claim c WHERE c.account_id = h.account_id AND c.source = h.source AND c.object_id = h.object_id)
      ORDER BY h.account_id, h.source, h.object_id`,
     ...kinds
-  )
-}
-
-/**
- * Some of the objects of an account that spoke of a key, at most `limit`, in the order of source and id: for a removal, a few
- * at a time.
- */
-export function accountSpeakers(db: Db, accountId: string, limit: number): ObjectRef[] {
-  return db.all<ObjectRef>(
-    `SELECT DISTINCT account_id AS accountId, source, object_id AS objectId FROM object_key
-     WHERE account_id = ? ORDER BY source, object_id LIMIT ?`,
-    accountId,
-    limit
   )
 }
 

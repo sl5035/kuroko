@@ -1,0 +1,16 @@
+questions 8
+old: 7 of 8 correct, 1 incorrect, 0 ungraded; answers cost $0.0716
+new: 6 of 8 correct, 2 incorrect, 0 ungraded; answers cost $0.1304
+fixed: 8 of 8 correct, 0 incorrect, 0 ungraded; answers cost $0.2267
+fixed run: 7 of 8 followed by a deeper search
+fixed states: {'cited': 8}
+fixed answers whose lines hold no headline: 0
+per question: old new fixed | fixed state, lines, deeper search
+  team-1001 data-pipeline-rebuild-owner-on-PIPE-629: correct incorrect correct | ('cited', 'H', True)
+  team-1002 data-pipeline-rebuild-owner-on-DATA-322: correct correct correct | ('cited', 'H', False)
+  team-1003 events-pipeline-v2-owner-on-PIPE-423: correct correct correct | ('cited', 'H', True)
+  team-1004 help-center-relaunch-owner-on-SUP-211: correct correct correct | ('cited', 'H', True)
+  team-1005 help-center-relaunch-owner-on-HELP-430: correct incorrect correct | ('cited', 'H', True)
+  team-1006 events-pipeline-v2-owner-on-DATA-437: correct correct correct | ('cited', 'H', True)
+  team-1007 mobile-4-0-release-owner-on-MOB-430: correct correct correct | ('cited', 'H', True)
+  team-1008 single-sign-on-rollout-owner-on-SSO-243: incorrect correct correct | ('cited', 'H', True)

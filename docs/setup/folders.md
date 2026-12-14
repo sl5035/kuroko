@@ -6,6 +6,8 @@ Kuroko reads the Markdown, text and PDF files of a folder on this Mac that you a
 
 ## Add a folder
 
+The app's setup guide adds one as well: choose **Set up Kuroko…** in Kuroko's menu in the menu bar, then **Sources**, then **A folder**. In Settings:
+
 1. In Settings, Sources, under **Add a source**, choose **A folder**. A name is optional: without one the account is named after the folder.
 2. Press **Choose a folder…** and choose it in the dialog that opens. The dialog is macOS's own, opened by the app: no window of Kuroko's ever names a path.
 3. Kuroko checks the folder, then offers what to read: the whole folder, or for a large one its parts (below). How far back offers only **Everything**: a folder is read whole.
@@ -56,7 +58,7 @@ Kuroko reads the Markdown, text and PDF files of a folder on this Mac that you a
 ## What leaves your Mac because of it
 
 - **To the folder:** nothing. Kuroko writes nothing to it, moves nothing and opens no file with another app.
-- **To your model providers:** a file is cut into chunks like any other source's item. Its title and text go to the embedding provider and to the model that reads facts. When a question finds its excerpts, they go to the answer model, and with each line that model writes that names a source, to the model that checks the line ([using-kuroko.md](../using-kuroko.md#what-leaves-your-mac)). A decision read from it can also go to both in its own words, in the record of the latest decision on its question and the one it replaced, when a question finds an excerpt of any source that states one of the two. Its address, which holds your folder's path, goes to no model and into no log.
+- **To your model providers:** a file is cut into chunks like any other source's item. Its title and text go to the embedding provider. Each chunk of it also goes alone, its title and text and nothing else, to the model that serves Reading for search, which lists what the chunk settles, and those sentences go to the embedding provider. When a question finds its excerpts, they go to the answer model, each line opened with the day it was first written, and with each line that model writes that names a source, to the model that checks the line ([using-kuroko.md](../using-kuroko.md#what-leaves-your-mac)). Its address, which holds your folder's path, goes to no model and into no log.
 - **To the Finder:** Show in Finder on a cited file shows it, selected in its folder, and opens nothing.
 
 ## What a deletion in the folder does here

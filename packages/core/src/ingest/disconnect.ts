@@ -13,7 +13,6 @@ import {
 } from "../store/accounts"
 import type { Db } from "../store/database"
 import { deleteFailedJobsOf, deleteJobs } from "../store/jobs"
-import { isoTime } from "./encoding"
 import { enqueue, type JobHandlers, type JobRequest } from "./jobs"
 import { truncateLogSoon } from "./truncate"
 
@@ -26,6 +25,8 @@ export const DISCONNECT_JOB = "disconnect"
  */
 export const REMOVAL_STEPS: readonly ({ table: AccountTable } & RowLimit)[] = [
   { table: "chunk", rows: 8, bytes: 1_600 },
+  { table: "document_line", rows: 500 },
+  { table: "document_line_seen", rows: 500 },
   { table: "answer_object", rows: 100 },
   { table: "object_head", rows: 500 },
   { table: "source_event", rows: 100, bytes: 1_000_000 },
@@ -91,15 +92,15 @@ function requestFor(accountId: string): JobRequest {
  * answers lost what they said with those rows, and which subjects' facts changed with them.
  */
 function removeStep(seams: RemovalSeams, accountId: string): { gone: boolean; erasedAnswers: string[]; changedSubjects: string[] } {
-  const { db, clock } = seams
+  const { db } = seams
   const erasedAnswers: string[] = []
   const changedSubjects: string[] = []
   const gone = db.transaction(() => {
     // The mark is what lets the log give up its rows. A request that was queued without it sets it here.
     setAccountStatus(db, accountId, "disconnected")
     // Before the account's own row can go: that row would take the entities and claims with it, through which the
-    // names, the people and the facts of other subjects are found.
-    const timeline = removeTimelineStep(db, accountId, isoTime(clock.now()))
+    // names and the people are found.
+    const timeline = removeTimelineStep(db, accountId)
     changedSubjects.push(...timeline.subjectIds)
     if (timeline.taken) return false
     for (const { table, ...limit } of REMOVAL_STEPS) {

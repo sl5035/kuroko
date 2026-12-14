@@ -834,42 +834,38 @@ describe("the scripted model provider", () => {
     held.release()
   })
 
-  /**
-   * A reading of a unit for claims as the core's adapter for OpenAI sends one: the instructions, then one message of the unit's
-   * lines, which here asks a question the provider has a reply for, and the name of the reply that is asked for.
-   */
-  function extracting(): Record<string, unknown> {
-    const material = ["<material>", "LINES of the thread #billing-migration", `[1] Sat 2026-10-10 | Maya Okafor | ${OWNER}`, "</material>"]
+  /** A reading of a chunk for search as the core's adapter for OpenAI sends one: the instructions, the chunk's title and text. */
+  function noteReading(): Record<string, unknown> {
     return {
       model: "gpt-made-up-small",
       input: [
-        { role: "developer", content: "List what the numbered lines state about who owns an item." },
-        { role: "user", content: material.join("\n") }
+        { role: "developer", content: "List what the excerpt settles." },
+        { role: "user", content: `#billing-migration\nMaya Okafor: ${OWNER}` }
       ],
       reasoning: { effort: "none" },
-      max_output_tokens: 2_048,
-      text: { format: { type: "json_schema", name: "extract_claims", schema: { type: "object" }, strict: true } },
+      max_output_tokens: 600,
+      text: { format: { type: "json_schema", name: "indexed_excerpt", schema: { type: "object" }, strict: true } },
       store: false,
       stream: true
     }
   }
 
-  it("answers a reading of a unit for claims with none, at once while a test holds the replies, and counts it apart from what it served", async () => {
+  it("answers a reading of a chunk for search with nothing settled, at once while a test holds the replies, and counts it apart", async () => {
     const { models } = await stoppedAfterTest(scriptedModelServer(KEY), ({ close }) => close())
     const held = models.holdReplies()
     let arrived = false
     void held.arrived.then(() => (arrived = true))
 
     const replies = [
-      await replyOf(await post(`${models.url}/responses`, extracting())),
-      await replyOf(await post(`${models.url}/responses`, extracting()))
+      await replyOf(await post(`${models.url}/responses`, noteReading())),
+      await replyOf(await post(`${models.url}/responses`, noteReading()))
     ]
     await new Promise((resolve) => setImmediate(resolve))
 
-    // Neither is taken for a question, whatever its lines ask: each lists no statement, and neither is among the requests served.
-    expect(replies).toEqual(['{"claims":[]}', '{"claims":[]}'])
+    // Neither is taken for a question, whatever its text asks: each lists no statement, and neither is among the requests served.
+    expect(replies).toEqual(['{"statements":[]}', '{"statements":[]}'])
     expect(arrived).toBe(false)
-    expect(models.extractions()).toBe(2)
+    expect(models.noteReadings()).toBe(2)
     expect(models.requests()).toEqual([])
     held.release()
   })
@@ -1460,12 +1456,18 @@ describe("the apps a test of the whole app launches", () => {
   }
 
   // No test of any kind runs tmutil, so the core of an app a test launches leaves the test's folders as they are.
-  it("start on the test's own variables, its data folder and a core that runs no tmutil", () => {
+  it("start on the test's own variables, its data folder, a core that runs no tmutil, and no setup guide at the start", () => {
     expect(launchEnvironment({ PATH: "/usr/bin:/bin", KUROKO_HOME: "/tmp/elsewhere", KUROKO_TMUTIL: "on" }, "/tmp/kk-e2e-own")).toEqual({
       PATH: "/usr/bin:/bin",
       KUROKO_HOME: "/tmp/kk-e2e-own",
-      KUROKO_TMUTIL: "off"
+      KUROKO_TMUTIL: "off",
+      KUROKO_SETUP: "off"
     })
+  })
+
+  // The guide is one more window, which opens with the focus: only the test of the guide itself asks for it.
+  it("open the setup guide at the start for a test whose own variables ask for it", () => {
+    expect(launchEnvironment({ KUROKO_SETUP: "on" }, "/tmp/kk-e2e-own").KUROKO_SETUP).toBe("on")
   })
 
   // A test whose time runs out while its app launches ends as this one does: with the launch still going on.

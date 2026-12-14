@@ -12,6 +12,14 @@ export const SEARCH_LEGS = ["exact", "keyword", "vector"] as const
 export const SEARCH_LEG_SCHEMA = z.enum(SEARCH_LEGS)
 
 /**
+ * The legs of the ranking answers rest on: what the question names by its key, its words, and its meaning by a chunk's own vector or by
+ * its notes'.
+ */
+export const RANK_LEGS = ["exact", "keyword", "chunk", "note"] as const
+
+export type RankLeg = (typeof RANK_LEGS)[number]
+
+/**
  * How a leg ended. Only "ok" and "partial" brought hits: "partial" is a search by meaning that could not reach every chunk,
  * some of them having no vector yet. "off" took no part: it had nothing to search with, or was not asked for.
  */
@@ -161,21 +169,3 @@ export const ANSWER_TIMINGS_SCHEMA = z.strictObject({
   firstConfirmedMs: z.number().nullable(),
   totalMs: z.number()
 })
-
-/** Why the checks made in code dropped a statement a model read out of text, by the first check it failed. */
-export const EXTRACTION_DROP_REASONS = [
-  "not_a_line",
-  "quote",
-  "speech_act",
-  "subject",
-  "owner",
-  "due_date",
-  "decision_words",
-  "status",
-  "duplicate"
-] as const
-export type ExtractionDropReason = (typeof EXTRACTION_DROP_REASONS)[number]
-
-/** What a model's verdict says of two decisions on one question, the later against the earlier. */
-export const DECISION_VERDICTS = ["same", "compatible", "scoped", "supersedes", "conflicts"] as const
-export type DecisionVerdict = (typeof DECISION_VERDICTS)[number]

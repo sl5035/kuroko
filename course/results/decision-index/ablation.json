@@ -1,0 +1,418 @@
+{
+  "budget": 12000,
+  "mostPicked": 100,
+  "workspaces": 20,
+  "check": {
+    "questions": 912,
+    "sameChunks": 912,
+    "samePicks": 912
+  },
+  "rankings": {
+    "chunk vectors": {
+      "cells": {
+        "all": {
+          "shown": 578,
+          "n": 720,
+          "share": 0.8027777777777778,
+          "wilson": {
+            "low": 0.7721395072935396,
+            "high": 0.8302023379916771
+          }
+        },
+        "first-ten=False": {
+          "shown": 284,
+          "n": 360,
+          "share": 0.7888888888888889,
+          "wilson": {
+            "low": 0.7437950464957893,
+            "high": 0.8278825206351877
+          }
+        },
+        "first-ten=True": {
+          "shown": 294,
+          "n": 360,
+          "share": 0.8166666666666667,
+          "wilson": {
+            "low": 0.773423984236392,
+            "high": 0.8532225797341021
+          }
+        },
+        "place=chat": {
+          "shown": 166,
+          "n": 240,
+          "share": 0.6916666666666667,
+          "wilson": {
+            "low": 0.6306052871856103,
+            "high": 0.7466890435034588
+          }
+        },
+        "place=document": {
+          "shown": 239,
+          "n": 240,
+          "share": 0.9958333333333333,
+          "wilson": {
+            "low": 0.9767799274163702,
+            "high": 0.9992641019749173
+          }
+        },
+        "place=meeting": {
+          "shown": 173,
+          "n": 240,
+          "share": 0.7208333333333333,
+          "wilson": {
+            "low": 0.6609424090249535,
+            "high": 0.7737662763341914
+          }
+        },
+        "wording=other": {
+          "shown": 172,
+          "n": 240,
+          "share": 0.7166666666666667,
+          "wilson": {
+            "low": 0.6565914084521374,
+            "high": 0.7699152262398539
+          }
+        },
+        "wording=reference": {
+          "shown": 177,
+          "n": 240,
+          "share": 0.7375,
+          "wilson": {
+            "low": 0.6784063015089737,
+            "high": 0.7891105865187859
+          }
+        },
+        "wording=same": {
+          "shown": 229,
+          "n": 240,
+          "share": 0.9541666666666667,
+          "wilson": {
+            "low": 0.9198060053174897,
+            "high": 0.9742175174022611
+          }
+        }
+      },
+      "medianRank": 11.0,
+      "goldInFirst": {
+        "1": 199,
+        "5": 302,
+        "10": 358,
+        "30": 503,
+        "100": 679
+      },
+      "medianChunksShown": 43.0
+    },
+    "chunk vectors, settled first": {
+      "cells": {
+        "all": {
+          "shown": 687,
+          "n": 720,
+          "share": 0.9541666666666667,
+          "wilson": {
+            "low": 0.9363323597596028,
+            "high": 0.9671804081682221
+          }
+        },
+        "first-ten=False": {
+          "shown": 343,
+          "n": 360,
+          "share": 0.9527777777777777,
+          "wilson": {
+            "low": 0.9256840136515219,
+            "high": 0.9703106348326056
+          }
+        },
+        "first-ten=True": {
+          "shown": 344,
+          "n": 360,
+          "share": 0.9555555555555556,
+          "wilson": {
+            "low": 0.9290311350214198,
+            "high": 0.9724604131466594
+          }
+        },
+        "place=chat": {
+          "shown": 219,
+          "n": 240,
+          "share": 0.9125,
+          "wilson": {
+            "low": 0.8699448520048005,
+            "high": 0.9420581640434134
+          }
+        },
+        "place=document": {
+          "shown": 240,
+          "n": 240,
+          "share": 1.0,
+          "wilson": {
+            "low": 0.9842460800584412,
+            "high": 1.0
+          }
+        },
+        "place=meeting": {
+          "shown": 228,
+          "n": 240,
+          "share": 0.95,
+          "wilson": {
+            "low": 0.9146517753073891,
+            "high": 0.9711696967452079
+          }
+        },
+        "wording=other": {
+          "shown": 228,
+          "n": 240,
+          "share": 0.95,
+          "wilson": {
+            "low": 0.9146517753073891,
+            "high": 0.9711696967452079
+          }
+        },
+        "wording=reference": {
+          "shown": 220,
+          "n": 240,
+          "share": 0.9166666666666666,
+          "wilson": {
+            "low": 0.8747965524751437,
+            "high": 0.9454085142402239
+          }
+        },
+        "wording=same": {
+          "shown": 239,
+          "n": 240,
+          "share": 0.9958333333333333,
+          "wilson": {
+            "low": 0.9767799274163702,
+            "high": 0.9992641019749173
+          }
+        }
+      },
+      "medianRank": 3.0,
+      "goldInFirst": {
+        "1": 205,
+        "5": 433,
+        "10": 562,
+        "30": 686,
+        "100": 711
+      },
+      "medianChunksShown": 30.0
+    },
+    "chunk and sentence vectors": {
+      "cells": {
+        "all": {
+          "shown": 654,
+          "n": 720,
+          "share": 0.9083333333333333,
+          "wilson": {
+            "low": 0.8850338213537017,
+            "high": 0.9272987589850767
+          }
+        },
+        "first-ten=False": {
+          "shown": 324,
+          "n": 360,
+          "share": 0.9,
+          "wilson": {
+            "low": 0.8646631029127309,
+            "high": 0.9268904515763144
+          }
+        },
+        "first-ten=True": {
+          "shown": 330,
+          "n": 360,
+          "share": 0.9166666666666666,
+          "wilson": {
+            "low": 0.8835295029776653,
+            "high": 0.9410054496150899
+          }
+        },
+        "place=chat": {
+          "shown": 201,
+          "n": 240,
+          "share": 0.8375,
+          "wilson": {
+            "low": 0.7855753275754703,
+            "high": 0.8787907764639776
+          }
+        },
+        "place=document": {
+          "shown": 239,
+          "n": 240,
+          "share": 0.9958333333333333,
+          "wilson": {
+            "low": 0.9767799274163702,
+            "high": 0.9992641019749173
+          }
+        },
+        "place=meeting": {
+          "shown": 214,
+          "n": 240,
+          "share": 0.8916666666666667,
+          "wilson": {
+            "low": 0.8460013522224429,
+            "high": 0.9249914104900029
+          }
+        },
+        "wording=other": {
+          "shown": 208,
+          "n": 240,
+          "share": 0.8666666666666667,
+          "wilson": {
+            "low": 0.8178342170098762,
+            "high": 0.9039462416996473
+          }
+        },
+        "wording=reference": {
+          "shown": 207,
+          "n": 240,
+          "share": 0.8625,
+          "wilson": {
+            "low": 0.8131895522590333,
+            "high": 0.9003888557833366
+          }
+        },
+        "wording=same": {
+          "shown": 239,
+          "n": 240,
+          "share": 0.9958333333333333,
+          "wilson": {
+            "low": 0.9767799274163702,
+            "high": 0.9992641019749173
+          }
+        }
+      },
+      "medianRank": 2.0,
+      "goldInFirst": {
+        "1": 165,
+        "5": 526,
+        "10": 566,
+        "30": 623,
+        "100": 703
+      },
+      "medianChunksShown": 42.0
+    },
+    "chunk and sentence vectors, settled first": {
+      "cells": {
+        "all": {
+          "shown": 694,
+          "n": 720,
+          "share": 0.9638888888888889,
+          "wilson": {
+            "low": 0.947614563738254,
+            "high": 0.9752394561023989
+          }
+        },
+        "first-ten=False": {
+          "shown": 347,
+          "n": 360,
+          "share": 0.9638888888888889,
+          "wilson": {
+            "low": 0.9392051833082474,
+            "high": 0.978777063911687
+          }
+        },
+        "first-ten=True": {
+          "shown": 347,
+          "n": 360,
+          "share": 0.9638888888888889,
+          "wilson": {
+            "low": 0.9392051833082474,
+            "high": 0.978777063911687
+          }
+        },
+        "place=chat": {
+          "shown": 222,
+          "n": 240,
+          "share": 0.925,
+          "wilson": {
+            "low": 0.8845739334081344,
+            "high": 0.9520352346415408
+          }
+        },
+        "place=document": {
+          "shown": 240,
+          "n": 240,
+          "share": 1.0,
+          "wilson": {
+            "low": 0.9842460800584412,
+            "high": 1.0
+          }
+        },
+        "place=meeting": {
+          "shown": 232,
+          "n": 240,
+          "share": 0.9666666666666667,
+          "wilson": {
+            "low": 0.9356151389791189,
+            "high": 0.9830145357420931
+          }
+        },
+        "wording=other": {
+          "shown": 234,
+          "n": 240,
+          "share": 0.975,
+          "wilson": {
+            "low": 0.9465407405415174,
+            "high": 0.9884930355140018
+          }
+        },
+        "wording=reference": {
+          "shown": 220,
+          "n": 240,
+          "share": 0.9166666666666666,
+          "wilson": {
+            "low": 0.8747965524751437,
+            "high": 0.9454085142402239
+          }
+        },
+        "wording=same": {
+          "shown": 240,
+          "n": 240,
+          "share": 1.0,
+          "wilson": {
+            "low": 0.9842460800584412,
+            "high": 1.0
+          }
+        }
+      },
+      "medianRank": 2.0,
+      "goldInFirst": {
+        "1": 166,
+        "5": 565,
+        "10": 627,
+        "30": 693,
+        "100": 708
+      },
+      "medianChunksShown": 30.0
+    }
+  },
+  "otherKinds": {
+    "changed, tracker-now": {
+      "shown": 79,
+      "n": 80
+    },
+    "history, changed-when": {
+      "shown": 119,
+      "n": 120
+    },
+    "history, tracker-before": {
+      "shown": 60,
+      "n": 60
+    },
+    "history, tracker-on-day": {
+      "shown": 40,
+      "n": 40
+    },
+    "history, value-before": {
+      "shown": 230,
+      "n": 240
+    },
+    "unchanged, tracker-unchanged": {
+      "shown": 60,
+      "n": 60
+    },
+    "unchanged, value-now": {
+      "shown": 240,
+      "n": 240
+    }
+  }
+}

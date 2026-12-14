@@ -13,7 +13,6 @@ import {
 } from "../src/methods"
 import { SECRET_NAMES, type SecretName } from "../src/secrets"
 import { MAX_SESSION_MS, type MeetingChannel, type SessionState } from "../src/session"
-import { DECISION_VERDICTS, type DecisionVerdict, EXTRACTION_DROP_REASONS, type ExtractionDropReason } from "../src/shapes"
 import {
   SETTING_KEYS,
   type SettingChanges,
@@ -124,16 +123,64 @@ const MAYA = {
   name: "Maya Okafor",
   identities: [{ identityId: "made-up-identity-maya", source: "linear", name: "Maya Okafor", handle: "maya" }, MOKAFOR]
 }
-// A unit put to the extraction model: a decision passed, an item's due date passed and stored, and two statements dropped.
-const READ_UNIT: Extract<MethodResult<"dev.extractUnit">, { outcome: "read" }> = {
-  outcome: "read",
-  proposed: 4,
-  passed: [
-    { line: 2, speechAct: "decides", subject: null, predicate: "decision", value: "Count the quolls on Mondays." },
-    { line: 3, speechAct: "states", subject: "ENG-101", predicate: "due_date", value: "2026-11-21" }
+// A question's ranking: the named ticket's chunk, then one that settles nothing that a hybrid search puts first, then a thread's chunk its
+// note brought, then one not read.
+const RANKED_HIT: MethodResult<"dev.rankEvidence">["hits"][number] = {
+  chunkId: "c0ffee",
+  rank: 1,
+  found: ["exact", "chunk"],
+  named: true,
+  settled: true,
+  own: 0.41,
+  note: null,
+  score: 0.0164,
+  reserved: false
+}
+const RANKED: MethodResult<"dev.rankEvidence"> = {
+  hits: [
+    RANKED_HIT,
+    { chunkId: "beef", rank: 2, found: ["chunk"], named: false, settled: false, own: 0.61, note: null, score: 0.0164, reserved: true },
+    { chunkId: "decaf", rank: 3, found: ["note"], named: false, settled: true, own: 0.22, note: 0.58, score: 0.0161, reserved: false },
+    { chunkId: "feed", rank: 4, found: ["keyword"], named: false, settled: null, own: null, note: null, score: 0.0159, reserved: false }
   ],
-  stored: 1,
-  dropped: { not_a_line: 0, quote: 1, speech_act: 1, subject: 0, owner: 0, due_date: 0, decision_words: 0, status: 0, duplicate: 0 }
+  legs: { exact: "ok", keyword: "ok", vector: "ok" },
+  shown: ["c0ffee", "decaf"],
+  opened: 4,
+  stale: 1,
+  rankMs: 12.5
+}
+// The calls made for an answer, as the cost meter kept them: its deeper search's turn, and its line's check, whose price is not known.
+const METERED: MethodResult<"dev.answerCalls">["calls"] = [
+  { role: "answer.deep", model: "made-up-wombat-2", inputTokens: 4_200, outputTokens: 310, costUsd: 0.0071 },
+  { role: "classify", model: "made-up-quoll-mini", inputTokens: 900, outputTokens: 12, costUsd: null }
+]
+// A deeper search run at once on a question, which searched twice in its one round and answered in one line its check did not confirm.
+const DEEP_ANSWER: MethodResult<"dev.deepAnswer"> = {
+  answerId: "01JE0DEEP",
+  state: "cited",
+  reason: null,
+  error: null,
+  lines: [
+    {
+      n: 1,
+      kind: "headline",
+      text: "The rollout starts on Monday.",
+      citations: [1],
+      screenOnly: false,
+      general: false,
+      meeting: false,
+      state: "not_confirmed",
+      reason: "not_stated",
+      confirmed: false
+    }
+  ],
+  citations: [{ n: 1, chunkId: "c0ffee", source: "slack" }],
+  trail: [
+    { round: 1, tool: "search", say: "rollout start date", found: 1 },
+    { round: 1, tool: "search", say: "launch Monday", found: 0 }
+  ],
+  calls: METERED,
+  ms: 9_412.5
 }
 
 // One valid call of every method; its type makes the compiler ask for a sample whenever a method is added.
@@ -156,6 +203,7 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
       session: "live",
       models: { answer: true, embedding: false },
       vectors: { embedded: 31, waiting: 2 },
+      notes: { read: 30, waiting: 3, failing: 1, failure: "bad_request", unembedded: 4 },
       backups: { newestAt: TIME, owed: true, failed: false, secondFolder: "behind" }
     }
   },
@@ -589,18 +637,9 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
     },
     result: { outcome: "settled", state: "confirmed", reason: "supported", chunks: ["c0ffee"] }
   },
-  "dev.extractUnit": {
-    params: { accountId: "fixture-small", source: "slack", objectId: "m-quoll-count" },
-    result: READ_UNIT
-  },
-  "dev.judgeDecisions": {
-    params: {
-      question: "Which day are the quolls counted on?",
-      older: { line: "We count the quolls on Mondays.", day: "2026-10-05" },
-      newer: { line: "From now on the quolls are counted on Thursdays, not Mondays.", day: "2026-10-28" }
-    },
-    result: { outcome: "judged", verdict: "supersedes", quotesFound: true }
-  }
+  "dev.rankEvidence": { params: { question: "Who counts the quolls?" }, result: RANKED },
+  "dev.deepAnswer": { params: { question: "When does the rollout start?", tools: ["search", "read"] }, result: DEEP_ANSWER },
+  "dev.answerCalls": { params: { answerId: "01JE0ANSWER" }, result: { calls: METERED } }
 }
 
 const BACKUPS = SAMPLES.health.result.backups
@@ -680,8 +719,9 @@ describe("the method table", () => {
       "dev.seed",
       "dev.embedQuestion",
       "dev.checkLine",
-      "dev.extractUnit",
-      "dev.judgeDecisions"
+      "dev.rankEvidence",
+      "dev.deepAnswer",
+      "dev.answerCalls"
     ])
   })
 
@@ -800,8 +840,9 @@ describe("the method table", () => {
       "dev.seed",
       "dev.embedQuestion",
       "dev.checkLine",
-      "dev.extractUnit",
-      "dev.judgeDecisions"
+      "dev.rankEvidence",
+      "dev.deepAnswer",
+      "dev.answerCalls"
     ])
     expect(METHOD_NAMES.filter((name) => METHODS[name].dev && METHODS[name].window)).toEqual([])
   })
@@ -887,6 +928,28 @@ describe("the method table", () => {
     ["vectors without the count of chunks that wait", { ...SAMPLES.health.result, vectors: { embedded: 31 } }],
     ["a negative count of vectors", { ...SAMPLES.health.result, vectors: { embedded: -1, waiting: 2 } }],
     ["a fractional count of chunks that wait", { ...SAMPLES.health.result, vectors: { embedded: 31, waiting: 0.5 } }],
+    ["no count of chunks read for search", { ...SAMPLES.health.result, notes: undefined }],
+    ["readings without the count of notes that wait for a vector", { ...SAMPLES.health.result, notes: { read: 30, waiting: 3 } }],
+    [
+      "a negative count of chunks read",
+      { ...SAMPLES.health.result, notes: { read: -1, waiting: 3, failing: 0, failure: null, unembedded: 4 } }
+    ],
+    [
+      "a fractional count of chunks that wait to be read",
+      { ...SAMPLES.health.result, notes: { read: 30, waiting: 0.5, failing: 0, failure: null, unembedded: 4 } }
+    ],
+    [
+      "a reading's failure told in words",
+      { ...SAMPLES.health.result, notes: { read: 30, waiting: 3, failing: 1, failure: "the request was rejected", unembedded: 4 } }
+    ],
+    [
+      "a fractional count of chunks that wait after a failed try",
+      { ...SAMPLES.health.result, notes: { read: 30, waiting: 3, failing: 1.5, failure: "timeout", unembedded: 4 } }
+    ],
+    [
+      "an unknown key among the readings",
+      { ...SAMPLES.health.result, notes: { read: 30, waiting: 3, failing: 0, failure: null, unembedded: 4, settled: 2 } }
+    ],
     ["no word on the backups", { ...SAMPLES.health.result, backups: undefined }],
     ["a newest backup taken on a day with no time", { ...SAMPLES.health.result, backups: { ...BACKUPS, newestAt: "2026-03-02" } }],
     ["no word on whether a fresh backup is owed", { ...SAMPLES.health.result, backups: { ...BACKUPS, owed: undefined } }],
@@ -1842,17 +1905,14 @@ describe("the method table", () => {
       expect(result.parse({ subject: null, facts: [] })).toStrictEqual({ subject: null, facts: [] })
     })
 
-    it.each(["issue", "pull_request", "document", "project", "repository", "channel", "topic"])(
-      "accepts a subject that is a %s",
-      (type) => {
-        const answered = { ...FACTS, subject: { ...FACTS.subject, type } }
+    it.each(["issue", "pull_request", "document", "project", "repository", "channel"])("accepts a subject that is a %s", (type) => {
+      const answered = { ...FACTS, subject: { ...FACTS.subject, type } }
 
-        expect(result.parse(answered)).toStrictEqual(answered)
-      }
-    )
+      expect(result.parse(answered)).toStrictEqual(answered)
+    })
 
-    it("accepts a subject of no source, as a topic is, and one the timeline holds no fact of", () => {
-      const answered = { subject: { ...FACTS.subject, type: "topic", source: null }, facts: [] }
+    it("accepts a subject the timeline holds no fact of", () => {
+      const answered = { subject: FACTS.subject, facts: [] }
 
       expect(result.parse(answered)).toStrictEqual(answered)
     })
@@ -1871,16 +1931,12 @@ describe("the method table", () => {
     })
 
     it.each([
-      ["only proposed", { status: "proposed" }],
-      ["disputed", { status: "disputed" }],
       ["of no value: nobody owns the issue", { valueKind: "none", valueKey: "", text: "" }],
       ["a state, with its category", { valueKind: "category", valueKey: "s-doing", text: "In Progress", category: "started" }],
       ["a day", { valueKind: "date", valueKey: "2026-11-21", text: "2026-11-21" }],
       ["a text", { valueKind: "text", valueKey: "cap retries at 3", text: "Cap retries at 3." }],
       ["dated from the making of its item", { basis: "created" }],
-      ["dated by a version that shows it", { basis: "observed" }],
-      ["dated by what a text stated", { basis: "stated" }],
-      ["dated by what was said", { basis: "said" }]
+      ["dated by a version that shows it", { basis: "observed" }]
     ])("accepts a stretch that is %s", (_label, changed) => {
       const answered = withStretch(changed)
 
@@ -1891,6 +1947,12 @@ describe("the method table", () => {
       ["facts without their subject", { facts: FACTS.facts }],
       ["a subject without its facts", { subject: FACTS.subject }],
       ["a subject of a kind the timeline has none of", { ...FACTS, subject: { ...FACTS.subject, type: "person" } }],
+      ["a topic, which the timeline no longer holds", { ...FACTS, subject: { ...FACTS.subject, type: "topic" } }],
+      ["a subject of no source", { ...FACTS, subject: { ...FACTS.subject, source: null } }],
+      ["a stretch that is only proposed", withStretch({ status: "proposed" })],
+      ["a stretch that is disputed", withStretch({ status: "disputed" })],
+      ["a stretch dated by what a text stated", withStretch({ basis: "stated" })],
+      ["a stretch dated by what was said", withStretch({ basis: "said" })],
       ["a subject with the account it is of", { ...FACTS, subject: { ...FACTS.subject, accountId: "acct-work" } }],
       [
         "a subject that does not say its source: one of no source says null",
@@ -2664,193 +2726,120 @@ describe("the method table", () => {
     })
   })
 
-  describe("dev.extractUnit", () => {
-    const { params, result } = METHODS["dev.extractUnit"]
-    const asked = SAMPLES["dev.extractUnit"].params
-    const read = READ_UNIT
-    const [decided, dated] = read.passed
+  describe("dev.rankEvidence", () => {
+    const { params, result } = METHODS["dev.rankEvidence"]
+    const asked = SAMPLES["dev.rankEvidence"].params
+    const hundred = Array.from({ length: 100 }, (_, index) => ({ ...RANKED_HIT, chunkId: `c${index}`, rank: index + 1 }))
 
-    it("takes an account, a source and an object, each named by one character or more", () => {
-      expect(params.parse({ accountId: "a", source: "s", objectId: "o" })).toStrictEqual({ accountId: "a", source: "s", objectId: "o" })
+    it("takes a question as long as answer.ask takes", () => {
+      expect(params.parse({ question: "q".repeat(2_000) })).toStrictEqual({ question: "q".repeat(2_000) })
     })
 
     it.each([
-      ["no account", { ...asked, accountId: undefined }],
-      ["an empty account id", { ...asked, accountId: "" }],
-      ["no source", { ...asked, source: undefined }],
-      ["an empty source", { ...asked, source: "" }],
-      ["no object", { ...asked, objectId: undefined }],
-      ["an empty object id", { ...asked, objectId: "" }],
-      ["an object id that is not a string", { ...asked, objectId: ["m-quoll-count"] }],
-      ["the unit's key beside the object: a unit is named by an object it holds", { ...asked, unitKey: "thread:m-quoll-count" }],
-      ["a flag to read the unit again: it is read again whatever its state", { ...asked, again: true }]
+      ["no question", {}],
+      ["a question of nothing but spaces", { question: "   " }],
+      ["a question longer than answer.ask takes", { question: "q".repeat(2_001) }],
+      ["a limit of its own: the ranking's is the fast path's", { ...asked, limit: 10 }]
     ])("rejects %s", (_label, value) => {
       expect(params.safeParse(value).success).toBe(false)
     })
 
-    it("counts what it dropped under each check made in code, and no other, in the order the checks are made", () => {
-      const [reading] = result.options
+    it("its result takes no hits, and a hundred, each shown", () => {
+      const none = { ...RANKED, hits: [], shown: [], opened: 0, stale: 0 }
+      const full = { ...RANKED, hits: hundred, shown: hundred.map((hit) => hit.chunkId) }
 
-      expect(Object.keys(reading.shape.dropped.shape)).toEqual([...EXTRACTION_DROP_REASONS])
-    })
-
-    it("its result takes a reading that passed nothing, and a passed statement of each speech act and predicate a claim is made of", () => {
-      const nothing = { ...read, proposed: 0, passed: [], stored: 0, dropped: { ...read.dropped, quote: 0, speech_act: 0 } }
-      const acts = ["states", "decides", "commits", "reports"].map((speechAct) => ({ ...dated, speechAct }))
-      const predicates = ["owner", "status", "due_date"].map((predicate) => ({ ...dated, predicate }))
-
-      expect(result.parse(nothing)).toStrictEqual(nothing)
-      expect(result.parse({ ...read, passed: [...acts, ...predicates] })).toStrictEqual({ ...read, passed: [...acts, ...predicates] })
-    })
-
-    it("its result takes each way a call can end with nothing read", () => {
-      const ended = [
-        ...["unreadable", "refused", "bad_request"].map((why) => ({ outcome: "unanswered", why })),
-        ...["gone", "not_read", "direct_message", "too_long", "no_model", "being_removed", "superseded"].map((why) => ({
-          outcome: "skipped",
-          why
-        }))
-      ]
-
-      for (const outcome of ended) expect(result.parse(outcome)).toStrictEqual(outcome)
+      expect(result.parse(none)).toStrictEqual(none)
+      expect(result.parse(full)).toStrictEqual(full)
     })
 
     it.each([
-      ["no outcome", { ...read, outcome: undefined }],
-      ["an outcome that is none of the three", { ...read, outcome: "stored" }],
-      ["a reading that does not say how many statements the model listed", { ...read, proposed: undefined }],
-      ["a reading that does not say how many claims it stored", { ...read, stored: undefined }],
-      ["a negative count", { ...read, stored: -1 }],
-      ["a reading with the ids of its claims in place of their number", { ...read, stored: ["made-up-claim"] }],
-      ["a reading with no counts of what it dropped", { ...read, dropped: undefined }],
-      ["a reading that does not count one of the checks", { ...read, dropped: { ...read.dropped, duplicate: undefined } }],
-      ["a reading that counts a check there is not", { ...read, dropped: { ...read.dropped, meaning: 0 } }],
-      ["a statement on line 0", { ...read, passed: [{ ...dated, line: 0 }] }],
-      ["a statement on half a line", { ...read, passed: [{ ...dated, line: 1.5 }] }],
-      ["a statement that proposes, which makes no claim", { ...read, passed: [{ ...decided, speechAct: "proposes" }] }],
-      ["a statement of a predicate the timeline does not keep", { ...read, passed: [{ ...dated, predicate: "title" }] }],
-      ["a statement on an item named by nothing", { ...read, passed: [{ ...dated, subject: "" }] }],
-      ["a statement with no subject", { ...read, passed: [{ ...dated, subject: undefined }] }],
-      ["a statement with its quote", { ...read, passed: [{ ...dated, quote: "due on the 21st" }] }],
-      ["a reading that names its derivation", { ...read, derivationId: "made-up-derivation" }],
-      ["an unanswered call with no reason", { outcome: "unanswered" }],
-      ["an unanswered call with a reason that is a skip's", { outcome: "unanswered", why: "no_model" }],
-      ["a skip with no reason", { outcome: "skipped" }],
-      ["a skip of a unit already read, which a call never meets: it reads the unit again", { outcome: "skipped", why: "already_read" }],
-      ["a skip with counts", { outcome: "skipped", why: "gone", proposed: 0 }]
+      ["a hundred and one hits", { ...RANKED, hits: [...hundred, { ...RANKED_HIT, rank: 100 }] }],
+      ["a hit placed 0th", { ...RANKED, hits: [{ ...RANKED_HIT, rank: 0 }] }],
+      ["a hit placed 101st", { ...RANKED, hits: [{ ...RANKED_HIT, rank: 101 }] }],
+      ["a hit found by no leg", { ...RANKED, hits: [{ ...RANKED_HIT, found: [] }] }],
+      ["a hit found by a leg the ranking does not have", { ...RANKED, hits: [{ ...RANKED_HIT, found: ["vector"] }] }],
+      ["a hit that does not say whether it settles something", { ...RANKED, hits: [{ ...RANKED_HIT, settled: undefined }] }],
+      ["a hit that does not say whether it is reserved", { ...RANKED, hits: [{ ...RANKED_HIT, reserved: undefined }] }],
+      ["a hit with its text", { ...RANKED, hits: [{ ...RANKED_HIT, text: "Count the quolls." }] }],
+      ["a hundred and one chunks shown", { ...RANKED, shown: Array.from({ length: 101 }, (_, index) => `c${index}`) }],
+      ["a chunk shown as nothing", { ...RANKED, shown: [""] }],
+      ["fewer than no chunks opened", { ...RANKED, opened: -1 }],
+      ["a time before it began", { ...RANKED, rankMs: -1 }],
+      ["no word of how the legs ended", { ...RANKED, legs: undefined }]
     ])("its result rejects %s", (_label, value) => {
       expect(result.safeParse(value).success).toBe(false)
     })
   })
 
-  describe("dev.judgeDecisions", () => {
-    const { params, result } = METHODS["dev.judgeDecisions"]
-    const asked = SAMPLES["dev.judgeDecisions"].params
-    const { older, newer } = asked
-    const judged = SAMPLES["dev.judgeDecisions"].result
+  describe("dev.deepAnswer", () => {
+    const { params, result } = METHODS["dev.deepAnswer"]
+    const asked = SAMPLES["dev.deepAnswer"].params
+    const nothing = { ...DEEP_ANSWER, lines: [], citations: [], trail: [] }
 
-    it("takes a question of 1 to 300 characters, and a line of 1 to 2,000 characters on each side", () => {
-      const shortest = { question: "?", older: { ...older, line: "5" }, newer: { ...newer, line: "3" } }
-      const longest = {
-        question: "q".repeat(300),
-        older: { ...older, line: "o".repeat(2_000) },
-        newer: { ...newer, line: "n".repeat(2_000) }
-      }
-
-      expect(params.parse(shortest)).toStrictEqual(shortest)
-      expect(params.parse(longest)).toStrictEqual(longest)
-    })
-
-    it("takes a day of the calendar on each side, a leap day among them", () => {
-      const leap = { ...asked, older: { ...older, day: "2024-02-29" }, newer: { ...newer, day: "2024-03-01" } }
-
-      expect(params.parse(leap)).toStrictEqual(leap)
+    it.each([[["search"]], [["read"]], [["timeline"]], [["timeline", "search", "read"]]])("takes the tools %j", (tools) => {
+      expect(params.parse({ ...asked, tools })).toStrictEqual({ ...asked, tools })
     })
 
     it.each([
-      ["no question", { ...asked, question: undefined }],
-      ["an empty question", { ...asked, question: "" }],
-      ["a question of 301 characters", { ...asked, question: "q".repeat(301) }],
-      ["no earlier decision", { ...asked, older: undefined }],
-      ["no later decision", { ...asked, newer: undefined }],
-      ["a side's line in place of the side", { ...asked, older: older.line }],
-      ["a side with no line", { ...asked, older: { day: older.day } }],
-      ["a side with an empty line", { ...asked, newer: { ...newer, line: "" } }],
-      ["a line of 2,001 characters", { ...asked, newer: { ...newer, line: "n".repeat(2_001) } }],
-      ["a side with no day", { ...asked, newer: { line: newer.line } }],
-      ["a side with a member more", { ...asked, older: { ...older, speaker: "made-up-speaker" } }],
-      ["a member more", { ...asked, verdict: "supersedes" }],
-      ["the two decisions in a list", { question: asked.question, decisions: [older, newer] }]
+      ["no tool", { ...asked, tools: [] }],
+      ["one tool twice", { ...asked, tools: ["search", "search"] }],
+      ["a tool no deeper search has", { ...asked, tools: ["browse"] }],
+      ["no tools named", { question: asked.question }],
+      ["no question", { tools: asked.tools }],
+      ["a question of nothing but spaces", { ...asked, question: "   " }],
+      ["a question longer than answer.ask takes", { ...asked, question: "q".repeat(2_001) }],
+      ["a meeting to ask it in", { ...asked, meetingId: "01JE0MEETING" }]
+    ])("rejects %s", (_label, value) => {
+      expect(params.safeParse(value).success).toBe(false)
+    })
+
+    it("its result takes every end a deeper search run at once comes to", () => {
+      const ended = [
+        { ...DEEP_ANSWER, state: "partial" },
+        { ...DEEP_ANSWER, state: "conflicting" },
+        { ...nothing, state: "not_recorded", reason: "deep_unavailable", calls: [] },
+        { ...nothing, state: "not_recorded", reason: "limit_reached" },
+        ...(["not_configured", "rate_limited", "provider_error"] as const).map((error) => ({ ...nothing, state: "failed", error }))
+      ]
+
+      for (const answer of ended) expect(result.parse(answer)).toStrictEqual(answer)
+    })
+
+    it.each([
+      ["an answer cancelled, which a run at once never is", { ...DEEP_ANSWER, state: "cancelled" }],
+      ["a failure of the core's own, which is refused as an error of the call", { ...nothing, state: "failed", error: "internal" }],
+      ["a failure of a core that died, which it then never told", { ...nothing, state: "failed", error: "interrupted" }],
+      ["no word of the calls it made", { ...DEEP_ANSWER, calls: undefined }],
+      ["a call with no role", { ...DEEP_ANSWER, calls: [{ ...METERED[0], role: "" }] }],
+      ["a call that used fewer than no tokens", { ...DEEP_ANSWER, calls: [{ ...METERED[0], outputTokens: -1 }] }],
+      ["a call that cost less than nothing", { ...DEEP_ANSWER, calls: [{ ...METERED[0], costUsd: -0.01 }] }],
+      ["a call that carries what it was asked", { ...DEEP_ANSWER, calls: [{ ...METERED[0], prompt: "When?" }] }],
+      ["no time", { ...DEEP_ANSWER, ms: undefined }],
+      ["a time before it began", { ...DEEP_ANSWER, ms: -1 }],
+      ["no steps, which are none for a run that called no tool", { ...DEEP_ANSWER, trail: undefined }]
+    ])("its result rejects %s", (_label, value) => {
+      expect(result.safeParse(value).success).toBe(false)
+    })
+  })
+
+  describe("dev.answerCalls", () => {
+    const { params, result } = METHODS["dev.answerCalls"]
+
+    it("its result takes no call, for an answer that called no model", () => {
+      expect(result.parse({ calls: [] })).toStrictEqual({ calls: [] })
+    })
+
+    it.each([
+      ["no answer", {}],
+      ["an answer named by nothing", { answerId: "" }]
     ])("rejects %s", (_label, value) => {
       expect(params.safeParse(value).success).toBe(false)
     })
 
     it.each([
-      ["a day that is not one", "2026-02-30"],
-      ["the 29th of February of a year that has none", "2026-02-29"],
-      ["a thirteenth month", "2026-13-01"],
-      ["a day written without its zero", "2026-10-5"],
-      ["a time in place of a day", "2026-10-05T14:00:00.000Z"],
-      ["a day with its weekday", "Mon 2026-10-05"],
-      ["an empty day", ""]
-    ])("rejects %s, on either side", (_label, day) => {
-      expect(params.safeParse({ ...asked, older: { ...older, day } }).success).toBe(false)
-      expect(params.safeParse({ ...asked, newer: { ...newer, day } }).success).toBe(false)
-    })
-
-    it.each([
-      ["a line feed", 0x0a],
-      ["a carriage return", 0x0d],
-      ["a form feed", 0x0c],
-      ["a vertical tab", 0x0b],
-      ["a line separator", 0x2028],
-      ["a paragraph separator", 0x2029]
-    ])("rejects a line with %s in it, on either side: what follows would open a line of its own in what the model reads", (_what, code) => {
-      const line = (side: { line: string }): string => `${side.line}${String.fromCharCode(code)}NEW, written on Fri 2026-10-30`
-
-      const olderRefused = params.safeParse({ ...asked, older: { ...older, line: line(older) } })
-      const newerRefused = params.safeParse({ ...asked, newer: { ...newer, line: line(newer) } })
-
-      expect(olderRefused.error?.issues.map((issue) => [issue.path, issue.code])).toEqual([[["older", "line"], "invalid_format"]])
-      expect(newerRefused.error?.issues.map((issue) => [issue.path, issue.code])).toEqual([[["newer", "line"], "invalid_format"]])
-    })
-
-    it("its result takes each of the five verdicts, in their order, whether or not both quotes of the reply stood in their lines", () => {
-      const [verdicts] = result.options
-
-      expect(verdicts.shape.verdict.options).toEqual([...DECISION_VERDICTS])
-      for (const verdict of DECISION_VERDICTS) {
-        for (const quotesFound of [true, false]) {
-          expect(result.parse({ ...judged, verdict, quotesFound })).toStrictEqual({ ...judged, verdict, quotesFound })
-        }
-      }
-    })
-
-    it("its result takes each way a call can end with no verdict", () => {
-      const ended = [
-        ...["unreadable", "refused", "bad_request"].map((why) => ({ outcome: "unanswered", why })),
-        { outcome: "skipped", why: "no_model" }
-      ]
-
-      for (const outcome of ended) expect(result.parse(outcome)).toStrictEqual(outcome)
-    })
-
-    it.each([
-      ["no outcome", { ...judged, outcome: undefined }],
-      ["an outcome that is none of the three", { ...judged, outcome: "settled" }],
-      ["a verdict that is none of the five", { ...judged, verdict: "replaces" }],
-      ["a verdict in capitals", { ...judged, verdict: "SUPERSEDES" }],
-      ["no verdict", { ...judged, verdict: undefined }],
-      ["a verdict that does not say whether its quotes stood", { ...judged, quotesFound: undefined }],
-      ["a verdict that says so in a word", { ...judged, quotesFound: "true" }],
-      ["a verdict with a quote of the reply", { ...judged, newQuote: "counted on Thursdays" }],
-      ["a verdict with the reply's basis", { ...judged, basis: "The later decision moves the day." }],
-      ["an unanswered call with no reason", { outcome: "unanswered" }],
-      ["an unanswered call with a reason that is a skip's", { outcome: "unanswered", why: "no_model" }],
-      ["an unanswered call with a verdict", { outcome: "unanswered", why: "refused", verdict: "same" }],
-      ["a skip with no reason", { outcome: "skipped" }],
-      ["a skip with a reason that is an unanswered call's", { outcome: "skipped", why: "refused" }],
-      ["a skip for a reason no pair is skipped for", { outcome: "skipped", why: "gone" }]
+      ["a call with no model", { calls: [{ ...METERED[0], model: undefined }] }],
+      ["a call without its cost, which is null when its price is not known", { calls: [{ ...METERED[0], costUsd: undefined }] }],
+      ["a call that used part of a token", { calls: [{ ...METERED[0], inputTokens: 4_200.5 }] }]
     ])("its result rejects %s", (_label, value) => {
       expect(result.safeParse(value).success).toBe(false)
     })
@@ -3304,8 +3293,9 @@ describe("the method table", () => {
       | "dev.seed"
       | "dev.embedQuestion"
       | "dev.checkLine"
-      | "dev.extractUnit"
-      | "dev.judgeDecisions"
+      | "dev.rankEvidence"
+      | "dev.deepAnswer"
+      | "dev.answerCalls"
     >()
     expectTypeOf<MethodParams<"hello">>().toEqualTypeOf<{ client: string; protocolVersion: number }>()
     expectTypeOf<MethodResult<"hello">>().toEqualTypeOf<{
@@ -3327,6 +3317,7 @@ describe("the method table", () => {
       session: SessionState
       models: { answer: boolean; embedding: boolean }
       vectors: { embedded: number; waiting: number }
+      notes: { read: number; waiting: number; failing: number; failure: string | null; unembedded: number }
       backups: { newestAt: string | null; owed: boolean; failed: boolean; secondFolder: "none" | "current" | "behind" | "unreachable" }
     }>()
     expectTypeOf<MethodParams<"shutdown">>().toEqualTypeOf<Record<string, never>>()
@@ -3666,23 +3657,23 @@ describe("the method table", () => {
 
   it("gives the method that reads the fact timeline its own parameter and result types", () => {
     interface Stretch {
-      status: "asserted" | "proposed" | "disputed"
+      status: "asserted"
       valueKind: "none" | "identity" | "category" | "date" | "text"
       valueKey: string
       text: string
       category: string | null
       validFrom: string
       validTo: string | null
-      basis: "recorded" | "created" | "observed" | "stated" | "said"
+      basis: "recorded" | "created" | "observed"
     }
 
     expectTypeOf<MethodParams<"facts.get">>().toEqualTypeOf<{ key: string }>()
     expectTypeOf<MethodResult<"facts.get">>().toEqualTypeOf<{
       subject: {
         id: string
-        type: "issue" | "pull_request" | "document" | "project" | "repository" | "channel" | "topic"
+        type: "issue" | "pull_request" | "document" | "project" | "repository" | "channel"
         label: string
-        source: string | null
+        source: string
       } | null
       facts: { predicate: string; single: boolean; current: Stretch[]; replaced: Stretch | null; history: Stretch[] }[]
     }>()
@@ -3818,40 +3809,6 @@ describe("the method table", () => {
             "supported" | "not_stated" | "contradicted" | "superseded" | "unordered" | "bad_pointer" | "pointer_mismatch" | "unavailable"
           chunks: string[]
         }
-    >()
-  })
-
-  it("gives the method that puts a unit to the extraction model its own parameter and result types", () => {
-    expectTypeOf<MethodParams<"dev.extractUnit">>().toEqualTypeOf<{ accountId: string; source: string; objectId: string }>()
-    expectTypeOf<MethodResult<"dev.extractUnit">>().toEqualTypeOf<
-      | {
-          outcome: "read"
-          proposed: number
-          passed: {
-            line: number
-            speechAct: "states" | "decides" | "commits" | "reports"
-            subject: string | null
-            predicate: "owner" | "status" | "due_date" | "decision"
-            value: string
-          }[]
-          stored: number
-          dropped: Record<ExtractionDropReason, number>
-        }
-      | { outcome: "unanswered"; why: "unreadable" | "refused" | "bad_request" }
-      | {
-          outcome: "skipped"
-          why: "gone" | "not_read" | "direct_message" | "too_long" | "no_model" | "being_removed" | "superseded"
-        }
-    >()
-    expectTypeOf<MethodParams<"dev.judgeDecisions">>().toEqualTypeOf<{
-      question: string
-      older: { line: string; day: string }
-      newer: { line: string; day: string }
-    }>()
-    expectTypeOf<MethodResult<"dev.judgeDecisions">>().toEqualTypeOf<
-      | { outcome: "judged"; verdict: DecisionVerdict; quotesFound: boolean }
-      | { outcome: "unanswered"; why: "unreadable" | "refused" | "bad_request" }
-      | { outcome: "skipped"; why: "no_model" }
     >()
   })
 })

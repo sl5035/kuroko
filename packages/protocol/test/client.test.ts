@@ -22,6 +22,7 @@ const HEALTH_RESULT: MethodResult<"health"> = {
   session: "idle",
   models: { answer: true, embedding: true },
   vectors: { embedded: 33, waiting: 0 },
+  notes: { read: 30, waiting: 0, failing: 0, failure: null, unembedded: 0 },
   backups: { newestAt: null, owed: false, failed: false, secondFolder: "none" }
 }
 

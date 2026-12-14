@@ -29,9 +29,8 @@ const ISSUE_TITLE = "ENG-101 Migrate billing to the new ledger service"
 const BEFORE = "the cutover is on friday"
 const MINE = "let me ask the wombat"
 const MEETING_TITLE = "Cutover check-in"
-/** A question none of whose words is in the sample workspace, so the core finds nothing and asks no model. */
+/** A question none of whose words is in the sample workspace: search by meaning still brings its chunks, and none of them answers it. */
 const BUDGET = "What is the budget?"
-const NOT_RECORDED = "Not recorded · Nothing in your sources matches the question."
 /** What the panel says when the core found nothing of the other side's to take as the question. */
 const NOTHING_HEARD =
   "Kuroko heard nothing from the other side in the last two minutes, so there is no question to answer. Type your question instead."
@@ -79,8 +78,8 @@ test("Answer has the core answer the last thing the other side said, shown as he
   const toolbar = await app.firstWindow()
   await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
   const core = await answeringCore(home, models)
-  // The question asked before the meeting goes to the model with no excerpt, as one the sources say nothing of: it is
-  // held apart here, and those asked in the meeting are counted from none.
+  // The question asked before the meeting goes to the model with the chunks nearest it, every chunk of so small a workspace,
+  // and no conversation: it is held apart here, and those asked in the meeting are counted from none.
   const sentBefore = () => models.requests().flatMap((request) => (request.kind === "text" && request.question === BUDGET ? [request] : []))
   const sentAsText = () => models.requests().flatMap((request) => (request.kind === "text" && request.question !== BUDGET ? [request] : []))
   await toolbar.getByTitle("Answers and chat").click()
@@ -91,8 +90,10 @@ test("Answer has the core answer the last thing the other side said, shown as he
   await expect(panel.getByRole("textbox", { name: "Question" })).toBeVisible()
   await expect(answerButton(panel)).toHaveCount(0)
   await ask(panel, BUDGET)
-  await expect(standing(panel, 0)).toHaveText(NOT_RECORDED)
-  expect(sentBefore()).toMatchObject([{ excerpts: [], said: [] }])
+  await expect(standing(panel, 0)).toHaveText(MODEL_SAID_NOT)
+  const { vectors } = await core.call("health", {})
+  expect(sentBefore()).toMatchObject([{ said: [], reply: "NOT_RECORDED" }])
+  expect(sentBefore()[0].excerpts).toHaveLength(vectors.embedded)
 
   // A meeting that a client of the test's own runs and keeps, so its lines need no audio. The other side asks who owns
   // the migration, and the user says something after it: the microphone's line is stored a second late.
@@ -130,11 +131,11 @@ test("Answer has the core answer the last thing the other side said, shown as he
   await expect(answers.first().getByText("Heard", { exact: true })).toHaveCount(0)
   // No window was made for the answer that arrived. That none takes the focus is checked where a screen lets it be read.
   expect(await windowCount(app, [toolbar, panel])).toBe(windowsBefore)
-  // The model was sent the question with the meeting's lines as what was said so far. They are context and no
-  // evidence: no excerpt is of the meeting, though a search finds it, and the line cites the tracker's record.
+  // The model was sent the meeting's lines as what was said so far: context, not evidence. No excerpt holds one, though a search
+  // finds them, and the line cites the issue. The sample's own meeting is a source, so the lines are looked for, not the kind.
   const conversation = [`Them: ${BEFORE}`, `Them: ${OWNER}`, `You: ${MINE}`]
   expect(sentAsText()).toMatchObject([{ question: OWNER, said: conversation, reply: `${OWNER_LINE} [E1]` }])
-  expect(sentAsText()[0].excerpts.filter(({ label }) => label.includes("source: meeting"))).toEqual([])
+  expect(sentAsText()[0].excerpts.filter(({ text }) => [BEFORE, OWNER, MINE].some((line) => text.includes(line)))).toEqual([])
   expect(sentAsText()[0].excerpts[0].label).toContain(ISSUE_TITLE)
   await panel.screenshot({ path: test.info().outputPath("heard.png") })
 
@@ -243,8 +244,8 @@ test("in a meeting started with Listen the user's own speech is never taken as t
   const hearing = await hearingCore(home, stt)
   const core = await answeringCore(home, models)
   await expect.poll(() => coreState(toolbar), { timeout: CORE_READY_MS }).toBe("ready")
-  // The question asked before the meeting goes to the model with no excerpt, as one the sources say nothing of: it is
-  // held apart here, and those asked in the meeting are counted from none.
+  // The question asked before the meeting goes to the model with the chunks nearest it, every chunk of so small a workspace,
+  // and no conversation: it is held apart here, and those asked in the meeting are counted from none.
   const sentBefore = () => models.requests().flatMap((request) => (request.kind === "text" && request.question === BUDGET ? [request] : []))
   const sentAsText = () => models.requests().flatMap((request) => (request.kind === "text" && request.question !== BUDGET ? [request] : []))
   await toolbar.getByTitle("Answers and chat").click()
@@ -253,9 +254,11 @@ test("in a meeting started with Listen the user's own speech is never taken as t
 
   // A question asked before the meeting is asked in none.
   await ask(panel, BUDGET)
-  await expect(standing(panel, 0)).toHaveText(NOT_RECORDED)
+  await expect(standing(panel, 0)).toHaveText(MODEL_SAID_NOT)
   await expect(answerButton(panel)).toHaveCount(0)
-  expect(sentBefore()).toMatchObject([{ excerpts: [], said: [] }])
+  const { vectors } = await core.call("health", {})
+  expect(sentBefore()).toMatchObject([{ said: [], reply: "NOT_RECORDED" }])
+  expect(sentBefore()[0].excerpts).toHaveLength(vectors.embedded)
 
   // Listen starts the shell's own meeting, which is not kept. The panel shows its transcript, with the button under it.
   await toolbar.getByRole("switch", { name: "Don't keep this meeting" }).click()

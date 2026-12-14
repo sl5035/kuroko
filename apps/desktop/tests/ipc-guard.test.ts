@@ -7,9 +7,13 @@ import {
   rendererSettingsPatch,
   settingsSection,
   settingsWindowOnly,
+  setupLink,
+  setupWindowOnly,
   sourceRef,
-  trustedFrame
+  trustedFrame,
+  userWindowOnly
 } from "../src/main/bridge/guard"
+import { SETUP_LINKS } from "../src/shared/setup"
 
 describe("IPC boundaries", () => {
   it("refuses subframes, missing frames and unowned renderers", () => {
@@ -61,8 +65,41 @@ describe("IPC boundaries", () => {
       expect(() => settingsWindowOnly(sender, "microphones:list")).toThrow("microphones:list answers the settings window alone")
     }
   })
-  it("rejects malformed patch containers", () => {
+  // Each of the guide's own requests is a press of the user's there: one opens the microphone, one has macOS show a prompt.
+  it("lets a request that answers the setup guide alone come from the setup guide, and from no other", () => {
+    expect(() => setupWindowOnly("setup", "setup:sound-check")).not.toThrow()
     for (const sender of ["settings", "chat", "main", null] as const) {
+      expect(() => setupWindowOnly(sender, "setup:sound-check")).toThrow("setup:sound-check answers the setup guide alone")
+    }
+  })
+  // Neither shows a model's output, and each has a row that records a shortcut and a button that asks for the microphone.
+  it("lets a request that answers the settings window and the setup guide come from either, and from no other", () => {
+    for (const sender of ["settings", "setup"] as const) expect(() => userWindowOnly(sender, "shortcuts:record")).not.toThrow()
+    for (const sender of ["chat", "main", null] as const) {
+      expect(() => userWindowOnly(sender, "shortcuts:record")).toThrow(
+        "shortcuts:record answers the settings window and the setup guide alone"
+      )
+    }
+  })
+  it("lets the setup guide set a shortcut's keys with what every window may change, and nothing else", () => {
+    expect(rendererSettingsPatch({ shortcuts: { toggleAll: "Control+Alt+H", chat: "" }, audioSource: "system" }, "setup")).toEqual({
+      shortcuts: { toggleAll: "Control+Alt+H", chat: "" },
+      audioSource: "system"
+    })
+    // It has no switch for either, and is marked finished by its own request alone.
+    expect(rendererSettingsPatch({ stealth: false, autoLaunch: true, setupFinished: true }, "setup")).toEqual({})
+    expect(() => rendererSettingsPatch({ shortcuts: { toggleAll: "K" } }, "setup")).toThrow(
+      "Invalid shortcuts: expected each a shortcut's keys or nothing, by action"
+    )
+  })
+  // No window marks the guide finished through its settings: the settings window may not either.
+  it("lets no window change whether the setup guide was finished", () => {
+    for (const sender of ["settings", "setup", "chat", "main", null] as const) {
+      expect(rendererSettingsPatch({ setupFinished: true }, sender)).toEqual({})
+    }
+  })
+  it("rejects malformed patch containers", () => {
+    for (const sender of ["settings", "setup", "chat", "main", null] as const) {
       for (const input of [null, false, "text", []]) expect(() => rendererSettingsPatch(input, sender)).toThrow()
     }
   })
@@ -74,8 +111,8 @@ describe("IPC boundaries", () => {
     expect(() => rendererSettingsPatch({ stealth: "no" }, "settings")).toThrow("Invalid stealth: expected true or false")
     expect(() => rendererSettingsPatch({ autoLaunch: 1 }, "settings")).toThrow("Invalid autoLaunch: expected true or false")
   })
-  // A shortcut takes its keys from every other app while Kuroko runs: only the window the user opens may bind one.
-  it("lets the settings window set a shortcut's keys or clear them, by action, and no other window", () => {
+  // A shortcut takes its keys from every other app while Kuroko runs: only a window that shows no model's output may bind one.
+  it("lets the settings window set a shortcut's keys or clear them, by action, and neither the toolbar nor the panel", () => {
     expect(rendererSettingsPatch({ shortcuts: { toggleAll: "Control+Alt+K" } }, "settings")).toEqual({
       shortcuts: { toggleAll: "Control+Alt+K" }
     })
@@ -180,6 +217,26 @@ describe("IPC boundaries", () => {
     expect(settingsSection("keys")).toBe("keys")
     for (const input of [undefined, null, "", "Keys", "diagnostics", "keys ", ["keys"], { section: "keys" }, 0]) {
       expect(settingsSection(input)).toBeNull()
+    }
+  })
+  // The shell holds the addresses: a window that named one could have any page opened, or any app an address starts.
+  it("accepts a page of the setup guide by its name, and never an address", () => {
+    for (const link of SETUP_LINKS) expect(setupLink(link)).toBe(link)
+    for (const input of [
+      undefined,
+      null,
+      "",
+      "slack",
+      "Slack-App",
+      "https://api.slack.com/apps",
+      "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+      "file:///Applications/Calculator.app",
+      "constructor",
+      ["slack-app"],
+      { link: "slack-app" },
+      0
+    ]) {
+      expect(setupLink(input)).toBeNull()
     }
   })
   it("accepts only a sane panel layout", () => {

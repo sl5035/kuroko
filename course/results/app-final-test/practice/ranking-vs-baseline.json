@@ -1,0 +1,127 @@
+{
+  "seeds": [
+    1001,
+    1008
+  ],
+  "questions": {
+    "all": 672,
+    "primary": 288,
+    "harm": 168
+  },
+  "gaps": {
+    "old": {
+      "missing": 0,
+      "failed": 0,
+      "ungraded": 0
+    },
+    "new": {
+      "missing": 0,
+      "failed": 0,
+      "ungraded": 0
+    }
+  },
+  "bar": {
+    "correct": 261,
+    "n": 288,
+    "accuracy": 0.90625,
+    "wilson": {
+      "low": 0.8670363813814833,
+      "high": 0.9347688211609299
+    },
+    "overWorkspaces": {
+      "low": 0.8679687500000001,
+      "high": 0.9340277777777778
+    },
+    "low": 0.8670363813814833,
+    "met": true
+  },
+  "lead": {
+    "new": 261,
+    "old": 127,
+    "n": 288,
+    "difference": 0.4652777777777778,
+    "wins": 136,
+    "losses": 2,
+    "p": 5.505537994671573e-38,
+    "met": true
+  },
+  "noHarm": {
+    "new": 163,
+    "old": 160,
+    "n": 168,
+    "difference": 0.017857142857142856,
+    "wins": 6,
+    "losses": 3,
+    "overWorkspaces": {
+      "low": -0.012053571428571292,
+      "high": 0.047619047619047616
+    },
+    "pairedWald": {
+      "low": -0.017037893786937798,
+      "high": 0.05275217950122351
+    },
+    "low": -0.017037893786937798,
+    "met": true
+  },
+  "time": {
+    "newMedianMs": 1860.5,
+    "oldMedianMs": 1679.5,
+    "newP95Ms": 2999.8499999999976,
+    "oldP95Ms": 2774.8999999999824,
+    "met": true
+  },
+  "ruleMet": true,
+  "reported": {
+    "everyQuestion": {
+      "n": 672,
+      "new": 614,
+      "old": 390
+    },
+    "byKind": {
+      "changed": {
+        "n": 320,
+        "new": 293,
+        "old": 159
+      },
+      "history": {
+        "n": 184,
+        "new": 158,
+        "old": 71
+      },
+      "unanswerable": {
+        "n": 48,
+        "new": 48,
+        "old": 48
+      },
+      "unchanged": {
+        "n": 120,
+        "new": 115,
+        "old": 112
+      }
+    },
+    "money": {
+      "new": {
+        "meanUsd": 0.01007769796686747,
+        "totalUsd": 6.691591450000002,
+        "meanInputTokens": 11586.08630952381,
+        "fromRecord": 19,
+        "notRecorded": 53
+      },
+      "old": {
+        "meanUsd": 0.005647545081967213,
+        "totalUsd": 3.7895027499999987,
+        "meanInputTokens": 5498.956845238095,
+        "fromRecord": 19,
+        "notRecorded": 144
+      }
+    },
+    "prepare": {
+      "new": null,
+      "old": null
+    }
+  },
+  "bootstrap": {
+    "seed": 20261213,
+    "resamples": 10000
+  }
+}

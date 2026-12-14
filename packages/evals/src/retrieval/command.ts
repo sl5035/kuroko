@@ -24,8 +24,8 @@ export async function runRetrieval(
   return EXIT_OK
 }
 
-/** The scores as lines of text: for each kind of search its recall at five and at ten and its mean reciprocal rank. */
-function table({ workspace, chunks, cannotShow, questions, embedding, scores }: RetrievalResult): string {
+/** The scores as lines of text: for each search its recall at five and at ten and its mean reciprocal rank. */
+function table({ workspace, chunks, cannotShow, questions, embedding, readings, scores }: RetrievalResult): string {
   const cell = (value: number): string => value.toFixed(3).padEnd(11)
   const rows = LEG_SET_NAMES.map((legSet) => {
     const { recallAt5, recallAt10, mrr } = scores[legSet]
@@ -34,6 +34,7 @@ function table({ workspace, chunks, cannotShow, questions, embedding, scores }: 
   return [
     `retrieval on the ${workspace} workspace: ${questions.answerable} questions with an answer, ${chunks} chunks`,
     `search by meaning uses ${embedding}`,
+    `the ranking's notes are ${readings}`,
     ...cannotShow.map((what) => `this workspace cannot show ${what}`),
     `  ${"".padEnd(9)}${"recall@5".padEnd(11)}${"recall@10".padEnd(11)}MRR`,
     ...rows,

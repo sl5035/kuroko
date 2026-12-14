@@ -1770,6 +1770,8 @@ describe("quitting during a meeting", () => {
       windows: { closeSettings: async () => {} },
       relay: { settled: async () => {} },
       meeting: made.controller,
+      // No sound check runs: the setup guide is not open.
+      soundCheck: { stop: () => {} },
       capture: { stop: () => void done.push(`capture stopped, running ${made.capture.running !== null}`) },
       core: { stop: async () => void done.push(`core stopped after ${made.core.methods().at(-1)}`) },
       setTimer: made.timers.setTimer,
