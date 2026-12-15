@@ -220,14 +220,17 @@ def deciding_table(a, freeze, verdict):
         )
         rows.append(f"\\multicolumn{{4}}{{@{{}}l}}{{\\textbf{{Verdict: {words}}}}} & & & {predicted(freeze['predictions'][said])} & \\textbf{{{held(v['met'])}}} \\\\")
     caption = (
-        "The six deciding comparisons, the four checks of no harm and the two verdicts, all fixed in the freeze before the workspaces "
-        "existed. Differences are in points on the same questions, positive when the first system is ahead, with 95\\% bootstrap "
-        "intervals over workspaces. Wins / losses count the questions only the first, or only the second, answered correctly. A "
+        "The six deciding comparisons, the four checks of no harm (non-inferiority checks) and the two verdicts, all fixed in the freeze "
+        "before the workspaces existed. Differences are in points on the same questions, positive when the first system is ahead, with "
+        "95\\% bootstrap intervals over workspaces. Wins / losses count the questions only the first, or only the second, answered "
+        "correctly, which are the discordant pairs. A "
         "deciding comparison holds when the first system leads by at least 5 points with Holm $p<0.05$. Predicted is what we wrote "
         "down before the run."
     )
     header = ["\\#", "Compared", "Questions", "Wins / losses", "Difference", "Holm $p$", "Predicted", "Held"]
-    return float_table("table*", "tab:fresh-deciding", caption, "@{}lp{0.23\\textwidth}p{0.19\\textwidth}cp{0.16\\textwidth}CCC@{}", header, rows)
+    ragged = ">{\\raggedright\\arraybackslash}"
+    columns = f"@{{}}l{ragged}p{{0.25\\textwidth}}{ragged}p{{0.17\\textwidth}}cp{{0.16\\textwidth}}CCC@{{}}"
+    return float_table("table*", "tab:fresh-deciding", caption, columns, header, rows)
 
 
 def primary_slice(a, key, value, version):
@@ -306,9 +309,12 @@ def reading_table(reading, costs):
 def chart(a):
     points_ = [(v, a.primary(v), a.time[v]["medianMs"]) for v in VERSIONS]
 
+    # Wilson intervals are not symmetric about the accuracy, so each bar's two halves are drawn apart.
     def coords(series):
         return "\n".join(
-            f"      ({ms:.0f}, {100 * p['accuracy']:.1f}) +- (0, {100 * (p['interval']['high'] - p['interval']['low']) / 2:.1f})" for _, p, ms in series
+            f"      ({ms:.0f}, {100 * p['accuracy']:.1f}) += (0, {100 * (p['interval']['high'] - p['accuracy']):.1f})"
+            f" -= (0, {100 * (p['accuracy'] - p['interval']['low']):.1f})"
+            for _, p, ms in series
         )
 
     baselines = [x for x in points_ if x[0] in BASELINES]
@@ -320,12 +326,14 @@ def chart(a):
     )
     times = [ms for _, _, ms in points_]
     ticks = ",".join(str(t) for t in CHART_TICKS if min(times) / 1.3 <= t <= max(times) * 1.3)
+    # More room on the right than the left, so that a label to the right of the slowest point stays inside the frame.
+    xmin, xmax = min(times) / 1.1, max(times) * 1.3
     return f"""\\begin{{tikzpicture}}
   \\begin{{axis}}[
     width=\\columnwidth, height=6.5cm, xmode=log, log ticks with fixed point, xtick={{{ticks}}},
     xlabel={{Median time to answer (ms, log scale)}}, ylabel={{Primary questions correct (\\%)}},
     legend pos=south east, legend style={{font=\\scriptsize}}, tick label style={{font=\\scriptsize}},
-    enlarge x limits=0.2, clip=false]
+    xmin={xmin:.0f}, xmax={xmax:.0f}, clip=false]
     \\addplot+[only marks, mark=*, error bars/.cd, y dir=both, y explicit] coordinates {{
 {coords(baselines)}
     }};
