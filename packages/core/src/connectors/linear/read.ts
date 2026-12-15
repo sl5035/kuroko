@@ -1,9 +1,21 @@
-import type { Batch, Cursor, SyncWindow } from "../contract"
+import { progressThrough, type Batch, type Cursor, type ReadProgress, type SyncWindow } from "../contract"
 import { SchemaDriftError, StreamGoneError } from "../errors"
 import type { LinearClient } from "./client"
 import { eventsOf, type KnownNames } from "./items"
 import { PAGE_SIZE } from "./queries"
-import { afterPage, EPOCH, isDue, nextSlice, readCursor, restingCursor, SETTLE_MS, shift, sliceStart, type ReadPlan } from "./slices"
+import {
+  afterPage,
+  EPOCH,
+  isDue,
+  nextSlice,
+  readCursor,
+  restingCursor,
+  SETTLE_MS,
+  shift,
+  sliceStart,
+  type ReadPlan,
+  type StreamCursor
+} from "./slices"
 import type { Scope } from "./streams"
 
 export interface ReadOptions {
@@ -57,7 +69,27 @@ export async function* readStream(
     // The batch that reaches the window names no time: a stream is read again at the time a batch names, sooner than its next poll.
     const resumeAt = done ? null : client.resumeAt(stream.page.points)
     sentBefore = client.sent()
-    yield { events, cursor: cursorNow, failures, ...(resumeAt === null ? {} : { resumeAt }) }
+    const progress = sliceProgress(cursorNow, floor, until)
+    yield {
+      events,
+      cursor: cursorNow,
+      failures,
+      ...(resumeAt === null ? {} : { resumeAt }),
+      ...(progress === undefined ? {} : { progress })
+    }
     if (done || resumeAt !== null) return
   }
+}
+
+/**
+ * How far a stream's first read has got, by the time everything before which is stored, on the way from `floor` to `until`;
+ * none once a read has caught up, and none for a read from the start of everything, which no time it knows of begins.
+ */
+export function sliceProgress(
+  { caughtUp, through }: Pick<StreamCursor, "caughtUp" | "through">,
+  floor: string,
+  until: string
+): ReadProgress | undefined {
+  if (caughtUp || floor === EPOCH) return undefined
+  return progressThrough(Date.parse(floor), Date.parse(through), Date.parse(until))
 }

@@ -222,10 +222,19 @@ describe("createFixtureConnector", () => {
     const connector = connectorOn(workspace({ "chat.jsonl": text }), 2)
 
     expect(await collect(connector.sync("chat", null, OPEN, NEVER))).toEqual([
-      { events: [first, second], cursor: cursorAfter(text, 2), failures: [] },
-      { events: [third, fourth], cursor: cursorAfter(text, 4), failures: [] },
+      { events: [first, second], cursor: cursorAfter(text, 2), failures: [], progress: { done: 2, total: 5 } },
+      { events: [third, fourth], cursor: cursorAfter(text, 4), failures: [], progress: { done: 4, total: 5 } },
       { events: [fifth], cursor: cursorAfter(text, 5), failures: [] }
     ])
+  })
+
+  test("says how many of the file's lines each batch that leaves more to read has gone through, from a cursor too", async () => {
+    const text = lines(...messages(6))
+    const connector = connectorOn(workspace({ "chat.jsonl": text }), 2)
+
+    const resumed = await collect(connector.sync("chat", cursorAfter(text, 1), OPEN, NEVER))
+
+    expect(resumed.map((batch) => batch.progress)).toEqual([{ done: 3, total: 6 }, { done: 5, total: 6 }, undefined])
   })
 
   test("its cursor is the number of lines it stands after and the hash of those lines, which is what tells a rewritten file", async () => {
@@ -413,11 +422,11 @@ describe("createFixtureConnector", () => {
     const batches = await collect(connector.sync("chat", null, OPEN, NEVER))
 
     expect(byLine(batches)).toEqual([
-      { events: [first], cursor: { line: 1 }, failures: [] },
-      { events: [], cursor: { line: 2 }, failures: [unnamed(2)] },
-      { events: [second], cursor: { line: 3 }, failures: [] },
-      { events: [], cursor: { line: 4 }, failures: [unnamed(4)] },
-      { events: [], cursor: { line: 5 }, failures: [unnamed(5)] }
+      { events: [first], cursor: { line: 1 }, failures: [], progress: { done: 1, total: 5 } },
+      { events: [], cursor: { line: 2 }, failures: [unnamed(2)], progress: { done: 2, total: 5 } },
+      { events: [second], cursor: { line: 3 }, failures: [], progress: { done: 3, total: 5 } },
+      { events: [], cursor: { line: 4 }, failures: [unnamed(4)], progress: { done: 4, total: 5 } },
+      { events: [], cursor: { line: 5 }, failures: [unnamed(5)], progress: { done: 5, total: 5 } }
     ])
     for (const [index, batch] of batches.entries()) {
       const rest = await collect(connector.sync("chat", batch.cursor, OPEN, NEVER))
@@ -433,12 +442,12 @@ describe("createFixtureConnector", () => {
     const early = await collect(connector.sync("chat", null, { end: at(2) }, NEVER))
 
     expect(early).toEqual([
-      { events: events.slice(0, 2), cursor: cursorAfter(text, 2), failures: [] },
+      { events: events.slice(0, 2), cursor: cursorAfter(text, 2), failures: [], progress: { done: 2, total: 5 } },
       { events: events.slice(2, 3), cursor: cursorAfter(text, 3), failures: [] }
     ])
     expect(await collect(connector.sync("chat", cursorAfter(text, 3), { end: at(2) }, NEVER))).toEqual([])
     expect(await collect(connector.sync("chat", cursorAfter(text, 3), { end: at(4) }, NEVER))).toEqual([
-      { events: events.slice(3), cursor: cursorAfter(text, 5), failures: [] }
+      { events: events.slice(3), cursor: cursorAfter(text, 5), failures: [], progress: { done: 5, total: 5 } }
     ])
   })
 
@@ -478,7 +487,7 @@ describe("createFixtureConnector", () => {
     const connector = connectorOn(workspace({ "chat.jsonl": text }), 2)
 
     expect(byLine(await collect(connector.sync("chat", null, OPEN, NEVER)))).toEqual([
-      { events: [first, second], cursor: { line: 5 }, failures: [] },
+      { events: [first, second], cursor: { line: 5 }, failures: [], progress: { done: 5, total: 7 } },
       { events: [third], cursor: { line: 7 }, failures: [] }
     ])
   })

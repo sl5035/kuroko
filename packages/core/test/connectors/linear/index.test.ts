@@ -53,6 +53,7 @@ import {
   NOW,
   pageOf,
   platformOn,
+  progressFrom,
   shown,
   SINCE,
   STAND_IN,
@@ -412,7 +413,8 @@ describe("a read of a stream through the Linear connector", () => {
       {
         events: [commentEvent(older, "public", "backfill")],
         cursor: { v: 1, through: "2026-11-27T00:00:00.000Z", caughtUp: false, spanMs: 1_209_600_000 },
-        failures: []
+        failures: [],
+        progress: progressFrom(SINCE, "2026-11-27T00:00:00.000Z")
       },
       { events: [commentEvent(newer, "public", "backfill")], cursor: { v: 1, through: UNTIL, caughtUp: true }, failures: [] }
     ])

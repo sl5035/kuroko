@@ -19,11 +19,13 @@ import { syncRequest, sweepRequest, type Candidates } from "../../src/ingest/acc
 import { calendarRequest } from "../../src/ingest/calendar"
 import { checkHandlers, checkRequest } from "../../src/ingest/check"
 import { disconnectAccount } from "../../src/ingest/disconnect"
+import { DERIVE_JOB } from "../../src/ingest/derive"
+import { createFirstReads, createPreparations, SETTLE_MS } from "../../src/ingest/firstReads"
 import { drain, enqueue, type RunSummary } from "../../src/ingest/jobs"
 import { syncStream } from "../../src/ingest/sync"
 import { KurokoError } from "../../src/platform/errors"
 import { memorySecrets, type Secrets } from "../../src/platform/secrets"
-import { sourcesHandlers, type SourcesDependencies } from "../../src/server/sources"
+import { sourcesHandlers, type SearchWork, type SourcesDependencies } from "../../src/server/sources"
 import {
   endSweep,
   giveUpSweep,
@@ -48,6 +50,7 @@ import {
   saveFailure,
   saveLimit,
   setAccountPaused,
+  writeChunk,
   type AccountIdentity,
   type CalendarRow,
   type CheckAnswer,
@@ -55,7 +58,10 @@ import {
   type SourceAccount,
   type StreamRef
 } from "../../src/store/index"
+import { deleteJobs } from "../../src/store/jobs"
+import { queueUnitForNotes } from "../../src/store/notes"
 import { createTestPlatform, ScriptedSource } from "../../src/testing/index"
+import { chunkOf } from "../index/support"
 import {
   ACCOUNT,
   afterMs,
@@ -90,6 +96,8 @@ interface Served {
 // How an account the core does not run is listed, whatever it stores: nothing of it is the core's to choose, check or hold.
 const UNMANAGED = {
   managed: false,
+  reading: null,
+  preparing: null,
   configured: false,
   containers: [],
   since: null,
@@ -103,10 +111,13 @@ const WORK = { accountId: ACCOUNT, source: "fixture", label: "A made-up workspac
 const NOTHING_HELD = { streams: [], events: 0, chunks: 0, failures: 0 }
 // What a stream says of its reading while no run has touched it, and what the list says of its reads where no job reads it.
 const NOT_READ = { lastOkAt: null, lastError: null }
-const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null }
+const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null, reading: null }
 // And in an account the core runs, while the stream was never read to its end, nothing is queued, limited or set aside, and no
-// sweep is held or was given up.
-const NOT_QUEUED = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: 0, sweepHeld: null, sweepFailed: null }
+// sweep is held or was given up. A stream read through has no first read under way.
+const NOT_QUEUED = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: 0, sweepHeld: null, sweepFailed: null, reading: null }
+// The first read of a stream of an account that is read, while no batch of it has said how far it got: one never read through.
+const UNTOLD = { fraction: null, leftMs: null }
+const FIRST_READ = { ...NOT_READ, ...NOT_QUEUED, reading: UNTOLD }
 
 // Two ids of the form a core draws for the accounts it connects: a source's secret is named after such an id.
 const OWN = "01JE0ACCT0000000000000000A"
@@ -137,6 +148,8 @@ const AS_CONNECTED = {
   check: null,
   secrets: [{ slot: "token", held: false }],
   candidate: null,
+  reading: null,
+  preparing: null,
   ...NOTHING_HELD
 }
 const MAYA: AccountIdentity = { ref: "linear:user:u-maya", name: "Maya Okafor" }
@@ -200,6 +213,9 @@ async function serving(bench: Bench = openBench(), served: Partial<Served> = {})
   const tracker = new ScriptedSource({ source: "linear" })
   tracker.stream("issues")
   const candidates: Candidates = new Map()
+  const firstReads = createFirstReads(bench)
+  // No embedding model and no reading model unless a test sets one: nothing then waits for a vector or to be read.
+  let work: SearchWork = { index: null, reads: false, embedHeld: null, readHeld: null }
   let woken = 0
   const wired: unknown[][] = []
   const dependencies: SourcesDependencies = {
@@ -214,6 +230,9 @@ async function serving(bench: Bench = openBench(), served: Partial<Served> = {})
     credentialsMayHaveChanged: () => void wired.push(["credentialsMayHaveChanged", held(secrets)]),
     foldersMayHaveChanged: () => void wired.push(["foldersMayHaveChanged", held(secrets)]),
     stopReads: (accountId) => void wired.push(["stopReads", accountId, held(secrets)]),
+    firstReads,
+    preparations: createPreparations(bench),
+    searchWork: () => work,
     stopChecks: (accountId) => void wired.push(["stopChecks", accountId, held(secrets)]),
     releaseGrant: (account) => void wired.push(["releaseGrant", account.id, held(secrets)])
   }
@@ -261,7 +280,26 @@ async function serving(bench: Bench = openBench(), served: Partial<Served> = {})
       heard.push(event.data.params.accountIds)
     }
   }
-  return { bench, tracker, secrets, candidates, peer, logger, logs: [bench.logger, logger], list, listed, told, wakes, wiring, check }
+  return {
+    bench,
+    tracker,
+    secrets,
+    candidates,
+    firstReads,
+    peer,
+    logger,
+    logs: [bench.logger, logger],
+    list,
+    listed,
+    told,
+    wakes,
+    wiring,
+    check,
+    /** Has the core make what a source brought searchable with these from now on. */
+    workWith(next: Partial<SearchWork>): void {
+      work = { ...work, ...next }
+    }
+  }
 }
 
 /** The methods over a bench that holds an account the core connected itself, whose token it holds. */
@@ -621,9 +659,10 @@ describe("sources.list", () => {
             check: { at: at(2), error: null, answer: LACKING },
             secrets: [{ slot: "token", held: true }],
             streams: [
-              { stream: "issues", ...NOT_READ, ...NOT_QUEUED },
-              { stream: "comments", ...NOT_READ, ...NOT_QUEUED }
-            ]
+              { stream: "issues", ...FIRST_READ },
+              { stream: "comments", ...FIRST_READ }
+            ],
+            reading: UNTOLD
           }
         ]
       })
@@ -672,7 +711,7 @@ describe("sources.list", () => {
 
     expect((await listed(OWN))?.streams).toEqual([
       { stream: "issues", lastOkAt: at(5), lastError: null, ...NOT_QUEUED, lagMs: 0 },
-      { stream: "comments", ...NOT_READ, ...NOT_QUEUED }
+      { stream: "comments", ...FIRST_READ }
     ])
     // The stream that is read no more keeps its row: only the listing leaves it out.
     expect(listStreams(bench.db, OWN).map(({ stream, lastError }) => ({ stream, lastError }))).toEqual([
@@ -773,6 +812,130 @@ describe("sources.list", () => {
     expect(await limits()).toEqual([null, null])
   })
 
+  test("lists how far each stream's first read has got and its time left, and the account's reads as one", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    saveAccountConfig(bench.db, OWN, { containers: ["team-quoll"], since: null, options: {} }, ["issues", "comments", "docs"])
+    markStreamOk(bench.db, { accountId: OWN, stream: "docs" }, { windowEnd: at(4), at: at(5) })
+    const { listed, firstReads } = await serving(bench)
+    const [issues, comments] = [
+      { accountId: OWN, stream: "issues" },
+      { accountId: OWN, stream: "comments" }
+    ]
+    firstReads.read(issues, { done: 100, total: 1_000 })
+    bench.clock.advance(30_000)
+    firstReads.read(issues, { done: 400, total: 1_000 })
+    const untoldOfOne = await listed(OWN)
+    firstReads.read(comments, { done: 0, total: 500 })
+    bench.clock.advance(30_000)
+    firstReads.read(comments, { done: 250, total: 500 })
+
+    const both = await listed(OWN)
+
+    // 300 of the issues' 1,000 went in 30,000 ms. The comments have told nothing yet, so neither the account's share nor its time left is known.
+    expect(untoldOfOne?.streams.map(({ stream, reading }) => [stream, reading])).toEqual([
+      ["issues", { fraction: 0.4, leftMs: 60_000 }],
+      ["comments", UNTOLD],
+      ["docs", null]
+    ])
+    expect(untoldOfOne?.reading).toEqual(UNTOLD)
+    // The issues' 600 left take 120,000 ms at their pace over 60,000 ms, the comments' 250 left 30,000 ms: the account takes the longer.
+    expect(both?.streams.map(({ reading }) => reading)).toEqual([
+      { fraction: 0.4, leftMs: 120_000 },
+      { fraction: 0.5, leftMs: 30_000 },
+      null
+    ])
+    expect(both?.reading).toEqual({ fraction: 650 / 1_500, leftMs: 120_000 })
+  })
+
+  test("lists no first read under way for a stream that halted, nor of an account that is paused", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    saveAccountConfig(bench.db, OWN, { containers: ["team-quoll"], since: null, options: {} }, ["issues", "comments"])
+    const { listed, firstReads } = await serving(bench)
+    firstReads.read({ accountId: OWN, stream: "comments" }, { done: 1, total: 4 })
+    firstReads.halted({ accountId: OWN, stream: "issues" })
+    const halted = await listed(OWN)
+    setAccountPaused(bench.db, OWN, true)
+
+    const paused = await listed(OWN)
+
+    expect(halted?.streams.map(({ reading }) => reading)).toEqual([null, { fraction: 0.25, leftMs: null }])
+    expect(halted?.reading).toEqual({ fraction: 0.25, leftMs: null })
+    expect([paused?.streams.map(({ reading }) => reading), paused?.reading]).toEqual([[null, null], null])
+  })
+
+  test("lists the read of a stream read through before as under way again where a batch said how far it got, as after it is read anew", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    saveAccountConfig(bench.db, OWN, { containers: ["team-quoll"], since: null, options: {} }, ["issues"])
+    markStreamOk(bench.db, { accountId: OWN, stream: "issues" }, { windowEnd: at(4), at: at(5) })
+    const { listed, firstReads } = await serving(bench)
+    const before = await listed(OWN)
+
+    firstReads.read({ accountId: OWN, stream: "issues" }, { done: 3, total: 4 })
+
+    expect(before?.reading).toBeNull()
+    expect((await listed(OWN))?.reading).toEqual({ fraction: 0.75, leftMs: null })
+  })
+
+  test("lists the work that makes a first read searchable once the read is over, with its time left, until nothing waits", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    saveAccountConfig(bench.db, OWN, { containers: ["team-quoll"], since: null, options: {} }, ["issues"])
+    const { listed } = await serving(bench)
+    const units = ["issue:1", "issue:2", "issue:3", "issue:4"].map((unitKey) => JSON.stringify([OWN, "fixture", unitKey]))
+    for (const key of units) enqueue(bench, { kind: DERIVE_JOB, key, payload: {} })
+    const whileReading = await listed(OWN)
+    markStreamOk(bench.db, { accountId: OWN, stream: "issues" }, { windowEnd: at(4), at: at(5) })
+    const atTheEnd = await listed(OWN)
+    for (const key of units.slice(0, 2)) deleteJobs(bench.db, DERIVE_JOB, key)
+    const halfway = await listed(OWN)
+    bench.clock.advance(SETTLE_MS)
+    const settled = await listed(OWN)
+    for (const key of units.slice(2)) deleteJobs(bench.db, DERIVE_JOB, key)
+
+    const done = await listed(OWN)
+
+    expect([whileReading?.reading, whileReading?.preparing]).toEqual([UNTOLD, null])
+    expect([atTheEnd, halfway].map((account) => account?.preparing)).toEqual([
+      { fraction: 0, leftMs: null, held: null },
+      { fraction: 0.5, leftMs: null, held: null }
+    ])
+    // 2 of the 4 went before the time was counted from, and none in the 30,000 ms since: the 2 left take as long again.
+    expect(settled?.preparing).toEqual({ fraction: 0.5, leftMs: 30_000, held: null })
+    expect([done?.reading, done?.preparing]).toEqual([null, null])
+  })
+
+  test("lists why the work that makes a first read searchable waits, and then no time left", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    saveAccountConfig(bench.db, OWN, { containers: ["team-quoll"], since: null, options: {} }, ["issues"])
+    markStreamOk(bench.db, { accountId: OWN, stream: "issues" }, { windowEnd: at(4), at: at(5) })
+    const chunk = chunkOf("the rollout starts on monday", { accountId: OWN })
+    writeChunk(bench.db, chunk)
+    queueUnitForNotes(bench.db, chunk, { dueAt: at(5), meetingDueAt: at(6) }, { loadedWorkspaces: false }, "find-2")
+    const { listed, workWith } = await serving(bench)
+    workWith({ reads: true, readHeld: "meeting" })
+    const inMeeting = await listed(OWN)
+    workWith({ readHeld: "over_cap", embedHeld: "unpriced_model" })
+    const capped = await listed(OWN)
+    workWith({ readHeld: null })
+    const going = await listed(OWN)
+    workWith({ reads: false })
+
+    // With no model to read it, the chunk waits for nothing.
+    const unread = await listed(OWN)
+
+    // The embedding's hold is not said: no vector waits.
+    expect([inMeeting, capped, going, unread].map((account) => account?.preparing)).toEqual([
+      { fraction: 0, leftMs: null, held: "meeting" },
+      { fraction: 0, leftMs: null, held: "over_cap" },
+      { fraction: 0, leftMs: null, held: null },
+      null
+    ])
+  })
+
   test("another account's limit is not shown", async () => {
     const bench = openBench()
     insertManagedAccount(bench.db, OWN_ACCOUNT)
@@ -781,8 +944,8 @@ describe("sources.list", () => {
     saveLimit(bench.db, { accountId: OTHER, resource: null, until: afterMs(60_000), at: at(0) })
     const { listed } = await serving(bench)
 
-    expect((await listed(OWN))?.streams).toEqual([{ stream: "issues", ...NOT_READ, ...NOT_QUEUED }])
-    expect((await listed(OTHER))?.streams).toEqual([{ stream: "issues", ...NOT_READ, ...NOT_QUEUED, limitedUntil: afterMs(60_000) }])
+    expect((await listed(OWN))?.streams).toEqual([{ stream: "issues", ...FIRST_READ }])
+    expect((await listed(OTHER))?.streams).toEqual([{ stream: "issues", ...FIRST_READ, limitedUntil: afterMs(60_000) }])
   })
 
   test("set aside counts the items a next try is planned for, and is 0 with none", async () => {
@@ -839,11 +1002,11 @@ describe("sources.list", () => {
     const { listed } = await serving(bench)
 
     expect((await listed(OWN))?.streams).toEqual([
-      { stream: "issues", ...NOT_READ, ...NOT_QUEUED, sweepHeld: { at: at(5), missing: 21, of: 25 } },
-      { stream: "comments", ...NOT_READ, ...NOT_QUEUED, sweepFailed: { at: at(6), error: "stream_gone" } },
+      { stream: "issues", ...FIRST_READ, sweepHeld: { at: at(5), missing: 21, of: 25 } },
+      { stream: "comments", ...FIRST_READ, sweepFailed: { at: at(6), error: "stream_gone" } },
       // A sweep that waits for its day, and a stream no sweep was planned for yet.
-      { stream: "docs", ...NOT_READ, ...NOT_QUEUED },
-      { stream: "archive", ...NOT_READ, ...NOT_QUEUED }
+      { stream: "docs", ...FIRST_READ },
+      { stream: "archive", ...FIRST_READ }
     ])
   })
 
@@ -1407,8 +1570,8 @@ describe("sources.configure", () => {
       containers: ["comments", "issues"],
       since: JUNE,
       streams: [
-        { stream: "issues", ...NOT_READ, ...NOT_QUEUED, nextRunAt: at(1) },
-        { stream: "comments", ...NOT_READ, ...NOT_QUEUED, nextRunAt: at(1) }
+        { stream: "issues", ...FIRST_READ, nextRunAt: at(1) },
+        { stream: "comments", ...FIRST_READ, nextRunAt: at(1) }
       ]
     })
     expect([await told(), wakes()]).toEqual([[[OWN]], 1])
@@ -1640,7 +1803,7 @@ describe("sources.configure", () => {
     expect([rows(bench.db, "source_event"), rows(bench.db, "sync_stream")]).toEqual([events, streams])
     expect(await listed(OWN)).toMatchObject({
       containers: ["issues"],
-      streams: [{ stream: "issues", ...NOT_READ, ...NOT_QUEUED, nextRunAt: at(0) }],
+      streams: [{ stream: "issues", ...FIRST_READ, nextRunAt: at(0) }],
       events: 1
     })
   })
@@ -1784,7 +1947,7 @@ describe("sources.configure", () => {
     await choose(peer, ["issues"], JANUARY)
 
     expect(rows(bench.db, "sync_stream")).toEqual([])
-    expect((await listed(OWN))?.streams).toEqual([{ stream: "issues", ...NOT_READ, ...NOT_QUEUED, nextRunAt: at(0) }])
+    expect((await listed(OWN))?.streams).toEqual([{ stream: "issues", ...FIRST_READ, nextRunAt: at(0) }])
   })
 
   test.each(["paused", "error"] as const)(
@@ -1924,7 +2087,7 @@ describe("sources.configure", () => {
     expect(answers).toEqual([successOf(1, {}), successOf(2, {})])
     expect(await listed(OWN)).toMatchObject({
       containers: ["issues"],
-      streams: [{ stream: "issues", ...NOT_READ, ...NOT_QUEUED, nextRunAt: at(0) }]
+      streams: [{ stream: "issues", ...FIRST_READ, nextRunAt: at(0) }]
     })
     expect(reads(bench)).toEqual([read("issues", at(0))])
     expect(await told()).toEqual([[OWN], [OWN]])
@@ -2110,13 +2273,27 @@ describe("sources.pause and sources.resume", () => {
     bench.clock.advance(MINUTE)
     const resumed = await peer.request(2, "sources.resume", { accountId: OWN })
 
-    const both = (nextRunAt: string | null) => ["issues", "comments"].map((stream) => ({ stream, ...NOT_READ, ...NOT_QUEUED, nextRunAt }))
+    // A paused account reads nothing, so none of its first reads is under way.
+    const both = (nextRunAt: string | null, reading: typeof UNTOLD | null) =>
+      ["issues", "comments"].map((stream) => ({ stream, ...FIRST_READ, nextRunAt, reading }))
     expect(chosen).toEqual([
-      expect.objectContaining({ status: "paused", configured: true, containers: ["issues", "comments"], since: JUNE, streams: both(null) }),
+      expect.objectContaining({
+        status: "paused",
+        configured: true,
+        containers: ["issues", "comments"],
+        since: JUNE,
+        streams: both(null, null),
+        reading: null
+      }),
       []
     ])
     expect(resumed).toEqual(successOf(2, {}))
-    expect(await listed(OWN)).toMatchObject({ status: "connected", containers: ["issues", "comments"], streams: both(at(2)) })
+    expect(await listed(OWN)).toMatchObject({
+      status: "connected",
+      containers: ["issues", "comments"],
+      streams: both(at(2), UNTOLD),
+      reading: UNTOLD
+    })
     expect(reads(bench)).toEqual([read("comments", at(2)), read("issues", at(2))])
   })
 

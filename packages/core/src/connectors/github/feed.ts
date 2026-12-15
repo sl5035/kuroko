@@ -1,6 +1,14 @@
 import { isDeepStrictEqual } from "node:util"
 import { z } from "zod"
-import type { Batch, Cursor, ItemFailure, SourceEvent, SyncWindow } from "../contract"
+import {
+  progressThrough,
+  type Batch,
+  type Cursor,
+  type ItemFailure,
+  type ReadProgress,
+  type SourceEvent,
+  type SyncWindow
+} from "../contract"
 import { readBody } from "../transport"
 import type { Client } from "./client"
 import { eventTime } from "./names"
@@ -39,6 +47,20 @@ export interface FeedSeams {
   pageSize?: number
 }
 
+/**
+ * How far a list's first read has got, by the newest change it read, on the way from `since` to `until`; none once a read has
+ * caught up, and none for a read of everything, as nothing says when its oldest change was made.
+ */
+export function feedProgress(
+  { caughtUp, from }: Pick<FeedCursor, "caughtUp" | "from">,
+  since: string | null,
+  until: string
+): ReadProgress | undefined {
+  if (caughtUp || since === null) return undefined
+  const start = Date.parse(since)
+  return progressThrough(start, from === null ? start : Date.parse(from), Date.parse(until))
+}
+
 /** Whether a read got anywhere between two cursors: to another second, or to more rows of the same one. */
 function moved(earlier: FeedCursor, later: FeedCursor): boolean {
   return later.from !== earlier.from || later.seen.length !== earlier.seen.length
@@ -64,7 +86,14 @@ export async function* syncFeed(
   let requests = 0
   /** What was read since the last batch, under the cursor that follows it. */
   function batch(resumeAt?: string): Batch {
-    const made = { events, cursor: state, failures, ...(resumeAt === undefined ? {} : { resumeAt }) }
+    const progress = feedProgress(state, since, until)
+    const made = {
+      events,
+      cursor: state,
+      failures,
+      ...(resumeAt === undefined ? {} : { resumeAt }),
+      ...(progress === undefined ? {} : { progress })
+    }
     events = []
     failures = []
     requests = 0

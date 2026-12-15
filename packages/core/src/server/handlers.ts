@@ -3,6 +3,7 @@ import type { AnswerEngine } from "../answer/engine"
 import type { ConnectorRegistry } from "../connectors/registry"
 import type { Retrieve } from "../index/types"
 import type { Candidates } from "../ingest/accounts"
+import type { FirstReads, Preparations } from "../ingest/firstReads"
 import { NOTE_VERSION } from "../ingest/notes"
 import type { Suggestions } from "../live/questions/suggestions"
 import type { Budget } from "../models/budget"
@@ -36,7 +37,7 @@ import { searchHandlers } from "./search"
 import { secretsHandlers } from "./secrets"
 import { sessionHandlers, type SessionService } from "./session"
 import { settingsHandlers } from "./settings"
-import { sourcesHandlers } from "./sources"
+import { sourcesHandlers, type SearchWork } from "./sources"
 import type { SttChoice } from "./stt"
 import { suggestionHandlers } from "./suggestions"
 import { usageHandlers } from "./usage"
@@ -90,6 +91,12 @@ export interface HandlerDependencies extends DevDependencies {
   configurationMayHaveChanged(): void
   /** Calls off whatever reads the account now. */
   stopReads(accountId: string): void
+  /** What the core knows of how far the first reads of the accounts' streams have got. */
+  firstReads: Pick<FirstReads, "of">
+  /** What the core knows of the work that makes what those reads brought searchable. */
+  preparations: Pick<Preparations, "look">
+  /** What makes what a source brought searchable now, and why any of it waits. */
+  searchWork(): SearchWork
   /** Calls off the check of the account that is under way: for an account on its way out alone. */
   stopChecks(accountId: string): void
   /** Told that a secret of the account was set: what waited for it is asked for. */

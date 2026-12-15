@@ -31,7 +31,8 @@ import {
   SUGGESTED_SHORTCUTS,
   suggestedFor,
   WORKING_STEPS,
-  type SetupProgress
+  type SetupProgress,
+  type Standing
 } from "../src/renderer/lib/setup"
 import { offeredSources, type Source } from "../src/renderer/lib/sources"
 import { SETUP_LINKS, SETUP_STEPS, type SetupFacts, type SoundCheckSource, type SoundCheckState } from "../src/shared/setup"
@@ -64,6 +65,8 @@ function account(source: string, configured: boolean, more: Partial<Source> = {}
     secrets: [],
     candidate: null,
     streams: [],
+    reading: null,
+    preparing: null,
     events: 0,
     chunks: 0,
     failures: 0,
@@ -584,6 +587,13 @@ describe("the guides to the sources", () => {
 })
 
 describe("how the list of sources marks one", () => {
+  /** An account of Slack connected with nothing wrong, read from the start as far as the core can tell. */
+  const reading = (fraction: number | null, leftMs: number | null): Source => account("slack", true, { reading: { fraction, leftMs } })
+  /** An account of Slack connected with nothing wrong, read through, whose reading is being made searchable. */
+  const preparing = (fraction: number, leftMs: number | null, held: "meeting" | null = null): Source =>
+    account("slack", true, { preparing: { fraction, leftMs, held } })
+  const stand = (accounts: Source[]): Standing | null => guideStateInWords("slack", accounts, NOW)
+
   it("is not at all while no account of it is connected", () => {
     expect(guideStateInWords("slack", [account("github", true)], NOW)).toBeNull()
   })
@@ -602,12 +612,43 @@ describe("how the list of sources marks one", () => {
     expect(guideStateInWords("google", [account("google", false)], NOW)).toEqual({ words: "Connected", mark: "well" })
   })
 
+  it("is that it is being read while an account connected with nothing wrong is read from the start, with the time left once known", () => {
+    expect(stand([reading(0.42, 480_000)])).toEqual({ words: "Reading, about 8 minutes left", mark: "well" })
+    expect(stand([reading(0.42, null)])).toEqual({ words: "Reading, 42% done", mark: "well" })
+    expect(stand([reading(null, null)])).toEqual({ words: "Reading", mark: "well" })
+    expect(stand([reading(0.42, null), account("slack", true)])).toEqual({ words: "Reading, 42% done", mark: "well" })
+  })
+
+  it("is the longest time left of several accounts read from the start, and no share of them, once each one's is known", () => {
+    expect(stand([reading(0.42, 480_000), reading(0.1, 7_200_000)])).toEqual({ words: "Reading, about 2 hours left", mark: "well" })
+    expect(stand([reading(0.42, 480_000), reading(0.1, null)])).toEqual({ words: "Reading", mark: "well" })
+  })
+
+  it("is that it gets ready for search once the reads are over, with the longest time left once each one's is known", () => {
+    expect(stand([preparing(0.4, 120_000)])).toEqual({ words: "Getting ready for search, about 2 minutes left", mark: "well" })
+    expect(stand([preparing(0.4, null)])).toEqual({ words: "Getting ready for search, 40% done", mark: "well" })
+    expect(stand([preparing(0.4, 120_000), preparing(0.1, 600_000)])).toEqual({
+      words: "Getting ready for search, about 10 minutes left",
+      mark: "well"
+    })
+    expect(stand([preparing(0.4, 120_000), preparing(0.1, null)])).toEqual({ words: "Getting ready for search", mark: "well" })
+  })
+
+  it("is that getting ready for search is paused while all of it waits, and that it reads while any account is still read", () => {
+    expect(stand([preparing(0.4, null, "meeting"), preparing(0.1, null, "meeting")])).toEqual({
+      words: "Getting ready for search, paused",
+      mark: "well"
+    })
+    expect(stand([preparing(0.4, 120_000), reading(0.42, null)])).toEqual({ words: "Reading, 42% done", mark: "well" })
+  })
+
   // Settings says of such an account that its credential was refused: the list never calls it connected.
   it("is that it needs attention while an account's credential was refused or its reading fails, whatever the others", () => {
     const attention = { words: "Needs attention", mark: "wrong" }
     expect(guideStateInWords("slack", [account("slack", true, REFUSED)], NOW)).toEqual(attention)
     expect(guideStateInWords("slack", [account("slack", true, { status: "error" })], NOW)).toEqual(attention)
     expect(guideStateInWords("slack", [account("slack", true), account("slack", true, REFUSED)], NOW)).toEqual(attention)
+    expect(stand([reading(0.42, 480_000), account("slack", true, REFUSED)])).toEqual(attention)
   })
 })
 

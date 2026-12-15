@@ -63,6 +63,8 @@ export function createFixtureConnector({ files, batchSize = DEFAULT_BATCH_SIZE, 
       const lines = (await files.readText(`${stream}${EXTENSION}`)).split("\n")
       // Appending is safe to repeat, so a file that no longer begins with the lines the cursor covers is read again from its start.
       const start = consumed.line <= lines.length && hashOf(lines.slice(0, consumed.line)) === consumed.hash ? consumed.line : 0
+      // A file that ends with a line break holds no line after it.
+      const total = lines.at(-1) === "" ? lines.length - 1 : lines.length
       const read = createHash("sha256")
       let batch: Batch = { events: [], cursor: consumed, failures: [] }
       for (const [index, line] of lines.entries()) {
@@ -79,7 +81,8 @@ export function createFixtureConnector({ files, batchSize = DEFAULT_BATCH_SIZE, 
         batch.cursor = { line: index + 1, hash: read.copy().digest("hex") }
         // A line that is not an event fills a batch as an event does: a long run of them must not be stored in one go.
         if (batch.events.length + batch.failures.length === batchSize) {
-          yield batch
+          // A batch its size closes says how far through the file it got: a short one ends the read.
+          yield { ...batch, progress: { done: index + 1, total } }
           batch = { events: [], cursor: batch.cursor, failures: [] }
         }
       }

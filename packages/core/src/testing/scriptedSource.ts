@@ -12,6 +12,7 @@ import {
   type ItemRef,
   personRef,
   type Reading,
+  type ReadProgress,
   type SourceEvent,
   type SyncWindow
 } from "../connectors/contract"
@@ -36,6 +37,7 @@ export interface ScriptedBatch {
   events: SourceEvent[]
   failures?: ItemFailure[]
   resumeAt?: string
+  progress?: ReadProgress
 }
 
 /** One step of what a stream's sync does: a batch to yield (its events alone will do), a wait, or a failure. */
@@ -281,8 +283,8 @@ function throwIfDue(step: ScriptedFailure, spent: Map<ScriptedFailure, number>):
 
 /** The batch a step of a sync stands for, as the test wrote it, with the cursor that follows it. */
 function batchOf(step: SourceEvent[] | ScriptedBatch, cursor: number): Batch {
-  const { events, failures = [], resumeAt }: ScriptedBatch = Array.isArray(step) ? { events: step } : step
-  return { events, cursor, failures, ...(resumeAt === undefined ? {} : { resumeAt }) }
+  const { events, failures = [], resumeAt, progress }: ScriptedBatch = Array.isArray(step) ? { events: step } : step
+  return { events, cursor, failures, ...(resumeAt === undefined ? {} : { resumeAt }), ...(progress === undefined ? {} : { progress }) }
 }
 
 /** The page a step of a listing stands for, with the cursor that follows it. */

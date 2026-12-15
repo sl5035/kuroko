@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
 import type { Batch, Cursor, SourceEvent } from "../../../src/connectors/contract"
-import { NEWEST_UNREAD_MS, REQUESTS_PER_BATCH, syncFeed, type FeedSeams } from "../../../src/connectors/github/feed"
+import { feedProgress, NEWEST_UNREAD_MS, REQUESTS_PER_BATCH, syncFeed, type FeedSeams } from "../../../src/connectors/github/feed"
 import { issueCommentEvents, issueEvents, reviewCommentEvents } from "../../../src/connectors/github/mapping"
 import { createRowReader } from "../../../src/connectors/github/rows"
 import type { GithubIssue } from "../../../src/connectors/github/schemas"
@@ -138,6 +138,16 @@ describe("the reading of a GitHub list from its cursor", () => {
     }
 
     expect(asked).toEqual(lists.map(([, list]) => [list, `${list}&since=2026-06-01T12:30:45Z`, `${list}&since=2026-06-01T12:30:45Z`]))
+  })
+
+  test("says how far a first read from the account's since has got by the newest change read, and nothing of a read of everything", () => {
+    const [since, until] = ["2026-06-01T00:00:00Z", "2026-06-11T00:00:00.000Z"]
+    const tenDays = 864_000_000
+
+    expect(feedProgress({ caughtUp: false, from: null }, since, until)).toEqual({ done: 0, total: tenDays })
+    expect(feedProgress({ caughtUp: false, from: "2026-06-03T12:00:00Z" }, since, until)).toEqual({ done: tenDays / 4, total: tenDays })
+    expect(feedProgress({ caughtUp: false, from: "2026-06-03T12:00:00Z" }, null, until)).toBeUndefined()
+    expect(feedProgress({ caughtUp: true, from: "2026-06-10T23:59:00Z" }, since, until)).toBeUndefined()
   })
 
   test("asks pages of the size it is handed", async () => {

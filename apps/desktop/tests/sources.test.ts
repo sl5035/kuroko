@@ -42,6 +42,9 @@ import {
   nothingOfferedInWords,
   offeredSources,
   otherWayInWords,
+  percentDone,
+  preparingInWords,
+  readingInWords,
   removalInWords,
   runFailureInWords,
   signInFailureInWords,
@@ -53,6 +56,7 @@ import {
   SWEEP_HELD_IN_WORDS,
   sweepFailureInWords,
   sweepHeldInWords,
+  timeLeftInWords,
   typedLabel,
   typedSecrets,
   whenReadInWords,
@@ -77,7 +81,7 @@ function at(year: number, month: number, day: number, hour = 9, minute = 0): str
 }
 
 /** What a stream says of its reading while no job of the core reads it. */
-const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null }
+const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null, reading: null }
 
 /** A source that is connected and holds nothing, as the core lists one it does not run itself, unless the test says more. */
 function source(accountId: string, more: Partial<Source> = {}): Source {
@@ -96,6 +100,8 @@ function source(accountId: string, more: Partial<Source> = {}): Source {
     secrets: [],
     candidate: null,
     streams: [],
+    reading: null,
+    preparing: null,
     events: 0,
     chunks: 0,
     failures: 0,
@@ -1671,6 +1677,78 @@ describe("the items of a source that could not be read, in words", () => {
   })
 })
 
+describe("about how long a read has left, in words", () => {
+  it("is less than a minute up to 59,999 ms, and a minute from 60,000", () => {
+    expect([0, 59_999, 60_000].map(timeLeftInWords)).toEqual(["less than a minute left", "less than a minute left", "about 1 minute left"])
+  })
+
+  it("is the nearest minute below the hour, and the nearest hour from 59.5 minutes", () => {
+    expect([89_999, 90_000, 3_569_999, 3_570_000].map(timeLeftInWords)).toEqual([
+      "about 1 minute left",
+      "about 2 minutes left",
+      "about 59 minutes left",
+      "about 1 hour left"
+    ])
+  })
+
+  it("is the nearest hour below the day, and the nearest day from 23.5 hours, with its thousands set apart", () => {
+    expect([5_399_999, 5_400_000, 84_599_999, 84_600_000, 129_600_000, 86_400_000_000].map(timeLeftInWords)).toEqual([
+      "about 1 hour left",
+      "about 2 hours left",
+      "about 23 hours left",
+      "about 1 day left",
+      "about 2 days left",
+      "about 1,000 days left"
+    ])
+  })
+})
+
+describe("a share of a read as a percent", () => {
+  // A share times 100 can fall a hair short of the whole number it is: 0.57 makes 56.99999999999999.
+  it("is the nearest whole percent", () => {
+    expect([0, 0.004, 0.42, 0.57].map(percentDone)).toEqual([0, 0, 42, 57])
+  })
+
+  it("is 100 only once the read is done", () => {
+    expect([0.994, 0.996, 1].map(percentDone)).toEqual([99, 99, 100])
+  })
+})
+
+describe("what an account's row says of its read from the start", () => {
+  it("says how far it has got and about how long it has left", () => {
+    expect(readingInWords({ fraction: 0.42, leftMs: 480_000 })).toBe("Reading: 42% done, about 8 minutes left")
+  })
+
+  it("says that the time left is being worked out until the core knows it", () => {
+    expect(readingInWords({ fraction: 0.42, leftMs: null })).toBe("Reading: 42% done, working out the time left")
+  })
+
+  // Some sources never tell how far a read has got: the words then promise no time left either.
+  it("says only that it reads where the core cannot tell how far it has got", () => {
+    expect(readingInWords({ fraction: null, leftMs: null })).toBe("Reading")
+    expect(readingInWords({ fraction: null, leftMs: 30_000 })).toBe("Reading: less than a minute left")
+  })
+})
+
+describe("what an account's row says of the work that makes its first read searchable", () => {
+  it("says how far it has got and about how long it has left, or that the time left is being worked out", () => {
+    expect(preparingInWords({ fraction: 0.75, leftMs: 60_000, held: null })).toBe("Getting ready for search: 75% done, about 1 minute left")
+    expect(preparingInWords({ fraction: 0, leftMs: null, held: null })).toBe("Getting ready for search: 0% done, working out the time left")
+  })
+
+  // A hold leaves no time to say: the work waits for the cap, a price or the meeting's end, and for no pace.
+  it("says why it waits, and what to do where the user can do something", () => {
+    const held = (hold: "over_cap" | "unpriced_model" | "meeting") => preparingInWords({ fraction: 0.5, leftMs: null, held: hold })
+    expect(held("over_cap")).toBe(
+      "Getting ready for search: 50% done. Paused: what Kuroko did by itself in the last 24 hours reached the cap. Usage says more."
+    )
+    expect(held("unpriced_model")).toBe(
+      "Getting ready for search: 50% done. Paused: Kuroko has no price for a model it uses. Under Models, choose Default."
+    )
+    expect(held("meeting")).toBe("Getting ready for search: 50% done. Paused until the meeting ends.")
+  })
+})
+
 describe("when a stream was last read", () => {
   const now = new Date(2026, 11, 5, 15, 30)
 
@@ -1798,11 +1876,14 @@ describe("how far behind a stream is, in words", () => {
 })
 
 describe("what a stream's row says beside when it was last read", () => {
-  type Reading = Pick<SourceStream, "lagMs" | "limitedUntil" | "setAside">
+  type Reading = Pick<SourceStream, "reading" | "lagMs" | "limitedUntil" | "setAside">
 
-  /** What is said of a stream with no lag, no limit and nothing set aside unless the test says more, a time's blank made a plain one. */
+  /**
+   * What is said of a stream that is read through, with no lag, no limit and nothing set aside unless the test says more, a
+   * time's blank made a plain one.
+   */
   function facts(more: Partial<Reading>, status: Source["status"] = "connected"): string[] {
-    const stream = { lagMs: 0, limitedUntil: null, setAside: 0, ...more }
+    const stream = { reading: null, lagMs: 0, limitedUntil: null, setAside: 0, ...more }
     return streamFactsInWords(stream, { status }, NOW).map((fact) => fact.replace(/\s/g, " "))
   }
 
@@ -1846,8 +1927,16 @@ describe("what a stream's row says beside when it was last read", () => {
     ])
   })
 
-  it("gives the facts in one order: the lag, the limit, what is set aside", () => {
-    expect(facts({ lagMs: 7_200_000, limitedUntil: at(2026, 12, 6, 15, 55), setAside: 3 })).toEqual([
+  it("says how far a read from the start has got, and its time left once known, where the core can tell", () => {
+    expect(facts({ reading: { fraction: 0.4, leftMs: 120_000 } })).toEqual(["40% read, about 2 minutes left"])
+    expect(facts({ reading: { fraction: 0.4, leftMs: null } })).toEqual(["40% read"])
+    expect(facts({ reading: { fraction: null, leftMs: null } })).toEqual([])
+  })
+
+  it("gives the facts in one order: the read from the start, the lag, the limit, what is set aside", () => {
+    const reading = { fraction: 0.4, leftMs: null }
+    expect(facts({ reading, lagMs: 7_200_000, limitedUntil: at(2026, 12, 6, 15, 55), setAside: 3 })).toEqual([
+      "40% read",
       "2 h behind",
       "Reading is limited until 3:55 PM",
       "3 items set aside to be read again"
