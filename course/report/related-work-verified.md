@@ -176,3 +176,23 @@ Note: the authors replaced the dataset with a cleaned version in September 2025.
 **LightMem.** Fang et al. (2026) cut the cost of a memory system by filtering input, summarising by topic and moving memory updates to an offline pass where only newer entries may update older ones. On LongMemEval_S knowledge-update questions with GPT-4o-mini it reports 83.1, against 76.9 for the full text and 68.0 for plain retrieval.
 
 **BEAM.** Tavakoli et al. (2026) generate 100 conversations up to 10M tokens, including coding projects, with 2,000 questions over ten memory skills. Two of these skills are knowledge update and contradiction resolution. Every model and method scored close to zero on contradiction resolution, and at most 0.45 on knowledge update at 100K tokens.
+
+## Added 2026-12-15
+
+Each paper below was checked against the arXiv API (title, authors, and the comments field for the venue) and its abstract. The report quotes no figure from any of them, only the claim in the second column. Papers whose arXiv record names no venue are cited as arXiv preprints.
+
+| Paper | What the report says | Where it was checked |
+|---|---|---|
+| Generative Agents (arXiv 2304.03442, UIST 2023) | Ranks memories by recency, importance and relevance | Section 4.1 of the paper ("combines relevance, recency, and importance"). Venue and DOI 10.1145/3586183.3606763 on Crossref |
+| MemGPT (arXiv 2310.08560) | Moves memory in and out of a limited context the way an operating system pages memory | Abstract: "virtual context management ... data movement between fast and slow memory" |
+| Li et al., RAG or Long-Context LLMs? (arXiv 2407.16833, EMNLP 2024 Industry) | Given enough resources, reading a long context beats RAG, at a much higher cost | Abstract: "when resourced sufficiently, LC consistently outperforms RAG ... RAG's significantly lower cost remains a distinct advantage" |
+| Longpre et al., Entity-Based Knowledge Conflicts (arXiv 2109.05052, EMNLP 2021) | Question answering models leaned on memorized answers | Abstract: "we measure their over-reliance on memorized information" |
+| Xie et al., Adaptive Chameleon or Stubborn Sloth (arXiv 2305.13300, ICLR 2024) | LLMs can be highly receptive to evidence that contradicts their training | Abstract: "LLMs can be highly receptive to external evidence even when that conflicts with their parametric memory" |
+| TimeQA, Chen et al. (arXiv 2108.06314, NeurIPS 2021 Datasets and Benchmarks) | A benchmark of time-sensitive questions | Abstract |
+| SituatedQA, Zhang and Choi (arXiv 2109.06157, EMNLP 2021) | Asks for the answer given when the question is asked | Abstract: "produce the correct answer to a question given the temporal or geographical context" |
+| FreshLLMs, Vu et al. (arXiv 2310.03214) | A benchmark of fast-changing knowledge of the world | Abstract: FreshQA "questions that require fast-changing world knowledge" |
+| GraphRAG, Edge et al. (arXiv 2404.16130) | Builds a graph of entities with summaries of their communities, and answers from text a model wrote at ingest | Abstract: an LLM derives an entity graph and pregenerates community summaries, which generate partial responses |
+| RAPTOR, Sarthi et al. (arXiv 2401.18059) | Builds a tree of recursive summaries, and retrieves from it | Abstract: "recursively embedding, clustering, and summarizing chunks ... retrieves from this tree" |
+| Panickssery et al., LLM Evaluators Recognize and Favor Their Own Generations (arXiv 2404.13076) | Judges prefer their own model's writing | Abstract: "an LLM evaluator scores its own outputs higher than others'" |
+
+The methods of statistics cited for the analysis: McNemar (1947, Psychometrika 12(2), DOI 10.1007/BF02295996), Wilson (1927, JASA 22(158), DOI 10.1080/01621459.1927.10502953) and Cohen (1960, Educational and Psychological Measurement 20(1), DOI 10.1177/001316446002000104), each on Crossref. Holm (1979, Scandinavian Journal of Statistics 6(2), 65 to 70) has no DOI and was checked against its JSTOR record. Efron and Tibshirani's book was published by Chapman and Hall in 1993.
