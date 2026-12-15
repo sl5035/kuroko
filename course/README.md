@@ -98,10 +98,11 @@ Z=$PWD/$R/freeze.json
 for f in $K/analysis/*; do cmp $f $R/${f##*/}; done
 ```
 
-`fresh.py` writes the report's tables of the fresh comparison from the kept files, and the loop prints nothing when they are the committed ones. The test beside it runs every script of the report on the kept results in the same way, and prints `OK` after 9 tests:
+`fresh.py` writes the report's tables of the fresh comparison from the kept files, and the loop prints nothing when they are the committed ones. `examples.py` writes the examples of the report's last appendix from `examples.json`. Its `gather` step wrote that file from the workspaces and from the data folders that the tutorial's `prepare` step makes, which calls models, and checked each prompt against the hash the run recorded, so the check below runs only `write`. The test beside them runs every script of the report on the kept results in the same way, and prints `OK` after 10 tests:
 
 ```
 python3 course/report/fresh.py --result $R --out $K/tables
+python3 course/report/examples.py write --result $R --out $K/tables
 for f in $K/tables/*.tex; do cmp $f course/report/tables/${f##*/}; done
 python3 -m unittest discover -s course/report -p "test_*.py"
 ```

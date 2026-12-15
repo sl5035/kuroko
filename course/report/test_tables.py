@@ -26,6 +26,7 @@ import sys
 import tempfile
 import unittest
 
+import examples
 import fresh
 from tables import cents, p_text, pct, pct_ci, points
 
@@ -74,6 +75,7 @@ class KeptResultsRebuildTheTables(unittest.TestCase):
         index = lambda name: kept("decision-index", name)
         first = lambda name: kept("timeline-comparison", name)
         run("fresh.py", "--result", kept("fresh-comparison"), "--out", cls.out)
+        run("examples.py", "write", "--result", kept("fresh-comparison"), "--out", cls.out)
         run("final.py", "--result", kept("app-final-test"), "--out", cls.out)
         run(
             "followup.py",
@@ -129,6 +131,12 @@ class Helpers(unittest.TestCase):
         self.assertEqual(p_text(0.001), "0.001")
         self.assertEqual(p_text(0.0456), "0.046")
         self.assertEqual(p_text(None), "n/a")
+
+    def test_tex_prints_every_character_of_a_source_as_it_is(self):
+        self.assertEqual(
+            examples.tex('50% of $5 & #1_a {b} ~^ \\ "x"'),
+            "50\\% of \\$5 \\& \\#1\\_a \\{b\\} \\textasciitilde{}\\textasciicircum{} \\textbackslash{} \\textquotedbl{}x\\textquotedbl{}",
+        )
 
     def test_cents(self):
         self.assertEqual(cents(0.0113), "1.13")

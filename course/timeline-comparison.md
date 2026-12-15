@@ -144,6 +144,7 @@ The kept run, in `course/results/fresh-comparison/`:
 | `causes-fresh.json` and `.tex` | Why each wrong answer to a primary question was wrong, and for every version how often the newest statement was shown. |
 | `recompute.py` and `recompute-output.txt` | A script that uses only Python's standard library and none of this repository's code, and what it printed: the accuracies, the deciding comparisons, the checks of no harm and the medians, from the raw files. |
 | `prepared.json`, `spend.json` and `summarize.py` | What each home's preparation cost, with its embeddings apart, what each step cost, and the script that adds them up from the run's own files. |
+| `examples.json` | What the report's last appendix quotes: five questions with the source lines that stated their values, the note model's reply to one chunk with the chunk it read, and the three prompts word for word. `course/report/examples.py gather` wrote it after the run, and `examples.py write` turns it into the appendix. |
 
 ## The first test
 

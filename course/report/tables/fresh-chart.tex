@@ -3,18 +3,18 @@
     width=\columnwidth, height=6.5cm, xmode=log, log ticks with fixed point, xtick={1000,1500,2000},
     xlabel={Median time to answer (ms, log scale)}, ylabel={Primary questions correct (\%)},
     legend pos=south east, legend style={font=\scriptsize}, tick label style={font=\scriptsize},
-    enlarge x limits=0.2, clip=false]
+    xmin=919, xmax=2116, clip=false]
     \addplot+[only marks, mark=*, error bars/.cd, y dir=both, y explicit] coordinates {
-      (1122, 53.8) +- (0, 3.6)
-      (1136, 57.5) +- (0, 3.6)
-      (1408, 72.4) +- (0, 3.3)
-      (1399, 97.6) +- (0, 1.1)
+      (1122, 53.8) += (0, 3.6) -= (0, 3.7)
+      (1136, 57.5) += (0, 3.6) -= (0, 3.6)
+      (1408, 72.4) += (0, 3.1) -= (0, 3.4)
+      (1399, 97.6) += (0, 0.9) -= (0, 1.4)
     };
     \addlegendentry{Baselines}
     \addplot+[only marks, mark=square*, error bars/.cd, y dir=both, y explicit] coordinates {
-      (1142, 54.2) +- (0, 3.6)
-      (1628, 70.4) +- (0, 3.3)
-      (1010, 91.0) +- (0, 2.1)
+      (1142, 54.2) += (0, 3.6) -= (0, 3.7)
+      (1628, 70.4) += (0, 3.2) -= (0, 3.4)
+      (1010, 91.0) += (0, 1.9) -= (0, 2.3)
     };
     \addlegendentry{Our methods}
     \node[font=\tiny, inner sep=4pt, anchor=north east] at (axis cs:1122,53.8) {rag};
