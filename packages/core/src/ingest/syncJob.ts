@@ -41,6 +41,7 @@ import { connectorOf, refetchRequest, SYNC_JOB, syncRequest, type ConnectorSeams
 import { appendBatch } from "./append"
 import { OTHER_IDENTITY, storeCheckAnswer } from "./check"
 import { failureCode, isoTime } from "./encoding"
+import type { FirstReads } from "./firstReads"
 import { enqueue, type JobHandlers } from "./jobs"
 
 /** The most batches one run of a stream's read stores before it goes back into the queue. */
@@ -78,6 +79,9 @@ export function createAccountStops(): AccountStops {
     }
   }
 }
+
+// The ends of a run after which nothing reads the stream until a check passes, a secret comes or the source lets it.
+const HALTING: ReadonlySet<RunOutcome["kind"]> = new Set(["secret_not_held", "auth_failed", "blocked"])
 
 /** How one run of a stream's read ended. What is written, and when the stream is read next, follow from this alone. */
 export type RunOutcome =
@@ -129,6 +133,8 @@ export interface SyncJobSeams extends ConnectorSeams {
   onFactsChanged(subjectIds: string[]): void
   /** Told the id of an account whose listing a run changed beyond its streams' own fields. */
   onChanged(accountId: string): void
+  /** Told how far each stream's first read has got, and when a run's end says something of it. */
+  firstReads: FirstReads
 }
 
 /** Raised when a batch asks for a pause until something that is no moment of the fixed form. */
@@ -189,6 +195,8 @@ export function syncHandlers(seams: SyncJobSeams): JobHandlers {
         const delayMs = settle(seams, ref, outcome, connector.capabilities.pollSeconds)
         if (delayMs !== undefined) enqueue(seams, { ...syncRequest(accountId, ref.stream), delayMs })
       })
+      if (outcome.kind === "current") seams.firstReads.caughtUp(ref)
+      else if (HALTING.has(outcome.kind)) seams.firstReads.halted(ref)
       const durationMs = Math.round(clock.monotonic() - startedAt)
       // A path is kept only in the form of a schema's keys and positions. A stream's name is not logged: it may be a channel's.
       const path = outcome.kind === "blocked" && outcome.path !== null ? { path: outcome.path } : {}
@@ -232,6 +240,7 @@ async function read(seams: SyncJobSeams, connector: Connector, ref: StreamRef, s
       stored.batches += 1
       stored.inserted += appended.inserted
       stored.failures += appended.failures
+      seams.firstReads.read(ref, batch.progress)
       if (appended.erasedAnswers.length > 0) seams.onAnswersErased(appended.erasedAnswers)
       if (appended.changedSubjects.length > 0) seams.onFactsChanged(appended.changedSubjects)
       // Asked for at once, as a request with a delay would put off a re-read that waits for an earlier item: it waits by itself.

@@ -15,6 +15,7 @@ import {
   remembered,
   rememberedReply,
   replyMemoryOf,
+  walkProgress,
   type ConversationCursor,
   type RememberedReply,
   type Walk
@@ -126,7 +127,8 @@ export async function* syncConversation(
   function batch(wait?: number): Batch {
     const cursorNow = walk === null ? state : { ...state, walk: { ...walk, paceUntil: isoOf(paceUntil) } }
     const resumeAt = wait === undefined ? {} : { resumeAt: new Date(clock.now() + wait).toISOString() }
-    const made = { events, cursor: cursorNow, failures, ...resumeAt }
+    const progress = walkProgress(cursorNow)
+    const made = { events, cursor: cursorNow, failures, ...resumeAt, ...(progress === undefined ? {} : { progress }) }
     events = []
     failures = []
     pending = false

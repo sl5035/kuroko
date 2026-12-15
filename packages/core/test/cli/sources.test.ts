@@ -68,6 +68,8 @@ const LISTED: Listed = {
   check: null,
   secrets: [{ slot: "token", held: true }],
   candidate: null,
+  reading: null,
+  preparing: null,
   streams: [],
   events: 0,
   chunks: 0,

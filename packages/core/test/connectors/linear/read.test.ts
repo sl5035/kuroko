@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest"
 import type { Batch, Cursor } from "../../../src/connectors/contract"
 import { SecretNotHeldError, StreamGoneError } from "../../../src/connectors/errors"
 import { commentEvent, personEvent } from "../../../src/connectors/linear/mapping"
-import { readStream, type ReadOptions } from "../../../src/connectors/linear/read"
+import { readStream, sliceProgress, type ReadOptions } from "../../../src/connectors/linear/read"
 import type { IssueNode } from "../../../src/connectors/linear/schemas"
 import { scopeOf } from "../../../src/connectors/linear/streams"
 import type { RecordedResponse, TestPlatform } from "../../../src/testing/index"
@@ -24,6 +24,7 @@ import {
   LATELY,
   MAY_HAVE_CHANGED,
   NEVER,
+  progressFrom,
   pageOf,
   platformOn,
   shown,
@@ -99,10 +100,17 @@ describe("a stream read in time slices", () => {
       {
         events: [commentEvent(older, "public", "backfill")],
         cursor: { v: 1, through: "2026-11-27T00:00:00.000Z", caughtUp: false, spanMs: 1_209_600_000 },
-        failures: []
+        failures: [],
+        progress: progressFrom(SINCE, "2026-11-27T00:00:00.000Z")
       },
       { events: [commentEvent(newer, "public", "backfill")], cursor: { v: 1, through: UNTIL, caughtUp: true }, failures: [] }
     ])
+  })
+
+  test("says how far a first read from since has got, and nothing of a read from the start of everything, nor once caught up", () => {
+    expect(sliceProgress({ caughtUp: false, through: LATELY }, SINCE, UNTIL)).toEqual(progressFrom(SINCE, LATELY))
+    expect(sliceProgress({ caughtUp: false, through: LATELY }, EPOCH, UNTIL)).toBeUndefined()
+    expect(sliceProgress({ caughtUp: true, through: UNTIL }, SINCE, UNTIL)).toBeUndefined()
   })
 
   test("starts a read with no since before the workspace was made", async () => {
@@ -312,7 +320,9 @@ describe("a stream read in time slices", () => {
       {
         events: [commentEvent(kept, "public", "backfill")],
         cursor: { v: 1, through: LATELY, caughtUp: false, slice: { end: UNTIL, after: AFTER, pages: 1 } },
-        failures: [{ source: "linear", kind: "comment", objectId: `comment:${idOf(2)}`, reason: "schema_drift" }]
+        failures: [{ source: "linear", kind: "comment", objectId: `comment:${idOf(2)}`, reason: "schema_drift" }],
+        // The slice under way is not stored yet: nothing of it counts until it ends.
+        progress: progressFrom(LATELY, LATELY)
       },
       { events: [], cursor: AT_WINDOW, failures: [] }
     ])
@@ -332,6 +342,7 @@ describe("a stream read in time slices", () => {
         events: [commentEvent(kept, "public", "backfill")],
         cursor: { v: 1, through: SINCE, caughtUp: false, slice: { end: "2026-11-27T00:00:00.000Z", after: AFTER, pages: 1 } },
         failures: [],
+        progress: progressFrom(SINCE, SINCE),
         resumeAt: "2026-12-06T12:00:01.440Z"
       }
     ])
@@ -508,7 +519,14 @@ describe("a stream read in time slices", () => {
     ])
     expect(outcomes.map(({ batches }) => batches)).toEqual([[], [], [], []])
     expect(ending).toStrictEqual({
-      batches: [{ events: [], cursor: { v: 1, through: "2026-11-27T00:00:00.000Z", caughtUp: false, spanMs: 604_800_000 }, failures: [] }],
+      batches: [
+        {
+          events: [],
+          cursor: { v: 1, through: "2026-11-27T00:00:00.000Z", caughtUp: false, spanMs: 604_800_000 },
+          failures: [],
+          progress: progressFrom(SINCE, "2026-11-27T00:00:00.000Z")
+        }
+      ],
       failure: undefined
     })
   })

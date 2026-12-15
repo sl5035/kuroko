@@ -161,6 +161,8 @@ const HIT = {
 // How a core lists an account it does not run itself, beside what the account holds, and a stream that no job reads.
 const UNMANAGED = {
   managed: false,
+  reading: null,
+  preparing: null,
   configured: false,
   containers: [],
   since: null,
@@ -170,7 +172,7 @@ const UNMANAGED = {
   secrets: [],
   candidate: null
 }
-const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null }
+const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null, reading: null }
 const ACCOUNT = {
   accountId: "fixture-plans",
   source: "fixture",
@@ -727,6 +729,34 @@ describe("kuroko status", () => {
       "    channel:random: last read at 2026-03-01T09:00:00.000Z, last run failed with ECONNRESET",
       "    channel:new: never read through",
       '  acct-side: linear "Tickets", paused, 0 events, 0 chunks, 0 failures',
+      ""
+    ])
+  })
+
+  test("prints how far each stream's first read has got and its time left, then how far the work that makes it searchable has got", async () => {
+    const streams = [
+      { stream: "channel:launch", lastOkAt: null, lastError: null, ...NOT_RUN, reading: { fraction: 0.425, leftMs: 480_000 } },
+      { stream: "channel:new", lastOkAt: null, lastError: null, ...NOT_RUN, reading: { fraction: null, leftMs: null } }
+    ]
+    const account = { source: "slack", status: "connected", ...UNMANAGED, events: 1, chunks: 2, failures: 0 }
+    const accounts = [
+      { ...account, accountId: "acct-reading", label: "Reading", streams },
+      { ...account, accountId: "acct-ready", label: "Going", streams: [], preparing: { fraction: 0.75, leftMs: 89_999, held: null } },
+      { ...account, accountId: "acct-new", label: "Untimed", streams: [], preparing: { fraction: 0, leftMs: null, held: null } },
+      { ...account, accountId: "acct-held", label: "Held", streams: [], preparing: { fraction: 0.5, leftMs: null, held: "meeting" } }
+    ]
+    const standIn = await answeringCore({ health: HEALTHY, "sources.list": { accounts } })
+    const host = ownHost()
+
+    expect(await runCommand(["status", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n").slice(14)).toEqual([
+      '  acct-reading: slack "Reading", connected, 1 event, 2 chunks, 0 failures',
+      "    channel:launch: never read through, first read under way, 42% of it, about 8 min left",
+      "    channel:new: never read through, first read under way",
+      '  acct-ready: slack "Going", connected, 1 event, 2 chunks, 0 failures, getting ready for search, 75% of it, about 1 min left',
+      '  acct-new: slack "Untimed", connected, 1 event, 2 chunks, 0 failures, getting ready for search, 0% of it',
+      '  acct-held: slack "Held", connected, 1 event, 2 chunks, 0 failures, getting ready for search, 50% of it, paused until the meeting ends',
       ""
     ])
   })

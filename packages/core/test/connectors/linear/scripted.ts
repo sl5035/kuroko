@@ -1,5 +1,5 @@
 import { z } from "zod"
-import type { Batch } from "../../../src/connectors/contract"
+import type { Batch, ReadProgress } from "../../../src/connectors/contract"
 import {
   createLinearClient,
   LINEAR_HOSTS,
@@ -40,6 +40,11 @@ export const UNTIL = "2026-12-06T11:59:55.000Z"
 export const SINCE = "2026-11-20T00:00:00.000Z"
 /** Where an account's reading starts, in a test whose read reaches its window with its first slice. */
 export const LATELY = "2026-12-01T00:00:00.000Z"
+
+/** How far a first read from `start` to the window has got once everything changed before `through` is stored. */
+export function progressFrom(start: string, through: string): ReadProgress {
+  return { done: Date.parse(through) - Date.parse(start), total: Date.parse(UNTIL) - Date.parse(start) }
+}
 /** When the made-up workspace was made, unless a test says another time. */
 const MADE = "2026-09-15T08:00:00.000Z"
 /** A cursor of Linear's own, as a page that has a next one gives it. */

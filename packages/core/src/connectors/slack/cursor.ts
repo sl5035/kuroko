@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { isoTimeSchema, VISIBILITIES, type Cursor, type SyncWindow } from "../contract"
+import { isoTimeSchema, progressThrough, VISIBILITIES, type Cursor, type ReadProgress, type SyncWindow } from "../contract"
 import { timeTs, tsTime } from "./mapping"
 import { tsSchema, USER_ID } from "./schemas"
 
@@ -195,6 +195,19 @@ export function forget(cursor: ConversationCursor, plannedAt: string): Conversat
   const kept = <T>(record: Readonly<Record<string, T>>): Record<string, T> =>
     Object.fromEntries(Object.entries(record).filter(([ts]) => ts > bound || held.has(ts)))
   return { ...cursor, messages: kept(cursor.messages), threads: kept(cursor.threads) }
+}
+
+/**
+ * How far a conversation's first walk has got: how much of its range it has read, back from the range's newest end, in
+ * milliseconds; none once a walk has ended, as every walk after that first one is short.
+ */
+export function walkProgress({ caughtUp, walk }: ConversationCursor): ReadProgress | undefined {
+  if (caughtUp || walk === null || walk.kind !== "backfill") return undefined
+  const latest = Date.parse(tsTime(walk.latest))
+  const oldest = Date.parse(tsTime(walk.oldest))
+  // Its first page is still to come before `next` is set, and once a page said there is no more, only threads are left to read.
+  const reached = walk.read ? oldest : walk.next === null ? latest : Date.parse(tsTime(walk.next))
+  return progressThrough(latest, reached, oldest)
 }
 
 /** What memory holds of the first message `ts`; null where it is not remembered. */

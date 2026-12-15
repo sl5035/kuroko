@@ -478,6 +478,66 @@ export function lagInWords(lagMs: number | null): string | null {
   return days === 1 ? t("1 day behind") : t("{count} days behind", { count: counted(days) })
 }
 
+const MINUTE_MS = 60_000
+
+/** About how long a read has left, in words that go inside a sentence: in minutes, hours or days, whichever is nearest. */
+export function timeLeftInWords(leftMs: number): string {
+  if (leftMs < MINUTE_MS) return t("less than a minute left")
+  const minutes = Math.round(leftMs / MINUTE_MS)
+  if (minutes < 60) return minutes === 1 ? t("about 1 minute left") : t("about {count} minutes left", { count: minutes })
+  const hours = Math.round(leftMs / HOUR_MS)
+  if (hours < 24) return hours === 1 ? t("about 1 hour left") : t("about {count} hours left", { count: hours })
+  const days = Math.round(leftMs / DAY_MS)
+  return days === 1 ? t("about 1 day left") : t("about {count} days left", { count: counted(days) })
+}
+
+/** A share of a read as the nearest whole percent, but 100 only for a read that is done. */
+export function percentDone(fraction: number): number {
+  return fraction >= 1 ? 100 : Math.min(99, Math.round(fraction * 100))
+}
+
+/** How far an account's read from the start has got and about how long it has left, as far as the core can tell. */
+export function readingInWords({ fraction, leftMs }: NonNullable<Source["reading"]>): string {
+  const left = leftMs === null ? null : timeLeftInWords(leftMs)
+  if (fraction === null) return left === null ? t("Reading") : t("Reading: {left}", { left })
+  const percent = percentDone(fraction)
+  return left === null
+    ? t("Reading: {percent}% done, working out the time left", { percent })
+    : t("Reading: {percent}% done, {left}", { percent, left })
+}
+
+/** How far the work that makes an account's first read searchable has got, and about how long it has left or why it waits. */
+export function preparingInWords({ fraction, leftMs, held }: NonNullable<Source["preparing"]>): string {
+  const percent = percentDone(fraction)
+  switch (held) {
+    case "over_cap":
+      return t(
+        "Getting ready for search: {percent}% done. Paused: what Kuroko did by itself in the last 24 hours reached the cap. Usage says more.",
+        { percent }
+      )
+    case "unpriced_model":
+      return t(
+        "Getting ready for search: {percent}% done. Paused: Kuroko has no price for a model it uses. Under Models, choose Default.",
+        { percent }
+      )
+    case "meeting":
+      return t("Getting ready for search: {percent}% done. Paused until the meeting ends.", { percent })
+    case null:
+      return leftMs === null
+        ? t("Getting ready for search: {percent}% done, working out the time left", { percent })
+        : t("Getting ready for search: {percent}% done, {left}", { percent, left: timeLeftInWords(leftMs) })
+  }
+}
+
+/** How far a stream's read from the start has got, in words; null where it is not under way or its source cannot tell. */
+function streamReadingInWords(reading: SourceStream["reading"]): string | null {
+  if (reading === null || reading.fraction === null) return null
+  const percent = percentDone(reading.fraction)
+  return reading.leftMs === null
+    ? t("{percent}% read", { percent })
+    : t("{percent}% read, {left}", { percent, left: timeLeftInWords(reading.leftMs) })
+}
+
 /** Until when a stream's reading is limited, in words that never say who limits it: the source, or a pace Kuroko keeps of its own. */
 function limitInWords(limitedUntil: string, now: Date): string {
   const until = new Date(limitedUntil)
@@ -494,16 +554,19 @@ function setAsideInWords(setAside: number | null): string | null {
     : t("{count} items set aside to be read again", { count: counted(setAside) })
 }
 
-/** What a stream's row says beside when it was last read: how far behind it is, until when it is limited, what is set aside. */
+/**
+ * What a stream's row says beside when it was last read: how far its read from the start has got, how far behind it is, until
+ * when it is limited, what is set aside.
+ */
 export function streamFactsInWords(
-  { lagMs, limitedUntil, setAside }: Pick<SourceStream, "lagMs" | "limitedUntil" | "setAside">,
+  { reading, lagMs, limitedUntil, setAside }: Pick<SourceStream, "reading" | "lagMs" | "limitedUntil" | "setAside">,
   { status }: Pick<Source, "status">,
   now: Date
 ): string[] {
   // A paused account is not behind: nothing is to be read while it rests.
   const lag = status === "paused" ? null : lagInWords(lagMs)
   const limit = limitedUntil === null ? null : limitInWords(limitedUntil, now)
-  return [lag, limit, setAsideInWords(setAside)].filter((fact) => fact !== null)
+  return [streamReadingInWords(reading), lag, limit, setAsideInWords(setAside)].filter((fact) => fact !== null)
 }
 
 /** What a row says of a stream whose sweep waits to be confirmed; null for a stream none waits for. */

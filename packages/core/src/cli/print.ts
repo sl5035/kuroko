@@ -2,6 +2,7 @@ import { isSourceName, SOURCE_SECRET_SLOTS, type DoctorCheck, type EventParams, 
 
 type Health = MethodResult<"health">
 type Account = MethodResult<"sources.list">["accounts"][number]
+type Preparing = NonNullable<Account["preparing"]>
 type Search = MethodResult<"search.query">
 type Seeded = MethodResult<"dev.seed">
 type Rebuilt = MethodResult<"index.rebuild">
@@ -64,6 +65,12 @@ const WITHDRAWN = "withdrawn: the check found against a line printed above: disr
 // What is said after the name of a backup that was put in place of the database.
 const RESTORED =
   "the database is as it was when that backup was taken; each source is swept again for what it deleted since, once Kuroko runs"
+// Why the work that makes a first read searchable waits, which also leaves no time left to say.
+const PAUSED: Readonly<Record<NonNullable<Preparing["held"]>, string>> = {
+  over_cap: "paused: what the core did by itself in the last 24 hours reached the cap",
+  unpriced_model: "paused: the core has no price for a model it uses",
+  meeting: "paused until the meeting ends"
+}
 // What is said after the days of a stretch, of how its first day is known: nothing where the source recorded the change.
 const BEGAN: Readonly<Record<Fact["basis"], string>> = {
   recorded: "",
@@ -358,19 +365,33 @@ function keepsNoSecret(source: string): boolean {
   return isSourceName(source) && SOURCE_SECRET_SLOTS[source].length === 0
 }
 
-function accountLines({ accountId, source, label, status, streams, events, chunks, failures }: Account): string[] {
+function accountLines({ accountId, source, label, status, streams, events, chunks, failures, preparing }: Account): string[] {
   const holds = [counted(events, "event"), counted(chunks, "chunk"), counted(failures, "failure")].join(", ")
+  const ready = preparing === null ? "" : preparingWords(preparing)
   return [
-    `${printable(accountId)}: ${printable(source)} ${printable(JSON.stringify(label))}, ${status}, ${holds}`,
-    ...streams.map(({ stream, lastOkAt, lastError, sweepHeld, sweepFailed }) => {
+    `${printable(accountId)}: ${printable(source)} ${printable(JSON.stringify(label))}, ${status}, ${holds}${ready}`,
+    ...streams.map(({ stream, lastOkAt, lastError, sweepHeld, sweepFailed, reading }) => {
       // A run reads a stream up to the moment it began, which for a made-up workspace can lie before the file's end.
-      const read = lastOkAt === null ? "never read through" : `last read at ${lastOkAt}`
+      const read = `${lastOkAt === null ? "never read through" : `last read at ${lastOkAt}`}${reading === null ? "" : readingWords(reading)}`
       const failed = lastError === null ? "" : `, last run failed with ${printable(lastError)}`
       const swept = sweepFailed === null ? "" : `, last sweep failed with ${printable(sweepFailed.error)} at ${sweepFailed.at}`
       const held = sweepHeld === null ? "" : `, a sweep is held: ${sweepHeld.missing} of ${counted(sweepHeld.of, "item")} were not listed`
       return `  ${printable(stream)}: ${read}${failed}${swept}${held}`
     })
   ]
+}
+
+/** How far a stream's first read has got, and about how long it has left, as far as the core can tell. */
+function readingWords({ fraction, leftMs }: NonNullable<Account["reading"]>): string {
+  const share = fraction === null ? "" : `, ${Math.floor(fraction * 100)}% of it`
+  const left = leftMs === null ? "" : `, about ${Math.max(1, Math.round(leftMs / 60_000))} min left`
+  return `, first read under way${share}${left}`
+}
+
+/** How far the work that makes an account's first read searchable has got, and about how long it has left or why it waits. */
+function preparingWords({ fraction, leftMs, held }: Preparing): string {
+  const left = held !== null ? `, ${PAUSED[held]}` : leftMs === null ? "" : `, about ${Math.max(1, Math.round(leftMs / 60_000))} min left`
+  return `, getting ready for search, ${Math.floor(fraction * 100)}% of it${left}`
 }
 
 /** A stretch on one line: its value, its days, how its first day is known, and what it is when it is no value the thing had. */
