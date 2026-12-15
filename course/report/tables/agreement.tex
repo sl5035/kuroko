@@ -1,5 +1,5 @@
 \begin{table}[t]
-\caption{The LLM judge against the author's blind grades by hand. Rows are the judge's verdict, columns the hand grade. Each cell counts the grades as drawn, and in brackets weights each drawn answer by its stratum's size, which estimates the table over every answer of the run.}
+\caption{The LLM judge against the author's blind grades by hand. The answers graded by hand were drawn from three groups: those the judge called incorrect, those it called correct where another system answered the same question wrongly, and those it called correct where every system was right. Rows are the judge's verdict, columns the hand grade. Each cell counts the grades as drawn, and in brackets weights each graded answer by how many answers of its group it stands for, which estimates the table over every answer of the run.}
 \label{tab:agreement}
 \small
 \begin{tabularx}{\columnwidth}{@{}lCC@{}}
