@@ -24,7 +24,7 @@ SLICES = [
     ("Later look-alike line", "lookAlike", [("none", "None"), ("echo", "Echo of the old value"), ("proposal", "Proposal not taken up"), ("narrower", "Narrower case")]),
     ("Newest statement among the top 8 hits", "newestShown", [("yes", "Yes"), ("no", "No")]),
     ("Where the last change was told", "lastChangePlace", [("chat", "Chat"), ("meeting", "Meeting"), ("document", "Document edit")]),
-    ("How the last change was worded", "lastChangeWording", [("same", "As the first statement"), ("other", "In other words"), ("reference", "By reference only")]),
+    ("How the last change was worded", "lastChangeWording", [("same", "As the first statement"), ("other", "Paraphrased"), ("reference", "By reference only")]),
 ]
 ASKS = [
     ("value-now", "Decision's value now"),
@@ -225,7 +225,8 @@ def deciding_table(a, freeze, verdict):
         "95\\% bootstrap intervals over workspaces. Wins / losses count the questions only the first, or only the second, answered "
         "correctly, which are the discordant pairs. A "
         "deciding comparison holds when the first system leads by at least 5 points with Holm $p<0.05$. Predicted is what we wrote "
-        "down before the run."
+        "down before the run. The index's median time leaves out embedding the question and ranking the chunks, which a script did "
+        "before the run."
     )
     header = ["\\#", "Compared", "Questions", "Wins / losses", "Difference", "Holm $p$", "Predicted", "Held"]
     ragged = ">{\\raggedright\\arraybackslash}"

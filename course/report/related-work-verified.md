@@ -196,3 +196,19 @@ Each paper below was checked against the arXiv API (title, authors, and the comm
 | Panickssery et al., LLM Evaluators Recognize and Favor Their Own Generations (arXiv 2404.13076) | Judges prefer their own model's writing | Abstract: "an LLM evaluator scores its own outputs higher than others'" |
 
 The methods of statistics cited for the analysis: McNemar (1947, Psychometrika 12(2), DOI 10.1007/BF02295996), Wilson (1927, JASA 22(158), DOI 10.1080/01621459.1927.10502953) and Cohen (1960, Educational and Psychological Measurement 20(1), DOI 10.1177/001316446002000104), each on Crossref. Holm (1979, Scandinavian Journal of Statistics 6(2), 65 to 70) has no DOI and was checked against its JSTOR record. Efron and Tibshirani's book was published by Chapman and Hall in 1993.
+
+## Added 2026-12-15, second pass
+
+Checked the same way, against the arXiv API (title, authors, comments field) and each abstract. The report quotes no figure from any of them. The two papers whose arXiv record names no venue, and the survey, are cited as arXiv preprints.
+
+| Paper | What the report says | Where it was checked |
+|---|---|---|
+| DPR, Karpukhin et al. (arXiv 2004.04906, EMNLP 2020) | Cited for dense retrieval | Abstract: "retrieval can be practically implemented using dense representations alone" |
+| Snodgrass and Ahn, A Taxonomy of Time in Databases (SIGMOD 1985, pages 236 to 246) | Temporal databases call the two clocks valid time and transaction time | Crossref, DOI 10.1145/318898.318921 (its title field drops the word "in"), and the authors' own copy of the paper, which names both times |
+| Xu et al., Knowledge Conflicts for LLMs: A Survey (arXiv 2403.08319) | Two values in the context that disagree are what the survey calls an inter-context conflict | Abstract: "three categories of knowledge conflicts: context-memory, inter-context, and intra-memory conflict" |
+| StreamingQA, Liška et al. (arXiv 2205.11388) | Asks for the answer at a given time | Abstract: "questions asked on a given date, to be answered from 14 years of time-stamped news articles" |
+| RealTime QA, Kasai et al. (arXiv 2207.13332) | Asks about fast-changing knowledge of the world | Abstract: "inquires about the current world ... weekly in this version" |
+| QMSum, Zhong et al. (arXiv 2104.05938, NAACL 2021) | Asks for summaries of a meeting in answer to a query, within one meeting | Abstract: "models have to select and summarize relevant spans of meetings in response to a query", 1,808 query-summary pairs over 232 meetings |
+| MeetingBank, Hu et al. (arXiv 2305.17529, ACL 2023) | A benchmark for summarizing city council meetings, within one meeting | Abstract: "a new benchmark dataset of city council meetings", with minutes aligned to segments of each meeting |
+
+The MemStrata sentence now also says that both of its papers are preprints by the system's developer, as Claim 8 above records. The Zep sentence now says that its GPT-4o-mini figures are on the questions about updated knowledge, as Claim 1 above records.
