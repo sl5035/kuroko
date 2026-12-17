@@ -199,9 +199,11 @@ def agreement_table(a):
         )
     rows.append(f"\\midrule\n\\multicolumn{{3}}{{@{{}}p{{0.95\\columnwidth}}}}{{{tail}}} \\\\")
     caption = (
-        "The LLM judge against the author's blind grades by hand. Rows are the judge's verdict, columns the hand grade. Each "
-        "cell counts the grades as drawn, and in brackets weights each drawn answer by its stratum's size, which estimates the "
-        "table over every answer of the run."
+        "The LLM judge against the author's blind grades by hand. The answers graded by hand were drawn from three groups: those "
+        "the judge called incorrect, those it called correct where another system answered the same question wrongly, and those "
+        "it called correct where every system was right. Rows are the judge's verdict, columns the hand grade. Each cell counts "
+        "the grades as drawn, and in brackets weights each graded answer by how many answers of its group it stands for, which "
+        "estimates the table over every answer of the run."
     )
     return float_table("table", "tab:agreement", caption, "@{}lCC@{}", ["LLM judge", "Hand: correct", "Hand: incorrect"], rows, width="\\columnwidth")
 
@@ -211,7 +213,7 @@ def reading_rows(pooled_home):
     rows = [("Statements of a decision's value read, all", s["all"])]
     for key, words in (("chat", "in chat"), ("meeting", "in a meeting"), ("document", "in a document")):
         rows.append((f"\\quad {words}", s["byPlace"][key]))
-    for key, words in (("first", "the first statement"), ("same", "a change in the same words"), ("other", "a change in other words"), ("reference", "a change by reference only")):
+    for key, words in (("first", "the first statement"), ("same", "a change in the same words"), ("other", "a paraphrased change"), ("reference", "a change by reference only")):
         rows.append((f"\\quad {words}", s["byWording"][key]))
     return rows
 

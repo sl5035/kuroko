@@ -11,7 +11,7 @@ The report asks how an LLM's context should be built so that answers stay curren
 | System | What the answer model is shown | Right |
 |---|---|---|
 | `decision-index` | Up to 12,000 characters of chunks, ranked by short notes a small model wrote, when the sources were read, on what each chunk settles | 91.0% |
-| `rag-wide` | As `rag-lines`, with 24 hits and a second search for newer texts. The best one-call baseline | 72.4% |
+| `rag-wide` | As `rag-lines`, with 24 hits and a second search for newer texts. The best retrieval baseline | 72.4% |
 | `timeline-wide` | `rag-wide`'s evidence with the fact timeline's records of each decision | 70.4% |
 | `rag-lines` | As `rag`, with each issue's change log and the day each line was written | 57.5% |
 | `timeline` | `rag`'s hits with the fact timeline's records of each decision | 54.2% |
@@ -20,10 +20,10 @@ The report asks how an LLM's context should be built so that answers stay curren
 
 In the runs' files and in [timeline-comparison.md](timeline-comparison.md), `rag` is `rag-new`, `timeline` is `timeline-full` and `timeline-wide` is `wide-full`. The other four names are the same. The presentation's run, in [`results/answers-presentation/`](results/answers-presentation/), has versions of its own called `rag` and `timeline`, which are not these.
 
-- **The first verdict held.** The decision index beat the best one-call baseline by 18.6 points (148 questions won, 14 lost) and the fact timeline by 36.8 points, and passed both of its checks of no harm.
+- **The first verdict held.** The decision index beat the best retrieval baseline by 18.6 points (148 questions won, 14 lost) and the fact timeline by 36.8 points, and passed both of its checks of no harm.
 - **The second verdict did not hold.** The fact timeline did not beat plain RAG (52 questions won, 49 lost), and it failed its check on facts that never changed, with 5 losses and no wins.
 - Both verdicts came out as predicted. The run cost $132.51 under a cap of $150.
-- Built into the app, the decision index answered 90.8% of the primary questions on 20 more workspaces no run had seen, against 35.1% for the app before it ([result](results/app-final-test/result.md)).
+- Rebuilt around the decision index and without the timeline, the app answered 90.8% of the primary questions on 20 more workspaces no run had seen, against 35.1% for the app before it ([result](results/app-final-test/result.md)).
 
 ## What is here
 
