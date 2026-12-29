@@ -2,6 +2,7 @@ import { describe, expect, onTestFinished, test } from "vitest"
 import { enqueue, type JobHandlers } from "../../src/ingest/jobs"
 import {
   createScheduler,
+  FAILED_RUN_REST_MS,
   type Held,
   MEETING_REST_MS,
   NOTHING_HELD,
@@ -620,7 +621,7 @@ describe("a scheduler that is told which kinds go first", () => {
     expect(jobs(bench)).toEqual([])
   })
 
-  // Only a look by kind names the index of open jobs: on a queue without that index it would end the background work.
+  // Only a look by kind names the index of open jobs: on a queue without that index it would fail.
   test("with no kind named first, the oldest goes first, in one reading of the queue", async () => {
     const bench = benchWithAnOlderKind()
     bench.db.exec("DROP INDEX job_one_open_per_key")
@@ -1030,21 +1031,96 @@ describe("stop", () => {
   })
 })
 
-describe("a queue that cannot be read", () => {
-  test("is logged by the error's name, ends the background work, and still lets the scheduler stop", async () => {
+describe("a queue that cannot be read or written", () => {
+  const FAILED = { level: "error", scope: "jobs", event: "scheduler_failed", fields: { error: "Error", code: "ERR_SQLITE_ERROR" } }
+
+  /** A bench with one due job, whose queue nothing can read until `mend` is called. */
+  function benchWithNoQueue(): { bench: Bench; mend(): void } {
     const bench = openBench()
     ask(bench, "attic")
-    const { scheduler, ran } = scheduling(bench)
     bench.db.exec("ALTER TABLE job RENAME TO job_okapi")
+    return { bench, mend: () => bench.db.exec("ALTER TABLE job_okapi RENAME TO job") }
+  }
+
+  test("is logged by the error's name and read again a minute later, and not a millisecond before: the background work goes on", async () => {
+    const { bench, mend } = benchWithNoQueue()
+    const { scheduler, ran } = scheduling(bench)
 
     await started(scheduler)
-    scheduler.wake()
+    mend()
+    bench.clock.advance(FAILED_RUN_REST_MS - 1)
+    await eventLoopTurn()
+    const before = [...ran]
+    bench.clock.advance(1)
+    await eventLoopTurn()
+
+    expect(FAILED_RUN_REST_MS).toBe(60_000)
+    expect(bench.logger.records).toEqual([FAILED])
+    expect(before).toEqual([])
+    expect(ran).toEqual(["attic"])
+    expect(jobs(bench)).toEqual([])
+  })
+
+  test("is tried and logged once a minute for as long as that lasts, however often the scheduler is woken meanwhile", async () => {
+    const { bench } = benchWithNoQueue()
+    const { scheduler } = scheduling(bench)
+
+    await started(scheduler)
+    for (let woken = 0; woken < 3; woken++) {
+      scheduler.wake()
+      await eventLoopTurn()
+    }
+    const inTheFirstMinute = bench.logger.records.length
+    bench.clock.advance(FAILED_RUN_REST_MS)
+    await eventLoopTurn()
+
+    expect(inTheFirstMinute).toBe(1)
+    expect(bench.logger.records).toEqual([FAILED, FAILED])
+  })
+
+  test("has a job whose end could not be stored run again, though its lease has not run out", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    bench.db.exec("CREATE TRIGGER job_stays BEFORE DELETE ON job BEGIN SELECT RAISE(ABORT, 'the disk is full'); END")
+    const { scheduler, ran } = scheduling(bench)
+
+    await started(scheduler)
+    const whileItCannotEnd = jobs(bench)
+    bench.db.exec("DROP TRIGGER job_stays")
+    bench.clock.advance(FAILED_RUN_REST_MS)
+    await eventLoopTurn()
+
+    expect(whileItCannotEnd).toMatchObject([{ key: "attic", status: "running", lockedUntil: expect.any(String) as string }])
+    expect(ran).toEqual(["attic", "attic"])
+    expect(jobs(bench)).toEqual([])
+  })
+
+  test("still lets the scheduler stop, at once and for good", async () => {
+    const { bench, mend } = benchWithNoQueue()
+    const { scheduler, ran } = scheduling(bench)
+    await started(scheduler)
+
+    await expect(scheduler.stop()).resolves.toBeUndefined()
+    mend()
+    bench.clock.advance(FAILED_RUN_REST_MS)
     await eventLoopTurn()
 
     expect(ran).toEqual([])
-    expect(bench.logger.records).toEqual([
-      { level: "error", scope: "jobs", event: "scheduler_failed", fields: { error: "Error", code: "ERR_SQLITE_ERROR" } }
-    ])
-    await expect(scheduler.stop()).resolves.toBeUndefined()
+    expect(bench.logger.records).toEqual([FAILED])
+  })
+
+  test("holds up no stop that came while the job was running whose end could not be stored", async () => {
+    const bench = openBench()
+    ask(bench, "attic")
+    bench.db.exec("CREATE TRIGGER job_stays BEFORE DELETE ON job BEGIN SELECT RAISE(ABORT, 'the disk is full'); END")
+    const { opened, open } = gate()
+    const { scheduler } = scheduling(bench, () => opened)
+    await started(scheduler)
+
+    const stopping = scheduler.stop()
+    open()
+
+    await expect(stopping).resolves.toBeUndefined()
+    expect(bench.logger.records).toEqual([FAILED])
   })
 })

@@ -11,7 +11,7 @@ export interface Scheduler {
   start(): void
   /**
    * Says that jobs may have been queued: the scheduler looks now, instead of when the next job it knows of falls due.
-   * While it rests in a meeting it looks once that rest is over.
+   * While it rests in a meeting, or after the queue failed, it looks once that rest is over.
    */
   wake(): void
   /** Stops taking jobs and calls off the one in flight; resolves once it has ended. What is still queued runs after the next start. */
@@ -45,6 +45,8 @@ export const NOTHING_HELD: Held = { kinds: [], until: null }
 
 /** How long the scheduler rests after each job while a meeting is live, in milliseconds. */
 export const MEETING_REST_MS = 200
+/** How long the scheduler rests, in milliseconds, after the queue itself could not be read or written, before it tries again. */
+export const FAILED_RUN_REST_MS = 60_000
 
 /** Builds the scheduler of a core; it does nothing until `start`. */
 export function createScheduler({
@@ -63,14 +65,14 @@ export function createScheduler({
   // Aborts at a stop. The job in flight holds its signal, so one that waits on a provider ends then, not when the provider lets it.
   const stopping = new AbortController()
   let woken = false
-  // Whether the wait under way is a meeting's rest, which no wake cuts short.
+  // Whether the wait under way is one that no wake cuts short: a meeting's rest, or the one after a run that failed.
   let resting = false
   let interrupt = (): void => {}
   let finished = Promise.resolve()
 
   /**
    * Waits so many milliseconds, or without end when given none, until `stop` cuts the wait short. `wake` does so too,
-   * but for the rest of a meeting.
+   * but while `resting`.
    */
   function rest(ms?: number): Promise<void> {
     return new Promise((resolve) => {
@@ -147,10 +149,26 @@ export function createScheduler({
     }
   }
 
+  /** Runs the queue until a stop: what the queue itself throws, such as a lock or a full disk, ends that run, and another follows. */
+  async function keepRunning(): Promise<void> {
+    while (!stopped) {
+      try {
+        await run()
+      } catch (err) {
+        // The isolation boundary: it is logged by name, and the core goes on serving meanwhile.
+        logger.error("jobs", "scheduler_failed", errorFields(err))
+        if (stopped) return
+        // No wake cuts this short: a try at a locked database holds the core's thread for as long as the lock is waited for.
+        resting = true
+        await rest(FAILED_RUN_REST_MS)
+        resting = false
+      }
+    }
+  }
+
   return {
     start() {
-      // The isolation boundary: whatever the queue itself throws is logged by name, and the core goes on serving without it.
-      finished = run().catch((err: unknown) => logger.error("jobs", "scheduler_failed", errorFields(err)))
+      finished = keepRunning()
     },
     wake() {
       woken = true
