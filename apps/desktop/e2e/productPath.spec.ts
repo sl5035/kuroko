@@ -27,7 +27,7 @@ const CAPTURE_READY_MS = 20_000
 const LINE_SHOWN_MS = 20_000
 
 /** What the other side says in a meeting before it asks, and what the user says after: the last line is the user's own. */
-const BEFORE = "the cutover is on friday"
+const BEFORE = "The cutover is on Friday."
 const MINE = "let me ask the wombat"
 /** A word of the user's line, and a word of the line the scripted speech-to-text provider says. No source holds either. */
 const MINE_WORD = "wombat"
