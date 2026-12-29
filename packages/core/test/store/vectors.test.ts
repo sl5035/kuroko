@@ -23,6 +23,7 @@ import {
   removeIndexPart,
   removeOrphanVectors,
   setAccountStatus,
+  setAsideEmbeddings,
   signBits,
   timeKey,
   vectorBytes,
@@ -453,6 +454,50 @@ describe("postponeEmbeddings", () => {
       { attempts: 1, nextAt: at(31), lastError: "unavailable" },
       { attempts: 0, nextAt: at(2), lastError: null }
     ])
+  })
+})
+
+describe("setAsideEmbeddings", () => {
+  test("has a chunk wait for nothing: it is given no more, rests no queue and counts among none that wait, and the others go on", () => {
+    const { db } = openVectorBench()
+    const index = wordIndex(db)
+    queueAll(db, index, [KEYS, LUNCH])
+
+    setAsideEmbeddings(db, index, [{ chunkRowid: rowidOf(db, "keys"), textHash: KEYS.textHash }], "bad_request")
+    const others = dueEmbeddings(db, index, { now: at(10), limit: 64 }).map((chunk) => chunk.title)
+    const next = nextEmbeddingAt(db, index)
+    setAsideEmbeddings(db, index, [{ chunkRowid: rowidOf(db, "lunch"), textHash: LUNCH.textHash }], "refused")
+
+    expect(others).toEqual(["lunch"])
+    expect(next).toBe(at(1))
+    expect(dueEmbeddings(db, index, { now: "9999-12-31T23:59:59.999Z", limit: 64 })).toEqual([])
+    expect(nextEmbeddingAt(db, index)).toBeUndefined()
+    expect(countVectors(db, index)).toEqual({ embedded: 0, waiting: 0 })
+    expect(queued(db).map(({ attempts, lastError }) => ({ attempts, lastError }))).toEqual([
+      { attempts: 1, lastError: "bad_request" },
+      { attempts: 1, lastError: "refused" }
+    ])
+  })
+
+  test("leaves a chunk that says something else by now as it waits, and queues one set aside anew once its text changes", () => {
+    const { db } = openVectorBench()
+    const index = wordIndex(db)
+    queueAll(db, index, [KEYS])
+    const edited = chunkOf("keys are rotated every month", { id: "keys" })
+    writeChunk(db, edited)
+
+    setAsideEmbeddings(db, index, [{ chunkRowid: rowidOf(db, "keys"), textHash: KEYS.textHash }], "bad_request")
+    const whileItWaits = queued(db)
+    setAsideEmbeddings(db, index, [{ chunkRowid: rowidOf(db, "keys"), textHash: edited.textHash }], "bad_request")
+    queueUnit(db, index, edited, at(5))
+    const asItWas = nextEmbeddingAt(db, index)
+    const again = chunkOf("keys are rotated every week", { id: "keys" })
+    writeChunk(db, again)
+    queueUnit(db, index, again, at(6))
+
+    expect(whileItWaits).toMatchObject([{ attempts: 0, nextAt: at(0), lastError: null }])
+    expect(asItWas).toBeUndefined()
+    expect(queued(db)).toMatchObject([{ textHash: again.textHash, attempts: 0, nextAt: at(6), lastError: null }])
   })
 })
 

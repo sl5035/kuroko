@@ -3,7 +3,7 @@ import type { Rank, Retrieval, RetrievedChunk } from "../index/types"
 import { valuesAppear } from "../index/words"
 import type { MeetingBrief } from "../ledger/brief"
 import type { LlmEvent, LlmImage, ModelRunner, RoleRequest } from "../models/types"
-import type { Clock } from "../platform/clock"
+import { localDay, type Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import { errorFields, type Logger } from "../platform/logger"
 import { recordReads } from "../store/answers"
@@ -408,7 +408,7 @@ async function generate(
   const screen = image !== undefined
   const notes = readSettings(db, logger)["answer.notes"].trim()
   const cached = [...(notes === "" ? [] : [fastNotes(notes)]), ...(brief === undefined ? [] : [fastBrief(brief)])]
-  const today = new Date(clock.now()).toISOString().slice(0, 10)
+  const today = localDay(clock.now(), clock.timeZone())
   const text = fastMessage({ today, evidence: pack.text, conversation, question: escapeWrapper(question), screen })
   const request: RoleRequest = {
     system: FAST_PROMPT.instructions,

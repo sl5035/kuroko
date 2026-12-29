@@ -390,7 +390,7 @@ function understood({ db, saidTo, briefFor }: AnswerEngineOptions, { question, m
   if (readMeeting(db, meetingId) === undefined) throw new RpcError("not_found", "no meeting has that id")
   // A meeting in session has heard words that are no line yet: the two minutes count back from those, as they will once they are stored.
   const { text, theirs } = readConversation(db, meetingId, saidTo(meetingId))
-  // The channel is the speaker: a question nobody typed is the other side's last line, and never one of the user's own.
+  // The channel is the speaker: a question nobody typed is the last thing the other side said, and never a line of the user's own.
   const taken = question ?? theirs.at(-1)
   if (taken === undefined) {
     throw new RpcError("invalid_params", "the other side said nothing in the meeting's last two minutes to take as the question", {

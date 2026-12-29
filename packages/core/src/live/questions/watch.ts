@@ -1,3 +1,4 @@
+import { hasEndMark } from "../../answer/conversation"
 import type { Budget } from "../../models/budget"
 import type { ModelRunner } from "../../models/types"
 import type { Cancel, Clock } from "../../platform/clock"
@@ -11,7 +12,7 @@ import type { MeetingChannel, MeetingLine } from "../../store/meetings"
 import { classify, type ClassifierResult } from "./classifier"
 import { namesIn, type NameLookup } from "./names"
 import { TRIGGER_PROMPT } from "./prompt"
-import { hasEndMark, isCandidate, judgedText, readLine, type LineFeatures } from "./rules"
+import { isCandidate, judgedText, readLine, type LineFeatures } from "./rules"
 
 /** The same channel's next line beginning within this long of the end of a turn with no end mark makes the two one turn. */
 export const SUPERSEDE_GAP_MS = 1_200

@@ -26,7 +26,7 @@ const OWNER = "Who owns ENG-101, the billing migration?"
 const OWNER_LINE = "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor)"
 const ISSUE_TITLE = "ENG-101 Migrate billing to the new ledger service"
 /** What the other side says before that, and what the user says after it: the last line of the meeting is the user's own. */
-const BEFORE = "the cutover is on friday"
+const BEFORE = "The cutover is on Friday."
 const MINE = "let me ask the wombat"
 const MEETING_TITLE = "Cutover check-in"
 /** A question none of whose words is in the sample workspace: search by meaning still brings its chunks, and none of them answers it. */
@@ -37,7 +37,7 @@ const NOTHING_HEARD =
 /** What the panel says in the place of an answer that went with the meeting it was asked in. */
 const ANSWER_GONE = "An answer that was here is no longer kept: the meeting it was asked in has been erased."
 /** What the other side says of the migration, its question about that, whose subject only the line before it names, and what it says next. */
-const SLIPPED = "the billing migration slipped again"
+const SLIPPED = "The billing migration slipped again."
 const WHO_OWNS_IT = "who owns it"
 const NEXT = "next up is the heron count"
 /** What the panel says of an answer whose model was sent what the search found, and said that it does not answer. */

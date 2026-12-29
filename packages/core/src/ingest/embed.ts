@@ -1,4 +1,4 @@
-import { ProviderError, type ModelRunner } from "../models/types"
+import { ProviderError, type ModelRunner, type ProviderFailure } from "../models/types"
 import type { Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import type { Logger } from "../platform/logger"
@@ -12,6 +12,8 @@ import {
   postponeNoteEmbeddings,
   queueUnembedded,
   queueUnembeddedNotes,
+  setAsideEmbeddings,
+  setAsideNoteEmbeddings,
   writeNoteVectors,
   writeVectors,
   type DueEmbedding,
@@ -54,6 +56,10 @@ const LONGEST_RETRY_MS = 30 * 60_000
 // A provider that asks for no wait at all is still given this long, so that a step taken again at once cannot hammer it.
 const SHORTEST_RETRY_MS = 1_000
 const QUEUE_PAGE_SIZE = 2_000
+// What a provider says of a request it will not serve however often it is sent: for a text in it, or for the request itself.
+const REFUSALS: ReadonlySet<ProviderFailure> = new Set(["bad_request", "refused"])
+// A text no embedding model has a reason to refuse: when this is refused too, the request is at fault and none of its texts.
+const PLAIN_TEXT = "Kuroko"
 
 /** What a chunk is embedded as: its title, a line break, and its text. */
 export function embeddingText({ title, text }: { title: string; text: string }): string {
@@ -71,7 +77,8 @@ export function vectorIndexInUse({ db, clock, models }: IndexSeams): VectorIndex
 
 /**
  * One step of the embedding worker: embeds the chunks that are due, at most 64, or once none is, the notes that are, and stores their
- * vectors. A provider's failure leaves them queued and both queues at rest till they are due; a step called off leaves them due.
+ * vectors. A provider's failure leaves them queued and both queues at rest till they are due; a step called off leaves them due. A
+ * text the provider refuses is set aside alone, and the others are embedded.
  */
 export async function embedBatch(seams: EmbedSeams, signal?: AbortSignal): Promise<EmbedResult> {
   const { db, clock } = seams
@@ -121,6 +128,16 @@ interface Batch {
   postpone(nextAt: (attempts: number) => string, error: string): void
   /** Stores a vector for each text, in order, and returns how many were stored. */
   store(vectors: Float32Array[], at: string): number
+  /** Sets every text aside as one the model refuses. */
+  setAside(error: string): void
+  /** The batch as two, in order: of one text, the second is empty. */
+  halves(): [Batch, Batch]
+}
+
+/** Cuts a list in two, in order; the first part is the longer by one when their number is odd. */
+function halvesOf<Item>(items: Item[]): [Item[], Item[]] {
+  const middle = Math.ceil(items.length / 2)
+  return [items.slice(0, middle), items.slice(middle)]
 }
 
 function chunkBatch(db: Db, index: VectorIndex, due: DueEmbedding[]): Batch {
@@ -142,6 +159,11 @@ function chunkBatch(db: Db, index: VectorIndex, due: DueEmbedding[]): Batch {
         return vector === undefined ? [] : [{ chunkRowid, textHash, vector }]
       })
       return writeVectors(db, index, made, at)
+    },
+    setAside: (error) => setAsideEmbeddings(db, index, due, error),
+    halves() {
+      const [first, second] = halvesOf(due)
+      return [chunkBatch(db, index, first), chunkBatch(db, index, second)]
     }
   }
 }
@@ -166,43 +188,78 @@ function noteBatch(db: Db, index: VectorIndex, due: DueNoteEmbedding[]): Batch {
         return vector === undefined ? [] : [{ noteRowid, textHash, vector }]
       })
       return writeNoteVectors(db, index, made, at)
+    },
+    setAside: (error) => setAsideNoteEmbeddings(db, index, due, error),
+    halves() {
+      const [first, second] = halvesOf(due)
+      return [noteBatch(db, index, first), noteBatch(db, index, second)]
     }
   }
 }
 
-/** Embeds a batch and stores its vectors, or puts it off when the provider fails; returns how many vectors it stored. */
-async function embed(
-  { clock, logger, models }: EmbedSeams,
-  index: VectorIndex,
-  batch: Batch,
-  signal: AbortSignal | undefined
-): Promise<number> {
-  const startedAt = clock.monotonic()
-  const { of, texts } = batch
-  let vectors: Float32Array[]
+/**
+ * Embeds a batch and stores its vectors, or puts it off when the provider fails; returns how many vectors it stored. A batch refused for
+ * a text in it is sent again in halves until that text stands alone, which is then set aside.
+ */
+async function embed(seams: EmbedSeams, index: VectorIndex, whole: Batch, signal: AbortSignal | undefined): Promise<number> {
+  const { clock, logger, models } = seams
+  // Taken from the end. What is left here when a failure or a stop ends the work keeps its place in the queue, uncounted.
+  const unsent = [whole]
+  let embedded = 0
+  let textRefused = false
+  for (let batch = unsent.pop(); batch !== undefined; batch = unsent.pop()) {
+    const startedAt = clock.monotonic()
+    const { of, texts } = batch
+    let vectors: Float32Array[]
+    try {
+      vectors = await models.embed(texts, "document", { signal, budget: "unprompted" })
+    } catch (err) {
+      if (!(err instanceof ProviderError)) throw err
+      const { failure, status } = err
+      textRefused = REFUSALS.has(failure) && (textRefused || (await takesPlainText(models, signal)))
+      // Called off by whoever runs the step, the request says nothing of the provider: the texts keep their place, uncounted.
+      if (signal?.aborted === true) return embedded
+      if (textRefused && texts.length > 1) {
+        const [first, second] = batch.halves()
+        unsent.push(second, first)
+        continue
+      }
+      if (textRefused) {
+        batch.setAside(failure)
+        logger.warn("ingest", "embed_refused", { model: index.model, [of]: texts.length, failure, status })
+        continue
+      }
+      const now = clock.now()
+      const waitOf = (attempts: number): number => retryDelayMs(attempts, err.retryAfterMs)
+      batch.postpone((attempts) => isoTime(now + waitOf(attempts)), failure)
+      const waitMs = Math.max(...batch.attempts.map(waitOf))
+      logger.warn("ingest", "embed_failed", { model: index.model, [of]: texts.length, failure, status, waitMs })
+      return embedded
+    }
+    // A vector stored against the wrong chunk or note would be found by another's words.
+    if (vectors.length !== texts.length)
+      throw new KurokoError(`the embedding model gave ${vectors.length} vectors for ${texts.length} texts`)
+    const stored = batch.store(vectors, isoTime(clock.now()))
+    logger.info("ingest", "embedded", {
+      model: index.model,
+      [of]: texts.length,
+      embedded: stored,
+      durationMs: Math.round(clock.monotonic() - startedAt)
+    })
+    embedded += stored
+  }
+  return embedded
+}
+
+/** Whether the provider embeds a text that nothing is wrong with: it then refused a text of the request before, and not the request. */
+async function takesPlainText(models: ModelRunner, signal: AbortSignal | undefined): Promise<boolean> {
   try {
-    vectors = await models.embed(texts, "document", { signal, budget: "unprompted" })
+    await models.embed([PLAIN_TEXT], "document", { signal, budget: "unprompted" })
+    return true
   } catch (err) {
     if (!(err instanceof ProviderError)) throw err
-    // Called off by whoever runs the step, the request says nothing of the provider: the texts keep their place, uncounted.
-    if (signal?.aborted === true) return 0
-    const now = clock.now()
-    const waitOf = (attempts: number): number => retryDelayMs(attempts, err.retryAfterMs)
-    batch.postpone((attempts) => isoTime(now + waitOf(attempts)), err.failure)
-    const waitMs = Math.max(...batch.attempts.map(waitOf))
-    logger.warn("ingest", "embed_failed", { model: index.model, [of]: texts.length, failure: err.failure, status: err.status, waitMs })
-    return 0
+    return false
   }
-  // A vector stored against the wrong chunk or note would be found by another's words.
-  if (vectors.length !== texts.length) throw new KurokoError(`the embedding model gave ${vectors.length} vectors for ${texts.length} texts`)
-  const embedded = batch.store(vectors, isoTime(clock.now()))
-  logger.info("ingest", "embedded", {
-    model: index.model,
-    [of]: texts.length,
-    embedded,
-    durationMs: Math.round(clock.monotonic() - startedAt)
-  })
-  return embedded
 }
 
 /** How long a chunk or a note waits after a failed try: what the provider asked for when it said, else longer with each failure it has had. */

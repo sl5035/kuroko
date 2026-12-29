@@ -415,6 +415,8 @@ export {
   otherIndexes,
   postponeEmbeddings,
   postponeNoteEmbeddings,
+  setAsideEmbeddings,
+  setAsideNoteEmbeddings,
   queueNoteEmbeddings,
   queueUnembedded,
   queueUnembeddedNotes,

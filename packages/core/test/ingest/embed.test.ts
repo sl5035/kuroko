@@ -21,6 +21,7 @@ import {
   WordModels,
   wordVector
 } from "../index/support"
+import { eventLoopTurn } from "../server/support"
 import {
   ACCOUNT,
   append,
@@ -723,6 +724,137 @@ describe("embedBatch", () => {
     })
   })
 
+  describe("when the provider refuses a text", () => {
+    const NEVER = "9999-12-31T23:59:59.999Z"
+    const LONG = document("doc-long", { title: "Long table", text: "The numbat table is too long." })
+    const refusesNumbats = (text: string): boolean => text.includes("numbat")
+
+    test("finds it in halves, embeds every other text of the batch in the same step, and sets that one aside", async () => {
+      const others = Array.from({ length: EMBED_BATCH_SIZE - 1 }, (_, n) =>
+        document(`doc-${n}`, { title: `Plan ${n}`, text: `The heron count stood at ${n}.` })
+      )
+      const { bench, models, deps, index } = await benchWith([...others.slice(0, 40), LONG, ...others.slice(40)])
+      models.refuses = refusesNumbats
+
+      const step = await embedBatch(deps)
+
+      expect(step).toEqual({ embedded: 63, more: false, retryAt: null })
+      expect(countVectors(bench.db, index)).toEqual({ embedded: 63, waiting: 0 })
+      expect(queued(bench.db)).toMatchObject([
+        { chunkRowid: rowOf(bench, "Long table"), attempts: 1, nextAt: NEVER, lastError: "bad_request" }
+      ])
+      // The batch, the plain text that tells a refused text from a refused request, and two halves at each of six cuts.
+      expect(models.calls.map((call) => call.texts.length)).toEqual([64, 1, 32, 32, 16, 8, 8, 4, 2, 1, 1, 2, 4, 16])
+      expect(models.calls.map((call) => call.budget)).toEqual(models.calls.map(() => "unprompted"))
+      expect(bench.logger.records.filter((record) => record.level !== "info")).toEqual([
+        {
+          level: "warn",
+          scope: "ingest",
+          event: "embed_refused",
+          fields: { model: "word-hash-1", chunks: 1, failure: "bad_request", status: 400 }
+        }
+      ])
+      bench.logger.assertNoContent(["Long table", "numbat", "heron"])
+    })
+
+    test("asks for it no more, not even for the pass over everything with no vector, and holds up nothing that comes after it", async () => {
+      const { bench, models, deps, index } = await benchWith([LONG])
+      models.refuses = refusesNumbats
+      const alone = await embedBatch(deps)
+      const asked = models.calls.length
+
+      const again = await queueAllUnembedded(deps)
+      append(bench, [KEYS])
+      await derive(bench, models)
+      const next = await embedBatch(deps)
+
+      expect(alone).toEqual(NOTHING_TO_DO)
+      expect(again).toBe(0)
+      expect(next).toEqual({ embedded: 1, more: false, retryAt: null })
+      expect(asked).toBe(2)
+      expect(models.calls.slice(asked).map((call) => call.texts)).toEqual([["Signing keys\nThe keys are rotated every quarter."]])
+      expect(nearest(bench, index, "keys")).toEqual(["Signing keys"])
+    })
+
+    test("embeds its chunk once that says something else", async () => {
+      const { bench, models, deps, index } = await benchWith([LONG])
+      models.refuses = refusesNumbats
+      await embedBatch(deps)
+
+      append(bench, [document("doc-long", { title: "Short table", text: "The table was cut." }, { occurredAt: at(5) })])
+      await derive(bench, models)
+
+      expect(await embedBatch(deps)).toEqual({ embedded: 1, more: false, retryAt: null })
+      expect(nearest(bench, index, "table")).toEqual(["Short table"])
+    })
+
+    test("sets aside no chunk that came to say something else while its old text was at the provider", async () => {
+      const { bench, models, deps } = await benchWith([LONG])
+      models.refuses = refusesNumbats
+      const embedAsBefore = models.embed.bind(models)
+      models.embed = async (texts, purpose, options) => {
+        if (models.calls.length === 0) {
+          append(bench, [document("doc-long", { title: "Short table", text: "The table was cut." }, { occurredAt: at(5) })])
+          await derive(bench, models)
+        }
+        return embedAsBefore(texts, purpose, options)
+      }
+
+      const refused = await embedBatch(deps)
+      const anew = await embedBatch(deps)
+
+      expect(refused).toEqual({ embedded: 0, more: true, retryAt: null })
+      expect(anew).toEqual({ embedded: 1, more: false, retryAt: null })
+    })
+
+    test("puts the whole batch off when it refuses any text at all: the request is at fault then, such as for a model it does not know", async () => {
+      const { bench, models, deps } = await benchWith([PLAN, KEYS])
+      models.refuses = () => true
+
+      expect(await embedBatch(deps)).toEqual({ embedded: 0, more: false, retryAt: at(0, 30) })
+
+      expect(models.calls.map((call) => call.texts.length)).toEqual([2, 1])
+      expect(queued(bench.db)).toMatchObject([
+        { attempts: 1, nextAt: at(0, 30), lastError: "bad_request" },
+        { attempts: 1, nextAt: at(0, 30), lastError: "bad_request" }
+      ])
+      expect(bench.logger.records.map((record) => record.event)).toEqual(["embed_failed"])
+    })
+
+    test("asks for nothing more of the batch once a half fails for another reason: that half is put off, and what was not sent is not counted", async () => {
+      const { bench, models, deps } = await benchWith([PLAN, KEYS, LONG, QUORUM])
+      models.refuses = refusesNumbats
+      const plain = Promise.resolve()
+      models.script.push(plain, plain, new ProviderError("openai", "unavailable", 503))
+
+      expect(await embedBatch(deps)).toEqual({ embedded: 0, more: false, retryAt: at(0, 30) })
+
+      expect(models.calls.map((call) => call.texts.length)).toEqual([4, 1, 2])
+      expect(queued(bench.db).map((row) => row.attempts)).toEqual([1, 1, 0, 0])
+    })
+
+    test("leaves what it had not found out when whoever runs it calls it off among the halves", async () => {
+      const { bench, models, deps } = await benchWith([PLAN, KEYS, LONG, QUORUM])
+      models.refuses = refusesNumbats
+      const { opened } = gate()
+      const plain = Promise.resolve()
+      // The batch, the plain text, the first half, the second, its first text, which is refused alone, and the one held back.
+      models.script.push(plain, plain, plain, plain, plain, opened)
+      const stopping = new AbortController()
+
+      const step = embedBatch(deps, stopping.signal)
+      await eventLoopTurn()
+      stopping.abort()
+
+      expect(await step).toEqual({ embedded: 2, more: true, retryAt: null })
+      expect(models.calls.map((call) => call.texts.length)).toEqual([4, 1, 2, 2, 1, 1])
+      expect(queued(bench.db).map(({ attempts, lastError }) => ({ attempts, lastError }))).toEqual([
+        { attempts: 1, lastError: "bad_request" },
+        { attempts: 0, lastError: null }
+      ])
+    })
+  })
+
   describe("while a batch is at the provider", () => {
     test("a chunk whose text changes is not given the vector of what it said before, and is embedded anew at the next step", async () => {
       const { bench, models, deps, index } = await benchWith([PLAN, KEYS])
@@ -871,6 +1003,30 @@ describe("the vectors of chunks' notes", () => {
       ["keys\nkeys are rotated every quarter", "lunch\nlunch is pizza on friday"],
       ["Keys rotate quarterly."]
     ])
+  })
+
+  test("are embedded but for one the provider refuses, which is set aside and holds up neither queue", async () => {
+    const bench = openVectorBench()
+    const models = new WordModels()
+    const index = wordIndex(bench.db)
+    readAs(bench.db, chunkOf("limits are set for each tier"), ["Limit 1 is 10.", "The numbat limit is 20.", "Limit 3 is 30."], index)
+    models.refuses = (text) => text.includes("numbat")
+
+    const notes = await embedBatch({ ...bench, models })
+    await queueAllUnembedded({ ...bench, models })
+    const chunks = await embedBatch({ ...bench, models })
+    const last = await embedBatch({ ...bench, models })
+
+    expect(notes).toEqual({ embedded: 2, more: false, retryAt: null })
+    expect(chunks).toEqual({ embedded: 1, more: false, retryAt: null })
+    expect(last).toEqual(NOTHING_TO_DO)
+    expect(countNoteVectors(bench.db, index)).toEqual({ embedded: 2, waiting: 0 })
+    expect(bench.logger.records.find((record) => record.event === "embed_refused")?.fields).toEqual({
+      model: "word-hash-1",
+      notes: 1,
+      failure: "bad_request",
+      status: 400
+    })
   })
 
   test("of a reading stored while no index was in use are queued by the pass over everything with no vector", async () => {

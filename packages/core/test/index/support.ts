@@ -40,6 +40,8 @@ export class WordModels implements ModelRunner {
   readonly script: (Error | Promise<unknown>)[] = []
   /** Whether a call that waits on its script goes on when its signal aborts, where the runner's call ends at once as cancelled. */
   ignoresAbort = false
+  /** The texts the provider refuses, each with whatever is sent beside it; none unless the test names some. */
+  refuses: (text: string) => boolean = () => false
 
   /** `model` is the embedding model in use, or null for none. */
   constructor(public model: EmbeddingModel | null = WORD_MODEL) {}
@@ -52,6 +54,7 @@ export class WordModels implements ModelRunner {
     this.calls.push({ texts, purpose, signal, budget })
     const step = this.script.shift()
     if (step instanceof Error) throw step
+    if (texts.some(this.refuses)) throw new ProviderError("openai", "bad_request", 400)
     await (step === undefined || this.ignoresAbort ? step : unlessAborted(step, signal))
     return texts.map((text) => wordVector(text, this.model?.dimensions ?? WORD_MODEL.dimensions))
   }
