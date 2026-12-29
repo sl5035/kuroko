@@ -1,6 +1,6 @@
 # Connecting GitHub
 
-Kuroko reads the issues and pull requests of one GitHub owner's repositories with a fine-grained personal access token that you make at GitHub and hand to Kuroko. It reads, and never writes.
+Kuroko reads the issues and pull requests of one GitHub owner's repositories with a fine-grained personal access token that you make at GitHub and hand to Kuroko. If you switch it on, it also keeps a copy of their code and answers from it. It reads, and never writes.
 
 **What was run.** The connector is written from GitHub's REST reference and is tested against responses written from it. It has **not yet been run against a real repository.**
 
@@ -15,10 +15,10 @@ A token reads the repositories of **one owner**, a user or an organization. For 
 3. Under **Expiration**, choose a day up to 366 days ahead. The token stops working on that day, and a new one is made the same way.
 4. Under **Resource owner**, select the user or the organization whose repositories Kuroko is to read.
 5. Under **Repository access**, choose **Only select repositories** and select them, or give the token all of the owner's repositories.
-6. Under **Permissions**, grant three repository permissions, each read-only: **Issues**, **Pull requests**, and **Metadata**, which GitHub includes by itself. Grant nothing else: Kuroko sends GitHub nothing but reads.
+6. Under **Permissions**, grant three repository permissions, each read-only: **Issues**, **Pull requests**, and **Metadata**, which GitHub includes by itself. For answers from the code, also grant **Contents**, read-only. Grant nothing else: Kuroko sends GitHub nothing but reads.
 7. Click **Generate token**, and copy the token.
 
-This link opens the same form with all of that filled in. Put the owner's name in place of `<owner>`, and choose the repositories:
+This link opens the same form with the first three permissions filled in. Put the owner's name in place of `<owner>`, choose the repositories, and add Contents by hand if you want it:
 
 ```
 https://github.com/settings/personal-access-tokens/new?name=Kuroko&description=Read-only+access+for+Kuroko&target_name=<owner>&expires_in=366&issues=read&pull_requests=read&metadata=read
@@ -42,12 +42,22 @@ Kuroko keeps the token on this Mac, sealed in its vault ([using-kuroko.md](../us
 
 For development, the command line connects an account too: `sources connect github` hands the token from the variable `KUROKO_SOURCE_GITHUB_TOKEN` to the core that serves the data folder, which holds it until it stops and saves it nowhere ([command-line.md](../command-line.md)).
 
+## Answer from the code
+
+Off until you switch it on: Settings, **Sources**, **Answer from the code**. It needs the **Contents** permission above, and an OpenAI model for Deep answers. A token you already gave Kuroko can be given the permission at GitHub, and stays the same token. Then press **Read again** in the account's row.
+
+- **What is copied.** The newest commit of the main branch of each repository you chose, to this Mac: no other branch, and no history. Kuroko looks for a newer commit every five minutes, and reads only the files that changed. The account's row says which commit each copy holds.
+- **What is left out.** Files over 200,000 bytes, pictures, archives, programs and lock files, and files that usually hold keys, such as `.env` and `*.pem`. A key written inside an ordinary file is copied with it. A repository with more than 60,000 files or 300 MB of text is not copied, and its row says so.
+- **How it is used.** The code is not cut into chunks or embedded. When a question you asked is about how your team's software works, the model for Deep answers searches the copy, reads the files it needs, and answers with the file and the lines each statement rests on ([using-kuroko.md](../using-kuroko.md#answers)).
+- **When it goes.** Switching it off erases every copy. Leaving a repository out, or removing the account, erases its copy. No backup holds the code.
+
 ## What Kuroko reads
 
 - **Of each repository you chose:** its issues and pull requests, with their titles, descriptions, states, assignees, labels, milestones and types; their history (who was assigned, what was labelled, renamed, closed and why, reopened, merged, who was asked for a review, and who approved one, asked for changes or had one dismissed); the comments on them; and the comments on the lines of a pull request's diff.
 - **What a reviewer wrote in a review** is stored with its pull request, after the description and under the reviewer's name.
 - **People as GitHub shows them there:** a login, and no name or email address.
-- **Not read:** code, commits, releases and Discussions.
+- **Its code,** only while Answer from the code is on, as above.
+- **Not read:** commits, releases and Discussions.
 - **How often:** each repository's three lists every 2 minutes or less often. Once a day Kuroko also lists what each repository holds, to learn what is gone.
 - **At what pace:** GitHub allows you so many requests in an hour, which on the day below was 5,000 for all your tokens and apps together. Once a reply says that less than half of the hour's requests is left, Kuroko's read stops before the next issue or pull request of a list, the next page or the next item it reads again, and goes on when GitHub's hour is over: a minute later at the earliest, an hour at the latest. So while your other tools have used half of your hour, Kuroko reads next to nothing. A check of your token, the first request of each read and the rest of an item it has begun to read are made whatever is left.
 - **From which host:** `api.github.com`, and no other.
@@ -56,6 +66,8 @@ For development, the command line connects an account too: `sources connect gith
 ## What leaves your Mac because of it
 
 - **To GitHub:** your token, and read-only requests that name the repositories you chose by their ids, the times read from, and the ids of the items whose history is read or that are read again. Each request says that it comes from Kuroko (its `user-agent` is `kuroko`) and names the version of GitHub's API. A check of your token also asks who the token acts as and which repositories it reads, and tries whether it may read issues and pull requests on one repository: the first you chose, or the first GitHub lists while you have chosen none.
+- **To GitHub, only while Answer from the code is on:** requests for each repository's newest commit, its list of files and the files' contents, named by their ids.
+- **To OpenAI, only while it is on and only for a question about the code:** the question, in a meeting its last two minutes, your notes from Settings, the names of the repositories and of their folders, how their README files open, and the lines of code the model searches for and reads. Each line of the answer then goes to the model for Fast answers with the code it cites, to be checked. With Fast answers on an Anthropic model, that check goes to Anthropic.
 - **To your model providers:** an item read from GitHub is cut into chunks like any other source's. Its title and text go to the embedding provider. Each chunk of a comment also goes alone, its title and text and nothing else, to the model that serves Reading for search, which lists what the chunk settles, and those sentences go to the embedding provider. When a question finds its excerpts, they go to the answer model, and with each line that model writes that names a source, to the model that checks the line. A deeper search can look up an item's record, who was assigned it and its states with their days, by its number ([using-kuroko.md](../using-kuroko.md#what-leaves-your-mac)).
 - **To your speech-to-text provider,** only while key terms are switched on in Settings: as names to listen for in a meeting, the names of the repositories Kuroko holds items of, without their owner, and of the people GitHub named in the last 30 days (also in items deleted or hidden since), by the name another of your sources gives them, without a name that a term you said never to send stops. A login, which is all GitHub gives of a person, is never sent. Names that were sent stay with the provider on its own terms, also after you remove the account ([using-kuroko.md](../using-kuroko.md#what-leaves-your-mac)).
 - **What the copy holds** is other people's names and words. GitHub's policies let personal information taken from it be used only for what its owner allowed: the copy stays on this Mac, and goes from the database when you remove the account.
