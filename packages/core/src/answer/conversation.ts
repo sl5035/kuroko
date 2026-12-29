@@ -83,11 +83,13 @@ export function searchQuery(question: string, before: string | undefined): strin
 
 /**
  * What the other side said before a question, among `theirs`: last of all for one that was typed, and before its own
- * line for one that was taken from them, also when it is asked again later. None once that line is no longer among them.
+ * line for one that was taken from them, also when it is asked again later and they have gone on with that sentence.
+ * None once that line is no longer among them.
  */
 export function lineBefore(theirs: readonly string[], question: string, typed: boolean): string | undefined {
   if (typed) return theirs.at(-1)
-  const taken = theirs.lastIndexOf(question)
+  const whole = theirs.lastIndexOf(question)
+  const taken = whole === -1 ? theirs.findLastIndex((sentence) => sentence.startsWith(`${question} `)) : whole
   return taken > 0 ? theirs[taken - 1] : undefined
 }
 

@@ -465,6 +465,13 @@ describe("lineBefore", () => {
     expect(lineBefore([WHO, NEXT], WHO, false)).toBeUndefined()
   })
 
+  test("is that same line too when the other side has gone on with the sentence the question was taken from", () => {
+    expect(lineBefore([SLIPPED, "who owns it next up is the heron count"], "who owns it", false)).toBe(SLIPPED)
+    expect(lineBefore(["who owns it next up is the heron count"], "who owns it", false)).toBeUndefined()
+    // Another sentence that only begins with the same letters is not the one the question was taken from.
+    expect(lineBefore([SLIPPED, "who owns items like these"], "who owns it", false)).toBeUndefined()
+  })
+
   test("is the line before the last time the question was said, when the other side said it more than once", () => {
     expect(lineBefore([SLIPPED, WHO, NEXT, WHO], WHO, false)).toBe(NEXT)
   })
