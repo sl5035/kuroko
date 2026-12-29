@@ -64,6 +64,7 @@ function account(source: string, configured: boolean, more: Partial<Source> = {}
     check: null,
     secrets: [],
     candidate: null,
+    code: [],
     streams: [],
     reading: null,
     preparing: null,

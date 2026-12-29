@@ -1,9 +1,10 @@
 import { RpcError } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
-import { checkLine } from "../../src/answer/checkLine"
+import { checkLine, CODE_CHECK } from "../../src/answer/checkLine"
 import { buildClaimRequest, type ClaimInput } from "../../src/answer/claimCheck"
 import { buildEvidencePack } from "../../src/answer/evidence"
 import type { ReplyLine } from "../../src/answer/parse"
+import { CODE_CHECK_PROMPT } from "../../src/answer/prompts/check"
 import { segmentPack } from "../../src/answer/segments"
 import { ProviderError } from "../../src/models/types"
 import { readChunk } from "../../src/store/chunks"
@@ -110,6 +111,35 @@ describe("checkLine", () => {
 
     expect(told).toEqual({ state: "withdrawn", reason: "contradicted" })
     expect(notTold).toEqual({ state: "not_confirmed", reason: "contradicted" })
+  })
+
+  test("puts a line on code to the model that answers, under the instructions for code", async () => {
+    const { runner, input } = await headlineCheck()
+
+    await checkLine(runner, input, { withdraw: true, kind: CODE_CHECK, budget: "asked" })
+
+    expect(runner.calls).toEqual([
+      {
+        role: "answer.fast",
+        request: { ...buildClaimRequest(input, undefined, CODE_CHECK_PROMPT), once: true, budget: "asked" },
+        purposeRef: undefined
+      }
+    ])
+    expect(runner.calls[0]?.request.system).toBe(CODE_CHECK_PROMPT.instructions)
+  })
+
+  test("holds a line on code to its numbers as code writes them, and to none of its names", async () => {
+    const { runner, input } = await headlineCheck()
+    const code = { id: "E1.1", text: "const KEPT_FOR_MS = 24 * 60 * 60 * 1000", at: "2026-12-01T08:00:00.000Z", ownTime: false }
+    const excerpts = [{ n: 1, label: "source: code of acme/mailer · file: src/keep.ts:4-4", segments: [code] }]
+    const checked = async (text: string) => {
+      runner.check(said(verdict("SUPPORTED", ["E1.1"])), ended())
+      const line = { ...HEADLINE, text }
+      return checkLine(runner, { ...input, line, excerpts }, { withdraw: true, kind: CODE_CHECK, budget: "asked" })
+    }
+
+    expect(await checked("The Mailer keeps a letter for 24 hours")).toEqual({ state: "confirmed", reason: "supported" })
+    expect(await checked("The Mailer keeps a letter for 23 hours")).toEqual({ state: "not_confirmed", reason: "pointer_mismatch" })
   })
 
   test.each<[string, ReplyStep[]]>([

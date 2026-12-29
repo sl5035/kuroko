@@ -34,7 +34,8 @@ const NOT_RECORDED: Readonly<Record<NonNullable<AnswerEnd["reason"]>, string>> =
   needs_deep_search: "the question needs a deeper search, which was not started this time",
   unsupported: "no line of the reply was supported by the sources it cited",
   deep_unavailable: "a deeper search was due, and only an OpenAI model for deep answers, with an OpenAI key, can run one so far",
-  limit_reached: "the deeper search reached its limit of time, input or rounds before it had an answer"
+  limit_reached: "the deeper search reached its limit of time, input or rounds before it had an answer",
+  not_in_code: "the code of the repositories that are read does not answer the question"
 }
 const FAILED: Readonly<Record<NonNullable<AnswerEnd["error"]>, string>> = {
   not_configured: "no model is set up to answer, or its provider refused the key",
@@ -365,7 +366,8 @@ function keepsNoSecret(source: string): boolean {
   return isSourceName(source) && SOURCE_SECRET_SLOTS[source].length === 0
 }
 
-function accountLines({ accountId, source, label, status, streams, events, chunks, failures, preparing }: Account): string[] {
+function accountLines(account: Account): string[] {
+  const { accountId, source, label, status, streams, events, chunks, failures, preparing } = account
   const holds = [counted(events, "event"), counted(chunks, "chunk"), counted(failures, "failure")].join(", ")
   const ready = preparing === null ? "" : preparingWords(preparing)
   return [
@@ -377,8 +379,20 @@ function accountLines({ accountId, source, label, status, streams, events, chunk
       const swept = sweepFailed === null ? "" : `, last sweep failed with ${printable(sweepFailed.error)} at ${sweepFailed.at}`
       const held = sweepHeld === null ? "" : `, a sweep is held: ${sweepHeld.missing} of ${counted(sweepHeld.of, "item")} were not listed`
       return `  ${printable(stream)}: ${read}${failed}${swept}${held}`
-    })
+    }),
+    ...codeLines(account)
   ]
+}
+
+/** How the copy of each repository's code stands, by the name its last check gave it. */
+function codeLines({ code, check }: Account): string[] {
+  return code.map(({ container, committedAt, files, reading, error }) => {
+    const name = check?.answer?.containers.find(({ id }) => id === container)?.name ?? container
+    const held = committedAt === null ? "not read yet" : `${counted(files, "file")} as of ${committedAt}`
+    const read = reading === null ? "" : `, reading ${reading.done} of ${counted(reading.total, "file")}`
+    const failed = error === null ? "" : `, last read failed with ${printable(error)}`
+    return `  code of ${printable(name)}: ${held}${read}${failed}`
+  })
 }
 
 /** How far a stream's first read has got, and about how long it has left, as far as the core can tell. */

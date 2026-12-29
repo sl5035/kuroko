@@ -37,6 +37,7 @@ describe("the settings table", () => {
       "models.embedding",
       "models.endpoints",
       "sources.endpoints",
+      "sources.code",
       "meeting.suggestions",
       "cost.dailyCapUsd",
       "backups.secondFolder"
@@ -44,7 +45,7 @@ describe("the settings table", () => {
   })
 
   // The addresses decide where a meeting's audio is sent, so they are the shell's and the command line's to set.
-  it("lets a window change the notes for answers, the speech-to-text provider, the key terms, a meeting's brief and cue, which models are used and whether questions are noticed, and nothing else", () => {
+  it("lets a window change the notes for answers, the speech-to-text provider, the key terms, a meeting's brief and cue, which models are used, whether code is read and whether questions are noticed, and nothing else", () => {
     const changeable = [
       "answer.notes",
       "stt.provider",
@@ -55,6 +56,7 @@ describe("the settings table", () => {
       "meeting.cue",
       "models.roles",
       "models.embedding",
+      "sources.code",
       "meeting.suggestions"
     ]
 
@@ -232,6 +234,16 @@ describe("the settings table", () => {
     expect(WINDOW_SETTING_CHANGES_SCHEMA.parse({ "meeting.brief": true })).toStrictEqual({ "meeting.brief": true })
     expect(WINDOW_SETTING_CHANGES_SCHEMA.parse({ "meeting.cue": true })).toStrictEqual({ "meeting.cue": true })
     expect(WINDOW_SETTING_CHANGES_SCHEMA.parse(changes)).toStrictEqual(changes)
+  })
+
+  // Its excerpts go to the answer models, so no code is read until the user turns it on.
+  it("has the reading of code switched off at first, and lets a window switch it", () => {
+    const { schema } = SETTINGS["sources.code"]
+
+    expect(SETTINGS["sources.code"].default).toBe(false)
+    expect([true, false].map((value) => schema.parse(value))).toEqual([true, false])
+    expect(schema.safeParse("true").success).toBe(false)
+    expect(WINDOW_SETTING_CHANGES_SCHEMA.parse({ "sources.code": true })).toStrictEqual({ "sources.code": true })
   })
 
   it.each(SETTING_KEYS)("isSettingKey and the key schema know %s", (key) => {
@@ -719,6 +731,7 @@ it("gives the settings, the changes to them and their keys their types", () => {
     "models.embedding": { provider: Provider; model: string; dimensions: number } | null
     "models.endpoints": { openai?: string; anthropic?: string }
     "sources.endpoints": Partial<Record<SourceName, string>>
+    "sources.code": boolean
     "meeting.suggestions": "off" | "chips"
     "cost.dailyCapUsd": number
     "backups.secondFolder": string | null
@@ -735,6 +748,7 @@ it("gives the settings, the changes to them and their keys their types", () => {
     | "meeting.cue"
     | "models.roles"
     | "models.embedding"
+    | "sources.code"
     | "meeting.suggestions"
   >()
   expectTypeOf<Settings>().toEqualTypeOf<Expected>()

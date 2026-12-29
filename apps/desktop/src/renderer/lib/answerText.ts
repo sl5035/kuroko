@@ -64,6 +64,8 @@ function reasonInWords(reason: NonNullable<AnswerView["reason"]>): string {
       )
     case "limit_reached":
       return t("The deeper search reached its limit before it found an answer.")
+    case "not_in_code":
+      return t("Neither your sources nor the code of your repositories answers the question.")
   }
 }
 
@@ -151,8 +153,8 @@ function meaningInWords(status: SearchLegs["vector"]): string | null {
 }
 
 /**
- * A step of an answer's deeper search, as a row: the words it searched for, the item it read around, or the key of the item whose record
- * it looked up, and what that showed.
+ * A step of an answer's deeper search, as a row: the words it searched for, the item it read around, the key of the item whose record it
+ * looked up, or the lines of code it read, and what that showed.
  */
 export function trailStepInWords({ tool, say, found }: TrailStep): string {
   switch (tool) {
@@ -162,6 +164,12 @@ export function trailStepInWords({ tool, say, found }: TrailStep): string {
       return t("Read around {title} · {found} shown", { title: say, found })
     case "timeline":
       return t("Looked up the record of {key} · {found} shown", { key: say, found })
+    case "find_files":
+      return t("Looked for files named {words} · {found} found", { words: say, found })
+    case "search_code":
+      return t("Searched the code for {words} · {found} found", { words: say, found })
+    case "read_file":
+      return t("Read {place} · {found} lines shown", { place: say, found })
   }
 }
 

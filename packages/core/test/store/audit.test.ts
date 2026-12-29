@@ -2,6 +2,7 @@ import { JSON_RPC_SUCCESS_RESPONSE_SCHEMA, METHODS } from "@kuroko/protocol"
 import { describe, expect, test } from "vitest"
 import { auditHandlers } from "../../src/server/audit"
 import { readsSince, sendsSince } from "../../src/store/audit"
+import { codeId } from "../../src/store/code"
 import {
   deleteChunksFrom,
   deleteMeeting,
@@ -182,6 +183,27 @@ describe("readsSince", () => {
     expect(read?.excerpts).toEqual([{ source: null, title: null }, excerpt("kickoff")])
   })
 
+  test("names lines of code by their file as the copy holds it, and gives lines whose copy has gone as neither source nor title", () => {
+    const { db } = openBench()
+    keepChunks(db, "owner")
+    const lines = (blob: string): string => codeId({ accountId: ACCOUNT, repositoryId: "7001", blob: blob.repeat(40), from: 4, to: 9 })
+    recordReads(db, { at: at(11), actor: "answer", purposeRef: "answer-1", chunkIds: ["owner", lines("a"), lines("b")] })
+    const held = {
+      title: "src/limits.ts:4-9",
+      url: "https://github.example/made-up",
+      text: "",
+      visibility: "private" as const,
+      committedAt: SINCE
+    }
+
+    const [read] = readsSince(db, SINCE, 50, { open: ({ blob }) => (blob === "a".repeat(40) ? held : undefined) })
+
+    expect(read).toMatchObject({
+      reads: 3,
+      excerpts: [excerpt("owner"), { source: "github", title: "src/limits.ts:4-9" }, { source: null, title: null }]
+    })
+  })
+
   // An account is marked so as it is asked to go, and keeps its chunks until its removal reaches them: none of them is read.
   test("gives every chunk of an account on its way out as gone", () => {
     const { db } = openBench()
@@ -318,7 +340,7 @@ describe("audit.reads, asked over a socket", () => {
     for (let answer = 1; answer <= 51; answer++) {
       recordReads(db, { at: at(11), actor: "answer", purposeRef: `answer-${answer}`, chunkIds: ["owner"] })
     }
-    const { socketPath } = await serveRpc(auditHandlers({ db }))
+    const { socketPath } = await serveRpc(auditHandlers({ db, code: { open: () => undefined } }))
     const peer = await greetedPeer(socketPath)
 
     const { result } = JSON_RPC_SUCCESS_RESPONSE_SCHEMA.parse(await peer.request(1, "audit.reads", { since: SINCE }))

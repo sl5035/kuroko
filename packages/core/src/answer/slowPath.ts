@@ -17,11 +17,11 @@ import {
   type FastPathRequest,
   type FastPathSeams
 } from "./fastPath"
-import { createReplyReader } from "./parse"
+import { createReplyReader, type ReplyReader } from "./parse"
 import { fastNotes } from "./prompts/fast"
 import { roundNote, SLOW_PROMPT, slowMessage } from "./prompts/slow"
 import { writtenOf } from "./fill"
-import { createExcerptRegistry, type ExcerptRegistry } from "./registry"
+import { createExcerptRegistry } from "./registry"
 import { FOLLOW_UP_TOOLS, runRound, StaleExcerptError, type FollowUpTool, type RoundOutcome } from "./tools"
 
 /** Rounds of calls a deeper search runs at most before its answer turn. */
@@ -87,6 +87,26 @@ const FAILED: FastPathEnding = { state: "failed", reason: "provider_error" }
 const LIMIT_REACHED: FastPathEnding = { state: "not_recorded", reason: "limit_reached" }
 const STALE: FastPathEnding = { state: "not_recorded", reason: "source_stale" }
 
+/** What one search by rounds of calls is made of: a deeper search of the team's tools, and one of its code, differ in this alone. */
+export interface ToolSearch {
+  /** The same instructions, message and tools on every turn, so that each turn reads from the cache what the turns before it wrote. */
+  base: Pick<RoleRequest, "system" | "cachedContext" | "messages" | "tools" | "budget">
+  /** Whether everything the answer's models were sent still stands: no turn and no round is run once any of it is gone. */
+  stands(): boolean
+  /** Runs what a turn asked for, `round` counted from 1. `more` says whether another round could show anything new. */
+  run(
+    calls: readonly LlmToolCall[],
+    round: number,
+    signal: AbortSignal
+  ): Promise<Pick<RoundOutcome, "results" | "notRun"> & { more: boolean }>
+  /** The note behind a round's results, by the rounds that are left. */
+  note(roundsLeft: number): string
+  /** A new reader of one reply. */
+  reader(): ReplyReader
+  /** The checks of the one reply that is read, on counts of its own, over what was shown so far. */
+  checks(counts: FastPathProgress, signal: AbortSignal): CheckedReply
+}
+
 /**
  * Answers a question the fast path could not: from that path's excerpts (`progress.pack`), by at most three rounds of calls
  * its model asks for, then one answer turn, each line through the fast path's checks. Throws what the model or the store throws.
@@ -98,12 +118,8 @@ export async function runSlowPath(
   slow: SlowPathProgress,
   hooks: SlowPathHooks
 ): Promise<FastPathEnding> {
-  const { db, clock, logger, runner, retrieve, embedQueries, bringUpToDate, tools = FOLLOW_UP_TOOLS } = seams
+  const { db, clock, logger, retrieve, embedQueries, bringUpToDate, tools = FOLLOW_UP_TOOLS } = seams
   const { answerId, meetingId, budget } = request
-  const stop = new AbortController()
-  const cancelStop = clock.setTimeout(() => stop.abort(), slow.startedAt + HARD_STOP_MS - clock.monotonic())
-  // Every turn, round and check of the run ends at the stop as at the answer's own end.
-  const signal = AbortSignal.any([request.signal, stop.signal])
   // Escaped once: a question taken from a meeting is the other side's words, and the message and each note carry the same text.
   const question = escapeWrapper(request.question)
   const first = progress.pack ?? buildEvidencePack([])
@@ -111,19 +127,6 @@ export async function runSlowPath(
   const notes = readSettings(db, logger)["answer.notes"].trim()
   // The user's today, on the Mac's calendar as a search's days are: a day the model works out from it is the one the user means.
   const today = localDay(clock.now(), clock.timeZone())
-  // The same instructions, message and tools on every turn, so that each turn reads from the cache what the turns before it wrote.
-  const base: RoleRequest = {
-    system: SLOW_PROMPT.instructions,
-    ...(notes === "" ? {} : { cachedContext: fastNotes(notes) }),
-    messages: [{ role: "user", text: slowMessage({ today, evidence: first.text, conversation: request.conversation, question }) }],
-    maxOutputTokens: TURN_OUTPUT_TOKENS,
-    tools: tools.map(({ definition }) => definition),
-    // A turn the runner cut is not sent again behind the run's back, past the times the run keeps to.
-    once: true,
-    budget,
-    signal
-  }
-  const rounds: LlmToolRound[] = []
   const ran = new Set<string>()
   const onStep = (step: TrailStep): void => {
     slow.trail.push(step)
@@ -132,36 +135,69 @@ export async function runSlowPath(
   const onStale = (count: number): void => {
     slow.stale += count
   }
-  const context = {
-    db,
-    clock,
-    retrieve,
-    registry,
-    answerId,
-    meetingId,
-    budget,
-    signal,
-    embedQueries,
-    onStep,
-    onStale,
-    bringUpToDate,
-    tools
-  }
-  const asked = { ...request, signal }
+  const context = { db, clock, retrieve, registry, answerId, meetingId, budget, embedQueries, onStep, onStale, bringUpToDate, tools }
+  return runToolSearch(seams, request, progress, slow, hooks, {
+    base: {
+      system: SLOW_PROMPT.instructions,
+      ...(notes === "" ? {} : { cachedContext: fastNotes(notes) }),
+      messages: [{ role: "user", text: slowMessage({ today, evidence: first.text, conversation: request.conversation, question }) }],
+      tools: tools.map(({ definition }) => definition),
+      budget
+    },
+    stands: () => !erasedSince(db, sentObjects(progress), request.askedAt),
+    async run(calls, round, signal) {
+      try {
+        const { results, notRun, fresh } = await runRound(calls, round, ran, { ...context, signal })
+        return { results, notRun, more: !registry.full() && fresh > 0 }
+      } finally {
+        // What a round cut short showed is on the read record already: it is among the answer's objects all the same.
+        progress.pack = registry.pack()
+      }
+    },
+    note: (roundsLeft) => roundNote(question, roundsLeft),
+    reader: createReplyReader,
+    checks(counts, signal) {
+      // As the answer began: a line that rests on what search by meaning alone found waits for its check, as on the fast path.
+      const checking = { withdraw: progress.withdraw, byMeaning: progress.withdraw ? registry.byMeaningAlone() : new Set<number>() }
+      return checkedReply(seams, { ...request, signal }, registry.pack(), checking, counts, hooks)
+    }
+  })
+}
+
+/** Runs a search by rounds of calls within its times: at most three rounds, then one answer turn. Throws what the model or the store throws. */
+export async function runToolSearch(
+  { clock, runner }: Pick<FastPathSeams, "clock" | "runner">,
+  request: Pick<FastPathRequest, "answerId" | "signal">,
+  progress: FastPathProgress,
+  slow: SlowPathProgress,
+  hooks: Pick<SlowPathHooks, "state">,
+  search: ToolSearch
+): Promise<FastPathEnding> {
+  const { answerId } = request
+  const stop = new AbortController()
+  const cancelStop = clock.setTimeout(() => stop.abort(), slow.startedAt + HARD_STOP_MS - clock.monotonic())
+  // Every turn, round and check of the run ends at the stop as at the answer's own end.
+  const signal = AbortSignal.any([request.signal, stop.signal])
+  // A turn the runner cut is not sent again behind the run's back, past the times the run keeps to.
+  const base: RoleRequest = { ...search.base, maxOutputTokens: TURN_OUTPUT_TOKENS, once: true, signal }
+  const rounds: LlmToolRound[] = []
   // The one reply the run reads through the checks: that of a turn that answered with no call, or that of the answer turn.
   let reading: Reading | undefined
-  // No turn is sent once anything the answer's models were sent is deleted: the answer ends as the fast path's does on a changed source.
-  // Asked right before each turn and each round's embedding are sent, with no wait between, so no deletion stored in between rides along.
-  const sentWasErased = (): boolean => erasedSince(db, sentObjects(progress), request.askedAt)
+  const read = (): Reading => {
+    const counts = newProgress()
+    return { reply: search.checks(counts, signal), counts }
+  }
   try {
     for (;;) {
-      if (sentWasErased()) return STALE
+      // No turn is sent once anything the answer's models were sent is deleted: the answer ends as the fast path's does on a changed source.
+      // Asked right before each turn and each round's embedding are sent, with no wait between, so no deletion stored in between rides along.
+      if (!search.stands()) return STALE
       const offering: RoleRequest = { ...base, ...(rounds.length === 0 ? {} : { toolRounds: [...rounds] }), cacheTurns: true }
       const turn = await toolTurn(runner, offering, answerId, signal, slow)
       if (turn.stop === "complete") {
         hooks.state("generating")
-        reading = readingOf(seams, asked, registry, progress, hooks)
-        const reader = createReplyReader()
+        reading = read()
+        const reader = search.reader()
         reading.reply.take([...reader.feed(turn.text), ...reader.end()])
         return await endingAfterChecks(reading.reply, "complete", signal)
       }
@@ -169,26 +205,20 @@ export async function runSlowPath(
       if (turn.stop !== "tool_calls" || turn.replay === undefined || turn.calls.length === 0) return FAILED
       if (slow.inputTokens >= MAX_RUN_INPUT_TOKENS) return LIMIT_REACHED
       // A round's search words are the model's, written from what it read: a deletion during the turn keeps them from the embedding model.
-      if (sentWasErased()) return STALE
-      let outcome: RoundOutcome
-      try {
-        outcome = await runRound(turn.calls, slow.rounds + 1, ran, context)
-      } finally {
-        // What a round cut short showed is on the read record already: it is among the answer's objects all the same.
-        progress.pack = registry.pack()
-      }
+      if (!search.stands()) return STALE
+      const { results, notRun, more } = await search.run(turn.calls, slow.rounds + 1, signal)
       slow.rounds += 1
-      slow.refusedCalls += outcome.notRun
+      slow.refusedCalls += notRun
       const elapsed = clock.monotonic() - slow.startedAt
-      const last = slow.rounds >= MAX_ROUNDS || elapsed >= NO_NEW_ROUND_FROM_MS || registry.full() || outcome.fresh === 0
-      rounds.push({ replay: turn.replay, results: outcome.results, note: roundNote(question, last ? 0 : MAX_ROUNDS - slow.rounds) })
+      const last = slow.rounds >= MAX_ROUNDS || elapsed >= NO_NEW_ROUND_FROM_MS || !more
+      rounds.push({ replay: turn.replay, results, note: search.note(last ? 0 : MAX_ROUNDS - slow.rounds) })
       if (last) break
     }
-    if (sentWasErased()) return STALE
+    if (!search.stands()) return STALE
     hooks.state("generating")
-    reading = readingOf(seams, asked, registry, progress, hooks)
+    reading = read()
     const answering: RoleRequest = { ...base, toolRounds: rounds, toolChoice: "none", cacheTurns: false }
-    return await answerTurn(runner, answering, answerId, signal, reading.reply, slow)
+    return await answerTurn(runner, answering, answerId, signal, reading.reply, search.reader(), slow)
   } catch (err) {
     if (request.signal.aborted) throw err
     // Whatever was under way when the time ran out: what the reply under way came to, or with none, the limit.
@@ -234,9 +264,9 @@ async function answerTurn(
   answerId: string,
   signal: AbortSignal,
   reply: CheckedReply,
+  reader: ReplyReader,
   slow: SlowPathProgress
 ): Promise<FastPathEnding> {
-  const reader = createReplyReader()
   let stop: EndStop | undefined
   for await (const event of runner.stream("answer.deep", request, answerId)) {
     // Asked after every wait: once the time has run out or the answer has ended, nothing more of the reply is handed on.
@@ -259,20 +289,6 @@ async function endingAfterChecks(reply: CheckedReply, stop: EndStop | undefined,
   // The stop can come while a check is under way, which then gives nothing: the reply is read as the stop left it.
   signal.throwIfAborted()
   return stop === "tool_calls" ? cutShort(reply) : endingOf(reply, stop === "complete")
-}
-
-/** The checks of a reply of the deeper search, over every excerpt shown so far, on counts of their own. */
-function readingOf(
-  seams: FastPathSeams,
-  request: FastPathRequest,
-  registry: ExcerptRegistry,
-  { withdraw }: FastPathProgress,
-  hooks: FastPathHooks
-): Reading {
-  const counts = newProgress()
-  // As the answer began: a line that rests on what search by meaning alone found waits for its check, as on the fast path.
-  const checking = { withdraw, byMeaning: withdraw ? registry.byMeaningAlone() : new Set<number>() }
-  return { reply: checkedReply(seams, request, registry.pack(), checking, counts, hooks), counts }
 }
 
 /**

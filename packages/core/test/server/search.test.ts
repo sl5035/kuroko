@@ -9,6 +9,7 @@ import { drain } from "../../src/ingest/jobs"
 import { ProviderError } from "../../src/models/types"
 import { searchHandlers } from "../../src/server/search"
 import { readChunk } from "../../src/store/chunks"
+import { codeId, type CodeStore } from "../../src/store/code"
 import { openVectorBench, readWith } from "../index/support"
 import {
   ACCOUNT,
@@ -71,8 +72,12 @@ async function searchingByMeaning(events: Parameters<typeof append>[1]) {
 }
 
 /** The search methods over a store, with the core's fusion and its ranking by notes. */
-function searchHandlersOver(bench: Bench, models: ReturnType<typeof modelsOver>["models"]): ReturnType<typeof searchHandlers> {
-  return searchHandlers({ db: bench.db, retrieve: createRetriever({ ...bench, models }), rank: createRanker({ ...bench, models }) })
+function searchHandlersOver(
+  bench: Bench,
+  models: ReturnType<typeof modelsOver>["models"],
+  code: Pick<CodeStore, "open"> = { open: () => undefined }
+): ReturnType<typeof searchHandlers> {
+  return searchHandlers({ db: bench.db, code, retrieve: createRetriever({ ...bench, models }), rank: createRanker({ ...bench, models }) })
 }
 
 async function query(peer: Peer, params: MethodParams<"search.query">): Promise<MethodResult<"search.query">> {
@@ -416,6 +421,27 @@ describe("search.open", () => {
     expect(await peer.request(2, "search.open", { chunkId })).toEqual(errorOf(2, "not_found", NO_SUCH_CHUNK))
     expect((await query(peer, { query: "rollout signing keys" })).hits.map((hit) => hit.title)).toEqual(["ENG-142 Rotate the signing keys"])
     expect(storedChunks(bench.db)).toHaveLength(3)
+  })
+
+  test("opens the lines of code an answer cites, as the copy holds them, and answers not_found once their file has changed", async () => {
+    const bench = openBench()
+    const lines = { accountId: ACCOUNT, repositoryId: "7001", blob: "a".repeat(40), from: 4, to: 5 }
+    const held = {
+      title: "src/limits.ts:4-5",
+      url: "https://github.example/tallybrook/ledger-service/blob/main/src/limits.ts#L4-L5",
+      text: "export const LIMIT = 3\nexport const PAUSE_MS = 250",
+      visibility: "private" as const
+    }
+    const code: Pick<CodeStore, "open"> = {
+      open: (asked) => (codeId(asked) === codeId(lines) ? { ...held, committedAt: "2026-10-09T08:00:00.000Z" } : undefined)
+    }
+    const { socketPath } = await serveRpc(searchHandlersOver(bench, modelsOver(bench).models, code))
+    const peer = await greetedPeer(socketPath)
+
+    expect(await open(peer, codeId(lines))).toEqual({ ...held, source: "github", ts: "2026-10-09T08:00:00.000Z", spans: [] })
+    expect(await peer.request(2, "search.open", { chunkId: codeId({ ...lines, blob: "b".repeat(40) }) })).toEqual(
+      errorOf(2, "not_found", "no code has that id: its file has changed or gone since it was cited")
+    )
   })
 
   test("writes nothing of the chunk to the log", async () => {

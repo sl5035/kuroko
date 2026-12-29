@@ -118,6 +118,9 @@ export const SETTINGS = {
     default: {},
     window: false
   },
+  // Whether the core keeps a copy of the code of the repositories its GitHub accounts read, and searches it when a question is about how the
+  // team's software works. While it is off, no code is read and no copy is kept.
+  "sources.code": { schema: z.boolean(), default: false, window: true },
   // Whether the core watches the other side in a meeting for questions its records could answer, "off" until the user turns it on. With
   // "chips" the classify model judges each line the rules take for one, and an ask's answer is hidden until its chip or Answer shows it.
   "meeting.suggestions": { schema: z.enum(["off", "chips"]), default: "off", window: true },

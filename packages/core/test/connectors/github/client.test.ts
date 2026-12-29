@@ -1,5 +1,6 @@
 import { inspect } from "node:util"
 import { describe, expect, test } from "vitest"
+import { z } from "zod"
 import { AuthFailedError, RateLimitedError, SecretNotHeldError } from "../../../src/connectors/errors"
 import {
   budgetHold,
@@ -12,7 +13,7 @@ import {
 } from "../../../src/connectors/github/client"
 import { STREAM_GONE } from "../../../src/connectors/github/streams"
 import type { Reply } from "../../../src/connectors/transport"
-import type { RecordedResponse } from "../../../src/testing/index"
+import type { RecordedExchange, RecordedResponse } from "../../../src/testing/index"
 import {
   API,
   askedOf,
@@ -642,5 +643,87 @@ describe("a request to GitHub", () => {
     await asking
 
     expect(client.holdUntil()).toBe("2026-10-10T10:01:01.250Z")
+  })
+})
+
+describe("a query to GitHub", () => {
+  const TEXT = "query($id: ID!) { node(id: $id) { id } }"
+  const schema = z.object({ node: z.object({ id: z.string() }) })
+  const DATA = { node: { id: "R_7001" } }
+
+  /** The one address queries are posted to, with the reply played back for it. */
+  function post(response: RecordedResponse, base = API): RecordedExchange {
+    return { request: { method: "POST", url: `${base}/graphql` }, response }
+  }
+
+  /** What a query comes to under a reply: its data, or its failure in a word. */
+  function answered(response: RecordedResponse): Promise<unknown> {
+    return clientOf(platformOn([post(response)]))
+      .query(TEXT, { id: "R_7001" }, schema, NEVER)
+      .catch(wordOf)
+  }
+
+  test("posts its text and its variables as JSON with the headers of every request, and hands back its data alone", async () => {
+    const platform = platformOn([post(json(200, { data: DATA, extensions: { cost: 1 } }))])
+
+    expect(await clientOf(platform).query(TEXT, { id: "R_7001" }, schema, NEVER)).toEqual(DATA)
+
+    expect(platform.http.requests).toMatchObject([
+      {
+        method: "POST",
+        url: "https://api.github.com/graphql",
+        headers: {
+          accept: "application/vnd.github+json",
+          authorization: "Bearer made-up-token",
+          "content-type": "application/json",
+          "user-agent": "kuroko"
+        }
+      }
+    ])
+    expect(JSON.parse(platform.http.requests[0]?.body ?? "")).toEqual({ query: TEXT, variables: { id: "R_7001" } })
+  })
+
+  test("is posted under the address given in place of GitHub's own", async () => {
+    const platform = platformOn([post(json(200, { data: DATA }), UNDER_PATH)], UNDER_PATH)
+
+    expect(await clientOf(platform, { baseUrl: UNDER_PATH }).query(TEXT, {}, schema, NEVER)).toEqual(DATA)
+  })
+
+  // GitHub answers 200 to a query that failed, and gives one word for why.
+  test.each([
+    ["RATE_LIMITED", "rate_limited"],
+    ["RATE_LIMIT", "rate_limited"],
+    ["FORBIDDEN", "forbidden"],
+    ["INSUFFICIENT_SCOPES", "forbidden"],
+    ["NOT_FOUND", "stream_gone"],
+    ["SOMETHING_NEW", "unavailable"]
+  ])("that failed with %s throws %s, also beside data", async (type, code) => {
+    const errors = [{ type, message: PLANTED }]
+
+    expect(await answered(json(200, { errors }))).toBe(code)
+    expect(await answered(json(200, { data: DATA, errors }))).toBe(code)
+  })
+
+  test("that GitHub gave up on, with a message and no word, is one to ask again", async () => {
+    expect(await answered(json(200, { errors: [{ message: PLANTED }] }))).toBe("unavailable")
+  })
+
+  test("throws what a GET of the same status does, and schema_drift for data that does not fit", async () => {
+    const limited = { ...left(0), "x-ratelimit-resource": "graphql" }
+
+    expect(await answered(json(401, { message: "Bad credentials" }))).toBe("auth_failed")
+    expect(await answered(json(403, { message: "Resource not accessible by personal access token" }))).toBe("forbidden")
+    expect(await answered(json(403, { message: SECONDARY }))).toBe("rate_limited")
+    expect(await answered(json(403, { message: "" }, limited))).toBe("rate_limited")
+    expect(await answered(json(502, {}))).toBe("unavailable")
+    expect(await answered(json(200, { data: { node: null } }))).toBe("schema_drift at data.node")
+  })
+
+  test("sends nothing with a token that is none", async () => {
+    const platform = platformOn([])
+    const client = clientOf(platform, { token: () => Promise.resolve("two words") })
+
+    expect(await client.query(TEXT, {}, schema, NEVER).catch(wordOf)).toBe("auth_failed")
+    expect(platform.http.requests).toEqual([])
   })
 })

@@ -82,6 +82,40 @@ export const rowsSchema = z.array(z.unknown())
 export const repositorySchema = z.object({ id: z.int().positive(), full_name: z.string().min(1), private: z.boolean() })
 export type GithubRepository = z.output<typeof repositorySchema>
 
+/** The repository itself, as much of it as reading its code takes. */
+export const codeRepositorySchema = repositorySchema.extend({
+  node_id: z.string().min(1),
+  html_url: z.string().url(),
+  default_branch: z.string().min(1)
+})
+
+// The id of an object in git: only its digits ever reach a query.
+const gitIdSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+
+/** A branch, by its newest commit. */
+export const branchSchema = z.object({
+  commit: z.object({
+    sha: gitIdSchema,
+    commit: z.object({ committer: z.object({ date: timeSchema }), tree: z.object({ sha: gitIdSchema }) })
+  })
+})
+
+/** Every file and folder of a commit. `truncated` says that there are more than GitHub lists in one reply. */
+export const treeSchema = z.object({
+  truncated: z.boolean(),
+  tree: z.array(
+    z.object({ path: z.string().min(1), mode: z.string(), type: z.string(), sha: gitIdSchema, size: z.int().nonnegative().optional() })
+  )
+})
+
+/** The contents a query asked for by their ids, each under the name the query gave it; null for one that is not there. */
+export const contentsSchema = z.object({
+  node: z.record(z.string(), z.object({ text: z.string().nullish(), isTruncated: z.boolean().optional() }).nullable())
+})
+
+/** Why a query failed, in the one word GitHub gives for it; its message is GitHub's own text, and is not read. */
+export const queryErrorsSchema = z.object({ errors: z.array(z.object({ type: z.string().catch("") })).optional() })
+
 /** Who a token acts as. */
 export const meSchema = z.object({ id: z.int().positive(), login: z.string().min(1) })
 

@@ -193,7 +193,7 @@ describe("a core started with a backup to restore", () => {
     await core.stop()
 
     expect(served).toEqual({ notes: BACKED_UP, owed: false })
-    expect(fs.readdirSync(temp.paths.dbDir)).toEqual(["kuroko.db"])
+    expect(fs.readdirSync(temp.paths.dbDir)).toEqual(["code.db", "kuroko.db"])
     expect(restoreRecords(platform)).toEqual([
       { level: "info", scope: "core", event: "restored", fields: { schemaVersion: NEWEST, forced: false } }
     ])
@@ -317,7 +317,7 @@ describe("a core that finds at its start what a restore left", () => {
     await core.stop()
 
     expect(served.notes).toBe(BACKED_UP)
-    expect(fs.readdirSync(temp.paths.dbDir)).toEqual(["kuroko.db"])
+    expect(fs.readdirSync(temp.paths.dbDir)).toEqual(["code.db", "kuroko.db"])
     expect(restoreRecords(platform)).toEqual([{ level: "info", scope: "core", event: "restore_settled", fields: { outcome: "finished" } }])
     expect(sweepsDueBy(temp, NOON + HOUR)).toEqual(sweepsOfTheReadAccount(NOON + HOUR))
   })
@@ -349,7 +349,7 @@ describe("a core that finds at its start what a restore left", () => {
     await core.stop()
 
     expect(served.notes).toBe(SINCE)
-    expect(fs.readdirSync(temp.paths.dbDir)).toEqual(["kuroko.db"])
+    expect(fs.readdirSync(temp.paths.dbDir)).toEqual(["code.db", "kuroko.db"])
     expect(restoreRecords(platform)).toEqual([])
   })
 
@@ -365,7 +365,7 @@ describe("a core that finds at its start what a restore left", () => {
     await core.stop()
 
     expect(served.notes).toBe(SINCE)
-    expect(fs.readdirSync(temp.paths.dbDir)).toEqual(["kuroko.db"])
+    expect(fs.readdirSync(temp.paths.dbDir)).toEqual(["code.db", "kuroko.db"])
     expect(restoreRecords(platform)).toEqual([])
     expect(sweepsDueBy(temp, NOON + HOUR)).toEqual({ jobs: [], rows: [] })
   })

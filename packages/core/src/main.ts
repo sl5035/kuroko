@@ -9,6 +9,7 @@ import { createQueryEmbedder, createRetriever } from "./index/retrieval"
 import type { Candidates } from "./ingest/accounts"
 import { calendarHandlers, releaseGoogleGrant, requestCalendarRead, settleCalendar } from "./ingest/calendar"
 import { CHECK_JOB, checkHandlers } from "./ingest/check"
+import { codeHandlers, queueCode, settleCode } from "./ingest/code"
 import { derivationHandlers } from "./ingest/derive"
 import { DISCONNECT_JOB, disconnectHandlers, resumeRemovals } from "./ingest/disconnect"
 import { isoTime } from "./ingest/encoding"
@@ -90,6 +91,7 @@ import {
   type Db,
   type RestoreRequest
 } from "./store/index"
+import { openCodeStore, type CodeStore } from "./store/code"
 import { deleteUnkeptLeftovers } from "./store/meetings"
 
 export interface StartCoreOptions {
@@ -147,6 +149,7 @@ interface Parts {
   lock: HomeLock
   platform: ReturnType<typeof createPlatform>
   db: Db
+  code: CodeStore
   /** `clock.monotonic()` at the moment the core started. */
   startedAt: number
   coreVersion: string
@@ -292,6 +295,7 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
   const { clock, logger } = platform
   const startedAt = clock.monotonic()
   let db: Db | undefined
+  let code: CodeStore | undefined
   try {
     const swap = swapBeforeOpening(paths, options.restore, platform)
     const opened = openOrUndo(paths, swap, { clock, logger, vecExtensionPath: options.vecExtensionPath })
@@ -316,11 +320,13 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       backups = false,
       readLoadedWorkspaces = false
     } = options
+    code = openCodeStore({ file: paths.codeFile, logger })
     return await serve({
       paths,
       lock,
       platform,
       db,
+      code,
       startedAt,
       coreVersion,
       devMethods,
@@ -333,6 +339,7 @@ async function open(paths: HomePaths, lock: HomeLock, options: StartCoreOptions)
       readLoadedWorkspaces
     })
   } catch (err) {
+    code?.close()
     db?.close()
     // The start failure is the error to report; a log that cannot be written out on the way adds nothing to it.
     await platform.close().catch(() => {})
@@ -444,8 +451,8 @@ function prepareMeetings(
 
 /** Puts an open store on the socket, and returns the handle that takes it all down again. */
 async function serve(parts: Parts): Promise<Core> {
-  const { paths, lock, platform, db, startedAt, coreVersion, devMethods, workerScript, sttProviders, adapters, connectors, keepsBackups } =
-    parts
+  const { paths, lock, platform, db, code, startedAt, coreVersion, devMethods, workerScript, sttProviders, adapters, connectors } = parts
+  const { keepsBackups } = parts
   const { clock, logger, random, secrets } = platform
   const uptimeMs = (): number => Math.round(clock.monotonic() - startedAt)
   let follow: (stop: Promise<void>) => void = () => {}
@@ -531,6 +538,7 @@ async function serve(parts: Parts): Promise<Core> {
     onChanged: tellSourcesChanged,
     firstReads
   }
+  const codeSeams = { ...seams, code, settings }
   // Live alone: a paused meeting hears nothing, and one left paused must not hold a first read to five jobs a second.
   const inMeeting = (): boolean => meetings.sessionService.standing().state === "live"
   /**
@@ -598,6 +606,7 @@ async function serve(parts: Parts): Promise<Core> {
       ...syncHandlers(readSeams),
       ...refetchHandlers(readSeams),
       ...sweepHandlers(readSeams),
+      ...codeHandlers({ ...codeSeams, ...accounts, stops, onChanged: tellSourcesChanged }),
       ...calendarHandlers({
         ...seams,
         http: platform.http,
@@ -646,7 +655,12 @@ async function serve(parts: Parts): Promise<Core> {
     saidTo: (meetingId) => meetings.sessionService.session.saidTo(meetingId),
     briefFor: (meetingId) => meetings.meetingCalendar.briefFor(meetingId),
     publish: (event, params) => rpc.publish(event, params),
-    followUp: { embedQueries, deepTakesTools, budget }
+    followUp: {
+      embedQueries,
+      deepTakesTools,
+      budget,
+      code: { copies: () => code.copies(), file: paths.codeFile, workers: platform.codeWorkers }
+    }
   })
   // Before the socket listens: a start that cannot queue what it has to finish must not come to serve at all.
   resumeRemovals({ db, clock, random })
@@ -659,6 +673,8 @@ async function serve(parts: Parts): Promise<Core> {
   if (parts.restored) sweepEveryStreamRead({ db, clock, random })
   // The calendar is read at a start too while a switch asks for it; with both off, whatever a core left of it goes.
   settleCalendar({ db, clock, random, settings })
+  // The code is asked for as the streams are, and goes with what asked for it.
+  settleCode(codeSeams)
   enqueueFactsOwed({ db, clock, random })
   queuePruneIfDue({ db, clock, random })
   settleWhatADeadCoreLeft(seams)
@@ -723,18 +739,25 @@ async function serve(parts: Parts): Promise<Core> {
       // The removal took the account's calendar rows: windows stop showing its meetings now, not at the next edge of a cue.
       meetings.meetingCalendar.changed()
     },
-    foldersMayHaveChanged: () => void watches.mayHaveChanged(),
+    foldersMayHaveChanged() {
+      void watches.mayHaveChanged()
+      settleCode(codeSeams)
+    },
+    code,
+    readCode: (accountId) => queueCode(codeSeams, accountId),
     secretSet(accountId) {
       sourceHosts.mayHaveChanged()
       queueReads({ db, clock, random }, accountId)
       queueDailyCheck({ db, clock, random }, accountId)
       requestCalendarRead({ db, clock, random, settings }, accountId)
+      queueCode(codeSeams, accountId)
     },
     resumed() {
       // A source that was away before the sleep is tried as after its first failure: the network the Mac wakes to is another.
       restartUnavailableWaits(db, isoTime(clock.now()))
       queueReads({ db, clock, random })
       requestCalendarRead({ db, clock, random, settings })
+      settleCode(codeSeams)
       // A reading that failed before the sleep is tried again now, as a source is, and a run given up on is asked for anew.
       retryFailedReadings(noteSeams)
       // The core's timers do not count the Mac's sleep: a cue that came or went meanwhile is told now.
@@ -749,6 +772,7 @@ async function serve(parts: Parts): Promise<Core> {
       providers.mayHaveChanged()
       embedding.modelMayHaveChanged()
       settleCalendar({ db, clock, random, settings })
+      settleCode(codeSeams)
       meetings.meetingCalendar.changed()
       queueChunksOwedNotes()
       scheduler.wake()
@@ -787,6 +811,7 @@ async function serve(parts: Parts): Promise<Core> {
       // The store stays open until the background work has let go of it.
       await scheduler.stop()
       await backups.stop()
+      code.close()
       db.close()
       logger.info(SCOPE, "stopped", { uptimeMs: uptimeMs() })
     } finally {

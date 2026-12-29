@@ -1,6 +1,13 @@
 import { describe, expect, test } from "vitest"
 import type { FastPathEnding } from "../../src/answer/fastPath"
-import { FOLLOW_UP_ROLES, FOLLOW_UP_WINDOW_MS, followUpDue, followUpStart, MAX_FOLLOW_UPS_A_DAY } from "../../src/answer/route"
+import {
+  codeMayFollow,
+  FOLLOW_UP_ROLES,
+  FOLLOW_UP_WINDOW_MS,
+  followUpDue,
+  followUpStart,
+  MAX_FOLLOW_UPS_A_DAY
+} from "../../src/answer/route"
 
 const NEEDS_DEEP: FastPathEnding = { state: "not_recorded", reason: "needs_deep_search" }
 const UNSUPPORTED: FastPathEnding = { state: "not_recorded", reason: "unsupported" }
@@ -36,6 +43,7 @@ describe("whether a deeper search is due once the fast path has ended", () => {
     { state: "not_recorded", reason: "source_stale" },
     { state: "not_recorded", reason: "model_said_so" },
     { state: "not_recorded", reason: "deep_unavailable" },
+    { state: "not_recorded", reason: "not_in_code" },
     { state: "not_recorded", reason: "limit_reached" },
     { state: "failed", reason: "provider_error" }
   ])("is not due for any other ending: %j", (ending) => {
@@ -54,6 +62,18 @@ describe("whether a deeper search is due once the fast path has ended", () => {
   test.each([NEEDS_DEEP, UNSUPPORTED])("is not due for a question that came with a picture of the screen: %j", (ending) => {
     expect(followUpDue({ ...TYPED, ending, image: true })).toBe(false)
     expect(followUpDue({ ...TYPED, ending, trigger: "manual", image: true })).toBe(false)
+  })
+})
+
+describe("whether a search of the code may follow a question", () => {
+  test.each([
+    ["typed", true],
+    ["manual", true],
+    ["auto", false],
+    ["suggested", false]
+  ] as const)("for one whose trigger is %s: %s, and never for one with a picture of the screen", (trigger, may) => {
+    expect(codeMayFollow({ trigger, image: false })).toBe(may)
+    expect(codeMayFollow({ trigger, image: true })).toBe(false)
   })
 })
 

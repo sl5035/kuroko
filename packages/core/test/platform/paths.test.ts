@@ -6,11 +6,12 @@ import { defaultHome, homePaths, prepareHome } from "../../src/platform/paths"
 import { fileMode, ownTempHome } from "./support"
 
 describe("homePaths", () => {
-  test("lays out the database, backups, socket, lock and log under the home", () => {
+  test("lays out the database, the copies of code, backups, socket, lock and log under the home", () => {
     expect(homePaths("/data/kuroko")).toEqual({
       home: "/data/kuroko",
       dbDir: "/data/kuroko/db",
       dbFile: "/data/kuroko/db/kuroko.db",
+      codeFile: "/data/kuroko/db/code.db",
       backupsDir: "/data/kuroko/backups",
       runDir: "/data/kuroko/run",
       socket: "/data/kuroko/run/core.sock",

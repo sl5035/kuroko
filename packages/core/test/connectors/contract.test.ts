@@ -11,6 +11,8 @@ import {
   STATUS_CATEGORIES,
   type Batch,
   type CheckResult,
+  type CodeCommit,
+  type CodeReader,
   type Connector,
   type ConnectorCapabilities,
   type Container,
@@ -269,11 +271,21 @@ describe("a connector", () => {
     containers: [{ id: STREAM, name: "Platform", visibility: "private" }],
     expiresAt: AT
   }
+  const COMMIT: CodeCommit = {
+    name: "tallybrook/ledger-service",
+    url: "https://github.example/tallybrook/ledger-service",
+    visibility: "private",
+    branch: "main",
+    commit: "c1",
+    committedAt: AT,
+    containerRef: "R_1",
+    filesRef: "t1"
+  }
   const BATCH: Batch = { events: [], cursor: { page: 1 }, failures: [], resumeAt: AT }
   const PAGE: IdPage = { ids: [ITEM], cursor: { page: 1 } }
   const READING: Reading = { events: [], gone: [{ ...ITEM, how: "deleted" }], failures: [], at: AT }
 
-  /** A made-up tracker that has every member the contract allows, the three a connector may leave out among them. */
+  /** A made-up tracker that has every member the contract allows, those a connector may leave out among them. */
   const TRACKER: Required<Connector> = {
     source: "tracker",
     capabilities: { incremental: true, fidelity: "upsert", push: true, listed: ["issue", "comment"], pollSeconds: 30 },
@@ -286,7 +298,13 @@ describe("a connector", () => {
     async *listIds() {
       yield PAGE
     },
-    subscribe: () => ({ close: () => Promise.resolve() })
+    subscribe: () => ({ close: () => Promise.resolve() }),
+    code: {
+      newest: () => Promise.resolve(COMMIT),
+      files: () => Promise.resolve([{ path: "src/ledger.ts", blob: "a1", bytes: 12 }]),
+      texts: () => Promise.resolve([{ blob: "a1", text: "export {}\n" }]),
+      holdUntil: () => null
+    }
   }
 
   test("with every member the contract allows answers a check, its streams, a sync, a listing of ids, a read by id and a subscription", async () => {
@@ -323,6 +341,7 @@ describe("a connector", () => {
       fetch?(stream: string, items: ItemRef[], signal: AbortSignal): Promise<Reading>
       listIds?(stream: string, cursor: Cursor | null, signal: AbortSignal): AsyncIterable<IdPage>
       subscribe?(handlers: PushHandlers): Subscription
+      readonly code?: CodeReader
     }>()
     expectTypeOf<ConnectorCapabilities>().toEqualTypeOf<{
       incremental: boolean

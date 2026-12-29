@@ -115,7 +115,9 @@ const SOURCE_KINDS: { [S in SourceName]: SourceKind<S> } = {
     signsIn: false,
     containers: t("repositories"),
     secrets: { token: t("fine-grained personal access token") },
-    credential: t("Make a fine-grained personal access token for one owner, with Issues, Pull requests and Metadata set to read-only."),
+    credential: t(
+      "Make a fine-grained personal access token for one owner, with Issues, Pull requests and Metadata set to read-only, and Contents too if Kuroko is to answer from the code."
+    ),
     since: true
   },
   slack: {
@@ -567,6 +569,41 @@ export function streamFactsInWords(
   const lag = status === "paused" ? null : lagInWords(lagMs)
   const limit = limitedUntil === null ? null : limitInWords(limitedUntil, now)
   return [streamReadingInWords(reading), lag, limit, setAsideInWords(setAside)].filter((fact) => fact !== null)
+}
+
+/** What a row says of the copy of one repository's code, and whether something is wrong with it. */
+export function codeCopyInWords({ committedAt, files, reading, error }: Source["code"][number], now: Date): CredentialWords {
+  if (error !== null) return { words: codeFailureInWords(error), wrong: true }
+  if (reading !== null) {
+    const counts = { done: counted(reading.done), total: counted(reading.total) }
+    return { words: t("{done} of {total} files read", counts), wrong: false }
+  }
+  if (committedAt === null) return { words: t("Nothing is committed yet"), wrong: false }
+  const when = { day: dayInWords(new Date(committedAt), now), time: timeOfDay(committedAt) }
+  return { words: t("{count} files · last commit: {day}, {time}", { count: counted(files), ...when }), wrong: false }
+}
+
+function codeFailureInWords(code: string): string {
+  switch (code) {
+    case "forbidden":
+      return t("Kuroko may not read this code. Give the token the Contents permission, read-only, then press Read again.")
+    case "too_large":
+      return t("This repository holds more code than Kuroko reads, so its code is left out.")
+    default:
+      return t("The last run failed ({code})", { code })
+  }
+}
+
+/** Whether the sources hold a repository whose code Kuroko could read: only then is its switch shown. */
+export function holdsCode(sources: ReadonlyArray<Pick<Source, "source" | "managed" | "configured">>): boolean {
+  return sources.some(({ source, managed, configured }) => source === "github" && managed && configured)
+}
+
+/** What the switch for the code does while it is on, what it sends and to whom, and what turning it off erases. */
+export function codeSwitchInWords(): string {
+  return t(
+    "While this is on, Kuroko keeps a copy of the main branch of each GitHub repository you chose on this Mac, and looks for a newer commit every five minutes. When a question is about the code, Kuroko sends your answer models the pieces of code it looks at. It needs an OpenAI model for Deep answers, and a token with the Contents permission, read-only. Turning it off erases the copies."
+  )
 }
 
 /** What a row says of a stream whose sweep waits to be confirmed; null for a stream none waits for. */

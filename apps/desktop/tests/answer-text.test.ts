@@ -127,7 +127,8 @@ const WHY_NOT_RECORDED: Record<Reason, string> = {
   unsupported: "The model's answer did not hold up against its sources, so none of it is shown.",
   deep_unavailable:
     "The question needs a deeper search, which Kuroko can run only on an OpenAI model for Deep answers, with an OpenAI key, so far.",
-  limit_reached: "The deeper search reached its limit before it found an answer."
+  limit_reached: "The deeper search reached its limit before it found an answer.",
+  not_in_code: "Neither your sources nor the code of your repositories answers the question."
 }
 const WHAT_FAILED: Record<AnswerError, string> = {
   not_configured: "No model is set up to answer, or its provider refused the key. Add a key under Keys in Settings.",
@@ -195,13 +196,22 @@ const STEPS: Record<TrailStep["tool"], { step: TrailStep; row: string }> = {
     step: { round: 2, tool: "read", say: "Billing migration design › Webhooks", found: 2 },
     row: "Read around Billing migration design › Webhooks · 2 shown"
   },
-  timeline: { step: { round: 2, tool: "timeline", say: "ENG-142", found: 1 }, row: "Looked up the record of ENG-142 · 1 shown" }
+  timeline: { step: { round: 2, tool: "timeline", say: "ENG-142", found: 1 }, row: "Looked up the record of ENG-142 · 1 shown" },
+  find_files: { step: { round: 1, tool: "find_files", say: "embedder", found: 2 }, row: "Looked for files named embedder · 2 found" },
+  search_code: { step: { round: 1, tool: "search_code", say: "MAX_BATCH", found: 4 }, row: "Searched the code for MAX_BATCH · 4 found" },
+  read_file: {
+    step: { round: 2, tool: "read_file", say: "src/embedder.ts:1-160", found: 160 },
+    row: "Read src/embedder.ts:1-160 · 160 lines shown"
+  }
 }
 /** The texts a step's row is made from, with a placeholder for each value. */
 const STEP_TEXTS = [
   "Searched for {words} · {found} found",
   "Read around {title} · {found} shown",
-  "Looked up the record of {key} · {found} shown"
+  "Looked up the record of {key} · {found} shown",
+  "Looked for files named {words} · {found} found",
+  "Searched the code for {words} · {found} found",
+  "Read {place} · {found} lines shown"
 ]
 /** The answer's card, as the interface's code names it. */
 const CARD = path.join("src", "renderer", "windows", "PanelAnswer.tsx")

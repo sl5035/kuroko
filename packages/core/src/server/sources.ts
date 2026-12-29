@@ -40,6 +40,7 @@ import {
   type SourceAccount,
   type StreamRef
 } from "../store/accounts"
+import type { CodeStore } from "../store/code"
 import type { Db } from "../store/database"
 import { deleteAccountJobs, openJob, openStreamRunTimes } from "../store/jobs"
 import { countSearchWaits, type SearchWaits } from "../store/searchWaits"
@@ -77,6 +78,10 @@ export interface SourcesDependencies extends ConnectorSeams {
   releaseGrant(account: SourceAccount): void
   /** Told that an account was set up, paused, resumed or removed: the folders the core watches may be others now. */
   foldersMayHaveChanged(): void
+  /** The copies of the repositories' code. */
+  code: Pick<CodeStore, "standings">
+  /** Asks for the newest code of the account's repositories now. */
+  readCode(accountId: string): void
 }
 
 /** Why work that makes what a source brought searchable waits: the cap, a model with no price, or a live meeting. */
@@ -126,7 +131,8 @@ const UNMANAGED = {
   checking: false,
   check: null,
   secrets: [],
-  candidate: null
+  candidate: null,
+  code: []
 }
 const ANOTHER_HELD =
   "the account holds another secret there and a check has named who it acts as: offer the new one with sources.replaceCredential"
@@ -248,6 +254,9 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       }),
       reading: accountReading,
       preparing: preparing(id, accountReading !== null, work),
+      code: dependencies.code
+        .standings(id)
+        .map(({ accountId: _account, repositoryId, ...standing }) => ({ container: repositoryId, ...standing })),
       ...counts
     }
   }
@@ -391,6 +400,7 @@ export function sourcesHandlers(dependencies: SourcesDependencies): SourcesHandl
       if (account.status === "paused") throw new RpcError("conflict", PAUSED)
       // Nothing the listing says of the account changes by this, so nobody is told.
       db.transaction(() => queueStreams(seams, accountId, state.streams))
+      dependencies.readCode(accountId)
       wake()
       return {}
     },

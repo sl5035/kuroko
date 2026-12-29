@@ -2,6 +2,7 @@ import { RpcError } from "@kuroko/protocol"
 import { keywordSnippet } from "../index/keyword"
 import type { Rank, Retrieve } from "../index/types"
 import { readChunk } from "../store/chunks"
+import { codeOf, type CodeStore } from "../store/code"
 import type { Db } from "../store/database"
 import { readHead } from "../store/events"
 import type { ServiceHandlers } from "./rpc"
@@ -15,10 +16,13 @@ const OPENING_WORDS = 32
  */
 export function searchHandlers({
   db,
+  code,
   retrieve,
   rank
 }: {
   db: Db
+  /** The copies of the repositories' code, whose lines an answer can cite. */
+  code: Pick<CodeStore, "open">
   retrieve: Retrieve
   rank: Rank
 }): Pick<ServiceHandlers, "search.query" | "search.open"> {
@@ -38,6 +42,13 @@ export function searchHandlers({
       return { hits, legs: found.legs }
     },
     "search.open"({ chunkId }) {
+      const lines = codeOf(chunkId)
+      if (lines !== undefined) {
+        const opened = code.open(lines)
+        if (opened === undefined) throw new RpcError("not_found", "no code has that id: its file has changed or gone since it was cited")
+        const { committedAt, ...shown } = opened
+        return { ...shown, source: "github", ts: committedAt, spans: [] }
+      }
       const chunk = readChunk(db, chunkId)
       if (chunk === undefined) {
         throw new RpcError("not_found", "no chunk has that id: what it was cut from has changed or gone since the search that found it")

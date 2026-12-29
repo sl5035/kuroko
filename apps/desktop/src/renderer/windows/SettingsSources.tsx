@@ -2,10 +2,11 @@ import { useId } from "react"
 import { t } from "@shared/i18n"
 import { useCoreCall, useCoreStatus } from "@/lib/core"
 import { useEvent, useRefreshWhileVisible } from "@/lib/hooks"
-import { failuresInWords, holdingsInWords, offeredSources, sourceStateInWords, type Source } from "@/lib/sources"
+import { failuresInWords, holdingsInWords, holdsCode, offeredSources, sourceStateInWords, type Source } from "@/lib/sources"
 import { unreadOf } from "@/lib/unread"
 import { cn } from "@/lib/utils"
 import { SourceAccount, SourceStreams } from "./SettingsSourceAccount"
+import { CodeSwitch } from "./SettingsSourceCode"
 import { AddSource } from "./SettingsSourceCredential"
 import { ConnectGoogle } from "./SettingsSourceGoogle"
 import { SettingsUnread } from "./SettingsUnread"
@@ -42,6 +43,7 @@ export function SettingsSources() {
       </p>
       <SettingsUnread unread={unread} retry={list.reload} />
       {list.data && <Sources sources={list.data.accounts} onChanged={list.changed} />}
+      {list.data && holdsCode(list.data.accounts) && <CodeSwitch />}
       {/* Drawn also while the list is not: the form holds what is typed into it, and the shell answers for a core that is away. */}
       {pasted.length > 0 && <AddSource offered={pasted} onAdded={list.changed} />}
       {offered.includes("google") && <ConnectGoogle onConnected={list.changed} />}

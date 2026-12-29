@@ -7,6 +7,7 @@ import { StreamGoneError } from "../errors"
 import { fetchItems, listIds } from "./byId"
 import { checkCredential } from "./check"
 import { createClient } from "./client"
+import { createCodeReader } from "./code"
 import { syncFeed } from "./feed"
 import { SOURCE } from "./names"
 import { createRowReader } from "./rows"
@@ -62,6 +63,7 @@ export function createGithubConnector(options: GithubConnectorOptions): Connecto
     },
     async *listIds(stream, cursor, signal) {
       yield* listIds({ client, pageSize }, ownPlace(stream), cursor, signal)
-    }
+    },
+    code: createCodeReader(client)
   }
 }

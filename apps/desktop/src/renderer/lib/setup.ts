@@ -557,6 +557,9 @@ const SOURCE_GUIDES: Record<SourceName, SourceGuide | null> = {
         words: [
           t(
             "Open GitHub shows the form for a new token with a name, a year to live and three read-only permissions filled in: Issues, Pull requests and Metadata."
+          ),
+          t(
+            "For answers from the code itself, add the Contents permission, read-only. Kuroko reads no code until you turn that on under Sources in Settings."
           )
         ],
         open: { link: "github-token", label: t("Open GitHub") }
