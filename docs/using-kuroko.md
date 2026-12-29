@@ -10,7 +10,7 @@ What Kuroko does for its user today, what it sends to whom, and what to do when 
 4. **Let it listen** in its Listening step: allow the microphone and Screen & System Audio Recording, and run the sound check ([Getting started](#getting-started)).
 5. **Give it something to answer from:** connect a source in its Sources step ([Settings](#settings), [setup/](setup/)), or, in a run from the source tree, load the made-up sample workspace with `pnpm kuroko seed fixtures/workspaces/small`.
 6. **Ask a question:** press Ask on the toolbar, type `Who owns ENG-101?` and press Enter. On the sample workspace no key is needed: the answer is `Theo Brandt owns ENG-101 (since 2026-10-10; was Maya Okafor)`, marked From the record ([Answers](#answers)).
-7. **Listen to a meeting:** press Listen on the toolbar, watch the Transcript tab, press Answer to have the other side's last line answered, and press Stop at the end ([Meetings](#meetings), [In a live meeting](#in-a-live-meeting)).
+7. **Listen to a meeting:** press Listen on the toolbar, watch the Transcript tab, press Answer to have the last thing the other side said answered, and press Stop at the end ([Meetings](#meetings), [In a live meeting](#in-a-live-meeting)).
 
 ## Getting started
 
@@ -117,7 +117,7 @@ An answer reads your sources in one order: first what an issue key in the questi
 A meeting is live while Kuroko listens, not while it is paused.
 
 - **A question you type goes with the meeting.** What was said in the last two minutes goes with it, each line marked You or Them, without the echoes. A line of the answer may rest on it, and is then marked This meeting: its names and numbers have to be among what was heard, as speech recognition heard it, and no second model checks it.
-- **The Answer button answers the last thing the other side said** in those two minutes. It is on the box and on the Transcript tab while a meeting is live, and at no other time. The panel shows that line over the answer, marked Heard. A question you typed is marked You. When an answer was prepared for that very line and you have not opened its suggestion, Answer shows that answer and asks nothing again.
+- **The Answer button answers the last thing the other side said** in those two minutes, the whole sentence where the transcript shows it on several lines. It is on the box and on the Transcript tab while a meeting is live, and at no other time. The panel shows it over the answer, marked Heard. A question you typed is marked You. When an answer was prepared for that very line and you have not opened its suggestion, Answer shows that answer and asks nothing again.
 - **Nothing heard is shown answered unless you ask:** press Answer, or open a suggestion (below). No keyboard shortcut does it, and nothing opens by itself. Answer judges nothing of the line: it is taken as a question.
 - **Your own words are never taken as the question.** When the other side said nothing in the last two minutes, the panel says so, no model is asked, and you can type the question instead. What you said can still be what a line of an answer rests on.
 - **An answer asked in a meeting is erased with the meeting,** and one still being worked out then is cancelled at once. It leaves the panel, and a line in its place says so.

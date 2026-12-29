@@ -54,8 +54,8 @@ export interface MeetingLine extends NewMeetingLine {
   seq: number
 }
 
-/** A line as whoever reads a meeting's last minutes needs it: who said it, what it says, and whether it is an echo. */
-export type RecentMeetingLine = Pick<MeetingLine, "seq" | "channel" | "text" | "echo">
+/** A line as whoever reads a meeting's last minutes needs it: who said it, when, what it says, and whether it is an echo. */
+export type RecentMeetingLine = Pick<MeetingLine, "seq" | "channel" | "startMs" | "endMs" | "text" | "echo">
 
 interface MeetingRow extends Omit<MeetingSummary, "keep"> {
   keep: number
@@ -169,7 +169,7 @@ export function meetingLines(db: Db, meetingId: string): MeetingLine[] {
 export function recentMeetingLines(db: Db, meetingId: string, windowMs: number, saidToMs = 0): RecentMeetingLine[] {
   return db
     .all<Omit<RecentMeetingLine, "echo"> & { echo: number }>(
-      `SELECT seq, channel, text, is_echo AS echo FROM meeting_segment
+      `SELECT seq, channel, start_ms AS startMs, end_ms AS endMs, text, is_echo AS echo FROM meeting_segment
        WHERE meeting_id = ?1 AND end_ms >= max((SELECT max(end_ms) FROM meeting_segment WHERE meeting_id = ?1), ?3) - ?2
        ORDER BY seq`,
       meetingId,

@@ -70,8 +70,3 @@ export function judgedText(texts: readonly string[]): string {
     .slice(-MOST_JUDGED_WORDS)
     .join(" ")
 }
-
-/** Whether a text ends in a full stop, a question mark or an exclamation mark: a turn with none may go on in the next. */
-export function hasEndMark(text: string): boolean {
-  return /[.?!]\s*$/.test(text)
-}

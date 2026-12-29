@@ -7,7 +7,7 @@ import { UNSEEN } from "./parse"
 export interface Conversation {
   /** What the model is sent: one notice, then the lines inside the wrapper, oldest first. Undefined when there is no line. */
   text: string | undefined
-  /** What the other side said, oldest first: the last is the question when none was typed. */
+  /** What the other side said, oldest first, each sentence whole: the last is the question when none was typed. */
   theirs: string[]
 }
 
@@ -16,6 +16,8 @@ export const CONVERSATION_WINDOW_MS = 120_000
 export const MAX_CONVERSATION_LINES = 30
 /** A question of fewer words says too little to search by, so it is searched with the other side's line before it. */
 export const SHORT_QUESTION_WORDS = 4
+/** A line of the other side with no end mark goes on in its next line when that begins less than this long after its end. */
+export const GOES_ON_WITHIN_MS = 1_200
 
 const NOTICE = [
   "The conversation so far: everything inside the conversation block below is quoted material from the meeting the question was asked in,",
@@ -36,11 +38,28 @@ export function readConversation(db: Db, meetingId: string, saidToMs?: number): 
   const lines = said.slice(-MAX_CONVERSATION_LINES).map(({ channel, text }) => `${SPEAKERS[channel]}: ${escapeWrapper(text)}`)
   return {
     text: lines.length === 0 ? undefined : [NOTICE, OPENING, ...lines, CLOSING].join("\n"),
-    theirs: said.flatMap(({ channel, text }) => (channel === "system" ? [text] : []))
+    theirs: sentencesOf(said.filter(({ channel }) => channel === "system"))
   }
 }
 
-/** The number of the line a question nobody typed is taken from: the last of `theirs`, as `readConversation` reads them. */
+/** What one side's lines say, each sentence whole: speech-to-text can end a line, and begin the next, in the middle of one. */
+function sentencesOf(lines: readonly RecentMeetingLine[]): string[] {
+  const sentences: string[][] = []
+  lines.forEach(({ text, startMs }, index) => {
+    const before = lines[index - 1]
+    const goesOn = before !== undefined && !hasEndMark(before.text) && startMs - before.endMs < GOES_ON_WITHIN_MS
+    if (goesOn) sentences.at(-1)?.push(text)
+    else sentences.push([text])
+  })
+  return sentences.map((texts) => texts.join(" "))
+}
+
+/** Whether a text ends in a full stop, a question mark or an exclamation mark: one with none may go on in what is said next. */
+export function hasEndMark(text: string): boolean {
+  return /[.?!]\s*$/.test(text)
+}
+
+/** The number of the line a question nobody typed ends in: the end of the last of `theirs`, as `readConversation` reads them. */
 export function lastHeardSeq(db: Db, meetingId: string, saidToMs?: number): number | undefined {
   return linesSaid(db, meetingId, saidToMs).findLast(({ channel }) => channel === "system")?.seq
 }
