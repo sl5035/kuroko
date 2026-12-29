@@ -4,7 +4,7 @@ import { drain, runDue } from "../../src/ingest/jobs"
 import { ProviderError } from "../../src/models/types"
 import { createEmbeddingWork, DROP_INDEX_JOB, DROP_STEP_BYTES, EMBED_BACKLOG_JOB, EMBED_JOB, followedBy } from "../../src/server/embedding"
 import { countVectors, findVectorIndex, insertJob, writeSetting } from "../../src/store/index"
-import { openVectorBench } from "../index/support"
+import { openVectorBench, WordModels } from "../index/support"
 import { append, at, document, SECOND, type Bench } from "../ingest/support"
 import { modelsOver } from "./support"
 
@@ -82,6 +82,11 @@ function working(options: { key?: boolean } = {}) {
   return { bench, work, secrets, embedder: providers.openai, cut, vectors }
 }
 
+/** Has the provider refuse the next request of the embedding work and the plain text it then asks with: no text of the request is at fault. */
+function refuseTheRequest(embedder: ReturnType<typeof working>["embedder"]): void {
+  for (let request = 0; request < 2; request++) embedder.embedReply([{ fail: new ProviderError("openai", "bad_request", 400) }])
+}
+
 describe("the embedding worker", () => {
   test("is asked for when chunks wait for their vectors, and embeds them a batch to a run, asking for itself again while more are due", async () => {
     const { bench, work, embedder, cut, vectors } = working()
@@ -136,8 +141,8 @@ describe("the embedding worker", () => {
   test("rests after the provider failed, and comes back when the queue can be taken from again", async () => {
     const { bench, work, embedder, cut, vectors } = working()
     await cut(notes(3))
-    // Refused for what was asked: the model runner does not try such a call a second time.
-    embedder.embedReply([{ fail: new ProviderError("openai", "bad_request", 400) }])
+    // The model runner does not try such a call a second time.
+    refuseTheRequest(embedder)
     work.chunksMayWait()
 
     await runDue(bench, work.handlers, { limit: 1 })
@@ -246,8 +251,8 @@ describe("the index of an embedding model that is no longer in use", () => {
     await cut(notes(3))
     work.modelMayHaveChanged()
     await drain(bench, work.handlers)
-    // Refused for what was asked: the chunks wait for the other size's vectors, and its index holds none of them yet.
-    embedder.embedReply([{ fail: new ProviderError("openai", "bad_request", 400) }])
+    // The chunks wait for the other size's vectors, and its index holds none of them yet.
+    refuseTheRequest(embedder)
 
     useSize(bench, 256)
     work.modelMayHaveChanged()
@@ -265,9 +270,30 @@ describe("the index of an embedding model that is no longer in use", () => {
     expect([vectors(), held(bench, AT_512), jobs(bench)]).toEqual([{ embedded: 3, waiting: 0 }, { embedded: 0, waiting: 0 }, []])
   })
 
+  test("goes though the model in use refuses a chunk's text, and the background work comes to an end", async () => {
+    const bench = openVectorBench()
+    const models = new WordModels()
+    const work = createEmbeddingWork({ ...bench, models })
+    append(bench, notes(3))
+    await drain(bench, derivationHandlers({ ...bench, models }), { ignoreDelays: true })
+    work.chunksMayWait()
+    await drain(bench, work.handlers)
+    const before = indexes(bench)
+
+    models.model = { model: "word-hash-2", dimensions: 64 }
+    models.refuses = (text) => text.includes("Note 1")
+    work.modelMayHaveChanged()
+    for (let runs = 0; runs < 50; runs++) await runDue(bench, work.handlers, { limit: 1 })
+
+    expect(before).toEqual(["vec_word_hash_1_256"])
+    expect(indexes(bench)).toEqual(["vec_word_hash_2_64"])
+    expect(jobs(bench)).toEqual([])
+    expect(held(bench, "vec_word_hash_2_64")).toEqual({ embedded: 2, waiting: 1 })
+  })
+
   test("goes with the chunks that still waited for it", async () => {
     const { bench, work, embedder, cut, vectors } = working()
-    embedder.embedReply([{ fail: new ProviderError("openai", "bad_request", 400) }])
+    refuseTheRequest(embedder)
     await cut(notes(3))
     work.chunksMayWait()
     await drain(bench, work.handlers)

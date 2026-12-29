@@ -1,6 +1,14 @@
 import { describe, expect, test } from "vitest"
 import { enqueue } from "../../src/ingest/jobs"
-import { queueUnit, writeChunk, type ChunkRow, type Db, type VectorIndex } from "../../src/store"
+import {
+  queueUnit,
+  setAsideEmbeddings,
+  setAsideNoteEmbeddings,
+  writeChunk,
+  type ChunkRow,
+  type Db,
+  type VectorIndex
+} from "../../src/store"
 import { recordJobFailure } from "../../src/store/jobs"
 import { postponeReadings, queueUnitForNotes, writeReading } from "../../src/store/notes"
 import { countSearchWaits, type SearchWaitScope } from "../../src/store/searchWaits"
@@ -96,6 +104,23 @@ describe("what of an account waits to be searchable", () => {
       { cuts: 0, chunks: 1, vectors: 0, readings: 1 },
       { cuts: 0, chunks: 0, vectors: 0, readings: 0 }
     ])
+  })
+
+  test("counts no chunk and no note whose text the embedding model refused", () => {
+    const bench = openVectorBench()
+    const index = wordIndex(bench.db)
+    const chunk = chunkOf("keys are rotated every quarter")
+    const keys = waiting(bench.db, index, chunk)
+    const reading = { chunkRowid: keys, textHash: chunk.textHash, version: "find-2", model: "m", outcome: "read" as const, readAt: at(0) }
+    writeReading(bench.db, { ...reading, notes: [{ place: 0, side: "says", text: "a note", textHash: "its hash" }] }, index)
+    const before = countSearchWaits(bench.db, ACCOUNT, scope(index))
+    const noteRowid = bench.db.get<{ rowid: number }>("SELECT rowid FROM chunk_note")?.rowid ?? -1
+
+    setAsideEmbeddings(bench.db, index, [{ chunkRowid: keys, textHash: chunk.textHash }], "bad_request")
+    setAsideNoteEmbeddings(bench.db, index, [{ noteRowid, textHash: "its hash" }], "bad_request")
+
+    expect(before).toEqual({ cuts: 0, chunks: 1, vectors: 2, readings: 0 })
+    expect(countSearchWaits(bench.db, ACCOUNT, scope(index))).toEqual({ cuts: 0, chunks: 0, vectors: 0, readings: 0 })
   })
 
   test("counts no vector while no index is in use or for another index, and no reading while no model reads", () => {

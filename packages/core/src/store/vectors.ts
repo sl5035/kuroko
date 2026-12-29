@@ -66,9 +66,13 @@ const TIME_DIGITS = 17
 const BEING_REMOVED = "(SELECT id FROM source_account WHERE status = 'disconnected')"
 const CURRENT_VECTOR = "SELECT 1 FROM chunk_embedding e WHERE e.chunk_rowid = c.rowid AND e.index_name = ?1 AND e.text_hash = c.text_hash"
 const CURRENT_NOTE_VECTOR = "SELECT 1 FROM note_embedding e WHERE e.note_rowid = n.rowid AND e.index_name = ?1"
+// The time of a chunk or a note whose text the model refused. It keeps its row, so that no pass over what has no vector queues it again.
+const SET_ASIDE_AT = "9999-12-31T23:59:59.999Z"
+/** Whether a row of the queue of chunks or of notes waits for its vector: one that was set aside waits for nothing. */
+export const WAITS_FOR_VECTOR = `next_at < '${SET_ASIDE_AT}'`
 // Whether a chunk or a note of the index `?1` is put off past the time `?2`: the provider is then left alone, for both queues.
-const QUEUE_RESTS = `EXISTS (SELECT 1 FROM embed_queue later WHERE later.index_name = ?1 AND later.next_at > ?2)
-  OR EXISTS (SELECT 1 FROM note_embed_queue later WHERE later.index_name = ?1 AND later.next_at > ?2)`
+const QUEUE_RESTS = `EXISTS (SELECT 1 FROM embed_queue WHERE index_name = ?1 AND next_at > ?2 AND ${WAITS_FOR_VECTOR})
+  OR EXISTS (SELECT 1 FROM note_embed_queue WHERE index_name = ?1 AND next_at > ?2 AND ${WAITS_FOR_VECTOR})`
 // What `timeKey` gives the time of a chunk `c`, worked out by the database: every stored time has the one fixed form.
 const CHUNK_TIME_KEY = "CAST(replace(replace(replace(replace(replace(c.ts, '-', ''), 'T', ''), ':', ''), '.', ''), 'Z', '') AS INTEGER)"
 
@@ -301,7 +305,7 @@ export function dueEmbeddings(db: Db, index: VectorIndex, { now, limit }: { now:
       `SELECT q.chunk_rowid AS chunkRowid, c.text_hash AS textHash, q.attempts, c.title, c.text,
          c.account_id IN ${BEING_REMOVED} AS removing
        FROM embed_queue q JOIN chunk c ON c.rowid = q.chunk_rowid
-       WHERE q.index_name = ?1 AND NOT (${QUEUE_RESTS})
+       WHERE q.index_name = ?1 AND q.${WAITS_FOR_VECTOR} AND NOT (${QUEUE_RESTS})
        ORDER BY q.next_at, q.rowid LIMIT ?3`,
       index.name,
       now,
@@ -326,8 +330,8 @@ export function dueEmbeddings(db: Db, index: VectorIndex, { now, limit }: { now:
 export function nextEmbeddingAt(db: Db, index: VectorIndex): string | undefined {
   const row = db.get<{ latest: string | null }>(
     `SELECT max(next_at) AS latest FROM (
-       SELECT max(next_at) AS next_at FROM embed_queue WHERE index_name = ?1
-       UNION ALL SELECT max(next_at) FROM note_embed_queue WHERE index_name = ?1
+       SELECT max(next_at) AS next_at FROM embed_queue WHERE index_name = ?1 AND ${WAITS_FOR_VECTOR}
+       UNION ALL SELECT max(next_at) FROM note_embed_queue WHERE index_name = ?1 AND ${WAITS_FOR_VECTOR}
      )`,
     index.name
   )
@@ -347,6 +351,31 @@ export function postponeEmbeddings(
         "UPDATE embed_queue SET attempts = attempts + 1, next_at = ?, last_error = ? WHERE chunk_rowid = ? AND index_name = ?",
         nextAt,
         error,
+        chunkRowid,
+        index.name
+      )
+    }
+  })
+}
+
+/**
+ * Sets aside chunks whose text the model refused, with a short code for why: none is given again until its title or text changes.
+ * One that says something else by now keeps its place.
+ */
+export function setAsideEmbeddings(
+  db: Db,
+  index: VectorIndex,
+  refused: readonly { chunkRowid: number; textHash: string }[],
+  error: string
+): void {
+  db.transaction(() => {
+    for (const { chunkRowid, textHash } of refused) {
+      db.run(
+        `UPDATE embed_queue SET attempts = attempts + 1, next_at = ?1, last_error = ?2, text_hash = ?3
+         WHERE chunk_rowid = ?4 AND index_name = ?5 AND EXISTS (SELECT 1 FROM chunk WHERE rowid = ?4 AND text_hash = ?3)`,
+        SET_ASIDE_AT,
+        error,
+        textHash,
         chunkRowid,
         index.name
       )
@@ -450,7 +479,7 @@ export function dueNoteEmbeddings(db: Db, index: VectorIndex, { now, limit }: { 
     const due = db.all<DueNoteEmbedding & { removing: number }>(
       `SELECT q.note_rowid AS noteRowid, n.text_hash AS textHash, q.attempts, n.text, c.account_id IN ${BEING_REMOVED} AS removing
        FROM note_embed_queue q JOIN chunk_note n ON n.rowid = q.note_rowid JOIN chunk c ON c.rowid = n.chunk_rowid
-       WHERE q.index_name = ?1 AND NOT (${QUEUE_RESTS})
+       WHERE q.index_name = ?1 AND q.${WAITS_FOR_VECTOR} AND NOT (${QUEUE_RESTS})
        ORDER BY q.next_at, q.rowid LIMIT ?3`,
       index.name,
       now,
@@ -483,6 +512,28 @@ export function postponeNoteEmbeddings(
         error,
         noteRowid,
         index.name
+      )
+    }
+  })
+}
+
+/** Sets aside notes whose text the model refused, with a short code for why: none is given again, since a note never changes. */
+export function setAsideNoteEmbeddings(
+  db: Db,
+  index: VectorIndex,
+  refused: readonly { noteRowid: number; textHash: string }[],
+  error: string
+): void {
+  db.transaction(() => {
+    for (const { noteRowid, textHash } of refused) {
+      db.run(
+        `UPDATE note_embed_queue SET attempts = attempts + 1, next_at = ?1, last_error = ?2
+         WHERE note_rowid = ?3 AND index_name = ?4 AND EXISTS (SELECT 1 FROM chunk_note WHERE rowid = ?3 AND text_hash = ?5)`,
+        SET_ASIDE_AT,
+        error,
+        noteRowid,
+        index.name,
+        textHash
       )
     }
   })
@@ -535,7 +586,7 @@ export function writeNoteVectors(db: Db, index: VectorIndex, vectors: readonly N
 export function countNoteVectors(db: Db, index: VectorIndex): VectorCounts {
   const counts = db.get<VectorCounts>(
     `SELECT (SELECT count(*) FROM note_embedding WHERE index_name = ?1) AS embedded,
-       (SELECT count(*) FROM note_embed_queue WHERE index_name = ?1) AS waiting`,
+       (SELECT count(*) FROM note_embed_queue WHERE index_name = ?1 AND ${WAITS_FOR_VECTOR}) AS waiting`,
     index.name
   )
   if (counts === undefined) throw new KurokoError("counting an index's vectors of notes returned no row")
@@ -669,7 +720,7 @@ export function correctVectorTimes(db: Db): number {
 export function countVectors(db: Db, index: VectorIndex): VectorCounts {
   const counts = db.get<VectorCounts>(
     `SELECT (SELECT count(*) FROM chunk_embedding WHERE index_name = ?1) AS embedded,
-       (SELECT count(*) FROM embed_queue WHERE index_name = ?1) AS waiting`,
+       (SELECT count(*) FROM embed_queue WHERE index_name = ?1 AND ${WAITS_FOR_VECTOR}) AS waiting`,
     index.name
   )
   if (counts === undefined) throw new KurokoError("counting an index's vectors returned no row")

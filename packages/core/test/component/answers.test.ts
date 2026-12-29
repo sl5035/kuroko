@@ -132,6 +132,11 @@ async function answeringCore(options: CoreOptions = {}) {
 
 type AnsweringCore = Awaited<ReturnType<typeof answeringCore>>
 
+/** Has the provider refuse the next request to embed and the plain text Kuroko then asks with: no text of the request is at fault. */
+function refuseTheEmbedding(provider: TestCore["providers"]["openai"]): void {
+  for (let request = 0; request < 2; request++) provider.embedReply([{ fail: new ProviderError("openai", "bad_request", 400) }])
+}
+
 /**
  * Lets the core's background work go on, a job each time its clock lets it, until `done` says so. The clock moves `restMs` at
  * each look, which is none unless a meeting's rest is in the way: that rest follows each job taken while a meeting is live.
@@ -388,10 +393,10 @@ describe("a core that holds a key and has loaded the small workspace", () => {
     const core = await answeringCore()
     const later = laterTicket()
     const embedCalls = core.llm.embedRequests.length
-    // Refused for what was asked: the ticket's chunk waits for its vector until the queue is taken from again.
-    core.llm.embedReply([{ fail: new ProviderError("openai", "bad_request", 400) }])
+    // The ticket's chunk waits for its vector until the queue is taken from again.
+    refuseTheEmbedding(core.llm)
     await core.client.call("dev.seed", { path: later })
-    await until(core, () => core.llm.embedRequests.length === embedCalls + 1)
+    await until(core, () => core.llm.embedRequests.length === embedCalls + 2)
     core.llm.reply(ownerReply(ownConnection(core)))
 
     const found = await core.client.call("search.query", { query: TICKET_OWNER_QUESTION })
@@ -2608,10 +2613,10 @@ describe("a core whose embedding model is set to another size and then to a thir
     const ofSize = (dimensions: number): MethodParams<"settings.update"> => ({
       changes: { "models.embedding": { provider: "openai", model: "text-embedding-3-small", dimensions } }
     })
-    // Refused for what was asked: every chunk waits for a vector of 512 numbers, and none gets one.
-    core.providers.openai.embedReply([{ fail: new ProviderError("openai", "bad_request", 400) }])
+    // Every chunk waits for a vector of 512 numbers, and none gets one.
+    refuseTheEmbedding(core.providers.openai)
     await core.client.call("dev.seed", { path: SMALL_WORKSPACE })
-    await until(core, () => core.providers.openai.embedRequests.length === 1)
+    await until(core, () => core.providers.openai.embedRequests.length === 2)
     const db = ownConnection(core)
     const refused = db.all("SELECT index_name AS indexName, count(*) AS chunks FROM embed_queue GROUP BY index_name")
 
