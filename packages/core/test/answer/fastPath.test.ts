@@ -513,6 +513,19 @@ describe("the request of the fast path", () => {
     ])
   })
 
+  test.each([
+    ["Pacific/Kiritimati", "2026-12-05"],
+    ["Pacific/Pago_Pago", "2026-12-04"]
+  ])("tells the model today's date as the Mac's calendar has it: at 2026-12-04T15:00:00.000Z, in %s, %s", async (zone, today) => {
+    const bench = openBench(new FakeClock(Date.parse("2026-12-04T15:00:00.000Z"), zone))
+    const plan = planOver(bench, [])
+    plan.runner.reply(said("NOT_RECORDED"), ended())
+
+    await plan.start()
+
+    expect(messageOf(plan.runner).split("\n")[0]).toBe(`Today's date: ${today}`)
+  })
+
   test("carries the user's background notes as cached context, and none when the notes are empty or blank", async () => {
     const bench = await seededBench()
     const requestWith = async (notes: string) => {
