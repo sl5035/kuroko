@@ -23,8 +23,14 @@ export const REFETCH_JOB = "refetch"
 /** The kind of the jobs that compare what the store holds of one stream with everything its source lists. */
 export const SWEEP_JOB = "sweep"
 
-/** The kinds of the jobs that are about one stream of an account: the key of each is the account's id, a colon and the stream. */
-export const STREAM_JOBS: readonly string[] = [SYNC_JOB, REFETCH_JOB, SWEEP_JOB]
+/** The kind of the jobs that keep the copy of one repository's code. */
+export const CODE_JOB = "code"
+
+/**
+ * The kinds of the jobs that read a part of an account: the key of each is the account's id, a colon and the stream, or the
+ * repository whose code it reads.
+ */
+export const STREAM_JOBS: readonly string[] = [SYNC_JOB, REFETCH_JOB, SWEEP_JOB, CODE_JOB]
 
 /** What an account's connector is built from, beside the account. */
 export interface ConnectorSeams {

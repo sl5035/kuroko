@@ -7,6 +7,8 @@ export interface HomePaths {
   home: string
   dbDir: string
   dbFile: string
+  /** The copies of the code Kuroko was told to read. They are read again from their source, so no backup holds them. */
+  codeFile: string
   backupsDir: string
   runDir: string
   socket: string
@@ -27,6 +29,7 @@ export function homePaths(home: string): HomePaths {
     home,
     dbDir,
     dbFile: path.join(dbDir, "kuroko.db"),
+    codeFile: path.join(dbDir, "code.db"),
     backupsDir: path.join(home, "backups"),
     runDir,
     socket: path.join(runDir, "core.sock"),

@@ -1,5 +1,6 @@
 import { WORKER_TASKS } from "../connectors/localfs/tasks"
 import type { WorkerLimits, WorkerOutcome, Workers, WorkerTask, WorkerTasks } from "../platform/workers"
+import { CODE_TASKS } from "../store/codeSearch"
 import type { FakeClock } from "./fakeClock"
 
 const UNAVAILABLE: WorkerOutcome = { ok: false, reason: "unavailable" }
@@ -11,7 +12,7 @@ export class InlineWorkers implements Workers {
   private readonly scripted = new Map<string, Array<{ outcome: WorkerOutcome; took?: { clock: FakeClock; ms: number } }>>()
 
   /** The core's own tasks when none are given; with `{}`, every run that is not scripted answers `unavailable`, as in a core with no script. */
-  constructor(private readonly tasks: WorkerTasks = WORKER_TASKS) {}
+  constructor(private readonly tasks: WorkerTasks = { ...WORKER_TASKS, ...CODE_TASKS }) {}
 
   /** Has the next run of the task answer this outcome, without running it; given `took`, only once that clock has moved so far. */
   answer(task: string, outcome: WorkerOutcome, took?: { clock: FakeClock; ms: number }): void {

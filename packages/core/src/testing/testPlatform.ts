@@ -24,6 +24,7 @@ export type TestPlatform = Platform & {
   timeMachine: MemoryTimeMachine
   folderWatch: ScriptedFolderWatch
   workers: InlineWorkers
+  codeWorkers: InlineWorkers
 }
 
 /**
@@ -40,6 +41,7 @@ export interface TestPlatformOptions {
   timeMachine?: MemoryTimeMachine
   folderWatch?: ScriptedFolderWatch
   workers?: InlineWorkers
+  codeWorkers?: InlineWorkers
   /** What the HTTP double plays back; with none, and no stand-in, any request to an allowed host fails as unrecorded. */
   recordings?: RecordedExchange[]
   /** What answers the HTTP double's requests that no recording answers, as a stand-in server on this Mac would. */
@@ -69,7 +71,8 @@ export function createTestPlatform(options: TestPlatformOptions = {}): TestPlatf
     timeMachine: options.timeMachine ?? new MemoryTimeMachine(),
     files: testFiles,
     folderWatch: options.folderWatch ?? new ScriptedFolderWatch(),
-    workers: options.workers ?? new InlineWorkers()
+    workers: options.workers ?? new InlineWorkers(),
+    codeWorkers: options.codeWorkers ?? new InlineWorkers()
   }
 }
 

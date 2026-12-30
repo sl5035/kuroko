@@ -30,6 +30,7 @@ function listed(accountId: string, more: Partial<ListedAccount> = {}): ListedAcc
     streams: [],
     reading: null,
     preparing: null,
+    code: [],
     events: 0,
     chunks: 0,
     failures: 0,

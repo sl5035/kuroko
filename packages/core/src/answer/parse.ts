@@ -4,7 +4,7 @@ import { UNSEEN } from "../index/words"
 export { UNSEEN }
 
 /** The words a reply opens with when it holds no answer, or holds the sides of a conflict in place of one. */
-export const REPLY_WORDS = ["NOT_RECORDED", "CONFLICT", "NEEDS_DEEP"] as const
+export const REPLY_WORDS = ["NOT_RECORDED", "CONFLICT", "NEEDS_DEEP", "NEEDS_CODE"] as const
 export type ReplyWord = (typeof REPLY_WORDS)[number]
 
 /** A headline and the lines under it, or a side of a conflict. */
@@ -45,9 +45,14 @@ const SAYS_SOMETHING = /[\p{L}\p{N}]/u
 // What parts a line into its runs of capital letters and underscores: one of the words is such a run.
 const NOT_OF_A_WORD = /[^A-Z_]+/
 // The words that say a reply holds no answer: read wherever they stand in a line, a reply can only say less.
-const NO_ANSWER_WORDS = ["NOT_RECORDED", "NEEDS_DEEP"] as const
+const NO_ANSWER_WORDS = REPLY_WORDS.filter((word) => word !== "CONFLICT")
 // CONFLICT with nothing beside it that says anything: no other letter, no numeral and no underscore.
 const CONFLICT_ALONE = /^[^\p{L}\p{N}_]*CONFLICT[^\p{L}\p{N}_]*$/u
+
+/** Whether a reply that opened with this word holds no answer, whatever stands below the word. */
+export function saysNoAnswer(word: ReplyWord | undefined): boolean {
+  return word !== undefined && word !== "CONFLICT"
+}
 
 /**
  * Builds the reader of one reply. A line is complete at its line break, whichever way the reply is cut into pieces. A line that
@@ -62,7 +67,7 @@ export function createReplyReader(): ReplyReader {
   function read(raw: string): ReplyPart[] {
     // The checks have to read a line as its reader will: on one line, and without anything that cannot be seen.
     const written = raw.replace(UNSEEN, "").replace(/\s+/g, " ").trim()
-    if (written === "" || word === "NOT_RECORDED" || word === "NEEDS_DEEP" || lines === MAX_LINES) return []
+    if (written === "" || saysNoAnswer(word) || lines === MAX_LINES) return []
     const line = lineOf(written, word === "CONFLICT" ? "side" : lines === 0 ? "headline" : "bullet")
     const held = wordIn(written, line.text)
     if (held !== undefined) {
@@ -92,7 +97,7 @@ export function createReplyReader(): ReplyReader {
 }
 
 /**
- * The word a line is read as, given what it says without its marks. A model that adds to NOT_RECORDED or NEEDS_DEEP has still said it.
+ * The word a line is read as, given what it says without its marks. A model that adds to a word that holds no answer has still said it.
  * CONFLICT is plain English that git writes in capitals, and makes sides of the lines below it: it is the word only where it stands alone.
  */
 function wordIn(written: string, said: string): ReplyWord | undefined {

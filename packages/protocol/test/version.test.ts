@@ -24,5 +24,5 @@ import { PROTOCOL_VERSION } from "../src/version"
 // Version 14 had no word in sources.list on how far a stream's first read, or an account's, has got, on the work that then makes
 // what it brought searchable, or on how long either may still take.
 it("speaks protocol version 15", () => {
-  expect(PROTOCOL_VERSION).toBe(15)
+  expect(PROTOCOL_VERSION).toBe(16)
 })

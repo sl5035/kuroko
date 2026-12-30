@@ -444,7 +444,9 @@ export class ScriptedRunner implements ModelRunner {
   stream(role: string, request: RoleRequest, purposeRef?: string): AsyncIterable<LlmEvent> {
     this.calls.push({ role, request, purposeRef })
     this.options.onCall?.(role)
-    if (role === "classify") return this.play(this.checks.shift() ?? [said(NOTHING_STATED), ended()], request.signal)
+    // A line on code is checked by the answer's own role: only a check asks for a reply under a schema.
+    if (role === "classify" || request.jsonSchema !== undefined)
+      return this.play(this.checks.shift() ?? [said(NOTHING_STATED), ended()], request.signal)
     const steps = this.replies.shift()
     if (steps === undefined) throw new Error("the test scripted no reply for this call")
     return this.play(steps, request.signal)

@@ -195,6 +195,7 @@ function neverSetUp(accountId: string): Account {
     check: null,
     secrets: [{ slot: "token", held: false }],
     candidate: null,
+    code: [],
     streams: [],
     reading: null,
     preparing: null,

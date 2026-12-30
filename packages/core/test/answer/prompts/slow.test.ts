@@ -165,9 +165,9 @@ describe("the deeper search's prompt", () => {
   test("asks for the shape the reply reader reads, with no word that asks for a deeper search and nothing of a screen", () => {
     const { instructions } = SLOW_PROMPT
 
-    for (const word of REPLY_WORDS.filter((word) => word !== "NEEDS_DEEP")) expect(instructions).toContain(word)
+    for (const word of REPLY_WORDS.filter((word) => !word.startsWith("NEEDS_"))) expect(instructions).toContain(word)
     // Nothing searches deeper than this search, and a question with a picture of the screen never comes to it.
-    expect(instructions).not.toContain("NEEDS_DEEP")
+    expect(instructions).not.toContain("NEEDS_")
     expect(instructions).not.toContain("[S]")
     expect(instructions).toContain('starts with "- "')
     expect(instructions).toContain("written [E1], or [E1][E12] for more than one")

@@ -298,10 +298,13 @@ describe("the event table", () => {
       { round: 2, tool: "read", say: "#launch: The rollout starts on Monday.", found: 3 },
       { round: 2, tool: "timeline", say: "ENG-142", found: 1 },
       { round: 3, tool: "timeline", say: "ENG-142", found: 0 },
-      { ...STEP, found: 0 }
+      { ...STEP, found: 0 },
+      { round: 1, tool: "find_files", say: "embedder", found: 2 },
+      { round: 1, tool: "search_code", say: "MAX_BATCH", found: 4 },
+      { round: 2, tool: "read_file", say: "src/embedder.ts:1-160", found: 160 }
     ]
 
-    expect(TRAIL_TOOLS).toEqual(["search", "read", "timeline"])
+    expect(TRAIL_TOOLS).toEqual(["search", "read", "timeline", "find_files", "search_code", "read_file"])
     for (const step of steps) expect(params.parse({ answerId: "01JE0ANSWER", step })).toStrictEqual({ answerId: "01JE0ANSWER", step })
   })
 
@@ -450,6 +453,7 @@ describe("the event table", () => {
       { ...DONE, outcome: "not_recorded", reason: "unsupported" },
       { ...DONE, outcome: "not_recorded", reason: "deep_unavailable" },
       { ...DONE, outcome: "not_recorded", reason: "limit_reached" },
+      { ...DONE, outcome: "not_recorded", reason: "not_in_code" },
       { ...DONE, outcome: "failed", error: "not_configured" },
       { ...DONE, outcome: "failed", error: "internal", timings: unreached, legs: null }
     ]
@@ -627,7 +631,12 @@ describe("the event table", () => {
     }>()
     expectTypeOf<EventParams<"answer.step">>().toEqualTypeOf<{
       answerId: string
-      step: { round: number; tool: "search" | "read" | "timeline"; say: string; found: number }
+      step: {
+        round: number
+        tool: "search" | "read" | "timeline" | "find_files" | "search_code" | "read_file"
+        say: string
+        found: number
+      }
     }>()
     expectTypeOf<EventParams<"answer.line">>().toEqualTypeOf<{
       answerId: string
@@ -670,6 +679,7 @@ describe("the event table", () => {
         | "unsupported"
         | "deep_unavailable"
         | "limit_reached"
+        | "not_in_code"
         | undefined
       error?: "not_configured" | "rate_limited" | "provider_error" | "internal" | "interrupted" | undefined
       timings: {

@@ -19,13 +19,13 @@ import {
   ANSWER_OUTCOMES,
   ANSWER_TIMINGS_SCHEMA,
   ANSWER_VERDICT_SCHEMA,
+  FOLLOW_UP_TOOL_NAMES,
   LEG_STATUSES_SCHEMA,
   RANK_LEGS,
   SEARCH_LEG_SCHEMA,
   SUGGESTION_STATE_SCHEMA,
   TIME_SCHEMA,
   TRAIL_STEP_SCHEMA,
-  TRAIL_TOOLS,
   VISIBILITY_SCHEMA
 } from "./shapes"
 import { SOURCE_NAME_SCHEMA } from "./sources"
@@ -152,6 +152,20 @@ const STREAM_SCHEMA = z.strictObject({
   reading: READING_SCHEMA.nullable()
 })
 
+// How the copy Kuroko keeps of a repository's code stands, by the id of the container it is chosen as.
+const CODE_COPY_SCHEMA = z.strictObject({
+  container: z.string(),
+  // When the commit it holds was made; null until a first copy is whole, and until then no question is answered from it.
+  committedAt: TIME_SCHEMA.nullable(),
+  files: COUNT_SCHEMA,
+  // When its source last had nothing newer; null until then.
+  checkedAt: TIME_SCHEMA.nullable(),
+  // How many files of a newer commit are read, and of how many; null while none is being read.
+  reading: z.strictObject({ done: COUNT_SCHEMA, total: COUNT_SCHEMA }).nullable(),
+  // Why its last read failed, as a short code, never a message; null when it did not.
+  error: z.string().nullable()
+})
+
 const ACCOUNT_SCHEMA = z.strictObject({
   accountId: z.string(),
   source: z.string(),
@@ -198,6 +212,8 @@ const ACCOUNT_SCHEMA = z.strictObject({
     .strictObject({ offerId: z.string(), state: z.enum(["checking", "accepted", "refused"]), problem: z.string().nullable() })
     .nullable(),
   streams: z.array(STREAM_SCHEMA),
+  // The copies of its repositories' code that were begun; none while sources.code is off, and for a source that holds no code.
+  code: z.array(CODE_COPY_SCHEMA),
   // The first reads of its streams as one: the share of them done and the time left of the one that takes longest, each once
   // it is known of every one. Null while none is under way.
   reading: READING_SCHEMA.nullable(),
@@ -1198,7 +1214,7 @@ export const METHODS = {
       question: z.string().min(1).max(2_000).refine(saysSomething),
       // Each once. Without timeline, the fact timeline has no part in what the tools show: no record.
       tools: z
-        .array(z.enum(TRAIL_TOOLS))
+        .array(z.enum(FOLLOW_UP_TOOL_NAMES))
         .min(1)
         .refine((tools) => new Set(tools).size === tools.length)
     }),

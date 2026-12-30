@@ -15,6 +15,7 @@ import type { Secrets } from "../platform/secrets"
 import type { WebSockets } from "../platform/websockets"
 import type { Workers } from "../platform/workers"
 import type { SourceAccount } from "../store/accounts"
+import type { CodeStore } from "../store/code"
 import { countJobs } from "../store/jobs"
 import { readSettings } from "../store/settings"
 import { countReadings } from "../store/notes"
@@ -110,6 +111,10 @@ export interface HandlerDependencies extends DevDependencies {
   releaseGrant(account: SourceAccount): void
   /** Told that an account was set up, paused, resumed or removed: the folders the core watches may be others now. */
   foldersMayHaveChanged(): void
+  /** The copies of the repositories' code. */
+  code: Pick<CodeStore, "open" | "standings">
+  /** Asks for the newest code of the account's repositories now. */
+  readCode(accountId: string): void
   /** Told that the Mac woke from sleep: what is read in the background is read again at once. */
   resumed(): void
   /** Begins stopping the core; called once the shutdown call has been answered. */

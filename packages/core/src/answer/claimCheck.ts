@@ -3,7 +3,7 @@ import { failedWords } from "../index/words"
 import type { RoleRequest } from "../models/types"
 import { escapeWrapper, wrapEvidence } from "./evidence"
 import type { ReplyLine } from "./parse"
-import { CHECK_PROMPT, checkMessage } from "./prompts/check"
+import { CHECK_PROMPT, checkMessage, type CheckPrompt } from "./prompts/check"
 import { isLater, renderSegments, type Segment, type SegmentedExcerpt } from "./segments"
 
 export const CLAIM_VERDICTS = ["SUPPORTED", "CONTRADICTED", "NOT_STATED", "SUPERSEDED"] as const
@@ -62,16 +62,20 @@ type Pointed = Segment & Pick<SegmentedExcerpt, "n" | "label">
 const REPLY_SCHEMA = z.strictObject({ support: z.array(z.string()), against: z.array(z.string()), verdict: z.enum(CLAIM_VERDICTS) })
 
 /** The request that puts one line to the checker. Its caller asks the `classify` role with it, for whoever the answer is for. */
-export function buildClaimRequest({ question, above, line, excerpts }: ClaimInput, signal?: AbortSignal): Omit<RoleRequest, "budget"> {
+export function buildClaimRequest(
+  { question, above, line, excerpts }: ClaimInput,
+  signal?: AbortSignal,
+  prompt: CheckPrompt = CHECK_PROMPT
+): Omit<RoleRequest, "budget"> {
   // A question can be what the other side said in a meeting: on one line, it opens no line of its own in the message.
   // What cannot be seen goes before the blanks are read: one such mark counts as a blank, and would be sent as one.
   const asked = escapeWrapper(question).replace(/\s+/g, " ").trim()
   return {
-    system: CHECK_PROMPT.instructions,
-    cachedContext: wrapEvidence(CHECK_PROMPT.notice, renderSegments(excerpts)),
+    system: prompt.instructions,
+    cachedContext: wrapEvidence(prompt.notice, renderSegments(excerpts)),
     messages: [{ role: "user", text: checkMessage({ question: asked, above, line: line.text, cites: line.excerpts }) }],
     maxOutputTokens: CLAIM_MAX_OUTPUT_TOKENS,
-    jsonSchema: CHECK_PROMPT.schema,
+    jsonSchema: prompt.schema,
     signal
   }
 }
@@ -89,15 +93,22 @@ export function readClaimReply(text: string): ClaimReply | undefined {
   return reply.success ? reply.data : undefined
 }
 
-/**
- * What a reply comes to once code has held it to the excerpts that were sent. `withdraw` says whether a line the check
- * contradicts, or finds replaced, is taken away: without it such a line stays, not confirmed, under the same reason.
- */
+/** How a reply is held to the excerpts that were sent. */
+export interface SettleOptions {
+  /** Whether a line the check contradicts, or finds replaced, is taken away: without it such a line stays, not confirmed. */
+  withdraw: boolean
+  /** Whether what a line states stands in its sources: every number and name as it is written, where nothing else is given. */
+  wordsHold?: ((text: string, sources: readonly string[]) => boolean) | undefined
+}
+
+const asWritten = (text: string, sources: readonly string[]): boolean => failedWords(text, sources) === undefined
+
+/** What a reply comes to once code has held it to the excerpts that were sent. */
 export function settleClaim(
   line: ReplyLine,
   excerpts: readonly SegmentedExcerpt[],
   reply: ClaimReply,
-  { withdraw }: { withdraw: boolean }
+  { withdraw, wordsHold = asWritten }: SettleOptions
 ): SettledClaim {
   const sent = segmentsById(excerpts)
   const support = reply.support.flatMap((id) => sent.get(id) ?? [])
@@ -114,7 +125,7 @@ export function settleClaim(
   if (support.length === 0 || !support.every(cited)) return unconfirmed("bad_pointer")
   // An issue's key stands in its label line and in none of its segments, so the label lines are sources too. A name has to be whole in one.
   const sources = [...new Set(support.map((segment) => segment.label)), ...support.map((segment) => segment.text)]
-  if (failedWords(line.text, sources) !== undefined) return unconfirmed("pointer_mismatch")
+  if (!wordsHold(line.text, sources)) return unconfirmed("pointer_mismatch")
   if (reply.verdict === "SUPPORTED") {
     // A reply that also names a segment against the line contradicts itself, and code cannot say which half holds.
     return against.length === 0 ? { state: "confirmed", reason: "supported" } : unconfirmed("bad_pointer")

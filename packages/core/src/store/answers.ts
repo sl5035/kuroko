@@ -150,8 +150,11 @@ export function insertAnswer(db: Db, answer: NewAnswer): void {
   )
 }
 
-/** Notes that a deeper search started by itself for a running answer: when, and under which version of its instructions. */
-export function startFollowUp(db: Db, id: string, { at, version }: { at: string; version: string }): void {
+/**
+ * Notes that a deeper search started for a running answer, and under which version of its instructions: with when, for one that started
+ * by itself, and with no time for a search of code, which answers what the user asked.
+ */
+export function startFollowUp(db: Db, id: string, { at, version }: { at: string | null; version: string }): void {
   db.run("UPDATE answer SET follow_up_at = ?, follow_up_version = ? WHERE id = ? AND state = 'running'", at, version, id)
 }
 

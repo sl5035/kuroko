@@ -25,6 +25,7 @@ import { drain, enqueue, type RunSummary } from "../../src/ingest/jobs"
 import { syncStream } from "../../src/ingest/sync"
 import { KurokoError } from "../../src/platform/errors"
 import { memorySecrets, type Secrets } from "../../src/platform/secrets"
+import type { CodeStanding } from "../../src/store/code"
 import { sourcesHandlers, type SearchWork, type SourcesDependencies } from "../../src/server/sources"
 import {
   endSweep,
@@ -105,7 +106,8 @@ const UNMANAGED = {
   checking: false,
   check: null,
   secrets: [],
-  candidate: null
+  candidate: null,
+  code: []
 }
 const WORK = { accountId: ACCOUNT, source: "fixture", label: "A made-up workspace", status: "connected", ...UNMANAGED }
 const NOTHING_HELD = { streams: [], events: 0, chunks: 0, failures: 0 }
@@ -148,6 +150,7 @@ const AS_CONNECTED = {
   check: null,
   secrets: [{ slot: "token", held: false }],
   candidate: null,
+  code: [],
   reading: null,
   preparing: null,
   ...NOTHING_HELD
@@ -218,6 +221,7 @@ async function serving(bench: Bench = openBench(), served: Partial<Served> = {})
   let work: SearchWork = { index: null, reads: false, embedHeld: null, readHeld: null }
   let woken = 0
   const wired: unknown[][] = []
+  const copies: CodeStanding[] = []
   const dependencies: SourcesDependencies = {
     ...createTestPlatform({ clock: bench.clock, random: bench.random, logger: bench.logger, secrets }),
     db: bench.db,
@@ -229,6 +233,8 @@ async function serving(bench: Bench = openBench(), served: Partial<Served> = {})
     secretSet: (accountId) => void wired.push(["secretSet", accountId, held(secrets)]),
     credentialsMayHaveChanged: () => void wired.push(["credentialsMayHaveChanged", held(secrets)]),
     foldersMayHaveChanged: () => void wired.push(["foldersMayHaveChanged", held(secrets)]),
+    code: { standings: (accountId) => copies.filter((copy) => copy.accountId === accountId) },
+    readCode: (accountId) => void wired.push(["readCode", accountId, held(secrets)]),
     stopReads: (accountId) => void wired.push(["stopReads", accountId, held(secrets)]),
     firstReads,
     preparations: createPreparations(bench),
@@ -286,6 +292,7 @@ async function serving(bench: Bench = openBench(), served: Partial<Served> = {})
     secrets,
     candidates,
     firstReads,
+    copies,
     peer,
     logger,
     logs: [bench.logger, logger],
@@ -489,6 +496,7 @@ const TOLD_BY: Partial<Record<MethodName, string[]>> = {
   "sources.configure": ["stopReads", "foldersMayHaveChanged"],
   "sources.pause": ["stopReads", "foldersMayHaveChanged"],
   "sources.resume": ["foldersMayHaveChanged"],
+  "sources.syncNow": ["readCode"],
   "sources.remove": ["stopReads", "stopChecks", "releaseGrant", "foldersMayHaveChanged", "credentialsMayHaveChanged"],
   "sources.replaceCredential": ["credentialsMayHaveChanged", "stopReads"]
 }
@@ -2419,6 +2427,39 @@ describe("sources.pause and sources.resume", () => {
     expect([resumed, paused]).toEqual([successOf(1, {}), successOf(2, {})])
     expect(marked).toEqual(["error", [], []])
     expect([(await listed(OWN))?.status, await told()]).toEqual(["paused", [[OWN]]])
+  })
+})
+
+describe("the copies of an account's code", () => {
+  const COPY = {
+    committedAt: at(0),
+    files: 1_270,
+    checkedAt: at(5),
+    reading: { done: 100, total: 340 },
+    error: null
+  }
+
+  test("are listed with the account by the repository each is of, and those of another account are not", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    const { copies, listed } = await serving(bench)
+    copies.push({ accountId: OWN, repositoryId: "5501", ...COPY }, { accountId: OTHER, repositoryId: "5502", ...COPY })
+
+    expect((await listed(OWN))?.code).toEqual([{ container: "5501", ...COPY }])
+  })
+
+  test("are asked for anew when the account is read now, and only then", async () => {
+    const bench = openBench()
+    insertManagedAccount(bench.db, OWN_ACCOUNT)
+    STANDS.connected.stand(bench.db)
+    const { peer, wiring } = await serving(bench)
+
+    await peer.request(1, "sources.syncNow", { accountId: OWN })
+    const now = wiring().map(([name, accountId]) => [name, accountId])
+    await peer.request(2, "sources.sweepNow", { accountId: OWN })
+
+    expect(now).toEqual([["readCode", OWN]])
+    expect(wiring()).toEqual([])
   })
 })
 

@@ -284,6 +284,40 @@ export interface CheckResult {
   expiresAt: string | null
 }
 
+/** The newest commit of a container's main branch, with what it takes to name and open a file of it. */
+export interface CodeCommit {
+  /** The container as people name it, as in `tallybrook/ledger-service`. */
+  name: string
+  /** The container's own address, with no slash at its end. */
+  url: string
+  visibility: Visibility
+  branch: string
+  commit: string
+  committedAt: string
+  /** The source's own ids for the container and for the commit's files, handed back to it as they came. */
+  containerRef: string
+  filesRef: string
+}
+
+/** A file of a commit: `blob` is the source's id for its content, which two files of one content share. */
+export interface CodeEntry {
+  path: string
+  blob: string
+  bytes: number
+}
+
+/** Reads the code a container holds. It is no stream: nothing of it becomes an event, a chunk or a vector. */
+export interface CodeReader {
+  /** The container's newest commit; null for a container that holds none yet. */
+  newest(container: string, signal: AbortSignal): Promise<CodeCommit | null>
+  /** Every file of the commit but links; null for a commit of more files than the source lists. */
+  files(container: string, commit: CodeCommit, signal: AbortSignal): Promise<CodeEntry[] | null>
+  /** The contents asked for, each as text or as null for one that is no text. */
+  texts(commit: CodeCommit, blobs: readonly string[], signal: AbortSignal): Promise<{ blob: string; text: string | null }[]>
+  /** Until when the source's own pace asks these reads to hold back, in the form every time has; null when it does not. */
+  holdUntil(): string | null
+}
+
 /** What a connector that is pushed events calls. */
 export interface PushHandlers {
   /** Stores the events of one stream. The connector acknowledges them to its source only once this has resolved. */
@@ -341,4 +375,6 @@ export interface Connector {
   listIds?(stream: string, cursor: Cursor | null, signal: AbortSignal): AsyncIterable<IdPage>
   /** Live events, when the source can push without a public address. */
   subscribe?(handlers: PushHandlers): Subscription
+  /** Reads the code of the account's containers, where they hold any. */
+  readonly code?: CodeReader
 }
