@@ -17,6 +17,7 @@ import {
   askerInWords,
   checkInWords,
   checkReasonInWords,
+  codePlace,
   endInWords,
   generalInWords,
   goneInWords,
@@ -559,9 +560,9 @@ describe("every one of those texts", () => {
 
 describe("the short name a line of a longer answer opens with", () => {
   it.each([
-    ["Timing: It waits 5 seconds.", "Timing:", "It waits 5 seconds."],
-    ["Slack's history check: It compares both.", "Slack's history check:", "It compares both."],
-    ["Read and timeline: Note: both count.", "Read and timeline:", "Note: both count."]
+    ["Timing: It waits 5 seconds.", "Timing", "It waits 5 seconds."],
+    ["Slack's history check: It compares both.", "Slack's history check", "It compares both."],
+    ["Read and timeline: Note: both count.", "Read and timeline", "Note: both count."]
   ])("is told apart from the rest of %s", (text, label, rest) => {
     expect(labelledLine(text)).toEqual({ label, rest })
   })
@@ -574,5 +575,25 @@ describe("the short name a line of a longer answer opens with", () => {
     ["nothing behind its colon", "Timing:"]
   ])("is none in a line with %s", (_label, text) => {
     expect(labelledLine(text)).toEqual({ label: null, rest: text })
+  })
+})
+
+describe("the place in the code a source's title names", () => {
+  it.each([
+    ["src/answer/engine.ts:12-40", "engine.ts:12-40", "src/answer"],
+    ["tallybrook/ledger-service/README.md:3", "README.md:3", "tallybrook/ledger-service"],
+    ["Makefile:1-9", "Makefile:1-9", ""]
+  ])("is told as its file with its lines, and the folder that holds it: %s", (title, file, folder) => {
+    expect(codePlace(title)).toEqual({ file, folder })
+  })
+
+  it.each([
+    "ENG-101 Move billing to the new ledger",
+    "#billing, 2026-10-15 15:30",
+    "Billing design › Dual-write",
+    "src/answer/engine.ts",
+    "slack"
+  ])("is none in %s", (title) => {
+    expect(codePlace(title)).toBeNull()
   })
 })
