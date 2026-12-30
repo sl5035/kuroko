@@ -264,6 +264,15 @@ export function checkReasonInWords({ state, reason }: Pick<AnswerLine, "state" |
   }
 }
 
+// Up to five words with no sentence's end among them, then a colon with more behind it.
+const LABELLED = /^((?:[^\s:.!?]+ ){0,4}[^\s:.!?]+:) (.+)$/s
+
+/** A line apart from the short name it opens with, as "Timing: it waits 5 seconds" does; `label` is null where it opens with none. */
+export function labelledLine(text: string): { label: string | null; rest: string } {
+  const [, label = null, rest = text] = LABELLED.exec(text) ?? []
+  return { label, rest }
+}
+
 /**
  * Said under the lines of an answer that has ended, when one that cites a source is not confirmed: the most its check found.
  * Nothing while the answer runs: the row under the lines changes at its end anyway, so what is being read moves once.

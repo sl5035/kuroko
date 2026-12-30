@@ -3,7 +3,7 @@ import { Check, CircleDashed, Minus, Split, Square, ThumbsDown, ThumbsUp, Triang
 import type { SourceName } from "@kuroko/protocol"
 import { t } from "@shared/i18n"
 import { api, log } from "@/lib/api"
-import { standingSources, type AnswerLine, type AnswerSource, type AnswerVerdict, type AnswerView } from "@/lib/answerState"
+import { sourceRows, standingSources, type AnswerLine, type AnswerSource, type AnswerVerdict, type AnswerView } from "@/lib/answerState"
 import {
   askerInWords,
   checkInWords,
@@ -11,6 +11,7 @@ import {
   endInWords,
   generalInWords,
   heardInWords,
+  labelledLine,
   needsKey,
   notConfirmedInWords,
   screenOnlyInWords,
@@ -91,6 +92,8 @@ export const PanelAnswer = memo(function PanelAnswer({ answer, dim, onOpenSource
   const { answerId, question, lines, trail } = answer
   const sources = standingSources(answer)
   const [open, setOpen] = useState<number | null>(null)
+  const [allSources, setAllSources] = useState(false)
+  const rows = sourceRows(sources, open, allSources)
   const notConfirmed = notConfirmedInWords(answer)
   const search = searchInWords(answer)
   const toggle = (source: AnswerSource) => {
@@ -116,8 +119,11 @@ export const PanelAnswer = memo(function PanelAnswer({ answer, dim, onOpenSource
         line.state === "withdrawn" ? (
           <WithdrawnLine key={i} line={line} />
         ) : (
-          <p key={i} className={cn("text-content", line.kind === "headline" ? "font-semibold text-white" : "pl-3 text-fg-2")}>
-            {line.text}{" "}
+          <p
+            key={i}
+            className={cn("text-content", line.kind === "headline" ? "font-semibold text-white" : "pl-3 text-fg-2 has-[b]:mt-1.5")}
+          >
+            {line.kind === "headline" ? line.text : <LabelledText text={line.text} />}{" "}
             {line.citations.map((n) => {
               const source = sources.find((known) => known.n === n)
               return <SourceChip key={n} n={n} open={open === n} onToggle={source && (() => toggle(source))} />
@@ -145,7 +151,7 @@ export const PanelAnswer = memo(function PanelAnswer({ answer, dim, onOpenSource
       )}
       {sources.length > 0 && (
         <ul aria-label={t("Sources")} className="mt-2 space-y-0.5">
-          {sources.map((source) => (
+          {rows.map((source) => (
             <SourceRow
               key={source.n}
               source={source}
@@ -154,6 +160,13 @@ export const PanelAnswer = memo(function PanelAnswer({ answer, dim, onOpenSource
               onOpen={() => onOpenSource(answerId, source.n)}
             />
           ))}
+          {rows.length < sources.length && (
+            <li>
+              <Button variant="ghost" size="sm" className="-ml-2 select-none text-fg-3" onClick={() => setAllSources(true)}>
+                {t("Show all {count} sources", { count: sources.length })}
+              </Button>
+            </li>
+          )}
         </ul>
       )}
       {notConfirmed && <p className="mt-2 text-meta text-fg-4">{notConfirmed}</p>}
@@ -162,6 +175,17 @@ export const PanelAnswer = memo(function PanelAnswer({ answer, dim, onOpenSource
     </article>
   )
 })
+
+/** The text of a line below the headline, the short name it may open with drawn stronger: the parts of a long answer are found by it. */
+function LabelledText({ text }: { text: string }) {
+  const { label, rest } = labelledLine(text)
+  if (label === null) return rest
+  return (
+    <>
+      <b className="font-medium text-white">{label}</b> {rest}
+    </>
+  )
+}
 
 /**
  * What a withdrawn line leaves in its place: a mark, the word for it and why it went, and nothing of what it said.

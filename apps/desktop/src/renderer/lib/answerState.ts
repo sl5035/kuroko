@@ -268,6 +268,15 @@ export function standingSources({ lines, sources }: Pick<AnswerView, "lines" | "
   return sources.filter(({ n }) => lines.some(({ citations }) => citations.includes(n)))
 }
 
+/** The most sources whose rows are all shown at once, and how many rows a longer list shows until the rest is asked for. */
+const MOST_ROWS = 6
+const FIRST_ROWS = 5
+
+/** The sources whose rows are shown: of a long list the first few, with the one a line's number opened, until `all` are asked for. */
+export function sourceRows(sources: AnswerSource[], open: number | null, all: boolean): AnswerSource[] {
+  return all || sources.length <= MOST_ROWS ? sources : sources.filter(({ n }, i) => i < FIRST_ROWS || n === open)
+}
+
 /** The answers a window holds, as a reducer over what the shell lists, what the core says and what the core has stored. */
 export function answersReducer(answers: AnswerView[], action: AnswerAction): AnswerView[] {
   switch (action.type) {

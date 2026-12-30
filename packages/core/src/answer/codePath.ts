@@ -119,6 +119,7 @@ export async function runCodePath(
       return { results, notRun: results.filter(({ failed }) => failed === true).length, more: calls.length > 0 }
     },
     note: (roundsLeft) => codeRoundNote(question, roundsLeft),
+    linesAtOnce: true,
     reader() {
       const reader = registry.reader()
       // A line's excerpts are made as it is read, and whoever is told of the line finds them in the pack.
@@ -128,7 +129,7 @@ export async function runCodePath(
       }
       return { feed: (piece) => packed(reader.feed(piece)), end: () => packed(reader.end()) }
     },
-    checks(counts, signal) {
+    checks(counts, signal, line) {
       const { withdraw } = progress
       const rules = {
         failed: (line: Parameters<typeof registry.segments>[0]) =>
@@ -144,7 +145,7 @@ export async function runCodePath(
             return await checkLine(runner, input, { withdraw, kind: CODE_CHECK, signal, purposeRef: answerId, budget })
           })
       }
-      return checkedLines(rules, { byMeaning: new Set() }, counts, hooks, signal)
+      return checkedLines(rules, { byMeaning: new Set() }, counts, { ...hooks, line }, signal)
     }
   })
   return ending.state === "not_recorded" && ending.reason === "model_said_so" ? { state: "not_recorded", reason: "not_in_code" } : ending

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import { plainError } from "../src/renderer/lib/errors"
 import { liveMeetingId, meetingReducer, NO_MEETING, type MeetingAction } from "../src/renderer/lib/meetingState"
 import { boxAfterAsk, boxQuestion, insertByTime } from "../src/renderer/lib/panel"
+import { followedTop } from "../src/renderer/lib/scroll"
 
 describe("what the question box asks the core", () => {
   const QUESTION = "what did we decide about the cutover"
@@ -78,5 +79,18 @@ describe("plain error text", () => {
   it("keeps other messages as they are", () => {
     expect(plainError(new Error("Something broke"))).toBe("Something broke")
     expect(plainError("not an error")).toBe("not an error")
+  })
+})
+
+describe("where a list that follows its newest content stands", () => {
+  it("is on its end, and at its top while all of it is in view", () => {
+    expect(followedTop({ scrollHeight: 1_000, clientHeight: 400 })).toBe(600)
+    expect(followedTop({ scrollHeight: 300, clientHeight: 400 })).toBe(0)
+  })
+
+  it("is never past the start of its newest item, so that one taller than the list is read from its top", () => {
+    expect(followedTop({ scrollHeight: 1_000, clientHeight: 400 }, 150)).toBe(150)
+    expect(followedTop({ scrollHeight: 1_000, clientHeight: 400 }, 700)).toBe(600)
+    expect(followedTop({ scrollHeight: 1_000, clientHeight: 400 }, -12)).toBe(0)
   })
 })
