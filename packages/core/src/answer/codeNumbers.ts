@@ -1,5 +1,5 @@
-// A number in numerals, with the signs that group its digits, and a decimal part.
-const NUMERAL = /(?<![\p{L}\p{N}_.])\d(?:[\d,_]*\d)?(?:\.\d+)?/gu
+// A number in numerals, with the signs that group its digits, and a decimal part. One joined to a word, as in UTF-16, is a name.
+const NUMERAL = /(?<![\p{L}\p{N}_.]|\p{L}-)\d(?:[\d,_]*\d)?(?:\.\d+)?/gu
 // A number of the code: a name or a version can hold one too, and it counts, since a line may name either.
 const CODE_NUMERAL = /\d[\d_]*(?:\.\d+)?/g
 // A product of numbers, as code writes 24 hours in milliseconds.
@@ -43,6 +43,8 @@ const WORDS: Readonly<Record<string, number>> = {
 const NUMBER_WORD = new RegExp(`\\b(?:${Object.keys(WORDS).join("|")})\\b`, "gi")
 // A word that counts only in front of what it counts: "the second time" does, "one second" is a unit.
 const UNIT_SECOND = /(?:\d|\b(?:a|one|per|each|every|half|\w+-))\s*$/i
+// A half that is a number halves what stands behind it: "half a second" does, "the first half" does not.
+const HALVES = /^(?:-|\s+(?:an?|of|the)\b)/i
 const MS = 1
 const SECOND = 1_000 * MS
 const MINUTE = 60 * SECOND
@@ -86,16 +88,19 @@ function numbersOfLine(line: string): number[][] {
   const numerals = [...line.matchAll(NUMERAL)].map(({ 0: text, index }) => ({ value: valueOf(text), end: index + text.length }))
   const inWords = [...line.matchAll(NUMBER_WORD)].flatMap(({ 0: word, index }) => {
     const name = word.toLowerCase()
+    const end = index + word.length
     if (name === "second" && UNIT_SECOND.test(line.slice(0, index))) return []
-    return [{ value: WORDS[name] ?? 0, end: index + word.length }]
+    if (name === "half" && !HALVES.test(line.slice(end))) return []
+    return [{ value: WORDS[name] ?? 0, end }]
   })
-  return [...numerals, ...inWords].map(({ value, end }) => {
+  return [...numerals, ...inWords].flatMap(({ value, end }) => {
     const behind = line
       .slice(end)
       .replace(LIST_REST, "")
       .replace(/^[\s-]+/, "")
     const factors = UNITS.find(({ unit }) => unit.test(behind))?.factors ?? []
-    return [value, ...factors.map((factor) => value * factor)]
+    // One of something is no value of the code's, in a numeral as in the word for it.
+    return value === 1 && factors.length === 0 ? [] : [[value, ...factors.map((factor) => value * factor)]]
   })
 }
 
