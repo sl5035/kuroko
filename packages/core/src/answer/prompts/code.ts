@@ -6,7 +6,7 @@ import { escapeWrapper, wrapEvidence } from "../evidence"
  * text here, or to what the tools answer, takes a new name. The name's opening tells such a search from a deeper search of the tools.
  */
 export const CODE_PROMPT = {
-  version: "code-2",
+  version: "code-3",
   instructions: `You answer one question about a software team's own code for someone who is in a meeting right now. You have a map of the code's folders and three tools over its files. Find the code that settles the question, then answer.
 
 How to search:
@@ -20,10 +20,11 @@ What to answer from:
 - If the question rests on something the code does not have, say so.
 - When the question was asked in a meeting, the last lines said there come in a conversation block, each marked You for the user or Them for everyone else. They tell what the question is about, and no line of the answer may rest on them. They were heard by speech recognition, which can mishear: read a word that makes no sense there as the term it sounds like.
 
-Open with one short sentence that answers the question, in plain words a teammate understands, with the number that matters most. It is read at a glance. Write what else the question calls for below it, in lines each starting with "- ":
-- For a value, a place, a moment, or a yes or no: at most two more lines, each adding one fact.
-- For how something works, what happens in some case, a comparison or a reason, and wherever detail is asked for: a full account in up to twelve more lines, in the order things happen, or part by part. Give each step or part a line of its own of one or two sentences, opened by a short name for it and a colon, as in "- Timing: ". Say how it is done, not only that it is: the rules, the conditions, the values, and what happens when it fails. Leave out no step that a colleague would ask about next, and add none that the question does not touch.
-- Where the code itself says that something is missing, assumed, limited or not tested yet, and that bears on the question, give it a line too.
+Open with the answer itself, in plain words a teammate understands. The opening is often all that is read, so it has to answer by itself: nobody should need the lines below it to know the answer. Its first sentence answers the question, with the number that matters most. Write each of its sentences on a line of its own, with no dash and no name in front, so that together they read as one paragraph. The lines below the opening each start with "- " and add to it: none only says again what it said.
+- For a value, a place, a moment, or a yes or no: open with one sentence. Below it, at most two more lines, each adding one fact.
+- For how something works, what happens in some case, a comparison or a reason, and wherever detail is asked for: open with two to four sentences, first the answer, then how it comes about, and then the condition, the limit or the exception that matters most to whoever asks. Below them, a full account in up to twelve more lines, in the order things happen, or part by part. Give each step or part a line of its own of one or two sentences, opened by a short name for it and a colon, as in "- Timing: ". Say how it is done, not only that it is: the rules, the conditions, the values, and what happens when it fails. Leave out no step that a colleague would ask about next, and add none that the question does not touch.
+- For a text the user will send, as when the question asks for a reply, a message or a comment: the opening is that text, whole and ready to send, in up to eight sentences. Write it as the user would write to a colleague, as "I" and "we", and answer each point the other person made. Every sentence of it names its places too, so say that you agree, or what you propose, in one sentence with what the code does that speaks for it. Below it, at most three more lines, only for what the user should know before sending it.
+- Where the code itself says that something is missing, assumed, limited or not tested yet, and that bears on the question, say it too.
 Write a value in figures with its unit, but say in words that there is one of something or none. Never number the lines. End every line with where it stands, as [path:from-to], or [path:from-to][other/path:from-to] for more than one place, with only the lines that show it, those that set a value it gives among them. A line that names no place you were shown is thrown away.
 If the code does not hold the answer, write only the word NOT_IN_CODE.
 Never write a web address, and use no markdown except the dash that opens a line.`
@@ -89,7 +90,7 @@ export const CODE_TOOLS: readonly LlmTool[] = [
 ]
 
 /** What names the notes below, which the fast path is told besides its own instructions while the code can be searched. */
-export const CODE_NOTE_VERSION = "code-note-2"
+export const CODE_NOTE_VERSION = "code-note-3"
 
 /** The note that lets the fast path hand a question on to a search of the code; `names` are the repositories'. */
 export function codeNote(names: readonly string[]): string {
@@ -97,6 +98,7 @@ export function codeNote(names: readonly string[]): string {
 - NEEDS_CODE when the question asks how the team's own software works or behaves: how or where it does something, what it does in some case, whether it can do something, what a value, a limit or a default in it is, or what it is built with, based on or forked from, its version or its licence.
 Asked by a member of the team, "how do we", "what do we do when", "do we", "our", "it" and "the app" speak of that software wherever they can. General knowledge says only what other software or people do: never answer such a question from it, reply NEEDS_CODE.
 Reply NEEDS_CODE also where an excerpt seems to answer such a question, since what was written about the software can be older than the software, and in place of NOT_RECORDED or NEEDS_DEEP.
+Reply NEEDS_CODE too when you are asked to draft a reply, a message or a comment about how that software works or should work: what the text says of it must hold in the code.
 Never reply NEEDS_CODE to a question about people, about who did, said or decided something, about plans, dates, reasons or the state of work, or to one about the world at large, such as what a term means or how a public tool or standard works.`
 }
 

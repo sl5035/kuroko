@@ -591,10 +591,12 @@ export function checkedLines(
   let admitted = 0
   /** The lines that wait to be shown, in the reply's order. Its first is always one whose own check is still under way. */
   const waiting: Waiting[] = []
-  /** Whether the headline, or a side of a conflict, was withdrawn: nothing more is shown of such an answer. */
+  /** The line that answers the question, a reply's first: every other line but a side of a conflict adds to it. */
+  let first: ReplyLine | undefined
+  /** Whether the first line, or a side of a conflict, was withdrawn: nothing more is shown of such an answer. */
   let closed = false
-  /** Whether the headline failed a check, in code or by a held line's check: a line under it then adds to nothing. */
-  let headlineFell = false
+  /** Whether the first line failed a check, in code or by a held line's check: a line under it then adds to nothing. */
+  let firstFell = false
   const checks = new Set<Promise<void>>()
   const failures: unknown[] = []
 
@@ -604,9 +606,9 @@ export function checkedLines(
     hooks.settled(n, settled)
   }
 
-  /** Takes away what cannot stand without a line the check found against: the lines under a headline, every other side of a conflict. */
+  /** Takes away what cannot stand without a line the check found against: the lines under the first, every other side of a conflict. */
   function withdrawWith(gone: ReplyLine): void {
-    if (gone.kind === "bullet") return
+    if (gone.kind !== "side" && gone !== first) return
     closed = true
     for (const other of passed) {
       if (other.n !== undefined && other.state !== "withdrawn") settle(other, other.n, { state: "withdrawn", reason: "other_withdrawn" })
@@ -637,7 +639,7 @@ export function checkedLines(
       // A held line is shown only once it is confirmed, and as what it then is. After anything else, a late check too, it never is.
       else if (held && settled?.state !== "confirmed") {
         progress.droppedHeld += 1
-        if (line.kind === "headline") headlineFell = true
+        if (line === first) firstFell = true
         // One the check finds against takes along what a shown one would: the same reply and verdict end an answer the same way.
         if (settled?.state === "withdrawn") withdrawWith(line)
       } else if (orphaned(line)) progress.droppedWithdrawn += 1
@@ -648,11 +650,11 @@ export function checkedLines(
   }
 
   /**
-   * Whether a line stands under a headline that is not shown: shown, it would stand for an answer it only adds to, whatever it cites, and
+   * Whether a line stands under a first line that is not shown: shown, it would stand for an answer it only adds to, whatever it cites, and
    * take the place of the deeper search that an answer with no line can follow with.
    */
   function orphaned(line: ReplyLine): boolean {
-    return headlineFell && line.kind === "bullet"
+    return firstFell && line.kind !== "side"
   }
 
   /** Keeps a check until it is over. What telling of it throws is thrown once the checks are waited for, never into the background. */
@@ -706,6 +708,7 @@ export function checkedLines(
         }
         // What follows a word that was said below a line that did not pass is read as what follows that word.
         const line: ReplyLine = word === "CONFLICT" ? { ...part.line, kind: "side" } : part.line
+        if (line.kind !== "side") first ??= line
         const failed = failedRule(line)
         if (failed !== undefined) progress.dropped[failed] += 1
         // The model can take half a minute to reply. A source that changed meanwhile is answered from no more than one that changed before.
@@ -716,7 +719,7 @@ export function checkedLines(
           admit(line)
           continue
         }
-        if (line.kind === "headline") headlineFell = true
+        if (line === first) firstFell = true
       }
     },
     async checked(): Promise<void> {
@@ -741,7 +744,7 @@ export function checkedLines(
       // Lines that rest on the screen alone were held against no source: an answer of nothing else is not told as resting on any.
       if (!standing.some((line) => line.excerpts.length > 0)) return { state: "partial", reason: null }
       if (word === "CONFLICT") return { state: "conflicting", reason: null }
-      // A line under a headline that was not shown never is, so what stands here holds the headline.
+      // A line under a first line that was not shown never is, so what stands here holds the first line.
       return { state: "cited", reason: null }
     },
     waiting(): boolean {

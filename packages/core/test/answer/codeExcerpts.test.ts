@@ -174,13 +174,29 @@ describe("a reply about code", () => {
     ])
   })
 
-  test("comes to thirteen lines at most, and to none of what holds no word", () => {
+  test("opens with every line that stands above the first dash, and a line without one below it is a line like those", () => {
     const registry = showing(shown("src/a.ts", 1, 20))
-    const lines = Array.from({ length: 14 }, (_, index) => `- Line number ${index + 1}. [src/a.ts:${index + 1}]`)
+    const reply = "It holds. [src/a.ts:3]\nIt holds twice. [src/a.ts:4]\n- And so. [src/a.ts:5]\nAnd then. [src/a.ts:6]"
+
+    const kinds = read(registry, reply).map((part) => (part.type === "line" ? `${part.line.kind} ${part.line.text}` : part.word))
+    expect(kinds).toEqual(["headline It holds.", "headline It holds twice.", "bullet And so.", "bullet And then."])
+  })
+
+  test("opens with eight lines at most: a model that leaves the dashes out writes no opening of twenty", () => {
+    const registry = showing(shown("src/a.ts", 1, 20))
+    const reply = Array.from({ length: 10 }, (_, index) => `Line number ${index + 1}. [src/a.ts:${index + 1}]`).join("\n")
+
+    const kinds = read(registry, reply).map((part) => (part.type === "line" ? part.line.kind : part.word))
+    expect(kinds).toEqual([...Array.from({ length: 8 }, () => "headline"), "bullet", "bullet"])
+  })
+
+  test("comes to twenty lines at most, and to none of what holds no word", () => {
+    const registry = showing(shown("src/a.ts", 1, 30))
+    const lines = Array.from({ length: 21 }, (_, index) => `- Line number ${index + 1}. [src/a.ts:${index + 1}]`)
     const reply = [...lines.slice(0, 1), "---", ...lines.slice(1)].join("\n")
 
     const said = read(registry, reply).map((part) => (part.type === "line" ? part.line.text : part.word))
-    expect(said).toEqual(Array.from({ length: 13 }, (_, index) => `Line number ${index + 1}.`))
+    expect(said).toEqual(Array.from({ length: 20 }, (_, index) => `Line number ${index + 1}.`))
   })
 
   test("that says the code holds no answer is told by that word alone", () => {

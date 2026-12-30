@@ -1,6 +1,6 @@
 import { describe, expect, onTestFinished, test } from "vitest"
 import { CODE_LIMITS } from "../../src/answer/codePath"
-import type { AnswerEvent, FollowUpSeams } from "../../src/answer/engine"
+import { shownLines, type AnswerEvent, type FollowUpSeams } from "../../src/answer/engine"
 import { CODE_CHECK_PROMPT } from "../../src/answer/prompts/check"
 import { CODE_PROMPT, CODE_SEARCHED_NOTE, CODE_TOO_SLOW, CODE_TOOLS, codeNote } from "../../src/answer/prompts/code"
 import { NOT_RUN } from "../../src/answer/prompts/slow"
@@ -150,7 +150,7 @@ describe("a question about the code", () => {
       state: "cited",
       text: "It retries a webhook 3 times. [E1]",
       lines: [{ n: 1, state: "confirmed", reason: "supported" }],
-      promptVersion: "fast-12+code-note-2",
+      promptVersion: "fast-12+code-note-3",
       checkVersion: "code-check-1"
     })
     expect(turns()).toHaveLength(2)
@@ -201,7 +201,7 @@ describe("a question about the code", () => {
     expect(outcome).toBe("cited")
     expect(bench.db.get("SELECT follow_up_at AS at, follow_up_version AS version FROM answer WHERE id = ?", answerId)).toEqual({
       at: null,
-      version: "code-2"
+      version: "code-3"
     })
   })
 })
@@ -229,6 +229,66 @@ describe("the lines of an answer about the code", () => {
     expect(states).toEqual(["retrieving", "generating", "following_up", "generating"])
     expect(statesOf(told, id)).toEqual([...states, "checking"])
     expect(linesOf(told, id)).toMatchObject([{ kind: "headline" }, { kind: "bullet", text: "Pause: it waits 250 ms between two tries." }])
+  })
+
+  describe("whose opening is of several sentences", () => {
+    const SECOND = "It waits 250 ms between tries. [src/retry.ts:3]\n"
+    const UNDER = "- Pause: it waits 250 ms. [src/retry.ts:3]\n"
+    const opening = (...lines: string[]) => [said(lines.join("")), ended()]
+
+    test("are told and read back as one opening above the lines under it", async () => {
+      const { bench, runner, told, answered } = await asking()
+      runner.reply(...NEEDS_CODE)
+      runner.reply(...calling(READ))
+      runner.reply(...opening(HEADLINE, SECOND, UNDER))
+      for (let line = 0; line < 3; line += 1) runner.check(...STATED)
+
+      const { answerId } = await answered()
+
+      expect(linesOf(told, answerId).map(({ kind }) => kind)).toEqual(["headline", "headline", "bullet"])
+      const { text = null, lines = null } = readAnswer(bench.db, answerId) ?? {}
+      expect(shownLines(text, lines).map(({ kind, text }) => [kind, text])).toEqual([
+        ["headline", "It retries a webhook 3 times."],
+        ["headline", "It waits 250 ms between tries."],
+        ["bullet", "Pause: it waits 250 ms."]
+      ])
+    })
+
+    test("lose only the sentence that names no place, unless it is the first, which the others go on from", async () => {
+      const { runner, told, ask } = await asking()
+      const answerTo = async (...lines: string[]) => {
+        runner.reply(...NEEDS_CODE)
+        runner.reply(...calling(READ))
+        runner.reply(...opening(...lines))
+        const id = ask()
+        await told.end(id)
+        return linesOf(told, id).map(({ text }) => text)
+      }
+
+      expect(await answerTo(HEADLINE, "That is plenty.\n", UNDER)).toEqual(["It retries a webhook 3 times.", "Pause: it waits 250 ms."])
+      expect(await answerTo("That is plenty.\n", SECOND, UNDER)).toEqual([])
+    })
+
+    test("lose only the sentence the check finds against, where the setting lets it be withdrawn", async () => {
+      const { bench, runner, told, answered } = await asking()
+      writeSetting(bench.db, "answer.withdraw", true)
+      runner.reply(...NEEDS_CODE)
+      runner.reply(...calling(READ))
+      runner.reply(...opening(HEADLINE, SECOND, UNDER))
+      runner.check(...STATED)
+      runner.check(said(verdict("CONTRADICTED", [], ["E2.1"])), ended())
+      runner.check(said(verdict("SUPPORTED", ["E2.1"])), ended())
+
+      const { answerId, outcome } = await answered()
+
+      expect(outcome).toBe("cited")
+      expect(readAnswer(bench.db, answerId)?.lines?.map(({ kind, state }) => [kind, state])).toEqual([
+        ["headline", "confirmed"],
+        ["headline", "withdrawn"],
+        ["bullet", "confirmed"]
+      ])
+      expect(told.events.filter((event) => event.type === "end")).toHaveLength(1)
+    })
   })
 
   test("hold nothing of what the model says before its calls, which takes nothing from the answer after them", async () => {

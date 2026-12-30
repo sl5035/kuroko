@@ -7,7 +7,7 @@ export { UNSEEN }
 export const REPLY_WORDS = ["NOT_RECORDED", "CONFLICT", "NEEDS_DEEP", "NEEDS_CODE"] as const
 export type ReplyWord = (typeof REPLY_WORDS)[number]
 
-/** A headline and the lines under it, or a side of a conflict. */
+/** A headline, which can be of several lines in an answer from code, and the lines under it, or a side of a conflict. */
 export type LineKind = "headline" | "bullet" | "side"
 
 /** One line of a reply, read apart: what it says, and what it says it rests on. */

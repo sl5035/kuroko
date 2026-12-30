@@ -16,8 +16,10 @@ export const NOT_IN_CODE = "NOT_IN_CODE"
 /** The most lines, and about the most characters, one citation is checked and shown with. */
 export const MOST_CITED_LINES = 160
 const MOST_CITED_CHARS = 8_000
-/** The most lines of one answer: the sentence that answers, and as many below it as its instructions ask for at most. */
-const MOST_REPLY_LINES = 13
+/** The most lines an answer opens with: the longest opening its instructions ask for, a message for the user to send. */
+const MOST_OPENING_LINES = 8
+/** The most lines of one answer: such an opening, and as many below it as its instructions ask for at most. */
+const MOST_REPLY_LINES = 20
 /** How many of the shown lines round a citation its checker reads too: a citation often starts a line below the name it speaks of. */
 const LINES_AROUND = 10
 // The lines of a file as a reply names them behind its path: one stretch, or several of the one file.
@@ -165,6 +167,8 @@ export function createCodeRegistry(copies: readonly CodeCopy[], prefixes: Readon
       let unfinished = ""
       let closed = false
       let lines = 0
+      /** Whether every line so far belongs to the opening: it ends at the first dash. */
+      let opening = true
       const read = (raw: string): ReplyPart[] => {
         const written = raw.replace(UNSEEN, "").trim()
         if (closed || written === "" || lines === MOST_REPLY_LINES) return []
@@ -172,8 +176,11 @@ export function createCodeRegistry(copies: readonly CodeCopy[], prefixes: Readon
           closed = true
           return [{ type: "word", word: "NOT_RECORDED" }]
         }
-        const line = lineOf(written, lines === 0 ? "headline" : "bullet")
+        // The first line answers the question, whatever the model opened it with.
+        const opens = lines === 0 || (opening && !written.startsWith("- ") && lines < MOST_OPENING_LINES)
+        const line = lineOf(written, opens ? "headline" : "bullet")
         if (!SAYS_SOMETHING.test(line.text)) return []
+        opening = opens
         lines += 1
         return [{ type: "line", line }]
       }

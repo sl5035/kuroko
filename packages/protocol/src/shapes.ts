@@ -99,7 +99,8 @@ export const ANSWER_LINE_SCHEMA = z
   .strictObject({
     // The line's number in its answer: its place among the lines shown, from 1. A line keeps its number for good.
     n: z.int().positive(),
-    // A side of a conflict is a bullet: the outcome says that the bullets disagree.
+    // An answer opens with a headline, or with several that read as one paragraph. A side of a conflict is a bullet: the outcome
+    // says that the bullets disagree.
     kind: z.enum(["headline", "bullet"]),
     // What the line says, without its citation marks; empty for a line that was withdrawn.
     text: z.string(),

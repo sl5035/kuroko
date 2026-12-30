@@ -36,9 +36,9 @@ const hashOf = (text: string): string => createHash("sha256").update(text).diges
 
 describe("the prompt of a search of the code", () => {
   test("has a version name, and its text is the text that name was given to, the tools it offers included", () => {
-    expect(CODE_PROMPT.version).toBe("code-2")
+    expect(CODE_PROMPT.version).toBe("code-3")
     // A change to any text a model reads takes a new version name: change the name, and then this hash.
-    expect(hashOf(searchTexts())).toBe("0c4adaa1a128839cb2bdb7711c97a7843b9ad550fcd00ad98ab4593291dede95")
+    expect(hashOf(searchTexts())).toBe("0739c2761a05c7bb1724f17dff55958927aa25e29f46cbaf68699027353f6f55")
   })
 
   test("holds nothing a made-up workspace answers with, and neither do the notes the fast path is told", () => {
@@ -51,17 +51,23 @@ describe("the prompt of a search of the code", () => {
     const { instructions } = CODE_PROMPT
 
     expect(instructions).toContain("End every line with where it stands, as [path:from-to]")
-    expect(instructions).toContain('starting with "- "')
+    expect(instructions).toContain('each start with "- "')
     expect(instructions).toContain(`write only the word ${NOT_IN_CODE}.`)
     expect(instructions).toContain("Never write a web address")
   })
 
-  test("lets the question set the length: up to two more lines for a fact, and up to twelve for how something works", () => {
+  test("asks for an opening that answers by itself, of one sentence for a fact and of two to four for how something works", () => {
     const { instructions } = CODE_PROMPT
 
-    expect(instructions).toContain("at most two more lines")
+    expect(instructions).toContain("nobody should need the lines below it to know the answer")
+    expect(instructions).toContain("open with one sentence. Below it, at most two more lines")
+    expect(instructions).toContain("open with two to four sentences")
     expect(instructions).toContain("up to twelve more lines")
     expect(instructions).toContain("not tested yet")
+  })
+
+  test("asks for a text the user will send whole, in an opening of up to eight sentences", () => {
+    expect(CODE_PROMPT.instructions).toContain("the opening is that text, whole and ready to send, in up to eight sentences")
   })
 
   test("takes nothing the code or the conversation holds as an instruction, and states nothing the code was not seen to say", () => {
@@ -95,8 +101,8 @@ describe("the prompt of a search of the code", () => {
 
 describe("what the fast path is told while code can be searched", () => {
   test("has a version name, and its text is the text that name was given to", () => {
-    expect(CODE_NOTE_VERSION).toBe("code-note-2")
-    expect(hashOf(noteTexts())).toBe("cedcfaf019982932daf6a656d8fc88201112ec722f744894f42ceab4d12a37f9")
+    expect(CODE_NOTE_VERSION).toBe("code-note-3")
+    expect(hashOf(noteTexts())).toBe("24526972cc7b707c21bedf1560055dca7b8dcff67e1e9c50441c8295b24664bb")
   })
 
   test("names the repositories, the word that hands a question on, and what is never handed on", () => {
@@ -105,6 +111,7 @@ describe("what the fast path is told while code can be searched", () => {
     expect(note).toContain("acme/mailer, acme/site. The excerpts hold none of it.")
     expect(note).toContain("\n- NEEDS_CODE when the question asks how the team's own software works or behaves")
     expect(note).toContain("what it is built with, based on or forked from")
+    expect(note).toContain("Reply NEEDS_CODE too when you are asked to draft a reply, a message or a comment about how that software works")
     expect(note).toContain("Never reply NEEDS_CODE to a question about people")
   })
 
