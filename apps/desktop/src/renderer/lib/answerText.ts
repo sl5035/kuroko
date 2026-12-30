@@ -193,6 +193,15 @@ export function sourceTitle({ title, source }: Pick<AnswerSource, "title" | "sou
   return title ?? source
 }
 
+// A path with no blank in it, then the lines: what the core calls a piece of code by.
+const CODE_PLACE = /^(?:(\S+)\/)?([^\s/]+:\d+(?:-\d+)?)$/
+
+/** The file and its lines, and the folder that holds it, where a source's title names a place in the code; null for any other title. */
+export function codePlace(title: string): { file: string; folder: string } | null {
+  const [, folder = "", file] = CODE_PLACE.exec(title) ?? []
+  return file === undefined ? null : { file, folder }
+}
+
 /** Where a source is from and the day it dates from, by this Mac's clock; its kind alone while the day is not known. */
 export function sourceOrigin({ source, ts }: Pick<AnswerSource, "source" | "ts">, now: Date): string {
   return ts === null ? source : t("{source} · {day}", { source, day: dayInWords(new Date(ts), now) })
@@ -265,7 +274,7 @@ export function checkReasonInWords({ state, reason }: Pick<AnswerLine, "state" |
 }
 
 // Up to five words with no sentence's end among them, then a colon with more behind it.
-const LABELLED = /^((?:[^\s:.!?]+ ){0,4}[^\s:.!?]+:) (.+)$/s
+const LABELLED = /^((?:[^\s:.!?]+ ){0,4}[^\s:.!?]+): (.+)$/s
 
 /** A line apart from the short name it opens with, as "Timing: it waits 5 seconds" does; `label` is null where it opens with none. */
 export function labelledLine(text: string): { label: string | null; rest: string } {
