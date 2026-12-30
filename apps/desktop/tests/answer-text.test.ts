@@ -21,6 +21,7 @@ import {
   generalInWords,
   goneInWords,
   heardInWords,
+  labelledLine,
   needsKey,
   notConfirmedInWords,
   screenOnlyInWords,
@@ -553,5 +554,25 @@ describe("every one of those texts", () => {
       screenQuestion()
     ]
     for (const text of told) expect(listed).toContain(text)
+  })
+})
+
+describe("the short name a line of a longer answer opens with", () => {
+  it.each([
+    ["Timing: It waits 5 seconds.", "Timing:", "It waits 5 seconds."],
+    ["Slack's history check: It compares both.", "Slack's history check:", "It compares both."],
+    ["Read and timeline: Note: both count.", "Read and timeline:", "Note: both count."]
+  ])("is told apart from the rest of %s", (text, label, rest) => {
+    expect(labelledLine(text)).toEqual({ label, rest })
+  })
+
+  it.each([
+    ["no colon", "It waits 5 seconds."],
+    ["a colon inside a time", "At 10:30 it starts."],
+    ["a sentence before its colon", "It waits. Then it does this: it stops."],
+    ["more than a name before its colon", "The app keeps the last five seconds of each channel: no more is sent."],
+    ["nothing behind its colon", "Timing:"]
+  ])("is none in a line with %s", (_label, text) => {
+    expect(labelledLine(text)).toEqual({ label: null, rest: text })
   })
 })

@@ -9,11 +9,13 @@ import {
   NO_ANSWERS,
   openedFacts,
   shownAnswers,
+  sourceRows,
   standingSources,
   unsettled,
   type AnswerAction,
   type AnswerEvent,
   type AnswerLine,
+  type AnswerSource,
   type AnswerView
 } from "../src/renderer/lib/answerState"
 import { chipAnswer, openedChip } from "../src/renderer/lib/suggestions"
@@ -487,6 +489,25 @@ describe("what the check of a line came to", () => {
 
     expect(answer.lines).toEqual(lines)
     expect(standingSources(answer)).toEqual([TICKET_STORED])
+  })
+})
+
+describe("the rows of a long list of sources", () => {
+  const listOf = (count: number): AnswerSource[] =>
+    Array.from({ length: count }, (_, index) => ({ ...TICKET_KEPT, n: index + 1, source: "linear", visibility: "public" }))
+  const numbers = (sources: AnswerSource[]): number[] => sources.map(({ n }) => n)
+
+  it("are all shown up to six", () => {
+    expect(numbers(sourceRows(listOf(6), null, false))).toEqual([1, 2, 3, 4, 5, 6])
+  })
+
+  it("are the first five of more, and all of them once they were asked for", () => {
+    expect(numbers(sourceRows(listOf(7), null, false))).toEqual([1, 2, 3, 4, 5])
+    expect(numbers(sourceRows(listOf(7), null, true))).toEqual([1, 2, 3, 4, 5, 6, 7])
+  })
+
+  it("hold the one a line's number opened, wherever it stands", () => {
+    expect(numbers(sourceRows(listOf(9), 8, false))).toEqual([1, 2, 3, 4, 5, 8])
   })
 })
 

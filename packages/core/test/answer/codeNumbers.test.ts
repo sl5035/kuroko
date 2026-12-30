@@ -34,6 +34,22 @@ describe("the numbers of a line about code", () => {
     expect(numbersHold(line, [source])).toBe(false)
   })
 
+  test.each([
+    ["one of something in a numeral", "Only 1 core can hold it.", "tryLock(file)"],
+    ["a number that is part of a name", "It is cut at 1,600 UTF-16 code units.", "MAX_CHARS = 1600"],
+    ["a half that is a part and no number", "It sends the first half first.", "for (const part of halves)"]
+  ])("are not looked for in %s", (_label, line, source) => {
+    expect(numbersHold(line, [source])).toBe(true)
+  })
+
+  test.each([
+    ["one of a unit", "It waits 1 minute.", "waitMs = 5_000"],
+    ["half of something", "It waits half a second.", "waitMs = 250"],
+    ["half of a unit", "It waits half-hour steps.", "everyMs = 60_000"]
+  ])("are looked for in %s", (_label, line, source) => {
+    expect(numbersHold(line, [source])).toBe(false)
+  })
+
   test("may each stand in another of the places the line cites", () => {
     expect(numbersHold("It retries 3 times, 250 ms apart.", ["RETRIES = 3", "PAUSE_MS = 250"])).toBe(true)
   })

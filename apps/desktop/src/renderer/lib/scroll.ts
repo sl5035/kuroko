@@ -7,23 +7,34 @@ interface Scrollable {
   scrollTo(options: { top: number }): void
 }
 
-/** True when the reader is at, or within `slack` of, the bottom of a scrolling list. */
-export function isNearBottom(el: Omit<Scrollable, "scrollTo">, slack = 24): boolean {
-  return el.scrollHeight - el.scrollTop - el.clientHeight <= slack
+/** How far above where the list would stand a reader still counts as following it. */
+const SLACK = 24
+
+/** Where a list that is followed stands: on its end, but never past `newestStart`, so that a tall newest item is read from its top. */
+export function followedTop(
+  { scrollHeight, clientHeight }: Pick<Scrollable, "scrollHeight" | "clientHeight">,
+  newestStart = Infinity
+): number {
+  return Math.max(0, Math.min(scrollHeight - clientHeight, newestStart))
 }
 
 /**
- * Keep a list on its newest content while the reader is at the bottom, and leave it alone once they scroll up.
+ * Keep a list on its newest content while the reader is there, and leave it alone once they scroll up. `startOfNewest`, the same
+ * function at every render, says where the newest item begins: the list never moves past it.
  * `pin` jumps back to following, for when the user adds content themselves, and `follow` goes to the newest
  * content now, for a list that grows by more than its `deps` tell.
  */
-export function useStickToBottom<T extends Scrollable>(deps: unknown[]) {
+export function useStickToBottom<T extends Scrollable>(deps: unknown[], startOfNewest?: (list: T) => number) {
   const ref = useRef<T | null>(null)
   const stick = useRef(true)
   // Both are the same function at every render, so that an effect or a callback built on one stays the same too.
   const follow = useCallback(() => {
-    if (stick.current) ref.current?.scrollTo({ top: ref.current.scrollHeight })
-  }, [])
+    const list = ref.current
+    if (!stick.current || list === null) return
+    const top = followedTop(list, startOfNewest?.(list))
+    // Never up: a reader further down a tall item is reading it.
+    if (top > list.scrollTop) list.scrollTo({ top })
+  }, [startOfNewest])
   const pin = useCallback(() => {
     stick.current = true
   }, [])
@@ -31,7 +42,8 @@ export function useStickToBottom<T extends Scrollable>(deps: unknown[]) {
   return {
     ref,
     onScroll: () => {
-      if (ref.current) stick.current = isNearBottom(ref.current)
+      const list = ref.current
+      if (list) stick.current = list.scrollTop >= followedTop(list, startOfNewest?.(list)) - SLACK
     },
     pin,
     follow

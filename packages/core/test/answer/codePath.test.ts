@@ -150,7 +150,7 @@ describe("a question about the code", () => {
       state: "cited",
       text: "It retries a webhook 3 times. [E1]",
       lines: [{ n: 1, state: "confirmed", reason: "supported" }],
-      promptVersion: "fast-12+code-note-1",
+      promptVersion: "fast-12+code-note-2",
       checkVersion: "code-check-1"
     })
     expect(turns()).toHaveLength(2)
@@ -201,8 +201,65 @@ describe("a question about the code", () => {
     expect(outcome).toBe("cited")
     expect(bench.db.get("SELECT follow_up_at AS at, follow_up_version AS version FROM answer WHERE id = ?", answerId)).toEqual({
       at: null,
-      version: "code-1"
+      version: "code-2"
     })
+  })
+})
+
+describe("the lines of an answer about the code", () => {
+  const DETAIL = "- Pause: it waits 250 ms between two tries. [src/retry.ts:3]\n"
+
+  test("are shown as they are written, while the turn that could still ask for calls goes on", async () => {
+    const { runner, told, ask } = await asking()
+    const writing = pause()
+    runner.reply(...NEEDS_CODE)
+    runner.reply(...calling(READ))
+    runner.reply(said(HEADLINE), writing.step, said(DETAIL), ended())
+    runner.check(...STATED)
+    runner.check(...STATED)
+
+    const id = ask()
+    await writing.reached
+    const meanwhile = linesOf(told, id).map(({ text }) => text)
+    const states = statesOf(told, id)
+    writing.resume()
+
+    expect(await told.end(id)).toMatchObject({ outcome: "cited" })
+    expect(meanwhile).toEqual(["It retries a webhook 3 times."])
+    expect(states).toEqual(["retrieving", "generating", "following_up", "generating"])
+    expect(statesOf(told, id)).toEqual([...states, "checking"])
+    expect(linesOf(told, id)).toMatchObject([{ kind: "headline" }, { kind: "bullet", text: "Pause: it waits 250 ms between two tries." }])
+  })
+
+  test("hold nothing of what the model says before its calls, which takes nothing from the answer after them", async () => {
+    const { bench, runner, told, answered } = await asking()
+    runner.reply(...NEEDS_CODE)
+    runner.reply(said("I will look at how a webhook is sent.\n"), ...calling(READ))
+    runner.reply(said(HEADLINE), ended())
+    runner.check(...STATED)
+
+    const { answerId, outcome } = await answered()
+
+    expect(outcome).toBe("cited")
+    expect(statesOf(told, answerId)).toEqual(["retrieving", "generating", "following_up", "generating", "checking"])
+    expect(readAnswer(bench.db, answerId)?.text).toBe("It retries a webhook 3 times. [E1]")
+  })
+
+  test.each<[string, ReplyStep[]]>([
+    ["asks for more calls, which are not run", calling(call("c2", "find_files", { part: "webhook" }))],
+    ["is cut off for its length", [said("- Pause: it wai"), ended("length")]]
+  ])("stand as they were shown when their turn then %s", async (_label, rest) => {
+    const { runner, told, answered, turns } = await asking()
+    runner.reply(...NEEDS_CODE)
+    runner.reply(...calling(READ))
+    runner.reply(said(HEADLINE), ...rest)
+    runner.check(...STATED)
+
+    const { answerId, outcome } = await answered()
+
+    expect([outcome, turns().length]).toEqual(["cited", 2])
+    expect(linesOf(told, answerId).map(({ text }) => text)).toEqual(["It retries a webhook 3 times."])
+    expect(told.events.filter((event) => event.type === "step")).toHaveLength(1)
   })
 })
 

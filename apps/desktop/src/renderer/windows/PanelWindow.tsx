@@ -23,13 +23,26 @@ import { Button } from "@/components/ui/button"
 import { PanelAnswer } from "./PanelAnswer"
 import { PanelSuggestion } from "./PanelSuggestion"
 
+/** The room left over the newest answer, so that the fade at the list's top does not reach its question. */
+const ROOM_ABOVE_PX = 12
+
+/** Where the newest answer begins in the list of answers. */
+function startOfNewestAnswer(list: HTMLDivElement): number {
+  const newest = list.firstElementChild?.lastElementChild
+  if (!newest) return Infinity
+  return newest.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop - ROOM_ABOVE_PX
+}
+
 /** The panel under the toolbar: only the composer until there is something to show, then answers or the transcript. */
 export function PanelWindow() {
   const meeting = useMeeting()
   // A question is asked in the meeting that is live, and what was heard in it is answered only when the user asks.
   const answers = useAnswers(liveMeetingId(meeting))
   const lineCount = answers.answers.reduce((count, answer) => count + answer.lines.length, 0)
-  const answerList = useStickToBottom<HTMLDivElement>([answers.answers.length, lineCount, answers.answers.at(-1)?.state])
+  const answerList = useStickToBottom<HTMLDivElement>(
+    [answers.answers.length, lineCount, answers.answers.at(-1)?.state],
+    startOfNewestAnswer
+  )
   const [settings, update] = useSettings()
   const [tab, setTab] = useState<PanelTab>("answers")
   const transcript = useLiveTranscript(meeting.meetingId)
@@ -162,7 +175,7 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
   )
 }
 
-/** What keeps the list of answers on its end. The panel holds it: a press on either tab brings the list to its end. */
+/** What keeps the list of answers on its newest one. The panel holds it: a press on either tab brings the list to that. */
 type StuckList = ReturnType<typeof useStickToBottom<HTMLDivElement>>
 
 /** The questions put to the core in this run and what it answered, the newest last, over the box the next one is typed in. */
@@ -192,7 +205,7 @@ function Answers({ view, list }: { view: AnswersView; list: StuckList }) {
   }
   const { pin, follow } = list
   const content = useRef<HTMLDivElement>(null)
-  // A source that is opened makes its answer taller with no new line: the list stays on its end through that too.
+  // A source that is opened makes its answer taller with no new line: the list stays where it stood through that too.
   useEffect(() => {
     if (!content.current) return
     const observer = new ResizeObserver(follow)

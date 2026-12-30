@@ -79,8 +79,11 @@ interface ToolTurn {
 
 /** A reply read through the checks on counts of its own, which become the answer's once it has ended. */
 interface Reading {
+  reader: ReplyReader
   reply: CheckedReply
   counts: FastPathProgress
+  /** Whether a line of it was handed on. */
+  shown: boolean
 }
 
 const FAILED: FastPathEnding = { state: "failed", reason: "provider_error" }
@@ -101,10 +104,12 @@ export interface ToolSearch {
   ): Promise<Pick<RoundOutcome, "results" | "notRun"> & { more: boolean }>
   /** The note behind a round's results, by the rounds that are left. */
   note(roundsLeft: number): string
+  /** Whether a turn that offers calls hands its lines on as they come. Otherwise they wait until the turn has ended without a call. */
+  linesAtOnce: boolean
   /** A new reader of one reply. */
   reader(): ReplyReader
-  /** The checks of the one reply that is read, on counts of its own, over what was shown so far. */
-  checks(counts: FastPathProgress, signal: AbortSignal): CheckedReply
+  /** The checks of one reply, on counts of its own, over what was shown so far; `line` is told of each line it hands on. */
+  checks(counts: FastPathProgress, signal: AbortSignal, line: FastPathHooks["line"]): CheckedReply
 }
 
 /**
@@ -155,11 +160,12 @@ export async function runSlowPath(
       }
     },
     note: (roundsLeft) => roundNote(question, roundsLeft),
+    linesAtOnce: false,
     reader: createReplyReader,
-    checks(counts, signal) {
+    checks(counts, signal, line) {
       // As the answer began: a line that rests on what search by meaning alone found waits for its check, as on the fast path.
       const checking = { withdraw: progress.withdraw, byMeaning: progress.withdraw ? registry.byMeaningAlone() : new Set<number>() }
-      return checkedReply(seams, { ...request, signal }, registry.pack(), checking, counts, hooks)
+      return checkedReply(seams, { ...request, signal }, registry.pack(), checking, counts, { ...hooks, line })
     }
   })
 }
@@ -170,7 +176,7 @@ export async function runToolSearch(
   request: Pick<FastPathRequest, "answerId" | "signal">,
   progress: FastPathProgress,
   slow: SlowPathProgress,
-  hooks: Pick<SlowPathHooks, "state">,
+  hooks: Pick<SlowPathHooks, "state" | "line">,
   search: ToolSearch
 ): Promise<FastPathEnding> {
   const { answerId } = request
@@ -181,11 +187,26 @@ export async function runToolSearch(
   // A turn the runner cut is not sent again behind the run's back, past the times the run keeps to.
   const base: RoleRequest = { ...search.base, maxOutputTokens: TURN_OUTPUT_TOKENS, once: true, signal }
   const rounds: LlmToolRound[] = []
+  let writing = false
+  const tellWriting = (): void => {
+    if (!writing) hooks.state("generating")
+    writing = true
+  }
   // The one reply the run reads through the checks: that of a turn that answered with no call, or that of the answer turn.
   let reading: Reading | undefined
   const read = (): Reading => {
     const counts = newProgress()
-    return { reply: search.checks(counts, signal), counts }
+    const begun: Reading = {
+      reader: search.reader(),
+      reply: search.checks(counts, signal, (line) => {
+        begun.shown = true
+        tellWriting()
+        hooks.line(line)
+      }),
+      counts,
+      shown: false
+    }
+    return begun
   }
   try {
     for (;;) {
@@ -193,14 +214,24 @@ export async function runToolSearch(
       // Asked right before each turn and each round's embedding are sent, with no wait between, so no deletion stored in between rides along.
       if (!search.stands()) return STALE
       const offering: RoleRequest = { ...base, ...(rounds.length === 0 ? {} : { toolRounds: [...rounds] }), cacheTurns: true }
-      const turn = await toolTurn(runner, offering, answerId, signal, slow)
+      reading = search.linesAtOnce ? read() : undefined
+      const turn = await toolTurn(runner, offering, answerId, signal, slow, reading)
       if (turn.stop === "complete") {
-        hooks.state("generating")
-        reading = read()
-        const reader = search.reader()
-        reading.reply.take([...reader.feed(turn.text), ...reader.end()])
+        tellWriting()
+        if (reading === undefined) {
+          reading = read()
+          reading.reply.take(reading.reader.feed(turn.text))
+        }
+        reading.reply.take(reading.reader.end())
         return await endingAfterChecks(reading.reply, "complete", signal)
       }
+      // Lines that were handed on stand, as those of the answer turn do: what the turn went on to ask for is not run.
+      if (reading?.shown === true) {
+        slow.refusedCalls += turn.calls.length
+        return await endingAfterChecks(reading.reply, turn.stop, signal)
+      }
+      // What a turn says before its calls is no answer, and none of it counts against the one that follows.
+      reading = undefined
       // A turn cut off by its length may have told calls: it never ended, so none of them runs, and nothing could go back with them.
       if (turn.stop !== "tool_calls" || turn.replay === undefined || turn.calls.length === 0) return FAILED
       if (slow.inputTokens >= MAX_RUN_INPUT_TOKENS) return LIMIT_REACHED
@@ -215,10 +246,10 @@ export async function runToolSearch(
       if (last) break
     }
     if (!search.stands()) return STALE
-    hooks.state("generating")
+    tellWriting()
     reading = read()
     const answering: RoleRequest = { ...base, toolRounds: rounds, toolChoice: "none", cacheTurns: false }
-    return await answerTurn(runner, answering, answerId, signal, reading.reply, search.reader(), slow)
+    return await answerTurn(runner, answering, answerId, signal, reading, slow)
   } catch (err) {
     if (request.signal.aborted) throw err
     // Whatever was under way when the time ran out: what the reply under way came to, or with none, the limit.
@@ -232,19 +263,22 @@ export async function runToolSearch(
   }
 }
 
-/** Sends a turn that offers calls and keeps what it brings: none of it is read before the turn has ended. */
+/** Sends a turn that offers calls and keeps what it brings: none of it is read before the turn has ended, but by a `reading` it is given. */
 async function toolTurn(
   runner: ModelRunner,
   request: RoleRequest,
   answerId: string,
   signal: AbortSignal,
-  slow: SlowPathProgress
+  slow: SlowPathProgress,
+  reading: Reading | undefined
 ): Promise<ToolTurn> {
   const turn: ToolTurn = { text: "", calls: [], stop: undefined, replay: undefined }
   for await (const event of runner.stream("answer.deep", request, answerId)) {
     signal.throwIfAborted()
-    if (event.type === "text") turn.text += event.text
-    else if (event.type === "tool_call") turn.calls.push(event.call)
+    if (event.type === "text") {
+      turn.text += event.text
+      reading?.reply.take(reading.reader.feed(event.text))
+    } else if (event.type === "tool_call") turn.calls.push(event.call)
     else {
       addUsage(slow, event.usage)
       turn.stop = event.stop
@@ -263,8 +297,7 @@ async function answerTurn(
   request: RoleRequest,
   answerId: string,
   signal: AbortSignal,
-  reply: CheckedReply,
-  reader: ReplyReader,
+  { reply, reader }: Reading,
   slow: SlowPathProgress
 ): Promise<FastPathEnding> {
   let stop: EndStop | undefined

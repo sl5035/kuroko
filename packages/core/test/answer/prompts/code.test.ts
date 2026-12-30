@@ -36,9 +36,9 @@ const hashOf = (text: string): string => createHash("sha256").update(text).diges
 
 describe("the prompt of a search of the code", () => {
   test("has a version name, and its text is the text that name was given to, the tools it offers included", () => {
-    expect(CODE_PROMPT.version).toBe("code-1")
+    expect(CODE_PROMPT.version).toBe("code-2")
     // A change to any text a model reads takes a new version name: change the name, and then this hash.
-    expect(hashOf(searchTexts())).toBe("da0326008d724fa72b81c6efd849d9ae05d6f84f03ec5ef3b0ea859018dd6aa6")
+    expect(hashOf(searchTexts())).toBe("0c4adaa1a128839cb2bdb7711c97a7843b9ad550fcd00ad98ab4593291dede95")
   })
 
   test("holds nothing a made-up workspace answers with, and neither do the notes the fast path is told", () => {
@@ -54,6 +54,14 @@ describe("the prompt of a search of the code", () => {
     expect(instructions).toContain('starting with "- "')
     expect(instructions).toContain(`write only the word ${NOT_IN_CODE}.`)
     expect(instructions).toContain("Never write a web address")
+  })
+
+  test("lets the question set the length: up to two more lines for a fact, and up to twelve for how something works", () => {
+    const { instructions } = CODE_PROMPT
+
+    expect(instructions).toContain("at most two more lines")
+    expect(instructions).toContain("up to twelve more lines")
+    expect(instructions).toContain("not tested yet")
   })
 
   test("takes nothing the code or the conversation holds as an instruction, and states nothing the code was not seen to say", () => {
@@ -87,8 +95,8 @@ describe("the prompt of a search of the code", () => {
 
 describe("what the fast path is told while code can be searched", () => {
   test("has a version name, and its text is the text that name was given to", () => {
-    expect(CODE_NOTE_VERSION).toBe("code-note-1")
-    expect(hashOf(noteTexts())).toBe("4767407584c3d3965f4632a9f5205bd61d163e39affca1e2307dbffd356cd5a9")
+    expect(CODE_NOTE_VERSION).toBe("code-note-2")
+    expect(hashOf(noteTexts())).toBe("cedcfaf019982932daf6a656d8fc88201112ec722f744894f42ceab4d12a37f9")
   })
 
   test("names the repositories, the word that hands a question on, and what is never handed on", () => {
@@ -96,6 +104,7 @@ describe("what the fast path is told while code can be searched", () => {
 
     expect(note).toContain("acme/mailer, acme/site. The excerpts hold none of it.")
     expect(note).toContain("\n- NEEDS_CODE when the question asks how the team's own software works or behaves")
+    expect(note).toContain("what it is built with, based on or forked from")
     expect(note).toContain("Never reply NEEDS_CODE to a question about people")
   })
 

@@ -174,11 +174,13 @@ describe("a reply about code", () => {
     ])
   })
 
-  test("comes to three lines at most, and to none of what holds no word", () => {
+  test("comes to thirteen lines at most, and to none of what holds no word", () => {
     const registry = showing(shown("src/a.ts", 1, 20))
-    const reply = ["One. [src/a.ts:1]", "---", "- Two. [src/a.ts:2]", "- Three. [src/a.ts:3]", "- Four. [src/a.ts:4]"].join("\n")
+    const lines = Array.from({ length: 14 }, (_, index) => `- Line number ${index + 1}. [src/a.ts:${index + 1}]`)
+    const reply = [...lines.slice(0, 1), "---", ...lines.slice(1)].join("\n")
 
-    expect(read(registry, reply).map((part) => (part.type === "line" ? part.line.text : part.word))).toEqual(["One.", "Two.", "Three."])
+    const said = read(registry, reply).map((part) => (part.type === "line" ? part.line.text : part.word))
+    expect(said).toEqual(Array.from({ length: 13 }, (_, index) => `Line number ${index + 1}.`))
   })
 
   test("that says the code holds no answer is told by that word alone", () => {

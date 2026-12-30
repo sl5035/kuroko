@@ -16,7 +16,8 @@ export const NOT_IN_CODE = "NOT_IN_CODE"
 /** The most lines, and about the most characters, one citation is checked and shown with. */
 export const MOST_CITED_LINES = 160
 const MOST_CITED_CHARS = 8_000
-const MOST_REPLY_LINES = 3
+/** The most lines of one answer: the sentence that answers, and as many below it as its instructions ask for at most. */
+const MOST_REPLY_LINES = 13
 /** How many of the shown lines round a citation its checker reads too: a citation often starts a line below the name it speaks of. */
 const LINES_AROUND = 10
 // The lines of a file as a reply names them behind its path: one stretch, or several of the one file.
