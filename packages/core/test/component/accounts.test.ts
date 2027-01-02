@@ -37,6 +37,7 @@ function asConnected(accountId: string, label = "fixture"): Listed {
     secrets: [{ slot: "token", held: false }],
     candidate: null,
     streams: [],
+    code: [],
     reading: null,
     preparing: null,
     events: 0,

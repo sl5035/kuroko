@@ -1,6 +1,8 @@
 import { describe, expect, test } from "vitest"
 import {
   CONVERSATION_WINDOW_MS,
+  GOES_ON_WITHIN_MS,
+  hasEndMark,
   lastHeardSeq,
   lineBefore,
   MAX_CONVERSATION_LINES,
@@ -212,10 +214,59 @@ describe("what the other side said, of which the last is the question when none 
     expect(conversation.text).not.toContain("Them:")
   })
 
+  test("is each sentence whole, however many lines the speech-to-text cut it into, while the model is sent the lines as they were heard", () => {
+    const db = meetingOf([
+      ["system", "Thanks for joining, everyone.", 2_000],
+      ["system", "Now that the cutover has moved, who is going to", 5_000],
+      ["microphone", "Mhm.", 5_400],
+      ["system", "own the billing migration from", 6_500],
+      ["system", "next week on?", 7_600]
+    ])
+
+    const conversation = readConversation(db, MEETING)
+
+    expect(conversation.theirs).toEqual([
+      "Thanks for joining, everyone.",
+      "Now that the cutover has moved, who is going to own the billing migration from next week on?"
+    ])
+    expect(inside(conversation)).toEqual([
+      "Them: Thanks for joining, everyone.",
+      "Them: Now that the cutover has moved, who is going to",
+      "You: Mhm.",
+      "Them: own the billing migration from",
+      "Them: next week on?"
+    ])
+    expect(lastHeardSeq(db, MEETING)).toBe(5)
+  })
+
+  test("joins a line to the next only where it has no end mark and the next begins less than 1,200 ms after its end", () => {
+    // Each line begins 900 ms before it ends.
+    const after = (first: string, gapMs: number): string[] =>
+      readConversation(
+        meetingOf([
+          ["system", first, 5_000],
+          ["system", "the migration?", 5_000 + gapMs + 900]
+        ]),
+        MEETING
+      ).theirs
+
+    expect(GOES_ON_WITHIN_MS).toBe(1_200)
+    expect(after("Who owns", 1_199)).toEqual(["Who owns the migration?"])
+    expect(after("Who owns", 1_200)).toEqual(["Who owns", "the migration?"])
+    expect(after("Who owns it?", 0)).toEqual(["Who owns it?", "the migration?"])
+  })
+
   test("is each line on one line, as the model is sent it, without what cannot be seen", () => {
     const db = meetingOf([["system", "  Who is\non call​ for the\tcutover?\r\n", 1_000]])
 
     expect(readConversation(db, MEETING).theirs).toEqual(["Who is on call for the cutover?"])
+  })
+})
+
+describe("hasEndMark", () => {
+  test("tells an end mark: a full stop, a question mark or an exclamation mark at the end, also before blanks, and none within", () => {
+    expect(["We merged it.", "Who owns it?", "Ship it!", "Who owns it? \n"].map(hasEndMark)).toEqual([true, true, true, true])
+    expect(["the", "2.5 ms"].map(hasEndMark)).toEqual([false, false])
   })
 })
 
@@ -412,6 +463,13 @@ describe("lineBefore", () => {
   test("is that same line when the question is asked again after the other side has said more: never the question itself, nor what came after it", () => {
     expect(lineBefore([SLIPPED, WHO, NEXT], WHO, false)).toBe(SLIPPED)
     expect(lineBefore([WHO, NEXT], WHO, false)).toBeUndefined()
+  })
+
+  test("is that same line too when the other side has gone on with the sentence the question was taken from", () => {
+    expect(lineBefore([SLIPPED, "who owns it next up is the heron count"], "who owns it", false)).toBe(SLIPPED)
+    expect(lineBefore(["who owns it next up is the heron count"], "who owns it", false)).toBeUndefined()
+    // Another sentence that only begins with the same letters is not the one the question was taken from.
+    expect(lineBefore([SLIPPED, "who owns items like these"], "who owns it", false)).toBeUndefined()
   })
 
   test("is the line before the last time the question was said, when the other side said it more than once", () => {

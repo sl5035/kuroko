@@ -1794,6 +1794,25 @@ describe("an answer asked in a meeting", () => {
     expect(readAnswer(bench.db, id)).toMatchObject({ question: ON_TRACK, state: "cited" })
   })
 
+  test("takes the whole of a question that the speech-to-text cut into lines, and has the search asked with all of it", async () => {
+    const bench = await seededBench()
+    const { engine, runner, told, asked } = engineOver(bench, ALL_TITLES)
+    runner.reply(said("NOT_RECORDED"), ended())
+    const lines: Said[] = [
+      ["system", "Thanks for joining, everyone.", 2_000],
+      ["system", "Is the billing migration, now that the cutover", 5_000],
+      ["system", "has moved to December, on track?", 6_000]
+    ]
+
+    const id = engine.ask({ trigger: "manual", meetingId: meeting(bench, lines) })
+    await told.end(id)
+
+    const whole = "Is the billing migration, now that the cutover has moved to December, on track?"
+    expect(readAnswer(bench.db, id)?.question).toBe(whole)
+    expect(asked.map((search) => search.query)).toEqual([whole])
+    expect(afterTheEvidence(runner).at(-1)).toBe(`Question: ${whole}`)
+  })
+
   test("has its lines checked with the question, which is the other side's last line when none came in words, and with nothing else that was said, noted or on the screen", async () => {
     const bench = await seededBench()
     writeSetting(bench.db, "answer.notes", "I lead QA at Tallybrook.")

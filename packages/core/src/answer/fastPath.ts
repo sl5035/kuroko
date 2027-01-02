@@ -3,7 +3,7 @@ import type { Rank, Retrieval, RetrievedChunk } from "../index/types"
 import { valuesAppear } from "../index/words"
 import type { MeetingBrief } from "../ledger/brief"
 import type { LlmEvent, LlmImage, ModelRunner, RoleRequest } from "../models/types"
-import type { Clock } from "../platform/clock"
+import { localDay, type Clock } from "../platform/clock"
 import { KurokoError } from "../platform/errors"
 import { errorFields, type Logger } from "../platform/logger"
 import { recordReads } from "../store/answers"
@@ -21,7 +21,8 @@ import { buildEvidencePack, escapeWrapper, type EvidencePack } from "./evidence"
 import { recordStretches, type FactLine, type StretchLine } from "./factLine"
 import { factQuestion } from "./factQuestion"
 import { fillEvidence, MOST_OPENED } from "./fill"
-import { createReplyReader, type ReplyLine, type ReplyPart, type ReplyWord } from "./parse"
+import { createReplyReader, saysNoAnswer, type ReplyLine, type ReplyPart, type ReplyWord } from "./parse"
+import { CODE_SEARCHED_NOTE, codeNote } from "./prompts/code"
 import { FAST_PROMPT, fastBrief, fastMessage, fastNotes } from "./prompts/fast"
 import { segmentPack, type SegmentedExcerpt } from "./segments"
 
@@ -30,7 +31,14 @@ export { erasedSince }
 
 /** Why an answer says that nothing is recorded. */
 export type AbstainReason =
-  "nothing_found" | "source_stale" | "model_said_so" | "needs_deep_search" | "unsupported" | "deep_unavailable" | "limit_reached"
+  | "nothing_found"
+  | "source_stale"
+  | "model_said_so"
+  | "needs_deep_search"
+  | "unsupported"
+  | "deep_unavailable"
+  | "limit_reached"
+  | "not_in_code"
 
 /** How a run of the plan ends when nothing it called threw. */
 export type FastPathEnding =
@@ -62,6 +70,10 @@ export interface FastPathRequest {
   meetingId?: string
   /** The user's screen, when the question is about it. */
   image?: LlmImage
+  /** The names of the repositories whose code can be searched for this question; left out when none can. */
+  code?: readonly string[]
+  /** Whether that code was searched already, and does not hold the answer. */
+  codeSearched?: boolean
   /** Who the answer is for: its search, its call and each line's check are metered as this. */
   budget: BudgetClass
   /**
@@ -86,6 +98,10 @@ export interface FastPathProgress {
   pack: EvidencePack | null
   /** The brief the model was given with the question; null when it was given none. */
   brief: MeetingBrief | null
+  /** Whether the model handed the question on to a search of the code. */
+  needsCode: boolean
+  /** The repositories whose code a search of it was given to look through; none until one began. */
+  code: readonly ObjectRef[]
   /** Lines of the reply that were not handed on, by the check each failed. */
   dropped: Record<CheckName, number>
   /** Lines that passed their checks and were not handed on: an excerpt had changed at its source since the model was asked. */
@@ -172,6 +188,8 @@ export function newProgress(): FastPathProgress {
     fill: null,
     pack: null,
     brief: null,
+    needsCode: false,
+    code: [],
     dropped: { citation: 0, number: 0, name: 0, link: 0 },
     droppedStale: 0,
     droppedHeld: 0,
@@ -220,18 +238,28 @@ export async function runFastPath(
   // Written before the excerpts leave the Mac: what was read is on record whatever comes of the request.
   const chunkIds = pack.excerpts.map((excerpt) => excerpt.chunk.id)
   recordReads(db, { at: new Date(clock.now()).toISOString(), actor: READ_ACTOR, purposeRef: request.answerId, chunkIds })
-  // The brief was built at the ask and the search awaited since: once anything the request would carry is deleted, it is not sent, and the
-  // answer ends as on a changed source. Nothing awaits between this look and the request, so no deletion stored in between rides along.
-  const erased = erasedSince(db, sentObjects({ pack, brief: request.brief ?? null }), request.askedAt)
-  if (erased) return { state: "not_recorded", reason: "source_stale" }
-  hooks.state("generating")
-  const checking = { withdraw, byMeaning: withdraw ? byMeaningAlone(retrieval, pack) : new Set<number>() }
-  progress.byMeaning = checking.byMeaning
-  const ending = await generate(seams, request, pack, checking, progress, hooks)
+  progress.byMeaning = withdraw ? byMeaningAlone(retrieval, pack) : new Set<number>()
+  const ending = await answerFrom(seams, request, pack, progress, hooks)
   // When the screen, the meeting and general knowledge do not answer either, why nothing is recorded is what the search came to, unless
   // something the answer was sent was deleted while the model replied.
   const told = nothing !== undefined && ending.state === "not_recorded" && ending.reason !== "source_stale"
   return told ? { state: "not_recorded", reason: nothing } : ending
+}
+
+/** Asks the model once over excerpts that were found, unless anything the request would carry is deleted by now. */
+export async function answerFrom(
+  seams: FastPathSeams,
+  request: FastPathRequest,
+  pack: EvidencePack,
+  progress: FastPathProgress,
+  hooks: FastPathHooks
+): Promise<FastPathEnding> {
+  // The brief was built at the ask and the search awaited since: once anything the request would carry is deleted, it is not sent, and the
+  // answer ends as on a changed source. Nothing awaits between this look and the request, so no deletion stored in between rides along.
+  const erased = erasedSince(seams.db, sentObjects({ pack, brief: request.brief ?? null }), request.askedAt)
+  if (erased) return { state: "not_recorded", reason: "source_stale" }
+  hooks.state("generating")
+  return generate(seams, request, pack, { withdraw: progress.withdraw, byMeaning: progress.byMeaning }, progress, hooks)
 }
 
 /**
@@ -378,13 +406,17 @@ export function unchanged(db: Db, read: ChunkRow): boolean {
  * Every object the model was sent words of, cited or not: each its chunks and brief hold words of, its event's included; or the item a
  * line code composed is cited as. Only a line's names and numbers are held to what it cites.
  */
-export function sentObjects({ pack, brief }: Pick<FastPathProgress, "pack" | "brief">): ObjectRef[] {
+export function sentObjects({
+  pack,
+  brief,
+  code = []
+}: Pick<FastPathProgress, "pack" | "brief"> & { code?: readonly ObjectRef[] }): ObjectRef[] {
   const chunks = pack?.excerpts.map((excerpt) => excerpt.chunk) ?? []
   const excerpts = chunks.flatMap(({ accountId, source, spans, titleObjectId }) => {
     const objectIds = spans.map((span) => span.objectId).concat(titleObjectId ?? [])
     return objectIds.map((objectId) => ({ accountId, source, objectId }))
   })
-  return [...excerpts, ...(brief?.objects ?? [])]
+  return [...excerpts, ...(brief?.objects ?? []), ...code]
 }
 
 /** The objects, each once, in the order they are first named. */
@@ -404,11 +436,15 @@ async function generate(
   hooks: FastPathHooks
 ): Promise<FastPathEnding> {
   const { db, clock, logger, runner } = seams
-  const { answerId, question, conversation, brief, image, budget, signal } = asked
+  const { answerId, question, conversation, brief, image, code, codeSearched = false, budget, signal } = asked
   const screen = image !== undefined
   const notes = readSettings(db, logger)["answer.notes"].trim()
-  const cached = [...(notes === "" ? [] : [fastNotes(notes)]), ...(brief === undefined ? [] : [fastBrief(brief)])]
-  const today = new Date(clock.now()).toISOString().slice(0, 10)
+  const cached = [
+    ...(code === undefined ? [] : [codeSearched ? CODE_SEARCHED_NOTE : codeNote(code)]),
+    ...(notes === "" ? [] : [fastNotes(notes)]),
+    ...(brief === undefined ? [] : [fastBrief(brief)])
+  ]
+  const today = localDay(clock.now(), clock.timeZone())
   const text = fastMessage({ today, evidence: pack.text, conversation, question: escapeWrapper(question), screen })
   const request: RoleRequest = {
     system: FAST_PROMPT.instructions,
@@ -478,44 +514,29 @@ interface Waiting {
   settled?: SettledClaim
 }
 
-/**
- * Checks what a reply's reader completes, hands on what passes and has its claim checked, and says in the end what the
- * reply came to. A line is shown first and checked after: only one that rests on search by meaning alone waits for its check.
- */
+/** What the lines of a reply are held to: a reply on excerpts of the team's tools, and one on its code, differ in this alone. */
+export interface LineRules {
+  /** The first check in code a line fails; undefined for one that may be shown. */
+  failed(line: ReplyLine): CheckName | undefined
+  /** Whether what the answer was sent still stands: once any of it is gone, no line is shown or checked. */
+  current(): boolean
+  /** What the check of what a line claims comes to. It throws nothing. */
+  verdictOn(line: ReplyLine): Promise<SettledClaim>
+}
+
+/** Checks a reply on excerpts of the team's tools, each line against the excerpts, the meeting and the screen it cites. */
 export function checkedReply(
   { db, logger, runner }: FastPathSeams,
   { answerId, question, conversation, brief, askedAt, image, budget, signal }: FastPathRequest,
   pack: EvidencePack,
-  { withdraw, byMeaning }: Checking,
+  checking: Checking,
   progress: FastPathProgress,
   hooks: FastPathHooks
 ): CheckedReply {
-  const screen = image !== undefined
-  let word: ReplyWord | undefined
-  const passed: Passed[] = []
-  let handedOn = 0
-  /** How many lines passed the checks in code, one that waits for its check included: a word below one takes nothing back. */
-  let admitted = 0
-  /** The lines that wait to be shown, in the reply's order. Its first is always one whose own check is still under way. */
-  const waiting: Waiting[] = []
-  /** Whether the headline, or a side of a conflict, was withdrawn: nothing more is shown of such an answer. */
-  let closed = false
-  /** Whether the headline failed a check, in code or by a held line's check: a line under it then adds to nothing. */
-  let headlineFell = false
-  const checks = new Set<Promise<void>>()
-  const failures: unknown[] = []
   let segments: SegmentedExcerpt[] | undefined
   // Named once, each object once: the pack stays as it is while the reply is read, and the look before each line reads them all.
   // The brief among them: no line may cite it, and still a line of general knowledge can hold its words.
   const sent = eachOnce(sentObjects({ pack, brief: brief ?? null }))
-
-  /**
-   * Whether what the answer was sent still stands. A check is sent every excerpt, so once anything the answer was sent is deleted, or
-   * its account removed, no line of it is shown or checked.
-   */
-  function current(): boolean {
-    return pack.excerpts.every(({ chunk }) => unchanged(db, chunk)) && !erasedSince(db, sent, askedAt)
-  }
 
   /** The pack as the checker is sent it, cut once for the answer: every check of the answer is sent the same excerpts. */
   function checkerExcerpts(): SegmentedExcerpt[] {
@@ -526,18 +547,58 @@ export function checkedReply(
     return segments
   }
 
-  async function verdictOn(line: ReplyLine): Promise<SettledClaim> {
-    try {
-      const input = { question, above: [], line, excerpts: checkerExcerpts() }
-      return await checkLine(runner, input, { withdraw, signal, purposeRef: answerId, budget })
-    } catch (err) {
-      // With no key for the role the check was never sent. That is how the role is set up, and no fault to log for every line.
-      if (err instanceof RpcError && err.code === "not_configured") return CLAIM_UNAVAILABLE
-      // The isolation boundary of a check: whatever else it throws is logged by name, and its line stays as one nothing checked.
-      logger.warn("answer", "check_failed", { answerId, ...errorFields(err) })
-      return CLAIM_UNAVAILABLE
-    }
+  const rules: LineRules = {
+    failed: (line) => failedCheck(line, pack, image !== undefined, conversation),
+    // A check is sent every excerpt, so once anything the answer was sent is deleted, or its account removed, none is shown or checked.
+    current: () => pack.excerpts.every(({ chunk }) => unchanged(db, chunk)) && !erasedSince(db, sent, askedAt),
+    verdictOn: (line) =>
+      settledCheck(logger, answerId, () => {
+        const input = { question, above: [], line, excerpts: checkerExcerpts() }
+        return checkLine(runner, input, { withdraw: checking.withdraw, signal, purposeRef: answerId, budget })
+      })
   }
+  return checkedLines(rules, checking, progress, hooks, signal)
+}
+
+/** What a check comes to, with a check that could not be made as one that says nothing: the line then stays as one nothing checked. */
+export async function settledCheck(logger: Logger, answerId: string, check: () => Promise<SettledClaim>): Promise<SettledClaim> {
+  try {
+    return await check()
+  } catch (err) {
+    // With no key for the role the check was never sent. That is how the role is set up, and no fault to log for every line.
+    if (err instanceof RpcError && err.code === "not_configured") return CLAIM_UNAVAILABLE
+    // The isolation boundary of a check: whatever else it throws is logged by name, and its line stays as one nothing checked.
+    logger.warn("answer", "check_failed", { answerId, ...errorFields(err) })
+    return CLAIM_UNAVAILABLE
+  }
+}
+
+/**
+ * Checks what a reply's reader completes, hands on what passes and has its claim checked, and says in the end what the
+ * reply came to. A line is shown first and checked after: only one that rests on search by meaning alone waits for its check.
+ */
+export function checkedLines(
+  { failed: failedRule, current, verdictOn }: LineRules,
+  { byMeaning }: Pick<Checking, "byMeaning">,
+  progress: FastPathProgress,
+  hooks: FastPathHooks,
+  signal: AbortSignal
+): CheckedReply {
+  let word: ReplyWord | undefined
+  const passed: Passed[] = []
+  let handedOn = 0
+  /** How many lines passed the checks in code, one that waits for its check included: a word below one takes nothing back. */
+  let admitted = 0
+  /** The lines that wait to be shown, in the reply's order. Its first is always one whose own check is still under way. */
+  const waiting: Waiting[] = []
+  /** The line that answers the question, a reply's first: every other line but a side of a conflict adds to it. */
+  let first: ReplyLine | undefined
+  /** Whether the first line, or a side of a conflict, was withdrawn: nothing more is shown of such an answer. */
+  let closed = false
+  /** Whether the first line failed a check, in code or by a held line's check: a line under it then adds to nothing. */
+  let firstFell = false
+  const checks = new Set<Promise<void>>()
+  const failures: unknown[] = []
 
   function settle(entry: Passed, n: number, settled: SettledLine): void {
     entry.state = settled.state
@@ -545,9 +606,9 @@ export function checkedReply(
     hooks.settled(n, settled)
   }
 
-  /** Takes away what cannot stand without a line the check found against: the lines under a headline, every other side of a conflict. */
+  /** Takes away what cannot stand without a line the check found against: the lines under the first, every other side of a conflict. */
   function withdrawWith(gone: ReplyLine): void {
-    if (gone.kind === "bullet") return
+    if (gone.kind !== "side" && gone !== first) return
     closed = true
     for (const other of passed) {
       if (other.n !== undefined && other.state !== "withdrawn") settle(other, other.n, { state: "withdrawn", reason: "other_withdrawn" })
@@ -578,7 +639,7 @@ export function checkedReply(
       // A held line is shown only once it is confirmed, and as what it then is. After anything else, a late check too, it never is.
       else if (held && settled?.state !== "confirmed") {
         progress.droppedHeld += 1
-        if (line.kind === "headline") headlineFell = true
+        if (line === first) firstFell = true
         // One the check finds against takes along what a shown one would: the same reply and verdict end an answer the same way.
         if (settled?.state === "withdrawn") withdrawWith(line)
       } else if (orphaned(line)) progress.droppedWithdrawn += 1
@@ -589,11 +650,11 @@ export function checkedReply(
   }
 
   /**
-   * Whether a line stands under a headline that is not shown: shown, it would stand for an answer it only adds to, whatever it cites, and
+   * Whether a line stands under a first line that is not shown: shown, it would stand for an answer it only adds to, whatever it cites, and
    * take the place of the deeper search that an answer with no line can follow with.
    */
   function orphaned(line: ReplyLine): boolean {
-    return headlineFell && line.kind === "bullet"
+    return firstFell && line.kind !== "side"
   }
 
   /** Keeps a check until it is over. What telling of it throws is thrown once the checks are waited for, never into the background. */
@@ -638,15 +699,17 @@ export function checkedReply(
     take(parts: ReplyPart[]): void {
       for (const part of parts) {
         // Once a reply has said that it holds no answer, nothing below that is read.
-        if (word === "NOT_RECORDED" || word === "NEEDS_DEEP") return
+        if (saysNoAnswer(word)) return
         if (part.type === "word") {
           // Before a line has passed, a word is the reply's own wherever it stands. Below one that has, it takes nothing back.
           if (admitted === 0) word = part.word
+          progress.needsCode = word === "NEEDS_CODE"
           continue
         }
         // What follows a word that was said below a line that did not pass is read as what follows that word.
         const line: ReplyLine = word === "CONFLICT" ? { ...part.line, kind: "side" } : part.line
-        const failed = failedCheck(line, pack, screen, conversation)
+        if (line.kind !== "side") first ??= line
+        const failed = failedRule(line)
         if (failed !== undefined) progress.dropped[failed] += 1
         // The model can take half a minute to reply. A source that changed meanwhile is answered from no more than one that changed before.
         else if (!current()) progress.droppedStale += 1
@@ -656,7 +719,7 @@ export function checkedReply(
           admit(line)
           continue
         }
-        if (line.kind === "headline") headlineFell = true
+        if (line === first) firstFell = true
       }
     },
     async checked(): Promise<void> {
@@ -665,7 +728,8 @@ export function checkedReply(
       if (failures.length > 0) throw failures[0]
     },
     ending(complete: boolean): FastPathEnding {
-      if (word === "NOT_RECORDED") return { state: "not_recorded", reason: "model_said_so" }
+      // A question handed on to a search of the code ends here only where no such search follows.
+      if (word === "NOT_RECORDED" || word === "NEEDS_CODE") return { state: "not_recorded", reason: "model_said_so" }
       if (word === "NEEDS_DEEP") return { state: "not_recorded", reason: "needs_deep_search" }
       // A reply cut off before a line passed that could be shown, one side of a conflict being none, is a failed call. A line
       // held for its check counts as passed, whatever became of it: no check decides whether a call failed.
@@ -680,7 +744,7 @@ export function checkedReply(
       // Lines that rest on the screen alone were held against no source: an answer of nothing else is not told as resting on any.
       if (!standing.some((line) => line.excerpts.length > 0)) return { state: "partial", reason: null }
       if (word === "CONFLICT") return { state: "conflicting", reason: null }
-      // A line under a headline that was not shown never is, so what stands here holds the headline.
+      // A line under a first line that was not shown never is, so what stands here holds the first line.
       return { state: "cited", reason: null }
     },
     waiting(): boolean {

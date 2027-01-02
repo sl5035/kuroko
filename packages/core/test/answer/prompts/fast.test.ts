@@ -122,7 +122,9 @@ describe("the fast path's prompt", () => {
   test("asks for the shape the reply reader reads: the three words, the dash, the citation marks and the changed-value form", () => {
     const { instructions } = FAST_PROMPT
 
-    for (const word of REPLY_WORDS) expect(instructions).toContain(word)
+    for (const word of REPLY_WORDS.filter((word) => word !== "NEEDS_CODE")) expect(instructions).toContain(word)
+    // Only a note of its own offers the word that hands a question on to a search of the code: most questions have none to search.
+    expect(instructions).not.toContain("NEEDS_CODE")
     expect(instructions).toContain('starts with "- "')
     expect(instructions).toContain("written [E1], or [E1][E3] for more than one")
     expect(instructions).toContain("Ingrid Solberg (since 2025-03-14; was Ravi Menon) [E1][E3]")

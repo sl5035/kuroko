@@ -21,10 +21,13 @@ import {
 import type { Visibility } from "../store/events"
 import { readMeeting } from "../store/meetings"
 import type { BudgetClass } from "../store/modelCalls"
+import { CODE_CHECK } from "./checkLine"
 import { CLAIM_UNAVAILABLE } from "./claimCheck"
+import { runCodePath, type CodeSearch } from "./codePath"
 import { lineBefore, readConversation, searchQuery } from "./conversation"
 import type { EvidencePack } from "./evidence"
 import {
+  answerFrom,
   newProgress,
   runFastPath,
   sentObjects,
@@ -40,9 +43,10 @@ import {
 } from "./fastPath"
 import { lineOf, type LineKind, type ReplyLine } from "./parse"
 import { CHECK_PROMPT } from "./prompts/check"
+import { CODE_NOTE_VERSION, CODE_PROMPT } from "./prompts/code"
 import { FAST_PROMPT } from "./prompts/fast"
 import { SLOW_PROMPT } from "./prompts/slow"
-import { FOLLOW_UP_ROLES, FOLLOW_UP_WINDOW_MS, followUpDue, followUpStart } from "./route"
+import { codeMayFollow, FOLLOW_UP_ROLES, FOLLOW_UP_WINDOW_MS, followUpDue, followUpStart } from "./route"
 import { newSlowProgress, runSlowPath, type SlowPathHooks, type SlowPathProgress } from "./slowPath"
 
 /** What a client can show for an answer that failed: the first three are the model provider's doing, the last is the core's own. */
@@ -141,6 +145,8 @@ export interface FollowUpSeams {
   deepTakesTools(): boolean
   /** Asked for every role a deeper search calls as one falls due: while it holds any, the search does not start. */
   budget: Pick<Budget, "standing">
+  /** The code of the repositories the user reads; without it, no question is handed on to a search of code. */
+  code?: CodeSearch
 }
 
 export interface AnswerEngineOptions extends FastPathSeams {
@@ -222,7 +228,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         lines: checks,
         trail: slow?.trail,
         // A line that code composed was put to no checker: an answer of nothing else was checked under no instructions.
-        checkVersion: lines.some((line) => line.reason !== "record") ? CHECK_PROMPT.version : null,
+        checkVersion: lines.some((line) => line.reason !== "record") ? checkVersionOf(progress) : null,
         timings,
         citations,
         objects: sentObjects(progress)
@@ -292,7 +298,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
     let ending: Ending
     try {
       const fast = await runFastPath(options, request, run.progress, hooks)
-      ending = await followedUp(request, run, hooks, fast)
+      ending = run.progress.needsCode ? await searchedCode(request, run, hooks, fast) : await followedUp(request, run, hooks, fast)
     } catch (err) {
       // A cancelled answer has ended already, and what its unwinding throws is the cancellation itself.
       if (!runs.has(answerId)) return
@@ -332,6 +338,36 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
     return runSlowPath({ ...options, embedQueries: followUp.embedQueries }, unprompted, run.progress, run.slow, hooks)
   }
 
+  /** The names of the repositories whose code can be searched for a question; undefined where it cannot be handed on to such a search. */
+  function searchableCode(trigger: AnswerTrigger, image: LlmImage | undefined): string[] | undefined {
+    if (followUp?.code === undefined || !codeMayFollow({ trigger, image: image !== undefined }) || !followUp.deepTakesTools())
+      return undefined
+    const names = followUp.code.copies().map(({ name }) => name)
+    return names.length === 0 ? undefined : names
+  }
+
+  /**
+   * The ending of the search of the code the fast path's model handed the question on to, or of the excerpts once the code did not answer.
+   * It is work the user asked for: neither the number of deeper searches a day nor the cap on what Kuroko spends by itself holds it.
+   */
+  async function searchedCode(request: FastPathRequest, run: Run, hooks: SlowPathHooks, ending: FastPathEnding): Promise<FastPathEnding> {
+    const { answerId, code, signal } = request
+    // Between the question and its handing on, the last copy can have gone with its account, its repository or the setting.
+    if (followUp?.code === undefined || code === undefined || followUp.code.copies().length === 0 || !runs.has(answerId)) return ending
+    startFollowUp(db, answerId, { at: null, version: CODE_PROMPT.version })
+    run.slow = newSlowProgress(clock.monotonic())
+    sink({ type: "state", answerId, state: "following_up" })
+    // Whoever was told can have cancelled the answer as it was told: nothing is then sent for it.
+    signal.throwIfAborted()
+    const { pack } = run.progress
+    const searched = await runCodePath(options, followUp.code, request, run.progress, run.slow, hooks)
+    // What the code does not hold can stand in the excerpts, which the model set aside for it: they are asked once more.
+    if (pack === null || searched.state !== "not_recorded" || run.lines.length > 0) return searched
+    run.progress.pack = pack
+    const answered = await answerFrom(options, { ...request, codeSearched: true }, pack, run.progress, hooks)
+    return answered.state === "not_recorded" ? searched : answered
+  }
+
   function cancel(answerId: string): boolean {
     const run = runs.get(answerId)
     if (run === undefined) return false
@@ -343,7 +379,8 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
   return {
     ask(request) {
       const startedAt = clock.monotonic()
-      const asked = understood(options, request)
+      const code = searchableCode(request.trigger, request.image)
+      const asked: Understood = { ...understood(options, request), ...(code === undefined ? {} : { code }) }
       const answerId = newId(clock, random)
       const askedAt = new Date(clock.now()).toISOString()
       insertAnswer(db, {
@@ -352,7 +389,7 @@ export function createAnswerEngine(options: AnswerEngineOptions): AnswerEngine {
         askedAt,
         trigger: request.trigger,
         question: asked.question,
-        promptVersion: FAST_PROMPT.version
+        promptVersion: code === undefined ? FAST_PROMPT.version : `${FAST_PROMPT.version}+${CODE_NOTE_VERSION}`
       })
       const run: Run = {
         trigger: request.trigger,
@@ -390,7 +427,7 @@ function understood({ db, saidTo, briefFor }: AnswerEngineOptions, { question, m
   if (readMeeting(db, meetingId) === undefined) throw new RpcError("not_found", "no meeting has that id")
   // A meeting in session has heard words that are no line yet: the two minutes count back from those, as they will once they are stored.
   const { text, theirs } = readConversation(db, meetingId, saidTo(meetingId))
-  // The channel is the speaker: a question nobody typed is the other side's last line, and never one of the user's own.
+  // The channel is the speaker: a question nobody typed is the last thing the other side said, and never a line of the user's own.
   const taken = question ?? theirs.at(-1)
   if (taken === undefined) {
     throw new RpcError("invalid_params", "the other side said nothing in the meeting's last two minutes to take as the question", {
@@ -418,6 +455,11 @@ export function failureCodeOf(err: unknown): FailureCode {
   // A key the provider refuses is as good as none: the user has to set one that works.
   if (err.failure === "auth") return "not_configured"
   return err.failure === "rate_limited" ? "rate_limited" : "provider_error"
+}
+
+/** The version of the instructions the lines of an answer were checked under: a line on code is checked under its own. */
+function checkVersionOf({ code }: FastPathProgress): string {
+  return code.length > 0 ? CODE_CHECK.prompt.version : CHECK_PROMPT.version
 }
 
 /** What an answer that ends now keeps of the lines it handed on: the text of those that stand, each one's check, and what they cite. */

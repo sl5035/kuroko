@@ -1,5 +1,6 @@
 import { KurokoError } from "../platform/errors"
 import type { Db } from "./database"
+import { WAITS_FOR_VECTOR } from "./vectors"
 
 /** What of an account still waits to be searchable, in the three kinds of work that make it so. */
 export interface SearchWaits {
@@ -29,9 +30,10 @@ export interface SearchWaitScope {
 export function countSearchWaits(db: Db, accountId: string, scope: SearchWaitScope): SearchWaits {
   const waits = db.get<SearchWaits>(
     `WITH waiting (chunk_rowid, work) AS (
-       SELECT chunk_rowid, 'vector' FROM embed_queue WHERE index_name = ?3
+       SELECT chunk_rowid, 'vector' FROM embed_queue WHERE index_name = ?3 AND ${WAITS_FOR_VECTOR}
        UNION ALL
-       SELECT n.chunk_rowid, 'vector' FROM note_embed_queue q CROSS JOIN chunk_note n ON n.rowid = q.note_rowid WHERE q.index_name = ?3
+       SELECT n.chunk_rowid, 'vector' FROM note_embed_queue q CROSS JOIN chunk_note n ON n.rowid = q.note_rowid
+       WHERE q.index_name = ?3 AND q.${WAITS_FOR_VECTOR}
        UNION ALL
        SELECT chunk_rowid, 'reading' FROM note_queue WHERE ?4 AND attempts < ?5
      ),

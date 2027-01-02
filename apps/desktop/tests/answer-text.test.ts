@@ -17,10 +17,12 @@ import {
   askerInWords,
   checkInWords,
   checkReasonInWords,
+  codePlace,
   endInWords,
   generalInWords,
   goneInWords,
   heardInWords,
+  labelledLine,
   needsKey,
   notConfirmedInWords,
   screenOnlyInWords,
@@ -127,7 +129,8 @@ const WHY_NOT_RECORDED: Record<Reason, string> = {
   unsupported: "The model's answer did not hold up against its sources, so none of it is shown.",
   deep_unavailable:
     "The question needs a deeper search, which Kuroko can run only on an OpenAI model for Deep answers, with an OpenAI key, so far.",
-  limit_reached: "The deeper search reached its limit before it found an answer."
+  limit_reached: "The deeper search reached its limit before it found an answer.",
+  not_in_code: "Neither your sources nor the code of your repositories answers the question."
 }
 const WHAT_FAILED: Record<AnswerError, string> = {
   not_configured: "No model is set up to answer, or its provider refused the key. Add a key under Keys in Settings.",
@@ -195,13 +198,22 @@ const STEPS: Record<TrailStep["tool"], { step: TrailStep; row: string }> = {
     step: { round: 2, tool: "read", say: "Billing migration design › Webhooks", found: 2 },
     row: "Read around Billing migration design › Webhooks · 2 shown"
   },
-  timeline: { step: { round: 2, tool: "timeline", say: "ENG-142", found: 1 }, row: "Looked up the record of ENG-142 · 1 shown" }
+  timeline: { step: { round: 2, tool: "timeline", say: "ENG-142", found: 1 }, row: "Looked up the record of ENG-142 · 1 shown" },
+  find_files: { step: { round: 1, tool: "find_files", say: "embedder", found: 2 }, row: "Looked for files named embedder · 2 found" },
+  search_code: { step: { round: 1, tool: "search_code", say: "MAX_BATCH", found: 4 }, row: "Searched the code for MAX_BATCH · 4 found" },
+  read_file: {
+    step: { round: 2, tool: "read_file", say: "src/embedder.ts:1-160", found: 160 },
+    row: "Read src/embedder.ts:1-160 · 160 lines shown"
+  }
 }
 /** The texts a step's row is made from, with a placeholder for each value. */
 const STEP_TEXTS = [
   "Searched for {words} · {found} found",
   "Read around {title} · {found} shown",
-  "Looked up the record of {key} · {found} shown"
+  "Looked up the record of {key} · {found} shown",
+  "Looked for files named {words} · {found} found",
+  "Searched the code for {words} · {found} found",
+  "Read {place} · {found} lines shown"
 ]
 /** The answer's card, as the interface's code names it. */
 const CARD = path.join("src", "renderer", "windows", "PanelAnswer.tsx")
@@ -543,5 +555,45 @@ describe("every one of those texts", () => {
       screenQuestion()
     ]
     for (const text of told) expect(listed).toContain(text)
+  })
+})
+
+describe("the short name a line of a longer answer opens with", () => {
+  it.each([
+    ["Timing: It waits 5 seconds.", "Timing", "It waits 5 seconds."],
+    ["Slack's history check: It compares both.", "Slack's history check", "It compares both."],
+    ["Read and timeline: Note: both count.", "Read and timeline", "Note: both count."]
+  ])("is told apart from the rest of %s", (text, label, rest) => {
+    expect(labelledLine(text)).toEqual({ label, rest })
+  })
+
+  it.each([
+    ["no colon", "It waits 5 seconds."],
+    ["a colon inside a time", "At 10:30 it starts."],
+    ["a sentence before its colon", "It waits. Then it does this: it stops."],
+    ["more than a name before its colon", "The app keeps the last five seconds of each channel: no more is sent."],
+    ["nothing behind its colon", "Timing:"]
+  ])("is none in a line with %s", (_label, text) => {
+    expect(labelledLine(text)).toEqual({ label: null, rest: text })
+  })
+})
+
+describe("the place in the code a source's title names", () => {
+  it.each([
+    ["src/answer/engine.ts:12-40", "engine.ts:12-40", "src/answer"],
+    ["tallybrook/ledger-service/README.md:3", "README.md:3", "tallybrook/ledger-service"],
+    ["Makefile:1-9", "Makefile:1-9", ""]
+  ])("is told as its file with its lines, and the folder that holds it: %s", (title, file, folder) => {
+    expect(codePlace(title)).toEqual({ file, folder })
+  })
+
+  it.each([
+    "ENG-101 Move billing to the new ledger",
+    "#billing, 2026-10-15 15:30",
+    "Billing design › Dual-write",
+    "src/answer/engine.ts",
+    "slack"
+  ])("is none in %s", (title) => {
+    expect(codePlace(title)).toBeNull()
   })
 })

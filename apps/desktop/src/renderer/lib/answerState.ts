@@ -268,6 +268,29 @@ export function standingSources({ lines, sources }: Pick<AnswerView, "lines" | "
   return sources.filter(({ n }) => lines.some(({ citations }) => citations.includes(n)))
 }
 
+/** The most sources whose rows are all shown at once, and how many rows a longer list shows until the rest is asked for. */
+const MOST_ROWS = 6
+const FIRST_ROWS = 5
+
+/** The sources whose rows are shown: of a long list the first few, with the one a line's number opened, until `all` are asked for. */
+export function sourceRows(sources: AnswerSource[], open: number | null, all: boolean): AnswerSource[] {
+  return all || sources.length <= MOST_ROWS ? sources : sources.filter(({ n }, i) => i < FIRST_ROWS || n === open)
+}
+
+/** The most steps of a search that have a row at once. */
+const MOST_STEPS = 3
+
+/** The steps of a search that have a row: of a long search the newest until the answer has begun, then none until `all` are asked for. */
+export function trailRows(trail: AnswerView["trail"], { begun, all }: { begun: boolean; all: boolean }): AnswerView["trail"] {
+  if (all || trail.length <= MOST_STEPS) return trail
+  return begun ? [] : trail.slice(-MOST_STEPS)
+}
+
+/** The sentence whose check is told for a whole opening: one that is not confirmed, or else one that is being checked, or else any. */
+export function openingCheck(opening: readonly AnswerLine[]): AnswerLine | undefined {
+  return opening.find(({ state }) => state === "not_confirmed") ?? opening.find(({ state }) => state === "checking") ?? opening[0]
+}
+
 /** The answers a window holds, as a reducer over what the shell lists, what the core says and what the core has stored. */
 export function answersReducer(answers: AnswerView[], action: AnswerAction): AnswerView[] {
   switch (action.type) {

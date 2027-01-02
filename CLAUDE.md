@@ -40,9 +40,9 @@ Inside `packages/core/src`:
 | Folder | Holds |
 |---|---|
 | `platform/` | The seams: clock, random, HTTP, WebSockets, secrets, files, folder watching, worker threads, logger, paths, Time Machine |
-| `store/` | The one SQLite file: connection, migrations, queries |
+| `store/` | The one SQLite file: connection, migrations, queries. Beside it, the file of the copies of repositories' code, which are read again and never backed up, and the search of them |
 | `connectors/` | The connector contract, the transport its HTTP connectors share and one folder per source |
-| `ingest/` | Appending events with the people and names they give, cutting units and chunks, the embedding and job queues, and the jobs that read sources, check credentials, read items again, sweep, read a tracker's record into facts, and have a model list what each chunk settles for search |
+| `ingest/` | Appending events with the people and names they give, cutting units and chunks, the embedding and job queues, and the jobs that read sources, check credentials, read items again, sweep, read a tracker's record into facts, copy a repository's code, and have a model list what each chunk settles for search |
 | `index/` | Keyword search, vector search, fusion, and the checks of a text's numbers and names |
 | `ledger/` | The rules of the fact timeline read from a tracker's own record, and a meeting's brief. Its queries are in `store/` |
 | `answer/` | The answer engine and its prompts |
@@ -56,7 +56,7 @@ Inside `packages/core/src`:
 
 Beside the folders, `main.ts` builds the real seams and starts a core (`startCore`), `entry.ts` runs a core as a process, and `bench.ts` hands the evaluation some of the core's own parts (`@kuroko/core/bench`).
 
-**Built:** everything in the table. Of the sources, the `fixture` connector, and those Settings and the setup guide connect: a folder on this Mac, Linear, GitHub, Slack, Notion, and Google's calendar, read only for the brief and the cue. Only Slack's has been run by hand, on a real workspace on 2026-12-14; the two faults it found are fixed. A second model's check of an answer's lines, and facts from a tracker's own record. Key terms for speech-to-text, chips, and a meeting's brief and cue, each off until switched on. The evaluation's simulator (`packages/evals/src/generate/`) and its scoring of whole answers. **Not built:** the slow path on Anthropic's models, Slack's live events, Google's documents and an answer that opens by itself.
+**Built:** everything in the table. Of the sources, the `fixture` connector, and those Settings and the setup guide connect: a folder on this Mac, Linear, GitHub, Slack, Notion, and Google's calendar, read only for the brief and the cue. Only Slack's has been run by hand, on a real workspace on 2026-12-14; the two faults it found are fixed. A second model's check of an answer's lines, and facts from a tracker's own record. Answers from a copy of the code of GitHub repositories, which is searched with tools and never embedded, off until switched on. Key terms for speech-to-text, chips, and a meeting's brief and cue, each off until switched on. The evaluation's simulator (`packages/evals/src/generate/`) and its scoring of whole answers. **Not built:** the slow path on Anthropic's models, Slack's live events, Google's documents and an answer that opens by itself.
 
 ### Dependency rules
 

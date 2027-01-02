@@ -41,5 +41,10 @@ export function failedCheck(line: ReplyLine, pack: EvidencePack, screen: boolean
     const failed = failedWords(line.text, sources)
     if (failed !== undefined) return failed
   }
-  return LINKS.some((pattern) => pattern.test(line.text)) ? "link" : undefined
+  return holdsLink(line.text) ? "link" : undefined
+}
+
+/** Whether a text holds what a reader or a renderer would take for a link. */
+export function holdsLink(text: string): boolean {
+  return LINKS.some((pattern) => pattern.test(text))
 }

@@ -22,6 +22,8 @@ import {
   afterReply,
   candidateInWords,
   chosenContainers,
+  codeCopyInWords,
+  codeSwitchInWords,
   confirmHeldSweeps,
   connectFailureInWords,
   connectingInWords,
@@ -33,6 +35,7 @@ import {
   FIRST_READ_DAYS,
   folderRequest,
   holdingsInWords,
+  holdsCode,
   isFolderSource,
   lagInWords,
   lastReadInWords,
@@ -99,6 +102,7 @@ function source(accountId: string, more: Partial<Source> = {}): Source {
     check: null,
     secrets: [],
     candidate: null,
+    code: [],
     streams: [],
     reading: null,
     preparing: null,
@@ -1965,6 +1969,54 @@ function call() {
   return { query, answer }
 }
 
+/** A copy of a repository's code that is whole, as the core lists it. */
+const CODE_COPY = { container: "7001", committedAt: at(2026, 12, 6), files: 1_270, checkedAt: null, reading: null, error: null }
+
+describe("what a row says of the copy of a repository's code", () => {
+  const said = (more: Partial<Source["code"][number]>): CredentialWords => {
+    const { words, wrong } = codeCopyInWords({ ...CODE_COPY, ...more }, NOW)
+    return { words: words.replace(/\s/g, " "), wrong }
+  }
+
+  it("counts its files, with when the commit it holds was made", () => {
+    expect(said({})).toEqual({ words: "1,270 files · last commit: Today, 9:00 AM", wrong: false })
+  })
+
+  it("says how far its reading has got while a newer commit is read, and that there is none yet", () => {
+    expect(said({ reading: { done: 1_100, total: 1_925 } })).toEqual({ words: "1,100 of 1,925 files read", wrong: false })
+    expect(said({ committedAt: null, files: 0 })).toEqual({ words: "Nothing is committed yet", wrong: false })
+  })
+
+  it.each([
+    ["forbidden", "Kuroko may not read this code. Give the token the Contents permission, read-only, then press Read again."],
+    ["too_large", "This repository holds more code than Kuroko reads, so its code is left out."],
+    ["ECONNRESET", "The last run failed (ECONNRESET)"]
+  ])("says that something is wrong when its last read failed, and what to do where that is known: %s", (error, words) => {
+    expect(said({ error, reading: { done: 1, total: 2 } })).toEqual({ words, wrong: true })
+  })
+})
+
+describe("the switch for the code", () => {
+  it("is shown once a GitHub account that Kuroko reads itself is set up, and for no other source", () => {
+    const github = source("acct-code", { source: "github", managed: true, configured: true })
+
+    expect(holdsCode([])).toBe(false)
+    expect(holdsCode([source("acct-tickets", { source: "linear", managed: true, configured: true })])).toBe(false)
+    expect(holdsCode([{ ...github, configured: false }])).toBe(false)
+    expect(holdsCode([{ ...github, managed: false }])).toBe(false)
+    expect(holdsCode([source("acct-tickets", { source: "linear", managed: true, configured: true }), github])).toBe(true)
+  })
+
+  it("says what is kept on this Mac, what is sent and to whom, what it needs, and what turning it off erases", () => {
+    const words = codeSwitchInWords()
+
+    expect(words).toContain("keeps a copy of the main branch of each GitHub repository you chose on this Mac")
+    expect(words).toContain("sends your answer models the pieces of code it looks at")
+    expect(words).toContain("It needs an OpenAI model for Deep answers, and a token with the Contents permission, read-only.")
+    expect(words).toContain("Turning it off erases the copies.")
+  })
+})
+
 describe("what the Sources section has of its call", () => {
   const now = new Date(2026, 11, 5, 15, 30)
   const SAMPLE = source("fixture-small", {
@@ -2081,6 +2133,13 @@ describe("every one of the panel's texts", () => {
       streamFactsInWords({ ...NOT_RUN, setAside: 1 }, { status: "connected" }, NOW)[0],
       SWEEP_HELD_IN_WORDS,
       runFailureInWords("too_many_files"),
+      ...["forbidden", "too_large"].map((error) => codeCopyInWords({ ...CODE_COPY, error }, NOW).words),
+      codeCopyInWords({ ...CODE_COPY, committedAt: null }, NOW).words,
+      codeSwitchInWords(),
+      // What the switch for the code and the table of its copies are called are the section's own.
+      "Answer from the code",
+      "Code",
+      "Copy on this Mac",
       // What a row's buttons are called, and what it says once a read or the missing items were asked for, are the row's own.
       "Check the credential",
       "Check the folder",

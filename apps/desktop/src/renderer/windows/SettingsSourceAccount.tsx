@@ -9,6 +9,7 @@ import {
   accountIsWell,
   accountStateInWords,
   candidateInWords,
+  codeCopyInWords,
   confirmHeldSweeps,
   CONTROL_METHODS,
   credentialInWords,
@@ -151,6 +152,7 @@ export function SourceAccount({ source, now, onChanged }: SourceAccountProps) {
       {whenRead && <p className="max-w-prose text-body text-fg-2">{whenRead}</p>}
       {failures && <p className="text-body text-amber-200">{failures}</p>}
       <SourceStreams source={source} now={now} />
+      <SourceCode source={source} now={now} />
       {heldSweeps.length > 0 && (
         <p role="alert" className="selectable max-w-prose text-body text-amber-200">
           {[...heldSweeps, SWEEP_HELD_IN_WORDS].join(" ")}
@@ -284,6 +286,33 @@ export function SourceStreams({ source, now }: { source: Source; now: Date }) {
                 {failure && <span className="ml-3 text-amber-200">{failure}</span>}
                 {sweepFailure && <span className="ml-3 text-amber-200">{sweepFailure}</span>}
               </Cell>
+            </tr>
+          )
+        })}
+      </tbody>
+    </Table>
+  )
+}
+
+/** The copies of one source's code: which commit each holds, how far its reading has got, or why it cannot be read. */
+function SourceCode({ source, now }: { source: Source; now: Date }) {
+  if (source.code.length === 0) return null
+  const offered = source.check?.answer?.containers ?? []
+  return (
+    <Table>
+      <thead>
+        <tr>
+          <ColumnName>{t("Code")}</ColumnName>
+          <ColumnName>{t("Copy on this Mac")}</ColumnName>
+        </tr>
+      </thead>
+      <tbody>
+        {source.code.map((copy) => {
+          const { words, wrong } = codeCopyInWords(copy, now)
+          return (
+            <tr key={copy.container}>
+              <RowName>{streamInWords(copy.container, offered)}</RowName>
+              <Cell>{wrong ? <span className="whitespace-normal text-amber-200">{words}</span> : words}</Cell>
             </tr>
           )
         })}

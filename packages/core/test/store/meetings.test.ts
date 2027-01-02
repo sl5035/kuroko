@@ -211,9 +211,9 @@ describe("recentMeetingLines", () => {
     appendMeetingLine(db, line("meeting-1", 3, "Stored late, under a lower number.", { startMs: 50_000, endMs: 69_000 }))
 
     expect(recentMeetingLines(db, "meeting-1", 60_000)).toEqual([
-      { seq: 2, channel: "microphone", text: "Just in time.", echo: false },
-      { seq: 3, channel: "system", text: "Stored late, under a lower number.", echo: false },
-      { seq: 4, channel: "system", text: "The last to end.", echo: false }
+      { seq: 2, channel: "microphone", startMs: 9_000, endMs: 10_000, text: "Just in time.", echo: false },
+      { seq: 3, channel: "system", startMs: 50_000, endMs: 69_000, text: "Stored late, under a lower number.", echo: false },
+      { seq: 4, channel: "system", startMs: 60_000, endMs: 70_000, text: "The last to end.", echo: false }
     ])
     expect(recentMeetingLines(db, "meeting-1", 0).map((recent) => recent.seq)).toEqual([4])
     expect(recentMeetingLines(db, "meeting-1", 70_000).map((recent) => recent.seq)).toEqual([1, 2, 3, 4])
@@ -226,8 +226,8 @@ describe("recentMeetingLines", () => {
     appendMeetingLine(db, line("meeting-1", 2, "said by the other side", { startMs: 100, endMs: 5_000, channel: "microphone", echo: true }))
 
     expect(recentMeetingLines(db, "meeting-1", 1_000)).toEqual([
-      { seq: 1, channel: "system", text: "Said by the other side.", echo: false },
-      { seq: 2, channel: "microphone", text: "said by the other side", echo: true }
+      { seq: 1, channel: "system", startMs: 0, endMs: 4_000, text: "Said by the other side.", echo: false },
+      { seq: 2, channel: "microphone", startMs: 100, endMs: 5_000, text: "said by the other side", echo: true }
     ])
     expect(recentMeetingLines(db, "meeting-1", 999).map((recent) => recent.seq)).toEqual([2])
   })

@@ -122,6 +122,8 @@ async function serveHandlers(overrides: Partial<HandlerDependencies> = {}, keys:
     secretSet: () => {},
     credentialsMayHaveChanged: () => {},
     foldersMayHaveChanged: () => {},
+    code: { open: () => undefined, standings: () => [] },
+    readCode: () => {},
     stopReads: () => {},
     firstReads: { of: () => undefined },
     preparations: { look: () => null },

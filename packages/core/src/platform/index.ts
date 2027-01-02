@@ -26,6 +26,8 @@ export interface Platform {
   files(root: string): Files
   folderWatch: FolderWatch
   workers: Workers
+  /** Threads that look through code for an answer, apart from `workers`: a long document being read never holds an answer up. */
+  codeWorkers: Workers
 }
 
 /**
@@ -49,6 +51,7 @@ export function createPlatform(options: {
   const allowList = overrides.allowList ?? createAllowList()
   const loopDelay = overrides.loopDelay ?? monitorLoopDelay()
   const workers = overrides.workers ?? createWorkers({ script: workerScript, clock, logger })
+  const codeWorkers = overrides.codeWorkers ?? createWorkers({ script: workerScript, clock, logger })
   return {
     clock,
     random,
@@ -62,9 +65,10 @@ export function createPlatform(options: {
     files: overrides.files ?? nodeFiles,
     folderWatch: overrides.folderWatch ?? nodeFolderWatch(),
     workers,
+    codeWorkers,
     async close() {
       // While the log is still open: a run that was under way is logged as it ends.
-      await workers.close()
+      await Promise.all([workers.close(), codeWorkers.close()])
       loopDelay.stop()
       await closeLog()
     }

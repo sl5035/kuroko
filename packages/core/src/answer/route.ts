@@ -37,8 +37,13 @@ const FOLLOWED: ReadonlySet<AbstainReason> = new Set(["needs_deep_search", "unsu
 const ASKED: ReadonlySet<AnswerTrigger> = new Set(["typed", "manual"])
 
 /** Whether the fast path's ending calls for a deeper search. */
-export function followUpDue({ ending, trigger, linesShown, image }: FollowUpAsked): boolean {
-  return ending.state === "not_recorded" && FOLLOWED.has(ending.reason) && ASKED.has(trigger) && linesShown === 0 && !image
+export function followUpDue({ ending, linesShown, ...asked }: FollowUpAsked): boolean {
+  return ending.state === "not_recorded" && FOLLOWED.has(ending.reason) && linesShown === 0 && codeMayFollow(asked)
+}
+
+/** Whether a search of the code may follow a question: like a deeper search, only one the user asked, and none about the screen. */
+export function codeMayFollow({ trigger, image }: Pick<FollowUpAsked, "trigger" | "image">): boolean {
+  return ASKED.has(trigger) && !image
 }
 
 /** Whether a due deeper search starts: `unavailable` where its model cannot be offered tools, `not_now` where it may not start now. */

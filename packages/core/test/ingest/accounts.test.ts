@@ -12,6 +12,7 @@ import { SecretNotHeldError } from "../../src/connectors/errors"
 import { CONNECTORS, type BuildOptions, type ConnectorRegistry } from "../../src/connectors/registry"
 import {
   candidateSecretName,
+  CODE_JOB,
   connectorOf,
   queueStreams,
   REFETCH_JOB,
@@ -386,7 +387,7 @@ describe("slotsOf", () => {
 
 describe("STREAM_JOBS", () => {
   test("names the kinds of the jobs about one stream", () => {
-    expect([SYNC_JOB, REFETCH_JOB, SWEEP_JOB]).toEqual(["sync", "refetch", "sweep"])
-    expect(STREAM_JOBS).toEqual(["sync", "refetch", "sweep"])
+    expect([SYNC_JOB, REFETCH_JOB, SWEEP_JOB, CODE_JOB]).toEqual(["sync", "refetch", "sweep", "code"])
+    expect(STREAM_JOBS).toEqual(["sync", "refetch", "sweep", "code"])
   })
 })

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest"
-import { createReplyReader, type LineKind, type ReplyPart, type ReplyWord } from "../../src/answer/parse"
+import { createReplyReader, REPLY_WORDS, saysNoAnswer, type LineKind, type ReplyPart, type ReplyWord } from "../../src/answer/parse"
 
 const REPLY = "Theo Brandt owns the billing migration (since 2026-10-10; was Maya Okafor) [E1][E3]\n- ENG-101 is in review [E1]\n"
 
@@ -158,7 +158,17 @@ describe("the citation marks of a line", () => {
 })
 
 describe("the words a reply may open with", () => {
-  test.each(["NOT_RECORDED", "NEEDS_DEEP"] as const)(
+  test("say that a reply holds no answer, all but the one that is followed by the sides of a conflict", () => {
+    expect(REPLY_WORDS.map((replyWord) => [replyWord, saysNoAnswer(replyWord)])).toEqual([
+      ["NOT_RECORDED", true],
+      ["CONFLICT", false],
+      ["NEEDS_DEEP", true],
+      ["NEEDS_CODE", true]
+    ])
+    expect(saysNoAnswer(undefined)).toBe(false)
+  })
+
+  test.each(["NOT_RECORDED", "NEEDS_DEEP", "NEEDS_CODE"] as const)(
     "%s alone on the first line is read as that word, and nothing after it is read",
     (replyWord) => {
       expect(read(`${replyWord}\n`)).toEqual([word(replyWord)])
@@ -182,6 +192,7 @@ describe("the words a reply may open with", () => {
     ["in quotes", '"NEEDS_DEEP"', "NEEDS_DEEP"],
     ["after a dash", "- CONFLICT", "CONFLICT"],
     ["beside a citation", "NEEDS_DEEP [E1]", "NEEDS_DEEP"],
+    ["with the reason on its line", "NEEDS_CODE: it asks what the app does", "NEEDS_CODE"],
     ["inside a sentence", "The answer is NOT_RECORDED in these excerpts [E1]", "NOT_RECORDED"],
     ["beside CONFLICT, which is read only alone", "CONFLICT between the plans, so NEEDS_DEEP [E1]", "NEEDS_DEEP"]
   ] as const)("a first line that holds a word %s is read as that word, and never as a line of an answer", (_how, written, replyWord) => {

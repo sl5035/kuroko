@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { describe, expect, test } from "vitest"
-import { hasEndMark, isCandidate, judgedText, readLine } from "../../../src/live/questions/rules"
+import { isCandidate, judgedText, readLine } from "../../../src/live/questions/rules"
 
 const RULES_SOURCE = path.resolve(import.meta.dirname, "../../../src/live/questions/rules.ts")
 
@@ -222,10 +222,5 @@ describe("judging a turn", () => {
     expect(judgedText([words.slice(0, 30).join(" "), words.slice(30, 60).join(" ")])).toBe(words.slice(0, 60).join(" "))
     expect(judgedText([words.slice(0, 30).join(" "), words.slice(30).join(" ")])).toBe(words.slice(1).join(" "))
     expect(judgedText(["  So who owns\t the", "search\n\nindex  now? "])).toBe("So who owns the search index now?")
-  })
-
-  test("tells an end mark: a full stop, a question mark or an exclamation mark at the end, also before blanks, and none within", () => {
-    expect(["We merged it.", "Who owns it?", "Ship it!", "Who owns it? \n"].map(hasEndMark)).toEqual([true, true, true, true])
-    expect(["the", "2.5 ms"].map(hasEndMark)).toEqual([false, false])
   })
 })

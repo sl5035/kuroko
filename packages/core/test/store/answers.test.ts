@@ -226,6 +226,18 @@ describe("startFollowUp", () => {
     ])
     expect(readAnswer(db, "answer-2")).toEqual(ended)
   })
+
+  test("notes a search of code by its instructions alone, so that it counts as none of the deeper searches that start by themselves", () => {
+    const { db } = openBench()
+    insertAnswer(db, ASKED)
+
+    startFollowUp(db, "answer-1", { at: null, version: "made-up-code-1" })
+
+    expect(db.all("SELECT follow_up_at, follow_up_version FROM answer")).toEqual([
+      { follow_up_at: null, follow_up_version: "made-up-code-1" }
+    ])
+    expect(followUpsSince(db, at(0))).toBe(0)
+  })
 })
 
 describe("followUpsSince", () => {

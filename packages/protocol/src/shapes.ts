@@ -46,6 +46,7 @@ export const ANSWER_OUTCOME_SCHEMA = z.enum(ANSWER_OUTCOMES)
 /**
  * Why an answer says that nothing is recorded. `deep_unavailable`: a deeper search was due and the model for deep answers
  * cannot be offered tools. `limit_reached`: the deeper search reached its time, its input or its rounds before a line passed.
+ * `not_in_code`: the search of the repositories' code found nothing that answers the question.
  */
 export const ABSTAIN_REASON_SCHEMA = z.enum([
   "nothing_found",
@@ -54,7 +55,8 @@ export const ABSTAIN_REASON_SCHEMA = z.enum([
   "needs_deep_search",
   "unsupported",
   "deep_unavailable",
-  "limit_reached"
+  "limit_reached",
+  "not_in_code"
 ])
 
 /** What kept an answer from being worked out; "interrupted" is an answer its core died in the middle of. */
@@ -97,7 +99,8 @@ export const ANSWER_LINE_SCHEMA = z
   .strictObject({
     // The line's number in its answer: its place among the lines shown, from 1. A line keeps its number for good.
     n: z.int().positive(),
-    // A side of a conflict is a bullet: the outcome says that the bullets disagree.
+    // An answer opens with a headline, or with several that read as one paragraph. A side of a conflict is a bullet: the outcome
+    // says that the bullets disagree.
     kind: z.enum(["headline", "bullet"]),
     // What the line says, without its citation marks; empty for a line that was withdrawn.
     text: z.string(),
@@ -135,20 +138,28 @@ export const ANSWER_CITATION_SCHEMA = z.strictObject({
   visibility: VISIBILITY_SCHEMA
 })
 
-/** The tools a deeper search calls, as its trail names them. */
-export const TRAIL_TOOLS = ["search", "read", "timeline"] as const
+/** The tools a deeper search of what the team's tools recorded calls. */
+export const FOLLOW_UP_TOOL_NAMES = ["search", "read", "timeline"] as const
+
+/** The tools a search of the repositories' code calls. */
+export const CODE_TOOL_NAMES = ["find_files", "search_code", "read_file"] as const
+
+/** Every tool an answer's trail can name. */
+export const TRAIL_TOOLS = [...FOLLOW_UP_TOOL_NAMES, ...CODE_TOOL_NAMES] as const
 
 /**
  * One step of an answer's deeper search: a search, by its words, an item read around, by its title, or an item whose record was looked up,
- * by the key the call gave, and how many excerpts that showed. It is content: no log holds it, and it goes when the answer's text does.
+ * by the key the call gave, and how many excerpts that showed; or one of a search of code. It is content: no log holds it, and it goes
+ * when the answer's text does.
  */
 export const TRAIL_STEP_SCHEMA = z.strictObject({
   // The round of calls it ran in, from 1.
   round: z.int().positive(),
   tool: z.enum(TRAIL_TOOLS),
-  // The words searched for, the title of the excerpt read around, or the key of the item looked up, as the call gave it.
+  // The words searched for, the title of the excerpt read around, or the key of the item looked up, as the call gave it. Of code: the
+  // part of a path or the pattern searched for, or the path of the file read with its lines.
   say: z.string(),
-  // The excerpts it showed, those shown before among them.
+  // The excerpts it showed, those shown before among them. Of code: the files found, the lines that matched, or the lines read.
   found: z.int().nonnegative()
 })
 

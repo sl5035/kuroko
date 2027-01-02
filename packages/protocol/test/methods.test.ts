@@ -23,6 +23,7 @@ import {
   WINDOW_SETTING_KEYS,
   type WindowSettingKey
 } from "../src/settings"
+import type { TRAIL_TOOLS } from "../src/shapes"
 import { SOURCE_NAMES, SOURCE_SECRET_SLOTS, type SourceName, type SourceSecretSlot } from "../src/sources"
 
 type LegStatus = "ok" | "partial" | "off" | "timed_out" | "failed"
@@ -58,6 +59,7 @@ const CHANGED: Settings = {
   "models.embedding": { provider: "openai", model: "made-up-numbat-embedding", dimensions: 512 },
   "models.endpoints": { anthropic: "http://localhost:8787" },
   "sources.endpoints": { fixture: "http://localhost:4010" },
+  "sources.code": true,
   "meeting.suggestions": "chips",
   "cost.dailyCapUsd": 10,
   "backups.secondFolder": "/Volumes/Made-up Disk"
@@ -407,6 +409,17 @@ const SAMPLES: { [M in MethodName]: { params: MethodParams<M>; result: MethodRes
               reading: { fraction: 0.4, leftMs: 480_000 }
             },
             { stream: "channel:design", lastOkAt: TIME, lastError: null, ...NOT_RUN, sweepHeld: { at: LATER, missing: 21, of: 25 } }
+          ],
+          code: [
+            {
+              container: "C-launch",
+              committedAt: TIME,
+              files: 1_270,
+              checkedAt: LATER,
+              reading: { done: 100, total: 340 },
+              error: null
+            },
+            { container: "C-random", committedAt: null, files: 0, checkedAt: null, reading: null, error: "forbidden" }
           ],
           reading: { fraction: 0.4, leftMs: 480_000 },
           preparing: null,
@@ -2309,6 +2322,7 @@ describe("the method table", () => {
         { ...running, state: "not_recorded", reason: "nothing_found", timings: { ...TIMINGS, firstTextMs: null, firstLineMs: null } },
         { ...running, state: "not_recorded", reason: "deep_unavailable", timings: TIMINGS },
         { ...running, state: "not_recorded", reason: "limit_reached", timings: TIMINGS, trail: STORED_ANSWER.trail },
+        { ...running, state: "not_recorded", reason: "not_in_code", timings: TIMINGS },
         { ...running, state: "failed", error: "not_configured", timings: TIMINGS },
         { ...running, state: "failed", error: "interrupted" },
         { ...STORED_ANSWER, state: "cancelled" },
@@ -3658,6 +3672,14 @@ describe("the method table", () => {
         sweepFailed: { at: string; error: string } | null
         reading: { fraction: number | null; leftMs: number | null } | null
       }[]
+      code: {
+        container: string
+        committedAt: string | null
+        files: number
+        checkedAt: string | null
+        reading: { done: number; total: number } | null
+        error: string | null
+      }[]
       reading: { fraction: number | null; leftMs: number | null } | null
       preparing: { fraction: number; leftMs: number | null; held: "over_cap" | "unpriced_model" | "meeting" | null } | null
       events: number
@@ -3791,6 +3813,7 @@ describe("the method table", () => {
         | "unsupported"
         | "deep_unavailable"
         | "limit_reached"
+        | "not_in_code"
         | null
       error: "not_configured" | "rate_limited" | "provider_error" | "internal" | "interrupted" | null
       lines: {
@@ -3825,7 +3848,7 @@ describe("the method table", () => {
         totalMs: number
       } | null
       verdict: "right" | "wrong" | null
-      trail: { round: number; tool: "search" | "read" | "timeline"; say: string; found: number }[]
+      trail: { round: number; tool: (typeof TRAIL_TOOLS)[number]; say: string; found: number }[]
     }>()
     expectTypeOf<MethodParams<"usage.summary">>().toEqualTypeOf<{ since?: string | undefined }>()
     expectTypeOf<MethodResult<"usage.summary">["usage"][number]>().toEqualTypeOf<{

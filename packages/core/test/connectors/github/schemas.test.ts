@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest"
 import type { z } from "zod"
 import * as schemas from "../../../src/connectors/github/schemas"
 import {
+  contentsSchema,
   GITHUB_TIME,
   issueCommentSchema,
   issueSchema,
@@ -13,14 +14,16 @@ import {
   rowsSchema,
   timelineActSchema,
   timelineEventSchema,
+  treeSchema,
   userSchema,
   type TimelineEvent
 } from "../../../src/connectors/github/schemas"
 import { readItems } from "../../../src/connectors/transport"
 import { ISSUE, ISSUE_COMMENT, MAYA, PULL_REQUEST, REPOSITORY, REVIEW_COMMENT, THEO } from "./support"
 
-// A page's rows are handed on as they came, so `rowsSchema` drops no member: the test of a page says what it does.
-type SchemaName = Exclude<keyof typeof schemas, "GITHUB_TIME" | "rowsSchema">
+// A page's rows are handed on as they came, so `rowsSchema` drops no member: the test of a page says what it does. The members of
+// `contentsSchema` are the names a query gave them, so a reply never has one more: a test of its own reads one.
+type SchemaName = Exclude<keyof typeof schemas, "GITHUB_TIME" | "rowsSchema" | "contentsSchema">
 
 /** Where the addresses of the made-up repository begin at GitHub's API. */
 const API = "https://api.github.com/repos/tallybrook/ledger-service"
@@ -45,6 +48,8 @@ const EVENTS: TimelineEvent[] = [
   { event: "reviewed", user: MAYA, state: "approved", body: "Good to merge once both writes share a transaction.", submitted_at: AT }
 ]
 
+const GIT_ID = "0123456789abcdef0123456789abcdef01234567"
+
 /** For each schema of the file, values it reads that hold no member but those it reads: read, each comes out as it went in. */
 const SAMPLES: Record<SchemaName, readonly unknown[]> = {
   userSchema: [MAYA, THEO],
@@ -53,6 +58,20 @@ const SAMPLES: Record<SchemaName, readonly unknown[]> = {
   reviewCommentSchema: [REVIEW_COMMENT],
   rowLabelsSchema: [{ id: ISSUE.id, number: ISSUE.number, updated_at: ISSUE.updated_at }],
   repositorySchema: [REPOSITORY],
+  codeRepositorySchema: [
+    { ...REPOSITORY, node_id: "R_5501", html_url: "https://github.example/tallybrook/ledger-service", default_branch: "main" }
+  ],
+  branchSchema: [{ commit: { sha: GIT_ID, commit: { committer: { date: AT }, tree: { sha: GIT_ID } } } }],
+  treeSchema: [
+    {
+      truncated: false,
+      tree: [
+        { path: "src", mode: "040000", type: "tree", sha: GIT_ID },
+        { path: "src/ledger.ts", mode: "100644", type: "blob", sha: GIT_ID, size: 412 }
+      ]
+    }
+  ],
+  queryErrorsSchema: [{}, { errors: [{ type: "FORBIDDEN" }] }],
   meSchema: [{ id: MAYA.id, login: MAYA.login }],
   messageSchema: [{ message: "Not Found" }],
   timelineEventSchema: EVENTS,
@@ -131,6 +150,29 @@ describe("the reading of GitHub's replies", () => {
   test("reads each row and each reply as it is written, also with a member more at every level", () => {
     expect(readAll((sample) => sample)).toEqual(SAMPLES)
     expect(readAll(grown)).toEqual(SAMPLES)
+  })
+
+  test("reads the contents a query asked for under the names it gave them: a text, one that is no text, one too long and one not there", () => {
+    const node = {
+      b0: { text: "export {}\n", isTruncated: false },
+      b1: { text: null, isTruncated: false },
+      b2: { text: "export", isTruncated: true },
+      b3: null
+    }
+
+    expect(contentsSchema.parse({ node })).toEqual({ node })
+    // An object that is no file has neither member.
+    expect(contentsSchema.parse({ node: { b0: {} } })).toEqual({ node: { b0: {} } })
+    expect(misfitAt(contentsSchema, { node: null })).toBe("node")
+  })
+
+  // An id that is not one never reaches a query, whose text it is written into.
+  test("takes no id of git's that is anything but its 40 or 64 digits", () => {
+    const entry = (sha: string): unknown => ({ truncated: false, tree: [{ path: "a.ts", mode: "100644", type: "blob", sha, size: 1 }] })
+    const wrong = [GIT_ID.slice(1), `${GIT_ID}0`, GIT_ID.toUpperCase(), `${GIT_ID.slice(1)}"`, ""]
+
+    expect([GIT_ID, "a".repeat(64)].map((sha) => misfitAt(treeSchema, entry(sha)))).toEqual([undefined, undefined])
+    expect(wrong.map((sha) => misfitAt(treeSchema, entry(sha)))).toEqual(wrong.map(() => "tree.0.sha"))
   })
 
   test("takes a pull request, merged or not, and a draft", () => {

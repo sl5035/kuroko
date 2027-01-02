@@ -9,11 +9,15 @@ import {
   NO_ANSWERS,
   openedFacts,
   shownAnswers,
+  openingCheck,
+  sourceRows,
   standingSources,
+  trailRows,
   unsettled,
   type AnswerAction,
   type AnswerEvent,
   type AnswerLine,
+  type AnswerSource,
   type AnswerView
 } from "../src/renderer/lib/answerState"
 import { chipAnswer, openedChip } from "../src/renderer/lib/suggestions"
@@ -487,6 +491,64 @@ describe("what the check of a line came to", () => {
 
     expect(answer.lines).toEqual(lines)
     expect(standingSources(answer)).toEqual([TICKET_STORED])
+  })
+})
+
+describe("the rows of a long list of sources", () => {
+  const listOf = (count: number): AnswerSource[] =>
+    Array.from({ length: count }, (_, index) => ({ ...TICKET_KEPT, n: index + 1, source: "linear", visibility: "public" }))
+  const numbers = (sources: AnswerSource[]): number[] => sources.map(({ n }) => n)
+
+  it("are all shown up to six", () => {
+    expect(numbers(sourceRows(listOf(6), null, false))).toEqual([1, 2, 3, 4, 5, 6])
+  })
+
+  it("are the first five of more, and all of them once they were asked for", () => {
+    expect(numbers(sourceRows(listOf(7), null, false))).toEqual([1, 2, 3, 4, 5])
+    expect(numbers(sourceRows(listOf(7), null, true))).toEqual([1, 2, 3, 4, 5, 6, 7])
+  })
+
+  it("hold the one a line's number opened, wherever it stands", () => {
+    expect(numbers(sourceRows(listOf(9), 8, false))).toEqual([1, 2, 3, 4, 5, 8])
+  })
+})
+
+describe("the steps of a search that have a row", () => {
+  const steps = (count: number): AnswerView["trail"] =>
+    Array.from({ length: count }, (_, i) => ({ round: 1, tool: "search", say: `words ${i + 1}`, found: 1 }))
+  const said = (trail: AnswerView["trail"]) => trail.map(({ say }) => say)
+
+  it("are all of up to three, whether the answer has begun or not", () => {
+    expect(trailRows(steps(3), { begun: false, all: false })).toHaveLength(3)
+    expect(trailRows(steps(3), { begun: true, all: false })).toHaveLength(3)
+  })
+
+  it("are the newest three of more until the answer begins, then none, and all of them once they are asked for", () => {
+    expect(said(trailRows(steps(5), { begun: false, all: false }))).toEqual(["words 3", "words 4", "words 5"])
+    expect(trailRows(steps(5), { begun: true, all: false })).toEqual([])
+    expect(trailRows(steps(5), { begun: true, all: true })).toHaveLength(5)
+  })
+})
+
+describe("the one check that is told of an opening of several sentences", () => {
+  const sentence = (n: number, state: AnswerLine["state"], reason: AnswerLine["reason"]): AnswerLine => {
+    return { ...HEADLINE, n, state, reason, confirmed: state === "confirmed" }
+  }
+  const CONFIRMED = sentence(1, "confirmed", "supported")
+  const CHECKING = sentence(2, "checking", null)
+  const OPEN = sentence(3, "not_confirmed", "not_stated")
+
+  it("is confirmed only once every sentence is", () => {
+    expect(openingCheck([CONFIRMED, CONFIRMED])).toBe(CONFIRMED)
+    expect(openingCheck([CONFIRMED, CHECKING])).toBe(CHECKING)
+  })
+
+  it("is that of a sentence that is not confirmed as soon as there is one, whatever the others come to", () => {
+    expect(openingCheck([CONFIRMED, CHECKING, OPEN])).toBe(OPEN)
+  })
+
+  it("is none of an opening with no sentence left", () => {
+    expect(openingCheck([])).toBeUndefined()
   })
 })
 

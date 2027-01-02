@@ -64,6 +64,8 @@ function reasonInWords(reason: NonNullable<AnswerView["reason"]>): string {
       )
     case "limit_reached":
       return t("The deeper search reached its limit before it found an answer.")
+    case "not_in_code":
+      return t("Neither your sources nor the code of your repositories answers the question.")
   }
 }
 
@@ -151,8 +153,8 @@ function meaningInWords(status: SearchLegs["vector"]): string | null {
 }
 
 /**
- * A step of an answer's deeper search, as a row: the words it searched for, the item it read around, or the key of the item whose record
- * it looked up, and what that showed.
+ * A step of an answer's deeper search, as a row: the words it searched for, the item it read around, the key of the item whose record it
+ * looked up, or the lines of code it read, and what that showed.
  */
 export function trailStepInWords({ tool, say, found }: TrailStep): string {
   switch (tool) {
@@ -162,6 +164,12 @@ export function trailStepInWords({ tool, say, found }: TrailStep): string {
       return t("Read around {title} · {found} shown", { title: say, found })
     case "timeline":
       return t("Looked up the record of {key} · {found} shown", { key: say, found })
+    case "find_files":
+      return t("Looked for files named {words} · {found} found", { words: say, found })
+    case "search_code":
+      return t("Searched the code for {words} · {found} found", { words: say, found })
+    case "read_file":
+      return t("Read {place} · {found} lines shown", { place: say, found })
   }
 }
 
@@ -183,6 +191,15 @@ export function heardInWords(): string {
 /** What a source is called in its row: its title, or its kind where the core's store names that alone. */
 export function sourceTitle({ title, source }: Pick<AnswerSource, "title" | "source">): string {
   return title ?? source
+}
+
+// A path with no blank in it, then the lines: what the core calls a piece of code by.
+const CODE_PLACE = /^(?:(\S+)\/)?([^\s/]+:\d+(?:-\d+)?)$/
+
+/** The file and its lines, and the folder that holds it, where a source's title names a place in the code; null for any other title. */
+export function codePlace(title: string): { file: string; folder: string } | null {
+  const [, folder = "", file] = CODE_PLACE.exec(title) ?? []
+  return file === undefined ? null : { file, folder }
 }
 
 /** Where a source is from and the day it dates from, by this Mac's clock; its kind alone while the day is not known. */
@@ -254,6 +271,15 @@ export function checkReasonInWords({ state, reason }: Pick<AnswerLine, "state" |
     case "other_withdrawn":
       return t("The line that was here was taken back with another line of this answer, which a second model's check found against.")
   }
+}
+
+// Up to five words with no sentence's end among them, then a colon with more behind it.
+const LABELLED = /^((?:[^\s:.!?]+ ){0,4}[^\s:.!?]+): (.+)$/s
+
+/** A line apart from the short name it opens with, as "Timing: it waits 5 seconds" does; `label` is null where it opens with none. */
+export function labelledLine(text: string): { label: string | null; rest: string } {
+  const [, label = null, rest = text] = LABELLED.exec(text) ?? []
+  return { label, rest }
 }
 
 /**

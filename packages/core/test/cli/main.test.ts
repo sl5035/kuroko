@@ -170,7 +170,8 @@ const UNMANAGED = {
   checking: false,
   check: null,
   secrets: [],
-  candidate: null
+  candidate: null,
+  code: []
 }
 const NOT_RUN = { lagMs: null, nextRunAt: null, limitedUntil: null, setAside: null, sweepHeld: null, sweepFailed: null, reading: null }
 const ACCOUNT = {
@@ -757,6 +758,47 @@ describe("kuroko status", () => {
       '  acct-ready: slack "Going", connected, 1 event, 2 chunks, 0 failures, getting ready for search, 75% of it, about 1 min left',
       '  acct-new: slack "Untimed", connected, 1 event, 2 chunks, 0 failures, getting ready for search, 0% of it',
       '  acct-held: slack "Held", connected, 1 event, 2 chunks, 0 failures, getting ready for search, 50% of it, paused until the meeting ends',
+      ""
+    ])
+  })
+
+  test("prints how the copy of each repository's code stands, by the name the account's last check gave it", async () => {
+    const answer = {
+      problem: null,
+      missing: [],
+      containers: [{ id: "7001", name: "made-up/ledger", visibility: "private" }],
+      expiresAt: null
+    }
+    const copy = { committedAt: "2026-03-01T09:00:00.000Z", files: 1_270, checkedAt: null, reading: null, error: null }
+    const code = [
+      { ...copy, container: "7001" },
+      { ...copy, container: "7002", files: 1, reading: { done: 40, total: 100 } },
+      { ...copy, container: "7003", committedAt: null, files: 0, error: "forbidden" }
+    ]
+    const account = {
+      ...UNMANAGED,
+      accountId: "acct-code",
+      source: "github",
+      label: "Code",
+      status: "connected",
+      streams: [],
+      events: 1,
+      chunks: 2,
+      failures: 0
+    }
+    const standIn = await answeringCore({
+      health: HEALTHY,
+      "sources.list": { accounts: [{ ...account, check: { at: "2026-03-02T09:00:00.000Z", error: null, answer }, code }] }
+    })
+    const host = ownHost()
+
+    expect(await runCommand(["status", ...homeFlag(standIn.home)], host)).toBe(0)
+
+    expect(host.stdout().split("\n").slice(14)).toEqual([
+      '  acct-code: github "Code", connected, 1 event, 2 chunks, 0 failures',
+      "    code of made-up/ledger: 1270 files as of 2026-03-01T09:00:00.000Z",
+      "    code of 7002: 1 file as of 2026-03-01T09:00:00.000Z, reading 40 of 100 files",
+      "    code of 7003: not read yet, last read failed with forbidden",
       ""
     ])
   })
@@ -1349,7 +1391,8 @@ describe("what is printed after an answer's lines", () => {
   test.each([
     ["needs_deep_search", "the question needs a deeper search, which was not started this time"],
     ["deep_unavailable", "a deeper search was due, and only an OpenAI model for deep answers, with an OpenAI key, can run one so far"],
-    ["limit_reached", "the deeper search reached its limit of time, input or rounds before it had an answer"]
+    ["limit_reached", "the deeper search reached its limit of time, input or rounds before it had an answer"],
+    ["not_in_code", "the code of the repositories that are read does not answer the question"]
   ] as const)(
     "says why nothing is recorded of an answer whose deeper search was not started, could not run or was cut (%s)",
     (reason, why) => {
@@ -3036,7 +3079,14 @@ describe("kuroko restore", () => {
     expect(host.stderr()).toBe("kuroko: KurokoError: a core serves this data folder: quit Kuroko, or stop `kuroko serve`, then restore\n")
     expect(host.stdout()).toBe("")
     expect((await client.call("settings.get", {})).settings["answer.notes"]).toBe(SINCE)
-    expect(fs.readdirSync(core.paths.dbDir).sort()).toEqual(["kuroko.db", "kuroko.db-shm", "kuroko.db-wal"])
+    expect(fs.readdirSync(core.paths.dbDir).sort()).toEqual([
+      "code.db",
+      "code.db-shm",
+      "code.db-wal",
+      "kuroko.db",
+      "kuroko.db-shm",
+      "kuroko.db-wal"
+    ])
   })
 
   test("prints the refusal of a backup older than the newest erasure and exits with 1, and puts it in place with --force", async () => {
